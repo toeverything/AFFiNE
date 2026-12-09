@@ -8,11 +8,13 @@ use std::{
     sync::Arc,
 };
 
+use affine_i18n::Key;
 use affine_store::directory::DocMode;
 use ui::{
     AppContext as _, Application, Bounds, HeadlessPlatform, WindowBounds, WindowOptions, point, px,
     size,
 };
+use ui_i18n::Locale;
 use ui_tokens::ThemeMode;
 use y_octo::{Any, DocOptions, Value};
 
@@ -550,11 +552,14 @@ fn a_delete_that_ends_after_the_list_of_its_workspace_was_read_again_leaves_the_
 
 #[test]
 fn local_storage_unused_blobs_header_is_not_duplicated() {
-    let t = super::strings_for("en").storage;
-    assert_eq!(super::blob_list::unused_blobs_section_title(t, false), None);
+    let locale = Locale::En;
     assert_eq!(
-        super::blob_list::unused_blobs_section_title(t, true),
-        Some(t.unused_blobs)
+        super::blob_list::unused_blobs_section_title(locale, false),
+        None
+    );
+    assert_eq!(
+        super::blob_list::unused_blobs_section_title(locale, true),
+        Some(Key::SettingsStorageUnusedBlobs.t(locale))
     );
 }
 

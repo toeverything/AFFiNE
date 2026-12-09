@@ -59,16 +59,8 @@ pub(super) fn close_if_open(menu: &Entity<LanguageMenuState>, app: &mut App) -> 
     }
 }
 
-static SUPPORTED_SETTINGS_LANGUAGES: std::sync::LazyLock<Vec<Locale>> =
-    std::sync::LazyLock::new(|| {
-        Locale::ALL
-            .into_iter()
-            .filter(|lang| crate::i18n::Locale::parse_exact(lang.code()).is_some())
-            .collect()
-    });
-
 pub(super) fn supported_languages() -> &'static [Locale] {
-    &SUPPORTED_SETTINGS_LANGUAGES
+    &Locale::ALL
 }
 
 /// Row of the language that `code` selects. A stored `zh-Hant` selects `zh-TW`.
@@ -111,8 +103,7 @@ pub(super) fn selector(
     let menu_state = menu_state(window, app);
     let menu_scroll = ScrollRegion::use_state(SCROLL_STATE_RUNTIME_ID, window, app);
     let snapshot_state = menu_state.read(app).clone();
-    let current = Locale::parse_exact(&shell.read(app).state().display_language)
-        .filter(|lang| supported_languages().contains(lang));
+    let current = Locale::parse_exact(&shell.read(app).state().display_language);
     let current_code: &'static str = current.map_or("en", Locale::code);
     let stop = focus_stop(TRIGGER_RUNTIME_ID, stops, window, app);
     let current_label = current.map_or("English", Locale::original_name);
@@ -342,6 +333,8 @@ pub(super) fn selector(
 mod tests {
     #![cfg(not(target_family = "wasm"))]
 
+    use affine_i18n::Key;
+
     use std::rc::Rc;
 
     use ui::{
@@ -532,8 +525,8 @@ mod tests {
             app.inspect(|shell, _, _| {
                 assert_eq!(shell.state().display_language, code);
                 assert_eq!(
-                    crate::i18n::workbench(&shell.state().display_language).all_docs,
-                    crate::i18n::workbench(code).all_docs
+                    Key::ShellWorkbenchAllDocs.t(shell.state().locale()),
+                    Key::ShellWorkbenchAllDocs.t(Locale::parse(code))
                 );
             });
             app.click(TRIGGER);

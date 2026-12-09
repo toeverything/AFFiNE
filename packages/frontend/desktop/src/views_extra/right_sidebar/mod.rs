@@ -17,6 +17,7 @@ mod tests;
 
 use std::{cell::Cell, rc::Rc};
 
+use affine_i18n::Key;
 use frame_title_input::FrameTitleInput;
 pub(crate) use properties::render_doc_info_body;
 use reorder::{ReorderList, frame_order_updates, write_frame_order};
@@ -124,44 +125,40 @@ fn tab_meta(
     shell: &Entity<DesktopShellView>,
     app: &App,
 ) -> (&'static str, &'static str, &'static [u8]) {
-    let language = &shell.read(app).state.display_language;
-    let copy = crate::i18n::shell_menu(language);
+    let locale = shell.read(app).state.locale();
     match tab {
         DocInspectorTab::Info => (
             "desktop.inspector.tab.info",
-            copy.desktop.properties,
+            Key::DesktopMenuProperties.t(locale),
             PROPERTY.svg.as_bytes(),
         ),
         DocInspectorTab::Journal => (
             "desktop.inspector.tab.journal",
-            crate::i18n::journal_label(crate::i18n::Locale::parse(language)),
+            Key::ShellLabelsJournal.t(locale),
             JOURNAL_ICON_SVG,
         ),
         DocInspectorTab::Outline => (
             "desktop.inspector.tab.outline",
-            copy.desktop.inspector_outline,
+            Key::DesktopMenuInspectorOutline.t(locale),
             TOC.svg.as_bytes(),
         ),
         DocInspectorTab::Comments => (
             "desktop.inspector.tab.comments",
-            copy.desktop.comments,
+            Key::DesktopMenuComments.t(locale),
             ui_tokens::icons::COMMENT.svg.as_bytes(),
         ),
         DocInspectorTab::Frame => (
             "desktop.inspector.tab.frame",
-            copy.desktop.frame,
+            Key::DesktopMenuFrame.t(locale),
             FRAME.svg.as_bytes(),
         ),
-        DocInspectorTab::Contributed(id) => {
-            shell
-                .read(app)
-                .contributions
-                .tab(id)
-                .map_or((id, id, &[]), |tab| {
-                    let locale = shell.read(app).shell_locale();
-                    (id, tab.label(locale), tab.icon.svg.as_bytes())
-                })
-        }
+        DocInspectorTab::Contributed(id) => shell
+            .read(app)
+            .contributions
+            .tab(id)
+            .map_or((id, id, &[]), |tab| {
+                (id, tab.label(locale), tab.icon.svg.as_bytes())
+            }),
     }
 }
 

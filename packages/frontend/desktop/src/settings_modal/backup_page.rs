@@ -3,18 +3,20 @@
 
 use std::{cell::Cell, rc::Rc};
 
+use affine_i18n::Key;
 use ui::prelude::FluentBuilder as _;
 use ui::{
     App, Div, ElementId, Entity, EntityId, FocusHandle, Hsla, InteractiveElement, ParentElement,
     SharedString, Stateful, Styled, WeakEntity, Window, div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::icons;
 
 use super::{
     MODAL_ID, SettingsModal,
     backup_archive_row::ArchiveRows,
+    backup_format,
     controls::{FocusStops, focus_stop_named, section},
-    i18n::{BackupStrings, backup_strings},
     navigation::bind_action,
 };
 use crate::{
@@ -161,15 +163,15 @@ pub(super) fn is_visible(shell: &Entity<DesktopShellView>, app: &App) -> bool {
     !shell.read(app).state().web_chrome && archive_port(shell, app).is_some()
 }
 
-pub(super) fn display_name(item: &ArchivedWorkspace, b: &BackupStrings) -> String {
+pub(super) fn display_name(item: &ArchivedWorkspace, locale: Locale) -> String {
     match item.name.trim() {
-        "" => b.untitled.to_owned(),
+        "" => Key::SettingsBackupUntitled.t(locale).to_owned(),
         name => name.to_owned(),
     }
 }
 
 fn archive_date(ms: i64, zone: Option<&LocalZone>) -> String {
-    BackupStrings::format_archived_at_with_offset(ms, zone.map_or(0, |z| z.offset_minutes(ms)))
+    backup_format::format_archived_at_with_offset(ms, zone.map_or(0, |z| z.offset_minutes(ms)))
 }
 
 pub(super) fn row(gap: f32) -> Div {
@@ -216,7 +218,7 @@ fn backup_button(
 }
 
 fn reload(
-    b: &'static BackupStrings,
+    locale: Locale,
     state: &Entity<BackupPanelState>,
     shell: &Entity<DesktopShellView>,
     visit_token: Option<u64>,
@@ -268,8 +270,9 @@ fn reload(
                             panel.clamp_page();
                         }
                         Err(err) => {
-                            let reason = BackupStrings::sanitize_error(&format!("{err:#}"));
-                            panel.list_error = Some(b.list_failed.replace("{reason}", &reason));
+                            let reason = backup_format::sanitize_error(&format!("{err:#}"));
+                            panel.list_error =
+                                Some(affine_i18n::settings_backup_list_failed(locale, &reason));
                         }
                     }
                     cx.notify();
@@ -280,7 +283,7 @@ fn reload(
 }
 
 struct MutationMeta {
-    b: &'static BackupStrings,
+    locale: Locale,
     deleting: bool,
     shell_id: EntityId,
     request: u64,
@@ -289,7 +292,7 @@ struct MutationMeta {
 }
 
 fn begin_mutation(
-    b: &'static BackupStrings,
+    locale: Locale,
     item: &ArchivedWorkspace,
     deleting: bool,
     state: &Entity<BackupPanelState>,
@@ -316,12 +319,12 @@ fn begin_mutation(
     })?;
     Some((
         MutationMeta {
-            b,
+            locale,
             deleting,
             shell_id,
             request,
             archive_id,
-            label: display_name(item, b),
+            label: display_name(item, locale),
         },
         port,
     ))
@@ -347,43 +350,41 @@ fn finish_mutation(
             Ok(()) => {
                 panel.items.retain(|entry| entry.archive_id != m.archive_id);
                 panel.clamp_page();
-                let tpl = if m.deleting {
-                    m.b.deleted_notice
+                panel.notice = Some(if m.deleting {
+                    affine_i18n::settings_backup_deleted_notice(m.locale, &m.label)
                 } else {
-                    m.b.restored_notice
-                };
-                panel.notice = Some(tpl.replace("{name}", &m.label));
+                    affine_i18n::settings_backup_restored_notice(m.locale, &m.label)
+                });
                 panel.action_error = None;
                 should_reload = true;
                 visit_entity = panel.visit.as_ref().and_then(WeakEntity::upgrade);
             }
             Err(err) => {
-                let tpl = if m.deleting {
-                    m.b.delete_failed
+                let reason = backup_format::sanitize_error(&format!("{err:#}"));
+                panel.action_error = Some(if m.deleting {
+                    affine_i18n::settings_backup_delete_failed(m.locale, &reason)
                 } else {
-                    m.b.restore_failed
-                };
-                let reason = BackupStrings::sanitize_error(&format!("{err:#}"));
-                panel.action_error = Some(tpl.replace("{reason}", &reason));
+                    affine_i18n::settings_backup_restore_failed(m.locale, &reason)
+                });
             }
         }
         cx.notify();
     });
     if should_reload && let (Some(panel), Some(shell)) = (target.upgrade(), shell_weak.upgrade()) {
         let visit_token = visit_entity.map(|visit| visit.read(app).page_view);
-        reload(m.b, &panel, &shell, visit_token, window, app);
+        reload(m.locale, &panel, &shell, visit_token, window, app);
     }
 }
 
 pub(super) fn start_restore(
-    b: &'static BackupStrings,
+    locale: Locale,
     item: &ArchivedWorkspace,
     state: &Entity<BackupPanelState>,
     shell: &Entity<DesktopShellView>,
     window: &mut Window,
     app: &mut App,
 ) {
-    let Some((meta, port)) = begin_mutation(b, item, false, state, shell, app) else {
+    let Some((meta, port)) = begin_mutation(locale, item, false, state, shell, app) else {
         return;
     };
     let (target, shell_weak) = (state.downgrade(), shell.downgrade());
@@ -426,8 +427,8 @@ pub(super) fn confirm_permanent_delete(
     if prompt.read(app).deleting {
         return;
     }
-    let b = backup_strings(&shell.read(app).state().display_language);
-    let Some((meta, port)) = begin_mutation(b, &item, true, state, shell, app) else {
+    let locale = shell.read(app).state().locale();
+    let Some((meta, port)) = begin_mutation(locale, &item, true, state, shell, app) else {
         return;
     };
     prompt.update(app, |modal, cx| {
@@ -480,9 +481,8 @@ impl SettingsModal {
         app: &mut App,
     ) -> Vec<Div> {
         let palette = self.palette;
-        let language = &self.shell.read(app).state().display_language;
-        let b = backup_strings(language);
-        let import = super::i18n::enable_local_workspace(crate::i18n::Locale::parse(language));
+        let locale = self.shell.read(app).state().locale();
+        let import = Key::SettingsBackupEnableLocalWorkspace.t(locale);
         let theme = self.shell.read(app).state().theme;
         let shell_id = self.shell.entity_id();
         let state = BackupPanelState::keyed(window, app);
@@ -505,7 +505,7 @@ impl SettingsModal {
             shell_changed || (idle_for_reload && dirty)
         };
         if needs_load && port_rev.is_some() {
-            reload(b, &state, &self.shell, Some(visit_token), window, app);
+            reload(locale, &state, &self.shell, Some(visit_token), window, app);
         }
         let busy = state.read(app).is_busy() || prompt_open;
         let mut rows: Vec<Div> = Vec::new();
@@ -517,11 +517,18 @@ impl SettingsModal {
                 window,
                 app,
             };
-            let retry = backup_button(&mut ui, "retry", b.retry, false, busy, move |w, a, _| {
-                if let (Some(rs), Some(sh)) = (rs.upgrade(), sh.upgrade()) {
-                    reload(b, &rs, &sh, Some(visit_token), w, a);
-                }
-            });
+            let retry = backup_button(
+                &mut ui,
+                "retry",
+                Key::SettingsBackupRetry.t(locale),
+                false,
+                busy,
+                move |w, a, _| {
+                    if let (Some(rs), Some(sh)) = (rs.upgrade(), sh.upgrade()) {
+                        reload(locale, &rs, &sh, Some(visit_token), w, a);
+                    }
+                },
+            );
             let msg = message_row(
                 ui::snap_id!("{PREFIX}.list_error"),
                 error,
@@ -531,7 +538,7 @@ impl SettingsModal {
             .min_w_0()
             .flex_1();
             return vec![section(
-                Some(b.section_title),
+                Some(Key::SettingsBackupSectionTitle.t(locale)),
                 [row(10.0).justify_between().child(msg).child(retry)],
                 palette,
             )];
@@ -558,19 +565,23 @@ impl SettingsModal {
                 rows.push(
                     message_row(
                         ui::snap_id!("{PREFIX}.loading"),
-                        b.loading.to_owned(),
+                        Key::SettingsBackupLoading.t(locale).to_owned(),
                         13.0,
                         palette.text_secondary,
                     )
                     .py(px(16.0)),
                 );
-                return vec![section(Some(b.section_title), rows, palette)];
+                return vec![section(
+                    Some(Key::SettingsBackupSectionTitle.t(locale)),
+                    rows,
+                    palette,
+                )];
             }
             if panel.items.is_empty() {
                 rows.push(
                     div()
                         .snapshot(ui::snap_id!("{PREFIX}.empty"), Some(MODAL_ID))
-                        .snapshot_text(b.empty)
+                        .snapshot_text(Key::SettingsBackupEmpty.t(locale))
                         .py(px(28.0))
                         .flex()
                         .flex_col()
@@ -585,9 +596,13 @@ impl SettingsModal {
                         )
                         .text_size(px(13.0))
                         .text_color(palette.text_secondary)
-                        .child(b.empty),
+                        .child(Key::SettingsBackupEmpty.t(locale)),
                 );
-                return vec![section(Some(b.section_title), rows, palette)];
+                return vec![section(
+                    Some(Key::SettingsBackupSectionTitle.t(locale)),
+                    rows,
+                    palette,
+                )];
             }
             let items = panel
                 .items
@@ -614,7 +629,7 @@ impl SettingsModal {
         };
         let rows_ui = ArchiveRows {
             theme,
-            strings: b,
+            locale,
             import,
             state: &state,
             prompt: &prompt,
@@ -631,11 +646,7 @@ impl SettingsModal {
         );
         if total > PAGE_SIZE {
             let (start, end) = (page * PAGE_SIZE + 1, ((page + 1) * PAGE_SIZE).min(total));
-            let range = b
-                .page_range
-                .replace("{start}", &start.to_string())
-                .replace("{end}", &end.to_string())
-                .replace("{total}", &total.to_string());
+            let range = affine_i18n::settings_backup_page_range(locale, &start, &end, &total);
             rows.push(
                 row(8.0)
                     .snapshot(ui::snap_id!("{PREFIX}.pagination"), Some(MODAL_ID))
@@ -652,7 +663,7 @@ impl SettingsModal {
                             .child(page_step_button(
                                 &mut ui,
                                 "previous",
-                                b.previous,
+                                Key::SettingsBackupPrevious.t(locale),
                                 busy || page == 0,
                                 &state,
                                 false,
@@ -660,7 +671,7 @@ impl SettingsModal {
                             .child(page_step_button(
                                 &mut ui,
                                 "next",
-                                b.next,
+                                Key::SettingsBackupNext.t(locale),
                                 busy || (page + 1) * PAGE_SIZE >= total,
                                 &state,
                                 true,
@@ -668,6 +679,10 @@ impl SettingsModal {
                     ),
             );
         }
-        vec![section(Some(b.section_title), rows, palette)]
+        vec![section(
+            Some(Key::SettingsBackupSectionTitle.t(locale)),
+            rows,
+            palette,
+        )]
     }
 }

@@ -4,11 +4,13 @@
 use std::rc::Rc;
 
 use affine_client::remote::{InvoiceInfo, InvoicePage, SubscriptionInfo};
+use affine_i18n::Key;
 use ui::prelude::FluentBuilder as _;
 use ui::{
     App, Div, ElementId, Entity, FontWeight, InteractiveElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::icons;
 
 use super::{
@@ -18,7 +20,6 @@ use super::{
         plan_name, provider_name, status,
     },
     controls::{FocusStops, focus_stop_named, section},
-    i18n::{BillingStrings, strings_for},
     notifications_page::{error_line, settings_error_text},
     pages::Page,
 };
@@ -207,28 +208,37 @@ pub(super) fn secondary_line(text: impl Into<SharedString>, palette: DesktopPale
 fn subscription_card(
     id: SharedString,
     sub: &SubscriptionInfo,
-    b: &BillingStrings,
+    locale: Locale,
     palette: DesktopPalette,
 ) -> Div {
-    let (status_text, tone) = status(&sub.status, b);
-    let mut terms = vec![interval_name(&sub.interval, b).to_owned()];
+    let (status_text, tone) = status(&sub.status, locale);
+    let mut terms = vec![interval_name(&sub.interval, locale).to_owned()];
     terms.extend(
         sub.provider
             .as_ref()
-            .map(|p| provider_name(p, b).to_owned()),
+            .map(|p| provider_name(p, locale).to_owned()),
     );
-    let mut dates = vec![b.started.replace("{date}", &format_day(sub.start_ms))];
+    let mut dates = vec![affine_i18n::cloud_billing_started(
+        locale,
+        &format_day(sub.start_ms),
+    )];
     if let Some(ms) = sub.canceled_ms {
-        dates.push(b.canceled.replace("{date}", &format_day(ms)));
+        dates.push(affine_i18n::cloud_billing_canceled(locale, &format_day(ms)));
     }
     if let Some(ms) = sub.next_bill_ms {
-        dates.push(b.renews.replace("{date}", &format_day(ms)));
+        dates.push(affine_i18n::cloud_billing_renews(locale, &format_day(ms)));
     } else if let Some(ms) = sub.end_ms {
-        dates.push(b.ends.replace("{date}", &format_day(ms)));
+        dates.push(affine_i18n::cloud_billing_ends(locale, &format_day(ms)));
     }
     card(id, palette)
-        .snapshot_text(ui::snap_id!("{} · {status_text}", plan_name(sub.plan, b)))
-        .child(secondary_line(b.current_plan, palette))
+        .snapshot_text(ui::snap_id!(
+            "{} · {status_text}",
+            plan_name(sub.plan, locale)
+        ))
+        .child(secondary_line(
+            Key::CloudBillingCurrentPlan.t(locale),
+            palette,
+        ))
         .child(
             div()
                 .flex()
@@ -239,7 +249,7 @@ fn subscription_card(
                         .text_size(px(16.0))
                         .line_height(px(24.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(plan_name(sub.plan, b)),
+                        .child(plan_name(sub.plan, locale)),
                 )
                 .child(tag(status_text, tone, palette)),
         )
@@ -287,7 +297,7 @@ impl SettingsModal {
     pub(super) fn billing_sections(
         &self,
         page: Page,
-        b: &'static BillingStrings,
+        locale: Locale,
         stops: &mut FocusStops,
         window: &mut Window,
         app: &mut App,
@@ -305,7 +315,7 @@ impl SettingsModal {
                 let view = BillingView::of(BillingEntry::of(entry, &key))
                     .map(|view| view.map(|data| (data.subscriptions, data.invoices)));
                 let target = (BillingTarget::Account, view_token, stale);
-                self.plan_and_history(target, view, b, stops, window, app)
+                self.plan_and_history(target, view, locale, stops, window, app)
             }
             Page::WorkspaceBilling => {
                 let Some(key) = shell.workspace_billing_key() else {
@@ -317,9 +327,9 @@ impl SettingsModal {
                     view.map(|data| (data.subscription.into_iter().collect(), data.invoices))
                 });
                 let target = (BillingTarget::Workspace, view_token, stale);
-                self.plan_and_history(target, view, b, stops, window, app)
+                self.plan_and_history(target, view, locale, stops, window, app)
             }
-            _ => self.license_sections(view_token, b, stops, window, app),
+            _ => self.license_sections(view_token, locale, stops, window, app),
         }
     }
 
@@ -329,7 +339,7 @@ impl SettingsModal {
         &self,
         (target, view_token, stale): (BillingTarget, u64, bool),
         view: Option<BillingView<(Vec<SubscriptionInfo>, InvoicePage)>>,
-        b: &'static BillingStrings,
+        locale: Locale,
         stops: &mut FocusStops,
         window: &mut Window,
         app: &mut App,
@@ -351,28 +361,32 @@ impl SettingsModal {
         }
         let Some(view) = view else {
             return vec![section(
-                Some(b.information),
-                [loading(prefix, b, palette)],
+                Some(Key::CloudBillingInformation.t(locale)),
+                [loading(prefix, locale, palette)],
                 palette,
             )];
         };
         let mut info = Vec::new();
         if let Some(error) = &view.error {
             let target = (target, view_token);
-            info.push(self.error_row(prefix, target, &view, error, b, stops, window, app));
+            info.push(self.error_row(prefix, target, &view, error, locale, stops, window, app));
         }
         let Some((page, (subscriptions, invoices))) = view.data else {
             if view.error.is_none() {
-                info.push(loading(prefix, b, palette));
+                info.push(loading(prefix, locale, palette));
             }
-            return vec![section(Some(b.information), info, palette)];
+            return vec![section(
+                Some(Key::CloudBillingInformation.t(locale)),
+                info,
+                palette,
+            )];
         };
         if subscriptions.is_empty() {
             info.push(
                 secondary_line(
                     match target {
-                        BillingTarget::Account => b.free_plan,
-                        _ => b.no_workspace_plan,
+                        BillingTarget::Account => Key::CloudBillingFreePlan.t(locale),
+                        _ => Key::CloudBillingNoWorkspacePlan.t(locale),
                     },
                     palette,
                 )
@@ -380,7 +394,12 @@ impl SettingsModal {
             );
         }
         info.extend(subscriptions.iter().enumerate().map(|(index, sub)| {
-            subscription_card(format!("{prefix}.plan.{index}").into(), sub, b, palette)
+            subscription_card(
+                format!("{prefix}.plan.{index}").into(),
+                sub,
+                locale,
+                palette,
+            )
         }));
         let history = self.history(
             prefix,
@@ -388,14 +407,14 @@ impl SettingsModal {
             page,
             &invoices,
             view.loading,
-            b,
+            locale,
             stops,
             window,
             app,
         );
         vec![
-            section(Some(b.information), info, palette),
-            section(Some(b.history), history, palette),
+            section(Some(Key::CloudBillingInformation.t(locale)), info, palette),
+            section(Some(Key::CloudBillingHistory.t(locale)), history, palette),
         ]
     }
 
@@ -405,13 +424,12 @@ impl SettingsModal {
         (target, view_token): (BillingTarget, u64),
         view: &BillingView<T>,
         error: &SettingsError,
-        b: &'static BillingStrings,
+        locale: Locale,
         stops: &mut FocusStops,
         window: &mut Window,
         app: &mut App,
     ) -> Div {
         let palette = self.palette;
-        let c = strings_for(&self.shell.read(app).state().display_language).cloud;
         let page = view.requested_page;
         let shell = self.shell.downgrade();
         div()
@@ -421,12 +439,12 @@ impl SettingsModal {
             .gap(px(10.0))
             .child(error_line(
                 ui::snap_id!("{prefix}.error"),
-                settings_error_text(error, c),
+                settings_error_text(error, locale),
                 palette,
             ))
             .child(page_button(
                 format!("{prefix}.retry").into(),
-                b.retry,
+                Key::CloudBillingRetry.t(locale),
                 None,
                 view.loading,
                 palette,
@@ -449,7 +467,7 @@ impl SettingsModal {
         page: u32,
         invoices: &InvoicePage,
         loading: bool,
-        b: &'static BillingStrings,
+        locale: Locale,
         stops: &mut FocusStops,
         window: &mut Window,
         app: &mut App,
@@ -457,7 +475,7 @@ impl SettingsModal {
         let palette = self.palette;
         if page == 0 && invoices.total_count == 0 {
             return vec![
-                secondary_line(b.no_invoices, palette)
+                secondary_line(Key::CloudBillingNoInvoices.t(locale), palette)
                     .snapshot(ui::snap_id!("{prefix}.no_invoices"), Some(MODAL_ID)),
             ];
         }
@@ -467,7 +485,9 @@ impl SettingsModal {
             .items
             .iter()
             .enumerate()
-            .map(|(index, invoice)| self.invoice_row(prefix, index, invoice, b, stops, window, app))
+            .map(|(index, invoice)| {
+                self.invoice_row(prefix, index, invoice, locale, stops, window, app)
+            })
             .collect();
         // A page past the first keeps its page buttons, also when the history shrank.
         if page > 0 || invoices.total_count > INVOICE_PAGE_SIZE {
@@ -478,16 +498,13 @@ impl SettingsModal {
                 INVOICE_PAGE_SIZE,
             )
             .map(|(start, end)| {
-                b.page_range
-                    .replace("{start}", &start.to_string())
-                    .replace("{end}", &end.to_string())
-                    .replace("{total}", &invoices.total_count.to_string())
+                affine_i18n::cloud_billing_page_range(locale, &start, &end, &invoices.total_count)
             });
             let has_next = (page + 1).saturating_mul(INVOICE_PAGE_SIZE) < invoices.total_count;
             let (prev_shell, next_shell) = (self.shell.downgrade(), self.shell.downgrade());
             let previous = page_button(
                 format!("{prefix}.previous").into(),
-                b.previous,
+                Key::CloudBillingPrevious.t(locale),
                 None,
                 loading || page == 0,
                 palette,
@@ -502,7 +519,7 @@ impl SettingsModal {
             );
             let next = page_button(
                 format!("{prefix}.next").into(),
-                b.next,
+                Key::CloudBillingNext.t(locale),
                 None,
                 loading || !has_next,
                 palette,
@@ -540,7 +557,7 @@ impl SettingsModal {
         prefix: &'static str,
         index: usize,
         invoice: &InvoiceInfo,
-        b: &'static BillingStrings,
+        locale: Locale,
         stops: &mut FocusStops,
         window: &mut Window,
         app: &mut App,
@@ -548,13 +565,13 @@ impl SettingsModal {
         let palette = self.palette;
         let summary = format!(
             "{} · {}",
-            invoice_status(&invoice.status, b),
+            invoice_status(&invoice.status, locale),
             format_amount(invoice.amount_cents, &invoice.currency)
         );
         let link = invoice_link(invoice.link.as_deref()).map(|url| {
             page_button(
                 format!("{prefix}.invoice.{index}.open").into(),
-                b.view_invoice,
+                Key::CloudBillingViewInvoice.t(locale),
                 Some(&icons::OPEN_IN_NEW),
                 false,
                 palette,
@@ -569,7 +586,7 @@ impl SettingsModal {
                 .text_size(px(13.0))
                 .line_height(px(20.0))
                 .text_color(palette.danger)
-                .child(b.payment_failed)
+                .child(Key::CloudBillingPaymentFailed.t(locale))
         });
         div()
             .snapshot(ui::snap_id!("{prefix}.invoice.{index}"), Some(MODAL_ID))
@@ -596,6 +613,7 @@ impl SettingsModal {
     }
 }
 
-pub(super) fn loading(prefix: &'static str, b: &BillingStrings, palette: DesktopPalette) -> Div {
-    secondary_line(b.loading, palette).snapshot(ui::snap_id!("{prefix}.loading"), Some(MODAL_ID))
+pub(super) fn loading(prefix: &'static str, locale: Locale, palette: DesktopPalette) -> Div {
+    secondary_line(Key::CloudBillingLoading.t(locale), palette)
+        .snapshot(ui::snap_id!("{prefix}.loading"), Some(MODAL_ID))
 }

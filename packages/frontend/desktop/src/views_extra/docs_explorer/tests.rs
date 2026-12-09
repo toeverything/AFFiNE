@@ -1152,6 +1152,8 @@ mod tags_overview {
 #[cfg(test)]
 mod menu_popups {
     use super::*;
+    use affine_i18n::Key;
+    use ui_i18n::Locale;
 
     #[test]
     fn explorer_popups_open_below_their_buttons_inside_the_viewport() {
@@ -1418,7 +1420,7 @@ mod menu_popups {
         if let Some(ref dir) = shot_dir {
             std::fs::create_dir_all(dir).expect("create overview menu shot dir");
         }
-        let t = crate::i18n::workbench("en");
+        let locale = Locale::En;
         let shell = ExplorerShell::open(
             1280,
             800,
@@ -1451,7 +1453,10 @@ mod menu_popups {
                 .text
                 .clone()
         });
-        assert_eq!(fav_text.as_deref(), Some(t.add_to_favourites));
+        assert_eq!(
+            fav_text.as_deref(),
+            Some(Key::ShellWorkbenchAddToFavourites.t(locale))
+        );
         let col_items = [
             "desktop.explorer.overview.menu.favorite",
             "desktop.explorer.overview.menu.new_page",
@@ -1521,7 +1526,10 @@ mod menu_popups {
                 .text
                 .clone()
         });
-        assert_eq!(fav_text_after.as_deref(), Some(t.remove_from_favourites));
+        assert_eq!(
+            fav_text_after.as_deref(),
+            Some(Key::ShellWorkbenchRemoveFromFavourites.t(locale))
+        );
         let (_, _, fav_color) = inspect_icon(&shell, "desktop.explorer.overview.menu.favorite")
             .expect("favorited icon");
         assert_eq!(fav_color, palette.accent);

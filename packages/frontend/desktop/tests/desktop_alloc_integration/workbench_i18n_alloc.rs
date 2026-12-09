@@ -1,13 +1,10 @@
-//! Zero-allocation static i18n lookup and 1,000-switch non-leak verification.
+//! Zero-allocation catalog lookup and 1,000-switch non-leak verification.
 
 use affine_desktop::{
-    DesktopAppState, QuickCommandId,
-    i18n::{
-        Locale, export_menu, export_menu_for, extract_password_link_label, parse_legal_message,
-        qa_state, quick_command_label, sign_in, sign_in_for, workbench, workbench_for,
-    },
-    quick_search::QuickSearchState,
+    DesktopAppState, QuickCommandId, locale_format, quick_search::QuickSearchState,
 };
+use affine_i18n::Key;
+use ui_i18n::Locale;
 use ui_tokens::ThemeMode;
 
 fn measure_allocs<R>(f: impl FnOnce() -> R) -> (usize, usize, R) {
@@ -16,70 +13,56 @@ fn measure_allocs<R>(f: impl FnOnce() -> R) -> (usize, usize, R) {
 }
 
 #[test]
-fn fixed_workbench_lookups_perform_zero_heap_allocations() {
+fn catalog_lookups_perform_zero_heap_allocations_after_the_first_lookup_of_a_locale() {
     let tags = [
         "en", "en-US", "zh-Hans", "zh_CN", "zh-TW", "zh-Hant", "ja", "ko", "de", "fr", "es",
         "es-AR", "pt-BR", "pt-PT", "ru", "unknown",
     ];
-    // Warm up nothing; pure static match tables need zero initialization.
+    // The first lookup in a locale splits its text pools into one table.
+    for tag in tags {
+        let _ = Key::ShellWorkbenchAllDocs.t(Locale::parse(tag));
+    }
     let (allocs, deallocs, _) = measure_allocs(|| {
         for _ in 0..200 {
             for tag in tags {
                 let locale = Locale::parse(tag);
-                let strings = workbench(tag);
-                let via_enum = workbench_for(locale);
-                assert!(std::ptr::eq(strings, via_enum));
-                assert!(!strings.all_docs.is_empty());
-                assert!(!strings.trash.is_empty());
-                assert!(!strings.share.is_empty());
-                let _ = quick_command_label(locale, QuickCommandId::ToggleSidebar);
-                let _ = qa_state(locale, true);
-                let _ = qa_state(locale, false);
-                let si = sign_in(tag);
-                let si_enum = sign_in_for(locale);
-                assert!(std::ptr::eq(si, si_enum));
-                assert!(!si.sign_in_title.is_empty());
-                assert!(!si.email_continue.is_empty());
-                assert!(!si.code_continue.is_empty());
-                assert!(!si.server_connect.is_empty());
-                let legal = parse_legal_message(si.legal_message);
+                assert!(!Key::ShellWorkbenchAllDocs.t(locale).is_empty());
+                assert!(!Key::ShellWorkbenchTrash.t(locale).is_empty());
+                assert!(!Key::ShellWorkbenchShare.t(locale).is_empty());
+                let _ = locale_format::quick_command_label(locale, QuickCommandId::ToggleSidebar);
+                let _ = locale_format::qa_state(locale, true);
+                let _ = locale_format::qa_state(locale, false);
+                assert!(!Key::CloudSignInSignInTitle.t(locale).is_empty());
+                assert!(!Key::CloudSignInEmailContinue.t(locale).is_empty());
+                let legal =
+                    locale_format::parse_legal_message(Key::CloudSignInLegalMessage.t(locale));
                 assert!(!legal.terms.is_empty());
                 assert!(!legal.privacy.is_empty());
-                assert!(!extract_password_link_label(si.code_password_link).is_empty());
-                let em = export_menu(tag);
-                let em_enum = export_menu_for(locale);
-                assert!(std::ptr::eq(em, em_enum));
-                assert!(!em.share.is_empty());
-                assert!(!em.export.is_empty());
-                assert!(!em.export_to_html.is_empty());
-                assert!(!em.export_to_markdown.is_empty());
-                assert!(!em.copy_as_markdown.is_empty());
-                assert!(!em.export_to_snapshot.is_empty());
-                assert!(!em.print.is_empty());
-                assert!(!em.share_via_export_desc.is_empty());
-                assert!(!em.share_via_print_desc.is_empty());
-                assert!(!em.export_failed.is_empty());
+                assert!(
+                    !locale_format::extract_password_link_label(
+                        Key::CloudSignInCodePasswordLink.t(locale)
+                    )
+                    .is_empty()
+                );
+                assert!(!Key::DocExportExportToHtml.t(locale).is_empty());
+                assert!(!Key::DocExportExportFailed.t(locale).is_empty());
             }
         }
     });
     assert_eq!(
         allocs, 0,
-        "expected 0 heap allocations during static i18n lookup"
+        "expected 0 heap allocations during catalog lookups"
     );
     assert_eq!(
         deallocs, 0,
-        "expected 0 heap deallocations during static i18n lookup"
+        "expected 0 heap deallocations during catalog lookups"
     );
 }
 
 #[test]
-fn thousand_language_switches_preserve_static_pointers_and_do_not_leak() {
+fn thousand_language_switches_do_not_leak() {
     let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-06");
     let mut qs = QuickSearchState::default();
-    let en_ptr = workbench("en") as *const _;
-    let zh_ptr = workbench("zh-Hans") as *const _;
-    assert_ne!(en_ptr, zh_ptr);
-
     let sequence = ["zh-Hans", "ja", "de", "ru", "pt-BR", "en"];
     let mut net_live_after_warmup: Option<isize> = None;
 
@@ -88,16 +71,13 @@ fn thousand_language_switches_preserve_static_pointers_and_do_not_leak() {
         let (allocs, deallocs, ()) = measure_allocs(|| {
             state.display_language.clear();
             state.display_language.push_str(lang);
-            let t = workbench(&state.display_language);
-            let _ = t.all_docs;
-            let _ = t.favorites;
-            let _ = t.trash;
-            let _ = quick_command_label(
-                Locale::parse(&state.display_language),
-                QuickCommandId::NewPage,
-            );
-            let _ = sign_in(&state.display_language).sign_in_title;
-            let _ = export_menu(&state.display_language).export_to_html;
+            let locale = state.locale();
+            let _ = Key::ShellWorkbenchAllDocs.t(locale);
+            let _ = Key::ShellWorkbenchFavorites.t(locale);
+            let _ = Key::ShellWorkbenchTrash.t(locale);
+            let _ = locale_format::quick_command_label(locale, QuickCommandId::NewPage);
+            let _ = Key::CloudSignInSignInTitle.t(locale);
+            let _ = Key::DocExportExportToHtml.t(locale);
             qs.set_query("");
         });
         let delta = allocs as isize - deallocs as isize;
@@ -110,18 +90,10 @@ fn thousand_language_switches_preserve_static_pointers_and_do_not_leak() {
             );
         }
     }
-
     assert_eq!(
-        workbench(&state.display_language) as *const _,
-        workbench("ru") as *const _
+        state.locale(),
+        Locale::parse(sequence[999 % sequence.len()])
     );
-    state.display_language = "en".to_owned();
-    assert_eq!(workbench(&state.display_language) as *const _, en_ptr);
-    assert!(std::ptr::eq(sign_in("zh_CN"), sign_in_for(Locale::ZhHans)));
-    assert!(std::ptr::eq(
-        export_menu("zh_CN"),
-        export_menu_for(Locale::ZhHans)
-    ));
 }
 
 #[test]
@@ -146,8 +118,6 @@ fn preferences_json_reloads_saved_display_language() {
         state.bind_prefs_path(prefs.clone());
         assert_eq!(state.display_language, expected, "raw={raw}");
     }
-    assert_eq!(Locale::parse("zh_CN"), Locale::ZhHans);
-    assert!(std::ptr::eq(workbench("zh_CN"), workbench("zh-Hans")));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

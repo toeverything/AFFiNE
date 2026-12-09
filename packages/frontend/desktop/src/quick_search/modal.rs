@@ -4,6 +4,7 @@ use std::{
     rc::Rc,
 };
 
+use affine_i18n::Key;
 use blocksuite_editor::{
     database::format_database_created_time,
     inline_input::{Utf16ImeBuffer, utf16_to_byte},
@@ -20,7 +21,6 @@ use crate::{
     COLLECTION_ICON_SVG, DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG,
     JOURNAL_ICON_SVG, PLUS_ICON_SVG, SETTINGS_ICON_SVG, SIDEBAR_TOGGLE_SVG, TAG_ICON_SVG,
     doc_store::DesktopDocStore,
-    i18n::{Locale, create_new_doc_as, tag_singular, workbench},
     rgba_to_hsla,
     workbench::{DesktopShellView, search_input_handler},
 };
@@ -62,8 +62,7 @@ struct QuickSearchModal {
 impl RenderOnce for QuickSearchModal {
     fn render(self, window: &mut Window, app: &mut App) -> impl IntoElement {
         let state = self.shell.read(app).state();
-        let locale = Locale::parse(&state.display_language);
-        let t = workbench(&state.display_language);
+        let locale = state.locale();
         let qs = &state.quick_search;
         qs.set_sidebar_open(state.sidebar.open);
         let store = &state.store;
@@ -119,7 +118,7 @@ impl RenderOnce for QuickSearchModal {
                         .text_size(px(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(palette.text_muted)
-                        .child(item.localized_group_for_query(t, locale, has_query))
+                        .child(item.localized_group_for_query(locale, has_query))
                         .into_any_element(),
                 ));
             }
@@ -138,7 +137,12 @@ impl RenderOnce for QuickSearchModal {
                     hashed_id("quick-search-document", doc_id),
                     ui::snap_id!("desktop.qs.doc.{doc_id}"),
                     Leading::Svg(doc_mode_icon(*is_edgeless, *is_journal)),
-                    if title.is_empty() { t.untitled } else { title }.to_owned(),
+                    if title.is_empty() {
+                        Key::ShellWorkbenchUntitled.t(locale)
+                    } else {
+                        title
+                    }
+                    .to_owned(),
                     if query.is_empty() {
                         String::new()
                     } else {
@@ -161,7 +165,12 @@ impl RenderOnce for QuickSearchModal {
                     hashed_id("quick-search-block", (&hit.doc_id, &hit.block_id)),
                     ui::snap_id!("desktop.qs.block.{}.{}", hit.doc_id, hit.block_id),
                     Leading::Svg(doc_mode_icon(*is_edgeless, *is_journal)),
-                    if title.is_empty() { t.untitled } else { title }.to_owned(),
+                    if title.is_empty() {
+                        Key::ShellWorkbenchUntitled.t(locale)
+                    } else {
+                        title
+                    }
+                    .to_owned(),
                     String::new(),
                     RowTrailing::Timestamp(updated_time(*updated_at_ms)),
                 ),
@@ -189,7 +198,11 @@ impl RenderOnce for QuickSearchModal {
                     let create_mode =
                         matches!(cmd, QuickCommandId::NewPage | QuickCommandId::NewEdgeless);
                     let title = if create_mode && has_query {
-                        create_new_doc_as(locale, query, matches!(cmd, QuickCommandId::NewEdgeless))
+                        crate::locale_format::create_new_doc_as(
+                            locale,
+                            query,
+                            matches!(cmd, QuickCommandId::NewEdgeless),
+                        )
                     } else {
                         cmd.label_for_sidebar(locale, state.sidebar.open).into()
                     };
@@ -333,7 +346,7 @@ impl RenderOnce for QuickSearchModal {
                     .px(px(12.0))
                     .text_size(px(14.0))
                     .text_color(palette.text_secondary)
-                    .child(t.qs_no_matches)
+                    .child(Key::ShellWorkbenchQsNoMatches.t(locale))
                     .into_any_element(),
             ));
         }
@@ -396,7 +409,7 @@ impl RenderOnce for QuickSearchModal {
                             .flex_shrink(0.0)
                             .text_color(palette.text_secondary),
                     )
-                    .child(tag_singular(locale))
+                    .child(Key::ShellLabelsTagSingular.t(locale))
             }))
             .child(
                 div()
@@ -414,9 +427,9 @@ impl RenderOnce for QuickSearchModal {
                             .text_size(px(18.0))
                             .line_height(px(28.0))
                             .child(if tag_filter_mode {
-                                t.qs_filter_tag_placeholder
+                                Key::ShellWorkbenchQsFilterTagPlaceholder.t(locale)
                             } else {
-                                t.qs_placeholder
+                                Key::ShellWorkbenchQsPlaceholder.t(locale)
                             })
                     }))
                     .child(search_input_handler(

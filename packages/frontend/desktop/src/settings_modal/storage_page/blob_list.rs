@@ -2,10 +2,12 @@
 
 use std::rc::Rc;
 
+use affine_i18n::Key;
 use ui::{
     App, Div, ElementId, Entity, FontWeight, InteractiveElement, MouseButton, ParentElement,
     SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use ui_i18n::Locale;
 use ui_tokens::icons;
 
 use super::{
@@ -21,7 +23,6 @@ use crate::{
     settings_modal::{
         MODAL_ID, SettingsModal,
         controls::{FocusStop, FocusStops, focus_stop_named, section},
-        i18n::{StorageStrings, strings_for},
         navigation::action,
     },
 };
@@ -57,11 +58,8 @@ impl BlobPrompt {
 const PREVIOUS: &str = "desktop.settings.storage.unused_blobs.previous";
 const NEXT: &str = "desktop.settings.storage.unused_blobs.next";
 
-pub(super) fn unused_blobs_section_title(
-    t: &StorageStrings,
-    blocked: bool,
-) -> Option<&'static str> {
-    blocked.then_some(t.unused_blobs)
+pub(super) fn unused_blobs_section_title(locale: Locale, blocked: bool) -> Option<&'static str> {
+    blocked.then_some(Key::SettingsStorageUnusedBlobs.t(locale))
 }
 
 /// A focusable button whose ID the caller makes, for the rows of the list.
@@ -115,14 +113,14 @@ impl SettingsModal {
     ) -> Option<Div> {
         let palette = self.palette;
         let shell = self.shell.read(app);
-        let t = strings_for(&shell.state().display_language).storage;
+        let locale = shell.state().locale();
         let owner = shell.blob_owner()?;
         // A server that cannot manage the files of its workspaces gets no section.
         if owner == BlobOwner::Cloud && shell.collab_runtime.blob_management.is_none() {
             return None;
         }
-        let list_blocker = shell.blob_list_blocker(t, &owner);
-        let delete_blocker = shell.blob_delete_blocker(t, &owner);
+        let list_blocker = shell.blob_list_blocker(locale, &owner);
+        let delete_blocker = shell.blob_delete_blocker(locale, &owner);
         let state = window.use_keyed_state(STATE, app, |_, _| UnusedBlobs::default());
         if list_blocker.is_some() {
             state.update(app, |blobs, _| {
@@ -136,7 +134,7 @@ impl SettingsModal {
             blobs.owner.as_ref() != Some(&owner) && !blobs.loading
         };
         if stale && list_blocker.is_none() {
-            reload(t, &state, &self.shell, owner.clone(), window, app);
+            reload(locale, &state, &self.shell, owner.clone(), window, app);
         }
         let blobs = state.read(app);
         let count = blobs.blobs.len();
@@ -152,13 +150,16 @@ impl SettingsModal {
                 .line_height(px(22.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(palette.text_secondary)
-                .child(format!("{} ({count})", t.unused_blobs))
+                .child(format!(
+                    "{} ({count})",
+                    Key::SettingsStorageUnusedBlobs.t(locale)
+                ))
         } else {
             let mut header = div().flex().flex_wrap().items_center().gap(px(8.0)).child(
                 div()
                     .flex_1()
                     .font_weight(FontWeight::MEDIUM)
-                    .child(t.selected.replace("{n}", &selected.to_string())),
+                    .child(affine_i18n::settings_storage_selected(locale, &selected)),
             );
             if selected < count {
                 let select_state = state.clone();
@@ -175,7 +176,7 @@ impl SettingsModal {
                     .h(px(28.0))
                     .px(px(10.0))
                     .bg(palette.accent_soft)
-                    .child(t.select_all.replace("{n}", &count.to_string())),
+                    .child(affine_i18n::settings_storage_select_all(locale, &count)),
                 );
             }
             let delete_state = state.clone();
@@ -186,7 +187,10 @@ impl SettingsModal {
             header.child(
                 action(DELETE, palette, stops, window, app, move |window, app| {
                     if allowed
-                        && shell.read(app).blob_delete_blocker(t, &expected).is_none()
+                        && shell
+                            .read(app)
+                            .blob_delete_blocker(locale, &expected)
+                            .is_none()
                         && !shell.read(app).is_workspace_readonly()
                     {
                         let opener = window.focused(app);
@@ -206,11 +210,15 @@ impl SettingsModal {
                 .text_color(palette.danger)
                 .border_color(palette.border)
                 .opacity(if allowed { 1.0 } else { 0.5 })
-                .child(if deleting { t.deleting } else { t.delete }),
+                .child(if deleting {
+                    Key::SettingsStorageDeleting.t(locale)
+                } else {
+                    Key::SettingsStorageDelete.t(locale)
+                }),
             )
         };
         // A blocked list has no count to show, so keep the plain section title there only.
-        let section_title = unused_blobs_section_title(t, list_blocker.is_some());
+        let section_title = unused_blobs_section_title(locale, list_blocker.is_some());
         if list_blocker.is_none() {
             rows.push(header.min_h(px(28.0)));
         }
@@ -222,7 +230,7 @@ impl SettingsModal {
                     .snapshot_text(reason),
             );
         } else if loading && count == 0 {
-            rows.push(self.blob_note(t.checking, false));
+            rows.push(self.blob_note(Key::SettingsStorageChecking.t(locale), false));
         } else if let Some(error) = error {
             let retry_state = state.clone();
             let retry_shell = self.shell.clone();
@@ -242,7 +250,7 @@ impl SettingsModal {
                     .child(
                         action(RETRY, palette, stops, window, app, move |window, app| {
                             reload(
-                                t,
+                                locale,
                                 &retry_state,
                                 &retry_shell,
                                 retry_owner.clone(),
@@ -253,13 +261,13 @@ impl SettingsModal {
                         .h(px(28.0))
                         .px(px(10.0))
                         .bg(palette.accent_soft)
-                        .child(t.retry),
+                        .child(Key::SettingsStorageRetry.t(locale)),
                     ),
             );
         } else if count == 0 {
-            rows.push(self.blob_note(t.empty, false));
+            rows.push(self.blob_note(Key::SettingsStorageEmpty.t(locale), false));
         } else {
-            rows.push(self.blob_rows(t, &state, stops, window, app));
+            rows.push(self.blob_rows(locale, &state, stops, window, app));
         }
 
         if selected > 0
@@ -297,7 +305,7 @@ impl SettingsModal {
 
     fn blob_rows(
         &self,
-        t: &'static StorageStrings,
+        locale: Locale,
         state: &Entity<UnusedBlobs>,
         stops: &mut FocusStops,
         window: &mut Window,
@@ -457,7 +465,7 @@ impl SettingsModal {
                         .h(px(28.0))
                         .px(px(10.0))
                         .opacity(if page == 0 { 0.5 } else { 1.0 })
-                        .child(t.previous),
+                        .child(Key::SettingsStoragePrevious.t(locale)),
                     )
                     .child(
                         div()
@@ -475,7 +483,7 @@ impl SettingsModal {
                         .h(px(28.0))
                         .px(px(10.0))
                         .opacity(if page + 1 == pages { 0.5 } else { 1.0 })
-                        .child(t.next),
+                        .child(Key::SettingsStorageNext.t(locale)),
                     ),
             );
         }
@@ -501,9 +509,9 @@ impl SettingsModal {
         }
         let language = view.state().display_language.clone();
         let theme = view.state().theme;
-        let t = strings_for(&language).storage;
+        let locale = Locale::parse(&language);
         let writable =
-            !view.is_workspace_readonly() && view.blob_delete_blocker(t, &owner).is_none();
+            !view.is_workspace_readonly() && view.blob_delete_blocker(locale, &owner).is_none();
         let prompt = BlobPrompt::keyed(window, app);
         if let Some(focus) = prompt.update(app, |prompt, _| {
             std::mem::take(&mut prompt.initial).then(|| prompt.buttons.initial(writable).clone())
@@ -530,10 +538,10 @@ impl SettingsModal {
             let permitted = blobs.confirming
                 && blobs.owner.as_ref() == Some(&owner)
                 && !view.is_workspace_readonly()
-                && view.blob_delete_blocker(t, &owner).is_none();
+                && view.blob_delete_blocker(locale, &owner).is_none();
             accept_dismiss(window, app);
             if permitted {
-                delete_selected(t, &state, &shell, window, app);
+                delete_selected(locale, &state, &shell, window, app);
             }
         });
         let buttons = prompt.read(app).buttons.clone();
@@ -551,9 +559,9 @@ impl SettingsModal {
                 body: ui::snap_id!("{CONFIRM}.body"),
                 description: ui::snap_id!("{CONFIRM}.description"),
             },
-            title: t.delete_title.replace("{n}", &selected.to_string()).into(),
-            description: t.delete_warning.into(),
-            confirm_label: t.delete,
+            title: affine_i18n::settings_storage_delete_title(locale, &selected).into(),
+            description: Key::SettingsStorageDeleteWarning.t(locale).into(),
+            confirm_label: Key::SettingsStorageDelete.t(locale),
             language: &language,
             writable,
             focus: &data.buttons,

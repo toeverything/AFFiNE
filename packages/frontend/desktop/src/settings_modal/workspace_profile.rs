@@ -2,15 +2,16 @@
 
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
+use affine_i18n::Key;
 use ui::{
     App, Div, Entity, FontWeight, InteractiveElement, ParentElement, Styled, WeakEntity, Window,
     div, px,
 };
+use ui_i18n::Locale;
 
 use super::{
     MODAL_ID, SettingsModal,
     controls::{FocusStop, FocusStops, focus_stop},
-    i18n::SettingsStrings,
     navigation::{action, focused_action},
     text_input::{SettingsTextInput, keyed_input},
 };
@@ -298,7 +299,7 @@ enum RenameFeedback {
 impl SettingsModal {
     pub(super) fn workspace_profile(
         &self,
-        t: &SettingsStrings,
+        locale: Locale,
         stops: &mut FocusStops,
         window: &mut Window,
         app: &mut App,
@@ -341,8 +342,11 @@ impl SettingsModal {
                     });
                 })
                 .snapshot_text(
-                    crate::i18n::collab_surfaces(&self.shell.read(app).state().display_language)
-                        .change_workspace_avatar,
+                    Key::CollabSurfacesChangeWorkspaceAvatar.t(self
+                        .shell
+                        .read(app)
+                        .state()
+                        .locale()),
                 )
                 .child(portrait),
             )
@@ -355,7 +359,7 @@ impl SettingsModal {
             .items_center()
             .gap(px(16.0))
             .child(toggle)
-            .child(self.workspace_name(&workspace, can_edit, t, stops, window, app));
+            .child(self.workspace_name(&workspace, can_edit, locale, stops, window, app));
         let mut container = div().flex().flex_col().gap(px(8.0)).child(profile);
         if picker_open {
             let mut options = div().flex().flex_wrap().gap(px(6.0));
@@ -494,7 +498,7 @@ impl SettingsModal {
                     )
                     .px(px(8.0))
                     .h(px(30.0))
-                    .child(t.cancel),
+                    .child(Key::SettingsGeneralCancel.t(locale)),
                 ),
             );
         }
@@ -505,7 +509,7 @@ impl SettingsModal {
         &self,
         workspace: &DesktopWorkspace,
         can_edit: bool,
-        t: &SettingsStrings,
+        locale: Locale,
         stops: &mut FocusStops,
         window: &mut Window,
         app: &mut App,
@@ -561,7 +565,7 @@ impl SettingsModal {
             (NAME, ui::hash(&workspace.id)),
             ui::snap_id!("{NAME}"),
             &workspace.name,
-            t.workspace_name_placeholder,
+            Key::SettingsGeneralWorkspaceNamePlaceholder.t(locale),
             !can_edit,
             self.palette,
             Some(Rc::new(move |_, _, app| {
@@ -603,15 +607,20 @@ impl SettingsModal {
                 .h(px(32.0))
                 .px(px(12.0))
                 .bg(self.palette.accent_soft)
-                .child(t.save),
+                .child(Key::SettingsGeneralSave.t(locale)),
             );
         }
         let palette = self.palette;
-        let copy = crate::i18n::collab_surfaces(&self.shell.read(app).state().display_language);
         let notice = feedback.read(app).map(|feedback| {
             let (text, color) = match feedback {
-                RenameFeedback::Saved => (copy.workspace_name_saved, palette.text_secondary),
-                RenameFeedback::Failed => (copy.workspace_name_save_failed, palette.danger),
+                RenameFeedback::Saved => (
+                    Key::CollabSurfacesWorkspaceNameSaved.t(locale),
+                    palette.text_secondary,
+                ),
+                RenameFeedback::Failed => (
+                    Key::CollabSurfacesWorkspaceNameSaveFailed.t(locale),
+                    palette.danger,
+                ),
             };
             div()
                 .snapshot(
@@ -633,7 +642,7 @@ impl SettingsModal {
                 div()
                     .text_size(px(12.0))
                     .text_color(palette.text_secondary)
-                    .child(t.workspace_name),
+                    .child(Key::SettingsGeneralWorkspaceName.t(locale)),
             )
             .child(line)
             .children(notice)

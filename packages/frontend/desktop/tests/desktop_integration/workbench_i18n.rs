@@ -1,13 +1,13 @@
 //! Headless workbench verification for EN -> zh-Hans -> EN live i18n switching and visual parity.
 
-use affine_desktop::{
-    DesktopAppState, DesktopRoute, DesktopShellView, i18n::workbench, register_desktop_fonts,
-};
+use affine_desktop::{DesktopAppState, DesktopRoute, DesktopShellView, register_desktop_fonts};
+use affine_i18n::Key;
 use anyhow::{Context as _, Result};
 use ui::{
     AppContext, Application, ApplicationHandle, Bounds, HeadlessPlatform, HeadlessWindow,
     SnapshotRect, WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
+use ui_i18n::Locale;
 use ui_tokens::ThemeMode;
 
 struct WorkbenchHost {
@@ -101,8 +101,8 @@ impl WorkbenchHost {
                     .store
                     .get_doc(id)
                     .map_or_else(String::new, |doc| doc.meta.title.clone()),
-                DesktopRoute::AllDocs => workbench(&shell.state().display_language)
-                    .all_docs_header
+                DesktopRoute::AllDocs => Key::ShellWorkbenchAllDocsHeader
+                    .t(shell.state().locale())
                     .to_owned(),
                 _ => String::new(),
             })
@@ -154,29 +154,69 @@ impl WorkbenchHost {
 #[test]
 fn en_to_zh_hans_to_en_updates_workbench_same_frame_and_restores_layout() -> Result<()> {
     let host = WorkbenchHost::open(ThemeMode::Light, "en")?;
-    let en = workbench("en");
-    let zh = workbench("zh-Hans");
+    let en = Locale::En;
+    let zh = Locale::ZhHans;
 
     let doc_title_before = host.route_title(DesktopRoute::Doc("doc-arch".into()))?;
     let doc_body_before = host.doc_body_text("doc-arch")?;
     assert!(!doc_title_before.is_empty());
 
     let keys = [
-        ("desktop.sidebar.quick_search", en.search, zh.search),
-        ("desktop.sidebar.all_docs", en.all_docs, zh.all_docs),
-        ("desktop.sidebar.journals", en.journals, zh.journals),
-        ("desktop.sidebar.settings", en.settings, zh.settings),
-        ("desktop.sidebar.sec.favorites", en.favorites, zh.favorites),
-        ("desktop.sidebar.sec.folders", en.organize, zh.organize),
+        (
+            "desktop.sidebar.quick_search",
+            Key::ShellWorkbenchSearch.t(en),
+            Key::ShellWorkbenchSearch.t(zh),
+        ),
+        (
+            "desktop.sidebar.all_docs",
+            Key::ShellWorkbenchAllDocs.t(en),
+            Key::ShellWorkbenchAllDocs.t(zh),
+        ),
+        (
+            "desktop.sidebar.journals",
+            Key::ShellWorkbenchJournals.t(en),
+            Key::ShellWorkbenchJournals.t(zh),
+        ),
+        (
+            "desktop.sidebar.settings",
+            Key::ShellWorkbenchSettings.t(en),
+            Key::ShellWorkbenchSettings.t(zh),
+        ),
+        (
+            "desktop.sidebar.sec.favorites",
+            Key::ShellWorkbenchFavorites.t(en),
+            Key::ShellWorkbenchFavorites.t(zh),
+        ),
+        (
+            "desktop.sidebar.sec.folders",
+            Key::ShellWorkbenchOrganize.t(en),
+            Key::ShellWorkbenchOrganize.t(zh),
+        ),
         (
             "desktop.sidebar.sec.collections",
-            en.collections,
-            zh.collections,
+            Key::ShellWorkbenchCollections.t(en),
+            Key::ShellWorkbenchCollections.t(zh),
         ),
-        ("desktop.sidebar.sec.tags", en.tags, zh.tags),
-        ("desktop.sidebar.sec.others", en.others, zh.others),
-        ("desktop.sidebar.trash", en.trash, zh.trash),
-        ("desktop.topbar.share", en.share, zh.share),
+        (
+            "desktop.sidebar.sec.tags",
+            Key::ShellWorkbenchTags.t(en),
+            Key::ShellWorkbenchTags.t(zh),
+        ),
+        (
+            "desktop.sidebar.sec.others",
+            Key::ShellWorkbenchOthers.t(en),
+            Key::ShellWorkbenchOthers.t(zh),
+        ),
+        (
+            "desktop.sidebar.trash",
+            Key::ShellWorkbenchTrash.t(en),
+            Key::ShellWorkbenchTrash.t(zh),
+        ),
+        (
+            "desktop.topbar.share",
+            Key::ShellWorkbenchShare.t(en),
+            Key::ShellWorkbenchShare.t(zh),
+        ),
     ];
 
     let mut initial_bounds = Vec::new();
@@ -217,7 +257,7 @@ fn en_to_zh_hans_to_en_updates_workbench_same_frame_and_restores_layout() -> Res
     })?;
     assert_eq!(
         host.snap_text("desktop.explorer.new_doc")?.as_deref(),
-        Some(zh.new_doc)
+        Some(Key::ShellWorkbenchNewDoc.t(zh))
     );
     assert!(host.snap_bounds("desktop.explorer.nav.docs").is_ok());
 

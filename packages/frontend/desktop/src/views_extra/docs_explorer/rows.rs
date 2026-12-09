@@ -1,11 +1,13 @@
 use std::rc::Rc;
 
+use affine_i18n::Key;
 use affine_store::directory::DocMode;
 use ui::{
     AnyElement, App, BoxShadow, Div, FontWeight, InteractiveElement, IntoElement, MouseButton,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, div, hsla,
     prelude::FluentBuilder as _, px, svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::{ThemeMode, icons};
 
 use super::{
@@ -29,7 +31,7 @@ pub(super) fn doc_row(
     (grid, writable, can_split): (bool, bool, bool),
     cached: &CachedExplorerOrder,
     prefs: &DisplayPreference,
-    t: &'static crate::i18n::WorkbenchStrings,
+    locale: Locale,
     palette: DesktopPalette,
     controls: &Controls,
     app: &App,
@@ -57,7 +59,7 @@ pub(super) fn doc_row(
         (grid, writable, can_split),
         cached,
         prefs,
-        t,
+        locale,
         palette,
         controls,
         app,
@@ -70,7 +72,7 @@ pub(super) fn doc_card(
     (grid, writable, can_split): (bool, bool, bool),
     cached: &CachedExplorerOrder,
     prefs: &DisplayPreference,
-    t: &'static crate::i18n::WorkbenchStrings,
+    locale: Locale,
     palette: DesktopPalette,
     controls: &Controls,
     app: &App,
@@ -86,11 +88,11 @@ pub(super) fn doc_card(
     let doc = &entry.meta;
     doc_item(
         doc,
-        &cached.row_display(doc, store, theme, t),
+        &cached.row_display(doc, store, theme, locale),
         (grid, writable, can_split),
         (selecting, state.selected.contains(&doc.id)),
         prefs,
-        (&cached.props, t),
+        (&cached.props, locale),
         (palette, theme),
         (controls, &cached.order_ids, app),
     )
@@ -130,10 +132,7 @@ fn doc_item(
     (grid, writable, can_split): (bool, bool, bool),
     (selecting, selected): (bool, bool),
     prefs: &DisplayPreference,
-    (props, t): (
-        &ExplorerPropertySnapshot,
-        &'static crate::i18n::WorkbenchStrings,
-    ),
+    (props, locale): (&ExplorerPropertySnapshot, Locale),
     (palette, theme): (DesktopPalette, ThemeMode),
     (controls, order, app): (&Controls, &Rc<Vec<String>>, &App),
 ) -> AnyElement {
@@ -249,7 +248,7 @@ fn doc_item(
         })
         .child(title_block);
 
-    let badges = render_display_badges(doc, prefs, props, &display.tag_chips, t, palette);
+    let badges = render_display_badges(doc, prefs, props, &display.tag_chips, locale, palette);
     let inline_dates = render_inline_dates(display, prefs, palette);
 
     if grid {
@@ -550,7 +549,7 @@ fn render_display_badges(
     prefs: &DisplayPreference,
     props: &ExplorerPropertySnapshot,
     tag_chips: &[(SharedString, u32)],
-    t: &'static crate::i18n::WorkbenchStrings,
+    locale: Locale,
     palette: DesktopPalette,
 ) -> Option<Div> {
     let mut wrap = div()
@@ -580,8 +579,8 @@ fn render_display_badges(
 
     if prefs.has_property("system:docPrimaryMode") {
         let label = match doc.default_mode {
-            DocMode::Page => t.page,
-            DocMode::Edgeless => t.edgeless,
+            DocMode::Page => Key::ShellWorkbenchPage.t(locale),
+            DocMode::Edgeless => Key::ShellWorkbenchEdgeless.t(locale),
         };
         wrap = wrap.child(badge_pill(label.to_owned()));
         count += 1;
@@ -591,8 +590,8 @@ fn render_display_badges(
         && let Some(width) = doc.page_width
     {
         let label = match width {
-            PageWidth::Standard => t.standard_width,
-            PageWidth::Full => t.full_width,
+            PageWidth::Standard => Key::ShellWorkbenchStandardWidth.t(locale),
+            PageWidth::Full => Key::ShellWorkbenchFullWidth.t(locale),
         };
         wrap = wrap.child(badge_pill(label.to_owned()));
         count += 1;
@@ -613,7 +612,7 @@ fn render_display_badges(
             .name
             .as_deref()
             .filter(|n| !n.is_empty())
-            .unwrap_or(t.property);
+            .unwrap_or(Key::ShellWorkbenchProperty.t(locale));
         let val = props
             .custom_values
             .get(&doc.id)

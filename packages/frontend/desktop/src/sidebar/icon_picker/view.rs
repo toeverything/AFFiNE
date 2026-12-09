@@ -1,10 +1,12 @@
 use std::rc::Rc;
 
+use affine_i18n::Key;
 use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
 use ui::{
     AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
     Stateful, StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::icons;
 
 use super::{
@@ -12,12 +14,8 @@ use super::{
     catalog::{COLORS, Entry, HANDS, Tab, color_index, entries, recent_entries},
 };
 use crate::{
-    DesktopFlexExt,
-    i18n::{page_header, shell_menu},
-    motion::anchored_overlay::TriggerBounds,
-    sidebar::popover::measure_trigger,
-    widgets::single_line_input::consume_key,
-    workbench::page_header::emoji_font,
+    DesktopFlexExt, motion::anchored_overlay::TriggerBounds, sidebar::popover::measure_trigger,
+    widgets::single_line_input::consume_key, workbench::page_header::emoji_font,
 };
 
 const WIDTH: f32 = 390.0;
@@ -38,8 +36,7 @@ impl Render for IconPicker {
         let entries: Rc<[Entry]> = entries(self.tab, &self.query, self.skin).into();
         let palette = self.palette;
         let theme = self.theme;
-        let copy = page_header(&self.language);
-        let labels = shell_menu(&self.language);
+        let locale = Locale::parse(&self.language);
         let prefix = self.prefix;
         let color = self.color.as_str();
         let tint = crate::playground_theme_for(theme)
@@ -47,8 +44,8 @@ impl Render for IconPicker {
             .unwrap_or(palette.accent);
         let mut tabs = div().flex().items_center().gap(px(12.0));
         for (tab, text, id) in [
-            (Tab::Emoji, copy.emoji, "emoji_tab"),
-            (Tab::Icons, labels.icons, "icons_tab"),
+            (Tab::Emoji, Key::DocPageHeaderEmoji.t(locale), "emoji_tab"),
+            (Tab::Icons, Key::ShellMenuIcons.t(locale), "icons_tab"),
         ] {
             let selected = tab == self.tab;
             tabs = tabs.child(
@@ -96,7 +93,7 @@ impl Render for IconPicker {
                 div()
                     .id("remove")
                     .snapshot(ui::snap_id!("{prefix}.remove"), Some(prefix))
-                    .snapshot_text(labels.remove)
+                    .snapshot_text(Key::ShellMenuRemove.t(locale))
                     .rounded(px(4.0))
                     .px(px(6.0))
                     .py(px(3.0))
@@ -105,7 +102,7 @@ impl Render for IconPicker {
                     .text_color(palette.text_secondary)
                     .cursor_pointer()
                     .hover(move |style| style.bg(palette.bg_hover))
-                    .child(labels.remove)
+                    .child(Key::ShellMenuRemove.t(locale))
                     .on_click(move |_, window, app| remove(None, window, app)),
             );
 
@@ -159,7 +156,7 @@ impl Render for IconPicker {
         let (trigger_id, trigger_label, preview) = match self.tab {
             Tab::Icons => (
                 "color",
-                labels.choose_color,
+                Key::ShellMenuChooseColor.t(locale),
                 div()
                     .size(px(14.0))
                     .rounded(px(7.0))
@@ -168,7 +165,7 @@ impl Render for IconPicker {
             ),
             Tab::Emoji => (
                 "skin",
-                labels.skin_tone,
+                Key::ShellMenuSkinTone.t(locale),
                 emoji(HANDS[self.skin].into(), palette.text_primary),
             ),
         };
@@ -214,7 +211,7 @@ impl Render for IconPicker {
                         .h(px(20.0))
                         .text_size(px(12.0))
                         .text_color(palette.text_secondary)
-                        .child(labels.recent),
+                        .child(Key::ShellMenuRecent.t(locale)),
                 );
             for (row, chunk) in recent.chunks(columns).enumerate() {
                 let mut line = div().flex().h(px(CELL));
@@ -234,7 +231,7 @@ impl Render for IconPicker {
                 .items_center()
                 .text_size(px(12.0))
                 .text_color(palette.text_secondary)
-                .child(labels.icons)
+                .child(Key::ShellMenuIcons.t(locale))
         });
         let header_height = if icons_header.is_some() { 30.0 } else { 0.0 };
         let height_for_results = (height - 108.0 - recent_height - header_height).max(0.0);
@@ -264,7 +261,7 @@ impl Render for IconPicker {
                     .justify_center()
                     .text_size(px(12.0))
                     .text_color(palette.text_muted)
-                    .child(copy.no_matching_icons),
+                    .child(Key::DocPageHeaderNoMatchingIcons.t(locale)),
             );
         }
         let results = div()

@@ -1,5 +1,6 @@
 //! Lightweight pure-GPUI vector live previews for the Edgeless default property cards.
 
+use affine_i18n::Key;
 use blocksuite_editor::edgeless::{
     EdgelessColor, ShapePreset,
     defaults::{
@@ -13,10 +14,11 @@ use ui::{
     BoxShadow, Div, FontWeight, Hsla, ParentElement, PathBuilder, Styled, canvas, div, point,
     prelude::FluentBuilder, px,
 };
+use ui_i18n::Locale;
 use ui_tokens::{DARK_THEME, LIGHT_THEME, ThemeMode};
 
+use super::edgeless_controls::playground_theme;
 pub(super) use super::edgeless_mindmap_preview::mindmap_preview;
-use super::{edgeless_controls::playground_theme, edgeless_i18n::EdgelessStrings};
 use crate::{DesktopFlexExt, DesktopPalette};
 
 fn resolve_color(color: &EdgelessColor, mode: ThemeMode, fallback: Hsla) -> (Hsla, bool) {
@@ -171,7 +173,7 @@ fn paint_filled_polygon(pts: &[(f32, f32)], color: Hsla, window: &mut ui::Window
 
 pub(super) fn note_preview(
     note: &NoteProps,
-    t: &EdgelessStrings,
+    locale: Locale,
     mode: ThemeMode,
     palette: DesktopPalette,
 ) -> Div {
@@ -210,7 +212,7 @@ pub(super) fn note_preview(
                 .text_size(px(12.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(card_text)
-                .child(t.preview_note_title),
+                .child(Key::SettingsEdgelessPreviewNoteTitle.t(locale)),
         )
         .child(
             div()
@@ -262,7 +264,7 @@ fn styled_label(
 
 pub(super) fn text_preview(
     text: &EdgelessTextProps,
-    t: &EdgelessStrings,
+    locale: Locale,
     mode: ThemeMode,
     palette: DesktopPalette,
 ) -> Div {
@@ -273,7 +275,7 @@ pub(super) fn text_preview(
         text.font_weight,
         text.font_style,
         fg,
-        t.preview_sample_text,
+        Key::SettingsEdgelessPreviewSampleText.t(locale),
     );
     let aligned = align_flex(div().w(px(240.0)).flex(), text.text_align).child(sample);
     preview_stage(
@@ -297,7 +299,7 @@ pub(super) fn text_preview(
 
 pub(super) fn frame_preview(
     frame: &FrameProps,
-    t: &EdgelessStrings,
+    locale: Locale,
     mode: ThemeMode,
     palette: DesktopPalette,
 ) -> Div {
@@ -326,7 +328,7 @@ pub(super) fn frame_preview(
                 .border_color(palette.border)
                 .text_size(px(10.0))
                 .text_color(palette.text_secondary)
-                .child(t.preview_frame_label),
+                .child(Key::SettingsEdgelessPreviewFrameLabel.t(locale)),
         );
     preview_stage(palette, frame_box)
 }
@@ -540,7 +542,7 @@ fn paint_endpoint(
 
 pub(super) fn connector_preview(
     conn: &ConnectorProps,
-    t: &EdgelessStrings,
+    locale: Locale,
     mode: ThemeMode,
     palette: DesktopPalette,
 ) -> Div {
@@ -612,7 +614,7 @@ pub(super) fn connector_preview(
         conn.label_style.font_weight,
         conn.label_style.font_style,
         label_color,
-        t.connector_label,
+        Key::SettingsEdgelessConnectorLabel.t(locale),
     );
     let badge = align_flex(
         div()

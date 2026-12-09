@@ -1,11 +1,13 @@
 //! Sidebar tree commands and rename menu.
 
+use affine_i18n::Key;
 use affine_store::workspace_db::{FavoriteKind, FavoriteRef};
 use ui::{
     App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
     Point, RenderOnce, Stateful, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder as _, px,
 };
+use ui_i18n::Locale;
 
 use super::{
     Popup, SidebarSection, SidebarState, close_drawer,
@@ -19,7 +21,6 @@ use super::{
 use crate::{
     DesktopFlexExt, DesktopPalette,
     doc_store::ExplorerIconKind,
-    i18n::{WorkbenchStrings, tree_menu_label},
     motion::anchored_overlay::AnchoredOverlay,
     sidebar_tree::DocPath,
     split_view::DesktopRoute,
@@ -191,7 +192,7 @@ pub(super) fn tree_popup(
     readonly: bool,
     store: &crate::doc_store::DesktopDocStore,
     language: &str,
-    t: &'static WorkbenchStrings,
+    locale: Locale,
     palette: DesktopPalette,
     cx: &Context<DesktopShellView>,
 ) -> Option<impl IntoElement + use<>> {
@@ -223,7 +224,7 @@ pub(super) fn tree_popup(
         panel,
         tree: tree.clone(),
         commands,
-        t,
+        locale,
         palette,
         shell: cx.entity(),
     }))
@@ -233,7 +234,7 @@ struct TreePopup {
     panel: Stateful<Div>,
     tree: TreeMenu,
     commands: Vec<Command>,
-    t: &'static WorkbenchStrings,
+    locale: Locale,
     palette: DesktopPalette,
     shell: Entity<DesktopShellView>,
 }
@@ -261,9 +262,9 @@ impl RenderOnce for TreePopup {
             }
             let (key, icon) = command.presentation(self.tree.favorite);
             let label = if matches!(command, Command::AddDocs) {
-                self.t.new_page
+                Key::ShellWorkbenchNewPage.t(self.locale)
             } else {
-                tree_menu_label(key, self.t)
+                crate::locale_format::tree_menu_label(self.locale, key)
             };
             let target = self.tree.target.clone();
             let enabled = !readonly || !command.writes();

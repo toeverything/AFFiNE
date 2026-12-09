@@ -4,17 +4,18 @@
 use std::{cell::Cell, rc::Rc};
 
 use affine_client::auth::AccountAccess;
+use affine_i18n::Key;
 use affine_store::AccountScope;
 use ui::{
     App, Div, Entity, FocusHandle, FontWeight, InteractiveElement, KeyDownEvent, MouseButton,
     ParentElement, Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::{ThemeMode, icons};
 
 use super::{
     MODAL_ID, SettingsModal,
     controls::{FocusStops, description_text, focus_stop, push_focus_stop, section},
-    i18n::{CloudStrings, strings_for},
     notifications_page::{error_line, settings_error_text},
     text_input::keyed_input,
 };
@@ -155,7 +156,7 @@ impl SettingsModal {
     /// The red `Delete your account` row. It opens the confirmation.
     pub(super) fn account_delete_section(
         &self,
-        c: &CloudStrings,
+        locale: Locale,
         scope: &AccountScope,
         known_email: bool,
         stops: &mut FocusStops,
@@ -164,7 +165,7 @@ impl SettingsModal {
     ) -> Div {
         let palette = self.palette;
         let server = server_name(self.shell.read(app), scope);
-        let title = CloudStrings::with_server(c.delete_from_server, &server);
+        let title = affine_i18n::settings_cloud_delete_from_server(locale, &server);
         let content = div()
             .flex()
             .flex_col()
@@ -176,7 +177,10 @@ impl SettingsModal {
                     .text_color(palette.danger)
                     .child(title.clone()),
             )
-            .child(description_text(c.delete_desc, palette));
+            .child(description_text(
+                Key::SettingsCloudDeleteDesc.t(locale),
+                palette,
+            ));
         let arrow = svg()
             .data(icons::ARROW_RIGHT_SMALL.svg.as_bytes())
             .size(px(16.0))
@@ -332,8 +336,7 @@ pub(super) fn render_delete_account_overlay(
     let layer_focus = state.focus.clone();
     let buttons = state.buttons.clone();
     let view = shell.read(app);
-    let t = strings_for(&view.state().display_language);
-    let c = t.cloud;
+    let locale = view.state().locale();
     let server = server_name(view, &scope);
     let entry = view
         .cloud
@@ -360,7 +363,7 @@ pub(super) fn render_delete_account_overlay(
         match &entry.delete_error {
             Some(DeleteAccountError::OwnsTeamWorkspace) => Stage::TeamOwner,
             Some(DeleteAccountError::Failed(error)) => Stage::Confirm {
-                error: Some(settings_error_text(error, c)),
+                error: Some(settings_error_text(error, locale)),
             },
             None => Stage::Confirm { error: None },
         }
@@ -390,7 +393,7 @@ pub(super) fn render_delete_account_overlay(
                 (INPUT_ID, generation),
                 ui::snap_id!("{INPUT_ID}"),
                 "",
-                c.delete_placeholder,
+                Key::SettingsCloudDeletePlaceholder.t(locale),
                 deleting || email.is_none(),
                 palette,
                 None,
@@ -415,7 +418,7 @@ pub(super) fn render_delete_account_overlay(
                     div()
                         .text_size(px(14.0))
                         .line_height(px(22.0))
-                        .child(c.delete_confirm_warning),
+                        .child(Key::SettingsCloudDeleteConfirmWarning.t(locale)),
                 )
                 .child(input)
                 .children(error.map(|text| {
@@ -431,7 +434,7 @@ pub(super) fn render_delete_account_overlay(
             footer = footer
                 .child(footer_button(
                     CANCEL_ID,
-                    t.cancel,
+                    Key::SettingsGeneralCancel.t(locale),
                     &buttons.cancel,
                     cancel_fill,
                     palette.text_primary,
@@ -442,7 +445,7 @@ pub(super) fn render_delete_account_overlay(
                 ))
                 .child(footer_button(
                     CONFIRM_ID,
-                    c.delete_button,
+                    Key::SettingsCloudDeleteButton.t(locale),
                     &buttons.confirm,
                     palette.danger,
                     ui::white(),
@@ -465,15 +468,24 @@ pub(super) fn render_delete_account_overlay(
                 push_focus_stop(buttons.confirm.clone(), Default::default(), &mut stops);
             }
             (
-                c.delete_title.to_owned(),
-                CloudStrings::with_server(c.delete_confirm_server, &server),
+                Key::SettingsCloudDeleteTitle.t(locale).to_owned(),
+                affine_i18n::settings_cloud_delete_confirm_server(locale, &server),
             )
         }
         Stage::TeamOwner | Stage::Deleted => {
             let (title, lines) = if matches!(stage, Stage::TeamOwner) {
-                (c.team_warning_title, vec![c.team_warning_desc])
+                (
+                    Key::SettingsCloudTeamWarningTitle.t(locale),
+                    vec![Key::SettingsCloudTeamWarningDesc.t(locale)],
+                )
             } else {
-                (c.deleted_title, vec![c.deleted_server, c.deleted_local])
+                (
+                    Key::SettingsCloudDeletedTitle.t(locale),
+                    vec![
+                        Key::SettingsCloudDeletedServer.t(locale),
+                        Key::SettingsCloudDeletedLocal.t(locale),
+                    ],
+                )
             };
             body = body.children(
                 lines
@@ -482,7 +494,7 @@ pub(super) fn render_delete_account_overlay(
             );
             footer = footer.child(footer_button(
                 CONFIRM_ID,
-                c.confirm,
+                Key::SettingsCloudConfirm.t(locale),
                 &buttons.confirm,
                 palette.accent,
                 ui::white(),

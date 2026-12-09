@@ -9,6 +9,8 @@ mod account_security;
 #[cfg(not(target_arch = "wasm32"))]
 mod backup_archive_row;
 #[cfg(not(target_arch = "wasm32"))]
+mod backup_format;
+#[cfg(not(target_arch = "wasm32"))]
 mod backup_page;
 #[cfg(test)]
 mod backup_tests;
@@ -20,7 +22,6 @@ mod editor_page;
 #[cfg(not(target_arch = "wasm32"))]
 mod file_save;
 mod font_size;
-pub(crate) mod i18n;
 mod language;
 mod license_page;
 mod members;
@@ -49,11 +50,13 @@ mod settings_cloud_ui_tests;
 #[cfg(test)]
 mod settings_controls_tests;
 
+use affine_i18n::Key;
 use affine_store::directory::DocMode;
 use ui::{
     App, ClickEvent, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
     RenderOnce, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::FONT_SANS;
 
 pub(crate) use controls::page_width_picker;
@@ -500,27 +503,36 @@ impl WorkspaceSummary {
     pub(crate) fn of(shell: &DesktopShellView) -> Self {
         let state = shell.state();
         let workspace = state.store.active_workspace();
-        let t = i18n::strings_for(&state.display_language);
-        Self::new_with_strings(&workspace.name, WorkspaceStorage::of(shell), t)
+        let locale = state.locale();
+        Self::new_with_locale(&workspace.name, WorkspaceStorage::of(shell), locale)
     }
 
     #[cfg(test)]
     fn new(name: &str, storage: WorkspaceStorage) -> Self {
-        Self::new_with_strings(name, storage, i18n::strings_for("en"))
+        Self::new_with_locale(name, storage, Locale::En)
     }
 
-    fn new_with_strings(name: &str, storage: WorkspaceStorage, t: &i18n::SettingsStrings) -> Self {
-        let s = t.storage;
-        let (storage, detail) = match storage {
-            WorkspaceStorage::Backup => (s.backup_title, s.backup_detail),
+    fn new_with_locale(name: &str, storage: WorkspaceStorage, locale: Locale) -> Self {
+        let storage = match storage {
+            WorkspaceStorage::Backup => (
+                Key::SettingsStorageBackupTitle.t(locale).to_owned(),
+                Key::SettingsStorageBackupDetail.t(locale),
+            ),
             // The session has a server, but the shell does not know if a sync completed.
-            WorkspaceStorage::Server => (s.server_title, s.server_detail),
-            WorkspaceStorage::Device => (s.device_title, s.device_detail),
-            WorkspaceStorage::Memory => (s.memory_title, s.memory_detail),
+            WorkspaceStorage::Server => (
+                affine_i18n::settings_storage_server_title(locale, &name),
+                Key::SettingsStorageServerDetail.t(locale),
+            ),
+            WorkspaceStorage::Device => (
+                affine_i18n::settings_storage_device_title(locale, &name),
+                Key::SettingsStorageDeviceDetail.t(locale),
+            ),
+            WorkspaceStorage::Memory => (
+                affine_i18n::settings_storage_memory_title(locale, &name),
+                Key::SettingsStorageMemoryDetail.t(locale),
+            ),
         };
-        Self {
-            storage: (storage.replace("{name}", name), detail),
-        }
+        Self { storage }
     }
 }
 

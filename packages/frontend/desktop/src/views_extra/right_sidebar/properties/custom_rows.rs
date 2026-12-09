@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use affine_i18n::Key;
 use affine_store::workspace_db::DocCustomPropertyInfoRow;
 use blocksuite_editor::database::{days_from_civil, weekday_from_days};
 use ui::{
@@ -123,7 +124,7 @@ impl Properties {
         let controls = window.use_keyed_state(self.custom_key(target, "state"), app, |_, _| {
             Controls::default()
         });
-        let copy = crate::i18n::page_header(&self.shell.read(app).state.display_language);
+        let locale = self.shell.read(app).state.locale();
         let rows = rows
             .iter()
             .filter(|(info, _)| info.is_deleted != Some(true))
@@ -132,10 +133,10 @@ impl Properties {
                     .iter()
                     .find(|(kind, _, _)| *kind == info.property_type)?;
                 let type_label = match *property_type {
-                    "number" => copy.prop_number,
-                    "checkbox" => copy.prop_checkbox,
-                    "date" => copy.prop_date,
-                    _ => copy.prop_text,
+                    "number" => Key::DocPageHeaderPropNumber.t(locale),
+                    "checkbox" => Key::DocPageHeaderPropCheckbox.t(locale),
+                    "date" => Key::DocPageHeaderPropDate.t(locale),
+                    _ => Key::DocPageHeaderPropText.t(locale),
                 };
                 let label = info
                     .name
@@ -191,7 +192,7 @@ impl Panel<'_> {
             (controls.expanded, controls.menu.clone())
         };
         let menu = menu.filter(|_| writable);
-        let t = crate::i18n::page_header(&self.shell_state().display_language);
+        let locale = self.shell_state().locale();
         let ordered = rows
             .iter()
             .copied()
@@ -201,7 +202,7 @@ impl Panel<'_> {
                     if builtin.kind == "tags" {
                         self.stops.extend(tag_stop.clone());
                     }
-                    if let Some(value) = self.metadata_value(builtin, writable, t) {
+                    if let Some(value) = self.metadata_value(builtin, writable, locale) {
                         let prefix = self.properties.location.snapshot_prefix();
                         let parent = self.properties.location.parent_snapshot();
                         let prop = super::property(
@@ -225,7 +226,12 @@ impl Panel<'_> {
             .collect();
         let mut body = div().flex().flex_col().gap(px(2.0)).w_full();
         if writable {
-            body = body.child(self.menu_trigger("add", t.add_property, icons::PLUS, Menu::Add));
+            body = body.child(self.menu_trigger(
+                "add",
+                Key::DocPageHeaderAddProperty.t(locale),
+                icons::PLUS,
+                Menu::Add,
+            ));
         }
         if let Some((open, anchor)) = menu {
             let anchor_index = self
@@ -246,7 +252,8 @@ impl Panel<'_> {
                 Menu::Date { ref id, month } => custom(id).map(|row| {
                     let save = self.value_commit(id);
                     let calendar = self.date_menu(row.value, save.clone(), month);
-                    let (clear, stop) = self.control("date.clear", t.empty, None);
+                    let (clear, stop) =
+                        self.control("date.clear", Key::DocPageHeaderEmpty.t(locale), None);
                     let controls = self.controls.clone();
                     calendar.child(activate(clear, stop, move |window, app| {
                         save(String::new(), app);
@@ -299,11 +306,11 @@ impl Panel<'_> {
         }
         let hidden = rows.iter().filter(|row| row.hidden()).count();
         if hidden != 0 {
-            let locale = crate::i18n::Locale::parse(&self.shell_state().display_language);
+            let locale = self.shell_state().locale();
             let label = if expanded {
-                crate::i18n::page_header_hide_properties(locale, hidden)
+                affine_i18n::doc_page_header_hide_properties(locale, hidden as u64)
             } else {
-                crate::i18n::page_header_more_properties(locale, hidden)
+                affine_i18n::doc_page_header_more_properties(locale, hidden as u64)
             };
             let (button, stop) = self.control("more", label, Some(icons::ARROW_DOWN_SMALL));
             let controls = self.controls.clone();
@@ -330,7 +337,7 @@ impl Panel<'_> {
     fn row(&mut self, row: Row<'_>, writable: bool) -> Div {
         let id = &row.info.id;
         let palette = self.properties.palette;
-        let copy = crate::i18n::page_header(&self.shell_state().display_language);
+        let locale = self.shell_state().locale();
         let name = if writable {
             // The one-pixel focus border and three pixels of padding place the icon at the
             // cell padding of a read-only name.
@@ -383,7 +390,7 @@ impl Panel<'_> {
             let hint = if row.kind == "Date" {
                 "YYYY-MM-DD"
             } else {
-                copy.empty
+                Key::DocPageHeaderEmpty.t(locale)
             };
             let field = self.input(
                 value_id,
@@ -408,7 +415,7 @@ impl Panel<'_> {
             }
         } else {
             let text = if row.value.is_empty() {
-                copy.empty
+                Key::DocPageHeaderEmpty.t(locale)
             } else {
                 row.value
             }
@@ -470,8 +477,8 @@ impl Panel<'_> {
             .child(self.menu_label(&format!("{year:04}-{month:02}")))
             .child(activate(following, next_stop, step(1)));
         let palette = self.properties.palette;
-        let locale = crate::i18n::Locale::parse(&self.shell_state().display_language);
-        let weekdays = crate::i18n::property_weekdays(locale).map(|day| {
+        let locale = self.shell_state().locale();
+        let weekdays = crate::locale_format::PROPERTY_WEEKDAYS.map(|day| {
             div()
                 .w(px(30.0))
                 .flex()
@@ -479,7 +486,7 @@ impl Panel<'_> {
                 .text_size(px(11.0))
                 .truncate()
                 .text_color(palette.text_muted)
-                .child(day)
+                .child(day.t(locale))
         });
         let mut calendar = self
             .menu("date")

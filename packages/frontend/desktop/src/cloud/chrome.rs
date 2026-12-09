@@ -1,11 +1,13 @@
 //! Desktop sync status and live presence.
 
 use affine_client::{auth::AccountAccess, space_sync::Collaborator};
+use affine_i18n::Key;
 use ui::prelude::FluentBuilder as _;
 use ui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, px,
 };
+use ui_i18n::Locale;
 use ui_kit::LogicalStyled as _;
 
 use super::view::{action_button, note};
@@ -18,8 +20,7 @@ pub(crate) fn recovery_banner(
 ) -> Option<AnyElement> {
     #[cfg(target_arch = "wasm32")]
     if shell.cloud.web_storage_failed {
-        let message =
-            crate::i18n::collab_surfaces(&shell.state.display_language).web_storage_save_failed;
+        let message = Key::CollabSurfacesWebStorageSaveFailed.t(shell.state.locale());
         return Some(
             div()
                 .id("desktop.shell.workspace_save_failed")
@@ -63,7 +64,7 @@ pub(crate) fn recovery_banner(
                 .child(
                     action_button(
                         "desktop.shell.workspace_open_failed_dismiss",
-                        crate::i18n::collab_surfaces(&shell.state.display_language).dismiss,
+                        Key::CollabSurfacesDismiss.t(shell.state.locale()),
                         palette,
                         false,
                         false,
@@ -99,13 +100,13 @@ pub(crate) fn recovery_banner(
             .border_b_1()
             .border_color(palette.border)
             .child(note(
-                crate::i18n::collab_surfaces(lang).session_expired_notice,
+                Key::CollabSurfacesSessionExpiredNotice.t(Locale::parse(lang)),
                 palette,
             ))
             .child(
                 action_button(
                     "desktop.shell.session_sign_in",
-                    crate::i18n::workbench(lang).sign_in,
+                    Key::ShellWorkbenchSignIn.t(Locale::parse(lang)),
                     palette,
                     false,
                     shell.cloud.busy,

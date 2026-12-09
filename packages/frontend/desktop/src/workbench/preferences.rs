@@ -510,6 +510,8 @@ impl DesktopShellView {
         let canonical = save_language_to(self.state.prefs_path.as_deref(), code);
         if self.state.display_language != canonical {
             self.state.display_language = canonical.clone();
+            #[cfg(target_arch = "wasm32")]
+            crate::wasm_entry::language_pools::request_language_pools(Locale::parse(&canonical));
             cx.notify();
         }
         canonical

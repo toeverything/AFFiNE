@@ -1,4 +1,5 @@
 import { createWebHttpTransport } from '../src/cloud-transport.js';
+import { createLanguagePoolLoader } from '../src/i18n-pools.js';
 import {
   createIdbWorkspaceStorage,
   formatIdbName,
@@ -724,6 +725,22 @@ const CLOUD_SHELL_ID_PREFIX = 'cloud-';
 /** IndexedDB database holding persisted block search snapshots (`search-client.js`). */
 const SEARCH_CACHE_DB = 'affine-search-cache';
 
+/** Key of the display language that the Web Desktop shell stores. */
+const LANGUAGE_KEY = 'affine.desktop.language';
+
+/**
+ * The display language that the shell will start with: the stored one, else `en`.
+ *
+ * @param {{ localStorage?: Storage }} env
+ */
+export function storedDesktopLanguage(env) {
+  try {
+    return env.localStorage?.getItem(LANGUAGE_KEY) || 'en';
+  } catch {
+    return 'en';
+  }
+}
+
 /**
  * The block search of the desktop. It imports `search-client.js` at the
  * first search, so a page that never searches requests nothing for it. A
@@ -961,8 +978,27 @@ export async function startDesktop(
   locks = globalThis.navigator?.locks,
   env = globalThis
 ) {
+  const loadLanguagePools = createLanguagePoolLoader({
+    baseUrl: new URL(
+      env.__AFFINE_I18N_POOLS__ ?? '/pkg/i18n/',
+      env.location?.href ?? 'http://localhost/'
+    ),
+    fetchImpl:
+      typeof env.fetch === 'function' ? env.fetch.bind(env) : undefined,
+    missing: tag => wasm.web_desktop_missing_language_pools?.(tag) ?? [],
+    install: (code, bytes) =>
+      wasm.install_web_desktop_language_pool?.(code, bytes) ?? false,
+  });
+  // The shell calls this when the user picks a language whose texts it does not have yet.
+  env.__affineLoadLanguagePools = code => {
+    void loadLanguagePools(code).then(() =>
+      wasm.refresh_web_desktop_language?.()
+    );
+  };
   const [, fonts] = await Promise.all([
-    wasm.default(),
+    Promise.resolve(wasm.default()).then(() =>
+      loadLanguagePools(storedDesktopLanguage(env))
+    ),
     Promise.all(fontUrls.map(fetchFont)),
   ]);
   for (const bytes of fonts) {

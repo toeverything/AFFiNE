@@ -2,15 +2,17 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use affine_i18n::Key;
 use ui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled,
     WeakEntity, div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::{ThemeMode, icons};
 
 use super::{HeaderTarget, KeyedPageSlot, PageHeaderOverlayKind, emoji_font};
 use crate::{
-    doc_store::ExplorerIconData, i18n::Locale, playground_theme_for, theme_color, theme_tokens_for,
+    doc_store::ExplorerIconData, playground_theme_for, theme_color, theme_tokens_for,
     workbench::DesktopShellView,
 };
 
@@ -80,8 +82,8 @@ pub(super) fn slot(
         (false, false) => return None,
     };
     let theme = shell.state.theme;
-    let locale = Locale::parse(&shell.state.display_language);
-    let add_icon_label = crate::i18n::page_header_for(locale).add_icon;
+    let locale = shell.state.locale();
+    let add_icon_label = Key::DocPageHeaderAddIcon.t(locale);
     let content = content_key(target, icon.as_ref(), theme, locale, add_icon_label);
     let snapshot = DocIconSnapshot {
         icon,

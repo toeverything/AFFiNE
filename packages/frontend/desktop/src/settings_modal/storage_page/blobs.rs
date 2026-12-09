@@ -11,12 +11,13 @@
 
 use std::collections::BTreeSet;
 
+use affine_i18n::Key;
 use ui::{App, AsyncWindowContext, Entity, WeakEntity, Window};
+use ui_i18n::Locale;
 
 use crate::{
     WorkspaceKind,
     doc_store::{BlobCheckBlocked, DesktopDocStore},
-    settings_modal::i18n::StorageStrings,
     workbench::DesktopShellView,
 };
 
@@ -88,12 +89,16 @@ impl UnusedBlobs {
 
 /// The message of a failed blob reference check: the reason that the workspace content is not
 /// known in full, or the error with `template` around it.
-fn check_message(t: &StorageStrings, template: &str, error: &anyhow::Error) -> String {
+fn check_message(locale: Locale, error: &anyhow::Error) -> String {
     match error.downcast_ref::<BlobCheckBlocked>() {
-        Some(BlobCheckBlocked::NotSynced) => t.not_synced.to_owned(),
-        Some(BlobCheckBlocked::Loading(count)) => t.docs_loading.replace("{n}", &count.to_string()),
-        Some(BlobCheckBlocked::Missing(count)) => t.docs_missing.replace("{n}", &count.to_string()),
-        None => template.replace("{reason}", &error.to_string()),
+        Some(BlobCheckBlocked::NotSynced) => Key::SettingsStorageNotSynced.t(locale).to_owned(),
+        Some(BlobCheckBlocked::Loading(count)) => {
+            affine_i18n::settings_storage_docs_loading(locale, &count)
+        }
+        Some(BlobCheckBlocked::Missing(count)) => {
+            affine_i18n::settings_storage_docs_missing(locale, &count)
+        }
+        None => affine_i18n::settings_storage_check_failed(locale, error),
     }
 }
 
@@ -110,43 +115,41 @@ impl DesktopShellView {
     /// Why the list cannot show the blobs of `owner`, if it cannot.
     pub(super) fn blob_list_blocker(
         &self,
-        t: &'static StorageStrings,
+        locale: Locale,
         owner: &BlobOwner,
     ) -> Option<&'static str> {
         match owner {
             BlobOwner::Local(_) => None,
-            BlobOwner::Cloud => Some(t.cloud_unavailable),
+            BlobOwner::Cloud => Some(Key::SettingsStorageCloudUnavailable.t(locale)),
         }
     }
 
     /// Why the blobs of `owner` cannot be deleted now, if they cannot.
     pub(super) fn blob_delete_blocker(
         &self,
-        t: &'static StorageStrings,
+        locale: Locale,
         owner: &BlobOwner,
     ) -> Option<&'static str> {
         if self.blob_owner().as_ref() != Some(owner) {
-            return Some(t.changed);
+            return Some(Key::SettingsStorageChanged.t(locale));
         }
         if self.state().store.is_readonly_sqlite() {
-            return Some(t.read_only);
+            return Some(Key::SettingsStorageReadOnly.t(locale));
         }
         match owner {
-            BlobOwner::Local(_) => (!self.has_local_store()).then_some(t.cannot_delete),
-            BlobOwner::Cloud => Some(t.cloud_unavailable),
+            BlobOwner::Local(_) => {
+                (!self.has_local_store()).then_some(Key::SettingsStorageCannotDelete.t(locale))
+            }
+            BlobOwner::Cloud => Some(Key::SettingsStorageCloudUnavailable.t(locale)),
         }
     }
 
     /// The key and size of each blob that the local store and the editors keep for
     /// `workspace_id`. It reads no blob bytes.
-    fn local_blobs(
-        &self,
-        t: &StorageStrings,
-        workspace_id: &str,
-    ) -> Result<Vec<UnusedBlob>, String> {
+    fn local_blobs(&self, locale: Locale, workspace_id: &str) -> Result<Vec<UnusedBlob>, String> {
         let stored = self
             .stored_blob_metadata(workspace_id)
-            .map_err(|error| t.list_failed.replace("{reason}", &error.to_string()))?;
+            .map_err(|error| affine_i18n::settings_storage_list_failed(locale, &error))?;
         let mut blobs = std::collections::BTreeMap::new();
         let editors = self.editor_host().workspace_blob_sizes(workspace_id);
         for (key, size) in editors
@@ -169,18 +172,18 @@ impl DesktopShellView {
 
 /// Read the blobs of the local workspace `owner` from the local store.
 async fn list_blobs(
-    t: &'static StorageStrings,
+    locale: Locale,
     shell: &WeakEntity<DesktopShellView>,
     owner: &BlobOwner,
     cx: &mut AsyncWindowContext,
 ) -> Result<Vec<UnusedBlob>, String> {
     let BlobOwner::Local(workspace_id) = owner else {
-        return Err(t.cloud_unavailable.to_owned());
+        return Err(Key::SettingsStorageCloudUnavailable.t(locale).to_owned());
     };
-    cx.update(|_, app| shell.read_with(app, |shell, _| shell.local_blobs(t, workspace_id)))
+    cx.update(|_, app| shell.read_with(app, |shell, _| shell.local_blobs(locale, workspace_id)))
         .ok()
         .and_then(Result::ok)
-        .unwrap_or_else(|| Err(t.changed.to_owned()))
+        .unwrap_or_else(|| Err(Key::SettingsStorageChanged.t(locale).to_owned()))
 }
 
 /// Keep the blobs of `blobs` that no document of the workspace of `owner` refers to.
@@ -188,7 +191,7 @@ async fn list_blobs(
 /// The shell syncs the editors and reads every document at once; the decode runs on the
 /// background executor.
 async fn keep_unused(
-    t: &'static StorageStrings,
+    locale: Locale,
     shell: &WeakEntity<DesktopShellView>,
     owner: &BlobOwner,
     blobs: Vec<UnusedBlob>,
@@ -201,27 +204,27 @@ async fn keep_unused(
         .update(|_, app| {
             shell.update(app, |shell, cx| {
                 if shell.blob_owner().as_ref() != Some(owner) {
-                    return Err(t.changed.to_owned());
+                    return Err(Key::SettingsStorageChanged.t(locale).to_owned());
                 }
                 shell.sync_editors(cx);
                 shell
                     .state_mut()
                     .store
                     .blob_reference_sources()
-                    .map_err(|error| check_message(t, t.check_failed, &error))
+                    .map_err(|error| check_message(locale, &error))
             })
         })
         .ok()
         .and_then(Result::ok)
-        .ok_or_else(|| t.changed.to_owned())??;
+        .ok_or_else(|| Key::SettingsStorageChanged.t(locale).to_owned())??;
     let candidates: BTreeSet<String> = blobs.iter().map(|blob| blob.key.clone()).collect();
     let executor = cx
         .update(|_, app| app.background_executor().clone())
-        .map_err(|_| t.changed.to_owned())?;
+        .map_err(|_| Key::SettingsStorageChanged.t(locale).to_owned())?;
     let referenced = executor
         .spawn(async move { DesktopDocStore::referenced_blob_keys(&sources, &candidates) })
         .await
-        .map_err(|error| check_message(t, t.check_failed, &error))?;
+        .map_err(|error| check_message(locale, &error))?;
     Ok(blobs
         .into_iter()
         .filter(|blob| !referenced.contains(&blob.key))
@@ -230,23 +233,23 @@ async fn keep_unused(
 
 /// Delete the blob `key` of the local workspace `owner` for good.
 async fn purge(
-    t: &'static StorageStrings,
+    locale: Locale,
     shell: &WeakEntity<DesktopShellView>,
     owner: &BlobOwner,
     key: &str,
     cx: &mut AsyncWindowContext,
 ) -> Result<(), String> {
     let blocker = cx
-        .update(|_, app| shell.read_with(app, |shell, _| shell.blob_delete_blocker(t, owner)))
+        .update(|_, app| shell.read_with(app, |shell, _| shell.blob_delete_blocker(locale, owner)))
         .ok()
         .and_then(Result::ok)
-        .unwrap_or(Some(t.changed));
+        .unwrap_or(Some(Key::SettingsStorageChanged.t(locale)));
     if let Some(blocker) = blocker {
         return Err(blocker.to_owned());
     }
     // The delete blocker refuses a cloud workspace first.
     let BlobOwner::Local(workspace_id) = owner else {
-        return Err(t.cloud_unavailable.to_owned());
+        return Err(Key::SettingsStorageCloudUnavailable.t(locale).to_owned());
     };
     cx.update(|_, app| {
         shell.update(app, |shell, _| {
@@ -257,12 +260,12 @@ async fn purge(
     })
     .ok()
     .and_then(Result::ok)
-    .unwrap_or_else(|| Err(t.changed.to_owned()))
+    .unwrap_or_else(|| Err(Key::SettingsStorageChanged.t(locale).to_owned()))
 }
 
 /// Read the unused blobs of `owner` again and show them in `state`.
 pub(super) fn reload(
-    t: &'static StorageStrings,
+    locale: Locale,
     state: &Entity<UnusedBlobs>,
     shell: &Entity<DesktopShellView>,
     owner: BlobOwner,
@@ -289,9 +292,9 @@ pub(super) fn reload(
     let shell = shell.downgrade();
     window
         .spawn(app, async move |cx| {
-            let listed = list_blobs(t, &shell, &owner, cx).await;
+            let listed = list_blobs(locale, &shell, &owner, cx).await;
             let result = match listed {
-                Ok(blobs) => keep_unused(t, &shell, &owner, blobs, cx).await,
+                Ok(blobs) => keep_unused(locale, &shell, &owner, blobs, cx).await,
                 Err(error) => Err(error),
             };
             let _ = cx.update(|_, app| {
@@ -332,7 +335,7 @@ pub(super) fn reload(
 
 /// Delete the selected blobs that a fresh check still finds unused.
 pub(super) fn delete_selected(
-    t: &'static StorageStrings,
+    locale: Locale,
     state: &Entity<UnusedBlobs>,
     shell: &Entity<DesktopShellView>,
     window: &mut Window,
@@ -370,10 +373,10 @@ pub(super) fn delete_selected(
             let mut deleted = BTreeSet::new();
             let mut failed = BTreeSet::new();
             let mut error = None;
-            match keep_unused(t, &shell, &owner, selected, cx).await {
+            match keep_unused(locale, &shell, &owner, selected, cx).await {
                 Ok(unused) => {
                     for blob in unused {
-                        match purge(t, &shell, &owner, &blob.key, cx).await {
+                        match purge(locale, &shell, &owner, &blob.key, cx).await {
                             Ok(()) => {
                                 deleted.insert(blob.key);
                             }
@@ -405,15 +408,20 @@ pub(super) fn delete_selected(
                     blobs.page = blobs.page.min(blobs.page_count() - 1);
                     let deleted_count = deleted.len().to_string();
                     blobs.notice = Some(match error {
-                        Some(message) => Err(t
-                            .delete_failed
-                            .replace("{n}", &failed.len().to_string())
-                            .replace("{reason}", &message)),
-                        None if kept > 0 => Ok(t
-                            .deleted_kept
-                            .replace("{n}", &deleted_count)
-                            .replace("{kept}", &kept.to_string())),
-                        None => Ok(t.deleted.replace("{n}", &deleted_count)),
+                        Some(message) => Err(affine_i18n::settings_storage_delete_failed(
+                            locale,
+                            &failed.len(),
+                            &message,
+                        )),
+                        None if kept > 0 => Ok(affine_i18n::settings_storage_deleted_kept(
+                            locale,
+                            &deleted_count,
+                            &kept,
+                        )),
+                        None => Ok(affine_i18n::settings_storage_deleted(
+                            locale,
+                            &deleted_count,
+                        )),
                     });
                     blobs.selected = failed;
                     cx.notify();

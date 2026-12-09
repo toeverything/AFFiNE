@@ -7,7 +7,9 @@ mod menu;
 
 use std::{cell::RefCell, collections::HashMap};
 
+use affine_i18n::Key;
 use definition::{definition, method_label};
+use ui_i18n::Locale;
 
 use super::resolve_overview_tag_color;
 
@@ -72,8 +74,7 @@ pub(crate) struct FilterCx {
     pub(super) root: &'static str,
     pub(super) palette: DesktopPalette,
     pub(super) theme: ThemeMode,
-    pub(super) locale: crate::i18n::Locale,
-    pub(super) t: &'static crate::i18n::WorkbenchStrings,
+    pub(super) locale: Locale,
 }
 
 /// The snapshot root of the filter bar in `All Docs`.
@@ -241,39 +242,31 @@ pub(super) struct FilterDef {
 }
 
 impl FilterDef {
-    pub(super) fn name(
-        &self,
-        locale: crate::i18n::Locale,
-        t: &'static crate::i18n::WorkbenchStrings,
-    ) -> &'static str {
+    pub(super) fn name(&self, locale: Locale) -> &'static str {
         match self.key {
-            "favorite" => t.favourited,
-            "tags" => t.tags,
-            "updatedAt" => t.updated,
-            "createdAt" => t.created,
-            "pageWidth" => t.page_width,
-            "docPrimaryMode" => t.doc_mode,
-            "journal" => crate::i18n::journal_label(locale),
-            "title" => t.title,
-            "Text" => crate::i18n::page_header_for(locale).prop_text,
-            "Number" => crate::i18n::page_header_for(locale).prop_number,
-            "Checkbox" => crate::i18n::page_header_for(locale).prop_checkbox,
-            "Date" => crate::i18n::page_header_for(locale).prop_date,
+            "favorite" => Key::ShellWorkbenchFavourited.t(locale),
+            "tags" => Key::ShellWorkbenchTags.t(locale),
+            "updatedAt" => Key::ShellWorkbenchUpdated.t(locale),
+            "createdAt" => Key::ShellWorkbenchCreated.t(locale),
+            "pageWidth" => Key::ShellWorkbenchPageWidth.t(locale),
+            "docPrimaryMode" => Key::ShellWorkbenchDocMode.t(locale),
+            "journal" => Key::ShellLabelsJournal.t(locale),
+            "title" => Key::ShellWorkbenchTitle.t(locale),
+            "Text" => Key::DocPageHeaderPropText.t(locale),
+            "Number" => Key::DocPageHeaderPropNumber.t(locale),
+            "Checkbox" => Key::DocPageHeaderPropCheckbox.t(locale),
+            "Date" => Key::DocPageHeaderPropDate.t(locale),
             _ => DesktopShellView::workspace_property_name(locale, self.key).unwrap_or(self.key),
         }
     }
 }
 
-pub(super) fn choice_label(
-    stored: &str,
-    locale: crate::i18n::Locale,
-    t: &'static crate::i18n::WorkbenchStrings,
-) -> &'static str {
+pub(super) fn choice_label(stored: &str, locale: Locale) -> &'static str {
     match stored {
-        "standard" => t.standard_width,
-        "fullWidth" => t.full_width,
-        "page" => t.page,
-        "edgeless" => t.edgeless,
+        "standard" => Key::ShellWorkbenchStandardWidth.t(locale),
+        "fullWidth" => Key::ShellWorkbenchFullWidth.t(locale),
+        "page" => Key::ShellWorkbenchPage.t(locale),
+        "edgeless" => Key::ShellWorkbenchEdgeless.t(locale),
         _ => DesktopShellView::edgeless_theme_options(locale)
             .into_iter()
             .find_map(|(value, label)| (value == stored).then_some(label))
@@ -528,7 +521,7 @@ pub(super) fn render(
             .border_color(palette.border)
             .text_size(px(14.0))
             .child(plus)
-            .child(fcx.t.add_filter_rule)
+            .child(Key::ShellWorkbenchAddFilterRule.t(fcx.locale))
     } else {
         add.size(px(24.0)).justify_center().child(plus)
     })
@@ -598,7 +591,7 @@ fn condition(
         );
         return chip.child(remove_button(index, fcx));
     };
-    let field_name = custom_name.unwrap_or_else(|| def.name(fcx.locale, fcx.t).to_owned());
+    let field_name = custom_name.unwrap_or_else(|| def.name(fcx.locale).to_owned());
     chip = chip.snapshot_text(field_name.clone()).child(
         div()
             .flex()
@@ -652,7 +645,7 @@ fn condition(
                             "YYYY-MM-DD"
                         }
                     } else {
-                        fcx.t.empty_value
+                        Key::ShellWorkbenchEmptyValue.t(fcx.locale)
                     },
                     &value,
                     window,
@@ -673,13 +666,13 @@ fn condition(
                     .into_any_element()
             }
             kind => {
-                let label = value_label(kind, &value, store, fcx.locale, fcx.t);
+                let label = value_label(kind, &value, store, fcx.locale);
                 let empty = label.is_empty();
                 let menu = FilterMenu::Value(index);
                 segment(
                     "filter.value",
                     if empty {
-                        fcx.t.empty_value.into()
+                        Key::ShellWorkbenchEmptyValue.t(fcx.locale).into()
                     } else {
                         label.into()
                     },
@@ -693,13 +686,7 @@ fn condition(
     chip.child(remove_button(index, fcx))
 }
 
-fn value_label(
-    kind: ValueKind,
-    value: &str,
-    store: &DesktopDocStore,
-    locale: crate::i18n::Locale,
-    t: &'static crate::i18n::WorkbenchStrings,
-) -> String {
+fn value_label(kind: ValueKind, value: &str, store: &DesktopDocStore, locale: Locale) -> String {
     match kind {
         ValueKind::Tags => value
             .split(',')
@@ -708,21 +695,21 @@ fn value_label(
             .collect::<Vec<_>>()
             .join(", "),
         ValueKind::Flag => match value {
-            "true" => crate::i18n::bool_label(locale, true).into(),
-            "false" => crate::i18n::bool_label(locale, false).into(),
+            "true" => crate::locale_format::bool_label(locale, true).into(),
+            "false" => crate::locale_format::bool_label(locale, false).into(),
             _ => String::new(),
         },
         ValueKind::Choice(choices) => choices
             .iter()
             .find(|stored| **stored == value)
-            .map_or_else(String::new, |stored| choice_label(stored, locale, t).into()),
+            .map_or_else(String::new, |stored| choice_label(stored, locale).into()),
         ValueKind::People => value
             .split(',')
             .filter(|id| !id.is_empty())
             .map(|id| {
                 store
                     .member_display_name(id)
-                    .unwrap_or(crate::i18n::page_header_for(locale).no_record)
+                    .unwrap_or(Key::DocPageHeaderNoRecord.t(locale))
             })
             .collect::<Vec<_>>()
             .join(", "),

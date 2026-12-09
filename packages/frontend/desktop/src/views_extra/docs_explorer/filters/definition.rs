@@ -1,4 +1,5 @@
 use affine_store::workspace_db::{CollectionFilter, WorkspaceDbTableName};
+use ui_i18n::Locale;
 use ui_tokens::icons;
 
 use super::{FILTERS, FilterDef, IS, ValueKind};
@@ -76,10 +77,10 @@ pub(super) fn definition(
     }
 }
 
-pub(super) fn method_label(locale: crate::i18n::Locale, method: &str) -> &str {
+pub(super) fn method_label(locale: Locale, method: &str) -> &str {
     match method {
         "=" | "≠" | ">" | "<" | "≥" | "≤" => method,
-        _ => crate::i18n::filter_method_label(locale, method),
+        _ => crate::locale_format::filter_method_label(locale, method),
     }
 }
 

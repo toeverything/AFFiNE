@@ -4,17 +4,14 @@ mod dates;
 mod preview;
 mod timeline;
 
+use affine_i18n::Key;
 use ui::prelude::FluentBuilder as _;
 use ui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, px,
 };
 
-use crate::{
-    DesktopFlexExt, DesktopPalette, DesktopShellView,
-    cloud::view::action_button,
-    i18n::{Locale, history as history_i18n},
-};
+use crate::{DesktopFlexExt, DesktopPalette, DesktopShellView, cloud::view::action_button};
 
 const MODAL_SNAPSHOT_ID: &str = "desktop.history.modal";
 const HEADER_HEIGHT: f32 = 52.0;
@@ -33,10 +30,7 @@ pub(crate) fn render_history_modal(
     let timeline_width = (width * 0.4).min(240.0);
     let preview_margin = ((width - timeline_width - 240.0) * 0.5).clamp(0.0, 40.0);
     let preview_top = ((height - 260.0) * 0.5).clamp(0.0, 40.0);
-    let locale = Locale::parse(&shell.state.display_language);
-    let copy = history_i18n::history_for(locale);
-    let timeline_copy = crate::i18n::history_timeline(&shell.state.display_language);
-    let workbench = crate::i18n::workbench_for(locale);
+    let locale = shell.state.locale();
 
     let body = if history.selected_idx.is_some() {
         let preview = ui::ViewElement::new(preview::Preview {
@@ -91,9 +85,9 @@ pub(crate) fn render_history_modal(
             .text_size(px(14.0))
             .text_color(palette.text_secondary)
             .child(if history.loading_list {
-                copy.loading_list
+                Key::DocHistoryLoadingList.t(locale)
             } else {
-                copy.empty_list
+                Key::DocHistoryEmptyList.t(locale)
             })
     };
     let can_restore = !history.is_busy()
@@ -112,7 +106,7 @@ pub(crate) fn render_history_modal(
         .child(
             action_button(
                 "history-back",
-                timeline_copy.back,
+                Key::DocHistoryTimelineBack.t(locale),
                 palette,
                 false,
                 history.restoring,
@@ -126,9 +120,9 @@ pub(crate) fn render_history_modal(
             action_button(
                 "history-restore",
                 if history.restoring {
-                    copy.restoring
+                    Key::DocHistoryRestoring.t(locale)
                 } else {
-                    timeline_copy.restore
+                    Key::DocHistoryTimelineRestore.t(locale)
                 },
                 palette,
                 true,
@@ -222,9 +216,13 @@ pub(crate) fn render_history_modal(
                             .child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(timeline_copy.restore),
+                                    .child(Key::DocHistoryTimelineRestore.t(locale)),
                             )
-                            .child(div().text_size(px(14.0)).child(copy.restore_prompt))
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .child(Key::DocHistoryRestorePrompt.t(locale)),
+                            )
                             .child(
                                 div()
                                     .flex()
@@ -233,7 +231,7 @@ pub(crate) fn render_history_modal(
                                     .child(
                                         action_button(
                                             "history-confirm-cancel",
-                                            workbench.cancel,
+                                            Key::ShellWorkbenchCancel.t(locale),
                                             palette,
                                             false,
                                             history.restoring,
@@ -247,7 +245,7 @@ pub(crate) fn render_history_modal(
                                     .child(
                                         action_button(
                                             "history-confirm-restore",
-                                            copy.confirm_restore,
+                                            Key::DocHistoryConfirmRestore.t(locale),
                                             palette,
                                             true,
                                             !can_restore,

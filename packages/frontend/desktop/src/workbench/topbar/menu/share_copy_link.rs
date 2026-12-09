@@ -2,6 +2,7 @@
 
 use std::{cell::Cell, rc::Rc};
 
+use affine_i18n::Key;
 #[cfg(not(target_arch = "wasm32"))]
 use ui::ClipboardItem;
 use ui::{
@@ -73,8 +74,12 @@ pub(super) fn render_split_button(
     let default_mode = (mode == DocViewMode::Edgeless).then_some(mode);
     let default_link = build_share_doc_url(base, target, default_mode, None);
     let copy_target = target.clone();
-    let ls = crate::i18n::local_share(crate::i18n::Locale::parse(&shell.state.display_language));
-    let copy_label = if copied { ls.copied_link } else { ls.copy_link };
+    let locale = shell.state.locale();
+    let copy_label = if copied {
+        Key::CollabLocalShareCopiedLink.t(locale)
+    } else {
+        Key::CollabLocalShareCopyLink.t(locale)
+    };
 
     let main_btn = div()
         .id("desktop.header.share.copy")
@@ -196,7 +201,7 @@ pub(super) fn render_dropdown(
         .as_ref()
         .map(|sel| build_share_doc_url(base, target, Some(mode), Some(sel)));
     let has_selection = selection_link.is_some();
-    let ls = crate::i18n::local_share(crate::i18n::Locale::parse(&shell.state.display_language));
+    let locale = shell.state.locale();
 
     let row = |id: &'static str,
                label: &'static str,
@@ -292,21 +297,21 @@ pub(super) fn render_dropdown(
         .child(bounds_probe(bounds.dropdown.clone()))
         .child(row(
             "desktop.header.share.page",
-            ls.copy_page_link,
+            Key::CollabLocalShareCopyPageLink.t(locale),
             icons::PAGE,
             Some(page_link),
             false,
         ))
         .child(row(
             "desktop.header.share.edgeless",
-            ls.copy_edgeless_link,
+            Key::CollabLocalShareCopyEdgelessLink.t(locale),
             icons::EDGELESS,
             Some(edgeless_link),
             false,
         ))
         .child(row(
             "desktop.header.share.selection",
-            ls.copy_block_link,
+            Key::CollabLocalShareCopyBlockLink.t(locale),
             icons::BLOCK_LINK,
             selection_link,
             !has_selection,
@@ -396,9 +401,8 @@ fn apply_copy_outcome(
     cx: &mut Context<DesktopShellView>,
 ) {
     if succeeded {
-        let ls =
-            crate::i18n::local_share(crate::i18n::Locale::parse(&shell.state.display_language));
-        shell.show_toast(ls.copied_toast, cx);
+        let locale = shell.state.locale();
+        shell.show_toast(Key::CollabLocalShareCopiedToast.t(locale), cx);
     }
     if let Some(overlay) = &mut shell.header_overlay
         && overlay.target == *target

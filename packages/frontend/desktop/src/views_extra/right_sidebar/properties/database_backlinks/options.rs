@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use affine_i18n::Key;
 use blocksuite_editor::database::TAG_COLOR_PALETTE;
 use blocksuite_playground_doc::{
     read::{DatabaseCellValue, DatabaseColumn, DatabaseSelectOption},
@@ -468,10 +469,8 @@ impl Panel<'_> {
                 self.properties.location.snapshot_prefix()
             );
             let group = ui::SharedString::from(format!("database-option-delete.{base}"));
-            let delete_label = crate::i18n::workbench(
-                &self.properties.shell.read(self.app).state.display_language,
-            )
-            .delete;
+            let delete_label =
+                Key::ShellWorkbenchDelete.t(self.properties.shell.read(self.app).state.locale());
             let control = apply_menu_row_hover(
                 div()
                     .id(self.properties.database_key(self.target, &delete_id))

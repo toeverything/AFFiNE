@@ -12,14 +12,15 @@ use affine_client::{
         WorkspaceSharing, WorkspaceSharingPatch,
     },
 };
+use affine_i18n::Key;
 use affine_store::AccountScope;
 use ui::PlatformWindow as _;
+use ui_i18n::Locale;
 use ui_tokens::ThemeMode;
 
 use super::{
     Page,
     account_avatar::{AVATAR_MAX_BYTES, ProfileInputError, avatar_mime},
-    i18n::strings_for,
     settings_controls_tests::{MockCloud, MockState, attach_mock_cloud, test_scope},
     tests::Session,
 };
@@ -371,10 +372,10 @@ fn notification_mails_load_toggle_and_roll_back_on_failure() {
     click_in_settings(&session, "desktop.settings.notifications.invites");
     session.run_until_parked();
     assert!(NotificationMail::Invitation.get(&settings(&session)));
-    let en = strings_for("en").cloud;
+    let locale = Locale::En;
     assert_eq!(
         text(&session, "desktop.settings.notifications.error").as_deref(),
-        Some(en.err_network)
+        Some(Key::SettingsCloudErrNetwork.t(locale))
     );
 }
 
@@ -415,7 +416,7 @@ fn account_profile_rename_avatar_checks_and_security_mails() {
     let (session, shared) = signed_in_session(MockState::default());
     session.click(Page::Account.id());
     session.run_until_parked();
-    let en = strings_for("en").cloud;
+    let locale = Locale::En;
 
     // An empty name never reaches the server.
     replace_input(&session, "desktop.settings.account.name", "Lin Chen", "   ");
@@ -424,7 +425,7 @@ fn account_profile_rename_avatar_checks_and_security_mails() {
     assert!(shared.borrow().settings.renamed.is_empty());
     assert_eq!(
         text(&session, "desktop.settings.account.profile.error").as_deref(),
-        Some(en.name_required)
+        Some(Key::SettingsCloudNameRequired.t(locale))
     );
 
     replace_input(
@@ -455,7 +456,7 @@ fn account_profile_rename_avatar_checks_and_security_mails() {
     session.press_key("enter");
     session.run_until_parked();
     let error = text(&session, "desktop.settings.account.profile.error").expect("profile error");
-    assert_eq!(error, en.err_unexpected);
+    assert_eq!(error, Key::SettingsCloudErrUnexpected.t(locale));
 
     // The avatar goes up with the type that its bytes show.
     let png = [b"\x89PNG\r\n\x1a\n".as_slice(), &[0; 8]].concat();
@@ -478,7 +479,7 @@ fn account_profile_rename_avatar_checks_and_security_mails() {
     session.run_until_parked();
     assert_eq!(
         text(&session, "desktop.settings.account.mail_sent").as_deref(),
-        Some(en.email_link_sent)
+        Some(Key::SettingsCloudEmailLinkSent.t(locale))
     );
     click_in_settings(&session, "desktop.settings.account.password.action");
     session.run_until_parked();
@@ -488,7 +489,7 @@ fn account_profile_rename_avatar_checks_and_security_mails() {
     );
     assert_eq!(
         text(&session, "desktop.settings.account.mail_sent").as_deref(),
-        Some(en.set_password_sent)
+        Some(Key::SettingsCloudSetPasswordSent.t(locale))
     );
 }
 
@@ -555,10 +556,10 @@ fn delete_account_needs_the_exact_email_reports_team_owners_and_seals_the_accoun
     assert!(has(&session, "desktop.settings.account.delete_confirm"));
     session.run_until_parked();
     assert_eq!(shared.borrow().settings.delete_calls, 1);
-    let en = strings_for("en").cloud;
+    let locale = Locale::En;
     assert_eq!(
         text(&session, "desktop.settings.account.delete_confirm.title").as_deref(),
-        Some(en.team_warning_title)
+        Some(Key::SettingsCloudTeamWarningTitle.t(locale))
     );
     session.shell(|view, _, _| assert_eq!(view.cloud.access(&test_scope()), AccountAccess::Active));
     session.click("desktop.settings.account.delete_confirm.confirm");
@@ -584,7 +585,7 @@ fn delete_account_needs_the_exact_email_reports_team_owners_and_seals_the_accoun
     assert_eq!(shared.borrow().settings.delete_calls, 2);
     assert_eq!(
         text(&session, "desktop.settings.account.delete_confirm.title").as_deref(),
-        Some(en.deleted_title)
+        Some(Key::SettingsCloudDeletedTitle.t(locale))
     );
     session.shell(|view, _, _| {
         assert_ne!(view.cloud.access(&test_scope()), AccountAccess::Active);

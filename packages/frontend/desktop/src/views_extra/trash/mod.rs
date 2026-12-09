@@ -5,6 +5,7 @@ use std::{
     sync::Arc,
 };
 
+use affine_i18n::Key;
 use ui::{
     App, Context, Div, Entity, EntityId, FocusHandle, Focusable, Global, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, RenderOnce, StatefulInteractiveElement, Styled,
@@ -425,10 +426,7 @@ impl RenderOnce for TrashView {
         };
         let palette = self.palette;
         let shell = self.shell.read(app);
-        let (locale, t) = (
-            crate::i18n::Locale::parse(&shell.state.display_language),
-            crate::i18n::workbench(&shell.state.display_language),
-        );
+        let locale = shell.state.locale();
         let writable = !shell.is_workspace_readonly();
         let state = controls.selection.read(app);
         let selected_count = state.visible_count(&keys);
@@ -479,14 +477,14 @@ impl RenderOnce for TrashView {
             let enabled = selected_count != 0;
             let restore = button(
                 "desktop.trash.restore_selected",
-                t.restore,
+                Key::ShellWorkbenchRestore.t(locale),
                 palette,
                 enabled,
             )
             .snapshot("desktop.trash.restore_selected", Some("desktop.trash.view"));
             let delete = button(
                 "desktop.trash.delete_selected",
-                t.delete_permanently,
+                Key::ShellWorkbenchDeletePermanently.t(locale),
                 palette,
                 enabled,
             )
@@ -513,13 +511,13 @@ impl RenderOnce for TrashView {
                     .flex_wrap()
                     .items_center()
                     .gap(px(8.0))
-                    .child(crate::i18n::n_selected(locale, selected_count))
+                    .child(affine_i18n::shell_selection_count(locale, &selected_count))
                     .child(restore)
                     .child(delete)
                     .child(
                         button(
                             "desktop.trash.select_done",
-                            crate::i18n::done_label(locale),
+                            Key::ShellLabelsDone.t(locale),
                             palette,
                             writable,
                         )
@@ -534,7 +532,7 @@ impl RenderOnce for TrashView {
             root = root.child(
                 div()
                     .text_color(palette.danger)
-                    .child(crate::i18n::trash_delete_failed(locale)),
+                    .child(Key::ShellLabelsTrashDeleteFailed.t(locale)),
             );
         }
 
@@ -603,7 +601,7 @@ impl RenderOnce for TrashView {
                     .flex()
                     .justify_center()
                     .text_color(palette.text_muted)
-                    .child(t.trash_empty),
+                    .child(Key::ShellWorkbenchTrashEmpty.t(locale)),
             ))
         };
         if pending
@@ -644,6 +642,7 @@ fn action_button(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ui_i18n::Locale;
 
     #[test]
     fn trash_header_metadata_and_row_actions_follow_the_trash_route() {
@@ -695,9 +694,12 @@ mod tests {
         let topbar = &initial.elements[HEADER];
         let body = &initial.elements["desktop.trash.view"];
         let row = &initial.elements["desktop.trash.row.doc-sync"];
-        let t = crate::i18n::workbench("en");
+        let locale = Locale::En;
         assert_eq!(topbar.bounds.height, 52.0);
-        assert_eq!(topbar.text.as_deref(), Some(t.trash));
+        assert_eq!(
+            topbar.text.as_deref(),
+            Some(Key::ShellWorkbenchTrash.t(locale))
+        );
         assert_eq!(body.bounds.y, topbar.bounds.y + topbar.bounds.height);
         assert_eq!(row.bounds.y, body.bounds.y + 16.0);
         assert_eq!(row.bounds.height, 42.0);
@@ -711,7 +713,11 @@ mod tests {
         assert!(audit_frame_snapshot(&initial).is_empty());
 
         click("desktop.trash.select.doc-sync");
-        for label in [t.select_all, t.clear, t.select_all] {
+        for label in [
+            Key::ShellWorkbenchSelectAll.t(locale),
+            Key::ShellWorkbenchClear.t(locale),
+            Key::ShellWorkbenchSelectAll.t(locale),
+        ] {
             let snapshot = frame();
             let button = &snapshot.elements[SELECT_ALL];
             assert_eq!(button.bounds.height, 24.0);

@@ -368,7 +368,8 @@ void test('startDesktop forwards channel/selfHosted server param, triggers cloud
         getItem(key) {
           if (
             key !== 'affine:desktop:theme-preference' &&
-            key !== 'affine:desktop:default-doc-mode'
+            key !== 'affine:desktop:default-doc-mode' &&
+            key !== 'affine.desktop.language'
           ) {
             privateStorageReads.push(key);
           }

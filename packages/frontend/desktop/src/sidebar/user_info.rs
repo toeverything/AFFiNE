@@ -1,11 +1,13 @@
 //! Top-row user account avatar control and compact `0.27.5` workspace switcher menu.
 
 use affine_client::{auth::AccountAccess, remote::Quota};
+use affine_i18n::Key;
 use affine_store::AccountScope;
 use ui::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Stateful,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px, svg,
 };
+use ui_i18n::Locale;
 
 use super::{
     Popup, SidebarState, close_drawer,
@@ -15,7 +17,6 @@ use crate::{
     DesktopFlexExt, DesktopPalette, PLUS_ICON_SVG, SETTINGS_ICON_SVG,
     cloud::{DesktopCloudAccount, DesktopCloudState},
     doc_store::{DesktopDocStore, WorkspaceKind},
-    i18n::{Locale, WorkbenchStrings},
     settings_modal::workspace_avatar_for_id,
     workbench::DesktopShellView,
 };
@@ -77,20 +78,6 @@ fn avatar_initial(label: &str) -> String {
         .unwrap_or_else(|| "U".to_owned())
 }
 
-fn localized_not_signed_in(language: &str) -> &'static str {
-    match Locale::parse(language) {
-        Locale::ZhHans => "未登录",
-        Locale::ZhHant => "尚未登入",
-        Locale::Ja => "未ログイン",
-        Locale::Ko => "로그인되지 않음",
-        Locale::De => "Nicht angemeldet",
-        Locale::Fr => "Non connecté",
-        Locale::Es => "Sin iniciar sesión",
-        Locale::PtBr => "Não conectado",
-        _ => "Not signed in",
-    }
-}
-
 fn user_avatar_circle(initial: String, size: f32, palette: DesktopPalette) -> ui::Div {
     div()
         .size(px(size))
@@ -110,8 +97,7 @@ fn user_avatar_circle(initial: String, size: f32, palette: DesktopPalette) -> ui
 pub(super) fn user_info_button(
     sidebar: &SidebarState,
     cloud: &DesktopCloudState,
-    _t: &'static WorkbenchStrings,
-    language: &str,
+    locale: Locale,
     palette: DesktopPalette,
     cx: &Context<DesktopShellView>,
 ) -> impl IntoElement + use<> {
@@ -140,7 +126,7 @@ pub(super) fn user_info_button(
                 name,
                 email,
                 quota,
-                language,
+                locale,
                 palette,
                 trigger_bounds.clone(),
                 cx,
@@ -178,7 +164,7 @@ pub(super) fn user_info_button(
         })
         .child(avatar)
         .when(expired, |el| {
-            let notice = crate::i18n::collab_surfaces(language).session_expired_notice;
+            let notice = Key::CollabSurfacesSessionExpiredNotice.t(locale);
             el.relative().child(expired_badge).snapshot_text(notice)
         })
         .when_some(signed_in_menu, |el, menu| el.child(dropdown(menu)))
@@ -208,12 +194,11 @@ fn user_info_menu(
     name: String,
     email: Option<String>,
     quota: Option<&Quota>,
-    language: &str,
+    locale: Locale,
     palette: DesktopPalette,
     trigger_bounds: Option<PopupTriggerBounds>,
     cx: &Context<DesktopShellView>,
 ) -> Stateful<ui::Div> {
-    let copy = crate::i18n::shell_menu(language).desktop;
     let initial = avatar_initial(&name);
     let header = div()
         .flex()
@@ -252,20 +237,20 @@ fn user_info_menu(
         .p(px(6.0))
         .gap(px(2.0))
         .child(header)
-        .children(quota.map(|quota| cloud_usage(quota, language, palette)))
+        .children(quota.map(|quota| cloud_usage(quota, locale, palette)))
         .child(div().h(px(1.0)).w_full().my(px(4.0)).bg(palette.border))
         .child(
             menu_action_row(
                 "sidebar-user-settings",
                 ui_tokens::icons::ACCOUNT.svg.as_bytes(),
-                copy.account_settings,
+                Key::DesktopMenuAccountSettings.t(locale),
                 palette.text_secondary,
                 palette.text_primary,
                 false,
                 palette,
             )
             .snapshot(ui::snap_id!("sidebar-user-settings"), None)
-            .snapshot_text(copy.account_settings)
+            .snapshot_text(Key::DesktopMenuAccountSettings.t(locale))
             .on_click(cx.listener(|this, _, window, cx| {
                 close_drawer(&mut this.state.sidebar, window);
                 this.open_account_settings(window, cx);
@@ -275,14 +260,14 @@ fn user_info_menu(
             menu_action_row(
                 "sidebar-user-sign-out",
                 ui_tokens::icons::SIGN_OUT.svg.as_bytes(),
-                copy.sign_out,
+                Key::DesktopMenuSignOut.t(locale),
                 palette.text_secondary,
                 palette.text_primary,
                 false,
                 palette,
             )
             .snapshot(ui::snap_id!("sidebar-user-sign-out"), None)
-            .snapshot_text(copy.sign_out)
+            .snapshot_text(Key::DesktopMenuSignOut.t(locale))
             .on_click(cx.listener(move |this, _, window, cx| {
                 close_drawer(&mut this.state.sidebar, window);
                 this.sign_out_cloud(scope.clone(), None, cx);
@@ -290,7 +275,7 @@ fn user_info_menu(
         )
 }
 
-fn cloud_usage(quota: &Quota, language: &str, palette: DesktopPalette) -> ui::Div {
+fn cloud_usage(quota: &Quota, locale: Locale, palette: DesktopPalette) -> ui::Div {
     let format = |bytes: u64| {
         let mut size = bytes as f64;
         for unit in ["B", "KB", "MB", "GB"] {
@@ -303,7 +288,7 @@ fn cloud_usage(quota: &Quota, language: &str, palette: DesktopPalette) -> ui::Di
     };
     let used = format(quota.storage_used_bytes);
     let limit = quota.storage_limit_bytes.filter(|limit| *limit != 0);
-    let title = crate::i18n::shell_menu(language).desktop.cloud_usage;
+    let title = Key::DesktopMenuCloudUsage.t(locale);
     let summary = limit.map_or_else(
         || used.clone(),
         |limit| format!("{used} / {}", format(limit)),
@@ -484,8 +469,7 @@ pub(super) fn workspace_list(
     store: &DesktopDocStore,
     cloud: &DesktopCloudState,
     prefs_path: Option<&std::path::Path>,
-    t: &'static WorkbenchStrings,
-    language: &str,
+    locale: Locale,
     palette: DesktopPalette,
     trigger_bounds: Option<PopupTriggerBounds>,
     cx: &mut Context<DesktopShellView>,
@@ -533,11 +517,7 @@ pub(super) fn workspace_list(
                 .filter(|entry| !entry.is_self_hosted)
                 .map_or_else(|| scope.origin.to_string(), |_| "AFFiNE Cloud".to_owned());
             let subtitle = if cloud.access(scope) == AccountAccess::ReauthRequired {
-                Some(
-                    crate::i18n::collab_surfaces(language)
-                        .session_expired_notice
-                        .into(),
-                )
+                Some(Key::CollabSurfacesSessionExpiredNotice.t(locale).into())
             } else {
                 account.email().map(|email| email.to_owned().into())
             };
@@ -610,14 +590,14 @@ pub(super) fn workspace_list(
             .child(server_header(
                 ui_tokens::icons::LOGO_1.svg.as_bytes(),
                 "AFFiNE Cloud",
-                Some(localized_not_signed_in(language).into()),
+                Some(Key::ShellUserInfoNotSignedIn.t(locale).into()),
                 palette,
             ))
             .child(
                 menu_action_row(
                     "desktop.sidebar.cloud_sign_in",
                     ui_tokens::icons::ACCOUNT.svg.as_bytes(),
-                    t.sign_in,
+                    Key::ShellWorkbenchSignIn.t(locale),
                     palette.text_primary,
                     palette.text_primary,
                     cloud.busy,
@@ -639,7 +619,7 @@ pub(super) fn workspace_list(
     }
     list = list.child(server_header(
         ui_tokens::icons::LOCAL_WORKSPACE.svg.as_bytes(),
-        t.local_workspaces,
+        Key::ShellWorkbenchLocalWorkspaces.t(locale),
         None,
         palette,
     ));
@@ -697,7 +677,7 @@ pub(super) fn workspace_list(
             menu_action_row(
                 "desktop.sidebar.enable_cloud",
                 ui_tokens::icons::PUBLISH.svg.as_bytes(),
-                t.enable_cloud,
+                Key::ShellWorkbenchEnableCloud.t(locale),
                 palette.accent,
                 palette.accent,
                 cloud.busy,
@@ -716,7 +696,7 @@ pub(super) fn workspace_list(
             menu_action_row(
                 "desktop.sidebar.cloud_sign_in",
                 ui_tokens::icons::LOGO_1.svg.as_bytes(),
-                t.add_account,
+                Key::ShellWorkbenchAddAccount.t(locale),
                 palette.text_secondary,
                 palette.text_primary,
                 cloud.busy,
@@ -735,7 +715,7 @@ pub(super) fn workspace_list(
             menu_action_row(
                 "desktop.sidebar.create_workspace",
                 PLUS_ICON_SVG,
-                t.new_workspace,
+                Key::ShellWorkbenchNewWorkspace.t(locale),
                 palette.text_secondary,
                 palette.text_primary,
                 false,
@@ -759,7 +739,7 @@ pub(super) fn workspace_list(
             menu_action_row(
                 "desktop.sidebar.add_server",
                 PLUS_ICON_SVG,
-                t.add_server,
+                Key::ShellWorkbenchAddServer.t(locale),
                 palette.text_secondary,
                 palette.text_primary,
                 cloud.busy,
@@ -917,7 +897,7 @@ mod tests {
             });
             let window = platform.windows().remove(0);
             window.request_frame();
-            let notice = crate::i18n::collab_surfaces("en").session_expired_notice;
+            let notice = Key::CollabSurfacesSessionExpiredNotice.t(Locale::En);
             let position = app.update(|cx| {
                 shell
                     .update(cx, |_, window, _| {

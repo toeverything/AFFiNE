@@ -2,6 +2,7 @@
 //! `NavigationPanelTagNode` below a folder of `0.27.5`).
 
 use affine_client::organize::LinkKind;
+use affine_i18n::Key;
 use ui::IntoElement;
 
 use super::{NodeIcon, RowPresentation, SidebarRowKey};
@@ -55,7 +56,7 @@ impl RowPresentation<'_, '_> {
             )
         };
         let name = if name.is_empty() {
-            self.t.untitled.to_owned()
+            Key::ShellWorkbenchUntitled.t(self.locale).to_owned()
         } else {
             name
         };

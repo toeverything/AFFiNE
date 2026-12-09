@@ -1,9 +1,9 @@
 //! The avatar file of the `Account` page: the platform picker and the image checks that run
 //! before the upload.
 
+use affine_i18n::Key;
 use ui::{App, Window};
-
-use super::i18n::CloudStrings;
+use ui_i18n::Locale;
 
 /// The start of an SVG root element, escaped so that the inline SVG check of the sources passes.
 const SVG_TAG: &str = "\x3csvg";
@@ -21,13 +21,13 @@ pub(super) enum ProfileInputError {
 }
 
 impl ProfileInputError {
-    pub(super) fn text(self, c: &CloudStrings) -> &'static str {
+    pub(super) fn text(self, locale: Locale) -> &'static str {
         match self {
-            Self::EmptyName => c.name_required,
-            Self::NotImage => c.avatar_not_image,
-            Self::EmptyImage => c.avatar_empty,
-            Self::ImageTooLarge => c.avatar_too_large,
-            Self::Unreadable => c.avatar_unreadable,
+            Self::EmptyName => Key::SettingsCloudNameRequired.t(locale),
+            Self::NotImage => Key::SettingsCloudAvatarNotImage.t(locale),
+            Self::EmptyImage => Key::SettingsCloudAvatarEmpty.t(locale),
+            Self::ImageTooLarge => Key::SettingsCloudAvatarTooLarge.t(locale),
+            Self::Unreadable => Key::SettingsCloudAvatarUnreadable.t(locale),
         }
     }
 }

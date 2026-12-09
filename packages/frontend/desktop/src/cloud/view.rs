@@ -6,6 +6,7 @@ use std::{
 };
 
 use affine_client::{auth::SignOutChoice, enable_cloud::EnableCloudPhase};
+use affine_i18n::Key;
 use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
 use ui::prelude::FluentBuilder as _;
 use ui::{
@@ -68,8 +69,7 @@ impl RenderOnce for CloudModal {
             self.scroll = Some(scroll);
         }
         let shell = self.shell.read(app);
-        let s = crate::i18n::sign_in(&shell.state.display_language);
-        let copy = crate::i18n::cloud_dialog(&shell.state.display_language);
+        let locale = shell.state.locale();
         let dialog = match shell.cloud.dialog.as_ref() {
             Some(dialog) => dialog,
             None => return div(),
@@ -78,7 +78,7 @@ impl RenderOnce for CloudModal {
             CloudDialog::SignIn {
                 server_draft: Some(_),
                 ..
-            } => Some(s.add_server.to_owned()),
+            } => Some(Key::CloudSignInAddServer.t(locale).to_owned()),
             CloudDialog::SignIn { origin, .. } => {
                 let server = shell
                     .cloud
@@ -99,12 +99,18 @@ impl RenderOnce for CloudModal {
         let (title, body) = match dialog {
             CloudDialog::SignIn {
                 server_draft: None, ..
-            } => (s.sign_in_title, self.sign_in(tokens, window, app)),
+            } => (
+                Key::CloudSignInSignInTitle.t(locale),
+                self.sign_in(tokens, window, app),
+            ),
             CloudDialog::SignIn {
                 server_draft: Some(_),
                 ..
             }
-            | CloudDialog::AddServer => (s.add_server_title, self.add_server(tokens, window, app)),
+            | CloudDialog::AddServer => (
+                Key::CloudSignInAddServerTitle.t(locale),
+                self.add_server(tokens, window, app),
+            ),
             CloudDialog::SignOut {
                 scope,
                 pending_count,
@@ -118,7 +124,7 @@ impl RenderOnce for CloudModal {
                 let mode = *mode;
                 let session_epoch = *session_epoch;
                 (
-                    copy.sign_out_title,
+                    Key::CloudDialogSignOutTitle.t(locale),
                     self.sign_out(
                         scope,
                         pending_count,
@@ -135,7 +141,7 @@ impl RenderOnce for CloudModal {
                 let cancel_only = shell.cloud.migration_cancel;
                 let candidates = shell.cloud.migration_candidates.clone();
                 (
-                    copy.enable_title,
+                    Key::CloudDialogEnableTitle.t(locale),
                     self.enable_cloud(phase, candidates, cancel_only, busy, app),
                 )
             }
@@ -148,13 +154,13 @@ impl RenderOnce for CloudModal {
                 ..
             })
         ) {
-            Some(s.sign_in_failed.to_owned())
+            Some(Key::CloudSignInSignInFailed.t(locale).to_owned())
         } else {
             shell.cloud.error.as_deref().map(|error| {
                 if add_server_dialog {
-                    crate::i18n::localize_server_error(error, s)
+                    crate::locale_format::localize_server_error(locale, error)
                 } else {
-                    crate::i18n::localize_sign_in_error(error, s)
+                    crate::locale_format::localize_sign_in_error(locale, error)
                 }
             })
         };
@@ -180,7 +186,7 @@ impl RenderOnce for CloudModal {
             div()
                 .id(close_id)
                 .snapshot(ui::snap_id!("desktop.shell.cloud_close"), Some(MODAL_ID))
-                .snapshot_text(s.close)
+                .snapshot_text(Key::CloudSignInClose.t(locale))
                 .focus_visible(move |style| style.border_1().border_color(palette.accent))
                 .size(px(if sign_in_modal { 24.0 } else { 32.0 }))
                 .flex_shrink(0.0)
@@ -479,27 +485,32 @@ impl CloudModal {
         busy: bool,
         app: &mut App,
     ) -> AnyElement {
-        let t = crate::i18n::cloud_dialog(&self.shell.read(app).state.display_language);
-        let message = if waiting { t.waiting } else { t.pending };
-        let mut body = div().flex().flex_col().gap(px(8.0)).child(note(
-            message.replace("{n}", &pending.to_string()),
-            self.palette,
-        ));
+        let locale = self.shell.read(app).state.locale();
+        let message = if waiting {
+            affine_i18n::cloud_dialog_waiting(locale, &pending)
+        } else {
+            affine_i18n::cloud_dialog_pending(locale, &pending)
+        };
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(note(message, self.palette));
         if !waiting {
             for (id, label, choice) in [
                 (
                     "desktop.shell.cloud_wait",
-                    t.wait,
+                    Key::CloudDialogWait.t(locale),
                     SignOutChoice::WaitUntilSynced,
                 ),
                 (
                     "desktop.shell.cloud_copy",
-                    t.save,
+                    Key::CloudDialogSave.t(locale),
                     SignOutChoice::SaveLocalCopyThenSignOut,
                 ),
                 (
                     "desktop.shell.cloud_discard",
-                    t.discard,
+                    Key::CloudDialogDiscard.t(locale),
                     SignOutChoice::DiscardUnsyncedAndSignOut,
                 ),
             ] {
@@ -546,13 +557,17 @@ impl CloudModal {
         busy: bool,
         app: &mut App,
     ) -> AnyElement {
-        let t = crate::i18n::cloud_dialog(&self.shell.read(app).state.display_language);
+        let locale = self.shell.read(app).state.locale();
         let description = match phase {
-            None | Some(EnableCloudPhase::Local) => t.description,
-            Some(EnableCloudPhase::Preparing) => t.preparing,
-            Some(EnableCloudPhase::PendingConfirmation) => t.checking,
-            Some(EnableCloudPhase::Copying | EnableCloudPhase::CatchingUp) => t.uploading,
-            Some(EnableCloudPhase::Switching | EnableCloudPhase::Cloud) => t.verifying,
+            None | Some(EnableCloudPhase::Local) => Key::CloudDialogDescription.t(locale),
+            Some(EnableCloudPhase::Preparing) => Key::CloudDialogPreparing.t(locale),
+            Some(EnableCloudPhase::PendingConfirmation) => Key::CloudDialogChecking.t(locale),
+            Some(EnableCloudPhase::Copying | EnableCloudPhase::CatchingUp) => {
+                Key::CloudDialogUploading.t(locale)
+            }
+            Some(EnableCloudPhase::Switching | EnableCloudPhase::Cloud) => {
+                Key::CloudDialogVerifying.t(locale)
+            }
         };
         let rows = candidates
             .into_iter()
@@ -561,7 +576,7 @@ impl CloudModal {
                 self.action(
                     ("desktop.shell.cloud_candidate", index),
                     ui::snap_id!("desktop.shell.cloud_candidate.{index}"),
-                    t.candidate.replace("{id}", &id),
+                    affine_i18n::cloud_dialog_candidate(locale, &id),
                     false,
                     busy || cancel_only,
                     move |shell, cx| shell.adopt_enable_cloud(id.clone(), cx),
@@ -580,10 +595,12 @@ impl CloudModal {
                     "desktop.shell.cloud_enable",
                     ui::snap_id!("desktop.shell.cloud_enable"),
                     match phase {
-                        None => t.enable_title,
-                        Some(EnableCloudPhase::PendingConfirmation) => t.check_again,
-                        Some(EnableCloudPhase::Preparing) => t.retry,
-                        _ => t.next,
+                        None => Key::CloudDialogEnableTitle.t(locale),
+                        Some(EnableCloudPhase::PendingConfirmation) => {
+                            Key::CloudDialogCheckAgain.t(locale)
+                        }
+                        Some(EnableCloudPhase::Preparing) => Key::CloudDialogRetry.t(locale),
+                        _ => Key::CloudDialogNext.t(locale),
                     },
                     true,
                     busy,
@@ -595,7 +612,7 @@ impl CloudModal {
                 self.action(
                     "desktop.shell.cloud_cancel_move",
                     ui::snap_id!("desktop.shell.cloud_cancel_move"),
-                    t.cancel_upload,
+                    Key::CloudDialogCancelUpload.t(locale),
                     false,
                     busy,
                     |shell, cx| shell.cancel_enable_cloud(cx),

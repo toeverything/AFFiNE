@@ -1,17 +1,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use affine_i18n::Key;
 use ui::prelude::FluentBuilder as _;
 use ui::{
     App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     StatefulInteractiveElement, Styled, StyledImage, Window, div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::icons;
 
 use super::{HEADER_HEIGHT, MODAL_SNAPSHOT_ID, dates};
 use crate::{
     DesktopFlexExt as _, DesktopPalette, DesktopShellView,
     cloud::{HistoryModalState, view::action_button},
-    i18n::Locale,
 };
 
 pub(super) fn render_timeline(
@@ -22,8 +23,6 @@ pub(super) fn render_timeline(
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
 ) -> ui::Div {
-    let copy = crate::i18n::history::history_for(locale);
-    let timeline_copy = crate::i18n::history_timeline(&shell.state.display_language);
     let mut days = BTreeMap::<i64, Vec<_>>::new();
     for (idx, entry) in history.entries.iter().enumerate() {
         let selected = history.selected_idx == Some(idx);
@@ -37,7 +36,7 @@ pub(super) fn render_timeline(
             .as_deref()
             .map(str::trim)
             .filter(|name| !name.is_empty());
-        let name = author.unwrap_or(copy.unnamed);
+        let name = author.unwrap_or(Key::DocHistoryUnnamed.t(locale));
         let row = div()
             .id(("history-entry", idx))
             .snapshot(
@@ -71,7 +70,7 @@ pub(super) fn render_timeline(
                         row.child("·").child(
                             div()
                                 .text_color(palette.accent)
-                                .child(dates::for_locale(locale).current),
+                                .child(Key::DocHistoryDatesCurrent.t(locale)),
                         )
                     }),
             )
@@ -92,9 +91,9 @@ pub(super) fn render_timeline(
         action_button(
             "history-load-more",
             if history.loading_list {
-                copy.loading
+                Key::DocHistoryLoading.t(locale)
             } else {
-                crate::i18n::comments_notifications_for(locale).load_more
+                Key::CollabDiscussionLoadMore.t(locale)
             },
             palette,
             false,
@@ -146,7 +145,7 @@ pub(super) fn render_timeline(
                 .border_color(palette.border)
                 .text_size(px(14.0))
                 .font_weight(FontWeight::BOLD)
-                .child(timeline_copy.title),
+                .child(Key::DocHistoryTimelineTitle.t(locale)),
         )
         .child(scroll.child(ui::ViewElement::new(Days {
             generation: history.generation,

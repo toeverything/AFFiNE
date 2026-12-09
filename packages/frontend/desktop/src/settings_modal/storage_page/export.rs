@@ -2,7 +2,9 @@
 
 use std::io::Write as _;
 
+use affine_i18n::Key;
 use ui::{App, Context, Div, InteractiveElement, ParentElement, Styled, Window, div, px};
+use ui_i18n::Locale;
 
 use super::{can_export_backup, format_bytes};
 use crate::{
@@ -11,7 +13,6 @@ use crate::{
         MODAL_ID, SettingsModal,
         controls::{FocusStops, control_row, section},
         file_save::replace_file,
-        i18n::{SettingsStrings, StorageStrings},
         navigation::action,
     },
     workbench::DesktopShellView,
@@ -75,7 +76,7 @@ impl SettingsModal {
     pub(super) fn backup_section(
         &self,
         workspace_id: &str,
-        t: &SettingsStrings,
+        locale: Locale,
         stacked: bool,
         stops: &mut FocusStops,
         window: &mut Window,
@@ -91,16 +92,16 @@ impl SettingsModal {
             (
                 BackupKind::Full,
                 EXPORT_FULL,
-                t.full_backup,
-                t.full_backup_desc,
-                t.export_workspace,
+                Key::SettingsGeneralFullBackup.t(locale),
+                Key::SettingsGeneralFullBackupDesc.t(locale),
+                Key::SettingsGeneralExportWorkspace.t(locale),
             ),
             (
                 BackupKind::Quick,
                 EXPORT_QUICK,
-                t.storage.quick_export,
-                t.storage.quick_export_desc,
-                t.storage.quick_export,
+                Key::SettingsStorageQuickExport.t(locale),
+                Key::SettingsStorageQuickExportDesc.t(locale),
+                Key::SettingsStorageQuickExport.t(locale),
             ),
         ]
         .map(|(kind, id, label, description, button_label)| {
@@ -109,7 +110,7 @@ impl SettingsModal {
                     kind,
                     id,
                     workspace_id,
-                    t.storage,
+                    locale,
                     &feedback,
                     stops,
                     window,
@@ -130,7 +131,7 @@ impl SettingsModal {
                     1.0
                 })
                 .child(if busy == Some(kind) {
-                    t.storage.exporting
+                    Key::SettingsStorageExporting.t(locale)
                 } else {
                     button_label
                 });
@@ -152,7 +153,7 @@ impl SettingsModal {
                 .child(text.clone())
         });
         section(
-            Some(t.backup_section),
+            Some(Key::SettingsGeneralBackupSection.t(locale)),
             rows.into_iter().chain(status),
             palette,
         )
@@ -164,7 +165,7 @@ impl SettingsModal {
         kind: BackupKind,
         id: &'static str,
         workspace_id: &str,
-        strings: &'static StorageStrings,
+        locale: Locale,
         feedback: &ui::Entity<ExportFeedback>,
         stops: &mut FocusStops,
         window: &mut Window,
@@ -213,7 +214,7 @@ impl SettingsModal {
                             match produced {
                                 Ok(Ok(Ok(Some(backup)))) => Some(
                                     executor
-                                        .spawn(async move { save_backup(strings, &path, &backup) })
+                                        .spawn(async move { save_backup(locale, &path, &backup) })
                                         .await,
                                 ),
                                 Ok(Ok(Err(err))) => Some(Err(err.to_string())),
@@ -238,15 +239,17 @@ impl SettingsModal {
 
 /// Write `backup` to `path` in full or keep the previous file.
 pub(super) fn save_backup(
-    t: &StorageStrings,
+    locale: Locale,
     path: &std::path::Path,
     backup: &WorkspaceBackup,
 ) -> Result<String, String> {
     replace_file(path, |file| file.write_all(&backup.bytes))
         .map(|()| {
-            t.exported
-                .replace("{path}", &path.display().to_string())
-                .replace("{size}", &format_bytes(backup.bytes.len()))
+            affine_i18n::settings_storage_exported(
+                locale,
+                &path.display(),
+                &format_bytes(backup.bytes.len()),
+            )
         })
-        .map_err(|err| t.save_failed.replace("{reason}", &err.to_string()))
+        .map_err(|err| affine_i18n::settings_storage_save_failed(locale, &err))
 }

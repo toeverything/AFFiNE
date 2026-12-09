@@ -1,132 +1,19 @@
 //! Version information, contact links, community cards, and legal links for the About page.
 
+use affine_i18n::Key;
 use ui::{App, Div, FontWeight, InteractiveElement, ParentElement, Styled, Window, div, px, svg};
+use ui_i18n::Locale;
 use ui_tokens::{brand_icons, icons};
 
 use super::{
     MODAL_ID, SettingsModal,
     controls::{FocusStops, section},
-    i18n::SettingsStrings,
     navigation::action,
     pages::setting_row,
 };
-use crate::{DesktopFlexExt, DesktopPalette, i18n::Locale};
+use crate::{DesktopFlexExt, DesktopPalette};
 
 const APP_VERSION: &str = "0.27.5";
-
-struct AboutStrings {
-    contact_title: &'static str,
-    contact_website: &'static str,
-    contact_community: &'static str,
-    community_title: &'static str,
-    legal_title: &'static str,
-    legal_privacy: &'static str,
-    legal_tos: &'static str,
-}
-
-const ABOUT_EN: AboutStrings = AboutStrings {
-    contact_title: "Contact us",
-    contact_website: "Official website",
-    contact_community: "AFFiNE community",
-    community_title: "Communities",
-    legal_title: "Legal Info",
-    legal_privacy: "Privacy",
-    legal_tos: "Terms of use",
-};
-
-const ABOUT_ZH_HANS: AboutStrings = AboutStrings {
-    contact_title: "联系我们",
-    contact_website: "官网",
-    contact_community: "AFFiNE 社区",
-    community_title: "社区",
-    legal_title: "法律信息",
-    legal_privacy: "隐私",
-    legal_tos: "使用条款",
-};
-
-const ABOUT_ZH_HANT: AboutStrings = AboutStrings {
-    contact_title: "聯絡我們",
-    contact_website: "官方網站",
-    contact_community: "AFFiNE 社群",
-    community_title: "社群",
-    legal_title: "法律資訊",
-    legal_privacy: "隱私",
-    legal_tos: "使用條款",
-};
-
-const ABOUT_JA: AboutStrings = AboutStrings {
-    contact_title: "お問い合わせ",
-    contact_website: "公式サイト",
-    contact_community: "AFFiNEコミュニティ",
-    community_title: "コミュニティ",
-    legal_title: "法的情報",
-    legal_privacy: "プライバシー",
-    legal_tos: "利用規約",
-};
-
-const ABOUT_KO: AboutStrings = AboutStrings {
-    contact_title: "문의하기",
-    contact_website: "공식 웹사이트",
-    contact_community: "AFFiNE 커뮤니티",
-    community_title: "커뮤니티",
-    legal_title: "법적 정보",
-    legal_privacy: "개인정보 보호",
-    legal_tos: "이용 약관",
-};
-
-const ABOUT_FR: AboutStrings = AboutStrings {
-    contact_title: "Contactez-nous",
-    contact_website: "Site officiel",
-    contact_community: "Communauté AFFiNE",
-    community_title: "Communautés",
-    legal_title: "Mentions légales",
-    legal_privacy: "Confidentialité",
-    legal_tos: "Conditions générales d'utilisation",
-};
-
-const ABOUT_DE: AboutStrings = AboutStrings {
-    contact_title: "Kontaktiere uns",
-    contact_website: "Offizielle Website",
-    contact_community: "AFFiNE Community",
-    community_title: "Communities",
-    legal_title: "Rechtliche Infos",
-    legal_privacy: "Datenschutz",
-    legal_tos: "Nutzungsbedingungen",
-};
-
-const ABOUT_ES: AboutStrings = AboutStrings {
-    contact_title: "Contáctanos",
-    contact_website: "Página web oficial",
-    contact_community: "Comunidad de AFFiNE",
-    community_title: "Comunidades",
-    legal_title: "Información Legal",
-    legal_privacy: "Privacidad",
-    legal_tos: "Términos de Uso",
-};
-
-const ABOUT_PT_BR: AboutStrings = AboutStrings {
-    contact_title: "Entre em contato conosco",
-    contact_website: "Site oficial",
-    contact_community: "Comunidade AFFiNE",
-    community_title: "Comunidades",
-    legal_title: "Informações Legais",
-    legal_privacy: "Privacidade",
-    legal_tos: "Termos de uso",
-};
-
-fn about_strings(language_code: &str) -> &'static AboutStrings {
-    match Locale::parse(language_code) {
-        Locale::ZhHans => &ABOUT_ZH_HANS,
-        Locale::ZhHant => &ABOUT_ZH_HANT,
-        Locale::Ja => &ABOUT_JA,
-        Locale::Ko => &ABOUT_KO,
-        Locale::Fr => &ABOUT_FR,
-        Locale::De => &ABOUT_DE,
-        Locale::Es => &ABOUT_ES,
-        Locale::PtBr => &ABOUT_PT_BR,
-        _ => &ABOUT_EN,
-    }
-}
 
 struct CommunityItem {
     id: &'static str,
@@ -242,14 +129,12 @@ fn community_card(
 impl SettingsModal {
     pub(super) fn about_sections(
         &self,
-        t: &SettingsStrings,
+        locale: Locale,
         stops: &mut FocusStops,
         window: &mut Window,
         app: &mut App,
     ) -> Vec<Div> {
         let palette = self.palette;
-        let state = self.shell.read(app).state();
-        let about = about_strings(&state.display_language);
         let app_row = div()
             .flex()
             .items_center()
@@ -278,22 +163,29 @@ impl SettingsModal {
                     ),
             )
             .child(setting_row("AFFiNE", APP_VERSION, palette));
-        let editor_row = setting_row(t.editor_version, APP_VERSION, palette)
-            .snapshot(
-                ui::snap_id!("desktop.settings.about.version.editor"),
-                Some(MODAL_ID),
-            )
-            .snapshot_text(ui::snap_id!("{}\n{APP_VERSION}", t.editor_version));
+        let editor_row = setting_row(
+            Key::SettingsGeneralEditorVersion.t(locale),
+            APP_VERSION,
+            palette,
+        )
+        .snapshot(
+            ui::snap_id!("desktop.settings.about.version.editor"),
+            Some(MODAL_ID),
+        )
+        .snapshot_text(ui::snap_id!(
+            "{}\n{APP_VERSION}",
+            Key::SettingsGeneralEditorVersion.t(locale)
+        ));
         let versions = [app_row, editor_row];
         let contact: Vec<_> = [
             (
                 "desktop.settings.about.website",
-                about.contact_website,
+                Key::SettingsAboutContactWebsite.t(locale),
                 "https://affine.pro",
             ),
             (
                 "desktop.settings.about.community",
-                about.contact_community,
+                Key::SettingsAboutContactCommunity.t(locale),
                 "https://affine.pro/redirect/discord",
             ),
         ]
@@ -313,12 +205,12 @@ impl SettingsModal {
         let legal: Vec<_> = [
             (
                 "desktop.settings.about.privacy",
-                about.legal_privacy,
+                Key::SettingsAboutLegalPrivacy.t(locale),
                 "https://affine.pro/privacy",
             ),
             (
                 "desktop.settings.about.terms",
-                about.legal_tos,
+                Key::SettingsAboutLegalTos.t(locale),
                 "https://affine.pro/terms",
             ),
         ]
@@ -327,10 +219,26 @@ impl SettingsModal {
         .collect();
         let legal = div().flex().flex_col().gap(px(4.0)).children(legal);
         vec![
-            section(Some(t.version_section), versions, palette),
-            section(Some(about.contact_title), [contact], palette),
-            section(Some(about.community_title), [community_grid], palette),
-            section(Some(about.legal_title), [legal], palette),
+            section(
+                Some(Key::SettingsGeneralVersionSection.t(locale)),
+                versions,
+                palette,
+            ),
+            section(
+                Some(Key::SettingsAboutContactTitle.t(locale)),
+                [contact],
+                palette,
+            ),
+            section(
+                Some(Key::SettingsAboutCommunityTitle.t(locale)),
+                [community_grid],
+                palette,
+            ),
+            section(
+                Some(Key::SettingsAboutLegalTitle.t(locale)),
+                [legal],
+                palette,
+            ),
         ]
     }
 }
@@ -339,7 +247,6 @@ impl SettingsModal {
 mod tests {
     use ui_tokens::ThemeMode;
 
-    use super::*;
     use crate::settings_modal::{pages::Page, tests::Session};
 
     #[test]
@@ -391,46 +298,6 @@ mod tests {
                     "{theme:?}: {icon_bounds:?}"
                 );
             });
-        }
-    }
-
-    #[test]
-    fn about_strings_cover_all_supported_languages() {
-        for lang in crate::settings_modal::language::supported_languages() {
-            if !crate::settings_modal::i18n::has_translation(lang.code())
-                || lang.code().eq_ignore_ascii_case("en")
-            {
-                continue;
-            }
-            let s = about_strings(lang.code());
-            let pairs = [
-                ("contact_title", s.contact_title, ABOUT_EN.contact_title),
-                (
-                    "contact_website",
-                    s.contact_website,
-                    ABOUT_EN.contact_website,
-                ),
-                (
-                    "contact_community",
-                    s.contact_community,
-                    ABOUT_EN.contact_community,
-                ),
-                (
-                    "community_title",
-                    s.community_title,
-                    ABOUT_EN.community_title,
-                ),
-                ("legal_title", s.legal_title, ABOUT_EN.legal_title),
-                ("legal_privacy", s.legal_privacy, ABOUT_EN.legal_privacy),
-                ("legal_tos", s.legal_tos, ABOUT_EN.legal_tos),
-            ];
-            for (field, actual, en) in pairs {
-                if lang.code().eq_ignore_ascii_case("de") && field == "community_title" {
-                    assert!(!actual.is_empty(), "{field} in {}", lang.code());
-                    continue;
-                }
-                assert_ne!(actual, en, "missing {field} for {}", lang.code());
-            }
         }
     }
 }

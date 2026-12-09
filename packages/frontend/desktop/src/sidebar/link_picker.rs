@@ -5,17 +5,19 @@
 use std::collections::BTreeSet;
 
 use affine_client::organize::LinkKind;
+use affine_i18n::Key;
 use ui::{
     App, Context, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
     RenderOnce, Stateful, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder as _, px, svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::icons;
 
 use super::{Popup, SidebarState, controls::popup_panel};
 use crate::{
     COLLECTION_ICON_SVG, DesktopFlexExt as _, DesktopPalette, doc_store::DesktopDocStore,
-    i18n::WorkbenchStrings, motion::anchored_overlay::AnchoredOverlay, workbench::DesktopShellView,
+    motion::anchored_overlay::AnchoredOverlay, workbench::DesktopShellView,
 };
 
 const ROW_HEIGHT: f32 = 30.0;
@@ -48,7 +50,7 @@ enum Mark {
 pub(super) fn link_picker(
     sidebar: &SidebarState,
     store: &DesktopDocStore,
-    t: &'static WorkbenchStrings,
+    locale: Locale,
     palette: DesktopPalette,
     cx: &Context<DesktopShellView>,
 ) -> Option<impl IntoElement + use<>> {
@@ -102,7 +104,7 @@ pub(super) fn link_picker(
                 .text_size(px(14.0))
                 .font_weight(ui::FontWeight::MEDIUM)
                 .line_height(px(22.0))
-                .child(crate::i18n::tree_menu_label(title, t)),
+                .child(crate::locale_format::tree_menu_label(locale, title)),
         )
         .child(div().h(px(1.0)).my(px(4.0)).bg(palette.border));
     let rows_box = div()
@@ -123,7 +125,7 @@ pub(super) fn link_picker(
         kind: picker.kind,
         targets,
         linked,
-        t,
+        locale,
         scroll,
         palette,
         panel,
@@ -138,7 +140,7 @@ struct LinkPickerView {
     kind: LinkKind,
     targets: Vec<(String, String, Mark)>,
     linked: BTreeSet<String>,
-    t: &'static WorkbenchStrings,
+    locale: Locale,
     scroll: f32,
     palette: DesktopPalette,
     panel: Stateful<ui::Div>,
@@ -161,8 +163,8 @@ impl RenderOnce for LinkPickerView {
                     .text_size(px(14.0))
                     .text_color(palette.text_muted)
                     .child(match self.kind {
-                        LinkKind::Collection => self.t.no_collections,
-                        _ => self.t.no_tags,
+                        LinkKind::Collection => Key::ShellWorkbenchNoCollections.t(self.locale),
+                        _ => Key::ShellWorkbenchNoTags.t(self.locale),
                     }),
             );
         }
@@ -208,7 +210,7 @@ impl RenderOnce for LinkPickerView {
                             .min_w_0()
                             .truncate()
                             .child(if name.is_empty() {
-                                self.t.untitled.into()
+                                Key::ShellWorkbenchUntitled.t(self.locale).into()
                             } else {
                                 name
                             }),

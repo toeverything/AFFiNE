@@ -2,18 +2,19 @@
 
 use std::rc::Rc;
 
+use affine_i18n::Key;
 use affine_store::directory::DocMode;
 use ui::{
     ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, WeakEntity, div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::{ThemeMode, icons};
 
 use super::DesktopShellView;
 use crate::{
     DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG, JOURNAL_ICON_SVG,
     doc_store::ExplorerIconData,
-    i18n::{PageHeaderStrings, shell_menu},
     motion::anchored_overlay::{OverlayPlacement, TriggerBounds},
     sidebar::{
         popover::{measure_trigger, menu_popover},
@@ -42,7 +43,7 @@ pub(super) struct StarterBarSnapshot {
 
 pub(super) fn snapshot_starter_bar(
     shell: &DesktopShellView,
-    copy: &'static PageHeaderStrings,
+    locale: Locale,
     template_menu_open: bool,
 ) -> StarterBarSnapshot {
     let templates: Rc<[StarterTemplateSnapshot]> = if template_menu_open {
@@ -52,7 +53,7 @@ pub(super) fn snapshot_starter_bar(
             .into_iter()
             .map(|tpl| {
                 let label: SharedString = if tpl.title.trim().is_empty() {
-                    SharedString::new_static(copy.untitled)
+                    SharedString::new_static(Key::DocPageHeaderUntitled.t(locale))
                 } else {
                     tpl.title.clone().into()
                 };
@@ -75,11 +76,10 @@ pub(super) fn snapshot_starter_bar(
     } else {
         Rc::from([])
     };
-    let menu_copy = shell_menu(&shell.state.display_language);
     StarterBarSnapshot {
         focus: shell.page_header_focus.clone(),
-        no_templates: menu_copy.no_templates,
-        new_template: menu_copy.new_template,
+        no_templates: Key::ShellMenuNoTemplates.t(locale),
+        new_template: Key::ShellMenuNewTemplate.t(locale),
         theme: shell.state.theme,
         templates,
     }
@@ -120,7 +120,7 @@ pub(super) fn render_starter_bar(
     ws_id: &str,
     doc_id: &str,
     template_menu_open: bool,
-    copy: &'static PageHeaderStrings,
+    locale: Locale,
     palette: DesktopPalette,
     snapshot: &StarterBarSnapshot,
     shell: &WeakEntity<DesktopShellView>,
@@ -175,7 +175,7 @@ pub(super) fn render_starter_bar(
     let template_badge = badge(
         starter_id(pane_idx, "starter-bar-template"),
         starter_snap(pane_idx, ".template"),
-        copy.template,
+        Key::DocPageHeaderTemplate.t(locale),
         icons::TEMPLATE.svg.as_bytes(),
         template_menu_open,
     )
@@ -196,7 +196,7 @@ pub(super) fn render_starter_bar(
     let edgeless_badge = badge(
         starter_id(pane_idx, "starter-bar-edgeless"),
         starter_snap(pane_idx, ".edgeless"),
-        copy.edgeless,
+        Key::DocPageHeaderEdgeless.t(locale),
         icons::EDGELESS.svg.as_bytes(),
         false,
     )
@@ -239,7 +239,7 @@ pub(super) fn render_starter_bar(
                 .text_size(px(12.0))
                 .line_height(px(20.0))
                 .text_color(palette.text_primary)
-                .child(copy.starter_bar_start)
+                .child(Key::DocPageHeaderStarterBarStart.t(locale))
                 .child(
                     div()
                         .flex()

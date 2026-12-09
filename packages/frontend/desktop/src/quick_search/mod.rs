@@ -4,13 +4,14 @@ use std::{cell::Cell, ops::Deref, rc::Rc};
 
 use affine_client::Scope;
 use affine_client::search::BlockSearchHit;
+use affine_i18n::Key;
 use affine_store::directory::DocMode;
 use ui::{Bounds, Context, Pixels, Point, Window};
+use ui_i18n::Locale;
 
 use crate::{
     DesktopAppState, ThemePreference,
     doc_store::{DesktopDocStore, PageWidth},
-    i18n::{Locale, WorkbenchStrings, quick_command_label},
     split_view::{DesktopRoute, DocViewMode, SplitLayout},
     workbench::DesktopShellView,
 };
@@ -50,17 +51,16 @@ impl QuickCommandId {
     }
 
     pub fn localized_label(self, locale: Locale) -> &'static str {
-        quick_command_label(locale, self)
+        crate::locale_format::quick_command_label(locale, self)
     }
 
     pub fn label_for_sidebar(self, locale: Locale, sidebar_open: bool) -> &'static str {
         match self {
             Self::ToggleSidebar => {
-                let desktop = crate::i18n::shell_menu_for(locale).desktop;
                 if sidebar_open {
-                    desktop.collapse_sidebar
+                    Key::DesktopMenuCollapseSidebar.t(locale)
                 } else {
-                    desktop.expand_sidebar
+                    Key::DesktopMenuExpandSidebar.t(locale)
                 }
             }
             _ => self.localized_label(locale),
@@ -167,23 +167,16 @@ impl QuickSearchItem {
     }
 
     /// Return the heading for this item in the current search mode.
-    pub fn localized_group_for_query(
-        &self,
-        t: &'static WorkbenchStrings,
-        locale: Locale,
-        has_query: bool,
-    ) -> &'static str {
+    pub fn localized_group_for_query(&self, locale: Locale, has_query: bool) -> &'static str {
         match self {
-            Self::Doc { recent: true, .. } => t.qs_group_recent,
-            Self::Doc { .. } | Self::Block { .. } => t.qs_group_docs,
-            Self::Collection { .. } => t.qs_group_collections,
-            Self::Tag { .. } => t.qs_group_tags,
+            Self::Doc { recent: true, .. } => Key::ShellWorkbenchQsGroupRecent.t(locale),
+            Self::Doc { .. } | Self::Block { .. } => Key::ShellWorkbenchQsGroupDocs.t(locale),
+            Self::Collection { .. } => Key::ShellWorkbenchQsGroupCollections.t(locale),
+            Self::Tag { .. } => Key::ShellWorkbenchQsGroupTags.t(locale),
             Self::Command(QuickCommandId::NewPage | QuickCommandId::NewEdgeless) if has_query => {
-                crate::i18n::shell_menu_for(locale)
-                    .desktop
-                    .qs_creation_group
+                Key::DesktopMenuQsCreationGroup.t(locale)
             }
-            Self::Command(_) => t.qs_group_actions,
+            Self::Command(_) => Key::ShellWorkbenchQsGroupActions.t(locale),
         }
     }
 }
@@ -964,7 +957,7 @@ mod tests {
             ),
         ] {
             qs.set_sidebar_open(sidebar_open);
-            qs.locale = crate::i18n::Locale::parse(lang);
+            qs.locale = Locale::parse(lang);
             for query in queries {
                 qs.set_query(query);
                 let items = qs.items_with_split(&store, &split);
@@ -997,17 +990,17 @@ mod tests {
             "it", "ca", "da", "nb-NO", "sv-SE", "ar", "fa", "tr", "hi", "kk", "ur",
         ] {
             let locale = Locale::parse(lang);
-            let strings = crate::i18n::workbench(lang);
             assert_eq!(
-                hit.localized_group_for_query(strings, locale, true),
-                strings.qs_group_docs,
+                hit.localized_group_for_query(locale, true),
+                Key::ShellWorkbenchQsGroupDocs.t(locale),
                 "{lang}"
             );
             let create = QuickSearchItem::Command(QuickCommandId::NewPage);
-            let creation_group = create.localized_group_for_query(strings, locale, true);
+            let creation_group = create.localized_group_for_query(locale, true);
             assert!(!creation_group.is_empty(), "{lang}: empty creation group");
             assert_ne!(
-                creation_group, strings.qs_group_actions,
+                creation_group,
+                Key::ShellWorkbenchQsGroupActions.t(locale),
                 "{lang}: creation group must stay distinct from actions"
             );
             assert!(
@@ -1045,10 +1038,9 @@ mod tests {
             ("fr", "Récent", "Documents"),
         ] {
             let locale = Locale::parse(lang);
-            let t = crate::i18n::workbench(lang);
             let mut groups: Vec<&'static str> = items
                 .iter()
-                .map(|item| item.localized_group_for_query(t, locale, false))
+                .map(|item| item.localized_group_for_query(locale, false))
                 .collect();
             groups.dedup();
             assert_eq!(groups[0], expected_recent, "lang={lang}");

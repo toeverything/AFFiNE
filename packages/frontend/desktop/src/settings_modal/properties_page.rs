@@ -6,17 +6,18 @@
 
 use std::{cell::Cell, rc::Rc};
 
+use affine_i18n::Key;
 use affine_store::workspace_db::DocCustomPropertyInfoRow;
 use ui::{
     App, Div, Entity, FocusHandle, FontWeight, InteractiveElement, KeyDownEvent, MouseButton,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, px,
 };
+use ui_i18n::Locale;
 use ui_tokens::icons::{self, IconDef};
 
 use super::{
     MODAL_ID, SettingsModal,
     controls::{FocusStop, FocusStops, focus_stop},
-    i18n::{PROPERTY_KINDS, WorkspaceStrings, workspace_strings},
     property_row::{MenuEntry, menu_header, menu_item, menu_panel, menu_separator},
     text_input::SettingsTextInput,
 };
@@ -24,6 +25,7 @@ use crate::{
     DesktopPalette,
     confirm_modal::{ConfirmFocus, OverlayScroll},
     doc_store::SYSTEM_PROPERTIES,
+    locale_format::PROPERTY_KINDS,
     motion::anchored_overlay::{AnchoredOverlay, OverlayPlacement, TriggerBounds},
     workbench::DesktopShellView,
 };
@@ -127,12 +129,12 @@ pub(super) struct PropertyEntry {
 }
 
 impl PropertyEntry {
-    pub(super) fn display_name(&self, w: &WorkspaceStrings) -> String {
+    pub(super) fn display_name(&self, locale: Locale) -> String {
         self.name
             .as_deref()
             .filter(|name| !name.is_empty())
-            .or_else(|| w.kind_name(&self.kind))
-            .unwrap_or(w.unnamed)
+            .or_else(|| crate::locale_format::property_kind_name(locale, &self.kind))
+            .unwrap_or(Key::SettingsWorkspaceUnnamed.t(locale))
             .to_owned()
     }
 
@@ -399,7 +401,7 @@ impl SettingsModal {
     ) -> Vec<Div> {
         let palette = self.palette;
         let state = self.shell.read(app).state();
-        let w = workspace_strings(&state.display_language);
+        let locale = state.locale();
         let mode = state.theme;
         let workspace_id = state.store.active_workspace().id.clone();
         let page = PropertiesPageState::keyed(window, app);
@@ -426,7 +428,7 @@ impl SettingsModal {
             &workspace_id,
             &entries,
             readonly,
-            w,
+            locale,
             palette,
             mode,
             stops,
@@ -440,7 +442,7 @@ impl SettingsModal {
                 &page,
                 &workspace_id,
                 readonly,
-                w,
+                locale,
                 palette,
                 mode,
                 stops,
@@ -463,7 +465,8 @@ impl SettingsModal {
                 )
                 .child(list),
         ];
-        sections.extend(self.render_delete_property_confirm(&page, w, palette, mode, window, app));
+        sections
+            .extend(self.render_delete_property_confirm(&page, locale, palette, mode, window, app));
         sections
     }
 
@@ -474,7 +477,7 @@ impl SettingsModal {
         workspace_id: &str,
         entries: &[PropertyEntry],
         readonly: bool,
-        w: &'static WorkspaceStrings,
+        locale: Locale,
         palette: DesktopPalette,
         mode: ui_tokens::ThemeMode,
         stops: &mut FocusStops,
@@ -496,7 +499,7 @@ impl SettingsModal {
         let button = div()
             .id(ADD_PROPERTY_ID)
             .snapshot(ui::snap_id!("{ADD_PROPERTY_ID}"), Some(MODAL_ID))
-            .snapshot_text(w.add_property)
+            .snapshot_text(Key::SettingsWorkspaceAddProperty.t(locale))
             .relative()
             .h(px(28.0))
             .px(px(12.0))
@@ -510,12 +513,12 @@ impl SettingsModal {
             .line_height(px(20.0))
             .font_weight(FontWeight::MEDIUM)
             .text_color(ink)
-            .child(w.add_property);
+            .child(Key::SettingsWorkspaceAddProperty.t(locale));
         if readonly {
             return div().child(button.opacity(0.5).cursor(ui::CursorStyle::Arrow));
         }
         let shell = self.shell.downgrade();
-        let menu_entries = Rc::new(create_entries(entries, w, &shell, workspace_id));
+        let menu_entries = Rc::new(create_entries(entries, locale, &shell, workspace_id));
         let menu = PropertyMenu {
             workspace_id: workspace_id.to_owned(),
             kind: PropertyMenuKind::Create,
@@ -582,7 +585,10 @@ impl SettingsModal {
             button = button.child(trigger_probe(trigger.clone()));
             let highlight = page.read(app).highlight;
             let mut panel = menu_panel(CREATE_MENU_ID, mode, palette)
-                .child(menu_header(w.property_type, palette))
+                .child(menu_header(
+                    Key::SettingsWorkspacePropertyType.t(locale),
+                    palette,
+                ))
                 .child(menu_separator(palette));
             for (index, entry) in menu_entries.iter().enumerate() {
                 panel = panel.child(menu_item(
@@ -610,15 +616,15 @@ impl SettingsModal {
 /// The items of the `Add property` menu: every property type, in the `0.27.5` order.
 fn create_entries(
     entries: &[PropertyEntry],
-    w: &'static WorkspaceStrings,
+    locale: Locale,
     shell: &ui::WeakEntity<DesktopShellView>,
     workspace_id: &str,
 ) -> Vec<MenuEntry> {
     PROPERTY_KINDS
         .iter()
-        .zip(w.property_kinds)
         .filter(|(kind, _)| affine_client::WorkspaceSession::can_create_workspace_property(kind))
-        .map(|(&kind, name)| {
+        .map(|&(kind, key)| {
+            let name = key.t(locale);
             let added = affine_client::WorkspaceSession::workspace_property_unique_id(kind)
                 .is_some_and(|id| entries.iter().any(|entry| entry.id == id));
             let shell = shell.clone();
@@ -628,7 +634,7 @@ fn create_entries(
                 snap: ui::snap_id!("desktop.settings.properties.create.{kind}"),
                 icon: Some(kind_icon(kind)),
                 label: name.into(),
-                suffix: added.then_some(w.added),
+                suffix: added.then_some(Key::SettingsWorkspaceAdded.t(locale)),
                 selected: false,
                 danger: false,
                 enabled: !added,
@@ -653,11 +659,8 @@ fn create_entries(
 }
 
 impl DesktopShellView {
-    pub(crate) fn workspace_property_name(
-        locale: crate::i18n::Locale,
-        kind: &str,
-    ) -> Option<&'static str> {
-        workspace_strings(property_language(locale)).kind_name(kind)
+    pub(crate) fn workspace_property_name(locale: Locale, kind: &str) -> Option<&'static str> {
+        crate::locale_format::property_kind_name(locale, kind)
     }
 
     pub(crate) fn workspace_property_icon(kind: &str) -> IconDef {
@@ -665,22 +668,12 @@ impl DesktopShellView {
     }
 }
 
-fn property_language(locale: crate::i18n::Locale) -> &'static str {
-    ui_i18n::Locale::ALL
-        .into_iter()
-        .find(|language| crate::i18n::Locale::parse(language.code()) == locale)
-        .map_or("en", ui_i18n::Locale::code)
-}
-
 impl DesktopShellView {
-    pub(crate) fn edgeless_theme_options(
-        locale: crate::i18n::Locale,
-    ) -> [(&'static str, &'static str); 3] {
-        let copy = super::i18n::strings_for(property_language(locale));
+    pub(crate) fn edgeless_theme_options(locale: Locale) -> [(&'static str, &'static str); 3] {
         [
-            ("system", copy.theme_system),
-            ("light", copy.theme_light),
-            ("dark", copy.theme_dark),
+            ("system", Key::SettingsGeneralThemeSystem.t(locale)),
+            ("light", Key::SettingsGeneralThemeLight.t(locale)),
+            ("dark", Key::SettingsGeneralThemeDark.t(locale)),
         ]
     }
 }

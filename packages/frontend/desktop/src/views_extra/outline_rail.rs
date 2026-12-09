@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use affine_i18n::Key;
 use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
 use ui::{
     App, AppContext as _, BoxShadow, Context, ElementId, Entity, FontWeight, Hsla,
@@ -156,9 +157,8 @@ impl RenderOnce for OutlineRail {
                 .map(|index| first_heading + index),
         };
         let colors = RailColors::new(shell.state.theme);
-        let toc_title = crate::i18n::shell_menu(&shell.state.display_language).outline;
-        let open_tooltip =
-            crate::i18n::collab_surfaces(&shell.state.display_language).open_in_sidebar;
+        let toc_title = Key::ShellMenuOutline.t(shell.state.locale());
+        let open_tooltip = Key::CollabSurfacesOpenInSidebar.t(shell.state.locale());
 
         let list = VirtualList::fixed(count, ROW_HEIGHT);
         let list_height = list

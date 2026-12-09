@@ -423,6 +423,11 @@ jobs:
 
           CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo rustc --locked --profile wasm-release-size -p affine-web-desktop-host --lib --crate-type cdylib --target wasm32-unknown-unknown
           optimize_bundle affine_desktop "$desktop_pkg" affine_web_desktop_host
+          # Web Desktop bundles the en texts; the host loads the other languages from these pools.
+          node ../ui/i18n/scripts/generate-i18n.mjs --check \
+            --dir ../common/i18n/locales --out ../common/i18n/catalog.rs \
+            --namespace common,shell,doc,settings,cloud,collab,desktop,mobile \
+            --pools-out "$desktop_pkg/i18n"
           desktop_raw="$desktop_pkg/affine_desktop_bg.wasm"
           desktop_opt="$desktop_pkg/affine_desktop_bg.opt.wasm"
           echo "Desktop Wasm raw bytes $(wc -c < "$desktop_raw")"

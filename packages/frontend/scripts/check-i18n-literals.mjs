@@ -22,7 +22,7 @@ export const DEFAULT_RATCHET_PATH = join(
   'scripts/ci/i18n-ratchet.json'
 );
 
-const EXCLUDED_PATH_RE = /(?:^|\/)(?:tests|bin|i18n)\//;
+const EXCLUDED_PATH_RE = /(?:^|\/)(?:tests|bin)\//;
 const EXCLUDED_FILE_RE = /(?:_tests?|^tests)\.rs$/;
 const ALLOW_COMMENT_RE = /\bi18n-allow:/;
 const MOD_DECL_RE =

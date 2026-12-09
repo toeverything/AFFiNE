@@ -3,6 +3,7 @@
 
 use std::{cell::Cell, collections::BTreeMap, ops::Range, rc::Rc};
 
+use affine_i18n::Key;
 use affine_store::directory::DocMode;
 use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
 use ui::{
@@ -16,7 +17,6 @@ use super::{DAY_MS, conflict::conflict_menu, iso_date, parse_day, tz::LocalZone}
 use crate::{
     DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG, JOURNAL_ICON_SVG,
     doc_store::DesktopDocStore,
-    i18n::shell_menu,
     split_view::DesktopRoute,
     theme_color, theme_tokens_for,
     views_extra::{
@@ -352,7 +352,7 @@ pub(super) fn journal_panel(
     } = *scroll.read(app);
     let view = shell.read(app);
     let theme = view.state.theme;
-    let copy = shell_menu(&view.state.display_language).journal;
+    let locale = view.state.locale();
     let journals = activity.journals_on(day);
     let current = view
         .state
@@ -390,7 +390,7 @@ pub(super) fn journal_panel(
                     palette,
                     app,
                 )
-                .child(duplicate_tag(theme, copy.duplicated))
+                .child(duplicate_tag(theme, Key::ShellJournalDuplicated.t(locale)))
                 .child(conflict_menu(
                     (id, &date),
                     (shell, location),
@@ -419,7 +419,7 @@ pub(super) fn journal_panel(
                     .text_size(px(14.0))
                     .text_color(palette.text_secondary)
                     .hover(move |style| style.bg(palette.hover_color))
-                    .child(copy.more_articles.replace("{{count}}", &more.to_string()))
+                    .child(affine_i18n::shell_journal_more_articles(locale, &more))
                     .on_click({
                         let state = state.clone();
                         move |_, _, app| {
@@ -527,8 +527,8 @@ pub(super) fn journal_panel(
                 .line_height(px(24.0))
                 .text_color(palette.text_secondary)
                 .child(match field {
-                    Field::Created => copy.created_empty,
-                    Field::Updated => copy.updated_empty,
+                    Field::Created => Key::ShellJournalCreatedEmpty.t(locale),
+                    Field::Updated => Key::ShellJournalUpdatedEmpty.t(locale),
                 }),
         );
     }
@@ -553,8 +553,16 @@ pub(super) fn journal_panel(
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(tab(Field::Created, copy.created, created.len()))
-                    .child(tab(Field::Updated, copy.updated, updated.len())),
+                    .child(tab(
+                        Field::Created,
+                        Key::ShellJournalCreated.t(locale),
+                        created.len(),
+                    ))
+                    .child(tab(
+                        Field::Updated,
+                        Key::ShellJournalUpdated.t(locale),
+                        updated.len(),
+                    )),
             )
             .child(
                 div()

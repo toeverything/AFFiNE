@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use affine_i18n::Key;
 use ui::{
     AnyElement, AnyView, App, Context, Entity, IntoElement, ParentElement, RenderOnce,
     StyleRefinement, Styled, ViewElement, Window, canvas, div, px,
@@ -241,11 +242,11 @@ struct PaneStatusMessage {
 
 impl RenderOnce for PaneStatusMessage {
     fn render(self, _: &mut Window, app: &mut App) -> impl IntoElement {
-        let t = crate::i18n::workbench(&self.shell.read(app).state.display_language);
+        let locale = self.shell.read(app).state.locale();
         let msg = if self.is_loading {
-            t.loading_doc
+            Key::ShellWorkbenchLoadingDoc.t(locale)
         } else {
-            t.doc_not_found
+            Key::ShellWorkbenchDocNotFound.t(locale)
         };
         div()
             .flex()

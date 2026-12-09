@@ -10,17 +10,18 @@ use std::{
     rc::Rc,
 };
 
+use affine_i18n::Key;
 use affine_store::directory::DocMode;
 use ui::{
     Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, svg,
 };
+use ui_i18n::Locale;
 
 use super::{DesktopShellView, page_header::KeyedPageSlot, search_input};
 use crate::{
     DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG, JOURNAL_ICON_SVG,
     doc_store::{DatabaseBacklink, DatabaseBacklinks},
-    i18n::page_header,
 };
 pub(crate) use backlink_preview::expand_rich_text_plain;
 use backlink_preview::{
@@ -121,30 +122,27 @@ impl PageFooterCache {
     }
 }
 
-fn show_localized_toast(
-    cx: &mut Context<DesktopShellView>,
-    pick: fn(&'static crate::i18n::PageHeaderStrings) -> &'static str,
-) {
+fn show_localized_toast(cx: &mut Context<DesktopShellView>, message: Key) {
     let weak = cx.weak_entity();
     cx.defer(move |app| {
         let _ = weak.update(app, |shell, cx| {
-            let message = pick(page_header(&shell.state.display_language));
+            let message = message.t(shell.state.locale());
             search_input::show_shell_toast(message, cx);
         });
     });
 }
 
 pub(crate) fn show_sync_reset_toast(cx: &mut Context<DesktopShellView>) {
-    show_localized_toast(cx, |s| s.sync_reset_toast);
+    show_localized_toast(cx, Key::DocPageHeaderSyncResetToast);
 }
 
 pub(crate) fn show_workspace_move_complete(cx: &mut Context<DesktopShellView>) {
-    show_localized_toast(cx, |s| s.workspace_move_complete_toast);
+    show_localized_toast(cx, Key::DocPageHeaderWorkspaceMoveCompleteToast);
 }
 
 impl DesktopShellView {
     pub(crate) fn show_copied_link_toast(cx: &mut Context<Self>) {
-        show_localized_toast(cx, |s| s.copied_link_toast);
+        show_localized_toast(cx, Key::DocPageHeaderCopiedLinkToast);
     }
 
     pub(crate) fn set_modal_focus(
@@ -314,15 +312,15 @@ pub(crate) fn slot(
 
     let ws_id = ws_id.to_owned();
     let doc_id = doc_id.to_owned();
-    let copy = page_header(&shell.state.display_language);
-    let starter = show_starter.then(|| snapshot_starter_bar(shell, copy, template_menu_open));
+    let locale = shell.state.locale();
+    let starter = show_starter.then(|| snapshot_starter_bar(shell, locale, template_menu_open));
     let shell = cx.weak_entity();
     let slot = KeyedPageSlot::new(expected_height, content_key, move |_, _| {
         render_footer(
             pane_idx,
             &ws_id,
             &doc_id,
-            copy,
+            locale,
             starter.as_ref(),
             template_menu_open,
             expanded,
@@ -397,16 +395,21 @@ fn collect_backlink_items(
     let mut seen = BTreeSet::new();
     let mut rows = Vec::new();
     let store = &shell.state.store;
-    let copy = page_header(&shell.state.display_language);
+    let locale = shell.state.locale();
     let target_title = store
         .get_doc(doc_id)
         .map(|entry| entry.meta.title.as_str())
         .filter(|title| !title.trim().is_empty())
-        .unwrap_or(copy.untitled);
+        .unwrap_or(Key::DocPageHeaderUntitled.t(locale));
     for meta in store.backlinks_for(doc_id) {
         if seen.insert(meta.id.clone()) {
-            let excerpts =
-                collect_backlink_excerpts(store, &meta.id, doc_id, target_title, copy.untitled);
+            let excerpts = collect_backlink_excerpts(
+                store,
+                &meta.id,
+                doc_id,
+                target_title,
+                Key::DocPageHeaderUntitled.t(locale),
+            );
             rows.push(FooterLinkItem {
                 id: meta.id.clone(),
                 title: meta.title.clone(),
@@ -479,7 +482,7 @@ fn render_footer(
     pane_idx: usize,
     ws_id: &str,
     doc_id: &str,
-    copy: &'static crate::i18n::PageHeaderStrings,
+    locale: Locale,
     starter: Option<&StarterBarSnapshot>,
     template_menu_open: bool,
     expanded: bool,
@@ -499,9 +502,9 @@ fn render_footer(
         ui::snap_id!("desktop.pane.{pane_idx}.page_footer.toggle")
     };
     let toggle_label = if expanded {
-        copy.footer_hide
+        Key::DocPageHeaderFooterHide.t(locale)
     } else {
-        copy.footer_show
+        Key::DocPageHeaderFooterShow.t(locale)
     };
     let toggle_shell = shell.clone();
     let toggle_ws = ws_id.to_owned();
@@ -523,7 +526,7 @@ fn render_footer(
             ws_id,
             doc_id,
             template_menu_open,
-            copy,
+            locale,
             palette,
             starter,
             shell,
@@ -545,7 +548,7 @@ fn render_footer(
                     .text_size(px(13.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(palette.text_secondary)
-                    .child(copy.bi_directional_links),
+                    .child(Key::DocPageHeaderBiDirectionalLinks.t(locale)),
             )
             .child(
                 div()
@@ -583,9 +586,9 @@ fn render_footer(
                 pane_idx,
                 ws_id,
                 doc_id,
-                copy.backlinks,
-                copy.no_backlinks,
-                copy.untitled,
+                Key::DocPageHeaderBacklinks.t(locale),
+                Key::DocPageHeaderNoBacklinks.t(locale),
+                Key::DocPageHeaderUntitled.t(locale),
                 backlinks,
                 expanded_backlink_ids,
                 palette,
@@ -593,9 +596,9 @@ fn render_footer(
             ))
             .child(render_outgoing_group(
                 pane_idx,
-                copy.outgoing_links,
-                copy.no_outgoing_links,
-                copy.untitled,
+                Key::DocPageHeaderOutgoingLinks.t(locale),
+                Key::DocPageHeaderNoOutgoingLinks.t(locale),
+                Key::DocPageHeaderUntitled.t(locale),
                 outgoing,
                 ws_id,
                 palette,

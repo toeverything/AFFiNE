@@ -2,7 +2,9 @@
 
 use std::{ops::Range, rc::Rc};
 
+use affine_i18n::Key;
 use affine_store::workspace_db::{WorkspaceDbTableName, YjsTableDoc};
+use ui_i18n::Locale;
 
 use ui::{
     Anchor, App, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -14,7 +16,6 @@ use ui_tokens::{ThemeMode, icons};
 use super::{
     MODAL_ID,
     controls::{FocusStops, ScrollRegion, focus_stop, scroll_area},
-    i18n::SettingsStrings,
 };
 use crate::{
     DesktopFlexExt, DesktopPalette,
@@ -287,7 +288,7 @@ pub(super) fn template_selector(
     target: TemplateTarget,
     current_id: Option<&str>,
     disabled: bool,
-    t: &SettingsStrings,
+    locale: Locale,
     menu_state: &Entity<TemplateMenuState>,
     shell: &Entity<DesktopShellView>,
     palette: DesktopPalette,
@@ -310,7 +311,9 @@ pub(super) fn template_selector(
     let store = &shell.read(app).state.store;
     let current_label = current_id
         .and_then(|id| template_title(store, template_properties(store)?, id))
-        .map_or(t.none_option, |title| display_title(title, t.untitled))
+        .map_or(Key::SettingsGeneralNoneOption.t(locale), |title| {
+            display_title(title, Key::SettingsGeneralUntitled.t(locale))
+        })
         .to_owned();
     let template_docs = is_open.then(|| TemplateMenuState::options(menu_state, shell, app));
     let stop = (!disabled).then(|| focus_stop(id, stops, window, app));
@@ -539,12 +542,9 @@ pub(super) fn template_selector(
                     .text_size(px(12.0))
                     .text_color(palette.text_primary)
                     .on_click(move |_, _, app| pick(Some(chosen_id.clone()), app))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(display_title(title, t.untitled).to_owned()),
-                    )
+                    .child(div().min_w_0().truncate().child(
+                        display_title(title, Key::SettingsGeneralUntitled.t(locale)).to_owned(),
+                    ))
                     .children(selected.then(|| {
                         svg()
                             .data(icons::DONE.svg.as_bytes())
@@ -563,7 +563,7 @@ pub(super) fn template_selector(
                     .flex_shrink(0.0)
                     .text_size(px(12.0))
                     .text_color(palette.text_muted)
-                    .child(t.no_templates_yet),
+                    .child(Key::SettingsGeneralNoTemplatesYet.t(locale)),
             );
         } else {
             items_list = items_list.child(window_rows);
@@ -585,7 +585,7 @@ pub(super) fn template_selector(
                 menu_row(
                     ("settings-tpl-remove", target as usize),
                     remove_group,
-                    t.remove_template,
+                    Key::SettingsGeneralRemoveTemplate.t(locale),
                     icons::DELETE.svg.as_bytes(),
                     MenuRowStyle::new(ROW_HEIGHT, 8.0, 6.0, 6.0, 12.0, 14.0, palette),
                     true,

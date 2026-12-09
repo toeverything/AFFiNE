@@ -2,10 +2,12 @@
 
 use std::{cell::Cell, rc::Rc};
 
+use affine_i18n::Key;
 use ui::{
     AnyElement, Context, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Stateful,
     Styled, Window, div,
 };
+use ui_i18n::Locale;
 
 use super::{DesktopPalette, DesktopShellView, DocTarget, HeaderOverlay, OverlayKind, backdrop};
 pub(super) use crate::confirm_modal::OverlayScroll;
@@ -141,10 +143,9 @@ impl TrashConfirm {
             .state
             .route_title(&DesktopRoute::Doc(target.doc.clone()));
         let language = &shell.state.display_language;
-        let locale = crate::i18n::Locale::parse(language);
-        let t = crate::i18n::workbench(language);
+        let locale = Locale::parse(language);
         let title = if name.trim().is_empty() {
-            t.untitled
+            Key::ShellWorkbenchUntitled.t(locale)
         } else {
             &name
         };
@@ -159,9 +160,9 @@ impl TrashConfirm {
                 body: ui::snap_id!("desktop.header.trash.body"),
                 description: ui::snap_id!("desktop.header.trash.description"),
             },
-            title: t.delete_doc_title.into(),
-            description: crate::i18n::delete_doc_desc(locale, title).into(),
-            confirm_label: t.delete,
+            title: Key::ShellWorkbenchDeleteDocTitle.t(locale).into(),
+            description: affine_i18n::shell_delete_doc_description(locale, &title).into(),
+            confirm_label: Key::ShellWorkbenchDelete.t(locale),
             language,
             writable,
             focus: &self.focus,

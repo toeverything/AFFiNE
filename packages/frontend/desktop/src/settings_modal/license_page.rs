@@ -7,17 +7,18 @@
 use std::{cell::Cell, rc::Rc};
 
 use affine_client::remote::{LicenseVariant, WorkspaceLicense};
+use affine_i18n::Key;
 use ui::{
     App, Div, Entity, FocusHandle, FontWeight, InteractiveElement, KeyDownEvent, ParentElement,
     Styled, Window, div, px,
 };
+use ui_i18n::Locale;
 
 use super::{
     MODAL_ID, SettingsModal,
     billing_format::{Tone, format_day, interval_name, license_variant, plan_name},
     billing_page::{BillingView, card, loading, page_button, secondary_line, tag},
     controls::{FocusStops, push_focus_stop, section},
-    i18n::{BillingStrings, strings_for},
     notifications_page::error_line,
     text_input::keyed_input,
 };
@@ -47,11 +48,12 @@ fn fact(label: &'static str, value: String, palette: DesktopPalette) -> Div {
         .child(div().min_w_0().truncate().child(value))
 }
 
-fn license_card(license: &WorkspaceLicense, b: &BillingStrings, palette: DesktopPalette) -> Div {
-    let expires = license
-        .expired_at_ms
-        .map_or_else(|| b.never_expires.to_owned(), format_day);
-    let seats = b.seats_value.replace("{n}", &license.quantity.to_string());
+fn license_card(license: &WorkspaceLicense, locale: Locale, palette: DesktopPalette) -> Div {
+    let expires = license.expired_at_ms.map_or_else(
+        || Key::CloudBillingNeverExpires.t(locale).to_owned(),
+        format_day,
+    );
+    let seats = affine_i18n::cloud_billing_seats_value(locale, &license.quantity);
     card(format!("{PREFIX}.card").into(), palette)
         .snapshot_text(ui::snap_id!("{seats} · {expires}"))
         .child(
@@ -67,32 +69,32 @@ fn license_card(license: &WorkspaceLicense, b: &BillingStrings, palette: Desktop
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(plan_name(
                             affine_client::remote::CloudPlan::SelfHostedTeam,
-                            b,
+                            locale,
                         )),
                 )
                 .child(tag(
-                    license_variant(license.variant.as_ref(), b),
+                    license_variant(license.variant.as_ref(), locale),
                     Tone::Neutral,
                     palette,
                 )),
         )
-        .child(fact(b.seats, seats, palette))
+        .child(fact(Key::CloudBillingSeats.t(locale), seats, palette))
         .child(fact(
-            b.billing_period,
-            interval_name(&license.interval, b).to_owned(),
+            Key::CloudBillingBillingPeriod.t(locale),
+            interval_name(&license.interval, locale).to_owned(),
             palette,
         ))
         .child(fact(
-            b.installed,
+            Key::CloudBillingInstalled.t(locale),
             format_day(license.installed_at_ms),
             palette,
         ))
         .child(fact(
-            b.validated,
+            Key::CloudBillingValidated.t(locale),
             format_day(license.validated_at_ms),
             palette,
         ))
-        .child(fact(b.expires, expires, palette))
+        .child(fact(Key::CloudBillingExpires.t(locale), expires, palette))
 }
 
 /// A row with a title, a description, and its controls below them.
@@ -121,22 +123,22 @@ fn write_row(
         .child(controls)
 }
 
-fn outcome_text(outcome: LicenseOutcome, b: &BillingStrings) -> &'static str {
+fn outcome_text(outcome: LicenseOutcome, locale: Locale) -> &'static str {
     match outcome {
-        LicenseOutcome::Activated => b.license_activated,
-        LicenseOutcome::Installed => b.license_installed,
-        LicenseOutcome::Deactivated => b.license_deactivated,
-        LicenseOutcome::EmptyKey => b.license_empty_key,
-        LicenseOutcome::EmptyFile => b.license_empty_file,
-        LicenseOutcome::FileTooLarge => b.license_file_too_large,
-        LicenseOutcome::UnreadableFile => b.license_unreadable,
-        LicenseOutcome::AlreadyActive => b.license_already_active,
-        LicenseOutcome::Expired => b.license_expired,
-        LicenseOutcome::Invalid => b.license_invalid,
-        LicenseOutcome::NotFound => b.license_not_found,
-        LicenseOutcome::PermissionDenied => b.license_permission,
-        LicenseOutcome::Network => b.license_network,
-        LicenseOutcome::Failed => b.license_failed,
+        LicenseOutcome::Activated => Key::CloudBillingLicenseActivated.t(locale),
+        LicenseOutcome::Installed => Key::CloudBillingLicenseInstalled.t(locale),
+        LicenseOutcome::Deactivated => Key::CloudBillingLicenseDeactivated.t(locale),
+        LicenseOutcome::EmptyKey => Key::CloudBillingLicenseEmptyKey.t(locale),
+        LicenseOutcome::EmptyFile => Key::CloudBillingLicenseEmptyFile.t(locale),
+        LicenseOutcome::FileTooLarge => Key::CloudBillingLicenseFileTooLarge.t(locale),
+        LicenseOutcome::UnreadableFile => Key::CloudBillingLicenseUnreadable.t(locale),
+        LicenseOutcome::AlreadyActive => Key::CloudBillingLicenseAlreadyActive.t(locale),
+        LicenseOutcome::Expired => Key::CloudBillingLicenseExpired.t(locale),
+        LicenseOutcome::Invalid => Key::CloudBillingLicenseInvalid.t(locale),
+        LicenseOutcome::NotFound => Key::CloudBillingLicenseNotFound.t(locale),
+        LicenseOutcome::PermissionDenied => Key::CloudBillingLicensePermission.t(locale),
+        LicenseOutcome::Network => Key::CloudBillingLicenseNetwork.t(locale),
+        LicenseOutcome::Failed => Key::CloudBillingLicenseFailed.t(locale),
     }
 }
 
@@ -194,7 +196,7 @@ impl SettingsModal {
     pub(super) fn license_sections(
         &self,
         view_token: u64,
-        b: &'static BillingStrings,
+        locale: Locale,
         stops: &mut FocusStops,
         window: &mut Window,
         app: &mut App,
@@ -214,8 +216,8 @@ impl SettingsModal {
         }
         let Some(view) = view else {
             return vec![section(
-                Some(b.license_section),
-                [loading(PREFIX, b, palette)],
+                Some(Key::CloudBillingLicenseSection.t(locale)),
+                [loading(PREFIX, locale, palette)],
                 palette,
             )];
         };
@@ -226,24 +228,31 @@ impl SettingsModal {
                 (BillingTarget::License, view_token),
                 &view,
                 error,
-                b,
+                locale,
                 stops,
                 window,
                 app,
             ));
         }
         match &view.data {
-            Some((_, Some(license))) => rows.push(license_card(license, b, palette)),
+            Some((_, Some(license))) => rows.push(license_card(license, locale, palette)),
             Some((_, None)) => rows.push(
                 div()
                     .snapshot(ui::snap_id!("{PREFIX}.none"), Some(MODAL_ID))
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(b.no_license))
-                    .child(secondary_line(b.no_license_desc, palette)),
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(Key::CloudBillingNoLicense.t(locale)),
+                    )
+                    .child(secondary_line(
+                        Key::CloudBillingNoLicenseDesc.t(locale),
+                        palette,
+                    )),
             ),
-            None if view.error.is_none() => rows.push(loading(PREFIX, b, palette)),
+            None if view.error.is_none() => rows.push(loading(PREFIX, locale, palette)),
             None => {}
         }
         let write_key = self.shell.read(app).license_write_key();
@@ -255,13 +264,17 @@ impl SettingsModal {
                 &key,
                 license.as_ref(),
                 view_token,
-                b,
+                locale,
                 stops,
                 window,
                 app,
             ));
         }
-        vec![section(Some(b.license_section), rows, palette)]
+        vec![section(
+            Some(Key::CloudBillingLicenseSection.t(locale)),
+            rows,
+            palette,
+        )]
     }
 
     /// The controls that change the license, their outcome, and the open confirmation.
@@ -271,7 +284,7 @@ impl SettingsModal {
         key: &BillingKey,
         license: Option<&WorkspaceLicense>,
         view_token: u64,
-        b: &'static BillingStrings,
+        locale: Locale,
         stops: &mut FocusStops,
         window: &mut Window,
         app: &mut App,
@@ -297,7 +310,7 @@ impl SettingsModal {
             let key = key.clone();
             page_button(
                 id.into(),
-                b.license_upload,
+                Key::CloudBillingLicenseUpload.t(locale),
                 None,
                 !ready,
                 palette,
@@ -333,7 +346,7 @@ impl SettingsModal {
                 let typed = input.downgrade();
                 let activate = page_button(
                     format!("{PREFIX}.activate").into(),
-                    b.license_activate,
+                    Key::CloudBillingLicenseActivate.t(locale),
                     None,
                     !ready,
                     palette,
@@ -360,16 +373,16 @@ impl SettingsModal {
                     .child(activate);
                 rows.push(write_row(
                     ui::snap_id!("desktop.settings.license.activate_row"),
-                    b.license_activate_title,
-                    b.license_activate_desc,
+                    Key::CloudBillingLicenseActivateTitle.t(locale),
+                    Key::CloudBillingLicenseActivateDesc.t(locale),
                     field,
                     palette,
                 ));
                 let button = upload(format!("{PREFIX}.upload"), stops, window, app);
                 rows.push(write_row(
                     ui::snap_id!("desktop.settings.license.upload_row"),
-                    b.license_upload_title,
-                    b.license_upload_desc,
+                    Key::CloudBillingLicenseUploadTitle.t(locale),
+                    Key::CloudBillingLicenseUploadDesc.t(locale),
                     div().flex().child(button),
                     palette,
                 ));
@@ -380,8 +393,8 @@ impl SettingsModal {
                     let button = upload(format!("{PREFIX}.replace"), stops, window, app);
                     rows.push(write_row(
                         ui::snap_id!("desktop.settings.license.replace_row"),
-                        b.license_replace_title,
-                        b.license_replace_desc,
+                        Key::CloudBillingLicenseReplaceTitle.t(locale),
+                        Key::CloudBillingLicenseReplaceDesc.t(locale),
                         div().flex().child(button),
                         palette,
                     ));
@@ -389,7 +402,7 @@ impl SettingsModal {
                 let shell = weak.clone();
                 let deactivate = page_button(
                     format!("{PREFIX}.deactivate").into(),
-                    b.license_deactivate,
+                    Key::CloudBillingLicenseDeactivate.t(locale),
                     None,
                     !ready,
                     palette,
@@ -403,19 +416,19 @@ impl SettingsModal {
                 rows.push(div().flex().pt(px(8.0)).child(deactivate));
                 if confirm_open {
                     let text = if one_time {
-                        b.license_deactivate_one_time
+                        Key::CloudBillingLicenseDeactivateOneTime.t(locale)
                     } else {
-                        b.license_deactivate_recurring
+                        Key::CloudBillingLicenseDeactivateRecurring.t(locale)
                     };
                     let busy = busy == Some(LicenseOp::Deactivate);
                     rows.push(
-                        self.deactivate_confirm(view_token, text, busy, b, stops, window, app),
+                        self.deactivate_confirm(view_token, text, busy, locale, stops, window, app),
                     );
                 }
             }
         }
         if let Some(outcome) = outcome {
-            let text = outcome_text(outcome, b);
+            let text = outcome_text(outcome, locale);
             rows.push(if outcome.is_error() {
                 error_line(ui::snap_id!("{PREFIX}.outcome"), text, palette)
             } else {
@@ -435,7 +448,7 @@ impl SettingsModal {
         view_token: u64,
         description: &'static str,
         busy: bool,
-        b: &'static BillingStrings,
+        locale: Locale,
         stops: &mut FocusStops,
         window: &mut Window,
         app: &mut App,
@@ -448,7 +461,6 @@ impl SettingsModal {
         let shell = self.shell.read(app);
         let theme = shell.state().theme;
         let lang = shell.state().display_language.clone();
-        let t = strings_for(&lang);
         let dismiss: ConfirmAction = {
             let shell = self.shell.downgrade();
             Rc::new(move |_, app| {
@@ -486,9 +498,9 @@ impl SettingsModal {
                     "desktop.settings.license.deactivate_confirm.description"
                 ),
             },
-            title: b.license_deactivate_title.into(),
+            title: Key::CloudBillingLicenseDeactivateTitle.t(locale).into(),
             description: description.into(),
-            confirm_label: t.cloud.confirm,
+            confirm_label: Key::SettingsCloudConfirm.t(locale),
             language: &lang,
             writable: !busy,
             focus: &state.buttons,
@@ -501,7 +513,7 @@ impl SettingsModal {
             confirm: accept,
         }
         .render_primary_with_snapshots(
-            t.cancel,
+            Key::SettingsGeneralCancel.t(locale),
             ConfirmSnapshots {
                 dialog: ui::snap_id!("desktop.settings.license.deactivate_confirm"),
                 close: ui::snap_id!("desktop.settings.license.deactivate_confirm.close"),

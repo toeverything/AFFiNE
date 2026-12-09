@@ -2,6 +2,7 @@
 
 use std::{cell::Cell, rc::Rc};
 
+use affine_i18n::Key;
 use ui::{
     Anchor, App, AppContext, Bounds, ClipboardItem, Context, Div, Entity, Hsla, InteractiveElement,
     IntoElement, ParentElement, Pixels, StatefulInteractiveElement, Styled, Window, anchored,
@@ -34,7 +35,7 @@ pub(super) fn render_controls(
     window: &mut Window,
     app: &mut App,
 ) -> Div {
-    let copy = crate::i18n::shell_surfaces(&shell.read(app).state.display_language);
+    let locale = shell.read(app).state.locale();
     let mut make = |id: &'static str,
                     snapshot: ui::SnapshotId,
                     label: &'static str,
@@ -63,21 +64,21 @@ pub(super) fn render_controls(
     let close = make(
         "peek-close",
         ui::snap_id!("desktop.peek.close"),
-        copy.peek_close,
+        Key::ShellSurfacePeekClose.t(locale),
         CLOSE_ICON_SVG,
         ControlAction::Peek(PeekAction::Close),
     );
     let expand = make(
         "peek-open-current",
         ui::snap_id!("desktop.peek.open_current"),
-        copy.peek_expand,
+        Key::ShellSurfacePeekExpand.t(locale),
         ui_tokens::icons::EXPAND_FULL.svg.as_bytes(),
         ControlAction::Peek(PeekAction::OpenInCurrentPane),
     );
     let new_tab = make(
         "peek-open-new-tab",
         ui::snap_id!("desktop.peek.open_new_tab"),
-        copy.peek_new_tab,
+        Key::ShellSurfacePeekNewTab.t(locale),
         ui_tokens::icons::OPEN_IN_NEW.svg.as_bytes(),
         ControlAction::Peek(PeekAction::OpenInNewTab),
     );
@@ -85,7 +86,7 @@ pub(super) fn render_controls(
         make(
             "peek-open-split",
             ui::snap_id!("desktop.peek.open_split"),
-            copy.peek_split,
+            Key::ShellSurfacePeekSplit.t(locale),
             SPLIT_ICON_SVG,
             ControlAction::Peek(PeekAction::OpenInSplitView),
         )
@@ -93,14 +94,14 @@ pub(super) fn render_controls(
     let copy_link = make(
         "peek-copy-link",
         ui::snap_id!("desktop.peek.copy_link"),
-        copy.peek_copy,
+        Key::ShellSurfacePeekCopy.t(locale),
         ui_tokens::icons::LINK.svg.as_bytes(),
         ControlAction::CopyLink,
     );
     let open_info = make(
         "peek-open-info",
         ui::snap_id!("desktop.peek.open_info"),
-        copy.peek_info,
+        Key::ShellSurfacePeekInfo.t(locale),
         INFO_ICON_SVG,
         ControlAction::OpenInfo,
     );

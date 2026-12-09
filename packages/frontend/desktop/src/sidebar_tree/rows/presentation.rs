@@ -1,5 +1,6 @@
 //! The rows of documents, groups, folders, and sections.
 
+use affine_i18n::Key;
 use affine_store::directory::DocMode;
 use ui::{
     ClickEvent, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -33,23 +34,26 @@ impl RowPresentation<'_, '_> {
         let (icon, message, action) = match section {
             SidebarSection::Favorites => (
                 ui_tokens::icons::FAVORITE.svg.as_bytes(),
-                self.t.no_favorites,
+                Key::ShellWorkbenchNoFavorites.t(self.locale),
                 None,
             ),
             SidebarSection::Folders => (
                 FOLDER_ICON_SVG,
-                self.t.no_folders,
-                Some(("desktop.sidebar.empty.new_folder", self.t.new_folder)),
+                Key::ShellWorkbenchNoFolders.t(self.locale),
+                Some((
+                    "desktop.sidebar.empty.new_folder",
+                    Key::ShellWorkbenchNewFolder.t(self.locale),
+                )),
             ),
             SidebarSection::Collections => (
                 COLLECTION_ICON_SVG,
-                self.t.no_collections,
+                Key::ShellWorkbenchNoCollections.t(self.locale),
                 Some((
                     "desktop.sidebar.empty.new_collection",
-                    self.t.new_collection,
+                    Key::ShellWorkbenchNewCollection.t(self.locale),
                 )),
             ),
-            SidebarSection::Tags => (TAG_ICON_SVG, self.t.no_tags, None),
+            SidebarSection::Tags => (TAG_ICON_SVG, Key::ShellWorkbenchNoTags.t(self.locale), None),
             SidebarSection::Others => return div(),
         };
         let (palette, theme) = (self.palette, self.theme());
@@ -114,27 +118,27 @@ impl RowPresentation<'_, '_> {
             SidebarSection::Favorites => (
                 ui::snap_id!("desktop.sidebar.sec.favorites"),
                 ui::snap_id!("desktop.sidebar.sec.favorites.add"),
-                self.t.favorites,
+                Key::ShellWorkbenchFavorites.t(self.locale),
             ),
             SidebarSection::Folders => (
                 ui::snap_id!("desktop.sidebar.sec.folders"),
                 ui::snap_id!("desktop.sidebar.sec.folders.add"),
-                self.t.organize,
+                Key::ShellWorkbenchOrganize.t(self.locale),
             ),
             SidebarSection::Collections => (
                 ui::snap_id!("desktop.sidebar.sec.collections"),
                 ui::snap_id!("desktop.sidebar.sec.collections.add"),
-                self.t.collections,
+                Key::ShellWorkbenchCollections.t(self.locale),
             ),
             SidebarSection::Tags => (
                 ui::snap_id!("desktop.sidebar.sec.tags"),
                 ui::snap_id!("desktop.sidebar.sec.tags.add"),
-                self.t.tags,
+                Key::ShellWorkbenchTags.t(self.locale),
             ),
             SidebarSection::Others => (
                 ui::snap_id!("desktop.sidebar.sec.others"),
                 ui::snap_id!("desktop.sidebar.sec.others.add"),
-                self.t.others,
+                Key::ShellWorkbenchOthers.t(self.locale),
             ),
         };
         let key = SidebarRowKey::Section(section);
@@ -246,7 +250,11 @@ impl RowPresentation<'_, '_> {
         .snapshot(snap_id, Some("desktop.sidebar.scroll"))
         .pl(px(indent(depth)))
         .child(disclosure)
-        .child(title_label(doc.title.clone(), self.t.untitled, palette));
+        .child(title_label(
+            doc.title.clone(),
+            Key::ShellWorkbenchUntitled.t(self.locale),
+            palette,
+        ));
         let row = self.bind_route_open(row, DesktopRoute::Doc(doc.id.clone()), true);
         let row = self.finish_node_actions(row, &key, target, true);
         self.hover_row(row, key).into_any_element()
@@ -284,7 +292,11 @@ impl RowPresentation<'_, '_> {
         )
         .snapshot(snap_id, Some("desktop.sidebar.scroll"))
         .child(disclosure)
-        .child(title_label(label, self.t.untitled, palette));
+        .child(title_label(
+            label,
+            Key::ShellWorkbenchUntitled.t(self.locale),
+            palette,
+        ));
         let row = self.bind_route_open(row, route, false);
         let row = self.finish_node_actions(row, &key, target, add_child);
         self.hover_row(row, key).into_any_element()
@@ -392,7 +404,11 @@ impl RowPresentation<'_, '_> {
             .pl(px(indent(depth)))
             .child(self.node_icon(key, icon, expanded))
             .when(!label.is_empty(), |el| {
-                el.child(title_label(label, self.t.untitled, palette))
+                el.child(title_label(
+                    label,
+                    Key::ShellWorkbenchUntitled.t(self.locale),
+                    palette,
+                ))
             });
         self.hover_row(row, key.clone())
     }

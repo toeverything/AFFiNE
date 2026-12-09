@@ -1,3 +1,4 @@
+use affine_i18n::Key;
 use ui::{
     AnyElement, App, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,
     ParentElement, RenderOnce, Stateful, Styled, Window, div, px, svg,
@@ -41,7 +42,7 @@ impl RenderOnce for TrashHeader {
             return self.frame.children(self.trailing.into_iter().flatten());
         };
         let shell = controls.shell.read(app);
-        let t = crate::i18n::workbench(&shell.state.display_language);
+        let locale = shell.state.locale();
         let palette = self.palette;
         let mut title = div()
             .flex()
@@ -58,13 +59,13 @@ impl RenderOnce for TrashHeader {
                     .flex_shrink(0.0)
                     .text_color(palette.text_secondary),
             )
-            .child(div().truncate().child(t.trash));
+            .child(div().truncate().child(Key::ShellWorkbenchTrash.t(locale)));
         let selection = controls.selection.read(app);
         if selection.select_mode && !shell.is_workspace_readonly() && !keys.is_empty() {
             let label = if selection.visible_count(&keys) == keys.len() {
-                t.clear
+                Key::ShellWorkbenchClear.t(locale)
             } else {
-                t.select_all
+                Key::ShellWorkbenchSelectAll.t(locale)
             };
             let parent = match self.pane_idx {
                 0 => "desktop.workbench.topbar",

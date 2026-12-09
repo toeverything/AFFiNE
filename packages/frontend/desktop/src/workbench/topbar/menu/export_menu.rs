@@ -1,12 +1,13 @@
+use affine_i18n::Key;
 use ui::{
     App, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     RenderOnce, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use ui_i18n::Locale;
 use ui_tokens::{ThemeMode, icons};
 
 use crate::{
     DesktopFlexExt,
-    i18n::{ExportMenuStrings, export_menu},
     import_export::{ExportFormat, deliver, export, show_error},
     motion::anchored_overlay::{AnchoredOverlay, OverlayPlacement, TriggerBounds, trigger_probe},
     widgets::menu_item::menu_label,
@@ -39,21 +40,21 @@ const ACTIONS: &[(ExportFormat, &str, icons::IconDef)] = &[
     (ExportFormat::Print, "print", icons::PRINTER),
 ];
 
-fn action_label(format: ExportFormat, strings: &'static ExportMenuStrings) -> &'static str {
+fn action_label(format: ExportFormat, locale: Locale) -> &'static str {
     match format {
-        ExportFormat::Html => strings.export_to_html,
-        ExportFormat::Png => strings.export_to_png,
-        ExportFormat::Markdown => strings.export_to_markdown,
-        ExportFormat::CopyMarkdown => strings.copy_as_markdown,
-        ExportFormat::Pdf => strings.export_to_pdf,
-        ExportFormat::Snapshot => strings.export_to_snapshot,
-        ExportFormat::Print => strings.print,
+        ExportFormat::Html => Key::DocExportExportToHtml.t(locale),
+        ExportFormat::Png => Key::DocExportExportToPng.t(locale),
+        ExportFormat::Markdown => Key::DocExportExportToMarkdown.t(locale),
+        ExportFormat::CopyMarkdown => Key::DocExportCopyAsMarkdown.t(locale),
+        ExportFormat::Pdf => Key::DocExportExportToPdf.t(locale),
+        ExportFormat::Snapshot => Key::DocExportExportToSnapshot.t(locale),
+        ExportFormat::Print => Key::DocExportPrint.t(locale),
     }
 }
 
 fn available(
     is_page: bool,
-    strings: &'static ExportMenuStrings,
+    locale: Locale,
 ) -> impl Iterator<Item = (ExportFormat, &'static str, &'static str, icons::IconDef)> {
     ACTIONS
         .iter()
@@ -62,7 +63,7 @@ fn available(
             ExportFormat::Png | ExportFormat::Pdf | ExportFormat::Print => is_page,
             _ => true,
         })
-        .map(move |(format, id, icon)| (format, id, action_label(format, strings), icon))
+        .map(move |(format, id, icon)| (format, id, action_label(format, locale), icon))
 }
 
 /// The `Export` row of the `More` menu. It writes its bounds to `bounds`, which anchors the
@@ -87,7 +88,7 @@ struct ExportTrigger {
 
 impl RenderOnce for ExportTrigger {
     fn render(self, _window: &mut Window, app: &mut App) -> impl IntoElement {
-        let strings = export_menu(&self.shell.read(app).state.display_language);
+        let locale = self.shell.read(app).state.locale();
         let click_shell = self.shell.downgrade();
         let hover_shell = self.shell.downgrade();
         let mut row = button(
@@ -98,7 +99,7 @@ impl RenderOnce for ExportTrigger {
                 let _ = click_shell.update(app, open_submenu);
             },
         )
-        .snapshot_text(strings.export)
+        .snapshot_text(Key::DocExportExport.t(locale))
         .relative()
         .child(trigger_probe(self.bounds))
         .px(px(8.0))
@@ -122,7 +123,7 @@ impl RenderOnce for ExportTrigger {
                             icons::EXPORT.svg.as_bytes(),
                             self.palette.text_primary,
                         ))
-                        .child(menu_label(strings.export)),
+                        .child(menu_label(Key::DocExportExport.t(locale))),
                 )
                 .child(div().flex_shrink(0.0).child(glyph(
                     icons::ARROW_RIGHT_SMALL.svg.as_bytes(),
@@ -229,7 +230,7 @@ struct ShareTabs {
 
 impl RenderOnce for ShareTabs {
     fn render(self, _window: &mut Window, app: &mut App) -> impl IntoElement {
-        let strings = export_menu(&self.shell.read(app).state.display_language);
+        let locale = self.shell.read(app).state.locale();
         let palette = self.palette;
         let export_selected = self.export_selected;
         div()
@@ -241,8 +242,16 @@ impl RenderOnce for ShareTabs {
             .border_color(palette.border)
             .children(
                 [
-                    ("desktop.header.share.tab_share", strings.share, false),
-                    ("desktop.header.share.tab_export", strings.export, true),
+                    (
+                        "desktop.header.share.tab_share",
+                        Key::DocExportShare.t(locale),
+                        false,
+                    ),
+                    (
+                        "desktop.header.share.tab_export",
+                        Key::DocExportExport.t(locale),
+                        true,
+                    ),
                 ]
                 .map(|(id, label, export)| {
                     let active = export == export_selected;
@@ -330,20 +339,20 @@ struct ExportDescription {
 
 impl RenderOnce for ExportDescription {
     fn render(self, _window: &mut Window, app: &mut App) -> impl IntoElement {
-        let strings = export_menu(&self.shell.read(app).state.display_language);
+        let locale = self.shell.read(app).state.locale();
         div()
             .id("desktop.header.share.export_desc")
             .snapshot(
                 ui::snap_id!("desktop.header.share.export_desc"),
                 Some("desktop.header.share"),
             )
-            .snapshot_text(strings.share_via_export_desc)
+            .snapshot_text(Key::DocExportShareViaExportDesc.t(locale))
             .flex_shrink(0.0)
             .px(px(6.0))
             .text_size(px(12.0))
             .line_height(px(20.0))
             .text_color(self.palette.text_secondary)
-            .child(strings.share_via_export_desc)
+            .child(Key::DocExportShareViaExportDesc.t(locale))
     }
 }
 
@@ -394,66 +403,70 @@ struct ExportRows {
 
 impl RenderOnce for ExportRows {
     fn render(self, _window: &mut Window, app: &mut App) -> impl IntoElement {
-        let strings = export_menu(&self.shell.read(app).state.display_language);
+        let locale = self.shell.read(app).state.locale();
         let palette = self.palette;
         let share_tab = self.share_tab;
-        div().flex().flex_col().flex_shrink(0.0).children(
-            available(self.is_page, strings).flat_map(|(format, id, label, icon)| {
-                let target = self.target.clone();
-                let row_shell = self.shell.downgrade();
-                let separator = (format == ExportFormat::Print).then(|| {
-                    if share_tab {
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink(0.0)
+            .children(
+                available(self.is_page, locale).flat_map(|(format, id, label, icon)| {
+                    let target = self.target.clone();
+                    let row_shell = self.shell.downgrade();
+                    let separator = (format == ExportFormat::Print).then(|| {
+                        if share_tab {
+                            div()
+                                .id("desktop.header.share.print_desc")
+                                .snapshot(
+                                    ui::snap_id!("desktop.header.share.print_desc"),
+                                    Some("desktop.header.share.export_scroll"),
+                                )
+                                .snapshot_text(Key::DocExportShareViaPrintDesc.t(locale))
+                                .px(px(6.0))
+                                .pt(px(8.0))
+                                .pb(px(4.0))
+                                .flex_shrink(0.0)
+                                .text_size(px(12.0))
+                                .line_height(px(20.0))
+                                .text_color(palette.text_secondary)
+                                .child(Key::DocExportShareViaPrintDesc.t(locale))
+                                .into_any_element()
+                        } else {
+                            div()
+                                .h(px(1.0))
+                                .my(px(4.0))
+                                .flex_shrink(0.0)
+                                .bg(palette.border)
+                                .into_any_element()
+                        }
+                    });
+                    let row = button(
+                        ControlId::new(id, ui::snap_id!("desktop.header.export.{id}")),
+                        false,
+                        palette,
+                        move |_, window, app| {
+                            let _ = row_shell
+                                .update(app, |shell, cx| run(format, &target, shell, window, cx));
+                        },
+                    )
+                    .snapshot_text(label)
+                    .px(px(8.0))
+                    .text_size(px(14.0))
+                    .text_color(palette.text_primary)
+                    .child(
                         div()
-                            .id("desktop.header.share.print_desc")
-                            .snapshot(
-                                ui::snap_id!("desktop.header.share.print_desc"),
-                                Some("desktop.header.share.export_scroll"),
-                            )
-                            .snapshot_text(strings.share_via_print_desc)
-                            .px(px(6.0))
-                            .pt(px(8.0))
-                            .pb(px(4.0))
-                            .flex_shrink(0.0)
-                            .text_size(px(12.0))
-                            .line_height(px(20.0))
-                            .text_color(palette.text_secondary)
-                            .child(strings.share_via_print_desc)
-                            .into_any_element()
-                    } else {
-                        div()
-                            .h(px(1.0))
-                            .my(px(4.0))
-                            .flex_shrink(0.0)
-                            .bg(palette.border)
-                            .into_any_element()
-                    }
-                });
-                let row = button(
-                    ControlId::new(id, ui::snap_id!("desktop.header.export.{id}")),
-                    false,
-                    palette,
-                    move |_, window, app| {
-                        let _ = row_shell
-                            .update(app, |shell, cx| run(format, &target, shell, window, cx));
-                    },
-                )
-                .snapshot_text(label)
-                .px(px(8.0))
-                .text_size(px(14.0))
-                .text_color(palette.text_primary)
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(glyph(icon.svg.as_bytes(), palette.text_primary))
-                        .child(menu_label(label)),
-                )
-                .into_any_element();
-                separator.into_iter().chain([row])
-            }),
-        )
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(glyph(icon.svg.as_bytes(), palette.text_primary))
+                            .child(menu_label(label)),
+                    )
+                    .into_any_element();
+                    separator.into_iter().chain([row])
+                }),
+            )
     }
 }
 
@@ -471,7 +484,7 @@ fn run(
         shell.close_header_overlay(window, cx);
         return;
     }
-    let failed_title = export_menu(&shell.state.display_language).export_failed;
+    let failed_title = Key::DocExportExportFailed.t(shell.state.locale());
     #[cfg(not(target_arch = "wasm32"))]
     if matches!(format, ExportFormat::Png | ExportFormat::Pdf) {
         shell.close_header_overlay(window, cx);
@@ -600,7 +613,7 @@ mod tests {
 
     #[test]
     fn export_menu_matches_web_items_and_icons() {
-        let en = crate::i18n::export_menu_for(crate::i18n::Locale::En);
+        let en = Locale::En;
         for is_page in [true, false] {
             let items: Vec<_> = available(is_page, en)
                 .map(|(_, id, label, icon)| (id, label, icon.name))

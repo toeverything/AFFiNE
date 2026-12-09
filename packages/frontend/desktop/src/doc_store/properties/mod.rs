@@ -5,6 +5,7 @@ mod workspace_defs;
 use std::{hash::Hash, rc::Rc};
 
 use affine_client::{ClientResult, WorkspaceSession};
+use affine_i18n::Key;
 use affine_store::{
     directory::DocMode,
     workspace_db::{
@@ -14,6 +15,7 @@ use affine_store::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
+use ui_i18n::Locale;
 
 use super::{DesktopDocMeta, DesktopDocStore, PageWidth};
 
@@ -85,13 +87,9 @@ impl DesktopDocStore {
             .map(|(id, label)| (id.as_str(), label.as_str()))
     }
 
-    pub(crate) fn doc_author_label(
-        &self,
-        doc_id: &str,
-        copy: &'static crate::i18n::PageHeaderStrings,
-    ) -> Option<&str> {
+    pub(crate) fn doc_author_label(&self, doc_id: &str, locale: Locale) -> Option<&str> {
         if self.active_workspace().kind == super::WorkspaceKind::Local {
-            Some(copy.local_user)
+            Some(Key::DocPageHeaderLocalUser.t(locale))
         } else {
             self.member_display_name(&self.doc_created_by(doc_id)?)
         }

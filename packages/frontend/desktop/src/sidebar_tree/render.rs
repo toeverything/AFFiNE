@@ -1,4 +1,5 @@
 use ui::{Context, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, px};
+use ui_i18n::Locale;
 
 use super::{
     OVERSCAN_PX, ROW_GAP, RowRef, SidebarRowIndex, TREE_BOTTOM, materialize_row, nav_row,
@@ -49,11 +50,7 @@ pub(crate) fn render_tree_rows(
     store: &DesktopDocStore,
     dnd: &DndState,
     active_route: &DesktopRoute,
-    (strings, learn_more, invite_members): (
-        &'static crate::i18n::WorkbenchStrings,
-        &'static str,
-        &'static str,
-    ),
+    (locale, learn_more, invite_members): (Locale, &'static str, &'static str),
     invite: bool,
     viewport_height: f32,
     palette: DesktopPalette,
@@ -94,7 +91,7 @@ pub(crate) fn render_tree_rows(
             store,
             &views,
             active_route,
-            (strings, learn_more),
+            (locale, learn_more),
             palette,
             cx,
         );

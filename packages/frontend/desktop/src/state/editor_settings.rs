@@ -4,10 +4,10 @@ use std::collections::HashSet;
 
 use affine_store::directory::DocMode;
 use blocksuite_editor::{block_flow::civil_from_days, edgeless::EdgelessDefaults};
+use ui_i18n::Locale;
 use ui_tokens::ThemeMode;
 
 use super::{DesktopAppState, parse_day};
-use crate::i18n::Locale;
 
 /// Default color scheme written on new documents, matching Web `0.27.5` `edgelessDefaultTheme`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -185,9 +185,12 @@ impl EditorSettings {
             NewDocDateTitleFormat::DayMonthYear => format!("{day:02}-{month:02}-{year:04}"),
             NewDocDateTitleFormat::MonthDayYear => format!("{month:02}-{day:02}-{year:04}"),
             NewDocDateTitleFormat::YearMonthDay => format!("{year:04}-{month:02}-{day:02}"),
-            NewDocDateTitleFormat::Journal => {
-                format_journal_day(year as i32, month as u8, day as u8, display_language)
-            }
+            NewDocDateTitleFormat::Journal => crate::locale_format::journal_day_title(
+                Locale::parse(display_language),
+                year as i32,
+                month as u8,
+                day as u8,
+            ),
         }
     }
 
@@ -213,25 +216,6 @@ impl EditorSettings {
                 return candidate;
             }
             index += 1;
-        }
-    }
-}
-
-fn format_journal_day(year: i32, month: u8, day: u8, display_language: &str) -> String {
-    match Locale::parse(display_language) {
-        Locale::ZhHans | Locale::ZhHant | Locale::Ja => {
-            format!("{year}年{month}月{day}日")
-        }
-        Locale::Ko => format!("{year}년 {month}월 {day}일"),
-        _ => {
-            const MONTHS: [&str; 12] = [
-                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-            ];
-            let month_name = MONTHS
-                .get(usize::from(month.saturating_sub(1)))
-                .copied()
-                .unwrap_or("Jan");
-            format!("{month_name} {day}, {year}")
         }
     }
 }

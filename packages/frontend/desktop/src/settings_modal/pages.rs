@@ -2,21 +2,20 @@
 
 use std::rc::Rc;
 
+use affine_i18n::Key;
 use ui::{
     App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
     Window, div, px,
 };
+use ui_i18n::Locale;
 use ui_tokens::icons;
 
-#[cfg(not(target_arch = "wasm32"))]
-use super::i18n::{BackupStrings, backup_strings};
 use super::{
     MODAL_ID, SettingsModal,
     controls::{
         FocusStops, control_row, control_section, description_text, picker, section,
         settings_menu_state, settings_text_menu, update_editor_setting,
     },
-    i18n::{BillingStrings, SettingsStrings, billing_strings, strings_for, workspace_strings},
 };
 use crate::{
     DesktopPalette,
@@ -96,27 +95,22 @@ impl Page {
         self.labels().1
     }
 
-    pub(super) fn nav_label(
-        self,
-        t: &SettingsStrings,
-        b: &BillingStrings,
-        #[cfg(not(target_arch = "wasm32"))] bk: &BackupStrings,
-    ) -> &'static str {
+    pub(super) fn nav_label(self, locale: Locale) -> &'static str {
         match self {
-            Self::Account => t.account[0],
-            Self::Appearance => t.nav_appearance,
-            Self::Editor => t.nav_editor,
-            Self::Shortcuts => t.nav_shortcuts,
+            Self::Account => Key::SettingsGeneralAccountTitle.t(locale),
+            Self::Appearance => Key::SettingsGeneralNavAppearance.t(locale),
+            Self::Editor => Key::SettingsGeneralNavEditor.t(locale),
+            Self::Shortcuts => Key::SettingsGeneralNavShortcuts.t(locale),
             #[cfg(not(target_arch = "wasm32"))]
-            Self::Backup => bk.nav_backup,
-            Self::Notifications => t.cloud.nav_notifications,
-            Self::Preference => t.nav_preference,
-            Self::Properties => t.nav_properties,
-            Self::Members => t.nav_members,
-            Self::Storage => t.nav_storage,
-            Self::Billing | Self::WorkspaceBilling => b.nav_billing,
-            Self::License => b.nav_license,
-            Self::About => t.nav_about,
+            Self::Backup => Key::SettingsBackupNavBackup.t(locale),
+            Self::Notifications => Key::SettingsCloudNavNotifications.t(locale),
+            Self::Preference => Key::SettingsGeneralNavPreference.t(locale),
+            Self::Properties => Key::SettingsGeneralNavProperties.t(locale),
+            Self::Members => Key::SettingsGeneralNavMembers.t(locale),
+            Self::Storage => Key::SettingsGeneralNavStorage.t(locale),
+            Self::Billing | Self::WorkspaceBilling => Key::CloudBillingNavBilling.t(locale),
+            Self::License => Key::CloudBillingNavLicense.t(locale),
+            Self::About => Key::SettingsGeneralNavAbout.t(locale),
         }
     }
 
@@ -154,87 +148,89 @@ impl SettingsModal {
         app: &mut App,
     ) -> impl IntoElement + use<> {
         let palette = self.palette;
-        let t = strings_for(&self.shell.read(app).state().display_language);
+        let locale = self.shell.read(app).state().locale();
         let (title, description, sections) = match page {
             Page::Account => (
-                t.account[0],
-                t.account[1],
-                self.account_sections(t, stops, window, app),
+                Key::SettingsGeneralAccountTitle.t(locale),
+                Key::SettingsGeneralAccountDescription.t(locale),
+                self.account_sections(locale, stops, window, app),
             ),
             Page::Appearance => (
-                t.appearance_title,
-                t.appearance_desc,
-                self.appearance(t, stacked, stops, window, app),
+                Key::SettingsGeneralAppearanceTitle.t(locale),
+                Key::SettingsGeneralAppearanceDesc.t(locale),
+                self.appearance(locale, stacked, stops, window, app),
             ),
             Page::Editor => (
-                t.editor_title,
-                t.editor_desc,
-                self.editor_sections(t, stacked, stops, window, app),
+                Key::SettingsGeneralEditorTitle.t(locale),
+                Key::SettingsGeneralEditorDesc.t(locale),
+                self.editor_sections(locale, stacked, stops, window, app),
             ),
             Page::Shortcuts => (
-                t.shortcuts_title,
-                t.shortcuts_desc,
+                Key::SettingsGeneralShortcutsTitle.t(locale),
+                Key::SettingsGeneralShortcutsDesc.t(locale),
                 super::shortcuts_page::shortcuts(
                     app.platform_info().is_mac(),
-                    t,
+                    locale,
                     palette,
                     self.shell.read(app).state().theme,
                 ),
             ),
             #[cfg(not(target_arch = "wasm32"))]
-            Page::Backup => {
-                let bk = backup_strings(&self.shell.read(app).state().display_language);
-                (
-                    bk.title,
-                    bk.subtitle,
-                    self.backup_sections(stops, window, app),
-                )
-            }
+            Page::Backup => (
+                Key::SettingsBackupTitle.t(locale),
+                Key::SettingsBackupSubtitle.t(locale),
+                self.backup_sections(stops, window, app),
+            ),
             Page::Notifications => (
-                t.cloud.nav_notifications,
-                t.cloud.notifications_desc,
-                self.notification_sections(t, stacked, stops, window, app),
+                Key::SettingsCloudNavNotifications.t(locale),
+                Key::SettingsCloudNotificationsDesc.t(locale),
+                self.notification_sections(locale, stacked, stops, window, app),
             ),
             Page::Preference => (
-                t.preference_title,
-                t.preference_desc,
+                Key::SettingsGeneralPreferenceTitle.t(locale),
+                Key::SettingsGeneralPreferenceDesc.t(locale),
                 self.preference_sections(stacked, stops, window, app),
             ),
             Page::Properties => (
-                t.properties_title,
-                t.properties_desc,
+                Key::SettingsGeneralPropertiesTitle.t(locale),
+                Key::SettingsGeneralPropertiesDesc.t(locale),
                 self.workspace_properties_sections(stops, window, app),
             ),
-            Page::Members => {
-                let w = workspace_strings(&self.shell.read(app).state().display_language);
-                (
-                    w.members_title,
-                    w.members_desc,
-                    self.workspace_members_sections(w, stops, window, app),
-                )
-            }
+            Page::Members => (
+                Key::SettingsWorkspaceMembersTitle.t(locale),
+                Key::SettingsWorkspaceMembersDesc.t(locale),
+                self.workspace_members_sections(locale, stops, window, app),
+            ),
             Page::Storage => (
-                t.storage_title,
-                self.storage_description(t, app),
+                Key::SettingsGeneralStorageTitle.t(locale),
+                self.storage_description(locale, app),
                 self.workspace_storage_sections(stacked, stops, window, app),
             ),
             Page::Billing | Page::WorkspaceBilling | Page::License => {
-                let b = billing_strings(&self.shell.read(app).state().display_language);
                 let (title, description) = match page {
-                    Page::Billing => (b.nav_billing, b.account_desc),
-                    Page::WorkspaceBilling => (b.nav_billing, b.workspace_desc),
-                    _ => (b.nav_license, b.license_desc),
+                    Page::Billing => (
+                        Key::CloudBillingNavBilling.t(locale),
+                        Key::CloudBillingAccountDesc.t(locale),
+                    ),
+                    Page::WorkspaceBilling => (
+                        Key::CloudBillingNavBilling.t(locale),
+                        Key::CloudBillingWorkspaceDesc.t(locale),
+                    ),
+                    _ => (
+                        Key::CloudBillingNavLicense.t(locale),
+                        Key::CloudBillingLicenseDesc.t(locale),
+                    ),
                 };
                 (
                     title,
                     description,
-                    self.billing_sections(page, b, stops, window, app),
+                    self.billing_sections(page, locale, stops, window, app),
                 )
             }
             Page::About => (
-                t.about_title,
-                t.about_desc,
-                self.about_sections(t, stops, window, app),
+                Key::SettingsGeneralAboutTitle.t(locale),
+                Key::SettingsGeneralAboutDesc.t(locale),
+                self.about_sections(locale, stops, window, app),
             ),
         };
         let mut content = div().w_full();
@@ -272,10 +268,9 @@ impl SettingsModal {
         {
             let mut sections = self.workspace_preference_sections(stacked, stops, window, app);
             if let Some(reason) = self.shell.read(app).state().store.last_archive_error() {
-                let b = backup_strings(&self.shell.read(app).state().display_language);
-                let msg = b.archive_failed.replace(
-                    "{reason}",
-                    &super::i18n::BackupStrings::sanitize_error(&reason),
+                let msg = affine_i18n::settings_backup_archive_failed(
+                    self.shell.read(app).state().locale(),
+                    &super::backup_format::sanitize_error(&reason),
                 );
                 let banner = section(
                     None,
@@ -301,19 +296,19 @@ impl SettingsModal {
         }
     }
 
-    fn storage_description(&self, t: &SettingsStrings, app: &App) -> &'static str {
+    fn storage_description(&self, locale: Locale, app: &App) -> &'static str {
         #[cfg(not(target_arch = "wasm32"))]
         if super::storage_page::can_export_backup(self.shell.read(app)) {
-            return t.storage_desc;
+            return Key::SettingsGeneralStorageDesc.t(locale);
         }
         #[cfg(target_arch = "wasm32")]
-        let _ = t.storage_desc;
-        crate::i18n::shell_surfaces(&self.shell.read(app).state.display_language).storage_desc
+        let _ = app;
+        Key::ShellSurfaceStorageDesc.t(locale)
     }
 
     fn appearance(
         &self,
-        t: &SettingsStrings,
+        locale: Locale,
         stacked: bool,
         stops: &mut FocusStops,
         window: &mut Window,
@@ -326,21 +321,21 @@ impl SettingsModal {
             (
                 "settings-theme-system",
                 ui::snap_id!("desktop.settings.theme.system"),
-                t.theme_system,
+                Key::SettingsGeneralThemeSystem.t(locale),
                 System,
                 None,
             ),
             (
                 "settings-theme-light",
                 ui::snap_id!("desktop.settings.theme.light"),
-                t.theme_light,
+                Key::SettingsGeneralThemeLight.t(locale),
                 Light,
                 None,
             ),
             (
                 "settings-theme-dark",
                 ui::snap_id!("desktop.settings.theme.dark"),
-                t.theme_dark,
+                Key::SettingsGeneralThemeDark.t(locale),
                 Dark,
                 None,
             ),
@@ -360,15 +355,15 @@ impl SettingsModal {
             .flex_col()
             .gap(px(20.0))
             .child(control_row(
-                t.color_scheme,
-                t.color_scheme_desc,
+                Key::SettingsGeneralColorScheme.t(locale),
+                Key::SettingsGeneralColorSchemeDesc.t(locale),
                 scheme,
                 stacked,
                 palette,
             ))
             .child(control_row(
-                t.display_language,
-                t.display_language_desc,
+                Key::SettingsGeneralDisplayLanguage.t(locale),
+                Key::SettingsGeneralDisplayLanguageDesc.t(locale),
                 super::language::selector(&self.shell, palette, mode, stops, window, app),
                 stacked,
                 palette,
@@ -417,11 +412,15 @@ impl SettingsModal {
             }),
         );
         let mut sections = vec![
-            section(Some(t.theme_section), [rows], palette),
+            section(
+                Some(Key::SettingsGeneralThemeSection.t(locale)),
+                [rows],
+                palette,
+            ),
             control_section(
-                t.rows.images_section,
-                t.rows.image_antialiasing,
-                t.rows.image_antialiasing_desc,
+                Key::SettingsRowImagesSection.t(locale),
+                Key::SettingsRowImageAntialiasing.t(locale),
+                Key::SettingsRowImageAntialiasingDesc.t(locale),
                 image_aa_toggle,
                 stacked,
                 palette,
@@ -436,19 +435,19 @@ impl SettingsModal {
                 &[
                     (
                         ui::snap_id!("desktop.settings.appearance.open_link_mode.always_ask"),
-                        t.rows.open_in_app_always_ask,
+                        Key::SettingsRowOpenInAppAlwaysAsk.t(locale),
                         OpenLinkMode::AlwaysAsk,
                     ),
                     (
                         ui::snap_id!("desktop.settings.appearance.open_link_mode.open_in_web"),
-                        t.rows.open_in_app_open_in_web,
+                        Key::SettingsRowOpenInAppOpenInWeb.t(locale),
                         OpenLinkMode::OpenInWeb,
                     ),
                     (
                         ui::snap_id!(
                             "desktop.settings.appearance.open_link_mode.open_in_desktop_app"
                         ),
-                        t.rows.open_in_app_open_in_desktop_app,
+                        Key::SettingsRowOpenInAppOpenInDesktopApp.t(locale),
                         OpenLinkMode::OpenInDesktopApp,
                     ),
                 ],
@@ -472,18 +471,18 @@ impl SettingsModal {
                 },
             );
             sections.push(control_section(
-                t.rows.links_section,
-                t.rows.open_in_app,
-                t.rows.open_in_app_hint,
+                Key::SettingsRowLinksSection.t(locale),
+                Key::SettingsRowOpenInApp.t(locale),
+                Key::SettingsRowOpenInAppHint.t(locale),
                 open_links_menu,
                 stacked,
                 palette,
             ));
         }
         sections.push(control_section(
-            t.sidebar_section,
-            t.show_linked_doc,
-            t.show_linked_doc_desc,
+            Key::SettingsGeneralSidebarSection.t(locale),
+            Key::SettingsGeneralShowLinkedDoc.t(locale),
+            Key::SettingsGeneralShowLinkedDocDesc.t(locale),
             show_linked,
             stacked,
             palette,

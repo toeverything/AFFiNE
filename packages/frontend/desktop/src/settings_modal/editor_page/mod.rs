@@ -3,7 +3,7 @@
 mod edgeless;
 mod edgeless_controls;
 pub(super) mod edgeless_dropdown;
-mod edgeless_i18n;
+mod edgeless_mindmap;
 mod edgeless_mindmap_preview;
 mod edgeless_preview;
 mod edgeless_shapes;
@@ -12,6 +12,7 @@ mod edgeless_tests;
 
 use std::rc::Rc;
 
+use affine_i18n::Key;
 use affine_store::directory::DocMode;
 use playground::EditorFontStyle::{Mono, Sans, Serif};
 use ui::{
@@ -19,12 +20,12 @@ use ui::{
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point,
     prelude::FluentBuilder, px, svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::{ThemeMode, icons};
 
 use super::{
     MODAL_ID, SettingsModal,
     controls::{FocusStops, control_row, focus_stop, picker, section},
-    i18n::SettingsStrings,
     new_doc_default_mode,
     template_picker::toggle_switch_snap,
 };
@@ -375,7 +376,7 @@ fn date_format_selector(
 impl SettingsModal {
     pub(super) fn editor_sections(
         &self,
-        t: &SettingsStrings,
+        locale: Locale,
         stacked: bool,
         stops: &mut FocusStops,
         window: &mut Window,
@@ -391,8 +392,6 @@ impl SettingsModal {
         let palette = self.palette;
         let state = self.shell.read(app).state();
         let mode = state.theme;
-        let language = state.display_language.clone();
-        let copy = crate::i18n::shell_menu(&language).desktop;
         let default_mode =
             (!state.editor_settings.ask_new_doc_mode).then(|| new_doc_default_mode(state));
         let display_add_icon = state.editor_settings.display_add_icon;
@@ -413,8 +412,8 @@ impl SettingsModal {
         let auto_title_menu = menu.clone();
         let mut general_rows = vec![
             control_row(
-                t.font_style,
-                t.font_style_desc,
+                Key::SettingsGeneralFontStyle.t(locale),
+                Key::SettingsGeneralFontStyleDesc.t(locale),
                 picker(
                     &self.shell,
                     palette,
@@ -422,21 +421,21 @@ impl SettingsModal {
                         (
                             "settings-font-sans",
                             ui::snap_id!("desktop.settings.font.sans"),
-                            t.rows.font_sans,
+                            Key::SettingsRowFontSans.t(locale),
                             Sans,
                             Some(Sans.family()),
                         ),
                         (
                             "settings-font-serif",
                             ui::snap_id!("desktop.settings.font.serif"),
-                            t.rows.font_serif,
+                            Key::SettingsRowFontSerif.t(locale),
                             Serif,
                             Some(Serif.family()),
                         ),
                         (
                             "settings-font-mono",
                             ui::snap_id!("desktop.settings.font.mono"),
-                            t.rows.font_mono,
+                            Key::SettingsRowFontMono.t(locale),
                             Mono,
                             Some(Mono.family()),
                         ),
@@ -451,32 +450,32 @@ impl SettingsModal {
                 palette,
             ),
             control_row(
-                t.font_size,
-                t.font_size_desc,
+                Key::SettingsGeneralFontSize.t(locale),
+                Key::SettingsGeneralFontSizeDesc.t(locale),
                 super::font_size::slider(&self.shell, font_size, palette, stops, window, app),
                 stacked,
                 palette,
             ),
             control_row(
-                t.new_doc_default_mode,
-                t.new_doc_default_mode_desc,
+                Key::SettingsGeneralNewDocDefaultMode.t(locale),
+                Key::SettingsGeneralNewDocDefaultModeDesc.t(locale),
                 edgeless_dropdown::text_menu(
                     "settings-new-doc-mode",
                     ui::snap_id!("desktop.settings.mode.trigger"),
                     &[
                         (
                             ui::snap_id!("desktop.settings.mode.page"),
-                            t.mode_page,
+                            Key::SettingsGeneralModePage.t(locale),
                             Some(PageMode),
                         ),
                         (
                             ui::snap_id!("desktop.settings.mode.edgeless"),
-                            t.mode_edgeless,
+                            Key::SettingsGeneralModeEdgeless.t(locale),
                             Some(Edgeless),
                         ),
                         (
                             ui::snap_id!("desktop.settings.mode.ask"),
-                            copy.ask_new_doc_mode,
+                            Key::DesktopMenuAskNewDocMode.t(locale),
                             None,
                         ),
                     ],
@@ -510,8 +509,8 @@ impl SettingsModal {
                 palette,
             ),
             control_row(
-                t.rows.auto_title,
-                t.rows.auto_title_desc,
+                Key::SettingsRowAutoTitle.t(locale),
+                Key::SettingsRowAutoTitleDesc.t(locale),
                 {
                     let auto_title_shell = weak_shell.clone();
                     toggle_switch_snap(
@@ -540,12 +539,12 @@ impl SettingsModal {
 
         if auto_title_new_doc {
             general_rows.push(control_row(
-                t.rows.date_format,
-                t.rows.date_format_desc,
+                Key::SettingsRowDateFormat.t(locale),
+                Key::SettingsRowDateFormatDesc.t(locale),
                 date_format_selector(
                     &self.shell,
                     new_doc_date_title_format,
-                    t.rows.journal,
+                    Key::SettingsRowJournal.t(locale),
                     palette,
                     mode,
                     &menu,
@@ -563,8 +562,8 @@ impl SettingsModal {
         }
 
         general_rows.push(control_row(
-            copy.display_add_icon,
-            copy.display_add_icon_desc,
+            Key::DesktopMenuDisplayAddIcon.t(locale),
+            Key::DesktopMenuDisplayAddIconDesc.t(locale),
             {
                 let shell = weak_shell.clone();
                 toggle_switch_snap(
@@ -588,8 +587,8 @@ impl SettingsModal {
         ));
 
         general_rows.push(control_row(
-            t.rows.line_numbers,
-            t.rows.line_numbers_desc,
+            Key::SettingsRowLineNumbers.t(locale),
+            Key::SettingsRowLineNumbersDesc.t(locale),
             {
                 let line_numbers_shell = weak_shell.clone();
                 toggle_switch_snap(
@@ -614,8 +613,8 @@ impl SettingsModal {
 
         let page_rows = vec![
             control_row(
-                t.default_page_width,
-                t.default_page_width_desc,
+                Key::SettingsGeneralDefaultPageWidth.t(locale),
+                Key::SettingsGeneralDefaultPageWidthDesc.t(locale),
                 picker(
                     &self.shell,
                     palette,
@@ -623,14 +622,14 @@ impl SettingsModal {
                         (
                             "settings-page-width-standard",
                             ui::snap_id!("desktop.settings.page_width.standard"),
-                            t.page_width_standard,
+                            Key::SettingsGeneralPageWidthStandard.t(locale),
                             false,
                             None,
                         ),
                         (
                             "settings-page-width-full",
                             ui::snap_id!("desktop.settings.page_width.full"),
-                            t.page_width_full,
+                            Key::SettingsGeneralPageWidthFull.t(locale),
                             true,
                             None,
                         ),
@@ -645,8 +644,8 @@ impl SettingsModal {
                 palette,
             ),
             control_row(
-                t.rows.doc_info,
-                t.rows.doc_info_desc,
+                Key::SettingsRowDocInfo.t(locale),
+                Key::SettingsRowDocInfoDesc.t(locale),
                 {
                     let doc_info_shell = weak_shell.clone();
                     toggle_switch_snap(
@@ -669,8 +668,8 @@ impl SettingsModal {
                 palette,
             ),
             control_row(
-                t.rows.bi_links,
-                t.rows.bi_links_desc,
+                Key::SettingsRowBiLinks.t(locale),
+                Key::SettingsRowBiLinksDesc.t(locale),
                 {
                     let backlinks_shell = weak_shell;
                     toggle_switch_snap(
@@ -695,15 +694,23 @@ impl SettingsModal {
         ];
 
         let mut sections = vec![
-            section(Some(t.editor_general_section), general_rows, palette),
-            section(Some(t.page_section), page_rows, palette),
+            section(
+                Some(Key::SettingsGeneralEditorGeneralSection.t(locale)),
+                general_rows,
+                palette,
+            ),
+            section(
+                Some(Key::SettingsGeneralPageSection.t(locale)),
+                page_rows,
+                palette,
+            ),
         ];
         sections.push(edgeless::edgeless_section(
             &self.shell,
             edgeless_default_theme,
             edgeless_scroll_zoom,
             &edgeless_defaults,
-            edgeless_i18n::edgeless_strings_for(&language),
+            locale,
             mode,
             stacked,
             palette,

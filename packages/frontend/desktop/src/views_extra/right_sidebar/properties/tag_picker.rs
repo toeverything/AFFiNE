@@ -1,3 +1,4 @@
+use affine_i18n::Key;
 use ui::{
     App, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, WeakEntity, canvas, div, prelude::FluentBuilder as _, px,
@@ -175,10 +176,7 @@ impl Properties {
                 .px(px(8.0))
                 .py(px(4.0))
                 .text_color(palette.text_muted)
-                .child(
-                    crate::i18n::page_header(&shell.state.display_language)
-                        .no_matching_workspace_tags,
-                )
+                .child(Key::DocPageHeaderNoMatchingWorkspaceTags.t(shell.state.locale()))
                 .into_any_element()
         } else {
             let (field, list_scroll) = (input.clone(), scroll.clone());

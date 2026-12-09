@@ -22,82 +22,9 @@ mod cases {
 
     use crate::{
         DesktopAppState,
-        settings_modal::{
-            Page,
-            editor_page::edgeless_i18n::{EN, edgeless_strings_for},
-            tests::Session,
-        },
+        settings_modal::{Page, tests::Session},
         workbench::{DesktopShellView, editor_prefs},
     };
-
-    #[test]
-    fn edgeless_i18n_covers_9_languages_without_html_entities() {
-        let sources = [
-            ("edgeless_i18n/mod.rs", include_str!("edgeless_i18n/mod.rs")),
-            ("edgeless_i18n/cjk.rs", include_str!("edgeless_i18n/cjk.rs")),
-            (
-                "edgeless_i18n/european.rs",
-                include_str!("edgeless_i18n/european.rs"),
-            ),
-        ];
-        let entities = ["#", "amp;", "lt;", "gt;", "quot;", "apos;"].map(|tail| format!("&{tail}"));
-        for (file, source) in sources {
-            for entity in &entities {
-                assert!(
-                    !source.contains(entity.as_str()),
-                    "found {entity} in {file}"
-                );
-            }
-        }
-        for (lang, expect_diff) in [
-            ("en", false),
-            ("zh-Hans", true),
-            ("zh-Hant", true),
-            ("ja", true),
-            ("ko", true),
-            ("fr", true),
-            ("de", true),
-            ("es", true),
-            ("pt-BR", true),
-        ] {
-            let s = edgeless_strings_for(lang);
-            for text in [
-                s.section_title,
-                s.reset_all,
-                s.note_title,
-                s.text_title,
-                s.frame_title,
-                s.pen_title,
-                s.mindmap_title,
-                s.shape_title,
-                s.connector_title,
-                s.preview_sample_text,
-            ] {
-                assert!(!text.is_empty(), "empty label in {lang}");
-            }
-            assert!(s.corners.iter().all(|c| !c.is_empty()));
-            assert!(s.shadows.iter().all(|c| !c.is_empty()));
-            assert!(s.weights.iter().all(|c| !c.is_empty()));
-            assert!(s.mindmap_styles.iter().all(|c| !c.is_empty()));
-            assert!(s.shape_names.iter().all(|c| !c.is_empty()));
-            assert!(s.endpoints.iter().all(|c| !c.is_empty()));
-            if expect_diff {
-                for (got, en, field) in [
-                    (s.reset_all, EN.reset_all, "reset_all"),
-                    (s.note_background, EN.note_background, "note_background"),
-                    (s.mindmap_title, EN.mindmap_title, "mindmap_title"),
-                    (s.shape_title, EN.shape_title, "shape_title"),
-                    (s.connector_title, EN.connector_title, "connector_title"),
-                    (s.corners[1], EN.corners[1], "corner"),
-                    (s.shadows[3], EN.shadows[3], "shadow"),
-                    (s.weights[4], EN.weights[4], "weight"),
-                    (s.endpoints[1], EN.endpoints[1], "endpoint"),
-                ] {
-                    assert_ne!(got, en, "untranslated {field}: {lang}");
-                }
-            }
-        }
-    }
 
     #[cfg(not(target_family = "wasm"))]
     #[test]

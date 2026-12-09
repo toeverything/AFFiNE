@@ -1,3 +1,4 @@
+use affine_i18n::Key;
 use ui::{
     App, AppContext as _, DispatchPhase, ElementId, Entity, FocusHandle, InteractiveElement,
     IntoElement, MouseButton, MouseUpEvent, ParentElement, Render, RenderOnce, SnapshotId,
@@ -8,7 +9,6 @@ use ui_tokens::icons;
 use super::PaneId;
 use crate::{
     DesktopPalette,
-    i18n::shell_menu,
     motion::anchored_overlay::{AnchoredOverlay, TriggerBounds},
     sidebar::popover::{measure_trigger, menu_panel},
     sidebar_tree::nav_row,
@@ -63,7 +63,7 @@ impl RenderOnce for SplitIndicator {
         let tab = layout.panes[0].active_tab().id;
         let count = layout.panes.len();
         let widths = layout.pane_fractions();
-        let copy = shell_menu(&shell.state.display_language).desktop;
+        let locale = shell.state.locale();
         let palette = self.palette;
         let theme = shell.state.theme;
         let menu =
@@ -73,7 +73,7 @@ impl RenderOnce for SplitIndicator {
         let mut marker = div()
             .id(self.element)
             .snapshot(self.snapshot, Some("desktop.workbench.topbar"))
-            .snapshot_text(copy.split_hint)
+            .snapshot_text(Key::DesktopMenuSplitHint.t(locale))
             .relative()
             .w(px(60.0))
             .h(px(15.0))
@@ -133,28 +133,28 @@ impl RenderOnce for SplitIndicator {
                 (
                     index + 1 < count,
                     "desktop.split_view.move_right",
-                    copy.split_right,
+                    Key::DesktopMenuSplitRight.t(locale),
                     icons::INSERT_LEFT,
                     Action::Move(index + 1),
                 ),
                 (
                     index > 0,
                     "desktop.split_view.move_left",
-                    copy.split_left,
+                    Key::DesktopMenuSplitLeft.t(locale),
                     icons::INSERT_RIGHT,
                     Action::Move(index.saturating_sub(1)),
                 ),
                 (
                     true,
                     "desktop.split_view.keep",
-                    copy.split_keep,
+                    Key::DesktopMenuSplitKeep.t(locale),
                     icons::EXPAND_FULL,
                     Action::Keep,
                 ),
                 (
                     true,
                     "desktop.split_view.close",
-                    copy.split_close,
+                    Key::DesktopMenuSplitClose.t(locale),
                     icons::CLOSE,
                     Action::Close,
                 ),

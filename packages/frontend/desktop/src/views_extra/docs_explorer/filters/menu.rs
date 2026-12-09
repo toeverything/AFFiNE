@@ -2,6 +2,7 @@
 //! condition. A menu taller than the window scrolls, and the arrow keys, `Enter`, and `Space`
 //! choose a row as a click does.
 
+use affine_i18n::Key;
 use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
 use ui::{
     App, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
@@ -65,7 +66,7 @@ fn menu_rows(
             for &def in FILTERS.iter().filter(|def| def.default.is_some()) {
                 let key = def.key;
                 rows.push(row(
-                    def.name(fcx.locale, fcx.t).into(),
+                    def.name(fcx.locale).into(),
                     Some(def.icon),
                     false,
                     Box::new(move |filters| {
@@ -104,7 +105,7 @@ fn menu_rows(
             {
                 let name = name
                     .filter(|name| !name.is_empty())
-                    .unwrap_or_else(|| def.name(fcx.locale, fcx.t));
+                    .unwrap_or_else(|| def.name(fcx.locale));
                 let id = id.to_owned();
                 let mut item = row(
                     name.to_owned().into(),
@@ -126,7 +127,7 @@ fn menu_rows(
                 item.property = Some(id);
                 rows.push(item);
             }
-            return Some((Some(fcx.t.filter), rows));
+            return Some((Some(Key::ShellWorkbenchFilter.t(fcx.locale)), rows));
         }
         FilterMenu::Method(index) => {
             let filter = filters.get(index)?;
@@ -167,8 +168,8 @@ fn menu_rows(
                 }
                 ValueKind::Flag => {
                     for (stored, label) in [
-                        ("true", crate::i18n::bool_label(fcx.locale, true)),
-                        ("false", crate::i18n::bool_label(fcx.locale, false)),
+                        ("true", crate::locale_format::bool_label(fcx.locale, true)),
+                        ("false", crate::locale_format::bool_label(fcx.locale, false)),
                     ] {
                         rows.push(row(
                             label.into(),
@@ -201,7 +202,7 @@ fn menu_rows(
                 ValueKind::Choice(choices) => {
                     for &stored in choices {
                         rows.push(row(
-                            choice_label(stored, fcx.locale, fcx.t).into(),
+                            choice_label(stored, fcx.locale).into(),
                             None,
                             value == stored,
                             Box::new(move |filters| {
@@ -397,7 +398,7 @@ pub(crate) fn render(
                 .py(px(6.0))
                 .text_size(px(14.0))
                 .text_color(palette.text_muted)
-                .child(fcx.t.no_tags),
+                .child(Key::ShellWorkbenchNoTags.t(fcx.locale)),
         );
     }
     let menu_parent = fcx.menu_root();

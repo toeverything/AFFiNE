@@ -19,6 +19,10 @@ async function bootDesktop() {
     };
   }
 
+  if (typeof manifest?.i18n?.pools === 'string') {
+    window.__AFFINE_I18N_POOLS__ = manifest.i18n.pools;
+  }
+
   const fontAssets = desktopFontUrls(
     manifest?.fonts,
     window.__AFFINE_FONT_ASSETS__

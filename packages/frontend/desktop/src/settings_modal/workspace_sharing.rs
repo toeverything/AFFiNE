@@ -4,7 +4,9 @@
 use std::rc::Rc;
 
 use affine_client::{auth::AccountAccess, remote::WorkspaceSharingPatch};
+use affine_i18n::Key;
 use ui::{App, Div, FontWeight, InteractiveElement, ParentElement, Styled, Window, div, px};
+use ui_i18n::Locale;
 
 use crate::DesktopFlexExt as _;
 
@@ -12,7 +14,6 @@ use super::{
     MODAL_ID, SettingsModal,
     account_security::{format_quota_bytes, retry_button},
     controls::{FocusStops, control_row, section},
-    i18n::SettingsStrings,
     notifications_page::{error_line, settings_error_text},
     template_picker::toggle_switch,
 };
@@ -27,14 +28,13 @@ impl SettingsModal {
     /// The web `0.27.5` places sharing before the workspace actions; the storage quota follows them.
     pub(super) fn workspace_cloud_sections(
         &self,
-        t: &SettingsStrings,
+        locale: Locale,
         owner: bool,
         stacked: bool,
         stops: &mut FocusStops,
         window: &mut Window,
         app: &mut App,
     ) -> (Option<Div>, Option<Div>) {
-        let c = t.cloud;
         let palette = self.palette;
         let view = self.shell.read(app);
         let Some((scope, workspace_id, _, _)) = view.active_cloud_workspace() else {
@@ -89,11 +89,14 @@ impl SettingsModal {
                 let summary = format!("{}/{}", format_quota_bytes(used), format_quota_bytes(limit));
                 let details = format!(
                     "{}: {} / {}  ·  {}: {}",
-                    c.members,
+                    Key::SettingsCloudMembers.t(locale),
                     quota.member_count,
                     quota.member_limit,
-                    c.version_history,
-                    c.days(quota.history_period_seconds / 86_400),
+                    Key::SettingsCloudVersionHistory.t(locale),
+                    affine_i18n::settings_cloud_days(
+                        locale,
+                        &(quota.history_period_seconds / 86_400)
+                    ),
                 );
                 div()
                     .snapshot(
@@ -111,7 +114,11 @@ impl SettingsModal {
                             .gap(px(8.0))
                             .text_size(px(12.0))
                             .line_height(px(20.0))
-                            .child(div().text_color(palette.text_secondary).child(c.space_used))
+                            .child(
+                                div()
+                                    .text_color(palette.text_secondary)
+                                    .child(Key::SettingsCloudSpaceUsed.t(locale)),
+                            )
                             .child(div().font_weight(FontWeight::MEDIUM).child(summary)),
                     )
                     .child(
@@ -151,12 +158,12 @@ impl SettingsModal {
                     .gap(px(10.0))
                     .child(error_line(
                         ui::snap_id!("desktop.settings.preference.storage.error"),
-                        settings_error_text(error, c),
+                        settings_error_text(error, locale),
                         palette,
                     ))
                     .child(retry_button(
                         QUOTA_RETRY_ID,
-                        c.retry,
+                        Key::SettingsCloudRetry.t(locale),
                         palette,
                         stops,
                         window,
@@ -175,9 +182,13 @@ impl SettingsModal {
                 )
                 .text_size(px(13.0))
                 .text_color(palette.text_secondary)
-                .child(c.loading),
+                .child(Key::SettingsCloudLoading.t(locale)),
         };
-        let storage = Some(section(Some(c.workspace_storage), [quota], palette));
+        let storage = Some(section(
+            Some(Key::SettingsCloudWorkspaceStorage.t(locale)),
+            [quota],
+            palette,
+        ));
         if !owner {
             return (storage, None);
         }
@@ -194,12 +205,12 @@ impl SettingsModal {
                         .gap(px(10.0))
                         .child(error_line(
                             ui::snap_id!("desktop.settings.preference.sharing.error"),
-                            settings_error_text(error, c),
+                            settings_error_text(error, locale),
                             palette,
                         ))
                         .child(retry_button(
                             SHARING_RETRY_ID,
-                            c.retry,
+                            Key::SettingsCloudRetry.t(locale),
                             palette,
                             stops,
                             window,
@@ -218,11 +229,15 @@ impl SettingsModal {
                     )
                     .text_size(px(13.0))
                     .text_color(palette.text_secondary)
-                    .child(c.loading),
+                    .child(Key::SettingsCloudLoading.t(locale)),
             };
             return (
                 storage,
-                Some(section(Some(c.sharing_section), [row], palette)),
+                Some(section(
+                    Some(Key::SettingsCloudSharingSection.t(locale)),
+                    [row],
+                    palette,
+                )),
             );
         };
         let disabled = entry.sharing_loading || entry.sharing_saving;
@@ -230,15 +245,15 @@ impl SettingsModal {
         if let Some(error) = &entry.sharing_error {
             rows.push(error_line(
                 ui::snap_id!("desktop.settings.preference.sharing.error"),
-                settings_error_text(error, c),
+                settings_error_text(error, locale),
                 palette,
             ));
         }
         for (id, name, desc, checked, patch) in [
             (
                 URL_PREVIEW_ID,
-                c.url_preview,
-                c.url_preview_desc,
+                Key::SettingsCloudUrlPreview.t(locale),
+                Key::SettingsCloudUrlPreviewDesc.t(locale),
                 sharing.url_preview_enabled,
                 (|value| WorkspaceSharingPatch {
                     url_preview_enabled: Some(value),
@@ -247,8 +262,8 @@ impl SettingsModal {
             ),
             (
                 SHARING_ID,
-                c.workspace_sharing,
-                c.workspace_sharing_desc,
+                Key::SettingsCloudWorkspaceSharing.t(locale),
+                Key::SettingsCloudWorkspaceSharingDesc.t(locale),
                 sharing.sharing_enabled,
                 |value| WorkspaceSharingPatch {
                     sharing_enabled: Some(value),
@@ -275,7 +290,11 @@ impl SettingsModal {
         }
         (
             storage,
-            Some(section(Some(c.sharing_section), rows, palette)),
+            Some(section(
+                Some(Key::SettingsCloudSharingSection.t(locale)),
+                rows,
+                palette,
+            )),
         )
     }
 }

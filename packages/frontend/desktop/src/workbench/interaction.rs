@@ -1,3 +1,4 @@
+use affine_i18n::Key;
 use ui::{
     ClickEvent, ClipboardItem, Context, CursorStyle, DispatchPhase, FocusHandle,
     InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseMoveEvent,
@@ -388,10 +389,7 @@ impl DesktopShellView {
             return false;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(link));
-        show_shell_toast(
-            crate::i18n::page_header(&self.state.display_language).copied_link_toast,
-            cx,
-        );
+        show_shell_toast(Key::DocPageHeaderCopiedLinkToast.t(self.state.locale()), cx);
         true
     }
 

@@ -1,5 +1,6 @@
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
+use affine_i18n::Key;
 use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
 use blocksuite_playground_doc::read::{BlockContent, BlockNode, NoteDisplayMode};
 use ui::{
@@ -7,6 +8,7 @@ use ui::{
     ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, canvas,
     div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_kit::{VirtualList, VirtualWindow};
 use ui_tokens::icons;
 
@@ -14,7 +16,6 @@ use super::{ReorderList, section_title};
 use crate::{
     DesktopFlexExt, DesktopPalette,
     doc_store::OutlineHeading,
-    i18n::page_header,
     motion::anchored_overlay::{OverlayPlacement, TriggerBounds},
     sidebar::popover::{measure_trigger, menu_popover},
     workbench::DesktopShellView,
@@ -230,10 +231,9 @@ impl RenderOnce for OutlinePanel {
         };
         let shell = self.shell.read(app);
         let language = &shell.state.display_language;
-        let empty_outline = crate::i18n::shell_surfaces(language).outline_empty;
+        let empty_outline = Key::ShellSurfaceOutlineEmpty.t(Locale::parse(language));
         let theme = shell.state.theme;
-        let copy = page_header(language);
-        let menu_copy = crate::i18n::shell_menu(language);
+        let locale = Locale::parse(language);
         let bounds = TriggerBounds::default();
         let focus = header_state.read(app).focus.clone();
         let menu_focus = focus.clone();
@@ -251,7 +251,7 @@ impl RenderOnce for OutlinePanel {
                     .flex()
                     .items_center()
                     .gap(px(4.0))
-                    .child(section_title(menu_copy.outline, palette))
+                    .child(section_title(Key::ShellMenuOutline.t(locale), palette))
                     .child(
                         div()
                             .id("desktop.inspector.outline.settings")
@@ -259,7 +259,7 @@ impl RenderOnce for OutlinePanel {
                                 ui::snap_id!("desktop.inspector.outline.settings"),
                                 Some("desktop.inspector"),
                             )
-                            .snapshot_text(copy.preview_settings)
+                            .snapshot_text(Key::DocPageHeaderPreviewSettings.t(locale))
                             .relative()
                             .child(measure_trigger(bounds.clone()))
                             .tab_stop(true)
@@ -304,7 +304,7 @@ impl RenderOnce for OutlinePanel {
                         ui::snap_id!("desktop.inspector.outline.sort"),
                         Some("desktop.inspector"),
                     )
-                    .snapshot_text(copy.visibility_and_sort)
+                    .snapshot_text(Key::DocPageHeaderVisibilityAndSort.t(locale))
                     .tab_stop(true)
                     .cursor_pointer()
                     .size(px(24.0))
@@ -379,7 +379,7 @@ impl RenderOnce for OutlinePanel {
                         .text_size(px(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.text_primary)
-                        .child(copy.card_preview),
+                        .child(Key::DocPageHeaderCardPreview.t(locale)),
                 )
                 .child(switch.child(div().size(px(12.0)).rounded(px(6.0)).bg(ui::white())))
                 .on_click(move |_, _, app| {
@@ -551,7 +551,7 @@ impl RenderOnce for OutlinePanel {
 
         if card_preview || sorting_enabled {
             let shell_read = self.shell.read(app);
-            let untitled = page_header(&shell_read.state.display_language).untitled;
+            let untitled = Key::DocPageHeaderUntitled.t(shell_read.state.locale());
             if let Some(entry) = shell_read.state.store.get_doc(&self.doc)
                 && let Some(root) = entry.snapshot.root.as_ref()
             {

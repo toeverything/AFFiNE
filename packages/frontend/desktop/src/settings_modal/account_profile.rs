@@ -4,6 +4,7 @@
 use std::rc::Rc;
 
 use affine_client::remote::AccountMail;
+use affine_i18n::Key;
 use affine_store::AccountScope;
 use ui::prelude::FluentBuilder as _;
 use ui::{
@@ -11,6 +12,7 @@ use ui::{
     SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage, WeakEntity, Window,
     div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::icons;
 
 use super::{
@@ -18,7 +20,6 @@ use super::{
     account_avatar::{ProfileInputError, avatar_mime, pick_avatar},
     account_security::retry_button,
     controls::{FocusStops, focus_stop, section},
-    i18n::SettingsStrings,
     notifications_page::{error_line, settings_error_text},
     pages::setting_row,
     text_input::keyed_input,
@@ -139,14 +140,13 @@ impl SettingsModal {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn account_profile_section(
         &self,
-        t: &SettingsStrings,
+        locale: Locale,
         scope: &AccountScope,
         entry: &AccountSettingsState,
         stops: &mut FocusStops,
         window: &mut Window,
         app: &mut App,
     ) -> Div {
-        let c = t.cloud;
         let palette = self.palette;
         let profile = self
             .shell
@@ -228,7 +228,7 @@ impl SettingsModal {
         };
         let mut avatar = picture_button(
             AVATAR_ID,
-            c.replace_photo,
+            Key::SettingsCloudReplacePhoto.t(locale),
             palette,
             busy,
             stops,
@@ -247,7 +247,7 @@ impl SettingsModal {
             let remove_scope = scope.clone();
             let remove = picture_button(
                 REMOVE_AVATAR_ID,
-                c.remove_photo,
+                Key::SettingsCloudRemovePhoto.t(locale),
                 palette,
                 busy,
                 stops,
@@ -293,7 +293,7 @@ impl SettingsModal {
             ("desktop.settings.account.name.input", ui::hash(scope)),
             ui::snap_id!("{NAME_ID}"),
             &name,
-            c.name_placeholder,
+            Key::SettingsCloudNamePlaceholder.t(locale),
             busy,
             palette,
             Some(Rc::new(move |_, _, app| {
@@ -325,7 +325,7 @@ impl SettingsModal {
             let save_input = input.clone();
             line = line.child(command_button(
                 SAVE_NAME_ID,
-                c.save,
+                Key::SettingsCloudSave.t(locale),
                 palette,
                 busy,
                 stops,
@@ -342,7 +342,7 @@ impl SettingsModal {
             .map(|error| {
                 error_line(
                     ui::snap_id!("desktop.settings.account.profile.error"),
-                    error.text(c),
+                    error.text(locale),
                     palette,
                 )
             })
@@ -350,7 +350,7 @@ impl SettingsModal {
                 entry.profile_error.as_ref().map(|error| {
                     error_line(
                         ui::snap_id!("desktop.settings.account.profile.error"),
-                        settings_error_text(error, c),
+                        settings_error_text(error, locale),
                         palette,
                     )
                 })
@@ -362,10 +362,10 @@ impl SettingsModal {
                             ui::snap_id!("desktop.settings.account.profile.saved"),
                             Some(MODAL_ID),
                         )
-                        .snapshot_text(c.saved)
+                        .snapshot_text(Key::SettingsCloudSaved.t(locale))
                         .text_size(px(12.0))
                         .text_color(palette.text_secondary)
-                        .child(c.saved)
+                        .child(Key::SettingsCloudSaved.t(locale))
                 })
             });
         let editor = div()
@@ -388,14 +388,21 @@ impl SettingsModal {
                         div()
                             .text_size(px(12.0))
                             .text_color(palette.text_secondary)
-                            .child(c.display_name),
+                            .child(Key::SettingsCloudDisplayName.t(locale)),
                     )
                     .child(line)
                     .children(feedback),
             );
         section(
             None,
-            [setting_row(c.profile, c.profile_desc, palette), editor],
+            [
+                setting_row(
+                    Key::SettingsCloudProfile.t(locale),
+                    Key::SettingsCloudProfileDesc.t(locale),
+                    palette,
+                ),
+                editor,
+            ],
             palette,
         )
     }
@@ -403,14 +410,13 @@ impl SettingsModal {
     /// The email and password rows. Each action asks the server to mail a link to the account.
     pub(super) fn account_sign_in_section(
         &self,
-        t: &SettingsStrings,
+        locale: Locale,
         scope: &AccountScope,
         entry: &AccountSettingsState,
         stops: &mut FocusStops,
         window: &mut Window,
         app: &mut App,
     ) -> Div {
-        let c = t.cloud;
         let palette = self.palette;
         let shell = self.shell.downgrade();
         let Some(meta) = &entry.sign_in else {
@@ -425,12 +431,12 @@ impl SettingsModal {
                         .gap(px(10.0))
                         .child(error_line(
                             ui::snap_id!("desktop.settings.account.sign_in.error"),
-                            settings_error_text(error, c),
+                            settings_error_text(error, locale),
                             palette,
                         ))
                         .child(retry_button(
                             SIGN_IN_RETRY_ID,
-                            c.retry,
+                            Key::SettingsCloudRetry.t(locale),
                             palette,
                             stops,
                             window,
@@ -449,34 +455,46 @@ impl SettingsModal {
                     )
                     .text_size(px(13.0))
                     .text_color(palette.text_secondary)
-                    .child(c.loading),
+                    .child(Key::SettingsCloudLoading.t(locale)),
             };
             return section(None, [content], palette);
         };
         let sending = entry.mail_sending.is_some();
         let (email_label, email_mail) = if meta.email_verified {
-            (c.change_email, AccountMail::ChangeEmail)
+            (
+                Key::SettingsCloudChangeEmail.t(locale),
+                AccountMail::ChangeEmail,
+            )
         } else {
-            (c.verify_email, AccountMail::VerifyEmail)
+            (
+                Key::SettingsCloudVerifyEmail.t(locale),
+                AccountMail::VerifyEmail,
+            )
         };
         let (password_label, password_mail) = if meta.has_password {
-            (c.change_password, AccountMail::ChangePassword)
+            (
+                Key::SettingsCloudChangePassword.t(locale),
+                AccountMail::ChangePassword,
+            )
         } else {
-            (c.set_password, AccountMail::SetPassword)
+            (
+                Key::SettingsCloudSetPassword.t(locale),
+                AccountMail::SetPassword,
+            )
         };
         let mut rows = Vec::new();
         for (id, name, desc, label, mail) in [
             (
                 EMAIL_ACTION_ID,
-                c.email,
+                Key::SettingsCloudEmail.t(locale),
                 SharedString::from(meta.email.clone()),
                 email_label,
                 email_mail,
             ),
             (
                 PASSWORD_ACTION_ID,
-                c.password,
-                SharedString::from(c.password_desc),
+                Key::SettingsCloudPassword.t(locale),
+                SharedString::from(Key::SettingsCloudPasswordDesc.t(locale)),
                 password_label,
                 password_mail,
             ),
@@ -505,9 +523,11 @@ impl SettingsModal {
             row.style().min_size.width = Some(px(0.0).into());
             rows.push(row);
             let sent = (entry.mail_sent == Some(mail)).then(|| match mail {
-                AccountMail::ChangeEmail | AccountMail::VerifyEmail => c.email_link_sent,
-                AccountMail::ChangePassword => c.reset_password_sent,
-                AccountMail::SetPassword => c.set_password_sent,
+                AccountMail::ChangeEmail | AccountMail::VerifyEmail => {
+                    Key::SettingsCloudEmailLinkSent.t(locale)
+                }
+                AccountMail::ChangePassword => Key::SettingsCloudResetPasswordSent.t(locale),
+                AccountMail::SetPassword => Key::SettingsCloudSetPasswordSent.t(locale),
             });
             if let Some(text) = sent {
                 rows.push(
@@ -527,8 +547,8 @@ impl SettingsModal {
             let text = match error {
                 crate::cloud::SettingsError::Remote(
                     affine_client::remote::RemoteError::Protocol(_),
-                ) => c.mail_failed,
-                error => settings_error_text(error, c),
+                ) => Key::SettingsCloudMailFailed.t(locale),
+                error => settings_error_text(error, locale),
             };
             rows.push(error_line(
                 ui::snap_id!("desktop.settings.account.mail_error"),

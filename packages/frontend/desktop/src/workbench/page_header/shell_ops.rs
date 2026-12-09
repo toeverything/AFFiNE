@@ -1,10 +1,12 @@
 //! `DesktopShellView` state and command helpers for `Lock page`, `Use this template`,
 //! Page Header expansion, overlays, and inline document tag toggling.
 
+use affine_i18n::Key;
 use ui::{
     AppContext, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::icons;
 
 use super::{
@@ -425,7 +427,7 @@ impl RenderOnce for TopbarLockPill {
             .flatten()
             .map(|view| view.read(cx).state.display_language.as_str())
             .unwrap_or("en");
-        let label = crate::i18n::page_header(lang).locked;
+        let label = Key::DocPageHeaderLocked.t(Locale::parse(lang));
         let palette = self.palette;
         let on_click = self.on_click;
         div()

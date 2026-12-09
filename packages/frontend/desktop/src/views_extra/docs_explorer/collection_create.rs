@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use affine_i18n::Key;
 use affine_store::directory::DocMode;
 use ui::{
     AnyElement, App, ClickEvent, Div, ElementId, Entity, FocusHandle, InteractiveElement,
@@ -216,7 +217,7 @@ pub(super) fn render(
     };
     let viewport = window.viewport_size();
     let language = &controls.shell.read(app).state.display_language;
-    let copy = super::collection_create_copy::copy(language);
+    let locale = controls.shell.read(app).state.locale();
     let card = ConfirmModal {
         ids: ConfirmIds {
             dialog: "desktop.explorer.collection_create",
@@ -228,9 +229,9 @@ pub(super) fn render(
             body: ui::snap_id!("desktop.explorer.collection_create.body"),
             description: ui::snap_id!("desktop.explorer.collection_create.description"),
         },
-        title: copy.title.into(),
-        description: copy.description.into(),
-        confirm_label: copy.confirm,
+        title: Key::ShellWorkbenchCollectionAddDocTitle.t(locale).into(),
+        description: Key::ShellWorkbenchCollectionAddDocDesc.t(locale).into(),
+        confirm_label: Key::ShellWorkbenchConfirm.t(locale),
         language,
         writable,
         focus: &state.buttons,
@@ -242,7 +243,7 @@ pub(super) fn render(
         dismiss: dismiss.clone(),
         confirm: accept,
     }
-    .render_primary(copy.cancel, Some(window));
+    .render_primary(Key::ShellWorkbenchCancel.t(locale), Some(window));
     let layer = div()
         .id("desktop.explorer.collection_create.layer")
         .track_focus(&state.focus)

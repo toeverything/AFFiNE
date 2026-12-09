@@ -1,7 +1,8 @@
 use affine_client::{AccountAccess, remote::ServerDeployment};
+use affine_i18n::Key;
 use ui::{Div, InteractiveElement, ParentElement, Styled, div, px};
 
-use crate::{DesktopPalette, DesktopShellView, WorkspaceKind, i18n::Locale};
+use crate::{DesktopPalette, DesktopShellView, WorkspaceKind};
 
 use super::MODAL_ID;
 
@@ -40,29 +41,32 @@ pub(super) fn render(shell: &DesktopShellView, palette: DesktopPalette) -> Optio
         )
     });
     let (joined, team, deployment) = cloud.unwrap_or_default();
-    let locale = Locale::parse(&state.display_language);
-    let copy = crate::i18n::shell_surfaces(&state.display_language);
+    let locale = state.locale();
     let labels = [
         (
             joined,
             "--affine-v2-chip-label-yellow",
-            copy.joined_workspace,
+            Key::ShellSurfaceJoinedWorkspace.t(locale),
         ),
         (
             is_local,
             "--affine-v2-chip-label-orange",
-            copy.local_workspace,
+            Key::ShellSurfaceLocalWorkspace.t(locale),
         ),
         (
             deployment == Some(false),
             "--affine-v2-chip-label-blue",
-            crate::i18n::sync_affine_cloud(locale),
+            Key::CollabLocalShareSyncAffineCloud.t(locale),
         ),
-        (team, "--affine-v2-chip-label-purple", copy.team_workspace),
+        (
+            team,
+            "--affine-v2-chip-label-purple",
+            Key::ShellSurfaceTeamWorkspace.t(locale),
+        ),
         (
             deployment == Some(true),
             "--affine-v2-chip-label-purple",
-            copy.self_hosted_server,
+            Key::ShellSurfaceSelfHostedServer.t(locale),
         ),
     ];
     let tokens = crate::theme_tokens_for(state.theme);

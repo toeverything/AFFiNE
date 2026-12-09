@@ -1,15 +1,16 @@
 //! Cloud account settings.
 
 use affine_client::auth::AccountAccess;
+use affine_i18n::Key;
 use ui::{
     App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, StyledImage, Window, div, px, svg,
 };
+use ui_i18n::Locale;
 
 use super::{
     SettingsModal,
     controls::{FocusStops, focus_stop},
-    i18n::SettingsStrings,
     navigation::action,
 };
 use crate::{DesktopFlexExt, cloud::view::action_button};
@@ -17,12 +18,16 @@ use crate::{DesktopFlexExt, cloud::view::action_button};
 impl SettingsModal {
     pub(super) fn account_sections(
         &self,
-        labels: &SettingsStrings,
+        locale: Locale,
         stops: &mut FocusStops,
         window: &mut Window,
         app: &mut App,
     ) -> Vec<Div> {
-        let [_, _, intro, sign_in, sign_out, _, locked, expired, _] = labels.account;
+        let intro = Key::SettingsGeneralAccountSignedOutHint.t(locale);
+        let sign_in = Key::SettingsGeneralAccountSignIn.t(locale);
+        let sign_out = Key::SettingsGeneralAccountSignOut.t(locale);
+        let locked = Key::SettingsGeneralAccountKeychainLocked.t(locale);
+        let expired = Key::SettingsGeneralAccountSessionExpired.t(locale);
         let view = self.shell.read(app);
         let active = view.cloud.active_scope.clone();
         let access = active
@@ -120,14 +125,14 @@ impl SettingsModal {
             let known_email =
                 super::account_delete::account_email(self.shell.read(app), scope).is_some();
             let language = &self.shell.read(app).state.display_language;
-            let desc = crate::i18n::shell_surfaces(language).sign_out_desc;
+            let desc = Key::ShellSurfaceSignOutDesc.t(Locale::parse(language));
             sections
-                .push(self.account_profile_section(labels, scope, &settings, stops, window, app));
+                .push(self.account_profile_section(locale, scope, &settings, stops, window, app));
             if show_status {
                 sections.push(card);
             }
             sections
-                .push(self.account_sign_in_section(labels, scope, &settings, stops, window, app));
+                .push(self.account_sign_in_section(locale, scope, &settings, stops, window, app));
             sections.push(self.account_storage_section(scope, sec.as_ref(), stops, window, app));
             sections.push(self.account_devices_section(
                 scope,
@@ -181,7 +186,7 @@ impl SettingsModal {
                 ),
             );
             sections.push(self.account_delete_section(
-                labels.cloud,
+                locale,
                 scope,
                 known_email,
                 stops,
@@ -259,13 +264,13 @@ impl AccountCard {
         };
 
         let palette = modal.palette;
-        let locale = crate::i18n::Locale::parse(&modal.shell.read(app).state().display_language);
+        let locale = modal.shell.read(app).state().locale();
         let is_profile = self.opens_account();
         let (name, subtitle, avatar, scope) = match self {
             Self::Pending => return None,
             Self::SignIn(scope) => (
-                crate::i18n::settings_sign(locale).to_owned(),
-                crate::i18n::sync_affine_cloud(locale).to_owned(),
+                Key::CollabLocalShareSettingsSign.t(locale).to_owned(),
+                Key::CollabLocalShareSyncAffineCloud.t(locale).to_owned(),
                 // The signed-out avatar of `0.27.5`: `--affine-white` behind the logo, and the
                 // logo and the outline in `--affine-icon-secondary`.
                 div()

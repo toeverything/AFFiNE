@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use affine_i18n::Key;
 use blocksuite_editor::edgeless::{
     EdgelessDefaults, NOTE_BACKGROUND_PALETTES,
     defaults::{
@@ -9,11 +10,11 @@ use blocksuite_editor::edgeless::{
         NoteProps, NoteShadow, StrokeStyle,
     },
 };
-use blocksuite_playground_doc::read::{MindmapLayoutType, MindmapStyle};
 use ui::{
     App, Div, Entity, FontWeight, InteractiveElement, ParentElement, Styled, WeakEntity, Window,
     div, px,
 };
+use ui_i18n::Locale;
 use ui_tokens::ThemeMode;
 
 use super::{
@@ -24,8 +25,8 @@ use super::{
         setting_row_line, text_align_opts,
     },
     edgeless_dropdown::{color_dropdown, dropdown_select, text_menu},
-    edgeless_i18n::EdgelessStrings,
-    edgeless_preview::{frame_preview, mindmap_preview, note_preview, pen_preview, text_preview},
+    edgeless_mindmap::build_mindmap_group,
+    edgeless_preview::{frame_preview, note_preview, pen_preview, text_preview},
     edgeless_shapes::{build_connector_group, build_shapes_group},
     update_editor_setting,
 };
@@ -46,7 +47,7 @@ pub(super) fn edgeless_section(
     edgeless_default_theme: EdgelessDefaultTheme,
     edgeless_scroll_zoom: bool,
     defaults: &EdgelessDefaults,
-    t: &EdgelessStrings,
+    locale: Locale,
     mode: ThemeMode,
     stacked: bool,
     palette: DesktopPalette,
@@ -74,7 +75,7 @@ pub(super) fn edgeless_section(
     let reset_all_btn = reset_button(
         "eg-reset-all",
         ui::snap_id!("desktop.settings.editor.edgeless_defaults.reset_all"),
-        t.reset_all,
+        Key::SettingsEdgelessResetAll.t(locale),
         any_dirty,
         note_anchor.clone(),
         palette,
@@ -101,30 +102,30 @@ pub(super) fn edgeless_section(
     );
 
     let general_theme_row = control_row(
-        t.default_theme_title,
-        t.default_theme_desc,
+        Key::SettingsEdgelessDefaultThemeTitle.t(locale),
+        Key::SettingsEdgelessDefaultThemeDesc.t(locale),
         text_menu(
             "eg-default-theme",
             ui::snap_id!("desktop.settings.editor.edgeless_default_theme"),
             &[
                 (
                     ui::snap_id!("desktop.settings.editor.edgeless_default_theme.specified"),
-                    t.default_theme_specified,
+                    Key::SettingsEdgelessDefaultThemeSpecified.t(locale),
                     EdgelessDefaultTheme::Specified,
                 ),
                 (
                     ui::snap_id!("desktop.settings.editor.edgeless_default_theme.dark"),
-                    t.default_theme_dark,
+                    Key::SettingsEdgelessDefaultThemeDark.t(locale),
                     EdgelessDefaultTheme::Dark,
                 ),
                 (
                     ui::snap_id!("desktop.settings.editor.edgeless_default_theme.light"),
-                    t.default_theme_light,
+                    Key::SettingsEdgelessDefaultThemeLight.t(locale),
                     EdgelessDefaultTheme::Light,
                 ),
                 (
                     ui::snap_id!("desktop.settings.editor.edgeless_default_theme.auto"),
-                    t.default_theme_auto,
+                    Key::SettingsEdgelessDefaultThemeAuto.t(locale),
                     EdgelessDefaultTheme::Auto,
                 ),
             ],
@@ -150,8 +151,8 @@ pub(super) fn edgeless_section(
     );
     let scroll_zoom_shell = weak.clone();
     let general_scroll_row = control_row(
-        t.scroll_zoom_title,
-        t.scroll_zoom_desc,
+        Key::SettingsEdgelessScrollZoomTitle.t(locale),
+        Key::SettingsEdgelessScrollZoomDesc.t(locale),
         toggle_switch_snap(
             "eg-scroll-zoom",
             ui::snap_id!("desktop.settings.editor.edgeless_scroll_zoom"),
@@ -175,7 +176,7 @@ pub(super) fn edgeless_section(
         &weak,
         defaults,
         &baseline,
-        t,
+        locale,
         mode,
         stacked,
         palette,
@@ -186,22 +187,22 @@ pub(super) fn edgeless_section(
         app,
     );
     let text_group = build_text_group(
-        &weak, defaults, &baseline, t, mode, stacked, palette, menu, stops, window, app,
+        &weak, defaults, &baseline, locale, mode, stacked, palette, menu, stops, window, app,
     );
     let frame_group = build_frame_group(
-        &weak, defaults, &baseline, t, mode, stacked, palette, menu, stops, window, app,
+        &weak, defaults, &baseline, locale, mode, stacked, palette, menu, stops, window, app,
     );
     let pen_group = build_pen_group(
-        &weak, defaults, &baseline, t, mode, stacked, palette, menu, stops, window, app,
+        &weak, defaults, &baseline, locale, mode, stacked, palette, menu, stops, window, app,
     );
     let mindmap_group = build_mindmap_group(
-        &weak, defaults, &baseline, t, mode, stacked, palette, menu, stops, window, app,
+        &weak, defaults, &baseline, locale, mode, stacked, palette, menu, stops, window, app,
     );
     let shapes_group = build_shapes_group(
-        &weak, defaults, &baseline, t, mode, stacked, palette, menu, stops, window, app,
+        &weak, defaults, &baseline, locale, mode, stacked, palette, menu, stops, window, app,
     );
     let connector_group = build_connector_group(
-        &weak, defaults, &baseline, t, mode, stacked, palette, menu, stops, window, app,
+        &weak, defaults, &baseline, locale, mode, stacked, palette, menu, stops, window, app,
     );
 
     div().child(
@@ -228,7 +229,7 @@ pub(super) fn edgeless_section(
                             .line_height(px(22.0))
                             .text_color(palette.text_secondary)
                             .font_weight(FontWeight::MEDIUM)
-                            .child(t.section_title),
+                            .child(Key::SettingsEdgelessSectionTitle.t(locale)),
                     )
                     .child(reset_all_btn),
             )
@@ -249,7 +250,7 @@ fn build_note_group(
     weak: &WeakEntity<DesktopShellView>,
     defaults: &EdgelessDefaults,
     baseline: &EdgelessDefaults,
-    t: &EdgelessStrings,
+    locale: Locale,
     mode: ThemeMode,
     stacked: bool,
     palette: DesktopPalette,
@@ -263,7 +264,7 @@ fn build_note_group(
     let reset_btn = reset_button(
         "eg-note-reset",
         ui::snap_id!("desktop.settings.editor.edgeless_note.reset"),
-        t.reset,
+        Key::SettingsEdgelessReset.t(locale),
         defaults.note != baseline.note,
         anchor.clone(),
         palette,
@@ -277,29 +278,48 @@ fn build_note_group(
         },
     );
     let corner_opts = [
-        ("0", t.corners[0], 0.0),
-        ("8", t.corners[1], 8.0),
-        ("16", t.corners[2], 16.0),
-        ("24", t.corners[3], 24.0),
-        ("32", t.corners[4], 32.0),
-    ];
+        ("0", Key::SettingsEdgelessCornersNone, 0.0),
+        ("8", Key::SettingsEdgelessCornersSmall, 8.0),
+        ("16", Key::SettingsEdgelessCornersMedium, 16.0),
+        ("24", Key::SettingsEdgelessCornersLarge, 24.0),
+        ("32", Key::SettingsEdgelessCornersHuge, 32.0),
+    ]
+    .map(|(id, label, value)| (id, label.t(locale), value));
     let shadow_opts = [
-        ("none", t.shadows[0], NoteShadow::None),
-        ("box", t.shadows[1], NoteShadow::Box),
-        ("sticker", t.shadows[2], NoteShadow::Sticker),
-        ("paper", t.shadows[3], NoteShadow::Paper),
-        ("float", t.shadows[4], NoteShadow::Float),
-        ("film", t.shadows[5], NoteShadow::Film),
-    ];
+        ("none", Key::SettingsEdgelessShadowsNone, NoteShadow::None),
+        ("box", Key::SettingsEdgelessShadowsBox, NoteShadow::Box),
+        (
+            "sticker",
+            Key::SettingsEdgelessShadowsSticker,
+            NoteShadow::Sticker,
+        ),
+        (
+            "paper",
+            Key::SettingsEdgelessShadowsPaper,
+            NoteShadow::Paper,
+        ),
+        (
+            "float",
+            Key::SettingsEdgelessShadowsFloat,
+            NoteShadow::Float,
+        ),
+        ("film", Key::SettingsEdgelessShadowsFilm, NoteShadow::Film),
+    ]
+    .map(|(id, label, value)| (id, label.t(locale), value));
     let border_opts = [
-        ("solid", t.border_solid, StrokeStyle::Solid),
-        ("dash", t.border_dash, StrokeStyle::Dash),
-        ("none", t.border_none, StrokeStyle::None),
-    ];
+        (
+            "solid",
+            Key::SettingsEdgelessBorderSolid,
+            StrokeStyle::Solid,
+        ),
+        ("dash", Key::SettingsEdgelessBorderDash, StrokeStyle::Dash),
+        ("none", Key::SettingsEdgelessBorderNone, StrokeStyle::None),
+    ]
+    .map(|(id, label, value)| (id, label.t(locale), value));
     let style = &defaults.note.edgeless.style;
     let rows = vec![
         setting_row_line(
-            t.note_background,
+            Key::SettingsEdgelessNoteBackground.t(locale),
             color_dropdown(
                 "eg-note-bg",
                 ui::snap_id!("desktop.settings.editor.edgeless_note.bg"),
@@ -320,7 +340,7 @@ fn build_note_group(
             palette,
         ),
         setting_row_line(
-            t.note_corners,
+            Key::SettingsEdgelessNoteCorners.t(locale),
             dropdown_select(
                 "eg-note-corners",
                 ui::snap_id!("desktop.settings.editor.edgeless_note.corners"),
@@ -340,7 +360,7 @@ fn build_note_group(
             palette,
         ),
         setting_row_line(
-            t.note_shadow,
+            Key::SettingsEdgelessNoteShadow.t(locale),
             dropdown_select(
                 "eg-note-shadow",
                 ui::snap_id!("desktop.settings.editor.edgeless_note.shadow"),
@@ -360,7 +380,7 @@ fn build_note_group(
             palette,
         ),
         setting_row_line(
-            t.note_border,
+            Key::SettingsEdgelessNoteBorder.t(locale),
             radio_group(
                 "eg-note-border",
                 ui::snap_id!("desktop.settings.editor.edgeless_note.border"),
@@ -379,7 +399,7 @@ fn build_note_group(
             palette,
         ),
         setting_row_line(
-            t.note_border_thickness,
+            Key::SettingsEdgelessNoteBorderThickness.t(locale),
             line_width_slider(
                 "eg-note-border-size",
                 ui::snap_id!("desktop.settings.editor.edgeless_note.border_size"),
@@ -397,8 +417,15 @@ fn build_note_group(
             palette,
         ),
     ];
-    let preview = note_preview(&defaults.note, t, mode, palette);
-    setting_group(t.note_title, reset_btn, preview, rows, true, palette)
+    let preview = note_preview(&defaults.note, locale, mode, palette);
+    setting_group(
+        Key::SettingsEdgelessNoteTitle.t(locale),
+        reset_btn,
+        preview,
+        rows,
+        true,
+        palette,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -406,7 +433,7 @@ fn build_text_group(
     weak: &WeakEntity<DesktopShellView>,
     defaults: &EdgelessDefaults,
     baseline: &EdgelessDefaults,
-    t: &EdgelessStrings,
+    locale: Locale,
     mode: ThemeMode,
     stacked: bool,
     palette: DesktopPalette,
@@ -420,7 +447,7 @@ fn build_text_group(
     let reset_btn = reset_button(
         "eg-text-reset",
         ui::snap_id!("desktop.settings.editor.edgeless_text.reset"),
-        t.reset,
+        Key::SettingsEdgelessReset.t(locale),
         defaults.edgeless_text != baseline.edgeless_text,
         anchor.clone(),
         palette,
@@ -434,13 +461,13 @@ fn build_text_group(
             });
         },
     );
-    let style_opts = font_style_opts(t);
-    let weight_opts = font_weight_opts(t);
-    let align_opts = text_align_opts(t);
+    let style_opts = font_style_opts(locale);
+    let weight_opts = font_weight_opts(locale);
+    let align_opts = text_align_opts(locale);
     let et = &defaults.edgeless_text;
     let rows = vec![
         setting_row_line(
-            t.text_color,
+            Key::SettingsEdgelessTextColor.t(locale),
             color_dropdown(
                 "eg-text-color",
                 ui::snap_id!("desktop.settings.editor.edgeless_text.color"),
@@ -461,7 +488,7 @@ fn build_text_group(
             palette,
         ),
         setting_row_line(
-            t.text_font_family,
+            Key::SettingsEdgelessTextFontFamily.t(locale),
             dropdown_select(
                 "eg-text-font-family",
                 ui::snap_id!("desktop.settings.editor.edgeless_text.font_family"),
@@ -481,7 +508,7 @@ fn build_text_group(
             palette,
         ),
         setting_row_line(
-            t.text_font_style,
+            Key::SettingsEdgelessTextFontStyle.t(locale),
             dropdown_select(
                 "eg-text-font-style",
                 ui::snap_id!("desktop.settings.editor.edgeless_text.font_style"),
@@ -501,7 +528,7 @@ fn build_text_group(
             palette,
         ),
         setting_row_line(
-            t.text_font_weight,
+            Key::SettingsEdgelessTextFontWeight.t(locale),
             dropdown_select(
                 "eg-text-font-weight",
                 ui::snap_id!("desktop.settings.editor.edgeless_text.font_weight"),
@@ -521,7 +548,7 @@ fn build_text_group(
             palette,
         ),
         setting_row_line(
-            t.text_alignment,
+            Key::SettingsEdgelessTextAlignment.t(locale),
             radio_group(
                 "eg-text-align",
                 ui::snap_id!("desktop.settings.editor.edgeless_text.align"),
@@ -540,8 +567,15 @@ fn build_text_group(
             palette,
         ),
     ];
-    let preview = text_preview(et, t, mode, palette);
-    setting_group(t.text_title, reset_btn, preview, rows, false, palette)
+    let preview = text_preview(et, locale, mode, palette);
+    setting_group(
+        Key::SettingsEdgelessTextTitle.t(locale),
+        reset_btn,
+        preview,
+        rows,
+        false,
+        palette,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -549,7 +583,7 @@ fn build_frame_group(
     weak: &WeakEntity<DesktopShellView>,
     defaults: &EdgelessDefaults,
     baseline: &EdgelessDefaults,
-    t: &EdgelessStrings,
+    locale: Locale,
     mode: ThemeMode,
     stacked: bool,
     palette: DesktopPalette,
@@ -563,7 +597,7 @@ fn build_frame_group(
     let reset_btn = reset_button(
         "eg-frame-reset",
         ui::snap_id!("desktop.settings.editor.edgeless_frame.reset"),
-        t.reset,
+        Key::SettingsEdgelessReset.t(locale),
         defaults.frame != baseline.frame,
         anchor.clone(),
         palette,
@@ -577,7 +611,7 @@ fn build_frame_group(
         },
     );
     let rows = vec![setting_row_line(
-        t.frame_background,
+        Key::SettingsEdgelessFrameBackground.t(locale),
         color_dropdown(
             "eg-frame-bg",
             ui::snap_id!("desktop.settings.editor.edgeless_frame.bg"),
@@ -597,8 +631,15 @@ fn build_frame_group(
         stacked,
         palette,
     )];
-    let preview = frame_preview(&defaults.frame, t, mode, palette);
-    setting_group(t.frame_title, reset_btn, preview, rows, false, palette)
+    let preview = frame_preview(&defaults.frame, locale, mode, palette);
+    setting_group(
+        Key::SettingsEdgelessFrameTitle.t(locale),
+        reset_btn,
+        preview,
+        rows,
+        false,
+        palette,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -606,7 +647,7 @@ fn build_pen_group(
     weak: &WeakEntity<DesktopShellView>,
     defaults: &EdgelessDefaults,
     baseline: &EdgelessDefaults,
-    t: &EdgelessStrings,
+    locale: Locale,
     mode: ThemeMode,
     stacked: bool,
     palette: DesktopPalette,
@@ -620,7 +661,7 @@ fn build_pen_group(
     let reset_btn = reset_button(
         "eg-pen-reset",
         ui::snap_id!("desktop.settings.editor.edgeless_pen.reset"),
-        t.reset,
+        Key::SettingsEdgelessReset.t(locale),
         defaults.brush != baseline.brush,
         anchor.clone(),
         palette,
@@ -635,7 +676,7 @@ fn build_pen_group(
     );
     let rows = vec![
         setting_row_line(
-            t.pen_color,
+            Key::SettingsEdgelessPenColor.t(locale),
             color_dropdown(
                 "eg-pen-color",
                 ui::snap_id!("desktop.settings.editor.edgeless_pen.color"),
@@ -656,7 +697,7 @@ fn build_pen_group(
             palette,
         ),
         setting_row_line(
-            t.pen_thickness,
+            Key::SettingsEdgelessPenThickness.t(locale),
             line_width_slider(
                 "eg-pen-width",
                 ui::snap_id!("desktop.settings.editor.edgeless_pen.width"),
@@ -679,93 +720,12 @@ fn build_pen_group(
         ),
     ];
     let preview = pen_preview(&defaults.brush, mode, palette);
-    setting_group(t.pen_title, reset_btn, preview, rows, false, palette)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_mindmap_group(
-    weak: &WeakEntity<DesktopShellView>,
-    defaults: &EdgelessDefaults,
-    baseline: &EdgelessDefaults,
-    t: &EdgelessStrings,
-    mode: ThemeMode,
-    stacked: bool,
-    palette: DesktopPalette,
-    menu: &Entity<DateFormatMenuState>,
-    stops: &mut FocusStops,
-    window: &mut Window,
-    app: &mut App,
-) -> Div {
-    let anchor = CardFocusAnchor::default();
-    let reset_shell = weak.clone();
-    let reset_btn = reset_button(
-        "eg-mm-reset",
-        ui::snap_id!("desktop.settings.editor.edgeless_mindmap.reset"),
-        t.reset,
-        defaults.mindmap != baseline.mindmap,
-        anchor.clone(),
+    setting_group(
+        Key::SettingsEdgelessPenTitle.t(locale),
+        reset_btn,
+        preview,
+        rows,
+        false,
         palette,
-        stops,
-        window,
-        app,
-        move |app| {
-            update_editor_setting(&reset_shell, app, |state| {
-                state.editor_settings.edgeless_defaults.mindmap = MindmapProps::default();
-            });
-        },
-    );
-    let style_opts = [
-        ("1", t.mindmap_styles[0], MindmapStyle::One),
-        ("2", t.mindmap_styles[1], MindmapStyle::Two),
-        ("3", t.mindmap_styles[2], MindmapStyle::Three),
-        ("4", t.mindmap_styles[3], MindmapStyle::Four),
-    ];
-    let layout_opts = [
-        ("left", t.layout_left, MindmapLayoutType::Left),
-        ("radial", t.layout_radial, MindmapLayoutType::Balance),
-        ("right", t.layout_right, MindmapLayoutType::Right),
-    ];
-    let rows = vec![
-        setting_row_line(
-            t.mindmap_style,
-            dropdown_select(
-                "eg-mm-style",
-                ui::snap_id!("desktop.settings.editor.edgeless_mindmap.style"),
-                &style_opts,
-                defaults.mindmap.style,
-                mode,
-                palette,
-                weak,
-                menu,
-                Some(&anchor),
-                stops,
-                window,
-                app,
-                |d, style| d.mindmap.style = style,
-            ),
-            stacked,
-            palette,
-        ),
-        setting_row_line(
-            t.mindmap_layout,
-            radio_group(
-                "eg-mm-layout",
-                ui::snap_id!("desktop.settings.editor.edgeless_mindmap.layout"),
-                &layout_opts,
-                defaults.mindmap.layout_type,
-                mode,
-                palette,
-                weak,
-                None,
-                stops,
-                window,
-                app,
-                |d, layout| d.mindmap.layout_type = layout,
-            ),
-            stacked,
-            palette,
-        ),
-    ];
-    let preview = mindmap_preview(&defaults.mindmap, mode, palette);
-    setting_group(t.mindmap_title, reset_btn, preview, rows, false, palette)
+    )
 }

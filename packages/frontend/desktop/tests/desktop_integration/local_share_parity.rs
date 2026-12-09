@@ -25,6 +25,7 @@ use affine_desktop::{
     },
     register_desktop_fonts,
 };
+use affine_i18n::Key;
 use affine_store::{AccountScope, CanonicalOrigin};
 use anyhow::{Context as _, Result};
 use blocksuite_playground_doc::schema::{BlockSpec, ParagraphType};
@@ -34,6 +35,7 @@ use ui::{
     HeadlessPlatform, HeadlessWindow, Keystroke, PlatformWindow, SnapshotRect, WindowBounds,
     WindowHandle, WindowOptions, audit_frame_snapshot, point, px, size,
 };
+use ui_i18n::Locale;
 use ui_tokens::ThemeMode;
 
 const THEMES: [ThemeMode; 2] = [ThemeMode::Light, ThemeMode::Dark];
@@ -1106,21 +1108,37 @@ fn local_share_localizes_across_all_23_locales_without_audit_violations() -> Res
             cx.notify();
         })?;
         desktop.frame();
-        let ls = affine_desktop::i18n::local_share(affine_desktop::i18n::Locale::parse(code));
+        let locale = Locale::parse(code);
         assert_eq!(
             desktop.text(LOCAL_DESC)?,
-            ls.local_cloud_description,
+            Key::CollabLocalShareLocalCloudDescription.t(locale),
             "{code}"
         );
-        assert_eq!(desktop.text(ENABLE_CLOUD)?, ls.enable_cloud, "{code}");
-        assert_eq!(desktop.text(COPY_BTN)?, ls.copy_link, "{code}");
-        assert_eq!(desktop.text(COPY_PAGE)?, ls.copy_page_link, "{code}");
+        assert_eq!(
+            desktop.text(ENABLE_CLOUD)?,
+            Key::CollabLocalShareEnableCloud.t(locale),
+            "{code}"
+        );
+        assert_eq!(
+            desktop.text(COPY_BTN)?,
+            Key::CollabLocalShareCopyLink.t(locale),
+            "{code}"
+        );
+        assert_eq!(
+            desktop.text(COPY_PAGE)?,
+            Key::CollabLocalShareCopyPageLink.t(locale),
+            "{code}"
+        );
         assert_eq!(
             desktop.text(COPY_EDGELESS)?,
-            ls.copy_edgeless_link,
+            Key::CollabLocalShareCopyEdgelessLink.t(locale),
             "{code}"
         );
-        assert_eq!(desktop.text(COPY_SELECTION)?, ls.copy_block_link, "{code}");
+        assert_eq!(
+            desktop.text(COPY_SELECTION)?,
+            Key::CollabLocalShareCopyBlockLink.t(locale),
+            "{code}"
+        );
         assert_eq!(
             desktop.audit_share_violations()?,
             Vec::<String>::new(),
@@ -1170,25 +1188,45 @@ fn local_share_export_tab_and_menu_localize_across_all_23_locales() -> Result<()
             cx.notify();
         })?;
         desktop.frame();
-        let em = affine_desktop::i18n::export_menu(code);
-        assert_eq!(desktop.text(TAB_SHARE)?, em.share, "{code}");
-        assert_eq!(desktop.text(TAB_EXPORT)?, em.export, "{code}");
+        let locale = Locale::parse(code);
+        assert_eq!(
+            desktop.text(TAB_SHARE)?,
+            Key::DocExportShare.t(locale),
+            "{code}"
+        );
+        assert_eq!(
+            desktop.text(TAB_EXPORT)?,
+            Key::DocExportExport.t(locale),
+            "{code}"
+        );
         assert_eq!(
             desktop.text("desktop.header.share.export_desc")?,
-            em.share_via_export_desc,
+            Key::DocExportShareViaExportDesc.t(locale),
             "{code}"
         );
         assert_eq!(
             desktop.text("desktop.header.share.print_desc")?,
-            em.share_via_print_desc,
+            Key::DocExportShareViaPrintDesc.t(locale),
             "{code}"
         );
         for (id, expected) in [
-            ("desktop.header.export.html", em.export_to_html),
-            ("desktop.header.export.markdown", em.export_to_markdown),
-            ("desktop.header.export.copy_markdown", em.copy_as_markdown),
-            ("desktop.header.export.snapshot", em.export_to_snapshot),
-            ("desktop.header.export.print", em.print),
+            (
+                "desktop.header.export.html",
+                Key::DocExportExportToHtml.t(locale),
+            ),
+            (
+                "desktop.header.export.markdown",
+                Key::DocExportExportToMarkdown.t(locale),
+            ),
+            (
+                "desktop.header.export.copy_markdown",
+                Key::DocExportCopyAsMarkdown.t(locale),
+            ),
+            (
+                "desktop.header.export.snapshot",
+                Key::DocExportExportToSnapshot.t(locale),
+            ),
+            ("desktop.header.export.print", Key::DocExportPrint.t(locale)),
         ] {
             assert_eq!(desktop.text(id)?, expected, "{code} {id}");
         }
@@ -1204,40 +1242,40 @@ fn local_share_export_tab_and_menu_localize_across_all_23_locales() -> Result<()
     desktop.click(MORE_BTN)?;
     desktop.click("desktop.header.menu.export")?;
     for code in ["en", "zh-Hans", "ja", "de", "fr", "da", "ur"] {
+        let locale = Locale::parse(code);
         desktop.update(|shell, _, cx| {
             shell.state.display_language = code.to_owned();
             cx.notify();
         })?;
         desktop.frame();
-        let em = affine_desktop::i18n::export_menu(code);
         assert_eq!(
             desktop.text("desktop.header.menu.export")?,
-            em.export,
+            Key::DocExportExport.t(locale),
             "{code}"
         );
         assert_eq!(
             desktop.text("desktop.header.export.html")?,
-            em.export_to_html,
+            Key::DocExportExportToHtml.t(locale),
             "{code}"
         );
         assert_eq!(
             desktop.text("desktop.header.export.markdown")?,
-            em.export_to_markdown,
+            Key::DocExportExportToMarkdown.t(locale),
             "{code}"
         );
         assert_eq!(
             desktop.text("desktop.header.export.copy_markdown")?,
-            em.copy_as_markdown,
+            Key::DocExportCopyAsMarkdown.t(locale),
             "{code}"
         );
         assert_eq!(
             desktop.text("desktop.header.export.snapshot")?,
-            em.export_to_snapshot,
+            Key::DocExportExportToSnapshot.t(locale),
             "{code}"
         );
         assert_eq!(
             desktop.text("desktop.header.export.print")?,
-            em.print,
+            Key::DocExportPrint.t(locale),
             "{code}"
         );
     }

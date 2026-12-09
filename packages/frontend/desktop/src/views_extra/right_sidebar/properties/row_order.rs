@@ -1,12 +1,13 @@
 use std::rc::Rc;
 
+use affine_i18n::Key;
 use affine_store::{directory::DocMode, workspace_db::DocCustomPropertyInfoRow};
 use ui::{AnyElement, Div, InteractiveElement, ParentElement, Styled, div, px};
+use ui_i18n::Locale;
 use ui_tokens::icons;
 
 use crate::{
     doc_store::{DesktopDocStore, PageWidth, SYSTEM_PROPERTIES},
-    i18n::{Locale, PageHeaderStrings},
     workbench::{
         DesktopShellView,
         page_header::property_cells::{
@@ -62,7 +63,6 @@ pub(super) fn metadata_rows<'a>(
     doc: &str,
     has_created: bool,
     locale: Locale,
-    t: &'static PageHeaderStrings,
 ) -> Vec<MetadataRow<'a>> {
     let Some(entry) = store.get_doc(doc) else {
         return Vec::new();
@@ -91,19 +91,28 @@ pub(super) fn metadata_rows<'a>(
         .filter_map(|(id, kind, name, index, show)| {
             let &(kind, _, _) = SYSTEM_PROPERTIES.iter().find(|(key, _, _)| *key == kind)?;
             let (label, populated) = match kind {
-                "tags" => (t.tags, !meta.tags.is_empty()),
-                "docPrimaryMode" => (t.doc_mode, true),
-                "journal" => (t.journal, meta.journal_date.is_some()),
-                "template" => (t.template, store.doc_is_template(doc)),
-                "createdAt" => (t.created, has_created),
+                "tags" => (Key::DocPageHeaderTags.t(locale), !meta.tags.is_empty()),
+                "docPrimaryMode" => (Key::DocPageHeaderDocMode.t(locale), true),
+                "journal" => (
+                    Key::DocPageHeaderJournal.t(locale),
+                    meta.journal_date.is_some(),
+                ),
+                "template" => (
+                    Key::DocPageHeaderTemplate.t(locale),
+                    store.doc_is_template(doc),
+                ),
+                "createdAt" => (Key::DocPageHeaderCreated.t(locale), has_created),
                 "updatedAt" => (
-                    t.updated,
+                    Key::DocPageHeaderUpdated.t(locale),
                     super::normalize_timestamp(meta.updated_at_ms).is_some(),
                 ),
-                "pageWidth" => (t.page_width, meta.page_width.is_some()),
+                "pageWidth" => (
+                    Key::DocPageHeaderPageWidth.t(locale),
+                    meta.page_width.is_some(),
+                ),
                 "createdBy" => (
                     DesktopShellView::workspace_property_name(locale, kind)?,
-                    store.doc_author_label(doc, t).is_some(),
+                    store.doc_author_label(doc, locale).is_some(),
                 ),
                 "edgelessTheme" => (
                     DesktopShellView::workspace_property_name(locale, kind)?,
@@ -139,7 +148,7 @@ impl Panel<'_> {
         &mut self,
         row: MetadataRow<'_>,
         writable: bool,
-        t: &crate::i18n::PageHeaderStrings,
+        locale: Locale,
     ) -> Option<Div> {
         let shell = self.properties.shell.read(self.app);
         let store = &shell.state.store;
@@ -147,7 +156,10 @@ impl Panel<'_> {
         let MetadataRow { id, kind, .. } = row;
         match kind {
             "docPrimaryMode" => {
-                let options = [("page", t.page), ("edgeless", t.edgeless)];
+                let options = [
+                    ("page", Key::DocPageHeaderPage.t(locale)),
+                    ("edgeless", Key::DocPageHeaderEdgeless.t(locale)),
+                ];
                 Some(self.metadata_radio(row, meta.default_mode.as_str(), options, writable))
             }
             "pageWidth" if id != kind => {
@@ -156,12 +168,14 @@ impl Panel<'_> {
                 } else {
                     "standard"
                 };
-                let options = [("standard", t.standard_width), ("fullWidth", t.full_width)];
+                let options = [
+                    ("standard", Key::DocPageHeaderStandardWidth.t(locale)),
+                    ("fullWidth", Key::DocPageHeaderFullWidth.t(locale)),
+                ];
                 Some(self.metadata_radio(row, current, options, writable))
             }
             "edgelessTheme" => {
                 let current = store.doc_edgeless_color_theme(&self.properties.doc);
-                let locale = Locale::parse(&shell.state.display_language);
                 Some(self.metadata_radio(
                     row,
                     current.as_deref().unwrap_or("system"),
@@ -173,10 +187,8 @@ impl Panel<'_> {
                 let date = meta.journal_date.clone();
                 let today = shell.state.today_date.clone();
                 let checked = date.is_some();
-                let calendar = crate::i18n::shell_menu(&shell.state.display_language).calendar;
                 let display_date = date.as_deref().map(|date| {
-                    calendar
-                        .format_date(date)
+                    crate::locale_format::calendar_date(locale, date)
                         .unwrap_or_else(|| date.to_owned())
                 });
                 let palette = self.properties.palette;

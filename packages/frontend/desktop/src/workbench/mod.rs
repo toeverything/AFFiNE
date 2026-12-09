@@ -138,7 +138,7 @@ impl DesktopShellView {
         let saved_sidebar = preferences::SidebarPrefs::of(&state.sidebar, None);
         let clock = cx.background_executor().clone();
         let started = clock.now();
-        let locale = crate::i18n::Locale::parse(&state.display_language);
+        let locale = state.locale();
         let contributions =
             crate::contributions::Contributions::new(state.theme, locale, cx.weak_entity(), cx);
         Self {

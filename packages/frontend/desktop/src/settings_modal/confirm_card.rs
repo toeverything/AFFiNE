@@ -2,22 +2,22 @@
 
 use std::rc::Rc;
 
+use affine_i18n::Key;
 use ui::{AnyElement, App, Div, Entity, InteractiveElement, KeyDownEvent, Stateful, Window, div};
 #[cfg(not(target_arch = "wasm32"))]
 use ui::{
     FocusHandle, FontWeight, Hsla, ParentElement, StatefulInteractiveElement as _, Styled, px,
 };
+use ui_i18n::Locale;
 use ui_tokens::ThemeMode;
 #[cfg(not(target_arch = "wasm32"))]
 use ui_tokens::{Rgba, icons};
 
 #[cfg(not(target_arch = "wasm32"))]
-use super::{
-    backup_page::{BackupDeletePrompt, BackupPanelState, confirm_permanent_delete, display_name},
-    i18n::{backup_strings, confirmation_labels},
+use super::backup_page::{
+    BackupDeletePrompt, BackupPanelState, confirm_permanent_delete, display_name,
 };
 use super::{
-    i18n::strings_for,
     pages::Page,
     workspace_pages::{DeleteWorkspacePrompt, confirm_delete_or_leave},
 };
@@ -260,8 +260,8 @@ fn render_locked_workspace_delete_card(
     mode: ThemeMode,
     window: &Window,
 ) -> Stateful<Div> {
-    let (_, close_label) = confirmation_labels(lang);
-    let b = backup_strings(lang);
+    let locale = Locale::parse(lang);
+    let close_label = Key::SettingsGeneralClose.t(locale);
     render_confirm_card(
         ConfirmCardSpec {
             ids: ConfirmCardIds {
@@ -281,7 +281,7 @@ fn render_locked_workspace_delete_card(
             title,
             description,
             cancel_label,
-            confirm_label: b.deleting,
+            confirm_label: Key::SettingsBackupDeleting.t(locale),
             close_label,
             writable: false,
             buttons,
@@ -305,8 +305,9 @@ pub(super) fn render_backup_delete_confirm_overlay(
     app: &mut App,
 ) -> Option<AnyElement> {
     let lang = shell.read(app).state().display_language.clone();
-    let b = backup_strings(&lang);
-    let (cancel_label, close_label) = confirmation_labels(&lang);
+    let locale = Locale::parse(&lang);
+    let cancel_label = Key::SettingsGeneralCancel.t(locale);
+    let close_label = Key::SettingsGeneralClose.t(locale);
     let (writable, initial, target_name, deleting) = {
         let modal = prompt.read(app);
         if !modal.open {
@@ -318,7 +319,12 @@ pub(super) fn render_backup_delete_confirm_overlay(
             .needs_focus
             .take()
             .then(|| modal.buttons.initial(writable).clone());
-        (writable, initial, display_name(target, b), modal.deleting)
+        (
+            writable,
+            initial,
+            display_name(target, locale),
+            modal.deleting,
+        )
     };
     if let Some(handle) = initial {
         window.focus(&handle, app);
@@ -356,10 +362,14 @@ pub(super) fn render_backup_delete_confirm_overlay(
                 confirm: "backup-delete-confirm-confirm",
                 confirm_snap: ui::snap_id!("desktop.settings.backup.delete_confirm.confirm"),
             },
-            title: b.delete_title,
-            description: b.delete_warning.replace("{name}", &target_name),
+            title: Key::SettingsBackupDeleteTitle.t(locale),
+            description: affine_i18n::settings_backup_delete_warning(locale, &target_name),
             cancel_label,
-            confirm_label: if deleting { b.deleting } else { b.confirm },
+            confirm_label: if deleting {
+                Key::SettingsBackupDeleting.t(locale)
+            } else {
+                Key::SettingsBackupConfirm.t(locale)
+            },
             close_label,
             writable,
             buttons: &modal.buttons,
@@ -435,7 +445,7 @@ pub(super) fn render_delete_confirm_overlay(
     let state = prompt.read(app);
     let shell_read = shell.read(app);
     let lang = shell_read.state().display_language.clone();
-    let t = strings_for(&lang);
+    let locale = Locale::parse(&lang);
     let ws_name = shell_read.state.store.active_workspace().name.clone();
     let p_dismiss = prompt.downgrade();
     let dismiss: ConfirmAction = Rc::new(move |window, app| {
@@ -491,9 +501,9 @@ pub(super) fn render_delete_confirm_overlay(
     #[cfg(not(target_arch = "wasm32"))]
     let locked_card = deleting.then(|| {
         render_locked_workspace_delete_card(
-            t.delete_workspace_title,
-            t.delete_workspace_confirm_desc(&ws_name),
-            t.cancel,
+            Key::SettingsGeneralDeleteWorkspaceTitle.t(locale),
+            crate::locale_format::delete_workspace_confirm_description(locale, &ws_name),
+            Key::SettingsGeneralCancel.t(locale),
             &lang,
             &state.buttons,
             dismiss.clone(),
@@ -518,16 +528,20 @@ pub(super) fn render_delete_confirm_overlay(
                 description: ui::snap_id!("desktop.settings.delete_workspace_confirm.description"),
             },
             title: if leave {
-                t.cloud.leave_title.into()
+                Key::SettingsCloudLeaveTitle.t(locale).into()
             } else {
-                t.delete_workspace_title.into()
+                Key::SettingsGeneralDeleteWorkspaceTitle.t(locale).into()
             },
             description: if leave {
-                t.cloud.leave_workspace_desc.into()
+                Key::SettingsCloudLeaveWorkspaceDesc.t(locale).into()
             } else {
-                t.delete_workspace_confirm_desc(&ws_name).into()
+                crate::locale_format::delete_workspace_confirm_description(locale, &ws_name).into()
             },
-            confirm_label: if leave { t.cloud.leave } else { t.delete },
+            confirm_label: if leave {
+                Key::SettingsCloudLeave.t(locale)
+            } else {
+                Key::SettingsGeneralDelete.t(locale)
+            },
             language: &lang,
             writable,
             focus: &state.buttons,

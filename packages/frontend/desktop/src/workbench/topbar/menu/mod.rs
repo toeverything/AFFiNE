@@ -7,6 +7,7 @@ mod trash_confirm;
 
 use std::{cell::Cell, rc::Rc};
 
+use affine_i18n::Key;
 use affine_store::directory::DocMode;
 use ui::{
     AnyElement, Bounds, Context, InteractiveElement, IntoElement, ParentElement, Pixels,
@@ -452,93 +453,113 @@ pub(in crate::workbench) fn render_header_overlay(
         let is_page =
             shell.state.split.panes[target.pane_index(shell)?].active_mode() == DocViewMode::Page;
         let is_journal = entry.meta.journal_date.is_some();
-        let t = crate::i18n::workbench(&shell.state.display_language);
-        let hm = crate::i18n::header_menu(&shell.state.display_language);
+        let locale = shell.state.locale();
+        use {Key::*, MenuAction::*};
         // The row sets the default mode of the document, so it reads the
         // stored default mode and not the mode that the pane shows.
         let (mode, view_mode, default_label, default_icon) = match entry.meta.default_mode {
             DocMode::Page => (
                 DocMode::Edgeless,
                 DocViewMode::Edgeless,
-                hm.default_to_edgeless,
+                DocHeaderMenuDefaultToEdgeless,
                 icons::EDGELESS,
             ),
             DocMode::Edgeless => (
                 DocMode::Page,
                 DocViewMode::Page,
-                hm.default_to_page,
+                DocHeaderMenuDefaultToPage,
                 icons::PAGE,
             ),
         };
         let (favorite_label, favorite_icon) = if entry.meta.is_favorite {
-            (t.remove_from_favorites, icons::FAVORITED)
+            (ShellWorkbenchRemoveFromFavorites, icons::FAVORITED)
         } else {
-            (t.favorite_action, icons::FAVORITE)
+            (ShellWorkbenchFavoriteAction, icons::FAVORITE)
         };
         let template_label = if shell.state.store.doc_is_template(&entry.meta.id) {
-            hm.remove_from_templates
+            DocHeaderMenuRemoveFromTemplates
         } else {
-            hm.save_as_template
+            DocHeaderMenuSaveAsTemplate
         };
-        let can_toggle_lock = shell.can_edit_doc(&entry.meta.id);
+        let can_lock = shell.can_edit_doc(&entry.meta.id);
         let pane_locked = shell.is_pane_locked(target.pane, target.tab, &entry.meta.id);
         let (lock_label, lock_icon) = if pane_locked {
-            (hm.unlock_page, icons::UNLOCK)
+            (DocHeaderMenuUnlockPage, icons::UNLOCK)
         } else {
-            (hm.lock_page, icons::LOCK)
+            (DocHeaderMenuLockPage, icons::LOCK)
         };
         let has_history = shell.active_cloud_workspace().is_some() && shell.collab.has_history_port;
-        let export_label = crate::i18n::export_menu(&shell.state.display_language).export;
-        use MenuAction::*;
         let row = |action, id, label, icon| Some((action, id, label, icon));
         let opt = |cond: bool, action, id, label, icon| cond.then_some((action, id, label, icon));
         let default_mode = SwitchMode(mode, view_mode);
         let groups: &[&[_]] = &[
-            &[opt(show_share, Share, "share", t.share, icons::SHARE)],
+            &[opt(
+                show_share,
+                Share,
+                "share",
+                ShellWorkbenchShare,
+                icons::SHARE,
+            )],
             &[
-                opt(!is_journal, Rename, "rename", t.rename, icons::EDIT),
+                opt(
+                    !is_journal,
+                    Rename,
+                    "rename",
+                    ShellWorkbenchRename,
+                    icons::EDIT,
+                ),
                 row(default_mode, "switch_mode", default_label, default_icon),
                 row(Favorite, "favorite", favorite_label, favorite_icon),
-                opt(
-                    can_toggle_lock,
-                    ToggleLock,
-                    "lock_page",
-                    lock_label,
-                    lock_icon,
-                ),
+                opt(can_lock, ToggleLock, "lock_page", lock_label, lock_icon),
                 row(ToggleTemplate, "template", template_label, icons::TEMPLATE),
             ],
             &[
-                row(NewTab, "new_tab", t.open_in_new_tab, icons::OPEN_IN_NEW),
+                row(
+                    NewTab,
+                    "new_tab",
+                    ShellWorkbenchOpenInNewTab,
+                    icons::OPEN_IN_NEW,
+                ),
                 opt(
                     width >= SPLIT_BREAKPOINT,
                     Split,
                     "split",
-                    t.open_in_split_view,
+                    ShellWorkbenchOpenInSplitView,
                     icons::SPLIT_VIEW,
                 ),
             ],
             &[
-                row(Info, "doc_info", t.view_info, icons::INFORMATION),
+                row(Info, "doc_info", ShellWorkbenchViewInfo, icons::INFORMATION),
                 if is_page {
-                    row(Outline, "toc", hm.view_toc, icons::TOC)
+                    row(Outline, "toc", DocHeaderMenuViewToc, icons::TOC)
                 } else {
-                    row(Frames, "frames", hm.view_all_frames, icons::FRAME)
+                    row(Frames, "frames", DocHeaderMenuViewAllFrames, icons::FRAME)
                 },
-                opt(has_history, History, "history", hm.history, icons::HISTORY),
+                opt(
+                    has_history,
+                    History,
+                    "history",
+                    DocHeaderMenuHistory,
+                    icons::HISTORY,
+                ),
             ],
             &[
                 opt(
                     !is_journal,
                     Duplicate,
                     "duplicate",
-                    t.duplicate,
+                    ShellWorkbenchDuplicate,
                     icons::DUPLICATE,
                 ),
-                row(Import, "import", t.import, icons::IMPORT),
-                row(Export, "export", export_label, icons::ARROW_UP_BIG_TOP),
+                row(Import, "import", ShellWorkbenchImport, icons::IMPORT),
+                row(Export, "export", DocExportExport, icons::ARROW_UP_BIG_TOP),
             ],
-            &[row(Trash, "trash", t.move_to_trash, icons::DELETE)],
+            &[row(
+                Trash,
+                "trash",
+                ShellWorkbenchMoveToTrash,
+                icons::DELETE,
+            )],
         ];
         let groups = groups
             .iter()
@@ -559,6 +580,7 @@ pub(in crate::workbench) fn render_header_overlay(
                 rows = rows.child(menu_divider(palette));
             }
             for &(action, id, label, icon) in group.iter().flatten() {
+                let label = label.t(locale);
                 let disabled = (locked && action.edits_doc())
                     || (pane_locked && action.edits_locked_pane())
                     || (matches!(action, Duplicate) && !entry.is_hydrated());
@@ -676,8 +698,8 @@ pub(in crate::workbench) fn render_header_overlay(
     if !matches!(overlay.kind, OverlayKind::Info) {
         return None;
     }
-    let page_info_title = crate::i18n::header_menu(&shell.state.display_language).page_information;
-    let copy = crate::i18n::page_header(&shell.state.display_language);
+    let locale = shell.state.locale();
+    let page_info_title = Key::DocHeaderMenuPageInformation.t(locale);
     let writable = shell.can_edit_doc(&target.doc);
     let raw_title = shell
         .state
@@ -694,7 +716,7 @@ pub(in crate::workbench) fn render_header_overlay(
         div().w_full().child(edit.input.clone()).into_any_element()
     } else {
         let display_title: ui::SharedString = if raw_title.trim().is_empty() {
-            ui::SharedString::new_static(copy.untitled)
+            ui::SharedString::new_static(Key::DocPageHeaderUntitled.t(locale))
         } else {
             raw_title.clone().into()
         };
@@ -774,6 +796,7 @@ pub(in crate::workbench) fn render_header_overlay(
 
 #[cfg(test)]
 mod tests {
+    use ui_i18n::Locale;
     use ui_tokens::ThemeMode;
 
     use super::*;
@@ -946,30 +969,30 @@ mod tests {
     #[test]
     fn default_mode_row_follows_the_stored_default_mode_in_both_view_modes() {
         const ROW: &str = "desktop.header.menu.switch_mode";
-        let hm = crate::i18n::header_menu("en");
+        let locale = Locale::En;
         for (stored, shown, label, next) in [
             (
                 DocMode::Page,
                 DocViewMode::Page,
-                hm.default_to_edgeless,
+                Key::DocHeaderMenuDefaultToEdgeless.t(locale),
                 DocMode::Edgeless,
             ),
             (
                 DocMode::Page,
                 DocViewMode::Edgeless,
-                hm.default_to_edgeless,
+                Key::DocHeaderMenuDefaultToEdgeless.t(locale),
                 DocMode::Edgeless,
             ),
             (
                 DocMode::Edgeless,
                 DocViewMode::Page,
-                hm.default_to_page,
+                Key::DocHeaderMenuDefaultToPage.t(locale),
                 DocMode::Page,
             ),
             (
                 DocMode::Edgeless,
                 DocViewMode::Edgeless,
-                hm.default_to_page,
+                Key::DocHeaderMenuDefaultToPage.t(locale),
                 DocMode::Page,
             ),
         ] {

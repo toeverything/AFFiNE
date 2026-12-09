@@ -1,7 +1,9 @@
+use affine_i18n::Key;
 use ui::{
     Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window,
     div, px,
 };
+use ui_i18n::Locale;
 
 use crate::{
     DesktopPalette,
@@ -24,7 +26,10 @@ impl NameInput {
         palette: DesktopPalette,
         language: &str,
     ) -> Self {
-        let mut field = SingleLineInput::new(text, crate::i18n::workbench(language).name_label);
+        let mut field = SingleLineInput::new(
+            text,
+            Key::ShellWorkbenchNameLabel.t(Locale::parse(language)),
+        );
         field.consume_commands = true;
         field.core.buffer.select_all();
         Self {

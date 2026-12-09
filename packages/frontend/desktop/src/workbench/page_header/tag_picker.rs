@@ -1,5 +1,6 @@
 //! Lightweight inline Tag Picker popover for the Page Header.
 
+use affine_i18n::Key;
 use ui::{
     AnyElement, Context, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px, svg,
@@ -46,8 +47,7 @@ pub(super) fn render(
         .anchor_y
         .clamp(8.0, (vp_h - PICKER_MAX_HEIGHT - 8.0).max(8.0));
 
-    let locale = crate::i18n::Locale::parse(&shell.state.display_language);
-    let copy = crate::i18n::page_header_for(locale);
+    let locale = shell.state.locale();
 
     let search_bar = picker_search_bar(
         &overlay.search,
@@ -56,7 +56,7 @@ pub(super) fn render(
             ui::snap_id!("desktop.page_header.tag_picker.search"),
             "desktop.page_header.tag_picker",
         ),
-        copy.search_or_create_tag,
+        Key::DocPageHeaderSearchOrCreateTag.t(locale),
         icons::TAG.svg,
         28.0,
         palette,
@@ -171,7 +171,7 @@ pub(super) fn render(
                         .hover(move |s| s.bg(palette.bg_hover))
                         .text_size(px(12.0))
                         .text_color(palette.accent)
-                        .child(crate::i18n::page_header_create_tag(locale, trimmed))
+                        .child(affine_i18n::doc_page_header_create_tag(locale, &trimmed))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if !this.is_pane_readonly(pane_id, tab_id, &doc_id)
                                 && this.create_and_attach_doc_tag(&doc_id, &name)

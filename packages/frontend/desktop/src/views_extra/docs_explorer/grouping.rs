@@ -7,12 +7,14 @@ use std::{
     rc::Rc,
 };
 
+use affine_i18n::Key;
 use affine_store::directory::DocMode;
 use blocksuite_editor::{block_flow::civil_from_days, database::parse_date_input_ms};
 use ui::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px, svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::{ThemeMode, icons};
 
 use super::{
@@ -25,7 +27,6 @@ use crate::{
         DesktopDocMeta, DesktopDocStore, DocViews, ExplorerGroupBy, ExplorerPropertySnapshot,
         PageWidth,
     },
-    i18n::{Locale, WorkbenchStrings, journal_label, not_journal_label, workbench_for},
 };
 
 const DAY_MS: i64 = 86_400_000;
@@ -79,13 +80,13 @@ fn format_day_key(day: i64) -> String {
     format!("{year:04}-{month:02}-{date:02}")
 }
 
-fn format_day_label(day: i64, today_day: Option<i64>, t: &'static WorkbenchStrings) -> String {
+fn format_day_label(day: i64, today_day: Option<i64>, locale: Locale) -> String {
     if let Some(today) = today_day {
         if day == today {
-            return t.today.into();
+            return Key::ShellWorkbenchToday.t(locale).into();
         }
         if day + 1 == today {
-            return t.yesterday.into();
+            return Key::ShellWorkbenchYesterday.t(locale).into();
         }
     }
     format_day_key(day)
@@ -100,7 +101,6 @@ pub(super) fn group_docs(
     theme: ThemeMode,
     locale: Locale,
 ) -> Vec<ExplorerGroup> {
-    let t = workbench_for(locale);
     let today_day = parse_date_input_ms(today_date, &|_| 0).map(|ms| ms.div_euclid(DAY_MS));
     let zone = LocalZone::system();
 
@@ -127,7 +127,7 @@ pub(super) fn group_docs(
                 .rev()
                 .map(|(day, doc_ids)| ExplorerGroup {
                     key: format_day_key(day),
-                    label: format_day_label(day, today_day, t),
+                    label: format_day_label(day, today_day, locale),
                     icon: GroupHeaderIcon::None,
                     doc_ids: doc_ids.into(),
                 })
@@ -136,9 +136,9 @@ pub(super) fn group_docs(
                 out.push(ExplorerGroup {
                     key: String::new(),
                     label: if is_created {
-                        t.no_date
+                        Key::ShellWorkbenchNoDate.t(locale)
                     } else {
-                        t.never_updated
+                        Key::ShellWorkbenchNeverUpdated.t(locale)
                     }
                     .into(),
                     icon: GroupHeaderIcon::None,
@@ -193,7 +193,7 @@ pub(super) fn group_docs(
             if !untagged.is_empty() {
                 tagged.push(ExplorerGroup {
                     key: String::new(),
-                    label: t.untagged.into(),
+                    label: Key::ShellWorkbenchUntagged.t(locale).into(),
                     icon: GroupHeaderIcon::None,
                     doc_ids: untagged.into(),
                 });
@@ -213,7 +213,7 @@ pub(super) fn group_docs(
             if !fav.is_empty() {
                 out.push(ExplorerGroup {
                     key: "true".into(),
-                    label: t.favourited.into(),
+                    label: Key::ShellWorkbenchFavourited.t(locale).into(),
                     icon: GroupHeaderIcon::Favorite(true),
                     doc_ids: fav.into(),
                 });
@@ -221,7 +221,7 @@ pub(super) fn group_docs(
             if !rest.is_empty() {
                 out.push(ExplorerGroup {
                     key: "false".into(),
-                    label: t.not_favourited.into(),
+                    label: Key::ShellWorkbenchNotFavourited.t(locale).into(),
                     icon: GroupHeaderIcon::Favorite(false),
                     doc_ids: rest.into(),
                 });
@@ -240,7 +240,7 @@ pub(super) fn group_docs(
             if !page.is_empty() {
                 out.push(ExplorerGroup {
                     key: "page".into(),
-                    label: t.page.into(),
+                    label: Key::ShellWorkbenchPage.t(locale).into(),
                     icon: GroupHeaderIcon::Page,
                     doc_ids: page.into(),
                 });
@@ -248,7 +248,7 @@ pub(super) fn group_docs(
             if !edgeless.is_empty() {
                 out.push(ExplorerGroup {
                     key: "edgeless".into(),
-                    label: t.edgeless.into(),
+                    label: Key::ShellWorkbenchEdgeless.t(locale).into(),
                     icon: GroupHeaderIcon::Edgeless,
                     doc_ids: edgeless.into(),
                 });
@@ -267,7 +267,7 @@ pub(super) fn group_docs(
             if !full.is_empty() {
                 out.push(ExplorerGroup {
                     key: "fullWidth".into(),
-                    label: t.full_width.into(),
+                    label: Key::ShellWorkbenchFullWidth.t(locale).into(),
                     icon: GroupHeaderIcon::PageWidth,
                     doc_ids: full.into(),
                 });
@@ -275,7 +275,7 @@ pub(super) fn group_docs(
             if !standard.is_empty() {
                 out.push(ExplorerGroup {
                     key: "standard".into(),
-                    label: t.standard_width.into(),
+                    label: Key::ShellWorkbenchStandardWidth.t(locale).into(),
                     icon: GroupHeaderIcon::PageWidth,
                     doc_ids: standard.into(),
                 });
@@ -295,7 +295,7 @@ pub(super) fn group_docs(
             if !journals.is_empty() {
                 out.push(ExplorerGroup {
                     key: "true".into(),
-                    label: journal_label(locale).into(),
+                    label: Key::ShellLabelsJournal.t(locale).into(),
                     icon: GroupHeaderIcon::Journal,
                     doc_ids: journals.into(),
                 });
@@ -303,7 +303,7 @@ pub(super) fn group_docs(
             if !other.is_empty() {
                 out.push(ExplorerGroup {
                     key: "false".into(),
-                    label: not_journal_label(locale).into(),
+                    label: Key::ShellLabelsNotJournal.t(locale).into(),
                     icon: GroupHeaderIcon::None,
                     doc_ids: other.into(),
                 });
@@ -335,7 +335,7 @@ pub(super) fn group_docs(
                 if !checked.is_empty() {
                     out.push(ExplorerGroup {
                         key: "true".into(),
-                        label: t.checked.into(),
+                        label: Key::ShellWorkbenchChecked.t(locale).into(),
                         icon: GroupHeaderIcon::Checkbox(true),
                         doc_ids: checked.into(),
                     });
@@ -343,7 +343,7 @@ pub(super) fn group_docs(
                 if !unchecked.is_empty() {
                     out.push(ExplorerGroup {
                         key: "false".into(),
-                        label: t.unchecked.into(),
+                        label: Key::ShellWorkbenchUnchecked.t(locale).into(),
                         icon: GroupHeaderIcon::Checkbox(false),
                         doc_ids: unchecked.into(),
                     });
@@ -388,7 +388,7 @@ pub(super) fn group_docs(
             if !empty.is_empty() {
                 out.push(ExplorerGroup {
                     key: String::new(),
-                    label: t.no_value.into(),
+                    label: Key::ShellWorkbenchNoValue.t(locale).into(),
                     icon: GroupHeaderIcon::None,
                     doc_ids: empty.into(),
                 });

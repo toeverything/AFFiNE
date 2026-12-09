@@ -1,10 +1,12 @@
 use std::{rc::Rc, sync::Arc};
 
+use affine_i18n::Key;
 use affine_store::directory::DocMode;
 use ui::{
     App, Div, ElementId, InteractiveElement, ParentElement, Pixels, SharedString, Stateful,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px, svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::{ThemeMode, icons};
 
 use super::{Controls, DocAction, Menu, Popup, button, vertical_scroll};
@@ -29,8 +31,7 @@ pub(super) fn render_menu(
     app: &ui::App,
 ) -> Stateful<Div> {
     let language = &controls.shell.read(app).state.display_language;
-    let locale = crate::i18n::Locale::parse(language);
-    let t = crate::i18n::workbench(language);
+    let locale = Locale::parse(language);
     let mut menu = menu_surface("desktop.explorer.menu", theme, palette)
         .snapshot(
             ui::snap_id!("desktop.explorer.menu"),
@@ -58,12 +59,15 @@ pub(super) fn render_menu(
     };
     match &popup.menu {
         Menu::Row(id) => {
-            let info_label = t.view_info;
+            let info_label = Key::ShellWorkbenchViewInfo.t(locale);
             let one = || vec![id.clone()];
             let (favorite_label, favorite_icon) = if favorite {
-                (t.remove_from_favourites, STAR_FILLED_SVG)
+                (
+                    Key::ShellWorkbenchRemoveFromFavourites.t(locale),
+                    STAR_FILLED_SVG,
+                )
             } else {
-                (t.add_to_favourites, STAR_ICON_SVG)
+                (Key::ShellWorkbenchAddToFavourites.t(locale), STAR_ICON_SVG)
             };
             menu = menu
                 .w(px(240.0))
@@ -80,7 +84,7 @@ pub(super) fn render_menu(
                 .child(
                     item(
                         "new_tab",
-                        t.open_in_new_tab,
+                        Key::ShellWorkbenchOpenInNewTab.t(locale),
                         icons::OPEN_IN_NEW.svg.as_bytes(),
                         true,
                     )
@@ -90,7 +94,7 @@ pub(super) fn render_menu(
                     menu.child(
                         item(
                             "split",
-                            t.open_in_split_view,
+                            Key::ShellWorkbenchOpenInSplitView.t(locale),
                             icons::SPLIT_VIEW.svg.as_bytes(),
                             true,
                         )
@@ -100,7 +104,7 @@ pub(super) fn render_menu(
                 .child(
                     item(
                         "peek",
-                        crate::i18n::open_in_center_peek(locale),
+                        Key::ShellLabelsOpenInCenterPeek.t(locale),
                         PEEK_ICON_SVG,
                         true,
                     )
@@ -109,7 +113,7 @@ pub(super) fn render_menu(
                 .child(
                     item(
                         "duplicate",
-                        t.duplicate,
+                        Key::ShellWorkbenchDuplicate.t(locale),
                         icons::DUPLICATE.svg.as_bytes(),
                         writable,
                     )
@@ -118,19 +122,34 @@ pub(super) fn render_menu(
                     }),
                 )
                 .child(
-                    item("trash", t.move_to_trash, TRASH_ICON_SVG, writable)
-                        .when(writable, |row| row.on_click(controls.trash(one()))),
+                    item(
+                        "trash",
+                        Key::ShellWorkbenchMoveToTrash.t(locale),
+                        TRASH_ICON_SVG,
+                        writable,
+                    )
+                    .when(writable, |row| row.on_click(controls.trash(one()))),
                 );
         }
         Menu::NewDoc => {
             menu = menu
                 .child(
-                    item("new_page", t.page, DOC_ICON_SVG, true)
-                        .on_click(controls.new_doc(Some(DocMode::Page))),
+                    item(
+                        "new_page",
+                        Key::ShellWorkbenchPage.t(locale),
+                        DOC_ICON_SVG,
+                        true,
+                    )
+                    .on_click(controls.new_doc(Some(DocMode::Page))),
                 )
                 .child(
-                    item("new_edgeless", t.edgeless, EDGELESS_ICON_SVG, true)
-                        .on_click(controls.new_doc(Some(DocMode::Edgeless))),
+                    item(
+                        "new_edgeless",
+                        Key::ShellWorkbenchEdgeless.t(locale),
+                        EDGELESS_ICON_SVG,
+                        true,
+                    )
+                    .on_click(controls.new_doc(Some(DocMode::Edgeless))),
                 );
         }
         Menu::TagSwitch(current, search) => {
@@ -148,12 +167,12 @@ pub(super) fn render_menu(
                                 ui::snap_id!("desktop.explorer.tag_switch.empty"),
                                 Some("desktop.explorer.menu"),
                             )
-                            .snapshot_text(crate::i18n::found_zero_results(locale))
+                            .snapshot_text(Key::ShellLabelsFoundZeroResults.t(locale))
                             .px(px(12.0))
                             .py(px(8.0))
                             .text_size(px(14.0))
                             .text_color(palette.text_secondary)
-                            .child(crate::i18n::found_zero_results(locale)),
+                            .child(Key::ShellLabelsFoundZeroResults.t(locale)),
                     )
                 })
                 .child(vertical_scroll(
@@ -221,7 +240,7 @@ pub(super) fn render_menu(
         }
         Menu::Tag => {
             if tags.is_empty() {
-                let no_tags = crate::i18n::no_workspace_tags(locale);
+                let no_tags = Key::ShellLabelsNoWorkspaceTags.t(locale);
                 let mut row = button("No workspace tags", no_tags, palette, false).h(ITEM_HEIGHT);
                 row.style().justify_content = Some(ui::JustifyContent::FlexStart);
                 menu = menu.child(row);
@@ -277,12 +296,13 @@ pub(super) fn render_selection_bar(
         !order_ids.is_empty() && order_ids.len() == selected_count,
         selected_count > 0,
     );
-    let (locale, t) = (
-        crate::i18n::Locale::parse(language),
-        crate::i18n::workbench(language),
-    );
-    let label = crate::i18n::n_selected(locale, selected_count);
-    let sel_all_label = if all_selected { t.clear } else { t.select_all };
+    let locale = Locale::parse(language);
+    let label = affine_i18n::shell_selection_count(locale, &selected_count);
+    let sel_all_label = if all_selected {
+        Key::ShellWorkbenchClear.t(locale)
+    } else {
+        Key::ShellWorkbenchSelectAll.t(locale)
+    };
     let order = Rc::clone(&order_ids);
     div()
         .flex()
@@ -313,19 +333,24 @@ pub(super) fn render_selection_bar(
                 })),
         )
         .child(
-            super::menu_button("desktop.explorer.add_tag", t.add_tag, palette, any_selected)
-                .snapshot(
-                    ui::snap_id!("desktop.explorer.add_tag"),
-                    Some("desktop.workbench"),
-                )
-                .when(any_selected, |btn| {
-                    controls.popup_button(btn, Menu::Tag, app)
-                }),
+            super::menu_button(
+                "desktop.explorer.add_tag",
+                Key::ShellWorkbenchAddTag.t(locale),
+                palette,
+                any_selected,
+            )
+            .snapshot(
+                ui::snap_id!("desktop.explorer.add_tag"),
+                Some("desktop.workbench"),
+            )
+            .when(any_selected, |btn| {
+                controls.popup_button(btn, Menu::Tag, app)
+            }),
         )
         .child(
             button(
                 "desktop.explorer.trash",
-                t.move_to_trash,
+                Key::ShellWorkbenchMoveToTrash.t(locale),
                 palette,
                 any_selected,
             )

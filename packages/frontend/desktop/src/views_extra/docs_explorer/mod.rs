@@ -1,7 +1,6 @@
 mod all_docs_filters;
 mod cache;
 mod collection_create;
-mod collection_create_copy;
 #[cfg(test)]
 mod collection_create_tests;
 mod collection_editor;
@@ -30,6 +29,7 @@ use std::{
     sync::Arc,
 };
 
+use affine_i18n::Key;
 use ui::{
     App, Context, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
     Window, div, px,
@@ -243,8 +243,8 @@ impl RenderOnce for DocsExplorer {
                 !shell.is_workspace_readonly(),
                 shell.state.today_date.clone(),
                 shell.state.theme,
-                crate::i18n::Locale::parse(&shell.state.display_language),
-                crate::i18n::workbench(&shell.state.display_language),
+                shell.state.locale(),
+                shell.state.locale(),
             )
         };
 
@@ -461,7 +461,10 @@ impl RenderOnce for DocsExplorer {
             .is_some_and(|cached| cached.order_ids.is_empty())
         {
             content = content
-                .child(empty(crate::i18n::explorer_no_documents(locale), palette))
+                .child(empty(
+                    Key::ShellLabelsExplorerNoDocuments.t(locale),
+                    palette,
+                ))
                 .children(
                     placeholder
                         .then(|| {

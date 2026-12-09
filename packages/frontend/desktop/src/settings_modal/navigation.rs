@@ -1,19 +1,19 @@
 //! Fixed account header and settings navigation.
 
+use affine_i18n::Key;
 use ui::{
     App, Div, Entity, FontWeight, InteractiveElement, MouseButton, ParentElement, Stateful,
     StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::backup_page;
 use super::{
     MODAL_ID, Page, SettingsModal,
     account_page::AccountCard,
     billing_page::BillingPages,
     controls::{FocusStops, ScrollRegion, button, focus_stop, scroll_area_snap},
-    i18n::{billing_strings, strings_for},
 };
-#[cfg(not(target_arch = "wasm32"))]
-use super::{backup_page, i18n::backup_strings};
 use crate::{DesktopFlexExt, DesktopPalette};
 
 pub(super) fn action(
@@ -97,10 +97,7 @@ impl SettingsModal {
         #[cfg(not(target_arch = "wasm32"))]
         let backup_visible = backup_page::is_visible(&self.shell, app);
         let state = self.shell.read(app).state();
-        let t = strings_for(&state.display_language);
-        let b = billing_strings(&state.display_language);
-        #[cfg(not(target_arch = "wasm32"))]
-        let bk = backup_strings(&state.display_language);
+        let locale = state.locale();
         let palette = self.palette;
         let tokens = crate::theme_tokens_for(state.theme);
         let icon_color =
@@ -110,17 +107,14 @@ impl SettingsModal {
             .text_size(px(18.0))
             .line_height(px(26.0))
             .font_weight(FontWeight::SEMIBOLD)
-            .child(t.settings);
+            .child(Key::SettingsGeneralSettings.t(locale));
         let notifications = account.shows_notifications();
         let card = account.render(self, page, selection, stops, window, app);
         stops.set_scroll(scroll.cloned());
         let compact = scroll.is_none();
         let mut item = |tab: Page| {
             let selection = selection.clone();
-            #[cfg(not(target_arch = "wasm32"))]
-            let label = tab.nav_label(t, b, bk);
-            #[cfg(target_arch = "wasm32")]
-            let label = tab.nav_label(t, b);
+            let label = tab.nav_label(locale);
             let row = action(tab.id(), palette, stops, window, app, move |_, app| {
                 select(&selection, tab, app);
             })
@@ -160,8 +154,10 @@ impl SettingsModal {
             .child(title)
             .children(card);
         if let Some(scroll) = scroll {
-            let general_header = div().px(px(8.0)).child(t.general_group);
-            let workspace_header = workspace_header(t.workspace_group);
+            let general_header = div()
+                .px(px(8.0))
+                .child(Key::SettingsGeneralGeneralGroup.t(locale));
+            let workspace_header = workspace_header(Key::SettingsGeneralWorkspaceGroup.t(locale));
             let mut group = |header: Div, tabs: &[Page]| {
                 div()
                     .flex()

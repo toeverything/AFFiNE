@@ -1,8 +1,10 @@
 use std::rc::Rc;
 
+use affine_i18n::Key;
 use ui::{
     AnyElement, App, Context, Entity, FocusHandle, InteractiveElement, KeyDownEvent, Window, div,
 };
+use ui_i18n::Locale;
 
 use super::close_drawer;
 use crate::{
@@ -59,7 +61,7 @@ impl CollectionConfirm {
         let view = shell.read(app);
         let writable = !view.is_workspace_readonly();
         let language = &view.state.display_language;
-        let copy = crate::i18n::workbench(language);
+        let locale = Locale::parse(language);
         let action = |accepted: bool| -> ConfirmAction {
             let (shell, prompt) = (shell.clone(), prompt.clone());
             Rc::new(move |window, app| {
@@ -70,11 +72,10 @@ impl CollectionConfirm {
         };
         let dismiss = action(false);
         let confirm = action(true);
-        let desktop = crate::i18n::shell_menu(language).desktop;
         let description = if state.failed {
-            desktop.collection_create_failed
+            Key::DesktopMenuCollectionCreateFailed.t(locale)
         } else {
-            copy.collection_add_doc_desc
+            Key::ShellWorkbenchCollectionAddDocDesc.t(locale)
         };
         let viewport = window.viewport_size();
         let card = ConfirmModal {
@@ -88,9 +89,9 @@ impl CollectionConfirm {
                 body: ui::snap_id!("desktop.sidebar.collection_create.body"),
                 description: ui::snap_id!("desktop.sidebar.collection_create.description"),
             },
-            title: copy.collection_add_doc_title.into(),
+            title: Key::ShellWorkbenchCollectionAddDocTitle.t(locale).into(),
             description: description.into(),
-            confirm_label: copy.confirm,
+            confirm_label: Key::ShellWorkbenchConfirm.t(locale),
             language,
             writable,
             focus: &state.focus,
@@ -102,7 +103,7 @@ impl CollectionConfirm {
             dismiss: dismiss.clone(),
             confirm,
         }
-        .render_primary(copy.cancel, Some(window));
+        .render_primary(Key::ShellWorkbenchCancel.t(locale), Some(window));
         float_confirm(
             div().id("desktop.sidebar.collection_create.layer"),
             "desktop.sidebar.collection_create.backdrop",

@@ -1,6 +1,7 @@
 //! The header of a pane: the mode switch, the title, and the actions of a document, or the
 //! navigation and the actions of a document list.
 
+use affine_i18n::Key;
 use ui::{
     AnyElement, Bounds, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
     SharedString, Stateful, Styled, canvas, div, point, prelude::FluentBuilder, px, svg,
@@ -167,11 +168,11 @@ pub(in crate::workbench) fn render_detail_header(
     } else {
         76.0
     };
-    let t = crate::i18n::workbench(&shell.state.display_language);
+    let locale = shell.state.locale();
     let readonly_badge = || {
         render_readonly_sqlite_badge(
             id("readonly_sqlite_badge"),
-            t.read_only,
+            Key::ShellWorkbenchReadOnly.t(locale),
             palette,
             journal.then_some(journal_badge_width),
         )
@@ -210,7 +211,7 @@ pub(in crate::workbench) fn render_detail_header(
                 ];
                 if route == &DesktopRoute::Trash {
                     return DesktopShellView::trash_header(
-                        header.snapshot_text(t.trash),
+                        header.snapshot_text(Key::ShellWorkbenchTrash.t(locale)),
                         trailing,
                         index,
                         palette,
@@ -338,7 +339,7 @@ pub(in crate::workbench) fn render_detail_header(
         if is_template {
             header = header.child(render_template_badge(
                 id("template_badge"),
-                t.template,
+                Key::ShellWorkbenchTemplate.t(locale),
                 shell.state.theme,
             ));
         }
@@ -383,7 +384,7 @@ pub(in crate::workbench) fn render_detail_header(
         if show_journal_template {
             header = header.child(render_template_badge(
                 id("template_badge"),
-                t.template,
+                Key::ShellWorkbenchTemplate.t(locale),
                 shell.state.theme,
             ));
         }
@@ -538,8 +539,14 @@ pub(in crate::workbench) fn render_detail_header(
     }
     if !hide_share {
         header = header.child(
-            share_button(id("share"), t.share, target, palette, cx)
-                .when(journal, |button| button.w(px(share_width))),
+            share_button(
+                id("share"),
+                Key::ShellWorkbenchShare.t(locale),
+                target,
+                palette,
+                cx,
+            )
+            .when(journal, |button| button.w(px(share_width))),
         );
     }
     if !journal

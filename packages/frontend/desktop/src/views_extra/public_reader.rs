@@ -3,10 +3,12 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use affine_client::remote::PublicDocViewMode;
+use affine_i18n::Key;
 use ui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ObjectFit, ParentElement,
     StatefulInteractiveElement, Styled, StyledImage, div, px,
 };
+use ui_i18n::Locale;
 
 use crate::{
     DesktopFlexExt, DesktopPalette, DesktopShellView,
@@ -15,9 +17,6 @@ use crate::{
             PUBLIC_SECTION_PAGE_SIZE, PublicImageBlob, PublicParagraph, PublicReaderView,
         },
         view::action_button,
-    },
-    i18n::{
-        Locale, collab_surfaces_for, public_image_summary, public_showing_sections, workbench_for,
     },
 };
 
@@ -33,9 +32,7 @@ pub(crate) fn render_public_doc_reader(
         return None;
     }
 
-    let locale = Locale::parse(&shell.state.display_language);
-    let copy = collab_surfaces_for(locale);
-    let workbench = workbench_for(locale);
+    let locale = shell.state.locale();
 
     let host_label = shell
         .public_reader
@@ -67,9 +64,15 @@ pub(crate) fn render_public_doc_reader(
                 .items_center()
                 .gap(px(10.0))
                 .child(
-                    action_button("public-reader-back", copy.back, palette, false, false)
-                        .snapshot(ui::snap_id!("desktop.public_reader.back"), None)
-                        .on_click(cx.listener(|shell, _, _, cx| shell.close_public_doc(cx))),
+                    action_button(
+                        "public-reader-back",
+                        Key::CollabSurfacesBack.t(locale),
+                        palette,
+                        false,
+                        false,
+                    )
+                    .snapshot(ui::snap_id!("desktop.public_reader.back"), None)
+                    .on_click(cx.listener(|shell, _, _, cx| shell.close_public_doc(cx))),
                 )
                 .child(
                     div()
@@ -80,7 +83,7 @@ pub(crate) fn render_public_doc_reader(
                         .text_size(px(11.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.text_secondary)
-                        .child(copy.public_read_only_badge),
+                        .child(Key::CollabSurfacesPublicReadOnlyBadge.t(locale)),
                 ),
         )
         .child(
@@ -106,7 +109,7 @@ pub(crate) fn render_public_doc_reader(
             .justify_center()
             .text_size(px(14.0))
             .text_color(palette.text_secondary)
-            .child(copy.public_loading)
+            .child(Key::CollabSurfacesPublicLoading.t(locale))
             .into_any_element(),
         PublicReaderView::Unavailable {
             not_public,
@@ -141,9 +144,9 @@ pub(crate) fn render_public_doc_reader(
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.text_primary)
                             .child(if *not_public {
-                                copy.public_page_not_available
+                                Key::CollabSurfacesPublicPageNotAvailable.t(locale)
                             } else {
-                                copy.public_unable_to_open
+                                Key::CollabSurfacesPublicUnableToOpen.t(locale)
                             }),
                     )
                     .child(
@@ -155,7 +158,7 @@ pub(crate) fn render_public_doc_reader(
                     .child(
                         action_button(
                             "public-reader-unavailable-back",
-                            copy.back,
+                            Key::CollabSurfacesBack.t(locale),
                             palette,
                             true,
                             false,
@@ -167,8 +170,8 @@ pub(crate) fn render_public_doc_reader(
             .into_any_element(),
         PublicReaderView::Ready(doc) => {
             let mode_badge = match doc.mode {
-                PublicDocViewMode::Page => workbench.page,
-                PublicDocViewMode::Edgeless => workbench.edgeless,
+                PublicDocViewMode::Page => Key::ShellWorkbenchPage.t(locale),
+                PublicDocViewMode::Edgeless => Key::ShellWorkbenchEdgeless.t(locale),
             };
             let total = doc.paragraphs.len();
             let page_idx = shell.public_reader.section_page;
@@ -213,7 +216,7 @@ pub(crate) fn render_public_doc_reader(
                     div()
                         .text_size(px(14.0))
                         .text_color(palette.text_secondary)
-                        .child(copy.public_empty_page),
+                        .child(Key::CollabSurfacesPublicEmptyPage.t(locale)),
                 );
             } else {
                 for (offset, para) in visible.iter().enumerate() {
@@ -227,7 +230,12 @@ pub(crate) fn render_public_doc_reader(
             if total > PUBLIC_SECTION_PAGE_SIZE {
                 let has_prev = page_idx > 0;
                 let has_next = page_idx + 1 < total_pages;
-                let range_label = public_showing_sections(locale, start + 1, end, total);
+                let range_label = affine_i18n::collab_public_reader_showing_sections(
+                    locale,
+                    &(start + 1),
+                    &end,
+                    &total,
+                );
                 content = content.child(
                     div()
                         .id("public-reader-pagination")
@@ -257,7 +265,7 @@ pub(crate) fn render_public_doc_reader(
                                 .child(
                                     action_button(
                                         "public-reader-prev-section",
-                                        copy.public_prev_section,
+                                        Key::CollabSurfacesPublicPrevSection.t(locale),
                                         palette,
                                         false,
                                         !has_prev,
@@ -273,7 +281,7 @@ pub(crate) fn render_public_doc_reader(
                                 .child(
                                     action_button(
                                         "public-reader-next-section",
-                                        copy.public_next_section,
+                                        Key::CollabSurfacesPublicNextSection.t(locale),
                                         palette,
                                         true,
                                         !has_next,
@@ -331,7 +339,6 @@ fn render_public_paragraph(
     locale: Locale,
     palette: DesktopPalette,
 ) -> AnyElement {
-    let copy = collab_surfaces_for(locale);
     let Some(source_id) = para.image_source_id.as_deref() else {
         return div()
             .id(("public-reader-para", global_idx))
@@ -348,7 +355,7 @@ fn render_public_paragraph(
     };
 
     let a11y_label = if para.text.is_empty() {
-        copy.public_image.to_owned()
+        Key::CollabSurfacesPublicImage.t(locale).to_owned()
     } else {
         para.text.clone()
     };
@@ -378,10 +385,10 @@ fn render_public_paragraph(
                     .rounded(px(6.0)),
             );
         } else {
-            let summary = public_image_summary(
+            let summary = affine_i18n::collab_public_reader_image_summary(
                 locale,
-                blob.content_type.as_deref().unwrap_or("image"),
-                blob.bytes.as_slice().len(),
+                &blob.content_type.as_deref().unwrap_or("image"),
+                &blob.bytes.as_slice().len(),
             );
             card = card.child(
                 div()
@@ -395,7 +402,7 @@ fn render_public_paragraph(
             div()
                 .text_size(px(13.0))
                 .text_color(palette.text_secondary)
-                .child(copy.public_image_unavailable),
+                .child(Key::CollabSurfacesPublicImageUnavailable.t(locale)),
         );
     }
 

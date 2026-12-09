@@ -281,8 +281,15 @@ pub fn register_web_desktop_font(bytes: Vec<u8>) -> Result<(), wasm_bindgen::JsE
 }
 
 #[cfg(target_arch = "wasm32")]
+pub(crate) mod language_pools;
+#[cfg(target_arch = "wasm32")]
 mod web_store;
 
+#[cfg(target_arch = "wasm32")]
+pub use language_pools::{
+    install_web_desktop_language_pool, refresh_web_desktop_language,
+    web_desktop_missing_language_pools,
+};
 #[cfg(target_arch = "wasm32")]
 pub use web_store::{WebDesktopStore, flush_web_desktop};
 
@@ -578,6 +585,13 @@ pub fn mount_web_desktop_with_configure(
                 }
                 shell.use_web_chrome(host);
                 configure(&mut shell, cx);
+                let refresh_shell = cx.weak_entity();
+                let refresh_app = cx.to_async();
+                language_pools::keep_refresh(move || {
+                    refresh_app.update(|app| {
+                        let _ = refresh_shell.update(app, |_, cx| cx.notify());
+                    });
+                });
                 if let Some((sessions, store, initial_blobs)) = local {
                     let workspaces = shell.bind_local_workspaces_with_blobs(
                         sessions,

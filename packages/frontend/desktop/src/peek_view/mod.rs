@@ -2,6 +2,7 @@
 
 mod controls;
 
+use affine_i18n::Key;
 use playground::PlaygroundView;
 use ui::{
     AnyElement, App, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement,
@@ -556,7 +557,7 @@ pub(crate) fn render_peek_doc_info_modal(
         .justify_between()
         .text_size(px(18.0))
         .font_weight(FontWeight::SEMIBOLD)
-        .child(crate::i18n::header_menu(&shell.state.display_language).page_information)
+        .child(Key::DocHeaderMenuPageInformation.t(shell.state.locale()))
         .child(
             div()
                 .id("desktop.header.dialog.close")
@@ -678,10 +679,7 @@ impl RenderOnce for PeekModal {
                 .h_full()
                 .text_size(px(14.0))
                 .text_color(palette.text_muted)
-                .child(
-                    crate::i18n::workbench(&self.shell.read(app).state.display_language)
-                        .doc_not_found,
-                )
+                .child(Key::ShellWorkbenchDocNotFound.t(self.shell.read(app).state.locale()))
                 .into_any_element()
         };
 

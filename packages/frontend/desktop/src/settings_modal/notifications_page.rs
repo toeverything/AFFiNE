@@ -3,10 +3,12 @@
 use std::rc::Rc;
 
 use affine_client::{auth::AccountAccess, remote::RemoteError};
+use affine_i18n::Key;
 use ui::{
     App, Div, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, Window, div,
     px,
 };
+use ui_i18n::Locale;
 
 use crate::DesktopFlexExt as _;
 
@@ -14,7 +16,6 @@ use super::{
     MODAL_ID, SettingsModal,
     account_security::retry_button,
     controls::{FocusStops, control_row, focus_stop, section},
-    i18n::{CloudStrings, SettingsStrings},
     template_picker::toggle_switch,
 };
 use crate::{
@@ -26,18 +27,22 @@ const SIGN_IN_ID: &str = "desktop.settings.notifications.sign_in";
 const RETRY_ID: &str = "desktop.settings.notifications.retry";
 
 /// The text of a settings error in the display language. It never shows protocol details.
-pub(super) fn settings_error_text(error: &SettingsError, c: &CloudStrings) -> &'static str {
+pub(super) fn settings_error_text(error: &SettingsError, locale: Locale) -> &'static str {
     match error {
-        SettingsError::Busy => c.err_busy,
-        SettingsError::Remote(RemoteError::TransientNetwork) => c.err_network,
-        SettingsError::Remote(RemoteError::RateLimited { .. }) => c.err_rate_limited,
+        SettingsError::Busy => Key::SettingsCloudErrBusy.t(locale),
+        SettingsError::Remote(RemoteError::TransientNetwork) => {
+            Key::SettingsCloudErrNetwork.t(locale)
+        }
+        SettingsError::Remote(RemoteError::RateLimited { .. }) => {
+            Key::SettingsCloudErrRateLimited.t(locale)
+        }
         SettingsError::Remote(RemoteError::SessionExpired | RemoteError::AccountDeleted) => {
-            c.err_session
+            Key::SettingsCloudErrSession.t(locale)
         }
         SettingsError::Remote(RemoteError::PermissionRevoked | RemoteError::ReadOnly) => {
-            c.err_permission
+            Key::SettingsCloudErrPermission.t(locale)
         }
-        SettingsError::Remote(_) => c.err_unexpected,
+        SettingsError::Remote(_) => Key::SettingsCloudErrUnexpected.t(locale),
     }
 }
 
@@ -63,11 +68,20 @@ impl NotificationMail {
         }
     }
 
-    fn labels(self, c: &CloudStrings) -> (&'static str, &'static str) {
+    fn labels(self, locale: Locale) -> (&'static str, &'static str) {
         match self {
-            Self::Mention => (c.mention, c.mention_desc),
-            Self::Invitation => (c.invites, c.invites_desc),
-            Self::Comment => (c.comments, c.comments_desc),
+            Self::Mention => (
+                Key::SettingsCloudMention.t(locale),
+                Key::SettingsCloudMentionDesc.t(locale),
+            ),
+            Self::Invitation => (
+                Key::SettingsCloudInvites.t(locale),
+                Key::SettingsCloudInvitesDesc.t(locale),
+            ),
+            Self::Comment => (
+                Key::SettingsCloudComments.t(locale),
+                Key::SettingsCloudCommentsDesc.t(locale),
+            ),
         }
     }
 }
@@ -75,13 +89,12 @@ impl NotificationMail {
 impl SettingsModal {
     pub(super) fn notification_sections(
         &self,
-        t: &SettingsStrings,
+        locale: Locale,
         stacked: bool,
         stops: &mut FocusStops,
         window: &mut Window,
         app: &mut App,
     ) -> Vec<Div> {
-        let c = t.cloud;
         let palette = self.palette;
         let view = self.shell.read(app);
         let Some(scope) = view.cloud.active_scope.clone() else {
@@ -93,36 +106,42 @@ impl SettingsModal {
             let key_shell = shell.clone();
             let (click_scope, key_scope) = (scope.clone(), scope);
             let key_stop = stop.clone();
-            let button = action_button(SIGN_IN_ID, t.account[3], palette, true, false)
-                .track_focus(&stop.handle)
-                .snapshot_focused(stop.handle.is_focused(window))
-                .relative()
-                .on_click(move |_, _, app| {
-                    let scope = click_scope.clone();
-                    let _ = shell.update(app, |view, cx| {
+            let button = action_button(
+                SIGN_IN_ID,
+                Key::SettingsGeneralAccountSignIn.t(locale),
+                palette,
+                true,
+                false,
+            )
+            .track_focus(&stop.handle)
+            .snapshot_focused(stop.handle.is_focused(window))
+            .relative()
+            .on_click(move |_, _, app| {
+                let scope = click_scope.clone();
+                let _ = shell.update(app, |view, cx| {
+                    view.open_cloud_sign_in(None, Some(scope), String::new(), cx)
+                });
+            })
+            .on_key_down(move |event, window, app| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                    && !event.keystroke.modifiers.modified()
+                {
+                    key_stop.reveal(window);
+                    let scope = key_scope.clone();
+                    let _ = key_shell.update(app, |view, cx| {
                         view.open_cloud_sign_in(None, Some(scope), String::new(), cx)
                     });
-                })
-                .on_key_down(move |event, window, app| {
-                    if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                        && !event.keystroke.modifiers.modified()
-                    {
-                        key_stop.reveal(window);
-                        let scope = key_scope.clone();
-                        let _ = key_shell.update(app, |view, cx| {
-                            view.open_cloud_sign_in(None, Some(scope), String::new(), cx)
-                        });
-                        window.prevent_default();
-                        app.stop_propagation();
-                    }
-                })
-                .child(stop.probe());
+                    window.prevent_default();
+                    app.stop_propagation();
+                }
+            })
+            .child(stop.probe());
             let hint = div()
                 .snapshot(
                     ui::snap_id!("desktop.settings.notifications.signed_out"),
                     Some(MODAL_ID),
                 )
-                .snapshot_text(c.notifications_sign_in)
+                .snapshot_text(Key::SettingsCloudNotificationsSignIn.t(locale))
                 .flex()
                 .flex_col()
                 .items_start()
@@ -131,10 +150,14 @@ impl SettingsModal {
                     div()
                         .text_size(px(13.0))
                         .text_color(palette.text_secondary)
-                        .child(c.notifications_sign_in),
+                        .child(Key::SettingsCloudNotificationsSignIn.t(locale)),
                 )
                 .child(button);
-            return vec![section(Some(c.email_section), [hint], palette)];
+            return vec![section(
+                Some(Key::SettingsCloudEmailSection.t(locale)),
+                [hint],
+                palette,
+            )];
         }
         let entry = view
             .cloud
@@ -162,12 +185,12 @@ impl SettingsModal {
                         .gap(px(10.0))
                         .child(error_line(
                             ui::snap_id!("desktop.settings.notifications.error"),
-                            settings_error_text(error, c),
+                            settings_error_text(error, locale),
                             palette,
                         ))
                         .child(retry_button(
                             RETRY_ID,
-                            c.retry,
+                            Key::SettingsCloudRetry.t(locale),
                             palette,
                             stops,
                             window,
@@ -189,11 +212,11 @@ impl SettingsModal {
                     )
                     .text_size(px(13.0))
                     .text_color(palette.text_secondary)
-                    .child(c.loading),
+                    .child(Key::SettingsCloudLoading.t(locale)),
             ),
             (Some(_), Some(error)) => rows.push(error_line(
                 ui::snap_id!("desktop.settings.notifications.error"),
-                settings_error_text(error, c),
+                settings_error_text(error, locale),
                 palette,
             )),
             (Some(_), None) => {}
@@ -221,9 +244,13 @@ impl SettingsModal {
                     });
                 }),
             );
-            let (name, description) = mail.labels(c);
+            let (name, description) = mail.labels(locale);
             rows.push(control_row(name, description, switch, stacked, palette));
         }
-        vec![section(Some(c.email_section), rows, palette)]
+        vec![section(
+            Some(Key::SettingsCloudEmailSection.t(locale)),
+            rows,
+            palette,
+        )]
     }
 }

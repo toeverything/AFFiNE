@@ -2,15 +2,16 @@ use super::{Dismiss, IconPicker, Pick, Popup, anchored_picker};
 use crate::{
     DesktopPalette,
     doc_store::{DesktopDocStore, ExplorerIconKind},
-    i18n::page_header,
     motion::anchored_overlay::AnchoredOverlay,
     workbench::DesktopShellView,
 };
+use affine_i18n::Key;
 use std::rc::Rc;
 use ui::{
     App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
     Pixels, Point, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use ui_i18n::Locale;
 use ui_tokens::icons;
 
 const SIDEBAR_PREFIX: &str = "desktop.sidebar.icon_picker";
@@ -211,7 +212,7 @@ pub(in crate::sidebar) fn rename_icon_button(
     palette: DesktopPalette,
     cx: &Context<DesktopShellView>,
 ) -> impl IntoElement {
-    let copy = page_header(language);
+    let locale = Locale::parse(language);
     let current = store.explorer_icon(kind, id);
     let id = id.to_owned();
     div()
@@ -220,7 +221,7 @@ pub(in crate::sidebar) fn rename_icon_button(
             "desktop.sidebar.rename_icon",
             Some("desktop.sidebar.rename_menu"),
         )
-        .snapshot_text(copy.add_icon)
+        .snapshot_text(Key::DocPageHeaderAddIcon.t(locale))
         .size(px(30.0))
         .flex_shrink(0.0)
         .flex()

@@ -23,6 +23,7 @@ use std::{
 use affine_client::{AccountAccess, remote::OpaqueEventHub};
 use affine_store::AccountScope;
 use ui::{AnyView, App, AppContext as _, Context, Entity, EntityId, WeakEntity};
+use ui_i18n::Locale;
 use ui_tokens::{ThemeMode, icons::IconDef};
 
 use doc_directory::LiveDirectory;
@@ -40,7 +41,6 @@ pub use preferences_store::ShellPreferencesStore;
 use crate::{
     DesktopShellView, DocInspectorTab,
     cloud::StreamPorts,
-    i18n::Locale,
     split_view::{DesktopRoute, PaneId},
 };
 
@@ -526,16 +526,12 @@ impl DesktopShellView {
         self.cloud.session_epochs.get(account).copied()
     }
 
-    pub(crate) fn shell_locale(&self) -> Locale {
-        Locale::parse(&self.state.display_language)
-    }
-
     pub(crate) fn route_title(&self, route: &DesktopRoute) -> String {
         match route {
             DesktopRoute::Contributed(id) => self
                 .contributions
                 .nav_item(id)
-                .map(|item| item.label(self.shell_locale()).to_owned())
+                .map(|item| item.label(self.state.locale()).to_owned())
                 .unwrap_or_else(|| id.clone()),
             _ => self.state.route_title(route),
         }
@@ -585,7 +581,7 @@ impl DesktopShellView {
     /// language, the kept tab and nav views, the directory cache, the shown editors, and the
     /// anchored panel.
     pub(crate) fn sync_contributions(&mut self, cx: &mut Context<Self>) {
-        let locale = self.shell_locale();
+        let locale = self.state.locale();
         self.contributions
             .set_shell_inputs(self.state.theme, locale, cx);
         let active = self.doc_scope("");

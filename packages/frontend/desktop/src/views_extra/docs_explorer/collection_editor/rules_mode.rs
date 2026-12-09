@@ -1,6 +1,7 @@
 //! `Rules` mode (`RulesMode`): the filters and the allow list at the start, and the documents
 //! that they hold at the end.
 
+use affine_i18n::Key;
 use ui::{
     AnyElement, App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px, svg,
@@ -31,7 +32,6 @@ pub(super) fn render(
     let palette = ecx.palette;
     let viewport = f32::from(window.viewport_size().height);
     let menu = filters::render_menu(&editor.value.filters, store, &ecx.filters, viewport, app);
-    let tips_copy = crate::i18n::collab_surfaces_for(ecx.locale);
     let tips = div()
         .snapshot(
             "desktop.collection_editor.rules.tips",
@@ -53,7 +53,7 @@ pub(super) fn render(
             div()
                 .min_w_0()
                 .truncate()
-                .child(tips_copy.collection_rules_tips_prefix),
+                .child(Key::CollabSurfacesCollectionRulesTipsPrefix.t(ecx.locale)),
         )
         .child(
             div()
@@ -61,16 +61,21 @@ pub(super) fn render(
                 .italic()
                 .font_weight(FontWeight::EXTRA_BOLD)
                 .text_color(palette.accent)
-                .child(tips_copy.collection_rules_tips_highlight),
+                .child(Key::CollabSurfacesCollectionRulesTipsHighlight.t(ecx.locale)),
         )
-        .when(!tips_copy.collection_rules_tips_suffix.is_empty(), |row| {
-            row.child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(tips_copy.collection_rules_tips_suffix),
-            )
-        });
+        .when(
+            !Key::CollabSurfacesCollectionRulesTipsSuffix
+                .t(ecx.locale)
+                .is_empty(),
+            |row| {
+                row.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(Key::CollabSurfacesCollectionRulesTipsSuffix.t(ecx.locale)),
+                )
+            },
+        );
     let left = div()
         .flex()
         .flex_1()
@@ -149,7 +154,7 @@ pub(super) fn render(
                 .child(
                     button_with_fill(
                         "desktop.collection_editor.preview",
-                        ecx.t.preview,
+                        Key::ShellWorkbenchPreview.t(ecx.locale),
                         palette,
                         true,
                         None,
@@ -168,7 +173,7 @@ pub(super) fn render(
                 .child(
                     button(
                         "desktop.collection_editor.reset",
-                        ecx.t.reset,
+                        Key::ShellWorkbenchReset.t(ecx.locale),
                         palette,
                         true,
                     )
@@ -203,7 +208,7 @@ pub(super) fn render(
 /// `Selected <n>, filtered <m>`.
 fn count_tips(selected: usize, filtered: usize, ecx: &EditorCx) -> impl IntoElement {
     let palette = ecx.palette;
-    let summary = crate::i18n::selected_filtered_counts(ecx.locale, selected, filtered);
+    let summary = affine_i18n::shell_selection_filtered_counts(ecx.locale, &selected, &filtered);
     div()
         .snapshot(
             "desktop.collection_editor.count",
@@ -254,7 +259,7 @@ fn allow_list(editor: &CollectionEditor, store: &DesktopDocStore, ecx: &EditorCx
             .child(
                 div()
                     .text_color(palette.text_secondary)
-                    .child(ecx.t.selected_docs),
+                    .child(Key::ShellWorkbenchSelectedDocs.t(ecx.locale)),
             )
             .on_click(move |_, _, app| {
                 toggle.edit(app, |editor| editor.include_open = !editor.include_open)
@@ -273,7 +278,7 @@ fn allow_list(editor: &CollectionEditor, store: &DesktopDocStore, ecx: &EditorCx
         let title = entry
             .map(|entry| entry.meta.title.clone())
             .filter(|title| !title.is_empty())
-            .unwrap_or_else(|| ecx.t.untitled.into());
+            .unwrap_or_else(|| Key::ShellWorkbenchUntitled.t(ecx.locale).into());
         let remove = ecx.clone();
         let removed = id.clone();
         chips = chips.child(
@@ -312,13 +317,17 @@ fn allow_list(editor: &CollectionEditor, store: &DesktopDocStore, ecx: &EditorCx
                                 .flex_shrink(0.0)
                                 .text_color(palette.text_secondary),
                         )
-                        .child(div().flex_shrink(0.0).child(ecx.t.doc_label))
+                        .child(
+                            div()
+                                .flex_shrink(0.0)
+                                .child(Key::ShellWorkbenchDocLabel.t(ecx.locale)),
+                        )
                         .child(
                             div()
                                 .flex_shrink(0.0)
                                 .px(px(8.0))
                                 .text_color(palette.text_secondary)
-                                .child(ecx.t.is_label),
+                                .child(Key::ShellWorkbenchIsLabel.t(ecx.locale)),
                         )
                         .child(
                             div()
@@ -386,7 +395,7 @@ fn preview(
                     &entry.meta,
                     custom_icon.as_ref(),
                     None,
-                    ecx.t.untitled,
+                    Key::ShellWorkbenchUntitled.t(ecx.locale),
                     palette,
                     ecx.theme,
                 )
@@ -419,7 +428,7 @@ fn preview(
                     .text_size(px(14.0))
                     .line_height(px(22.0))
                     .text_color(palette.text_secondary)
-                    .child(ecx.t.selected_docs)
+                    .child(Key::ShellWorkbenchSelectedDocs.t(ecx.locale))
                     .into_any_element();
             }
             if !filtered.is_empty() {
@@ -431,14 +440,14 @@ fn preview(
                 .child(if no_rules {
                     empty_state(
                         "desktop.collection_editor.preview.no_rules",
-                        crate::i18n::no_rules_label(ecx.locale),
+                        Key::ShellLabelsNoRules.t(ecx.locale),
                         None,
                         palette,
                     )
                 } else {
                     empty_state(
                         "desktop.collection_editor.preview.no_results",
-                        ecx.t.no_results,
+                        Key::ShellWorkbenchNoResults.t(ecx.locale),
                         None,
                         palette,
                     )

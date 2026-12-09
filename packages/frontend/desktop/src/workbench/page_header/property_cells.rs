@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use affine_i18n::Key;
 use affine_store::{directory::DocMode, workspace_db::WorkspaceDbTableName};
 use serde_json::json;
 use ui::{
@@ -73,8 +74,11 @@ impl<'a> Table<'a> {
                 .child(self.text_or_empty(text))
                 .into_any_element(),
             RowValue::Author(author) => {
-                let cell = hoverable(cell)
-                    .snapshot_text(author.clone().unwrap_or_else(|| self.copy.no_record.into()));
+                let cell = hoverable(cell).snapshot_text(
+                    author
+                        .clone()
+                        .unwrap_or_else(|| Key::DocPageHeaderNoRecord.t(self.locale).into()),
+                );
                 match author {
                     Some(author) => cell
                         .child(
@@ -86,7 +90,7 @@ impl<'a> Table<'a> {
                         .child(self.text_or_empty(author)),
                     None => cell
                         .text_color(self.text_tertiary)
-                        .child(self.copy.no_record),
+                        .child(Key::DocPageHeaderNoRecord.t(self.locale)),
                 }
                 .into_any_element()
             }
@@ -167,10 +171,14 @@ impl<'a> Table<'a> {
                         row,
                         "docPrimaryMode",
                         [
-                            option("prop.doc_mode.page", self.copy.page, DocMode::Page),
+                            option(
+                                "prop.doc_mode.page",
+                                Key::DocPageHeaderPage.t(self.locale),
+                                DocMode::Page,
+                            ),
                             option(
                                 "prop.doc_mode.edgeless",
-                                self.copy.edgeless,
+                                Key::DocPageHeaderEdgeless.t(self.locale),
                                 DocMode::Edgeless,
                             ),
                         ],
@@ -204,10 +212,14 @@ impl<'a> Table<'a> {
                         [
                             option(
                                 "prop.width.standard",
-                                self.copy.standard_width,
+                                Key::DocPageHeaderStandardWidth.t(self.locale),
                                 PageWidth::Standard,
                             ),
-                            option("prop.width.full", self.copy.full_width, PageWidth::Full),
+                            option(
+                                "prop.width.full",
+                                Key::DocPageHeaderFullWidth.t(self.locale),
+                                PageWidth::Full,
+                            ),
                         ],
                     ))
                     .into_any_element()
@@ -218,7 +230,9 @@ impl<'a> Table<'a> {
     fn text_or_empty(&self, text: &SharedString) -> Div {
         let value = div().flex_1().min_w_0();
         if text.is_empty() {
-            value.text_color(self.text_tertiary).child(self.copy.empty)
+            value
+                .text_color(self.text_tertiary)
+                .child(Key::DocPageHeaderEmpty.t(self.locale))
         } else {
             value.child(text.clone())
         }
@@ -277,7 +291,7 @@ impl<'a> Table<'a> {
             // The click goes on to the value cell, which opens the picker.
             tags.push(
                 self.part("add_tag")
-                    .snapshot_text(self.copy.add_tag_pill)
+                    .snapshot_text(Key::DocPageHeaderAddTagPill.t(self.locale))
                     .flex_shrink(0.0)
                     .flex()
                     .items_center()
@@ -289,7 +303,7 @@ impl<'a> Table<'a> {
                     .px(px(6.0))
                     .rounded(px(4.0))
                     .text_color(self.text_tertiary)
-                    .child(self.copy.add_tag_pill)
+                    .child(Key::DocPageHeaderAddTagPill.t(self.locale))
                     .into_any_element(),
             );
         } else if tags.is_empty() {

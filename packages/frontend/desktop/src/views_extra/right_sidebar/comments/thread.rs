@@ -3,16 +3,17 @@ use std::rc::Rc;
 use affine_client::remote::{
     Comment, CommentDraftTarget, CommentEntry, comment_plain_text, comment_quote, comment_text,
 };
+use affine_i18n::Key;
 use ui::{
     Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
 };
+use ui_i18n::Locale;
 
 use super::{ROOT, authored_by, button, display_time};
 use crate::{
     DesktopFlexExt as _, DesktopPalette, DesktopShellView,
     cloud::comments::{CommentAction, Composer},
-    i18n::CommentsNotificationsStrings,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -25,7 +26,7 @@ pub(super) fn thread(
     pending_delete: Option<&(String, Option<String>)>,
     delete_focus: &FocusHandle,
     shell: &Entity<DesktopShellView>,
-    t: &'static CommentsNotificationsStrings,
+    locale: Locale,
     palette: DesktopPalette,
 ) -> impl IntoElement {
     let thread_id = &comment.entry.id;
@@ -78,7 +79,7 @@ pub(super) fn thread(
         pending_delete,
         delete_focus,
         shell,
-        t,
+        locale,
         palette,
     ));
     for reply in comment
@@ -99,7 +100,7 @@ pub(super) fn thread(
                     pending_delete,
                     delete_focus,
                     shell,
-                    t,
+                    locale,
                     palette,
                 )),
         );
@@ -116,7 +117,7 @@ pub(super) fn thread(
                 .child(
                     button(
                         ("desktop.comments.reply", thread_key),
-                        t.reply,
+                        Key::CollabDiscussionReply.t(locale),
                         palette,
                         !resolved,
                     )
@@ -137,7 +138,11 @@ pub(super) fn thread(
                 .child(
                     button(
                         ("desktop.comments.resolve", thread_key),
-                        if resolved { t.unresolve } else { t.resolve },
+                        if resolved {
+                            Key::CollabDiscussionUnresolve.t(locale)
+                        } else {
+                            Key::CollabDiscussionResolve.t(locale)
+                        },
                         palette,
                         true,
                     )
@@ -169,13 +174,15 @@ fn entry(
     pending_delete: Option<&(String, Option<String>)>,
     delete_focus: &FocusHandle,
     shell: &Entity<DesktopShellView>,
-    t: &'static CommentsNotificationsStrings,
+    locale: Locale,
     palette: DesktopPalette,
 ) -> impl IntoElement {
     let author = entry.author.as_ref();
     let entry_key = ui::hash(&(&entry.id, parent));
     let name = author
-        .map_or(t.unknown_user, |user| user.name.as_str())
+        .map_or(Key::CollabDiscussionUnknownUser.t(locale), |user| {
+            user.name.as_str()
+        })
         .to_owned();
     let time = display_time(Some(entry.created_at_ms));
     let metadata = div()
@@ -247,12 +254,12 @@ fn entry(
                         div()
                             .text_size(px(12.0))
                             .text_color(palette.text_secondary)
-                            .child(t.delete_confirm_prompt),
+                            .child(Key::CollabDiscussionDeleteConfirmPrompt.t(locale)),
                     )
                     .child(
                         button(
                             ("desktop.comments.delete.confirm", entry_key),
-                            t.delete,
+                            Key::CollabDiscussionDelete.t(locale),
                             palette,
                             true,
                         )
@@ -271,7 +278,7 @@ fn entry(
                     .child(
                         button(
                             ("desktop.comments.delete.cancel", entry_key),
-                            t.cancel,
+                            Key::CollabDiscussionCancel.t(locale),
                             palette,
                             true,
                         )
@@ -303,38 +310,43 @@ fn entry(
                         let edit_parent = parent_id.clone();
                         let edit_shell = shell.clone();
                         actions.child(
-                            button(("desktop.comments.edit", entry_key), t.edit, palette, true)
-                                .snapshot(
-                                    ui::snap_id!("desktop.comments.edit.{}", entry.id),
-                                    Some(ROOT),
-                                )
-                                .on_click(move |_, _, app| {
-                                    edit_shell.update(app, |shell, cx| {
-                                        let parent_ref = edit_parent.as_deref();
-                                        if let Some(original) = shell
-                                            .cloud
-                                            .comments
-                                            .rows
-                                            .entry(&edit_id, parent_ref)
-                                            .map(|entry| entry.content.clone())
-                                        {
-                                            shell.open_comment_composer(
-                                                Composer::Edit {
-                                                    id: edit_id.as_ref().to_owned(),
-                                                    parent: parent_ref.map(str::to_owned),
-                                                    original,
-                                                },
-                                                cx,
-                                            );
-                                        }
-                                    })
-                                }),
+                            button(
+                                ("desktop.comments.edit", entry_key),
+                                Key::CollabDiscussionEdit.t(locale),
+                                palette,
+                                true,
+                            )
+                            .snapshot(
+                                ui::snap_id!("desktop.comments.edit.{}", entry.id),
+                                Some(ROOT),
+                            )
+                            .on_click(move |_, _, app| {
+                                edit_shell.update(app, |shell, cx| {
+                                    let parent_ref = edit_parent.as_deref();
+                                    if let Some(original) = shell
+                                        .cloud
+                                        .comments
+                                        .rows
+                                        .entry(&edit_id, parent_ref)
+                                        .map(|entry| entry.content.clone())
+                                    {
+                                        shell.open_comment_composer(
+                                            Composer::Edit {
+                                                id: edit_id.as_ref().to_owned(),
+                                                parent: parent_ref.map(str::to_owned),
+                                                original,
+                                            },
+                                            cx,
+                                        );
+                                    }
+                                })
+                            }),
                         )
                     })
                     .child(
                         button(
                             ("desktop.comments.delete", entry_key),
-                            t.delete,
+                            Key::CollabDiscussionDelete.t(locale),
                             palette,
                             true,
                         )

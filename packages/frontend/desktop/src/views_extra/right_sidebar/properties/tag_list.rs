@@ -1,6 +1,7 @@
 //! The attached tags of the `Tags` row. The `Info` tab and the `Page information` dialog show
 //! them as the page header does, in one `TagsInlineEditor` style: 22 px pills that wrap.
 
+use affine_i18n::Key;
 use ui::{
     App, Div, Entity, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled,
     Window, div, prelude::FluentBuilder as _, px, svg,
@@ -107,7 +108,7 @@ impl Properties {
         if writable {
             tags.child(self.add_tag_button(picker, scroll, window, app))
         } else if entry.meta.tags.is_empty() {
-            let empty = crate::i18n::page_header(&shell.state.display_language).empty;
+            let empty = Key::DocPageHeaderEmpty.t(shell.state.locale());
             tags.child(
                 div()
                     .snapshot(ui::snap_id!("{prefix}.tag.empty"), parent_snapshot)

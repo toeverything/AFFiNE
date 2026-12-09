@@ -1,24 +1,25 @@
 //! Audited keyboard shortcuts reference matching active desktop and editor bindings.
 
+use affine_i18n::Key;
 use ui::{Div, ParentElement, SharedString, Styled, div, px};
+use ui_i18n::Locale;
 
-use super::{controls::section, i18n::SettingsStrings};
+use super::controls::section;
 use crate::{DesktopFlexExt, DesktopPalette};
 
 #[derive(Clone, Copy)]
 pub(super) enum ShortcutLabel {
-    Text(fn(&SettingsStrings) -> &'static str),
+    Text(Key),
     Heading(&'static str),
 }
 
 impl ShortcutLabel {
-    pub(super) fn text(self, strings: &SettingsStrings) -> SharedString {
+    pub(super) fn text(self, locale: Locale) -> SharedString {
         match self {
-            Self::Text(get) => SharedString::new_static(get(strings)),
-            Self::Heading(number) => strings
-                .shortcut_heading_template
-                .replace("{{number}}", number)
-                .into(),
+            Self::Text(key) => SharedString::new_static(key.t(locale)),
+            Self::Heading(number) => {
+                affine_i18n::settings_general_shortcut_heading_template(locale, &number).into()
+            }
         }
     }
 }
@@ -30,108 +31,120 @@ macro_rules! shortcut_key {
         shortcut_key!($label, $key, $key)
     };
     ($label:ident, $mac:literal, $other:literal) => {
-        (ShortcutLabel::Text(|t| t.$label), $mac, $other)
+        (ShortcutLabel::Text(Key::$label), $mac, $other)
     };
 }
 
 static GENERAL_SHORTCUTS: &[Shortcut] = &[
-    shortcut_key!(cancel, "ESC"),
-    shortcut_key!(shortcut_quick_search, "⌘K", "Ctrl+K"),
-    shortcut_key!(shortcut_new_page, "⌘N", "Ctrl+N"),
-    shortcut_key!(shortcut_settings, "⌘,", "Ctrl+,"),
-    shortcut_key!(shortcut_toggle_sidebar, "⌘/", "Ctrl+/"),
-    shortcut_key!(shortcut_go_back, "⌘[", "Ctrl+["),
-    shortcut_key!(shortcut_go_forward, "⌘]", "Ctrl+]"),
-    shortcut_key!(shortcut_copy_private_link, "⌘⇧C", "Ctrl+Shift+C"),
+    shortcut_key!(SettingsGeneralCancel, "ESC"),
+    shortcut_key!(SettingsGeneralShortcutQuickSearch, "⌘K", "Ctrl+K"),
+    shortcut_key!(SettingsGeneralShortcutNewPage, "⌘N", "Ctrl+N"),
+    shortcut_key!(SettingsGeneralShortcutSettings, "⌘,", "Ctrl+,"),
+    shortcut_key!(SettingsGeneralShortcutToggleSidebar, "⌘/", "Ctrl+/"),
+    shortcut_key!(SettingsGeneralShortcutGoBack, "⌘[", "Ctrl+["),
+    shortcut_key!(SettingsGeneralShortcutGoForward, "⌘]", "Ctrl+]"),
+    shortcut_key!(
+        SettingsGeneralShortcutCopyPrivateLink,
+        "⌘⇧C",
+        "Ctrl+Shift+C"
+    ),
     #[cfg(not(target_arch = "wasm32"))]
-    shortcut_key!(shortcut_new_tab, "⌘T", "Ctrl+T"),
+    shortcut_key!(SettingsGeneralShortcutNewTab, "⌘T", "Ctrl+T"),
     #[cfg(not(target_arch = "wasm32"))]
-    shortcut_key!(shortcut_new_window, "⌘⇧N", "Ctrl+Shift+N"),
+    shortcut_key!(SettingsGeneralShortcutNewWindow, "⌘⇧N", "Ctrl+Shift+N"),
     #[cfg(not(target_arch = "wasm32"))]
-    shortcut_key!(shortcut_close_view, "⌘W", "Ctrl+W"),
+    shortcut_key!(SettingsGeneralShortcutCloseView, "⌘W", "Ctrl+W"),
     #[cfg(not(target_arch = "wasm32"))]
-    shortcut_key!(shortcut_reopen_closed_tab, "⌘⇧T", "Ctrl+Shift+T"),
+    shortcut_key!(
+        SettingsGeneralShortcutReopenClosedTab,
+        "⌘⇧T",
+        "Ctrl+Shift+T"
+    ),
     #[cfg(not(target_arch = "wasm32"))]
-    shortcut_key!(shortcut_next_tab, "⌃Tab / ⌘⌥]", "Ctrl+Tab"),
+    shortcut_key!(SettingsGeneralShortcutNextTab, "⌃Tab / ⌘⌥]", "Ctrl+Tab"),
     #[cfg(not(target_arch = "wasm32"))]
-    shortcut_key!(shortcut_previous_tab, "⌃⇧Tab / ⌘⌥[", "Ctrl+Shift+Tab"),
+    shortcut_key!(
+        SettingsGeneralShortcutPreviousTab,
+        "⌃⇧Tab / ⌘⌥[",
+        "Ctrl+Shift+Tab"
+    ),
     #[cfg(not(target_arch = "wasm32"))]
-    shortcut_key!(shortcut_switch_to_tab, "⌘1–9", "Ctrl+1–9"),
+    shortcut_key!(SettingsGeneralShortcutSwitchToTab, "⌘1–9", "Ctrl+1–9"),
 ];
 
 static PAGE_SHORTCUTS: &[Shortcut] = &[
-    shortcut_key!(shortcut_select_all, "⌘A", "Ctrl+A"),
-    shortcut_key!(shortcut_undo, "⌘Z", "Ctrl+Z"),
-    shortcut_key!(shortcut_redo, "⌘⇧Z", "Ctrl+Y"),
-    shortcut_key!(shortcut_find, "⌘F", "Ctrl+F"),
-    shortcut_key!(shortcut_replace, "⌘⌥F", "Ctrl+H"),
-    shortcut_key!(shortcut_bold, "⌘B", "Ctrl+B"),
-    shortcut_key!(shortcut_italic, "⌘I", "Ctrl+I"),
-    shortcut_key!(shortcut_underline, "⌘U", "Ctrl+U"),
-    shortcut_key!(shortcut_strikethrough, "⌘⇧S", "Ctrl+Shift+S"),
-    shortcut_key!(shortcut_inline_code, "⌘E", "Ctrl+E"),
-    shortcut_key!(shortcut_code_block, "⌘⌥C", "Ctrl+Alt+C"),
-    shortcut_key!(shortcut_link, "⌘K", "Ctrl+K"),
-    shortcut_key!(shortcut_body_text, "⌘⌥0", "Ctrl+Shift+0"),
+    shortcut_key!(SettingsGeneralShortcutSelectAll, "⌘A", "Ctrl+A"),
+    shortcut_key!(SettingsGeneralShortcutUndo, "⌘Z", "Ctrl+Z"),
+    shortcut_key!(SettingsGeneralShortcutRedo, "⌘⇧Z", "Ctrl+Y"),
+    shortcut_key!(SettingsGeneralShortcutFind, "⌘F", "Ctrl+F"),
+    shortcut_key!(SettingsGeneralShortcutReplace, "⌘⌥F", "Ctrl+H"),
+    shortcut_key!(SettingsGeneralShortcutBold, "⌘B", "Ctrl+B"),
+    shortcut_key!(SettingsGeneralShortcutItalic, "⌘I", "Ctrl+I"),
+    shortcut_key!(SettingsGeneralShortcutUnderline, "⌘U", "Ctrl+U"),
+    shortcut_key!(SettingsGeneralShortcutStrikethrough, "⌘⇧S", "Ctrl+Shift+S"),
+    shortcut_key!(SettingsGeneralShortcutInlineCode, "⌘E", "Ctrl+E"),
+    shortcut_key!(SettingsGeneralShortcutCodeBlock, "⌘⌥C", "Ctrl+Alt+C"),
+    shortcut_key!(SettingsGeneralShortcutLink, "⌘K", "Ctrl+K"),
+    shortcut_key!(SettingsGeneralShortcutBodyText, "⌘⌥0", "Ctrl+Shift+0"),
     (ShortcutLabel::Heading("1"), "⌘⌥1", "Ctrl+Shift+1"),
     (ShortcutLabel::Heading("2"), "⌘⌥2", "Ctrl+Shift+2"),
     (ShortcutLabel::Heading("3"), "⌘⌥3", "Ctrl+Shift+3"),
     (ShortcutLabel::Heading("4"), "⌘⌥4", "Ctrl+Shift+4"),
     (ShortcutLabel::Heading("5"), "⌘⌥5", "Ctrl+Shift+5"),
     (ShortcutLabel::Heading("6"), "⌘⌥6", "Ctrl+Shift+6"),
-    shortcut_key!(shortcut_bulleted_list, "⌘⌥8", "Ctrl+Shift+8"),
-    shortcut_key!(shortcut_numbered_list, "⌘⌥9", "Ctrl+Shift+9"),
-    shortcut_key!(shortcut_divider, "⌘⌥D", "Ctrl+Shift+D"),
-    shortcut_key!(shortcut_increase_indent, "Tab"),
-    shortcut_key!(shortcut_reduce_indent, "⇧Tab", "Shift+Tab"),
-    shortcut_key!(shortcut_align_left, "⌘⇧L", "Ctrl+Shift+L"),
-    shortcut_key!(shortcut_align_center, "⌘⇧E", "Ctrl+Shift+E"),
-    shortcut_key!(shortcut_align_right, "⌘⇧R", "Ctrl+Shift+R"),
-    shortcut_key!(shortcut_move_block_up, "⌘⌥↑", "Ctrl+Alt+↑"),
-    shortcut_key!(shortcut_move_block_down, "⌘⌥↓", "Ctrl+Alt+↓"),
-    shortcut_key!(shortcut_switch_to_edgeless, "⌥S", "Alt+S"),
+    shortcut_key!(SettingsGeneralShortcutBulletedList, "⌘⌥8", "Ctrl+Shift+8"),
+    shortcut_key!(SettingsGeneralShortcutNumberedList, "⌘⌥9", "Ctrl+Shift+9"),
+    shortcut_key!(SettingsGeneralShortcutDivider, "⌘⌥D", "Ctrl+Shift+D"),
+    shortcut_key!(SettingsGeneralShortcutIncreaseIndent, "Tab"),
+    shortcut_key!(SettingsGeneralShortcutReduceIndent, "⇧Tab", "Shift+Tab"),
+    shortcut_key!(SettingsGeneralShortcutAlignLeft, "⌘⇧L", "Ctrl+Shift+L"),
+    shortcut_key!(SettingsGeneralShortcutAlignCenter, "⌘⇧E", "Ctrl+Shift+E"),
+    shortcut_key!(SettingsGeneralShortcutAlignRight, "⌘⇧R", "Ctrl+Shift+R"),
+    shortcut_key!(SettingsGeneralShortcutMoveBlockUp, "⌘⌥↑", "Ctrl+Alt+↑"),
+    shortcut_key!(SettingsGeneralShortcutMoveBlockDown, "⌘⌥↓", "Ctrl+Alt+↓"),
+    shortcut_key!(SettingsGeneralShortcutSwitchToEdgeless, "⌥S", "Alt+S"),
 ];
 
 static EDGELESS_SHORTCUTS: &[Shortcut] = &[
-    shortcut_key!(shortcut_select_all, "⌘A", "Ctrl+A"),
-    shortcut_key!(shortcut_undo, "⌘Z", "Ctrl+Z"),
-    shortcut_key!(shortcut_redo, "⌘⇧Z", "Ctrl+Y"),
-    shortcut_key!(shortcut_find, "⌘F", "Ctrl+F"),
-    shortcut_key!(shortcut_zoom_in, "⌘+", "Ctrl++"),
-    shortcut_key!(shortcut_zoom_out, "⌘-", "Ctrl+-"),
-    shortcut_key!(shortcut_zoom_100, "⌥0", "Alt+0"),
-    shortcut_key!(shortcut_zoom_fit, "⌥1", "Alt+1"),
-    shortcut_key!(shortcut_zoom_selection, "⌥2", "Alt+2"),
-    shortcut_key!(shortcut_select, "V"),
-    shortcut_key!(shortcut_text, "T"),
-    shortcut_key!(shortcut_shape, "S"),
-    shortcut_key!(shortcut_connector, "C"),
-    shortcut_key!(shortcut_pen, "P"),
-    shortcut_key!(shortcut_highlighter, "⇧P", "Shift+P"),
-    shortcut_key!(shortcut_eraser, "E"),
-    shortcut_key!(shortcut_hand, "H"),
-    shortcut_key!(shortcut_note, "N"),
-    shortcut_key!(shortcut_frame, "F"),
-    shortcut_key!(shortcut_bring_forward, "]"),
-    shortcut_key!(shortcut_send_backward, "["),
-    shortcut_key!(shortcut_switch_to_page, "⌥S", "Alt+S"),
-    shortcut_key!(shortcut_group, "⌘G", "Ctrl+G"),
-    shortcut_key!(shortcut_ungroup, "⌘⇧G", "Ctrl+Shift+G"),
+    shortcut_key!(SettingsGeneralShortcutSelectAll, "⌘A", "Ctrl+A"),
+    shortcut_key!(SettingsGeneralShortcutUndo, "⌘Z", "Ctrl+Z"),
+    shortcut_key!(SettingsGeneralShortcutRedo, "⌘⇧Z", "Ctrl+Y"),
+    shortcut_key!(SettingsGeneralShortcutFind, "⌘F", "Ctrl+F"),
+    shortcut_key!(SettingsGeneralShortcutZoomIn, "⌘+", "Ctrl++"),
+    shortcut_key!(SettingsGeneralShortcutZoomOut, "⌘-", "Ctrl+-"),
+    shortcut_key!(SettingsGeneralShortcutZoom100, "⌥0", "Alt+0"),
+    shortcut_key!(SettingsGeneralShortcutZoomFit, "⌥1", "Alt+1"),
+    shortcut_key!(SettingsGeneralShortcutZoomSelection, "⌥2", "Alt+2"),
+    shortcut_key!(SettingsGeneralShortcutSelect, "V"),
+    shortcut_key!(SettingsGeneralShortcutText, "T"),
+    shortcut_key!(SettingsGeneralShortcutShape, "S"),
+    shortcut_key!(SettingsGeneralShortcutConnector, "C"),
+    shortcut_key!(SettingsGeneralShortcutPen, "P"),
+    shortcut_key!(SettingsGeneralShortcutHighlighter, "⇧P", "Shift+P"),
+    shortcut_key!(SettingsGeneralShortcutEraser, "E"),
+    shortcut_key!(SettingsGeneralShortcutHand, "H"),
+    shortcut_key!(SettingsGeneralShortcutNote, "N"),
+    shortcut_key!(SettingsGeneralShortcutFrame, "F"),
+    shortcut_key!(SettingsGeneralShortcutBringForward, "]"),
+    shortcut_key!(SettingsGeneralShortcutSendBackward, "["),
+    shortcut_key!(SettingsGeneralShortcutSwitchToPage, "⌥S", "Alt+S"),
+    shortcut_key!(SettingsGeneralShortcutGroup, "⌘G", "Ctrl+G"),
+    shortcut_key!(SettingsGeneralShortcutUngroup, "⌘⇧G", "Ctrl+Shift+G"),
 ];
 
 static MARKDOWN_SHORTCUTS: &[Shortcut] = &[
-    shortcut_key!(shortcut_bold, "**Text**"),
-    shortcut_key!(shortcut_italic, "*Text*"),
-    shortcut_key!(shortcut_underline, "~Text~"),
-    shortcut_key!(shortcut_strikethrough, "~~Text~~"),
-    shortcut_key!(shortcut_divider, "***"),
-    shortcut_key!(shortcut_inline_code, "`Text`"),
-    shortcut_key!(shortcut_code_block, "``` Space"),
-    shortcut_key!(shortcut_inline_equation, "$$Text$$"),
-    shortcut_key!(shortcut_quote, "> Space"),
-    shortcut_key!(shortcut_bulleted_list, "- Space"),
-    shortcut_key!(shortcut_numbered_list, "1. Space"),
-    shortcut_key!(shortcut_todo_list, "[] Space"),
+    shortcut_key!(SettingsGeneralShortcutBold, "**Text**"),
+    shortcut_key!(SettingsGeneralShortcutItalic, "*Text*"),
+    shortcut_key!(SettingsGeneralShortcutUnderline, "~Text~"),
+    shortcut_key!(SettingsGeneralShortcutStrikethrough, "~~Text~~"),
+    shortcut_key!(SettingsGeneralShortcutDivider, "***"),
+    shortcut_key!(SettingsGeneralShortcutInlineCode, "`Text`"),
+    shortcut_key!(SettingsGeneralShortcutCodeBlock, "``` Space"),
+    shortcut_key!(SettingsGeneralShortcutInlineEquation, "$$Text$$"),
+    shortcut_key!(SettingsGeneralShortcutQuote, "> Space"),
+    shortcut_key!(SettingsGeneralShortcutBulletedList, "- Space"),
+    shortcut_key!(SettingsGeneralShortcutNumberedList, "1. Space"),
+    shortcut_key!(SettingsGeneralShortcutTodoList, "[] Space"),
     (ShortcutLabel::Heading("1"), "# Text", "# Text"),
     (ShortcutLabel::Heading("2"), "## Text", "## Text"),
     (ShortcutLabel::Heading("3"), "### Text", "### Text"),
@@ -140,12 +153,21 @@ static MARKDOWN_SHORTCUTS: &[Shortcut] = &[
     (ShortcutLabel::Heading("6"), "###### Text", "###### Text"),
 ];
 
-pub(super) fn shortcut_groups(t: &SettingsStrings) -> [(&'static str, &'static [Shortcut]); 4] {
+pub(super) fn shortcut_groups(locale: Locale) -> [(&'static str, &'static [Shortcut]); 4] {
     [
-        (t.editor_general_section, GENERAL_SHORTCUTS),
-        (t.mode_page, PAGE_SHORTCUTS),
-        (t.mode_edgeless, EDGELESS_SHORTCUTS),
-        (t.shortcuts_markdown_section, MARKDOWN_SHORTCUTS),
+        (
+            Key::SettingsGeneralEditorGeneralSection.t(locale),
+            GENERAL_SHORTCUTS,
+        ),
+        (Key::SettingsGeneralModePage.t(locale), PAGE_SHORTCUTS),
+        (
+            Key::SettingsGeneralModeEdgeless.t(locale),
+            EDGELESS_SHORTCUTS,
+        ),
+        (
+            Key::SettingsGeneralShortcutsMarkdownSection.t(locale),
+            MARKDOWN_SHORTCUTS,
+        ),
     ]
 }
 
@@ -166,7 +188,7 @@ fn chord_keys(mut chord: &str) -> impl Iterator<Item = &str> {
 
 pub(super) fn shortcuts(
     mac: bool,
-    t: &SettingsStrings,
+    locale: Locale,
     palette: DesktopPalette,
     mode: ui_tokens::ThemeMode,
 ) -> Vec<Div> {
@@ -185,7 +207,7 @@ pub(super) fn shortcuts(
             .line_height(px(20.0))
             .child(SharedString::from(label.to_owned()))
     };
-    shortcut_groups(t)
+    shortcut_groups(locale)
         .into_iter()
         .map(|(title, rows)| {
             let rows = rows.iter().map(|&(label, mac_chord, other_chord)| {
@@ -207,7 +229,7 @@ pub(super) fn shortcuts(
                     .justify_between()
                     .min_h(px(32.0))
                     .gap(px(8.0))
-                    .child(div().min_w_0().child(label.text(t)))
+                    .child(div().min_w_0().child(label.text(locale)))
                     .child(keys)
             });
             section(Some(title), rows, palette)
@@ -217,8 +239,9 @@ pub(super) fn shortcuts(
 
 #[cfg(test)]
 mod tests {
+    use ui_i18n::Locale;
+
     use super::{chord_keys, shortcut_groups};
-    use crate::settings_modal::i18n::strings_for;
 
     #[test]
     fn keycaps_keep_named_keys_and_literal_punctuation_together() {
@@ -235,8 +258,8 @@ mod tests {
 
     #[test]
     fn shortcuts_table_covers_four_groups_with_platform_modifiers() {
-        let en = strings_for("en");
-        let groups = shortcut_groups(en);
+        let locale = Locale::En;
+        let groups = shortcut_groups(locale);
         let titles = groups.map(|(title, _)| title);
         assert_eq!(titles, ["General", "Page", "Edgeless", "Markdown syntax"]);
 
@@ -246,7 +269,7 @@ mod tests {
                 .find(|(g, _)| *g == group)
                 .and_then(|(_, rows)| {
                     rows.iter()
-                        .find(|(text, ..)| text.text(en).as_ref() == label)
+                        .find(|(text, ..)| text.text(locale).as_ref() == label)
                 })
                 .map(|&(_, mac_chord, other_chord)| if mac { mac_chord } else { other_chord })
                 .unwrap_or_else(|| panic!("missing {group}/{label}"))
@@ -292,7 +315,7 @@ mod tests {
         assert_eq!(find(true, "Markdown syntax", "Inline equation"), "$$Text$$");
 
         // Check each group title and shortcut label in zh-Hans.
-        let zh = strings_for("zh-Hans");
+        let zh = Locale::ZhHans;
         let zh_groups = shortcut_groups(zh);
         let zh_titles = zh_groups.map(|(title, _)| title);
         assert_eq!(zh_titles, ["通用", "页面", "无界画布", "Markdown 语法"]);
@@ -300,7 +323,7 @@ mod tests {
             assert_ne!(zh_title, en_title);
             assert_eq!(zh_rows.len(), en_rows.len());
             for (&(en_label, ..), &(zh_label, ..)) in en_rows.iter().zip(zh_rows.iter()) {
-                let en_label = en_label.text(en);
+                let en_label = en_label.text(locale);
                 let zh_label = zh_label.text(zh);
                 assert_ne!(
                     zh_label, en_label,

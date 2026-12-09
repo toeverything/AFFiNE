@@ -1,3 +1,4 @@
+use affine_i18n::Key;
 use ui::{
     App, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px, svg,
@@ -7,7 +8,6 @@ use ui_tokens::icons;
 use super::{PaneLocation, TrashPrompt};
 use crate::{
     DesktopPalette,
-    i18n::shell_menu,
     motion::anchored_overlay::{OverlayPlacement, TriggerBounds},
     sidebar::popover::{measure_trigger, menu_popover},
     sidebar_tree::nav_row,
@@ -24,7 +24,7 @@ pub(super) fn conflict_menu(
     app: &mut App,
 ) -> impl IntoElement + use<> {
     let view = shell.read(app);
-    let labels = shell_menu(&view.state.display_language).journal;
+    let locale = view.state.locale();
     let theme = view.state.theme;
     let writable = view.can_edit_doc(id);
     let menu = window.use_keyed_state(location.tab_key("journal-conflict-menu"), app, |_, _| {
@@ -92,14 +92,14 @@ pub(super) fn conflict_menu(
                 (
                     false,
                     "remove_mark",
-                    labels.remove_journal,
+                    Key::ShellJournalRemoveJournal.t(locale),
                     icons::TODAY,
                     ui::snap_id!("desktop.inspector.journal.conflict.remove_mark.{id}"),
                 ),
                 (
                     true,
                     "trash",
-                    labels.trash,
+                    Key::ShellJournalTrash.t(locale),
                     icons::DELETE,
                     ui::snap_id!("desktop.inspector.journal.conflict.trash.{id}"),
                 ),

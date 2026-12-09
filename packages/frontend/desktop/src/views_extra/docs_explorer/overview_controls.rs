@@ -1,10 +1,12 @@
 use std::rc::Rc;
 
+use affine_i18n::Key;
 use ui::{
     AnyElement, App, AppContext as _, Div, Entity, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
     div, prelude::FluentBuilder as _, px,
 };
+use ui_i18n::Locale;
 use ui_tokens::{ThemeMode, icons};
 
 use super::{
@@ -18,7 +20,6 @@ use crate::{
     DesktopFlexExt as _, DesktopPalette,
     confirm_modal::{ConfirmAction, float_confirm},
     doc_store::DesktopDocStore,
-    i18n::{self, Locale, WorkbenchStrings},
     split_view::DesktopRoute,
     views_extra::{button, button_with_fill, register_explorer_modal, selection_icon},
     widgets::{
@@ -46,7 +47,7 @@ pub(super) fn table_header(
     rows: &Rc<[OverviewRow]>,
     (selecting, count): (bool, usize),
     palette: DesktopPalette,
-    t: &WorkbenchStrings,
+    locale: Locale,
     writable: bool,
     app: &App,
 ) -> Div {
@@ -106,7 +107,7 @@ pub(super) fn table_header(
                 }),
         )
         .child(
-            button(sort_id, t.title, palette, true)
+            button(sort_id, Key::ShellWorkbenchTitle.t(locale), palette, true)
                 .snapshot(sort_id, Some(ROOT))
                 .gap(px(4.))
                 .children(sort.map(|asc| {
@@ -134,7 +135,7 @@ pub(super) fn render_popup(
     app: &App,
 ) -> AnyElement {
     let language = &controls.shell.read(app).state.display_language;
-    let t = i18n::workbench(language);
+    let locale = Locale::parse(language);
     let mut menu = menu_surface("desktop.explorer.overview.menu", theme, palette);
     match &popup.menu {
         Menu::Tag => {
@@ -182,9 +183,17 @@ pub(super) fn render_popup(
                 ),
             );
             let (favorite_label, favorite_icon, favorite_color) = if favorite {
-                (t.remove_from_favourites, icons::FAVORITED, palette.accent)
+                (
+                    Key::ShellWorkbenchRemoveFromFavourites.t(locale),
+                    icons::FAVORITED,
+                    palette.accent,
+                )
             } else {
-                (t.add_to_favourites, icons::FAVORITE, palette.text_secondary)
+                (
+                    Key::ShellWorkbenchAddToFavourites.t(locale),
+                    icons::FAVORITE,
+                    palette.text_secondary,
+                )
             };
             let entry = |key: &'static str,
                          label: &'static str,
@@ -235,7 +244,7 @@ pub(super) fn render_popup(
                                 id,
                                 palette,
                             )
-                            .snapshot_text(t.collection_new_page)
+                            .snapshot_text(Key::ShellWorkbenchCollectionNewPage.t(locale))
                             .h(px(28.))
                             .w_full()
                             .px(px(8.))
@@ -246,12 +255,17 @@ pub(super) fn render_popup(
                             .gap(px(8.))
                             .text_size(px(13.))
                             .text_color(palette.text_primary)
-                            .child(div().min_w_0().truncate().child(t.collection_new_page)),
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(Key::ShellWorkbenchCollectionNewPage.t(locale)),
+                            ),
                         )
                     })
                     .child(entry(
                         "desktop.explorer.overview.menu.tab",
-                        t.open_in_new_tab,
+                        Key::ShellWorkbenchOpenInNewTab.t(locale),
                         icons::OPEN_IN_NEW,
                         palette.text_secondary,
                         true,
@@ -260,7 +274,7 @@ pub(super) fn render_popup(
                     .when(split, |menu| {
                         menu.child(entry(
                             "desktop.explorer.overview.menu.split",
-                            t.open_in_split_view,
+                            Key::ShellWorkbenchOpenInSplitView.t(locale),
                             icons::SPLIT_VIEW,
                             palette.text_secondary,
                             true,
@@ -270,7 +284,7 @@ pub(super) fn render_popup(
                 })
                 .child(entry(
                     "desktop.explorer.overview.menu.delete",
-                    t.delete,
+                    Key::ShellWorkbenchDelete.t(locale),
                     icons::DELETE,
                     palette.text_secondary,
                     writable,
@@ -316,11 +330,10 @@ pub(super) fn overview_selection_bar(
                 .border_color(palette.border)
                 .bg(palette.bg_elevated)
                 .occlude()
-                .child(
-                    div()
-                        .px(px(6.))
-                        .child(i18n::n_selected(Locale::parse(language), count)),
-                )
+                .child(div().px(px(6.)).child(affine_i18n::shell_selection_count(
+                    Locale::parse(language),
+                    &count,
+                )))
                 .child(
                     icon_button(close, icons::CLOSE, palette, true)
                         .snapshot(close, Some(ROOT))
@@ -403,9 +416,9 @@ pub(super) fn begin_name(
     let state = controls.state.clone();
     let language = &shell.state.display_language;
     let placeholder = if collections {
-        i18n::filters(language).collection_name_placeholder
+        Key::ShellFilterCollectionNamePlaceholder.t(Locale::parse(language))
     } else {
-        i18n::tag_singular(Locale::parse(language))
+        Key::ShellLabelsTagSingular.t(Locale::parse(language))
     };
     let weak = state.downgrade();
     let field = app.new(|cx| {
@@ -528,7 +541,7 @@ pub(super) fn name_fields(
     palette: DesktopPalette,
     theme: ThemeMode,
     writable: bool,
-    t: &WorkbenchStrings,
+    locale: Locale,
     app: &App,
 ) -> Stateful<Div> {
     let tags = controls.destination(app) == Destination::Tags;
@@ -619,20 +632,25 @@ pub(super) fn name_fields(
                 .child(editor.field.clone()),
         )
         .child(
-            button("desktop.explorer.overview.cancel", t.cancel, palette, true)
-                .snapshot("desktop.explorer.overview.cancel", Some(ROOT))
-                .when_some(editor.modal_focus.as_ref(), |button, focus| {
-                    button.track_focus(&focus.cancel)
-                })
-                .on_click(move |_, window, app| close_editor(&cancel, window, app)),
+            button(
+                "desktop.explorer.overview.cancel",
+                Key::ShellWorkbenchCancel.t(locale),
+                palette,
+                true,
+            )
+            .snapshot("desktop.explorer.overview.cancel", Some(ROOT))
+            .when_some(editor.modal_focus.as_ref(), |button, focus| {
+                button.track_focus(&focus.cancel)
+            })
+            .on_click(move |_, window, app| close_editor(&cancel, window, app)),
         )
         .child(
             button_with_fill(
                 "desktop.explorer.overview.save",
                 if tags && editor.id.is_none() {
-                    t.create
+                    Key::ShellWorkbenchCreate.t(locale)
                 } else {
-                    t.save
+                    Key::ShellWorkbenchSave.t(locale)
                 },
                 palette,
                 valid,
@@ -666,11 +684,11 @@ pub(super) fn collection_prompt(
         2
     };
     let language = &controls.shell.read(app).state.display_language;
-    let t = i18n::workbench(language);
+    let locale = Locale::parse(language);
     let title = if editor.id.is_some() {
-        t.rename
+        Key::ShellWorkbenchRename.t(locale)
     } else {
-        i18n::filters(language).save_as_new_collection
+        Key::ShellFilterSaveAsNewCollection.t(locale)
     };
     let viewport = window.viewport_size();
     let close = controls.clone();
@@ -696,7 +714,7 @@ pub(super) fn collection_prompt(
                 .child(title),
         )
         .child(name_fields(
-            controls, editor, palette, theme, writable, t, app,
+            controls, editor, palette, theme, writable, locale, app,
         ));
     let cancel = dismiss.clone();
     let layer = div()

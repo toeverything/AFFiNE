@@ -1,5 +1,6 @@
 //! Bottom `<JournalTemplateSetting />` selector for the Right Sidebar `Journal` tab.
 
+use affine_i18n::Key;
 use ui::{
     App, Div, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement, ParentElement,
     SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled, Window, div,
@@ -10,7 +11,6 @@ use ui_tokens::icons;
 use super::PaneLocation;
 use crate::{
     DesktopFlexExt, DesktopPalette,
-    i18n::{page_header, shell_menu},
     motion::anchored_overlay::{OverlayPlacement, TriggerBounds},
     sidebar::{
         popover::{measure_trigger, menu_popover},
@@ -47,16 +47,15 @@ pub(super) fn render_journal_template_setting(
     let view = shell.read(app);
     let store = &view.state.store;
     let writable = !view.is_workspace_readonly();
-    let copy = page_header(&view.state.display_language);
-    let menu_copy = shell_menu(&view.state.display_language);
+    let locale = view.state.locale();
     let settings = store.template_settings();
     let tpl_id = settings.journal_template_id.clone();
     let tpl_entry = tpl_id.as_deref().and_then(|id| store.get_doc(id));
     let is_deleted = tpl_entry.is_some_and(|e| e.meta.trashed);
     let label: SharedString = match tpl_entry {
         Some(entry) if !entry.meta.title.trim().is_empty() => entry.meta.title.clone().into(),
-        Some(_) => SharedString::new_static(copy.untitled),
-        None => SharedString::new_static(menu_copy.journal_template),
+        Some(_) => SharedString::new_static(Key::DocPageHeaderUntitled.t(locale)),
+        None => SharedString::new_static(Key::ShellMenuJournalTemplate.t(locale)),
     };
 
     let toggle = menu_state.clone();
@@ -117,8 +116,8 @@ pub(super) fn render_journal_template_setting(
                     ui::snap_id!("desktop.inspector.journal.template.deleted"),
                     None,
                 )
-                .snapshot_text(menu_copy.deleted)
-                .child(menu_copy.deleted),
+                .snapshot_text(Key::ShellMenuDeleted.t(locale))
+                .child(Key::ShellMenuDeleted.t(locale)),
         );
     }
 
@@ -179,14 +178,14 @@ pub(super) fn render_journal_template_setting(
                     .py(px(6.0))
                     .text_size(px(12.0))
                     .text_color(palette.text_muted)
-                    .child(menu_copy.no_templates),
+                    .child(Key::ShellMenuNoTemplates.t(locale)),
             );
         } else {
             for tpl in templates {
                 let candidate_id = tpl.id.clone();
                 let selected = tpl_id.as_deref() == Some(candidate_id.as_str());
                 let title: SharedString = if tpl.title.trim().is_empty() {
-                    SharedString::new_static(copy.untitled)
+                    SharedString::new_static(Key::DocPageHeaderUntitled.t(locale))
                 } else {
                     tpl.title.clone().into()
                 };
@@ -249,7 +248,7 @@ pub(super) fn render_journal_template_setting(
         if tpl_id.is_some() {
             let shell = shell.downgrade();
             let menu_state = menu_state.clone();
-            let delete_label = crate::i18n::workbench(&view.state.display_language).delete;
+            let delete_label = Key::ShellWorkbenchDelete.t(locale);
             menu = menu.child(menu_divider(palette).w_full()).child(
                 apply_menu_row_hover(
                     div()

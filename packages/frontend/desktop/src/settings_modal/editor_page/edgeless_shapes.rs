@@ -1,5 +1,6 @@
 //! Shapes (5 presets) and Connector default property groups for the Edgeless settings section.
 
+use affine_i18n::Key;
 use blocksuite_editor::edgeless::{
     EdgelessColor, EdgelessDefaults, ShapePreset,
     defaults::{ConnectorProps, LineWidth, PointStyle, ShapeStyle, StrokeStyle},
@@ -7,6 +8,7 @@ use blocksuite_editor::edgeless::{
 };
 use blocksuite_playground_doc::read::ConnectorMode;
 use ui::{App, Div, Entity, WeakEntity, Window};
+use ui_i18n::Locale;
 use ui_tokens::ThemeMode;
 
 use super::{
@@ -18,7 +20,6 @@ use super::{
         text_align_opts,
     },
     edgeless_dropdown::{color_dropdown, dropdown_select},
-    edgeless_i18n::EdgelessStrings,
     edgeless_preview::{connector_preview, shape_preview},
     update_editor_setting,
 };
@@ -32,7 +33,7 @@ fn active_shape_state(window: &mut Window, app: &mut App) -> Entity<ShapePreset>
 fn shape_preset_tabs(
     active: ShapePreset,
     state: &Entity<ShapePreset>,
-    t: &EdgelessStrings,
+    locale: Locale,
     mode: ThemeMode,
     palette: DesktopPalette,
     anchor: &CardFocusAnchor,
@@ -41,11 +42,31 @@ fn shape_preset_tabs(
     app: &mut App,
 ) -> Div {
     let presets = [
-        ("rect", t.shape_names[0], ShapePreset::Rect),
-        ("ellipse", t.shape_names[1], ShapePreset::Ellipse),
-        ("diamond", t.shape_names[2], ShapePreset::Diamond),
-        ("triangle", t.shape_names[3], ShapePreset::Triangle),
-        ("rounded_rect", t.shape_names[4], ShapePreset::RoundedRect),
+        (
+            "rect",
+            Key::SettingsEdgelessShapeNamesSquare.t(locale),
+            ShapePreset::Rect,
+        ),
+        (
+            "ellipse",
+            Key::SettingsEdgelessShapeNamesEllipse.t(locale),
+            ShapePreset::Ellipse,
+        ),
+        (
+            "diamond",
+            Key::SettingsEdgelessShapeNamesDiamond.t(locale),
+            ShapePreset::Diamond,
+        ),
+        (
+            "triangle",
+            Key::SettingsEdgelessShapeNamesTriangle.t(locale),
+            ShapePreset::Triangle,
+        ),
+        (
+            "rounded_rect",
+            Key::SettingsEdgelessShapeNamesRoundedRectangle.t(locale),
+            ShapePreset::RoundedRect,
+        ),
     ];
     let state = state.clone();
     shape_tabs_radio_group(
@@ -75,7 +96,7 @@ pub(super) fn build_shapes_group(
     weak: &WeakEntity<DesktopShellView>,
     defaults: &EdgelessDefaults,
     baseline: &EdgelessDefaults,
-    t: &EdgelessStrings,
+    locale: Locale,
     mode: ThemeMode,
     stacked: bool,
     palette: DesktopPalette,
@@ -93,7 +114,7 @@ pub(super) fn build_shapes_group(
     let reset_btn = reset_button(
         "eg-shape-reset",
         ui::snap_id!("desktop.settings.editor.edgeless_shape.reset"),
-        t.reset,
+        Key::SettingsEdgelessReset.t(locale),
         shape != base_shape,
         anchor.clone(),
         palette,
@@ -109,17 +130,37 @@ pub(super) fn build_shapes_group(
     );
 
     let shape_style_opts = [
-        ("general", t.style_general, ShapeStyle::General),
-        ("scribbled", t.style_scribbled, ShapeStyle::Scribbled),
+        (
+            "general",
+            Key::SettingsEdgelessStyleGeneral.t(locale),
+            ShapeStyle::General,
+        ),
+        (
+            "scribbled",
+            Key::SettingsEdgelessStyleScribbled.t(locale),
+            ShapeStyle::Scribbled,
+        ),
     ];
     let border_style_opts = [
-        ("solid", t.border_solid, StrokeStyle::Solid),
-        ("dash", t.border_dash, StrokeStyle::Dash),
-        ("none", t.border_none, StrokeStyle::None),
+        (
+            "solid",
+            Key::SettingsEdgelessBorderSolid.t(locale),
+            StrokeStyle::Solid,
+        ),
+        (
+            "dash",
+            Key::SettingsEdgelessBorderDash.t(locale),
+            StrokeStyle::Dash,
+        ),
+        (
+            "none",
+            Key::SettingsEdgelessBorderNone.t(locale),
+            StrokeStyle::None,
+        ),
     ];
-    let font_style_opts = font_style_opts(t);
-    let weight_opts = font_weight_opts(t);
-    let align_opts = text_align_opts(t);
+    let font_style_opts = font_style_opts(locale);
+    let weight_opts = font_weight_opts(locale);
+    let align_opts = text_align_opts(locale);
     let current_fill = if shape.filled {
         shape.fill_color.clone()
     } else {
@@ -129,7 +170,7 @@ pub(super) fn build_shapes_group(
     let tabs = shape_preset_tabs(
         active,
         &active_entity,
-        t,
+        locale,
         mode,
         palette,
         &anchor,
@@ -140,7 +181,7 @@ pub(super) fn build_shapes_group(
     let rows = vec![
         tabs,
         setting_row_line(
-            t.shape_style,
+            Key::SettingsEdgelessShapeStyle.t(locale),
             radio_group(
                 "eg-shape-style",
                 ui::snap_id!("desktop.settings.editor.edgeless_shape.style"),
@@ -159,7 +200,7 @@ pub(super) fn build_shapes_group(
             palette,
         ),
         setting_row_line(
-            t.shape_fill_color,
+            Key::SettingsEdgelessShapeFillColor.t(locale),
             color_dropdown(
                 "eg-shape-fill",
                 ui::snap_id!("desktop.settings.editor.edgeless_shape.fill"),
@@ -184,7 +225,7 @@ pub(super) fn build_shapes_group(
             palette,
         ),
         setting_row_line(
-            t.shape_border_color,
+            Key::SettingsEdgelessShapeBorderColor.t(locale),
             color_dropdown(
                 "eg-shape-stroke",
                 ui::snap_id!("desktop.settings.editor.edgeless_shape.stroke"),
@@ -205,7 +246,7 @@ pub(super) fn build_shapes_group(
             palette,
         ),
         setting_row_line(
-            t.shape_border_style,
+            Key::SettingsEdgelessShapeBorderStyle.t(locale),
             radio_group(
                 "eg-shape-border-style",
                 ui::snap_id!("desktop.settings.editor.edgeless_shape.border_style"),
@@ -224,7 +265,7 @@ pub(super) fn build_shapes_group(
             palette,
         ),
         setting_row_line(
-            t.shape_border_thickness,
+            Key::SettingsEdgelessShapeBorderThickness.t(locale),
             line_width_slider(
                 "eg-shape-border-width",
                 ui::snap_id!("desktop.settings.editor.edgeless_shape.border_width"),
@@ -242,7 +283,7 @@ pub(super) fn build_shapes_group(
             palette,
         ),
         setting_row_line(
-            t.shape_text_color,
+            Key::SettingsEdgelessShapeTextColor.t(locale),
             color_dropdown(
                 "eg-shape-text-color",
                 ui::snap_id!("desktop.settings.editor.edgeless_shape.text_color"),
@@ -263,7 +304,7 @@ pub(super) fn build_shapes_group(
             palette,
         ),
         setting_row_line(
-            t.text_font_family,
+            Key::SettingsEdgelessTextFontFamily.t(locale),
             dropdown_select(
                 "eg-shape-font-family",
                 ui::snap_id!("desktop.settings.editor.edgeless_shape.font_family"),
@@ -283,7 +324,7 @@ pub(super) fn build_shapes_group(
             palette,
         ),
         setting_row_line(
-            t.shape_font_size,
+            Key::SettingsEdgelessShapeFontSize.t(locale),
             dropdown_select(
                 "eg-shape-font-size",
                 ui::snap_id!("desktop.settings.editor.edgeless_shape.font_size"),
@@ -303,7 +344,7 @@ pub(super) fn build_shapes_group(
             palette,
         ),
         setting_row_line(
-            t.text_font_style,
+            Key::SettingsEdgelessTextFontStyle.t(locale),
             dropdown_select(
                 "eg-shape-font-style",
                 ui::snap_id!("desktop.settings.editor.edgeless_shape.font_style"),
@@ -323,7 +364,7 @@ pub(super) fn build_shapes_group(
             palette,
         ),
         setting_row_line(
-            t.text_font_weight,
+            Key::SettingsEdgelessTextFontWeight.t(locale),
             dropdown_select(
                 "eg-shape-font-weight",
                 ui::snap_id!("desktop.settings.editor.edgeless_shape.font_weight"),
@@ -343,7 +384,7 @@ pub(super) fn build_shapes_group(
             palette,
         ),
         setting_row_line(
-            t.text_alignment,
+            Key::SettingsEdgelessTextAlignment.t(locale),
             radio_group(
                 "eg-shape-align",
                 ui::snap_id!("desktop.settings.editor.edgeless_shape.align"),
@@ -363,7 +404,14 @@ pub(super) fn build_shapes_group(
         ),
     ];
     let preview = shape_preview(active, shape, mode, palette);
-    setting_group(t.shape_title, reset_btn, preview, rows, false, palette)
+    setting_group(
+        Key::SettingsEdgelessShapeTitle.t(locale),
+        reset_btn,
+        preview,
+        rows,
+        false,
+        palette,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -371,7 +419,7 @@ pub(super) fn build_connector_group(
     weak: &WeakEntity<DesktopShellView>,
     defaults: &EdgelessDefaults,
     baseline: &EdgelessDefaults,
-    t: &EdgelessStrings,
+    locale: Locale,
     mode: ThemeMode,
     stacked: bool,
     palette: DesktopPalette,
@@ -386,7 +434,7 @@ pub(super) fn build_connector_group(
     let reset_btn = reset_button(
         "eg-conn-reset",
         ui::snap_id!("desktop.settings.editor.edgeless_connector.reset"),
-        t.reset,
+        Key::SettingsEdgelessReset.t(locale),
         defaults.connector != baseline.connector,
         anchor.clone(),
         palette,
@@ -401,32 +449,80 @@ pub(super) fn build_connector_group(
     );
 
     let rough_opts = [
-        ("general", t.style_general, false),
-        ("scribbled", t.style_scribbled, true),
+        (
+            "general",
+            Key::SettingsEdgelessStyleGeneral.t(locale),
+            false,
+        ),
+        (
+            "scribbled",
+            Key::SettingsEdgelessStyleScribbled.t(locale),
+            true,
+        ),
     ];
     let mode_opts = [
-        ("elbowed", t.connector_elbowed, ConnectorMode::Orthogonal),
-        ("curve", t.connector_curve, ConnectorMode::Curve),
-        ("straight", t.connector_straight, ConnectorMode::Straight),
+        (
+            "elbowed",
+            Key::SettingsEdgelessConnectorElbowed.t(locale),
+            ConnectorMode::Orthogonal,
+        ),
+        (
+            "curve",
+            Key::SettingsEdgelessConnectorCurve.t(locale),
+            ConnectorMode::Curve,
+        ),
+        (
+            "straight",
+            Key::SettingsEdgelessConnectorStraight.t(locale),
+            ConnectorMode::Straight,
+        ),
     ];
     let border_opts = [
-        ("solid", t.border_solid, StrokeStyle::Solid),
-        ("dash", t.border_dash, StrokeStyle::Dash),
+        (
+            "solid",
+            Key::SettingsEdgelessBorderSolid.t(locale),
+            StrokeStyle::Solid,
+        ),
+        (
+            "dash",
+            Key::SettingsEdgelessBorderDash.t(locale),
+            StrokeStyle::Dash,
+        ),
     ];
     let endpoint_opts = [
-        ("none", t.endpoints[0], PointStyle::None),
-        ("arrow", t.endpoints[1], PointStyle::Arrow),
-        ("triangle", t.endpoints[2], PointStyle::Triangle),
-        ("circle", t.endpoints[3], PointStyle::Circle),
-        ("diamond", t.endpoints[4], PointStyle::Diamond),
+        (
+            "none",
+            Key::SettingsEdgelessEndpointsNone.t(locale),
+            PointStyle::None,
+        ),
+        (
+            "arrow",
+            Key::SettingsEdgelessEndpointsArrow.t(locale),
+            PointStyle::Arrow,
+        ),
+        (
+            "triangle",
+            Key::SettingsEdgelessEndpointsTriangle.t(locale),
+            PointStyle::Triangle,
+        ),
+        (
+            "circle",
+            Key::SettingsEdgelessEndpointsCircle.t(locale),
+            PointStyle::Circle,
+        ),
+        (
+            "diamond",
+            Key::SettingsEdgelessEndpointsDiamond.t(locale),
+            PointStyle::Diamond,
+        ),
     ];
-    let font_style_opts = font_style_opts(t);
-    let weight_opts = font_weight_opts(t);
-    let align_opts = text_align_opts(t);
+    let font_style_opts = font_style_opts(locale);
+    let weight_opts = font_weight_opts(locale);
+    let align_opts = text_align_opts(locale);
 
     let rows = vec![
         setting_row_line(
-            t.connector_color,
+            Key::SettingsEdgelessConnectorColor.t(locale),
             color_dropdown(
                 "eg-conn-color",
                 ui::snap_id!("desktop.settings.editor.edgeless_connector.color"),
@@ -447,7 +543,7 @@ pub(super) fn build_connector_group(
             palette,
         ),
         setting_row_line(
-            t.shape_style,
+            Key::SettingsEdgelessShapeStyle.t(locale),
             radio_group(
                 "eg-conn-style",
                 ui::snap_id!("desktop.settings.editor.edgeless_connector.style"),
@@ -466,7 +562,7 @@ pub(super) fn build_connector_group(
             palette,
         ),
         setting_row_line(
-            t.connector_shape,
+            Key::SettingsEdgelessConnectorShape.t(locale),
             radio_group(
                 "eg-conn-mode",
                 ui::snap_id!("desktop.settings.editor.edgeless_connector.mode"),
@@ -485,7 +581,7 @@ pub(super) fn build_connector_group(
             palette,
         ),
         setting_row_line(
-            t.shape_border_style,
+            Key::SettingsEdgelessShapeBorderStyle.t(locale),
             radio_group(
                 "eg-conn-stroke-style",
                 ui::snap_id!("desktop.settings.editor.edgeless_connector.stroke_style"),
@@ -504,7 +600,7 @@ pub(super) fn build_connector_group(
             palette,
         ),
         setting_row_line(
-            t.shape_border_thickness,
+            Key::SettingsEdgelessShapeBorderThickness.t(locale),
             line_width_slider(
                 "eg-conn-stroke-width",
                 ui::snap_id!("desktop.settings.editor.edgeless_connector.stroke_width"),
@@ -526,7 +622,7 @@ pub(super) fn build_connector_group(
             palette,
         ),
         setting_row_line(
-            t.connector_start_endpoint,
+            Key::SettingsEdgelessConnectorStartEndpoint.t(locale),
             dropdown_select(
                 "eg-conn-front-ep",
                 ui::snap_id!("desktop.settings.editor.edgeless_connector.front_endpoint"),
@@ -546,7 +642,7 @@ pub(super) fn build_connector_group(
             palette,
         ),
         setting_row_line(
-            t.connector_end_endpoint,
+            Key::SettingsEdgelessConnectorEndEndpoint.t(locale),
             dropdown_select(
                 "eg-conn-rear-ep",
                 ui::snap_id!("desktop.settings.editor.edgeless_connector.rear_endpoint"),
@@ -566,7 +662,7 @@ pub(super) fn build_connector_group(
             palette,
         ),
         setting_row_line(
-            t.shape_text_color,
+            Key::SettingsEdgelessShapeTextColor.t(locale),
             color_dropdown(
                 "eg-conn-label-color",
                 ui::snap_id!("desktop.settings.editor.edgeless_connector.label_color"),
@@ -587,7 +683,7 @@ pub(super) fn build_connector_group(
             palette,
         ),
         setting_row_line(
-            t.text_font_family,
+            Key::SettingsEdgelessTextFontFamily.t(locale),
             dropdown_select(
                 "eg-conn-font-family",
                 ui::snap_id!("desktop.settings.editor.edgeless_connector.font_family"),
@@ -607,7 +703,7 @@ pub(super) fn build_connector_group(
             palette,
         ),
         setting_row_line(
-            t.shape_font_size,
+            Key::SettingsEdgelessShapeFontSize.t(locale),
             dropdown_select(
                 "eg-conn-font-size",
                 ui::snap_id!("desktop.settings.editor.edgeless_connector.font_size"),
@@ -627,7 +723,7 @@ pub(super) fn build_connector_group(
             palette,
         ),
         setting_row_line(
-            t.text_font_style,
+            Key::SettingsEdgelessTextFontStyle.t(locale),
             dropdown_select(
                 "eg-conn-font-style",
                 ui::snap_id!("desktop.settings.editor.edgeless_connector.font_style"),
@@ -647,7 +743,7 @@ pub(super) fn build_connector_group(
             palette,
         ),
         setting_row_line(
-            t.text_font_weight,
+            Key::SettingsEdgelessTextFontWeight.t(locale),
             dropdown_select(
                 "eg-conn-font-weight",
                 ui::snap_id!("desktop.settings.editor.edgeless_connector.font_weight"),
@@ -667,7 +763,7 @@ pub(super) fn build_connector_group(
             palette,
         ),
         setting_row_line(
-            t.text_alignment,
+            Key::SettingsEdgelessTextAlignment.t(locale),
             radio_group(
                 "eg-conn-align",
                 ui::snap_id!("desktop.settings.editor.edgeless_connector.align"),
@@ -686,6 +782,13 @@ pub(super) fn build_connector_group(
             palette,
         ),
     ];
-    let preview = connector_preview(conn, t, mode, palette);
-    setting_group(t.connector_title, reset_btn, preview, rows, false, palette)
+    let preview = connector_preview(conn, locale, mode, palette);
+    setting_group(
+        Key::SettingsEdgelessConnectorTitle.t(locale),
+        reset_btn,
+        preview,
+        rows,
+        false,
+        palette,
+    )
 }

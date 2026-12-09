@@ -3,6 +3,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
+use affine_i18n::Key;
 use blocksuite_editor::{
     edgeless::{
         BRUSH_LINE_WIDTHS, EdgelessColor, PaletteSwatch,
@@ -11,9 +12,10 @@ use blocksuite_editor::{
     theme::PlaygroundTheme,
 };
 use ui::{App, Window};
+use ui_i18n::Locale;
 use ui_tokens::ThemeMode;
 
-use super::{EdgelessStrings, FocusStop};
+use super::FocusStop;
 
 /// Standard 0.27.5 right-column control width (`menuTrigger`, `RadioGroup`, `Slider`).
 pub(crate) const CONTROL_WIDTH: f32 = 250.0;
@@ -90,30 +92,70 @@ pub(crate) const SHAPE_FONT_SIZES: [(&str, &str, f64); 6] = [
     ("64", "64px", 64.0),
 ];
 
-pub(crate) fn font_style_opts(t: &EdgelessStrings) -> [(&'static str, &'static str, FontStyle); 2] {
+pub(crate) fn font_style_opts(locale: Locale) -> [(&'static str, &'static str, FontStyle); 2] {
     [
-        ("normal", t.style_normal, FontStyle::Normal),
-        ("italic", t.style_italic, FontStyle::Italic),
+        (
+            "normal",
+            Key::SettingsEdgelessStyleNormal.t(locale),
+            FontStyle::Normal,
+        ),
+        (
+            "italic",
+            Key::SettingsEdgelessStyleItalic.t(locale),
+            FontStyle::Italic,
+        ),
     ]
 }
 
 pub(crate) fn font_weight_opts(
-    t: &EdgelessStrings,
+    locale: Locale,
 ) -> [(&'static str, &'static str, EdgelessFontWeight); 5] {
     [
-        ("300", t.weights[0], EdgelessFontWeight::Light),
-        ("400", t.weights[1], EdgelessFontWeight::Regular),
-        ("500", t.weights[2], EdgelessFontWeight::Medium),
-        ("600", t.weights[3], EdgelessFontWeight::SemiBold),
-        ("700", t.weights[4], EdgelessFontWeight::Bold),
+        (
+            "300",
+            Key::SettingsEdgelessWeightsLight.t(locale),
+            EdgelessFontWeight::Light,
+        ),
+        (
+            "400",
+            Key::SettingsEdgelessWeightsRegular.t(locale),
+            EdgelessFontWeight::Regular,
+        ),
+        (
+            "500",
+            Key::SettingsEdgelessWeightsMedium.t(locale),
+            EdgelessFontWeight::Medium,
+        ),
+        (
+            "600",
+            Key::SettingsEdgelessWeightsSemibold.t(locale),
+            EdgelessFontWeight::SemiBold,
+        ),
+        (
+            "700",
+            Key::SettingsEdgelessWeightsBold.t(locale),
+            EdgelessFontWeight::Bold,
+        ),
     ]
 }
 
-pub(crate) fn text_align_opts(t: &EdgelessStrings) -> [(&'static str, &'static str, TextAlign); 3] {
+pub(crate) fn text_align_opts(locale: Locale) -> [(&'static str, &'static str, TextAlign); 3] {
     [
-        ("left", t.align_left, TextAlign::Left),
-        ("center", t.align_center, TextAlign::Center),
-        ("right", t.align_right, TextAlign::Right),
+        (
+            "left",
+            Key::SettingsEdgelessAlignLeft.t(locale),
+            TextAlign::Left,
+        ),
+        (
+            "center",
+            Key::SettingsEdgelessAlignCenter.t(locale),
+            TextAlign::Center,
+        ),
+        (
+            "right",
+            Key::SettingsEdgelessAlignRight.t(locale),
+            TextAlign::Right,
+        ),
     ]
 }
 

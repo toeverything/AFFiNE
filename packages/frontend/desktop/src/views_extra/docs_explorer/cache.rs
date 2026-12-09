@@ -7,8 +7,10 @@ use std::{
     sync::Arc,
 };
 
+use affine_i18n::Key;
 use affine_store::workspace_db::FavoriteKind;
 use ui::{App, SharedString};
+use ui_i18n::Locale;
 use ui_tokens::ThemeMode;
 
 use super::{
@@ -19,11 +21,8 @@ use super::{
     overview_color, resolve_tag_color,
     rows::doc_title,
 };
-use crate::{
-    doc_store::{
-        DesktopDocMeta, DesktopDocStore, DocViews, ExplorerGroupBy, ExplorerPropertySnapshot,
-    },
-    i18n::{Locale, WorkbenchStrings},
+use crate::doc_store::{
+    DesktopDocMeta, DesktopDocStore, DocViews, ExplorerGroupBy, ExplorerPropertySnapshot,
 };
 
 thread_local! {
@@ -137,7 +136,7 @@ impl CachedExplorerOrder {
         doc: &DesktopDocMeta,
         store: &DesktopDocStore,
         theme: ThemeMode,
-        t: &'static WorkbenchStrings,
+        locale: Locale,
     ) -> Rc<CachedRowDisplay> {
         let mut rows = self.row_display.borrow_mut();
         if let Some(row) = rows.get(doc.id.as_str()) {
@@ -146,7 +145,7 @@ impl CachedExplorerOrder {
         let views = store.views();
         let row = Rc::new(CachedRowDisplay {
             doc_id: SharedString::from(&doc.id),
-            title: doc_title(doc, t.untitled),
+            title: doc_title(doc, Key::ShellWorkbenchUntitled.t(locale)),
             summary: SharedString::from(&doc.summary),
             created_label: self
                 .props
@@ -677,7 +676,7 @@ mod tests {
         };
         let display = |cached: &CachedExplorerOrder, store: &DesktopDocStore, theme, language| {
             let meta = &store.get_doc(&id).expect("document").meta;
-            cached.row_display(meta, store, theme, crate::i18n::workbench(language))
+            cached.row_display(meta, store, theme, Locale::parse(language))
         };
 
         let date = "2026-12-03";
@@ -687,7 +686,7 @@ mod tests {
         assert!(initial.row_keys.len() > 1);
         assert!(initial.row_display.as_ref().borrow().is_empty());
         let row = display(&initial, &store, light, "en");
-        assert_eq!(row.title, crate::i18n::workbench("en").untitled);
+        assert_eq!(row.title, Key::ShellWorkbenchUntitled.t(Locale::En));
         assert_eq!(row.tag_chips.as_ref(), &[("Topic".into(), 0xe1eeff)]);
         assert_eq!(initial.row_display.as_ref().borrow().len(), 1);
         let hit = resolve(&mut store, date, light, "en");
@@ -704,7 +703,10 @@ mod tests {
             assert!(cached.row_display.as_ref().borrow().is_empty());
             let row = display(&cached, &store, theme, language);
             assert!(!Rc::ptr_eq(&row, &previous));
-            assert_eq!(row.title, crate::i18n::workbench(language).untitled);
+            assert_eq!(
+                row.title,
+                Key::ShellWorkbenchUntitled.t(Locale::parse(language))
+            );
             assert_eq!(row.tag_chips.as_ref(), &[("Topic".into(), color)]);
             previous = row;
         }

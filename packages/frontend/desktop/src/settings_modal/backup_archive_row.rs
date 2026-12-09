@@ -1,7 +1,9 @@
+use affine_i18n::Key;
 use ui::{
     Div, ElementId, Entity, FontWeight, InteractiveElement, ParentElement, Stateful, Styled, div,
     px, svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::{
     ThemeMode,
     icons::{self, IconDef},
@@ -14,7 +16,6 @@ use super::{
         start_restore,
     },
     controls::{FocusStop, focus_stop_named},
-    i18n::BackupStrings,
     navigation::bind_action,
     property_row::menu_panel,
     workspace_profile::workspace_avatar_for_id,
@@ -30,7 +31,7 @@ use crate::{
 
 pub(super) struct ArchiveRows<'a> {
     pub(super) theme: ThemeMode,
-    pub(super) strings: &'static BackupStrings,
+    pub(super) locale: Locale,
     pub(super) import: &'static str,
     pub(super) state: &'a Entity<BackupPanelState>,
     pub(super) prompt: &'a Entity<BackupDeletePrompt>,
@@ -48,7 +49,7 @@ impl ArchiveRows<'_> {
         restoring: Option<&str>,
     ) -> Stateful<Div> {
         let palette = ui.palette;
-        let title = display_name(&item, self.strings);
+        let title = display_name(&item, self.locale);
         let avatar_id = item
             .original_workspace_id
             .as_deref()
@@ -57,12 +58,12 @@ impl ArchiveRows<'_> {
             workspace_avatar_for_id(avatar_id, &title, None, ui.app).render(32.0, 4.0, palette);
         let date = message_row(
             ui::snap_id!("{PREFIX}.item.{index}.deleted"),
-            self.strings.deleted_on.replace("{date}", &formatted_date),
+            affine_i18n::settings_backup_deleted_on(self.locale, &formatted_date),
             12.0,
             palette.text_secondary,
         );
         let subtitle = if restoring == Some(item.archive_id.as_str()) {
-            self.strings.restoring.to_owned()
+            Key::SettingsBackupRestoring.t(self.locale).to_owned()
         } else {
             item.formatted_size()
         };
@@ -173,16 +174,22 @@ impl ArchiveRows<'_> {
         let state = self.state.clone();
         let shell = self.shell.downgrade();
         let archive = item.clone();
-        let strings = self.strings;
+        let locale = self.locale;
         let restore = menu_item(ui, index, "restore", self.import, icons::LOCAL_WORKSPACE);
         let restore = bind_action(restore.0, restore.1, ui.window, move |window, app| {
             BackupPanelState::close_menu(&state, window, app);
             if let Some(shell) = shell.upgrade() {
-                start_restore(strings, &archive, &state, &shell, window, app);
+                start_restore(locale, &archive, &state, &shell, window, app);
             }
         });
         let (state, prompt, archive) = (self.state.clone(), self.prompt.clone(), item.clone());
-        let delete = menu_item(ui, index, "delete", strings.delete, icons::DELETE);
+        let delete = menu_item(
+            ui,
+            index,
+            "delete",
+            Key::SettingsBackupDelete.t(locale),
+            icons::DELETE,
+        );
         let delete = bind_action(delete.0, delete.1, ui.window, move |window, app| {
             BackupPanelState::close_menu(&state, window, app);
             BackupDeletePrompt::open_with(&prompt, archive.clone(), opener.clone(), window, app);

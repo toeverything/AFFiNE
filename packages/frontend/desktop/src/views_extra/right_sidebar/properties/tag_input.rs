@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 
+use affine_i18n::Key;
 use blocksuite_editor::{
     inline_input::Utf16ImeBuffer,
     scroll::{ScrollAxis, wheel_delta},
@@ -121,11 +122,11 @@ impl Properties {
             .store
             .get_doc(&self.doc)
             .is_none_or(|entry| entry.meta.tags.is_empty());
-        let copy = crate::i18n::page_header(&shell_ref.state.display_language);
+        let locale = shell_ref.state.locale();
         let label = if is_empty {
-            copy.empty
+            Key::DocPageHeaderEmpty.t(locale)
         } else {
-            copy.add_tag_pill
+            Key::DocPageHeaderAddTagPill.t(locale)
         };
         let click = toggle.clone();
         let palette = self.palette;
@@ -452,7 +453,7 @@ impl TagInput {
     }
 
     fn placeholder(&self, cx: &ui::App) -> &'static str {
-        crate::i18n::page_header(&self.shell.read(cx).state.display_language).search_or_create_tag
+        Key::DocPageHeaderSearchOrCreateTag.t(self.shell.read(cx).state.locale())
     }
 
     fn line(
@@ -645,7 +646,9 @@ impl EntityInputHandler for TagInput {
 
 #[cfg(test)]
 mod tests {
+    use affine_i18n::Key;
     use ui::{AnyWindowHandle, Keystroke, point, px};
+    use ui_i18n::Locale;
     use ui_tokens::ThemeMode;
 
     use crate::{DesktopAppState, DocInspectorTab, editor_host::tests::open_test_shell};
@@ -786,7 +789,7 @@ mod tests {
             (ThemeMode::Dark, "ja"),
             (ThemeMode::Light, "de"),
         ] {
-            let copy = crate::i18n::page_header(lang);
+            let locale = Locale::parse(lang);
             let palette = crate::palette_for(theme);
             for in_dialog in [false, true] {
                 let mut state = DesktopAppState::seed_showcase(theme, "2026-12-02");
@@ -856,7 +859,7 @@ mod tests {
 
                 assert_eq!(
                     tag_text.as_deref(),
-                    Some(copy.empty),
+                    Some(Key::DocPageHeaderEmpty.t(locale)),
                     "{theme:?} {lang} {prefix}: empty tags label"
                 );
                 assert!(
@@ -942,7 +945,7 @@ mod tests {
                 });
                 assert_eq!(
                     input_text.as_deref(),
-                    Some(copy.search_or_create_tag),
+                    Some(Key::DocPageHeaderSearchOrCreateTag.t(locale)),
                     "{theme:?} {lang} {prefix}: tag search placeholder"
                 );
             }
@@ -966,7 +969,7 @@ mod tests {
         });
         assert_eq!(
             text.as_deref(),
-            Some(crate::i18n::page_header("zh-Hans").add_tag_pill)
+            Some(Key::DocPageHeaderAddTagPill.t(Locale::ZhHans))
         );
     }
 }

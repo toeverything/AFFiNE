@@ -3,6 +3,7 @@ mod panel;
 mod template_setting;
 mod tz;
 
+use affine_i18n::Key;
 pub(crate) use tz::LocalZone;
 
 use affine_client::nav::{LocationChoice, LocationRef};
@@ -19,6 +20,10 @@ use super::{
 };
 use crate::{
     DesktopAppState, DesktopFlexExt, DesktopPalette, JOURNAL_ICON_SVG,
+    locale_format::{
+        CALENDAR_DATE_MONTHS, CALENDAR_LONG_WEEKDAYS, CALENDAR_MONTHS, CALENDAR_NARROW_WEEKDAYS,
+        CALENDAR_WEEKDAYS,
+    },
     split_view::{DesktopRoute, PaneState},
     workbench::DesktopShellView,
 };
@@ -95,10 +100,10 @@ impl RenderOnce for JournalPlaceholder {
         };
         let palette = self.palette;
         let writable = !shell.is_workspace_readonly();
-        let copy = crate::i18n::shell_menu(&shell.state.display_language);
+        let locale = shell.state.locale();
         let create = button_with_fill(
             "desktop.journals.create",
-            copy.journal.create_journal,
+            Key::ShellJournalCreateJournal.t(locale),
             palette,
             writable,
             Some(palette.accent),
@@ -162,22 +167,22 @@ impl RenderOnce for JournalPlaceholder {
                 div()
                     .text_size(px(14.0))
                     .text_color(palette.text_muted)
-                    .child(copy.journal.no_journal),
+                    .child(Key::ShellJournalNoJournal.t(locale)),
             )
             .child(
                 div()
                     .text_size(px(14.0))
                     .text_color(palette.text_secondary)
-                    .child(copy.journal.journal_description),
+                    .child(Key::ShellJournalJournalDescription.t(locale)),
             )
             .child(create);
         placeholder.style().border_style = Some(ui::BorderStyle::Dashed);
-        let date_text = copy
-            .calendar
-            .date
-            .replace("{year}", &year.to_string())
-            .replace("{month}", copy.calendar.date_months[month as usize - 1])
-            .replace("{day}", &number.to_string());
+        let date_text = affine_i18n::shell_calendar_date(
+            locale,
+            &CALENDAR_DATE_MONTHS[month as usize - 1].t(locale),
+            &number,
+            &year,
+        );
         let is_today = date == shell.state.today_date;
         let mut title = div()
             .flex()
@@ -202,9 +207,9 @@ impl RenderOnce for JournalPlaceholder {
                         palette.text_secondary
                     })
                     .child(if is_today {
-                        copy.journal.today
+                        Key::ShellJournalToday.t(locale)
                     } else {
-                        copy.calendar.long_weekdays[weekday(day)]
+                        CALENDAR_LONG_WEEKDAYS[weekday(day)].t(locale)
                     }),
             );
         title.style().align_items = Some(ui::AlignItems::FlexEnd);
@@ -366,8 +371,7 @@ impl RenderOnce for CalendarView {
         let shell = self.shell.read(app);
         let palette = self.palette;
         let (_, month_number, _) = civil_from_days(day);
-        let copy = crate::i18n::shell_menu(&shell.state.display_language);
-        let calendar = copy.calendar;
+        let locale = shell.state.locale();
         let select = |target| {
             journal_action(&self.shell, &location, move |state| {
                 state.select_journal_date(&iso_date(target))
@@ -445,11 +449,11 @@ impl RenderOnce for CalendarView {
                 )
                 .children((first..first + count).map(|target| {
                     let labels = if cell_width >= 30.0 {
-                        calendar.weekdays
+                        CALENDAR_WEEKDAYS
                     } else {
-                        calendar.narrow_weekdays
+                        CALENDAR_NARROW_WEEKDAYS
                     };
-                    let label = labels[weekday(target)];
+                    let label = labels[weekday(target)].t(locale);
                     day_button(
                         ui::snap_id!("{prefix}.day.{}", iso_date(target)),
                         target,
@@ -492,7 +496,7 @@ impl RenderOnce for CalendarView {
                 let today_button = control(
                     ("calendar-week-today", index).into(),
                     ui::snap_id!("{prefix}.today"),
-                    copy.journal.today,
+                    Key::ShellJournalToday.t(locale),
                     enabled,
                 )
                 .px(px(0.0))
@@ -519,10 +523,11 @@ impl RenderOnce for CalendarView {
         };
         let activity = panel::Activity::cached(&location, &self.shell, window, app);
         let (year, _, _) = civil_from_days(day);
-        let title = calendar
-            .month
-            .replace("{year}", &year.to_string())
-            .replace("{month}", calendar.months[month_number as usize - 1]);
+        let title = affine_i18n::shell_calendar_month(
+            locale,
+            &CALENDAR_MONTHS[month_number as usize - 1].t(locale),
+            &year,
+        );
         let theme = self.shell.read(app).state.theme;
         let reset_month = browse(today);
         let select_today = select(today);
@@ -559,7 +564,7 @@ impl RenderOnce for CalendarView {
                         control(
                             "calendar-month-today".into(),
                             ui::snap_id!("desktop.inspector.journal.today"),
-                            copy.journal.today,
+                            Key::ShellJournalToday.t(locale),
                             true,
                         )
                         .on_click(move |event, window, app| {
@@ -580,7 +585,7 @@ impl RenderOnce for CalendarView {
                 div()
                     .flex()
                     .gap(px(4.0))
-                    .children(calendar.weekdays.map(|label| {
+                    .children(CALENDAR_WEEKDAYS.map(|label| {
                         div()
                             .flex_1()
                             .min_w_0()
@@ -588,7 +593,7 @@ impl RenderOnce for CalendarView {
                             .justify_center()
                             .text_size(px(11.0))
                             .text_color(palette.text_secondary)
-                            .child(label)
+                            .child(label.t(locale))
                     })),
             )
             .children((start..end).step_by(7).map(|week| {

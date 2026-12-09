@@ -5,11 +5,13 @@
 
 use std::sync::Arc;
 
+use affine_i18n::Key;
 use affine_store::workspace_db::CollectionFilter;
 use ui::{
     App, Div, ElementId, Entity, InteractiveElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
+use ui_i18n::Locale;
 
 use super::{
     Controls, PaneLocation,
@@ -122,8 +124,7 @@ impl Controls {
             root: ALL_DOCS_ROOT,
             palette: crate::palette_for(shell.state.theme),
             theme: shell.state.theme,
-            locale: crate::i18n::Locale::parse(language),
-            t: crate::i18n::workbench(language),
+            locale: Locale::parse(language),
         }
     }
 
@@ -217,7 +218,7 @@ impl Controls {
             .child(
                 button(
                     ElementId::Name(SharedString::new_static("desktop.explorer.filters.cancel")),
-                    fcx.t.cancel,
+                    Key::ShellWorkbenchCancel.t(fcx.locale),
                     palette,
                     true,
                 )
@@ -231,7 +232,7 @@ impl Controls {
             .child(
                 button(
                     ElementId::Name(SharedString::new_static("desktop.explorer.filters.save")),
-                    fcx.t.save,
+                    Key::ShellWorkbenchSave.t(fcx.locale),
                     palette,
                     writable,
                 )

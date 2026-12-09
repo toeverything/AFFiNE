@@ -2,16 +2,17 @@
 
 use std::{cell::Cell, collections::BTreeSet, rc::Rc};
 
+use affine_i18n::Key;
 use ui::{
     App, Bounds, Context, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
     StatefulInteractiveElement, Styled, ViewElement, Window, div, prelude::FluentBuilder as _, px,
 };
+use ui_i18n::Locale;
 use ui_tokens::FONT_SANS;
 
 use crate::{
     DesktopFlexExt, DesktopPalette, JOURNAL_ICON_SVG, SETTINGS_ICON_SVG,
     doc_store::DesktopDocStore,
-    i18n::WorkbenchStrings,
     sidebar_tree::{
         DocPath, FavoriteExpansion, SidebarRowIndex, SidebarRowKey, TreeGroup, nav_row,
         render_tree_rows,
@@ -220,12 +221,11 @@ impl DesktopShellView {
         let scroll = self.state.sidebar.scroll_y;
         let previous_rows = self.sidebar_rows.row_count();
         let language = self.state.display_language.as_str();
-        let t = crate::i18n::workbench(language);
         let switch = !self.tab_strip_has_sidebar_switch();
         let readonly = self.is_workspace_readonly();
         let prefs_path = self.state.prefs_path.as_deref();
         let scope = self.doc_scope("");
-        let locale = self.shell_locale();
+        let locale = self.state.locale();
         let contrib_nav: Vec<(&'static str, &'static [u8], &'static str)> = self
             .contributions
             .shown_nav_items(&scope, cx)
@@ -249,7 +249,7 @@ impl DesktopShellView {
             (rows, &self.dnd),
             active_route,
             &contrib_nav,
-            (t, language, self.state.theme),
+            (locale, language, self.state.theme),
             width,
             height,
             palette,
@@ -274,7 +274,7 @@ impl DesktopShellView {
                 (rows, &self.dnd),
                 active_route,
                 &contrib_nav,
-                (t, language, self.state.theme),
+                (locale, language, self.state.theme),
                 width,
                 height,
                 palette,
@@ -295,7 +295,7 @@ pub(crate) fn render_sidebar(
     (rows, dnd): (&mut SidebarRowIndex, &crate::dnd::DndState),
     active_route: &DesktopRoute,
     contributed_nav: &[(&'static str, &'static [u8], &'static str)],
-    (t, language, theme): (&'static WorkbenchStrings, &str, ui_tokens::ThemeMode),
+    (locale, language, theme): (Locale, &str, ui_tokens::ThemeMode),
     width: f32,
     viewport_height: f32,
     palette: DesktopPalette,
@@ -314,14 +314,17 @@ pub(crate) fn render_sidebar(
     if let Some(Popup::Template(popup)) = &sidebar.popup {
         popup.bounds.set(None);
     }
-    let copy = crate::i18n::shell_menu(language);
     let tree = render_tree_rows(
         rows,
         sidebar,
         store,
         dnd,
         active_route,
-        (t, copy.learn_more, copy.desktop.invite_members),
+        (
+            locale,
+            Key::ShellMenuLearnMore.t(locale),
+            Key::DesktopMenuInviteMembers.t(locale),
+        ),
         invite,
         tree_height,
         palette,
@@ -337,25 +340,25 @@ pub(crate) fn render_sidebar(
     let all_docs_row = route_row(
         "desktop.sidebar.all_docs",
         ui_tokens::icons::ALL_DOCS.svg.as_bytes(),
-        t.all_docs,
+        Key::ShellWorkbenchAllDocs.t(locale),
         DesktopRoute::AllDocs,
         matches!(active_route, DesktopRoute::AllDocs),
         palette,
         cx,
     )
     .snapshot("desktop.sidebar.all_docs", Some("desktop.sidebar"))
-    .snapshot_text(t.all_docs);
+    .snapshot_text(Key::ShellWorkbenchAllDocs.t(locale));
     let journals_row = route_row(
         "desktop.sidebar.journals",
         JOURNAL_ICON_SVG,
-        t.journals,
+        Key::ShellWorkbenchJournals.t(locale),
         DesktopRoute::Journals,
         journal_selected,
         palette,
         cx,
     )
     .snapshot("desktop.sidebar.journals", Some("desktop.sidebar"))
-    .snapshot_text(t.journals);
+    .snapshot_text(Key::ShellWorkbenchJournals.t(locale));
     let notifications_row = crate::views_extra::notifications::sidebar_row(
         cloud,
         Rc::clone(&sidebar.notifications_trigger_bounds),
@@ -366,12 +369,12 @@ pub(crate) fn render_sidebar(
     let settings_row = nav_row(
         "desktop.sidebar.settings",
         SETTINGS_ICON_SVG,
-        t.settings,
+        Key::ShellWorkbenchSettings.t(locale),
         false,
         palette,
     )
     .snapshot("desktop.sidebar.settings", Some("desktop.sidebar"))
-    .snapshot_text(t.settings)
+    .snapshot_text(Key::ShellWorkbenchSettings.t(locale))
     .on_mouse_down(ui::MouseButton::Left, |_, window, _| {
         window.prevent_default()
     })
@@ -413,13 +416,13 @@ pub(crate) fn render_sidebar(
         .pt(px(8.0))
         .pb(px(HEADER_BOTTOM_PAD))
         .child(workspace_header(
-            sidebar, switch, store, cloud, prefs_path, t, language, palette, cx,
+            sidebar, switch, store, cloud, prefs_path, locale, palette, cx,
         ))
         .child(quick_actions(
             sidebar,
             store,
             (readonly, ask),
-            (t, language),
+            (locale, language),
             palette,
             cx,
         ))
@@ -482,9 +485,9 @@ pub(crate) fn render_sidebar(
         .child(header)
         .child(body)
         .children(tree_popup(
-            sidebar, readonly, store, language, t, palette, cx,
+            sidebar, readonly, store, language, locale, palette, cx,
         ))
-        .children(link_picker(sidebar, store, t, palette, cx))
+        .children(link_picker(sidebar, store, locale, palette, cx))
         .children(match &sidebar.popup {
             Some(Popup::Icon(picker)) if !readonly => {
                 picker.render(store, theme, language, palette, cx)

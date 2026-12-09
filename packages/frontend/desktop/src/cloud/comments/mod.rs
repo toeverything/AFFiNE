@@ -9,6 +9,7 @@ use affine_client::{
         ScopedRequest,
     },
 };
+use affine_i18n::Key;
 use affine_store::AccountScope;
 use playground::CommentSelection;
 use serde_json::json;
@@ -443,8 +444,7 @@ impl DesktopShellView {
                         Some(edited)
                     }
                     _ => {
-                        let msg = crate::i18n::comments_notifications(&self.state.display_language)
-                            .comment_changed_error;
+                        let msg = Key::CollabDiscussionCommentChangedError.t(self.state.locale());
                         self.cloud.comments.error = Some(msg.into());
                         cx.notify();
                         return;

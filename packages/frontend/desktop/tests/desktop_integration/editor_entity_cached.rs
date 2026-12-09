@@ -9,10 +9,12 @@ use std::{
 use affine_desktop::{
     DesktopAppState, DesktopShellView, doc_store::ExplorerIconData, register_desktop_fonts,
 };
+use affine_i18n::Key;
 use ui::{
     AppContext as _, Application, Bounds, HeadlessPlatform, HeadlessWindow, WindowBounds,
     WindowHandle, WindowOptions, point, px, size,
 };
+use ui_i18n::Locale;
 use ui_tokens::ThemeMode;
 
 struct CachedEditorHost {
@@ -276,7 +278,7 @@ fn cached_editor_invalidates_immediately_on_icon_theme_locale_properties_footer_
         stats.views_built >= 2,
         "locale change must invalidate cached editor (stats={stats:?})"
     );
-    let zh_add_icon = affine_desktop::i18n::page_header("zh-Hans").add_icon;
+    let zh_add_icon = Key::DocPageHeaderAddIcon.t(Locale::ZhHans);
     assert_eq!(
         host.snapshot_text("desktop.page_header.add_icon")
             .as_deref(),

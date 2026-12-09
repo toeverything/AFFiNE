@@ -1,11 +1,13 @@
 //! The pane header of the document lists (`AllDocsHeader`), and the breadcrumbs of a collection
 //! and a tag.
 
+use affine_i18n::Key;
 use ui::{
     AnyElement, App, AppContext as _, Context, Div, FontWeight, InteractiveElement, IntoElement,
     ParentElement, RenderOnce, Stateful, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder as _, px, svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::{FONT_SANS, ThemeMode, icons, icons::ARROW_DOWN_SMALL};
 
 use super::{Controls, Destination, Menu, PaneLocation, compact_height, text_field::TextField};
@@ -142,7 +144,7 @@ pub(super) fn collection_is_unconfigured(route: &DesktopRoute, store: &DesktopDo
 
 fn placeholder_breadcrumb(controls: &Controls, palette: DesktopPalette, app: &App) -> Div {
     let shell = controls.shell.read(app);
-    let t = crate::i18n::workbench(&shell.state.display_language);
+    let locale = shell.state.locale();
     let title = shell.state.route_title(&controls.location.route);
     div()
         .flex()
@@ -171,7 +173,7 @@ fn placeholder_breadcrumb(controls: &Controls, palette: DesktopPalette, app: &Ap
                         .size(px(14.))
                         .text_color(palette.text_secondary),
                 )
-                .child(t.collections)
+                .child(Key::ShellWorkbenchCollections.t(locale))
                 .on_click(controls.navigate(DesktopRoute::AllDocs, Some(Destination::Collections))),
         )
         .child("/")
@@ -202,7 +204,7 @@ fn navigation(
         && controls.update_ws_prefs(app, |prefs, ws, _| {
             prefs.workspace_prefs(ws).active_pinned_collection.is_some()
         });
-    let t = crate::i18n::workbench(&controls.shell.read(app).state.display_language);
+    let locale = controls.shell.read(app).state.locale();
     let (size, gap, inset) = match density {
         Density::Full => (18.0, 12.0, 8.0),
         Density::Compact => (14.0, 8.0, 0.0),
@@ -220,13 +222,21 @@ fn navigation(
         .font_weight(FontWeight::SEMIBOLD)
         .children(
             [
-                ("desktop.explorer.nav.docs", t.all_docs, Destination::Docs),
+                (
+                    "desktop.explorer.nav.docs",
+                    Key::ShellWorkbenchAllDocs.t(locale),
+                    Destination::Docs,
+                ),
                 (
                     "desktop.explorer.nav.collections",
-                    t.collections,
+                    Key::ShellWorkbenchCollections.t(locale),
                     Destination::Collections,
                 ),
-                ("desktop.explorer.nav.tags", t.tags, Destination::Tags),
+                (
+                    "desktop.explorer.nav.tags",
+                    Key::ShellWorkbenchTags.t(locale),
+                    Destination::Tags,
+                ),
             ]
             .map(|(id, label, target)| {
                 let navigate = controls.navigate(DesktopRoute::AllDocs, Some(target));
@@ -329,7 +339,7 @@ fn display_button(
 ) -> Stateful<Div> {
     let id = "desktop.explorer.display";
     let language = &controls.shell.read(app).state.display_language;
-    let label = crate::i18n::display_label(crate::i18n::Locale::parse(language));
+    let label = Key::ShellLabelsDisplay.t(Locale::parse(language));
     let button = div()
         .id(id)
         .snapshot(id, Some("desktop.workbench"))
@@ -386,11 +396,11 @@ fn new_doc_button(
                     .hover(move |style| style.bg(palette.hover_overlay))
             })
     };
-    let t = crate::i18n::workbench(&controls.shell.read(app).state.display_language);
+    let locale = controls.shell.read(app).state.locale();
     let label_text = if matches!(controls.location.route, DesktopRoute::Collection(_)) {
-        t.collection_new_page
+        Key::ShellWorkbenchCollectionNewPage.t(locale)
     } else {
-        t.new_doc
+        Key::ShellWorkbenchNewDoc.t(locale)
     };
     let icon = |data: &'static [u8]| {
         svg()
@@ -446,7 +456,7 @@ pub(super) fn tag_breadcrumb(
     store: &DesktopDocStore,
     app: &App,
 ) -> Div {
-    let t = crate::i18n::workbench(&controls.shell.read(app).state.display_language);
+    let locale = controls.shell.read(app).state.locale();
     let color = ui::rgb(resolve_tag_color(tag, store, theme) & 0x00ff_ffff);
     let current = tag.to_owned();
     div()
@@ -464,7 +474,7 @@ pub(super) fn tag_breadcrumb(
                 )
                 .block_mouse_except_scroll()
                 .cursor_pointer()
-                .child(t.tags)
+                .child(Key::ShellWorkbenchTags.t(locale))
                 .on_click(controls.navigate(DesktopRoute::AllDocs, Some(Destination::Tags))),
         )
         .child(div().w(px(4.0)))
@@ -559,8 +569,7 @@ pub(super) fn collection_header(
     writable: bool,
     app: &App,
 ) -> Div {
-    let label =
-        crate::i18n::workbench(&controls.shell.read(app).state.display_language).collections;
+    let label = Key::ShellWorkbenchCollections.t(controls.shell.read(app).state.locale());
     div()
         .flex()
         .flex_wrap()
@@ -691,21 +700,24 @@ pub(super) fn collection_actions(
             })
     };
     let language = &controls.shell.read(app).state.display_language;
-    let locale = crate::i18n::Locale::parse(language);
-    let t = crate::i18n::workbench(language);
+    let locale = Locale::parse(language);
     let row = div().flex().flex_shrink(0.0).justify_center().gap(px(8.0));
     Some(if empty {
         row.child(action(
             "desktop.explorer.collection.add_docs",
-            t.add_docs,
+            Key::ShellWorkbenchAddDocs.t(locale),
             Some(false),
         ))
         .child(action(
             "desktop.explorer.collection.add_rules",
-            crate::i18n::add_rules_label(locale),
+            Key::ShellLabelsAddRules.t(locale),
             Some(true),
         ))
     } else {
-        row.child(action("desktop.explorer.collection.edit", t.edit, None))
+        row.child(action(
+            "desktop.explorer.collection.edit",
+            Key::ShellWorkbenchEdit.t(locale),
+            None,
+        ))
     })
 }

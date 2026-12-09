@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use affine_i18n::Key;
 use ui::{
     AnyElement, App, AppContext as _, Context, Div, FocusHandle, InteractiveElement, IntoElement,
     ParentElement, Pixels, Render, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
@@ -37,7 +38,7 @@ pub(super) fn trash_row(
     let theme = shell.state.theme;
     let store = &shell.state.store;
     let views = store.views();
-    let t = crate::i18n::workbench(&shell.state.display_language);
+    let locale = shell.state.locale();
     let toggle = writable.then(|| {
         let id = doc.id.clone();
         let toggle = Rc::new(controls.action(move |selection, _| {
@@ -64,7 +65,7 @@ pub(super) fn trash_row(
         None => select,
     };
     let title_text = if doc.title.trim().is_empty() {
-        t.untitled.to_owned()
+        Key::ShellWorkbenchUntitled.t(locale).to_owned()
     } else {
         doc.title.clone()
     };
@@ -157,14 +158,14 @@ pub(super) fn trash_row(
     let restore = quick_action(
         ("DesktopTrashRestore", identity),
         ui::snap_id!("desktop.trash.restore.{}", doc.id),
-        t.restore,
+        Key::ShellWorkbenchRestore.t(locale),
         (icons::RESET.svg.as_bytes(), false),
         (palette, theme, writable),
     );
     let delete = quick_action(
         ("DesktopTrashDelete", identity),
         ui::snap_id!("desktop.trash.delete.{}", doc.id),
-        t.delete_permanently,
+        Key::ShellWorkbenchDeletePermanently.t(locale),
         (icons::DELETE_PERMANENTLY.svg.as_bytes(), true),
         (palette, theme, writable),
     );

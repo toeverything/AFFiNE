@@ -333,13 +333,3 @@ pub struct DesktopCollabState {
     pub(crate) has_publication_port: bool,
     pub(crate) has_history_port: bool,
 }
-
-pub(crate) fn format_invite_accepted_message(workspace_name: Option<&str>) -> String {
-    match workspace_name
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-    {
-        Some(name) => format!("Joined {name}."),
-        None => "Joined workspace.".to_owned(),
-    }
-}

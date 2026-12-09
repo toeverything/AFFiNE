@@ -1,9 +1,11 @@
 use std::rc::Rc;
 
+use affine_i18n::Key;
 use ui::{
     App, Div, ElementId, Entity, InteractiveElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, canvas, div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_kit::{VirtualList, VirtualWindow};
 use ui_tokens::icons;
 
@@ -45,10 +47,10 @@ enum LinkDirection {
 }
 
 impl LinkDirection {
-    fn label(self, t: &crate::i18n::PageHeaderStrings) -> &'static str {
+    fn label(self, locale: Locale) -> &'static str {
         match self {
-            Self::Outgoing => t.outgoing_links,
-            Self::Backlinks => t.backlinks,
+            Self::Outgoing => Key::DocPageHeaderOutgoingLinks.t(locale),
+            Self::Backlinks => Key::DocPageHeaderBacklinks.t(locale),
         }
     }
 
@@ -86,9 +88,7 @@ impl Properties {
         let workspace = self.workspace.clone();
         let id = doc.id.clone();
         let label: SharedString = if doc.title.trim().is_empty() {
-            SharedString::new_static(
-                crate::i18n::page_header(&shell.read(app).state.display_language).untitled,
-            )
+            SharedString::new_static(Key::DocPageHeaderUntitled.t(shell.read(app).state.locale()))
         } else {
             doc.title.clone().into()
         };
@@ -273,8 +273,8 @@ impl Properties {
         let palette = self.palette;
         let prefix = self.location.snapshot_prefix();
         let key = direction.key();
-        let copy = crate::i18n::page_header(&self.shell.read(app).state.display_language);
-        let label = format!("{} · {count}", direction.label(copy));
+        let locale = self.shell.read(app).state.locale();
+        let label = format!("{} · {count}", direction.label(locale));
         let state = scroll.read(app);
         let focus = match direction {
             LinkDirection::Outgoing => &state.outgoing.focus,

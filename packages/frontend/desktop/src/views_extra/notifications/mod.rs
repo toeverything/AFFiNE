@@ -4,17 +4,18 @@ mod entry;
 
 use std::{cell::Cell, rc::Rc};
 
+use affine_i18n::Key;
 use ui::{
     AnyElement, App, Bounds, Context, Entity, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Pixels, RenderOnce, StatefulInteractiveElement, Styled, Window, canvas, div,
     prelude::FluentBuilder as _, px, svg,
 };
+use ui_i18n::Locale;
 
 use super::{button, button_with_fill, display_time, vertical_scroll};
 use crate::{
     DesktopFlexExt as _, DesktopPalette, DesktopShellView,
     cloud::{DesktopCloudState, notifications::InboxAction},
-    i18n::{CommentsNotificationsStrings, comments_notifications, notification_popover},
     sidebar_tree::nav_row,
 };
 use entry::row;
@@ -117,7 +118,7 @@ pub(crate) fn sidebar_row(
     }
     let unread = inbox.unread();
     let show_badge = unread > 0 || inbox.may_have_more_unread();
-    let t = comments_notifications(language);
+    let locale = Locale::parse(language);
     let measure = canvas(
         move |area, _, _| trigger_bounds.set(Some(area)),
         |_, (), _, _| {},
@@ -128,7 +129,7 @@ pub(crate) fn sidebar_row(
         nav_row(
             "notifications-trigger",
             ui_tokens::icons::NOTIFICATION.svg.as_bytes(),
-            t.notifications,
+            Key::CollabDiscussionNotifications.t(locale),
             inbox.visible,
             palette,
         )
@@ -137,7 +138,7 @@ pub(crate) fn sidebar_row(
             ui::snap_id!("desktop.notifications.trigger"),
             Some("desktop.sidebar"),
         )
-        .snapshot_text(t.notifications)
+        .snapshot_text(Key::CollabDiscussionNotifications.t(locale))
         .child(measure)
         .when(show_badge, |trigger| {
             trigger.child(
@@ -213,16 +214,21 @@ pub(crate) fn popup(
 ) -> AnyElement {
     let inbox = &shell.cloud.notifications;
     let language = shell.state.display_language.as_str();
-    let t = comments_notifications(language);
+    let locale = Locale::parse(language);
     let body_min_h = (rect.height - POPOVER_CHROME_HEIGHT).max(160.0);
-    let copy = notification_popover(language);
     let has_entries = inbox.unread() > 0 || inbox.may_have_more_unread();
 
     let content = if !inbox.available() {
-        empty_state(copy.sign_in_title, copy.description, body_min_h, palette).child(
+        empty_state(
+            Key::CollabNotificationPopoverSignInTitle.t(locale),
+            Key::CollabNotificationPopoverDescription.t(locale),
+            body_min_h,
+            palette,
+        )
+        .child(
             button_with_fill(
                 "notifications-sign-in",
-                copy.sign_in,
+                Key::CollabNotificationPopoverSignIn.t(locale),
                 palette,
                 true,
                 Some(palette.accent),
@@ -245,30 +251,46 @@ pub(crate) fn popup(
             .gap(px(4.0))
             .py(px(6.0));
         for entry in inbox.entries.iter().filter(|entry| !entry.read) {
-            rows = rows.child(row(entry, t, palette, inbox.busy, cx));
+            rows = rows.child(row(entry, locale, palette, inbox.busy, cx));
         }
         if let Some(error) = &inbox.error {
-            rows = rows.child(inline_error(error, t, palette, !inbox.busy, cx));
+            rows = rows.child(inline_error(error, locale, palette, !inbox.busy, cx));
         } else if inbox.has_more() {
-            rows = rows.child(div().w_full().pt(px(4.0)).flex().justify_center().child(
-                action_pill("notifications-more", t.load_more, palette, !inbox.busy).on_click(
-                    cx.listener(|shell, _, _, cx| {
+            rows = rows.child(
+                div().w_full().pt(px(4.0)).flex().justify_center().child(
+                    action_pill(
+                        "notifications-more",
+                        Key::CollabDiscussionLoadMore.t(locale),
+                        palette,
+                        !inbox.busy,
+                    )
+                    .on_click(cx.listener(|shell, _, _, cx| {
                         if shell.cloud.notifications.visible {
                             shell.run_inbox_action(InboxAction::List, cx);
                         }
-                    }),
+                    })),
                 ),
-            ));
+            );
         }
         rows
     } else if inbox.busy {
-        loading_state(t.loading_notifications, body_min_h, palette)
+        loading_state(
+            Key::CollabDiscussionLoadingNotifications.t(locale),
+            body_min_h,
+            palette,
+        )
     } else if let Some(error) = &inbox.error {
-        error_empty_state(error, t.retry, body_min_h, palette, cx)
+        error_empty_state(
+            error,
+            Key::CollabDiscussionRetry.t(locale),
+            body_min_h,
+            palette,
+            cx,
+        )
     } else {
         empty_state(
-            t.no_new_notifications,
-            copy.description,
+            Key::CollabDiscussionNoNewNotifications.t(locale),
+            Key::CollabNotificationPopoverDescription.t(locale),
             body_min_h,
             palette,
         )
@@ -295,14 +317,14 @@ pub(crate) fn popup(
                 .text_size(px(14.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(palette.text_primary)
-                .child(t.notifications),
+                .child(Key::CollabDiscussionNotifications.t(locale)),
         )
         .when(
             has_entries && inbox.visible && presence.accepts_input,
             |header| {
                 header.child(ui::ViewElement::new(InboxMenu {
                     shell: cx.entity(),
-                    label: copy.delete_all,
+                    label: Key::CollabNotificationPopoverDeleteAll.t(locale),
                     palette,
                 }))
             },
@@ -621,7 +643,7 @@ fn error_empty_state(
 
 fn inline_error(
     error: &str,
-    t: &'static CommentsNotificationsStrings,
+    locale: Locale,
     palette: DesktopPalette,
     enabled: bool,
     cx: &mut Context<DesktopShellView>,
@@ -646,17 +668,22 @@ fn inline_error(
                 .child(error.to_owned()),
         )
         .child(
-            action_pill("notifications-more", t.retry, palette, enabled)
-                .snapshot(
-                    ui::snap_id!("desktop.notifications.retry"),
-                    Some(SNAPSHOT_ROOT),
-                )
-                .on_click(cx.listener(move |shell, _, _, cx| {
-                    cx.stop_propagation();
-                    if enabled {
-                        retry_notifications(shell, cx);
-                    }
-                })),
+            action_pill(
+                "notifications-more",
+                Key::CollabDiscussionRetry.t(locale),
+                palette,
+                enabled,
+            )
+            .snapshot(
+                ui::snap_id!("desktop.notifications.retry"),
+                Some(SNAPSHOT_ROOT),
+            )
+            .on_click(cx.listener(move |shell, _, _, cx| {
+                cx.stop_propagation();
+                if enabled {
+                    retry_notifications(shell, cx);
+                }
+            })),
         )
 }
 

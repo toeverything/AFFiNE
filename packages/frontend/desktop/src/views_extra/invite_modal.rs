@@ -1,6 +1,7 @@
 //! Workspace invitation accept modal.
 
 use affine_client::remote::MemberInviteStatus;
+use affine_i18n::Key;
 use ui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, px, svg,
@@ -9,10 +10,6 @@ use ui::{
 use crate::{
     CLOSE_ICON_SVG, DesktopFlexExt, DesktopPalette, DesktopShellView,
     cloud::{InviteOutcomeKind, view::action_button},
-    i18n::{
-        Locale, collab_surfaces_for, invite_for_email, invite_invited_by, invite_joined,
-        invite_workspace_on, workbench_for,
-    },
     workbench::backdrop,
 };
 
@@ -26,9 +23,7 @@ pub(crate) fn render_invite_modal(
     cx: &mut Context<DesktopShellView>,
 ) -> Option<AnyElement> {
     let invite = shell.collab.invite.as_ref()?;
-    let locale = Locale::parse(&shell.state.display_language);
-    let copy = collab_surfaces_for(locale);
-    let workbench = workbench_for(locale);
+    let locale = shell.state.locale();
     let signed_in = shell.active_scope_for_origin(&invite.origin).is_some();
     let host = invite
         .origin
@@ -45,7 +40,7 @@ pub(crate) fn render_invite_modal(
             ui::snap_id!("desktop.invite.close"),
             Some(MODAL_SNAPSHOT_ID),
         )
-        .snapshot_text(copy.close)
+        .snapshot_text(Key::CollabSurfacesClose.t(locale))
         .size(px(30.0))
         .rounded(px(15.0))
         .flex()
@@ -71,14 +66,14 @@ pub(crate) fn render_invite_modal(
                 .text_size(px(18.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(palette.text_primary)
-                .child(copy.invite_title),
+                .child(Key::CollabSurfacesInviteTitle.t(locale)),
         )
         .child(close);
 
     let mut body = div().flex().flex_col().gap(px(12.0));
 
     if !signed_in {
-        let workspace_on_host = invite_workspace_on(locale, host);
+        let workspace_on_host = affine_i18n::collab_invite_workspace_on(locale, &host);
         body = body
             .child(
                 div()
@@ -107,13 +102,13 @@ pub(crate) fn render_invite_modal(
                         div()
                             .text_size(px(12.0))
                             .text_color(palette.text_secondary)
-                            .child(copy.invite_sign_in_prompt),
+                            .child(Key::CollabSurfacesInviteSignInPrompt.t(locale)),
                     ),
             )
             .child(
                 action_button(
                     "invite-sign-in",
-                    copy.invite_sign_in_action,
+                    Key::CollabSurfacesInviteSignInAction.t(locale),
                     palette,
                     true,
                     shell.cloud.busy,
@@ -129,38 +124,70 @@ pub(crate) fn render_invite_modal(
                     ui::snap_id!("desktop.invite.loading"),
                     Some(MODAL_SNAPSHOT_ID),
                 )
-                .snapshot_text(copy.loading)
+                .snapshot_text(Key::CollabSurfacesLoading.t(locale))
                 .py(px(16.0))
                 .text_size(px(13.0))
                 .text_color(palette.text_secondary)
-                .child(copy.loading),
+                .child(Key::CollabSurfacesLoading.t(locale)),
         );
     } else if let Some(outcome) = &invite.outcome {
         let (msg, is_error) = match outcome {
-            InviteOutcomeKind::Accepted(name) => (invite_joined(locale, name.as_deref()), false),
-            InviteOutcomeKind::Status(MemberInviteStatus::UnderReview) => {
-                (copy.invite_status_under_review.to_owned(), false)
-            }
-            InviteOutcomeKind::Status(MemberInviteStatus::Pending) => {
-                (copy.invite_status_pending.to_owned(), false)
-            }
+            InviteOutcomeKind::Accepted(name) => (
+                crate::locale_format::invite_joined(locale, name.as_deref()),
+                false,
+            ),
+            InviteOutcomeKind::Status(MemberInviteStatus::UnderReview) => (
+                Key::CollabSurfacesInviteStatusUnderReview
+                    .t(locale)
+                    .to_owned(),
+                false,
+            ),
+            InviteOutcomeKind::Status(MemberInviteStatus::Pending) => (
+                Key::CollabSurfacesInviteStatusPending.t(locale).to_owned(),
+                false,
+            ),
             InviteOutcomeKind::Status(
                 MemberInviteStatus::NeedMoreSeat | MemberInviteStatus::NeedMoreSeatAndReview,
-            ) => (copy.invite_status_seat_limit.to_owned(), true),
-            InviteOutcomeKind::Status(MemberInviteStatus::AllocatingSeat) => {
-                (copy.invite_status_allocating_seat.to_owned(), false)
-            }
-            InviteOutcomeKind::Status(MemberInviteStatus::Accepted) => {
-                (copy.invite_status_accepted.to_owned(), false)
-            }
-            InviteOutcomeKind::AlreadyMember => {
-                (copy.invite_status_already_member.to_owned(), false)
-            }
-            InviteOutcomeKind::SeatLimitReached => (copy.invite_status_seat_limit.to_owned(), true),
-            InviteOutcomeKind::ExpiredOrRevoked => {
-                (copy.invite_status_expired_or_revoked.to_owned(), true)
-            }
-            InviteOutcomeKind::OtherAccount => (copy.invite_status_other_account.to_owned(), true),
+            ) => (
+                Key::CollabSurfacesInviteStatusSeatLimit
+                    .t(locale)
+                    .to_owned(),
+                true,
+            ),
+            InviteOutcomeKind::Status(MemberInviteStatus::AllocatingSeat) => (
+                Key::CollabSurfacesInviteStatusAllocatingSeat
+                    .t(locale)
+                    .to_owned(),
+                false,
+            ),
+            InviteOutcomeKind::Status(MemberInviteStatus::Accepted) => (
+                Key::CollabSurfacesInviteStatusAccepted.t(locale).to_owned(),
+                false,
+            ),
+            InviteOutcomeKind::AlreadyMember => (
+                Key::CollabSurfacesInviteStatusAlreadyMember
+                    .t(locale)
+                    .to_owned(),
+                false,
+            ),
+            InviteOutcomeKind::SeatLimitReached => (
+                Key::CollabSurfacesInviteStatusSeatLimit
+                    .t(locale)
+                    .to_owned(),
+                true,
+            ),
+            InviteOutcomeKind::ExpiredOrRevoked => (
+                Key::CollabSurfacesInviteStatusExpiredOrRevoked
+                    .t(locale)
+                    .to_owned(),
+                true,
+            ),
+            InviteOutcomeKind::OtherAccount => (
+                Key::CollabSurfacesInviteStatusOtherAccount
+                    .t(locale)
+                    .to_owned(),
+                true,
+            ),
         };
         body = body
             .child(
@@ -185,9 +212,15 @@ pub(crate) fn render_invite_modal(
                     .child(msg),
             )
             .child(
-                action_button("invite-done", copy.close, palette, true, false)
-                    .snapshot(ui::snap_id!("desktop.invite.done"), None)
-                    .on_click(cx.listener(|shell, _, _, cx| shell.close_invite_modal(cx))),
+                action_button(
+                    "invite-done",
+                    Key::CollabSurfacesClose.t(locale),
+                    palette,
+                    true,
+                    false,
+                )
+                .snapshot(ui::snap_id!("desktop.invite.done"), None)
+                .on_click(cx.listener(|shell, _, _, cx| shell.close_invite_modal(cx))),
             );
     } else if let Some(preview) = &invite.preview {
         let ws_name = preview
@@ -195,20 +228,20 @@ pub(crate) fn render_invite_modal(
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or(copy.invite_untitled_workspace)
+            .unwrap_or(Key::CollabSurfacesInviteUntitledWorkspace.t(locale))
             .to_owned();
         let inviter = preview
             .inviter_name
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|name| invite_invited_by(locale, name));
+            .map(|name| affine_i18n::collab_invite_invited_by(locale, &name));
         let target_email = preview
             .email
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|email| invite_for_email(locale, email));
+            .map(|email| affine_i18n::collab_invite_for_email(locale, &email));
 
         let mut card = div()
             .id("invite-preview")
@@ -263,9 +296,9 @@ pub(crate) fn render_invite_modal(
                     action_button(
                         "invite-accept",
                         if invite.accepting {
-                            copy.invite_accepting
+                            Key::CollabSurfacesInviteAccepting.t(locale)
                         } else {
-                            copy.invite_accept
+                            Key::CollabSurfacesInviteAccept.t(locale)
                         },
                         palette,
                         true,
@@ -278,7 +311,7 @@ pub(crate) fn render_invite_modal(
                 .child(
                     action_button(
                         "invite-cancel",
-                        workbench.cancel,
+                        Key::ShellWorkbenchCancel.t(locale),
                         palette,
                         false,
                         invite.is_busy(),

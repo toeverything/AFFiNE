@@ -2,6 +2,7 @@
 //! unified `Copy link | v` split button, and `Export` tab).
 
 use affine_client::auth::AccountAccess;
+use affine_i18n::Key;
 use affine_store::CanonicalOrigin;
 use ui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -339,7 +340,7 @@ fn render_local_guidance_card(
         return render_server_picker(shell, card_bg, palette, cx);
     }
 
-    let ls = crate::i18n::local_share(crate::i18n::Locale::parse(&shell.state.display_language));
+    let locale = shell.state.locale();
     let disabled = shell.cloud.busy || shell.state.store.is_readonly_sqlite();
     let mut enable_btn = div()
         .id("desktop.header.share.enable_cloud")
@@ -347,7 +348,7 @@ fn render_local_guidance_card(
             ui::snap_id!("desktop.header.share.enable_cloud"),
             Some("desktop.header.share.local_card"),
         )
-        .snapshot_text(ls.enable_cloud)
+        .snapshot_text(Key::CollabLocalShareEnableCloud.t(locale))
         .h(px(30.0))
         .px(px(12.0))
         .rounded(px(4.0))
@@ -358,7 +359,7 @@ fn render_local_guidance_card(
         .text_size(px(12.0))
         .font_weight(FontWeight::MEDIUM)
         .text_color(ui::white())
-        .child(ls.enable_cloud);
+        .child(Key::CollabLocalShareEnableCloud.t(locale));
     if disabled {
         enable_btn = enable_btn.opacity(0.45).cursor(ui::CursorStyle::Arrow);
     } else {
@@ -422,12 +423,12 @@ fn render_local_guidance_card(
                             ui::snap_id!("desktop.header.share.enable_cloud_desc"),
                             Some("desktop.header.share.local_card"),
                         )
-                        .snapshot_text(ls.local_cloud_description)
+                        .snapshot_text(Key::CollabLocalShareLocalCloudDescription.t(locale))
                         .px(px(6.0))
                         .text_size(px(12.0))
                         .line_height(px(20.0))
                         .text_color(palette.text_secondary)
-                        .child(ls.local_cloud_description),
+                        .child(Key::CollabLocalShareLocalCloudDescription.t(locale)),
                 )
                 .child(div().flex().items_center().child(enable_btn)),
         )
@@ -459,7 +460,7 @@ fn render_server_picker(
     palette: DesktopPalette,
     cx: &Context<DesktopShellView>,
 ) -> ui::Stateful<ui::Div> {
-    let ls = crate::i18n::local_share(crate::i18n::Locale::parse(&shell.state.display_language));
+    let locale = shell.state.locale();
     let mut list = div()
         .id("desktop.header.share.local_card")
         .snapshot(
@@ -480,12 +481,12 @@ fn render_server_picker(
                     ui::snap_id!("desktop.header.share.server_picker_title"),
                     Some("desktop.header.share.local_card"),
                 )
-                .snapshot_text(ls.choose_server)
+                .snapshot_text(Key::CollabLocalShareChooseServer.t(locale))
                 .text_size(px(12.0))
                 .line_height(px(18.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(palette.text_secondary)
-                .child(ls.choose_server),
+                .child(Key::CollabLocalShareChooseServer.t(locale)),
         );
     for (index, entry) in shell.cloud.servers.iter().enumerate() {
         let label = if entry.is_self_hosted {
@@ -554,12 +555,12 @@ fn render_server_picker(
                     }
                 }),
             )
-            .snapshot_text(ls.cancel)
+            .snapshot_text(Key::CollabLocalShareCancel.t(locale))
             .h(px(28.0))
             .px(px(10.0))
             .text_size(px(12.0))
             .text_color(palette.text_secondary)
-            .child(ls.cancel),
+            .child(Key::CollabLocalShareCancel.t(locale)),
         ),
     )
 }

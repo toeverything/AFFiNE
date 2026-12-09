@@ -3,12 +3,14 @@
 
 use std::{cell::Cell, rc::Rc};
 
+use affine_i18n::Key;
 use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
 use ui::{
     AnyElement, App, BoxShadow, Div, EntityId, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, SharedString, SnapshotId, Stateful,
     StatefulInteractiveElement, Styled, Window, canvas, div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::{FONT_SANS, Rgba, TYPOGRAPHY, ThemeMode, icons};
 
 use crate::{DesktopPalette, theme_color, theme_shadow, theme_tokens_for};
@@ -250,9 +252,9 @@ impl ConfirmModal<'_> {
             ),
         };
         let focused = |handle: &FocusHandle| window.is_some_and(|window| handle.is_focused(window));
-        let (fallback_cancel, close_label) =
-            crate::settings_modal::i18n::confirmation_labels(self.language);
-        let cancel_label = primary_cancel.unwrap_or(fallback_cancel);
+        let locale = Locale::parse(self.language);
+        let close_label = Key::SettingsGeneralClose.t(locale);
+        let cancel_label = primary_cancel.unwrap_or(Key::SettingsGeneralCancel.t(locale));
         let tokens = theme_tokens_for(self.theme);
         let token = |name, fallback| theme_color(tokens, name, fallback);
         let panel_bg = token(

@@ -1,5 +1,6 @@
 //! `Docs` mode (`SelectPage`): pick the documents of the allow list from a searchable list.
 
+use affine_i18n::Key;
 use ui::{
     App, Div, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
     Window, div, px,
@@ -37,7 +38,7 @@ pub(super) fn render(
     let palette = ecx.palette;
     let search = ecx.field(
         ("desktop.collection_editor.search", None, 0),
-        ecx.t.search_doc_placeholder,
+        Key::ShellWorkbenchSearchDocPlaceholder.t(ecx.locale),
         &editor.search,
         20.0,
         window,
@@ -46,11 +47,16 @@ pub(super) fn render(
     );
     let list_height = (height - BAR_HEIGHT - FOOTER_HEIGHT - TAB_ROW_HEIGHT).max(0.0);
     let list = if ids.is_empty() {
-        let tip = (!editor.search.trim().is_empty())
-            .then(|| format!("{} {}", ecx.t.no_results, editor.search.trim()));
+        let tip = (!editor.search.trim().is_empty()).then(|| {
+            format!(
+                "{} {}",
+                Key::ShellWorkbenchNoResults.t(ecx.locale),
+                editor.search.trim()
+            )
+        });
         empty_state(
             "desktop.collection_editor.empty",
-            ecx.t.empty_value,
+            Key::ShellWorkbenchEmptyValue.t(ecx.locale),
             tip,
             palette,
         )
@@ -75,7 +81,7 @@ pub(super) fn render(
                     &entry.meta,
                     custom_icon.as_ref(),
                     Some(checked),
-                    ecx.t.untitled,
+                    Key::ShellWorkbenchUntitled.t(ecx.locale),
                     palette,
                     ecx.theme,
                 )
@@ -156,13 +162,13 @@ pub(super) fn render(
                                 .snapshot_text(count.clone())
                                 .flex()
                                 .gap(px(7.0))
-                                .child(ecx.t.selected)
+                                .child(Key::ShellWorkbenchSelected.t(ecx.locale))
                                 .child(div().text_color(palette.accent).child(count)),
                         )
                         .child(
                             button(
                                 "desktop.collection_editor.clear",
-                                ecx.t.clear_selection,
+                                Key::ShellWorkbenchClearSelection.t(ecx.locale),
                                 palette,
                                 true,
                             )

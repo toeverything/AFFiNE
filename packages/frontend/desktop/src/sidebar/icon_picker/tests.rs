@@ -1,11 +1,13 @@
 use std::time::Duration;
 
+use affine_i18n::Key;
 use ui::{
     AnyWindowHandle, AppContext, Application, ApplicationHandle, Bounds, Context, FrameSnapshot,
     HeadlessPlatform, HeadlessWindow, Keystroke, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Window, WindowBounds, WindowHandle,
     WindowOptions, point, px, size,
 };
+use ui_i18n::Locale;
 use ui_tokens::ThemeMode;
 
 use super::{Popup, Tab, catalog, template_menu};
@@ -561,7 +563,7 @@ fn inspector_menus_float_and_journal_marks_the_localized_deleted_template() {
             let deleted = &frame.elements["desktop.inspector.journal.template.deleted"];
             assert_eq!(
                 deleted.text.as_deref(),
-                Some(crate::i18n::shell_menu("zh-Hans").deleted)
+                Some(Key::ShellMenuDeleted.t(Locale::ZhHans))
             );
             app.update(|_, window, _| {
                 assert!(window.rendered_scene().underlines.iter().any(|line| {

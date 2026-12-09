@@ -6,6 +6,7 @@ use affine_client::{
     Scope,
     nav::{LocationChoice, LocationRef, Origin},
 };
+use affine_i18n::Key;
 use affine_store::{directory::DocMode, workspace_db::WorkspaceCollection};
 use ui_tokens::ThemeMode;
 
@@ -147,6 +148,11 @@ pub struct DesktopAppState {
 }
 
 impl DesktopAppState {
+    /// The shell language, read from the stored display language tag.
+    pub fn locale(&self) -> crate::Locale {
+        crate::Locale::parse(&self.display_language)
+    }
+
     /// Seed a deterministic showcase desktop workspace ready for interactive use or offscreen rendering.
     pub fn seed_showcase(theme: ThemeMode, today_date: &str) -> Self {
         let store = DesktopDocStore::seed_showcase(today_date);
@@ -635,7 +641,7 @@ impl DesktopAppState {
     pub fn open_quick_search(&mut self) {
         self.modal = None;
         self.peek_view.close();
-        self.quick_search.locale = crate::i18n::Locale::parse(&self.display_language);
+        self.quick_search.locale = self.locale();
         self.quick_search.open();
         self.quick_search.color_mode = self.theme_preference;
     }
@@ -746,24 +752,27 @@ impl DesktopAppState {
     }
 
     pub(crate) fn route_title(&self, route: &DesktopRoute) -> String {
-        let t = crate::i18n::workbench(&self.display_language);
+        let locale = self.locale();
         match route {
             DesktopRoute::Doc(id) => self
                 .store
                 .get_doc(id)
                 .filter(|e| !e.meta.title.is_empty())
-                .map_or_else(|| t.untitled.to_string(), |e| e.meta.title.clone()),
-            DesktopRoute::AllDocs => t.all_docs_header.to_string(),
-            DesktopRoute::Journals => t.journals.to_string(),
+                .map_or_else(
+                    || Key::ShellWorkbenchUntitled.t(locale).to_string(),
+                    |e| e.meta.title.clone(),
+                ),
+            DesktopRoute::AllDocs => Key::ShellWorkbenchAllDocsHeader.t(locale).to_string(),
+            DesktopRoute::Journals => Key::ShellWorkbenchJournals.t(locale).to_string(),
             DesktopRoute::Collection(id) => self
                 .store
                 .collections
                 .iter()
                 .find(|c| c.id == *id)
                 .map(|c| c.name.clone())
-                .unwrap_or_else(|| t.collection.to_string()),
+                .unwrap_or_else(|| Key::ShellWorkbenchCollection.t(locale).to_string()),
             DesktopRoute::Tag(tag) => self.store.tag_label(tag),
-            DesktopRoute::Trash => t.trash.to_string(),
+            DesktopRoute::Trash => Key::ShellWorkbenchTrash.t(locale).to_string(),
             DesktopRoute::Contributed(id) => id.clone(),
         }
     }

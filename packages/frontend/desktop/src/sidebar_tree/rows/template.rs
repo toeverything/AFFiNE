@@ -1,16 +1,17 @@
 use std::rc::Rc;
 
+use affine_i18n::Key;
 use ui::{
     App, Context, Div, InteractiveElement, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, canvas, div, px,
 };
+use ui_i18n::Locale;
 use ui_tokens::{ThemeMode, icons};
 
 use super::{RowOpenMode, nav_row, open_sidebar_route};
 use crate::{
     DesktopPalette,
     doc_store::DesktopDocStore,
-    i18n::{WorkbenchStrings, page_header, shell_menu},
     motion::anchored_overlay::{AnchoredOverlay, OverlayPlacement, TriggerBounds},
     sidebar::{
         Popup, SidebarState, close_drawer,
@@ -23,7 +24,7 @@ use crate::{
 
 pub(super) fn entrance(
     sidebar: &SidebarState,
-    copy: &'static WorkbenchStrings,
+    locale: Locale,
     palette: DesktopPalette,
     cx: &Context<DesktopShellView>,
 ) -> Stateful<Div> {
@@ -35,12 +36,12 @@ pub(super) fn entrance(
     nav_row(
         "desktop.sidebar.templates",
         icons::TEMPLATE.svg.as_bytes(),
-        copy.template,
+        Key::ShellWorkbenchTemplate.t(locale),
         open,
         palette,
     )
     .snapshot("desktop.sidebar.templates", Some("desktop.sidebar.scroll"))
-    .snapshot_text(copy.template)
+    .snapshot_text(Key::ShellWorkbenchTemplate.t(locale))
     .relative()
     .child(
         canvas(
@@ -82,8 +83,7 @@ pub(crate) fn render_template_menu(
     cx: &Context<DesktopShellView>,
 ) -> AnchoredOverlay {
     let workspace = store.active_workspace().id.clone();
-    let copy = page_header(language);
-    let labels = shell_menu(language);
+    let locale = Locale::parse(language);
     let mut panel = div()
         .id("desktop.sidebar.template_menu")
         .snapshot("desktop.sidebar.template_menu", Some("desktop.sidebar"))
@@ -107,13 +107,13 @@ pub(crate) fn render_template_menu(
                 .py(px(6.0))
                 .text_size(px(12.0))
                 .text_color(palette.text_muted)
-                .child(labels.no_templates),
+                .child(Key::ShellMenuNoTemplates.t(locale)),
         );
     }
     for template in templates {
         let id = template.id.clone();
         let title: SharedString = if template.title.trim().is_empty() {
-            copy.untitled.into()
+            Key::DocPageHeaderUntitled.t(locale).into()
         } else {
             template.title.clone().into()
         };
@@ -158,7 +158,7 @@ pub(crate) fn render_template_menu(
                 template_row(
                     "sidebar-new-template".into(),
                     ui::snap_id!("desktop.sidebar.template.new"),
-                    labels.new_template.into(),
+                    Key::ShellMenuNewTemplate.t(locale).into(),
                     palette,
                     None,
                 )

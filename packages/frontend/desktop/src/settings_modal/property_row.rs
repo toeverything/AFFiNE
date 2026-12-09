@@ -3,17 +3,18 @@
 
 use std::rc::Rc;
 
+use affine_i18n::Key;
 use ui::{
     AnyElement, App, Div, Entity, FontWeight, InteractiveElement, KeyDownEvent, MouseButton,
     ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window,
     div, px,
 };
+use ui_i18n::Locale;
 use ui_tokens::{ThemeMode, icons};
 
 use super::{
     MODAL_ID, SettingsModal,
     controls::{FocusStops, focus_stop_named},
-    i18n::WorkspaceStrings,
     properties_page::{
         DeleteProperty, PropertiesPageState, PropertyEntry, PropertyMenu, PropertyMenuKind,
         can_write_properties, cancel_menu, close_menu, kind_icon, menu_key, toggle_menu,
@@ -34,7 +35,15 @@ use super::properties::glyph;
 pub(super) use super::properties::{MenuEntry, menu_header, menu_item, menu_panel, menu_separator};
 
 const EDIT_MENU_ID: &str = "desktop.settings.properties.menu.edit";
-const VISIBILITY: [&str; 3] = ["always-show", "hide-when-empty", "always-hide"];
+/// The visibility values of a property with their labels, in the order of the menu.
+const VISIBILITY: [(&str, Key); 3] = [
+    ("always-show", Key::SettingsWorkspaceVisibilityAlwaysShow),
+    (
+        "hide-when-empty",
+        Key::SettingsWorkspaceVisibilityHideWhenEmpty,
+    ),
+    ("always-hide", Key::SettingsWorkspaceVisibilityAlwaysHide),
+];
 /// The built-in property types whose name `0.27.5` does not let a person change.
 const FIXED_NAME_KINDS: [&str; 3] = ["tags", "createdAt", "updatedAt"];
 
@@ -48,7 +57,7 @@ impl SettingsModal {
         page: &Entity<PropertiesPageState>,
         workspace_id: &str,
         readonly: bool,
-        w: &'static WorkspaceStrings,
+        locale: Locale,
         palette: DesktopPalette,
         mode: ThemeMode,
         stops: &mut FocusStops,
@@ -72,11 +81,12 @@ impl SettingsModal {
             page,
             &shell,
             readonly,
-            w,
+            locale,
             stop.handle.clone(),
             workspace_id,
         ));
-        let visibility = w.visibility_label(entry.show.as_deref());
+        let visibility =
+            crate::locale_format::property_visibility_label(locale, entry.show.as_deref());
 
         let (key_page, key_shell, key_stop, key_entries, key_menu) = (
             page.clone(),
@@ -177,7 +187,7 @@ impl SettingsModal {
                     .truncate()
                     .text_size(px(14.0))
                     .text_color(palette.text_primary)
-                    .child(entry.display_name(w)),
+                    .child(entry.display_name(locale)),
             )
             .child(
                 div()
@@ -199,7 +209,7 @@ impl SettingsModal {
                 &entries,
                 workspace_id,
                 readonly,
-                w,
+                locale,
                 palette,
                 mode,
                 stops,
@@ -230,7 +240,7 @@ impl SettingsModal {
         entries: &[MenuEntry],
         workspace_id: &str,
         readonly: bool,
-        w: &'static WorkspaceStrings,
+        locale: Locale,
         palette: DesktopPalette,
         mode: ThemeMode,
         stops: &mut FocusStops,
@@ -238,7 +248,7 @@ impl SettingsModal {
         app: &mut App,
     ) -> Stateful<Div> {
         let id = &entry.id;
-        let name = entry.display_name(w);
+        let name = entry.display_name(locale);
         let shell = self.shell.downgrade();
         let tokens = crate::theme_tokens_for(mode);
         let icon_box = div()
@@ -277,7 +287,7 @@ impl SettingsModal {
                 ("desktop.settings.properties.name", ui::hash(id)),
                 ui::snap_id!("desktop.settings.properties.menu.name"),
                 &name,
-                w.unnamed,
+                Key::SettingsWorkspaceUnnamed.t(locale),
                 false,
                 palette,
                 None,
@@ -336,7 +346,8 @@ impl SettingsModal {
                     .child(name),
             )
         };
-        let kind_name = w.kind_name(&entry.kind).unwrap_or(w.unnamed);
+        let kind_name = crate::locale_format::property_kind_name(locale, &entry.kind)
+            .unwrap_or(Key::SettingsWorkspaceUnnamed.t(locale));
         let type_row = div()
             .flex()
             .items_center()
@@ -346,7 +357,7 @@ impl SettingsModal {
             .px(px(4.0))
             .py(px(8.0))
             .text_size(px(14.0))
-            .child(w.property_type)
+            .child(Key::SettingsWorkspacePropertyType.t(locale))
             .child(
                 div()
                     .flex()
@@ -387,7 +398,7 @@ impl SettingsModal {
     pub(super) fn render_delete_property_confirm(
         &self,
         page: &Entity<PropertiesPageState>,
-        w: &'static WorkspaceStrings,
+        locale: Locale,
         palette: DesktopPalette,
         mode: ThemeMode,
         window: &mut Window,
@@ -473,9 +484,9 @@ impl SettingsModal {
                 body: ui::snap_id!("desktop.settings.properties.delete.body"),
                 description: ui::snap_id!("desktop.settings.properties.delete.description"),
             },
-            title: w.delete_property.into(),
-            description: w.delete_property_desc.replace("{name}", &name).into(),
-            confirm_label: w.confirm,
+            title: Key::SettingsWorkspaceDeleteProperty.t(locale).into(),
+            description: affine_i18n::settings_workspace_delete_property_desc(locale, &name).into(),
+            confirm_label: Key::SettingsWorkspaceConfirm.t(locale),
             language: &language,
             writable,
             focus: &state.delete_buttons,
@@ -526,17 +537,16 @@ fn edit_entries(
     page: &Entity<PropertiesPageState>,
     shell: &WeakEntity<DesktopShellView>,
     readonly: bool,
-    w: &'static WorkspaceStrings,
+    locale: Locale,
     opener: ui::FocusHandle,
     workspace_id: &str,
 ) -> Vec<MenuEntry> {
     let current = VISIBILITY
         .iter()
-        .position(|mode| Some(*mode) == entry.show.as_deref())
+        .position(|(mode, _)| Some(*mode) == entry.show.as_deref())
         .unwrap_or(0);
     let mut entries: Vec<MenuEntry> = VISIBILITY
         .into_iter()
-        .zip(w.visibility)
         .enumerate()
         .map(|(index, (mode, label))| {
             let (shell, id) = (shell.clone(), entry.id.clone());
@@ -549,7 +559,7 @@ fn edit_entries(
                 } else {
                     icons::INVISIBLE
                 }),
-                label: label.into(),
+                label: label.t(locale).into(),
                 suffix: None,
                 selected: index == current,
                 danger: false,
@@ -574,13 +584,13 @@ fn edit_entries(
         })
         .collect();
     let (page, shell) = (page.clone(), shell.clone());
-    let (id, name) = (entry.id.clone(), entry.display_name(w));
+    let (id, name) = (entry.id.clone(), entry.display_name(locale));
     let workspace_id = workspace_id.to_owned();
     entries.push(MenuEntry {
         id: SharedString::new_static("delete"),
         snap: ui::snap_id!("desktop.settings.properties.menu.delete"),
         icon: Some(icons::DELETE),
-        label: w.delete_property.into(),
+        label: Key::SettingsWorkspaceDeleteProperty.t(locale).into(),
         suffix: None,
         selected: false,
         danger: true,

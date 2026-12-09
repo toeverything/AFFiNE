@@ -7,6 +7,7 @@ use super::{
     FrameTitleInput, ReorderList, frame_order_updates, frame_preview, frame_settings,
     write_frame_order,
 };
+use affine_i18n::Key;
 use blocksuite_editor::{
     block_flow::FormFactor,
     edgeless::{
@@ -284,7 +285,7 @@ impl RenderOnce for FramePanel {
             &self.shell.read(app).state.display_language,
             app,
         );
-        let copy = crate::i18n::collab_surfaces(&self.shell.read(app).state.display_language);
+        let locale = self.shell.read(app).state.locale();
         let header = div()
             .h(px(36.0))
             .px(px(8.0))
@@ -307,12 +308,11 @@ impl RenderOnce for FramePanel {
                             .text_ellipsis()
                             .text_size(px(14.0))
                             .font_weight(FontWeight::MEDIUM)
-                            .child(copy.all_frames),
+                            .child(Key::CollabSurfacesAllFrames.t(locale)),
                     )
                     .child(frame_settings::settings_gear_button(
                         &settings_menu,
-                        crate::i18n::page_header(&self.shell.read(app).state.display_language)
-                            .all_frames_settings,
+                        Key::DocPageHeaderAllFramesSettings.t(locale),
                         palette,
                         app,
                     )),
@@ -344,7 +344,7 @@ impl RenderOnce for FramePanel {
                             .size(px(16.0))
                             .text_color(palette.text_secondary),
                     )
-                    .child(copy.presentation)
+                    .child(Key::CollabSurfacesPresentation.t(locale))
                     .on_click(move |_, window, app| {
                         shell.update(app, |shell, cx| {
                             if let Some(editor) = present_target.active_editor(shell, cx) {
@@ -364,7 +364,7 @@ impl RenderOnce for FramePanel {
             div()
                 .id(EMPTY_ID)
                 .snapshot(ui::snap_id!("{EMPTY_ID}"), Some("desktop.inspector"))
-                .snapshot_text(copy.frames_empty)
+                .snapshot_text(Key::CollabSurfacesFramesEmpty.t(locale))
                 .flex()
                 .flex_col()
                 .flex_1()
@@ -380,7 +380,7 @@ impl RenderOnce for FramePanel {
                             .text_size(px(15.0))
                             .line_height(px(24.0))
                             .text_color(palette.text_secondary)
-                            .child(copy.frames_empty),
+                            .child(Key::CollabSurfacesFramesEmpty.t(locale)),
                     ),
                 ))
                 .into_any_element()

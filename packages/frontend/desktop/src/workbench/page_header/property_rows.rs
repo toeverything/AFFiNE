@@ -3,14 +3,15 @@
 
 use std::rc::Rc;
 
+use affine_i18n::Key;
 use affine_store::directory::DocId;
 use blocksuite_editor::block_flow::civil_from_days;
 use ui::SharedString;
+use ui_i18n::Locale;
 use ui_tokens::icons::IconDef;
 
 use crate::{
     doc_store::{CustomPropertyRowsCache, CustomRows, DesktopDocStore, SYSTEM_PROPERTIES},
-    i18n::{Locale, page_header_for},
     state::parse_day,
     views_extra::normalize_timestamp,
     workbench::DesktopShellView,
@@ -65,7 +66,6 @@ pub(super) fn build_property_rows(
     let Some(entry) = store.get_doc(doc_id) else {
         return Rc::from([]);
     };
-    let copy = page_header_for(locale);
     let meta = &entry.meta;
     let created = DocId::new(doc_id)
         .ok()
@@ -74,7 +74,7 @@ pub(super) fn build_property_rows(
     let date = |ms: Option<i64>| {
         RowValue::Text(ms.map_or_else(
             || SharedString::new_static(""),
-            |ms| relative_date(ms, today, copy.today, offset_minutes),
+            |ms| relative_date(ms, today, Key::DocPageHeaderToday.t(locale), offset_minutes),
         ))
     };
     let stored = definitions
@@ -98,17 +98,17 @@ pub(super) fn build_property_rows(
         .chain(defaults)
         .filter_map(|(id, kind, name, index, show, value)| {
             let fallback = match kind {
-                "tags" => copy.tags,
-                "docPrimaryMode" => copy.doc_mode,
-                "journal" => copy.journal,
-                "template" => copy.template,
-                "createdAt" => copy.created,
-                "updatedAt" => copy.updated,
-                "pageWidth" => copy.page_width,
-                "text" => copy.prop_text,
-                "number" => copy.prop_number,
-                "checkbox" => copy.prop_checkbox,
-                "date" => copy.prop_date,
+                "tags" => Key::DocPageHeaderTags.t(locale),
+                "docPrimaryMode" => Key::DocPageHeaderDocMode.t(locale),
+                "journal" => Key::DocPageHeaderJournal.t(locale),
+                "template" => Key::DocPageHeaderTemplate.t(locale),
+                "createdAt" => Key::DocPageHeaderCreated.t(locale),
+                "updatedAt" => Key::DocPageHeaderUpdated.t(locale),
+                "pageWidth" => Key::DocPageHeaderPageWidth.t(locale),
+                "text" => Key::DocPageHeaderPropText.t(locale),
+                "number" => Key::DocPageHeaderPropNumber.t(locale),
+                "checkbox" => Key::DocPageHeaderPropCheckbox.t(locale),
+                "date" => Key::DocPageHeaderPropDate.t(locale),
                 _ => DesktopShellView::workspace_property_name(locale, kind)?,
             };
             let value = match kind {
@@ -120,7 +120,7 @@ pub(super) fn build_property_rows(
                 "updatedAt" => date(normalize_timestamp(meta.updated_at_ms)),
                 "createdBy" => RowValue::Author(
                     store
-                        .doc_author_label(doc_id, copy)
+                        .doc_author_label(doc_id, locale)
                         .map(|name| SharedString::from(name.to_owned())),
                 ),
                 "edgelessTheme" => RowValue::EdgelessTheme(
@@ -168,12 +168,18 @@ pub(super) fn build_property_rows(
 /// The created or updated date of a document as `CreateAtValue` and `UpdatedAtValue` show it in
 /// every properties table: the page header, the `Info` tab, and the `Page information` dialog.
 pub(crate) fn doc_date_label(shell: &super::DesktopShellView, ms: Option<i64>) -> SharedString {
-    let copy = crate::i18n::page_header(&shell.state.display_language);
-    ms.map_or(SharedString::new_static(copy.empty), |ms| {
-        relative_date(ms, &shell.state.today_date, copy.today, &|at| {
-            shell.local_zone.offset_minutes(at)
-        })
-    })
+    let locale = shell.state.locale();
+    ms.map_or(
+        SharedString::new_static(Key::DocPageHeaderEmpty.t(locale)),
+        |ms| {
+            relative_date(
+                ms,
+                &shell.state.today_date,
+                Key::DocPageHeaderToday.t(locale),
+                &|at| shell.local_zone.offset_minutes(at),
+            )
+        },
+    )
 }
 
 /// `i18nTime` with `relative: { max: [1, 'day'], accuracy: 'day' }` and `absolute: { accuracy:

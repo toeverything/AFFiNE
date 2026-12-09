@@ -4,12 +4,14 @@
 
 use std::{cell::Cell, rc::Rc};
 
+use affine_i18n::Key;
 use affine_store::workspace_db::DocCustomPropertyInfoRow;
 use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
 use ui::{
     App, Bounds, Div, Entity, FocusHandle, InteractiveElement, ParentElement, Pixels, SharedString,
     Stateful, Styled, Window, canvas, div, px,
 };
+use ui_i18n::Locale;
 use ui_tokens::ThemeMode;
 
 use super::{
@@ -300,38 +302,37 @@ pub(super) fn render_display_menu(
     };
     let selecting = controls.state.read(app).selecting;
     let language = &controls.shell.read(app).state.display_language;
-    let locale = crate::i18n::Locale::parse(language);
-    let t = crate::i18n::workbench(language);
+    let locale = Locale::parse(language);
 
     let builtin_properties = [
         (
             "system:createdAt",
-            t.created,
+            Key::ShellWorkbenchCreated.t(locale),
             ui::snap_id!("desktop.explorer.display.prop.system:createdAt"),
         ),
         (
             "system:updatedAt",
-            t.updated,
+            Key::ShellWorkbenchUpdated.t(locale),
             ui::snap_id!("desktop.explorer.display.prop.system:updatedAt"),
         ),
         (
             "system:tags",
-            t.tags,
+            Key::ShellWorkbenchTags.t(locale),
             ui::snap_id!("desktop.explorer.display.prop.system:tags"),
         ),
         (
             "system:docPrimaryMode",
-            t.doc_mode,
+            Key::ShellWorkbenchDocMode.t(locale),
             ui::snap_id!("desktop.explorer.display.prop.system:docPrimaryMode"),
         ),
         (
             "system:pageWidth",
-            t.page_width,
+            Key::ShellWorkbenchPageWidth.t(locale),
             ui::snap_id!("desktop.explorer.display.prop.system:pageWidth"),
         ),
         (
             "system:journal",
-            crate::i18n::journal_label(locale),
+            Key::ShellLabelsJournal.t(locale),
             ui::snap_id!("desktop.explorer.display.prop.system:journal"),
         ),
     ];
@@ -361,13 +362,13 @@ pub(super) fn render_display_menu(
         .group_by
         .as_ref()
         .map_or_else(String::new, |g| match g {
-            ExplorerGroupBy::CreatedAt => t.created.to_owned(),
-            ExplorerGroupBy::UpdatedAt => t.updated.to_owned(),
-            ExplorerGroupBy::Tags => t.tags.to_owned(),
-            ExplorerGroupBy::Favourites => t.favorites.to_owned(),
-            ExplorerGroupBy::DocPrimaryMode => t.doc_mode.to_owned(),
-            ExplorerGroupBy::PageWidth => t.page_width.to_owned(),
-            ExplorerGroupBy::Journal => crate::i18n::journal_label(locale).to_owned(),
+            ExplorerGroupBy::CreatedAt => Key::ShellWorkbenchCreated.t(locale).to_owned(),
+            ExplorerGroupBy::UpdatedAt => Key::ShellWorkbenchUpdated.t(locale).to_owned(),
+            ExplorerGroupBy::Tags => Key::ShellWorkbenchTags.t(locale).to_owned(),
+            ExplorerGroupBy::Favourites => Key::ShellWorkbenchFavorites.t(locale).to_owned(),
+            ExplorerGroupBy::DocPrimaryMode => Key::ShellWorkbenchDocMode.t(locale).to_owned(),
+            ExplorerGroupBy::PageWidth => Key::ShellWorkbenchPageWidth.t(locale).to_owned(),
+            ExplorerGroupBy::Journal => Key::ShellLabelsJournal.t(locale).to_owned(),
             ExplorerGroupBy::Property(_) => g.label(custom_defs),
         });
     let grouping_stop = next_stop();
@@ -375,7 +376,7 @@ pub(super) fn render_display_menu(
     let grouping_open = active_submenu == Some(DisplaySubmenu::Grouping);
     content = content.child(submenu_trigger(
         "desktop.explorer.display.grouping",
-        t.grouping,
+        Key::ShellWorkbenchGrouping.t(locale),
         &group_label,
         DisplaySubmenu::Grouping,
         grouping_open,
@@ -388,9 +389,9 @@ pub(super) fn render_display_menu(
     let order_label = format!(
         "{} {}",
         match prefs.order {
-            ExplorerOrder::Updated => t.updated,
-            ExplorerOrder::Created => t.created,
-            ExplorerOrder::Title => t.title,
+            ExplorerOrder::Updated => Key::ShellWorkbenchUpdated.t(locale),
+            ExplorerOrder::Created => Key::ShellWorkbenchCreated.t(locale),
+            ExplorerOrder::Title => Key::ShellWorkbenchTitle.t(locale),
         },
         if prefs.ascending { "↑" } else { "↓" }
     );
@@ -399,7 +400,7 @@ pub(super) fn render_display_menu(
     let ordering_open = active_submenu == Some(DisplaySubmenu::Ordering);
     content = content.child(submenu_trigger(
         "desktop.explorer.display.ordering",
-        crate::i18n::ordering_label(locale),
+        Key::ShellLabelsOrdering.t(locale),
         &order_label,
         DisplaySubmenu::Ordering,
         ordering_open,
@@ -409,9 +410,10 @@ pub(super) fn render_display_menu(
         menu_entity,
     ));
 
-    content = content
-        .child(menu_divider(palette))
-        .child(section_label(t.display_properties, palette));
+    content = content.child(menu_divider(palette)).child(section_label(
+        Key::ShellWorkbenchDisplayProperties.t(locale),
+        palette,
+    ));
     let mut prop_wrap = div()
         .flex()
         .flex_wrap()
@@ -447,7 +449,7 @@ pub(super) fn render_display_menu(
                 .as_deref()
                 .filter(|n| !n.is_empty())
                 .map(SharedString::from)
-                .unwrap_or_else(|| t.property.into());
+                .unwrap_or_else(|| Key::ShellWorkbenchProperty.t(locale).into());
             let active = prefs.has_custom_property(&def.id);
             let id = SharedString::from(def.id.as_str());
             let controls = controls.clone();
@@ -471,9 +473,9 @@ pub(super) fn render_display_menu(
 
     content = content.child(menu_divider(palette));
     let view_label = if view == ExplorerViewMode::List {
-        crate::i18n::list_view_options(locale)
+        Key::ShellLabelsListViewOptions.t(locale)
     } else {
-        crate::i18n::card_view_options(locale)
+        Key::ShellLabelsCardViewOptions.t(locale)
     };
     let mut view_wrap = div()
         .flex()
@@ -488,7 +490,7 @@ pub(super) fn render_display_menu(
                 "explorer_display_icon".into(),
                 ui::snap_id!("desktop.explorer.display.icon"),
             ),
-            crate::i18n::icon_label(locale).into(),
+            Key::ShellLabelsIcon.t(locale).into(),
             prefs.show_doc_icon,
             palette,
             next_stop(),
@@ -505,7 +507,7 @@ pub(super) fn render_display_menu(
                 "explorer_display_body".into(),
                 ui::snap_id!("desktop.explorer.display.body"),
             ),
-            t.body.into(),
+            Key::ShellWorkbenchBody.t(locale).into(),
             prefs.show_doc_preview,
             palette,
             next_stop(),
@@ -536,7 +538,7 @@ pub(super) fn render_display_menu(
     let quick_open = active_submenu == Some(DisplaySubmenu::QuickActions);
     content = content.child(submenu_trigger(
         "desktop.explorer.display.quick_actions",
-        crate::i18n::quick_actions_label(locale),
+        Key::ShellLabelsQuickActions.t(locale),
         "",
         DisplaySubmenu::QuickActions,
         quick_open,
@@ -564,7 +566,7 @@ pub(super) fn render_display_menu(
             scope,
             controls,
             (palette, theme, writable, can_split),
-            (locale, t),
+            locale,
             menu_entity,
             parent_focus,
             window,
@@ -599,7 +601,7 @@ fn render_submenu_panel(
     scope: ExplorerRouteScope,
     controls: &Controls,
     (palette, theme, writable, can_split): (DesktopPalette, ThemeMode, bool, bool),
-    (locale, t): (crate::i18n::Locale, &'static crate::i18n::WorkbenchStrings),
+    locale: Locale,
     menu_entity: &Entity<DisplayMenuState>,
     parent_trigger_focus: FocusHandle,
     window: &mut Window,
@@ -640,19 +642,18 @@ fn render_submenu_panel(
             scope,
             controls,
             locale,
-            t,
             palette,
             &mut next_stop,
         ),
         DisplaySubmenu::Ordering => {
-            render_ordering_list(prefs, scope, controls, t, palette, &mut next_stop)
+            render_ordering_list(prefs, scope, controls, locale, palette, &mut next_stop)
         }
         DisplaySubmenu::QuickActions => render_quick_actions_list(
             prefs,
             (writable, can_split),
             scope,
             controls,
-            t,
+            locale,
             palette,
             &mut next_stop,
         ),

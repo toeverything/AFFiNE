@@ -249,7 +249,7 @@ test('strips #[cfg(test)], #[cfg(all(..., test))], #[tokio::test(...)], and #![c
   );
 });
 
-test('excludes tests/, bin/, i18n/, *_tests.rs, *_test.rs, showcase.rs, and #[cfg(...)] mod files', () => {
+test('excludes tests/, bin/, *_tests.rs, *_test.rs, showcase.rs, and #[cfg(...)] mod files', () => {
   const tempRoot = mkdtempSync(join(tmpdir(), 'i18n-ratchet-exclude-'));
   try {
     writeRel(
@@ -281,11 +281,6 @@ test('excludes tests/, bin/, i18n/, *_tests.rs, *_test.rs, showcase.rs, and #[cf
       tempRoot,
       'packages/frontend/desktop/src/bin/desktop_harness/main.rs',
       'fn main() { let _ = div().child("Harness binary literal"); }\n'
-    );
-    writeRel(
-      tempRoot,
-      'packages/frontend/desktop/src/i18n/labels.rs',
-      'fn lbl() { let _ = div().child("English translation table"); }\n'
     );
     writeRel(
       tempRoot,

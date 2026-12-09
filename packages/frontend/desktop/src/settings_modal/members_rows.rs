@@ -4,12 +4,14 @@ use affine_client::remote::{
     MemberActionPermissions, MemberInviteStatus, WorkspaceCapabilities, WorkspaceMember,
     WorkspaceRole, member_action_permissions,
 };
+use affine_i18n::Key;
 use ui::{
     Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, div, px,
 };
+use ui_i18n::Locale;
 
-use super::{MODAL_ID, SettingsModal, controls::section, i18n::WorkspaceStrings};
+use super::{MODAL_ID, SettingsModal, controls::section};
 use crate::{
     DesktopFlexExt, DesktopPalette,
     cloud::{LeaveWorkspaceChoice, collab::MemberConfirm, view::action_button},
@@ -73,7 +75,7 @@ fn member_action_button(
 impl SettingsModal {
     pub(super) fn render_member_row(
         &self,
-        w: &'static WorkspaceStrings,
+        locale: Locale,
         idx: usize,
         member: &WorkspaceMember,
         caps: Option<&WorkspaceCapabilities>,
@@ -86,7 +88,7 @@ impl SettingsModal {
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .or(member.email.as_deref())
-            .unwrap_or(w.member)
+            .unwrap_or(Key::SettingsWorkspaceMember.t(locale))
             .to_owned();
         let subtitle = member.email.clone().unwrap_or_default();
         let initial = display_name
@@ -95,21 +97,26 @@ impl SettingsModal {
             .next()
             .map(|ch| ch.to_uppercase().collect::<String>())
             .unwrap_or_else(|| "?".to_owned());
-        let role_label = w.roles[match member.role {
-            WorkspaceRole::Owner => 0,
-            WorkspaceRole::Admin => 1,
-            WorkspaceRole::Collaborator => 2,
-            WorkspaceRole::External => 3,
-        }];
+        let role_label = match member.role {
+            WorkspaceRole::Owner => Key::SettingsWorkspaceRolesOwner,
+            WorkspaceRole::Admin => Key::SettingsWorkspaceRolesAdmin,
+            WorkspaceRole::Collaborator => Key::SettingsWorkspaceRolesCollaborator,
+            WorkspaceRole::External => Key::SettingsWorkspaceRolesExternal,
+        }
+        .t(locale);
         let status_label = match member.status {
             MemberInviteStatus::Accepted => None,
-            MemberInviteStatus::Pending => Some(0),
-            MemberInviteStatus::UnderReview => Some(1),
-            MemberInviteStatus::NeedMoreSeat => Some(2),
-            MemberInviteStatus::NeedMoreSeatAndReview => Some(3),
-            MemberInviteStatus::AllocatingSeat => Some(4),
+            MemberInviteStatus::Pending => Some(Key::SettingsWorkspaceStatusesPending),
+            MemberInviteStatus::UnderReview => Some(Key::SettingsWorkspaceStatusesUnderReview),
+            MemberInviteStatus::NeedMoreSeat => Some(Key::SettingsWorkspaceStatusesNeedsSeat),
+            MemberInviteStatus::NeedMoreSeatAndReview => {
+                Some(Key::SettingsWorkspaceStatusesNeedsSeatReview)
+            }
+            MemberInviteStatus::AllocatingSeat => {
+                Some(Key::SettingsWorkspaceStatusesAllocatingSeat)
+            }
         }
-        .map(|index| w.statuses[index]);
+        .map(|key| key.t(locale));
 
         let mut badges = div()
             .flex()
@@ -151,7 +158,7 @@ impl SettingsModal {
                 actions = actions.child(
                     member_action_button(
                         format!("desktop.settings.members.approve.{idx}"),
-                        w.approve,
+                        Key::SettingsWorkspaceApprove.t(locale),
                         palette,
                         true,
                         busy,
@@ -164,9 +171,9 @@ impl SettingsModal {
             }
             if let Some(next_role) = permissions.role_update() {
                 let label = if next_role == WorkspaceRole::Admin {
-                    w.make_admin
+                    Key::SettingsWorkspaceMakeAdmin.t(locale)
                 } else {
-                    w.demote
+                    Key::SettingsWorkspaceDemote.t(locale)
                 };
                 let uid = user_id.clone();
                 let shell = self.shell.downgrade();
@@ -192,7 +199,7 @@ impl SettingsModal {
                 actions = actions.child(
                     member_action_button(
                         format!("desktop.settings.members.transfer.{idx}"),
-                        w.transfer,
+                        Key::SettingsWorkspaceTransfer.t(locale),
                         palette,
                         false,
                         busy,
@@ -211,7 +218,7 @@ impl SettingsModal {
                 actions = actions.child(
                     member_action_button(
                         format!("desktop.settings.members.remove.{idx}"),
-                        w.remove,
+                        Key::SettingsWorkspaceRemove.t(locale),
                         palette,
                         false,
                         busy,
@@ -303,7 +310,7 @@ impl SettingsModal {
 
     pub(super) fn render_member_confirm(
         &self,
-        w: &'static WorkspaceStrings,
+        locale: Locale,
         confirm: MemberConfirm,
         busy: bool,
         palette: DesktopPalette,
@@ -331,13 +338,15 @@ impl SettingsModal {
                     div()
                         .text_size(px(13.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(w.transfer_title),
+                        .child(Key::SettingsWorkspaceTransferTitle.t(locale)),
                 )
                 .child(
                     div()
                         .text_size(px(12.0))
                         .text_color(palette.text_secondary)
-                        .child(w.transfer_desc.replace("{name}", &label)),
+                        .child(affine_i18n::settings_workspace_transfer_desc(
+                            locale, &label,
+                        )),
                 )
                 .child(
                     div()
@@ -347,7 +356,7 @@ impl SettingsModal {
                         .child(
                             action_button(
                                 "desktop.settings.members.confirm_ok",
-                                w.confirm_transfer,
+                                Key::SettingsWorkspaceConfirmTransfer.t(locale),
                                 palette,
                                 true,
                                 busy,
@@ -360,7 +369,7 @@ impl SettingsModal {
                         .child(
                             action_button(
                                 "desktop.settings.members.confirm_cancel",
-                                w.cancel,
+                                Key::SettingsWorkspaceCancel.t(locale),
                                 palette,
                                 false,
                                 busy,
@@ -378,13 +387,13 @@ impl SettingsModal {
                     div()
                         .text_size(px(13.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(w.remove_title),
+                        .child(Key::SettingsWorkspaceRemoveTitle.t(locale)),
                 )
                 .child(
                     div()
                         .text_size(px(12.0))
                         .text_color(palette.text_secondary)
-                        .child(w.remove_desc.replace("{name}", &label)),
+                        .child(affine_i18n::settings_workspace_remove_desc(locale, &label)),
                 )
                 .child(
                     div()
@@ -394,7 +403,7 @@ impl SettingsModal {
                         .child(
                             action_button(
                                 "desktop.settings.members.confirm_ok",
-                                w.confirm_remove,
+                                Key::SettingsWorkspaceConfirmRemove.t(locale),
                                 palette,
                                 true,
                                 busy,
@@ -407,7 +416,7 @@ impl SettingsModal {
                         .child(
                             action_button(
                                 "desktop.settings.members.confirm_cancel",
-                                w.cancel,
+                                Key::SettingsWorkspaceCancel.t(locale),
                                 palette,
                                 false,
                                 busy,
@@ -429,19 +438,19 @@ impl SettingsModal {
                     for (id, label, primary, choice) in [
                         (
                             "desktop.settings.members.leave_wait",
-                            w.wait_until_synced,
+                            Key::SettingsWorkspaceWaitUntilSynced.t(locale),
                             true,
                             LeaveWorkspaceChoice::WaitUntilSynced,
                         ),
                         (
                             "desktop.settings.members.leave_copy",
-                            w.save_copy_and_leave,
+                            Key::SettingsWorkspaceSaveCopyAndLeave.t(locale),
                             false,
                             LeaveWorkspaceChoice::SaveLocalCopyThenLeave,
                         ),
                         (
                             "desktop.settings.members.leave_discard",
-                            w.discard_and_leave,
+                            Key::SettingsWorkspaceDiscardAndLeave.t(locale),
                             false,
                             LeaveWorkspaceChoice::DiscardUnsyncedAndLeave,
                         ),
@@ -458,7 +467,7 @@ impl SettingsModal {
                     rows = rows.child(
                         action_button(
                             "desktop.settings.members.confirm_cancel",
-                            w.cancel,
+                            Key::SettingsWorkspaceCancel.t(locale),
                             palette,
                             false,
                             busy,
@@ -472,20 +481,17 @@ impl SettingsModal {
                     div()
                         .text_size(px(13.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(w.unsynced_title),
+                        .child(Key::SettingsWorkspaceUnsyncedTitle.t(locale)),
                 )
                 .child(
                     div()
                         .text_size(px(12.0))
                         .text_color(palette.text_secondary)
-                        .child(
-                            if waiting {
-                                w.waiting_for_sync
-                            } else {
-                                w.unsynced_desc
-                            }
-                            .replace("{count}", &pending_count.to_string()),
-                        ),
+                        .child(if waiting {
+                            affine_i18n::settings_workspace_waiting_for_sync(locale, &pending_count)
+                        } else {
+                            affine_i18n::settings_workspace_unsynced_desc(locale, &pending_count)
+                        }),
                 )
                 .child(rows)
             }

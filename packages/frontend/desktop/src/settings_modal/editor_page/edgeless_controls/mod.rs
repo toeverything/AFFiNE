@@ -13,7 +13,7 @@ use ui_tokens::ThemeMode;
 
 mod palettes;
 
-use super::{edgeless_i18n::EdgelessStrings, update_editor_setting};
+use super::update_editor_setting;
 use crate::{
     DesktopFlexExt, DesktopPalette,
     settings_modal::{

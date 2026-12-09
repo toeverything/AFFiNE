@@ -1,11 +1,13 @@
 //! Visual tokens, button primitives, dividers, and legal footer for the desktop sign-in modal.
 
+use affine_i18n::Key;
 use ui::{
     AlignItems, App, ClickEvent, Context, Div, ElementId, Entity, FocusHandle, FontWeight,
     HighlightStyle, InteractiveElement, InteractiveText, IntoElement, JustifyContent, MouseButton,
     ParentElement, SharedString, SnapshotId, Stateful, StatefulInteractiveElement, Styled,
     StyledText, TextAlign, UnderlineStyle, Window, div, prelude::FluentBuilder as _, px, svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::{
     ThemeMode,
     icons::{self, IconDef},
@@ -13,10 +15,7 @@ use ui_tokens::{
 
 use super::input::{CloudTextInput, SignInInputTheme};
 use super::view::MODAL_ID;
-use crate::{
-    DesktopPalette, DesktopShellView,
-    i18n::{SignInStrings, parse_legal_message},
-};
+use crate::{DesktopPalette, DesktopShellView};
 
 #[derive(Clone, Copy)]
 pub(super) struct SignInTokens {
@@ -451,12 +450,12 @@ pub(super) fn or_divider(snapshot: SnapshotId, tokens: SignInTokens) -> Div {
 }
 
 pub(super) fn legal_links_view(
-    s: &'static SignInStrings,
+    locale: Locale,
     tokens: SignInTokens,
     window: &mut Window,
     app: &mut App,
 ) -> impl IntoElement + use<> {
-    let parsed = parse_legal_message(s.legal_message);
+    let parsed = crate::locale_format::parse_legal_message(Key::CloudSignInLegalMessage.t(locale));
     let full_text = format!(
         "{}{}{}{}{}",
         parsed.prefix, parsed.terms, parsed.middle, parsed.privacy, parsed.suffix

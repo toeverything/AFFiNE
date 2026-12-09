@@ -3,12 +3,14 @@
 
 use std::{cell::Cell, rc::Rc};
 
+use affine_i18n::Key;
 use affine_store::workspace_db::DocCustomPropertyInfoRow;
 use ui::{
     App, Bounds, ClickEvent, Div, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement,
     ParentElement, Pixels, SharedString, SnapshotId, Stateful, StatefulInteractiveElement, Styled,
     Window, canvas, div, prelude::FluentBuilder as _, px, svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::icons;
 
 use super::{
@@ -261,41 +263,44 @@ pub(super) fn render_grouping_list(
     custom_defs: &[DocCustomPropertyInfoRow],
     scope: ExplorerRouteScope,
     controls: &Controls,
-    locale: crate::i18n::Locale,
-    t: &'static crate::i18n::WorkbenchStrings,
+    locale: Locale,
     palette: DesktopPalette,
     next_stop: &mut impl FnMut() -> StopSlot,
 ) -> Div {
     let mut group_options: Vec<(String, String, Option<ExplorerGroupBy>)> = vec![
         (
             "createdAt".into(),
-            t.created.into(),
+            Key::ShellWorkbenchCreated.t(locale).into(),
             Some(ExplorerGroupBy::CreatedAt),
         ),
         (
             "updatedAt".into(),
-            t.updated.into(),
+            Key::ShellWorkbenchUpdated.t(locale).into(),
             Some(ExplorerGroupBy::UpdatedAt),
         ),
-        ("tags".into(), t.tags.into(), Some(ExplorerGroupBy::Tags)),
+        (
+            "tags".into(),
+            Key::ShellWorkbenchTags.t(locale).into(),
+            Some(ExplorerGroupBy::Tags),
+        ),
         (
             "favourites".into(),
-            t.favorites.into(),
+            Key::ShellWorkbenchFavorites.t(locale).into(),
             Some(ExplorerGroupBy::Favourites),
         ),
         (
             "docPrimaryMode".into(),
-            t.doc_mode.into(),
+            Key::ShellWorkbenchDocMode.t(locale).into(),
             Some(ExplorerGroupBy::DocPrimaryMode),
         ),
         (
             "pageWidth".into(),
-            t.page_width.into(),
+            Key::ShellWorkbenchPageWidth.t(locale).into(),
             Some(ExplorerGroupBy::PageWidth),
         ),
         (
             "journal".into(),
-            crate::i18n::journal_label(locale).into(),
+            Key::ShellLabelsJournal.t(locale).into(),
             Some(ExplorerGroupBy::Journal),
         ),
     ];
@@ -304,7 +309,7 @@ pub(super) fn render_grouping_list(
             .name
             .as_deref()
             .filter(|n| !n.is_empty())
-            .unwrap_or(t.property)
+            .unwrap_or(Key::ShellWorkbenchProperty.t(locale))
             .to_owned();
         group_options.push((
             format!("prop.{}", def.id),
@@ -312,7 +317,11 @@ pub(super) fn render_grouping_list(
             Some(ExplorerGroupBy::Property(def.id.clone())),
         ));
     }
-    group_options.push(("remove".into(), t.remove_group.into(), None));
+    group_options.push((
+        "remove".into(),
+        Key::ShellWorkbenchRemoveGroup.t(locale).into(),
+        None,
+    ));
 
     let mut list = div().flex().flex_col().gap(px(2.0)).p(px(6.0)).w_full();
     for (idx, (key, label, value)) in group_options.into_iter().enumerate() {
@@ -366,15 +375,30 @@ pub(super) fn render_ordering_list(
     prefs: &DisplayPreference,
     scope: ExplorerRouteScope,
     controls: &Controls,
-    t: &'static crate::i18n::WorkbenchStrings,
+    locale: Locale,
     palette: DesktopPalette,
     next_stop: &mut impl FnMut() -> StopSlot,
 ) -> Div {
     let mut list = div().flex().flex_col().gap(px(2.0)).p(px(6.0)).w_full();
     for (key, label, target_order, default_asc) in [
-        ("updated", t.updated, ExplorerOrder::Updated, false),
-        ("created", t.created, ExplorerOrder::Created, false),
-        ("title", t.title, ExplorerOrder::Title, true),
+        (
+            "updated",
+            Key::ShellWorkbenchUpdated.t(locale),
+            ExplorerOrder::Updated,
+            false,
+        ),
+        (
+            "created",
+            Key::ShellWorkbenchCreated.t(locale),
+            ExplorerOrder::Created,
+            false,
+        ),
+        (
+            "title",
+            Key::ShellWorkbenchTitle.t(locale),
+            ExplorerOrder::Title,
+            true,
+        ),
     ] {
         let active = prefs.order == target_order;
         let controls = controls.clone();
@@ -427,15 +451,15 @@ pub(super) fn render_ordering_list(
 pub(super) fn render_select_row(
     selecting: bool,
     controls: &Controls,
-    locale: crate::i18n::Locale,
+    locale: Locale,
     palette: DesktopPalette,
     stop: StopSlot,
     menu_entity: &Entity<DisplayMenuState>,
 ) -> Stateful<Div> {
     let label = if selecting {
-        crate::i18n::done_label(locale)
+        Key::ShellLabelsDone.t(locale)
     } else {
-        crate::i18n::select_label(locale)
+        Key::ShellLabelsSelect.t(locale)
     };
     let controls = controls.clone();
     let row = div()
@@ -475,30 +499,44 @@ pub(super) fn render_quick_actions_list(
     (writable, can_split): (bool, bool),
     scope: ExplorerRouteScope,
     controls: &Controls,
-    t: &'static crate::i18n::WorkbenchStrings,
+    locale: Locale,
     palette: DesktopPalette,
     next_stop: &mut impl FnMut() -> StopSlot,
 ) -> Div {
     let mut qa_list = div().flex().flex_col().gap(px(2.0)).p(px(6.0)).w_full();
-    let mut items: Vec<(&'static str, &'static str, bool, fn(&mut DisplayPreference))> =
-        vec![("favorite", t.favorite_action, prefs.quick_favorite, |p| {
-            p.quick_favorite = !p.quick_favorite
-        })];
+    let mut items: Vec<(&'static str, &'static str, bool, fn(&mut DisplayPreference))> = vec![(
+        "favorite",
+        Key::ShellWorkbenchFavoriteAction.t(locale),
+        prefs.quick_favorite,
+        |p| p.quick_favorite = !p.quick_favorite,
+    )];
     if can_split {
-        items.push(("split", t.open_in_split_view, prefs.quick_split, |p| {
-            p.quick_split = !p.quick_split
-        }));
+        items.push((
+            "split",
+            Key::ShellWorkbenchOpenInSplitView.t(locale),
+            prefs.quick_split,
+            |p| p.quick_split = !p.quick_split,
+        ));
     }
-    items.push(("tab", t.open_in_new_tab, prefs.quick_tab, |p| {
-        p.quick_tab = !p.quick_tab
-    }));
+    items.push((
+        "tab",
+        Key::ShellWorkbenchOpenInNewTab.t(locale),
+        prefs.quick_tab,
+        |p| p.quick_tab = !p.quick_tab,
+    ));
     if writable {
-        items.push(("trash", t.move_to_trash, prefs.quick_trash, |p| {
-            p.quick_trash = !p.quick_trash
-        }));
-        items.push(("select", t.select_checkbox, prefs.quick_select, |p| {
-            p.quick_select = !p.quick_select
-        }));
+        items.push((
+            "trash",
+            Key::ShellWorkbenchMoveToTrash.t(locale),
+            prefs.quick_trash,
+            |p| p.quick_trash = !p.quick_trash,
+        ));
+        items.push((
+            "select",
+            Key::ShellWorkbenchSelectCheckbox.t(locale),
+            prefs.quick_select,
+            |p| p.quick_select = !p.quick_select,
+        ));
     }
     for (key, label, checked, toggle) in items {
         let controls = controls.clone();

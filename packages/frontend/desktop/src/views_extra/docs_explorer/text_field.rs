@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use affine_i18n::Key;
 use ui::{
     App, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, Styled, Window, div, prelude::FluentBuilder as _, px, svg,
@@ -84,9 +85,8 @@ impl Render for TextField {
             let shell = self.shell.read(cx);
             (
                 shell.state.theme,
-                self.tag_search.then(|| {
-                    crate::i18n::collab_surfaces(&shell.state.display_language).search_tags
-                }),
+                self.tag_search
+                    .then(|| Key::CollabSurfacesSearchTags.t(shell.state.locale())),
             )
         };
         if let Some(placeholder) = tag_placeholder {

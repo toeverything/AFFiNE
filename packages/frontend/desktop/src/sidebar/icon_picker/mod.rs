@@ -1,6 +1,8 @@
 use std::rc::Rc;
 
+use affine_i18n::Key;
 use blocksuite_editor::overlays::{RecentIconKind, RecentIcons};
+use ui_i18n::Locale;
 
 use ui::{
     App, Context, Entity, FocusHandle, InteractiveElement, ParentElement, Pixels, Point, Window,
@@ -11,7 +13,6 @@ use ui_tokens::ThemeMode;
 use crate::{
     DesktopPalette,
     doc_store::ExplorerIconData,
-    i18n::{page_header, shell_menu},
     motion::anchored_overlay::AnchoredOverlay,
     widgets::{
         single_line_ime,
@@ -158,8 +159,8 @@ impl IconPicker {
 
 fn placeholder(tab: Tab, language: &str) -> &'static str {
     match tab {
-        Tab::Emoji => page_header(language).search_emoji,
-        Tab::Icons => shell_menu(language).filter,
+        Tab::Emoji => Key::DocPageHeaderSearchEmoji.t(Locale::parse(language)),
+        Tab::Icons => Key::ShellMenuFilter.t(Locale::parse(language)),
     }
 }
 

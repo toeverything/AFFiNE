@@ -1,10 +1,12 @@
 //! Workspace selector and document creation controls.
 
+use affine_i18n::Key;
 use affine_store::directory::DocMode;
 use ui::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Stateful,
     StatefulInteractiveElement, Styled, canvas, div, prelude::FluentBuilder as _, px, svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::{ThemeMode, icons};
 
 use super::{SidebarState, TreeMenu, close_drawer, user_info};
@@ -12,7 +14,6 @@ use crate::{
     DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG, SEARCH_ICON_SVG,
     SIDEBAR_TOGGLE_SVG,
     doc_store::DesktopDocStore,
-    i18n::WorkbenchStrings,
     motion::anchored_overlay::{AnchoredOverlay, OverlayPlacement, TriggerBounds},
     settings_modal::{WorkspaceAvatar, workspace_avatar_for_id},
     sidebar_tree::nav_row,
@@ -38,8 +39,7 @@ pub(super) fn workspace_header(
     store: &DesktopDocStore,
     cloud: &crate::cloud::DesktopCloudState,
     prefs_path: Option<&std::path::Path>,
-    t: &'static WorkbenchStrings,
-    language: &str,
+    locale: Locale,
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
 ) -> impl IntoElement + use<> {
@@ -67,8 +67,7 @@ pub(super) fn workspace_header(
                     store,
                     cloud,
                     prefs_path,
-                    t,
-                    language,
+                    locale,
                     palette,
                     trigger_bounds,
                     cx,
@@ -89,7 +88,7 @@ pub(super) fn workspace_header(
         .flex_shrink(0.0)
         .child(trigger)
         .child(user_info::user_info_button(
-            sidebar, cloud, t, language, palette, cx,
+            sidebar, cloud, locale, palette, cx,
         ))
         .children((switch && !sidebar.hover_floating).then(|| {
             button("desktop.sidebar.switch", SIDEBAR_TOGGLE_SVG, 28.0, palette)
@@ -130,7 +129,7 @@ pub(super) fn quick_actions(
     sidebar: &SidebarState,
     store: &DesktopDocStore,
     (readonly, ask): (bool, bool),
-    (t, language): (&'static WorkbenchStrings, &str),
+    (locale, language): (Locale, &str),
     palette: DesktopPalette,
     cx: &Context<DesktopShellView>,
 ) -> impl IntoElement + use<> {
@@ -209,12 +208,12 @@ pub(super) fn quick_actions(
             nav_row(
                 "desktop.sidebar.quick_search",
                 SEARCH_ICON_SVG,
-                t.search,
+                Key::ShellWorkbenchSearch.t(locale),
                 false,
                 palette,
             )
             .snapshot("desktop.sidebar.quick_search", Some("desktop.sidebar"))
-            .snapshot_text(t.search)
+            .snapshot_text(Key::ShellWorkbenchSearch.t(locale))
             .flex_1()
             .min_w_0()
             .on_mouse_down(ui::MouseButton::Left, |_, window, _| {
@@ -240,7 +239,7 @@ fn new_doc_menu(
     use super::template_menu::{template_doc_icon, template_row};
 
     let id = "desktop.sidebar.new_doc_menu";
-    let copy = crate::i18n::shell_menu(language);
+    let locale = Locale::parse(language);
     let menu_palette = DesktopPalette {
         hover_overlay: palette.hover_color,
         ..palette
@@ -251,12 +250,17 @@ fn new_doc_menu(
     submenu.style().overflow.y = Some(ui::Overflow::Scroll);
     let docs = store.template_docs();
     if docs.is_empty() {
-        submenu = submenu.child(div().px(px(8.0)).py(px(6.0)).child(copy.no_templates));
+        submenu = submenu.child(
+            div()
+                .px(px(8.0))
+                .py(px(6.0))
+                .child(Key::ShellMenuNoTemplates.t(locale)),
+        );
     }
     for doc in docs {
         let doc_id = doc.id.clone();
         let title = if doc.title.trim().is_empty() {
-            crate::i18n::page_header(language).untitled.into()
+            Key::DocPageHeaderUntitled.t(locale).into()
         } else {
             doc.title.clone().into()
         };
@@ -290,13 +294,13 @@ fn new_doc_menu(
                 (
                     "desktop.sidebar.menu_new_page",
                     DOC_ICON_SVG,
-                    copy.desktop.page,
+                    Key::DesktopMenuPage.t(locale),
                     DocMode::Page,
                 ),
                 (
                     "desktop.sidebar.new_edgeless",
                     EDGELESS_ICON_SVG,
-                    copy.desktop.edgeless,
+                    Key::DesktopMenuEdgeless.t(locale),
                     DocMode::Edgeless,
                 ),
             ]
@@ -319,7 +323,7 @@ fn new_doc_menu(
             nav_row(
                 "desktop.sidebar.new_doc_template",
                 icons::TEMPLATE.svg.as_bytes(),
-                copy.desktop.template,
+                Key::DesktopMenuTemplate.t(locale),
                 templates,
                 menu_palette,
             )

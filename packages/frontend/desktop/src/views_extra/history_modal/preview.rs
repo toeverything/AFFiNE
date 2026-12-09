@@ -1,15 +1,17 @@
+use affine_i18n::Key;
 use playground::{PlaygroundMode, PlaygroundOptions, PlaygroundView, room_client::DocState};
 use ui::prelude::FluentBuilder as _;
 use ui::{
     App, AppContext as _, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     RenderOnce, StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::icons;
 
 use super::{HEADER_HEIGHT, MODAL_SNAPSHOT_ID, dates};
 use crate::{
-    DesktopFlexExt as _, DesktopPalette, DesktopShellView, i18n::Locale,
-    pane_render::embedded_rect_probe, playground_theme_for, split_view::DocViewMode,
+    DesktopFlexExt as _, DesktopPalette, DesktopShellView, pane_render::embedded_rect_probe,
+    playground_theme_for, split_view::DocViewMode,
 };
 
 pub(super) struct Preview {
@@ -48,8 +50,6 @@ impl RenderOnce for Preview {
         };
         let theme = shell.state.theme;
         let palette = self.palette;
-        let copy = crate::i18n::history::history_for(self.locale);
-        let workbench = crate::i18n::workbench_for(self.locale);
         let active = history.selected_idx.zip(history.selected_snapshot.as_ref());
         let mode = state.read(app).mode;
         let cached = state.read(app).version.as_ref();
@@ -127,11 +127,16 @@ impl RenderOnce for Preview {
             .flex_shrink(0.0)
             .children(
                 [
-                    (PlaygroundMode::Page, "page", workbench.page, icons::PAGE),
+                    (
+                        PlaygroundMode::Page,
+                        "page",
+                        Key::ShellWorkbenchPage.t(self.locale),
+                        icons::PAGE,
+                    ),
                     (
                         PlaygroundMode::Edgeless,
                         "edgeless",
-                        workbench.edgeless,
+                        Key::ShellWorkbenchEdgeless.t(self.locale),
                         icons::EDGELESS,
                     ),
                 ]
@@ -241,9 +246,9 @@ impl RenderOnce for Preview {
                             ui::snap_id!("desktop.history.snapshot_loading"),
                             Some(MODAL_SNAPSHOT_ID),
                         )
-                        .child(copy.loading_snapshot)
+                        .child(Key::DocHistoryLoadingSnapshot.t(self.locale))
                 } else {
-                    div().child(workbench.doc_not_found)
+                    div().child(Key::ShellWorkbenchDocNotFound.t(self.locale))
                 });
         }
         div()

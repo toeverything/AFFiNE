@@ -14,8 +14,8 @@ mod dnd;
 pub mod doc_store;
 pub use affine_client::draft_store;
 pub mod editor_host;
-pub mod i18n;
 mod import_export;
+pub mod locale_format;
 pub(crate) mod motion;
 pub mod pane_render;
 pub mod peek_view;
@@ -65,7 +65,6 @@ pub use draft_store::{
     MemoryDraftBackend, WebDesktopLegacyDraftImporter, validate_isolated_namespace,
 };
 pub use editor_host::DesktopEditorHost;
-pub use i18n::Locale;
 pub use motion::set_desktop_motion_policy;
 pub use peek_view::{PeekAction, PeekViewState};
 pub use quick_search::{QuickCommandId, QuickSearchItem, QuickSearchState};
@@ -73,11 +72,13 @@ pub use sidebar::{SidebarSection, SidebarState};
 pub use sidebar_tree::SidebarRowIndex;
 pub use split_view::{DesktopRoute, DocViewMode, PaneId, PaneState, SplitLayout, TabItem};
 pub use state::ThemePreference;
+pub use ui_i18n::Locale;
 pub use wasm_entry::{WebDesktopMountOptions, WebDesktopSignInIntent};
 #[cfg(target_arch = "wasm32")]
 pub use wasm_entry::{
-    WebDesktopStore, flush_web_desktop, register_web_desktop_font, wasm_desktop_main,
-    web_desktop_workspace_ids,
+    WebDesktopStore, flush_web_desktop, install_web_desktop_language_pool,
+    refresh_web_desktop_language, register_web_desktop_font, wasm_desktop_main,
+    web_desktop_missing_language_pools, web_desktop_workspace_ids,
 };
 pub use workbench::{
     DesktopAppState, DesktopModal, DesktopShellView, DocInspectorTab, LOCAL_REGISTRY_WORKSPACE_ID,

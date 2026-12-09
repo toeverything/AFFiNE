@@ -1,6 +1,7 @@
 //! General access for a cloud document in the Share dialog.
 
 use affine_client::remote::PublicDocViewMode;
+use affine_i18n::Key;
 use ui::prelude::FluentBuilder as _;
 use ui::{Context, Div, FontWeight, InteractiveElement, ParentElement, Styled, div, px};
 use ui_tokens::icons;
@@ -34,8 +35,12 @@ pub(super) fn render_publish_to_web_section(
     let state = matches_doc.then(|| share.doc_share_state()).flatten();
     let is_public = state.is_some_and(|state| state.public);
     let enabled = matches_doc && share.can_toggle();
-    let t = crate::i18n::shell_surfaces(&shell.state.display_language);
-    let label = if is_public { t.read_only } else { t.no_access };
+    let locale = shell.state.locale();
+    let label = if is_public {
+        Key::ShellSurfaceReadOnly.t(locale)
+    } else {
+        Key::ShellSurfaceNoAccess.t(locale)
+    };
 
     let trigger_bounds = bounds.access_trigger.clone();
     let open = bounds.access_open.clone();
@@ -87,7 +92,7 @@ pub(super) fn render_publish_to_web_section(
             div()
                 .px(px(4.0))
                 .font_weight(FontWeight::MEDIUM)
-                .child(t.general_access),
+                .child(Key::ShellSurfaceGeneralAccess.t(locale)),
         )
         .child(
             div()
@@ -96,7 +101,7 @@ pub(super) fn render_publish_to_web_section(
                 .items_center()
                 .justify_between()
                 .gap(px(8.0))
-                .child(t.anyone_with_link)
+                .child(Key::ShellSurfaceAnyoneWithLink.t(locale))
                 .child(trigger),
         );
 
@@ -106,8 +111,8 @@ pub(super) fn render_publish_to_web_section(
         let area = bounds.access_panel.clone();
         let weak = cx.weak_entity();
         let rows = [
-            (false, t.no_access, icons::LOCK),
-            (true, t.read_only, icons::VIEW),
+            (false, Key::ShellSurfaceNoAccess.t(locale), icons::LOCK),
+            (true, Key::ShellSurfaceReadOnly.t(locale), icons::VIEW),
         ]
         .into_iter()
         .map(|(public, label, icon)| {

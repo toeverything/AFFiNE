@@ -2,12 +2,14 @@
 
 use std::{collections::HashMap, rc::Rc};
 
+use affine_i18n::Key;
 use ui::{
     Anchor, AnyElement, App, ClickEvent, Context, Entity, EntityId, FocusHandle, Focusable,
     FontWeight, Global, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, deferred, div, point, px,
     svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::FONT_SANS;
 
 use super::{TrashConfirmations, TrashControls, TrashSelection, is_activation_key};
@@ -152,8 +154,7 @@ impl RenderOnce for TrashFooter {
         };
         let palette = self.palette;
         let shell = self.shell.read(app);
-        let locale = crate::i18n::Locale::parse(&shell.state.display_language);
-        let t = crate::i18n::workbench(&shell.state.display_language);
+        let locale = shell.state.locale();
         let theme = shell.state.theme;
         let pending = controls.selection.read(app).pending.is_some();
         let show_confirm = pending
@@ -307,7 +308,7 @@ impl RenderOnce for TrashFooter {
             FooterAction::Restore,
             "desktop.trash.footer.restore",
             "desktop.trash.footer.restore.tooltip",
-            t.restore_it,
+            Key::ShellWorkbenchRestoreIt.t(locale),
             ui_tokens::icons::RESET.svg.as_bytes(),
             palette.accent,
             restore_focus,
@@ -317,7 +318,7 @@ impl RenderOnce for TrashFooter {
             FooterAction::Delete,
             "desktop.trash.footer.delete",
             "desktop.trash.footer.delete.tooltip",
-            t.delete_permanently,
+            Key::ShellWorkbenchDeletePermanently.t(locale),
             ui_tokens::icons::DELETE_PERMANENTLY.svg.as_bytes(),
             palette.danger,
             delete_focus,
@@ -349,7 +350,7 @@ impl RenderOnce for TrashFooter {
                     .line_height(px(24.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(palette.text_secondary)
-                    .child(crate::i18n::trash_footer_hint(locale)),
+                    .child(Key::ShellLabelsTrashFooterHint.t(locale)),
             )
             .child(
                 div()
@@ -387,7 +388,7 @@ pub(super) fn confirmation(
     let shell = controls.shell.read(app);
     let theme = shell.state.theme;
     let language = &shell.state.display_language;
-    let locale = crate::i18n::Locale::parse(language);
+    let locale = Locale::parse(language);
     let state = controls.selection.read(app);
     let (Some(ids), Some(focus)) = (&state.pending, &state.confirmation_focus) else {
         return div().into_any_element();
@@ -405,9 +406,9 @@ pub(super) fn confirmation(
             body: ui::snap_id!("desktop.trash.confirm.body"),
             description: ui::snap_id!("desktop.trash.confirm.description"),
         },
-        title: crate::i18n::trash_delete_confirm_title(locale).into(),
-        description: crate::i18n::permanent_delete_desc(locale, ids.len()).into(),
-        confirm_label: crate::i18n::workbench_for(locale).delete_permanently,
+        title: Key::ShellLabelsTrashDeleteConfirmTitle.t(locale).into(),
+        description: crate::locale_format::permanent_delete_description(locale, ids.len()).into(),
+        confirm_label: Key::ShellWorkbenchDeletePermanently.t(locale),
         language,
         writable,
         focus: &focus.buttons,

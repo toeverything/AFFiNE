@@ -5,7 +5,6 @@ use std::{rc::Rc, time::Duration};
 use affine_client::search::{BlockSearchHit, SnippetPart};
 use affine_desktop::{
     DesktopAppState, DesktopShellView, DocViewMode, Locale, QuickCommandId, QuickSearchItem,
-    i18n::{create_new_doc_as, workbench},
     register_desktop_fonts,
 };
 use affine_store::directory::DocMode;
@@ -116,8 +115,8 @@ fn quick_search_23_locale_creation_group_and_sidebar_toggle_copy() -> Result<()>
             "新建",
             "收起左側邊欄",
             "展開左側邊欄",
-            "新建 “quasar” 为标题的文档",
-            "新建 “quasar” 为标题的無界页面",
+            "新建以「quasar」為標題的文件",
+            "新建以「quasar」為標題的無界頁面",
         ),
         (
             "ja",
@@ -288,16 +287,12 @@ fn quick_search_23_locale_creation_group_and_sidebar_toggle_copy() -> Result<()>
             (QuickCommandId::NewEdgeless, true, edgeless),
         ] {
             assert_eq!(
-                QuickSearchItem::Command(command).localized_group_for_query(
-                    workbench(code),
-                    locale,
-                    true
-                ),
+                QuickSearchItem::Command(command).localized_group_for_query(locale, true),
                 creation_label,
                 "{code}: Creation group"
             );
             assert_eq!(
-                create_new_doc_as(locale, "quasar", is_edgeless),
+                affine_desktop::locale_format::create_new_doc_as(locale, "quasar", is_edgeless),
                 expected,
                 "{code}: Creation title"
             );

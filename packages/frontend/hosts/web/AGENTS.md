@@ -8,6 +8,10 @@ It uses plain HTML and standard ES modules with JSDoc types.
 
 With `lazyTier1`, `openDesktopStore` reads no media at startup. It reads only the workspace root, the `db$*` and `userdata$*` tables, and the documents of `initialDocIdsByWorkspace`. `loadDocFrames`, `loadBlob`, and `listStoredDocIds` read the rest on demand. They apply the uncommitted changes of the store on top.
 
+## Interface languages
+
+The Web Desktop build bundles the `en` texts only (`packages/common/i18n`). `src/i18n-pools.js` (`createLanguagePoolLoader`) loads the pool file of each other language from `<base>/<code>.pool`, where `<base>` is the manifest entry `i18n.pools` or `/pkg/i18n/`. `desktop/start.js` loads the pools of the stored language (`affine.desktop.language`) while the fonts load, before the mount, and installs `globalThis.__affineLoadLanguagePools`, which the shell calls when the user picks another language; after the load it calls `refresh_web_desktop_language`. A missing, refused, or unreachable pool keeps the `en` texts. The build writes the pools with `generate-i18n.mjs --pools-out <pkg>/i18n`.
+
 ## Block search
 
 Quick Search of the Workbench asks `searchBlocks(workspaceId, query)` of the desktop host for block hits. `desktop/start.js` imports `desktop/search-client.js` at the first search, and the client starts the module worker `desktop/search-worker.js`, which loads `search-worker.wasm` (`hosts/web-search-worker`). A page that never searches requests none of them. The manifest entry `workers.search` (`{ "script", "wasm" }`) sets their URLs. Without it, they are `search-worker.js` and `search-worker.wasm` beside `search-client.js`.

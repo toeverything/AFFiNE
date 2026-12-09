@@ -1,9 +1,11 @@
 use std::rc::Rc;
 
+use affine_i18n::Key;
 use ui::{
     AnyElement, AppContext, Context, InteractiveElement, ParentElement, Styled, Window, div, px,
     svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::icons;
 
 use crate::{
@@ -58,7 +60,7 @@ pub(super) fn render(
     cx: &mut Context<DesktopShellView>,
 ) -> AnyElement {
     let language = &shell.state.display_language;
-    let copy = crate::i18n::import_dialog(language);
+    let locale = Locale::parse(language);
     let options = import_options(language);
     let theme = shell.state.theme;
     let tokens = crate::theme_tokens_for(theme);
@@ -93,7 +95,7 @@ pub(super) fn render(
                 .justify_between()
                 .text_size(px(18.0))
                 .font_weight(ui::FontWeight::SEMIBOLD)
-                .child(copy.title)
+                .child(Key::ShellImportTitle.t(locale))
                 .child(icon_button(
                     "desktop.header.import.close",
                     icons::CLOSE.svg.as_bytes(),
@@ -191,43 +193,42 @@ struct ImportOption {
 }
 
 fn import_options(language: &str) -> [ImportOption; 5] {
-    let copy = crate::i18n::import_dialog(language);
-    let archives = crate::i18n::shell_surfaces(language);
+    let locale = Locale::parse(language);
     [
         ImportOption {
             format: ImportFormat::Markdown,
             id: "desktop.header.import.markdown",
-            label: copy.markdown,
+            label: Key::ShellImportMarkdown.t(locale),
             icon: icons::EXPORT_TO_MARKDOWN,
             help: None,
         },
         ImportOption {
             format: ImportFormat::Snapshot,
             id: "desktop.header.import.markdown_zip",
-            label: archives.markdown_zip,
+            label: Key::ShellSurfaceMarkdownZip.t(locale),
             icon: icons::ZIP,
-            help: Some(copy.markdown_zip_help),
+            help: Some(Key::ShellImportMarkdownZipHelp.t(locale)),
         },
         ImportOption {
             format: ImportFormat::Html,
             id: "desktop.header.import.html",
-            label: copy.html,
+            label: Key::ShellImportHtml.t(locale),
             icon: icons::EXPORT_TO_HTML,
-            help: Some(copy.html_help),
+            help: Some(Key::ShellImportHtmlHelp.t(locale)),
         },
         ImportOption {
             format: ImportFormat::Snapshot,
             id: "desktop.header.import.notion",
-            label: archives.notion,
+            label: Key::ShellSurfaceNotion.t(locale),
             icon: icons::NOTION,
-            help: Some(copy.notion_help),
+            help: Some(Key::ShellImportNotionHelp.t(locale)),
         },
         ImportOption {
             format: ImportFormat::Snapshot,
             id: "desktop.header.import.snapshot",
-            label: copy.snapshot,
+            label: Key::ShellImportSnapshot.t(locale),
             icon: icons::PAGE,
-            help: Some(copy.snapshot_help),
+            help: Some(Key::ShellImportSnapshotHelp.t(locale)),
         },
     ]
 }
@@ -294,8 +295,8 @@ fn pick(
                     Ok(files) if files.is_empty() => return,
                     Ok(files) => files,
                     Err(error) => {
-                        let copy = crate::i18n::shell_surfaces(&shell.state.display_language);
-                        show_error(copy.import_failed, error, window, cx);
+                        let locale = shell.state.locale();
+                        show_error(Key::ShellSurfaceImportFailed.t(locale), error, window, cx);
                         return;
                     }
                 };
@@ -318,9 +319,9 @@ pub(super) fn complete_import(
     window: &mut Window,
     cx: &mut Context<DesktopShellView>,
 ) {
-    let copy = crate::i18n::shell_surfaces(&shell.state.display_language);
+    let locale = shell.state.locale();
     if let Err(error) = shell.check_import_workspace() {
-        show_error(copy.import_failed, error, window, cx);
+        show_error(Key::ShellSurfaceImportFailed.t(locale), error, window, cx);
         return;
     }
     shell.sync_editors(cx);
@@ -345,7 +346,7 @@ pub(super) fn complete_import(
     }
     if !errors.is_empty() {
         show_error(
-            copy.import_failed,
+            Key::ShellSurfaceImportFailed.t(locale),
             anyhow::anyhow!(errors.join("\n")),
             window,
             cx,

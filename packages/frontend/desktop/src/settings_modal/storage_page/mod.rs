@@ -1,9 +1,8 @@
 //! Workspace storage, local storage use, and backup export.
 
+use affine_i18n::Key;
 use ui::{App, Div, InteractiveElement, ParentElement, Styled, Window, px};
 
-#[cfg(test)]
-use super::i18n::strings_for;
 use super::{
     MODAL_ID, SettingsModal, WorkspaceStorage, WorkspaceSummary,
     controls::{FocusStops, control_row, section},
@@ -68,12 +67,10 @@ impl SettingsModal {
         let workspace = state.store.active_workspace().clone();
         let storage = WorkspaceStorage::of(shell);
         let web = cfg!(target_family = "wasm") || state.web_chrome;
-        let ls = crate::i18n::local_share(crate::i18n::Locale::parse(&state.display_language));
-        let settings_strings = super::i18n::strings_for(&state.display_language);
-        let t = settings_strings.storage;
+        let locale = state.locale();
         let (title, detail) = WorkspaceSummary::of(shell).storage;
         let detail = if web && storage == WorkspaceStorage::Device {
-            t.browser_storage
+            Key::SettingsStorageBrowserStorage.t(locale)
         } else {
             detail
         };
@@ -97,17 +94,17 @@ impl SettingsModal {
                     }
                 });
             })
-            .snapshot_text(ls.enable_cloud)
+            .snapshot_text(Key::CollabLocalShareEnableCloud.t(locale))
             .h(px(32.0))
             .px(px(10.0))
             .flex_shrink(0.0)
             .bg(palette.accent_soft)
-            .child(ls.enable_cloud);
+            .child(Key::CollabLocalShareEnableCloud.t(locale));
             sections.push(section(
                 None,
                 [control_row(
-                    ls.sync_affine_cloud,
-                    t.sync_cloud_desc,
+                    Key::CollabLocalShareSyncAffineCloud.t(locale),
+                    Key::SettingsStorageSyncCloudDesc.t(locale),
                     button,
                     stacked,
                     palette,
@@ -116,17 +113,17 @@ impl SettingsModal {
                     ui::snap_id!("desktop.settings.storage.sync_cloud"),
                     Some(MODAL_ID),
                 )
-                .snapshot_text(ls.sync_affine_cloud)],
+                .snapshot_text(Key::CollabLocalShareSyncAffineCloud.t(locale))],
                 palette,
             ));
         }
         #[cfg(not(target_arch = "wasm32"))]
         if !web {
-            sections.push(self.native_usage(t, window, app));
+            sections.push(self.native_usage(locale, window, app));
             if export_allowed {
                 sections.push(self.backup_section(
                     &workspace.id,
-                    settings_strings,
+                    locale,
                     stacked,
                     stops,
                     window,
@@ -167,12 +164,7 @@ struct UsageKey {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl SettingsModal {
-    fn native_usage(
-        &self,
-        t: &super::i18n::StorageStrings,
-        window: &mut Window,
-        app: &mut App,
-    ) -> Div {
+    fn native_usage(&self, locale: ui_i18n::Locale, window: &mut Window, app: &mut App) -> Div {
         let shell = self.shell.read(app);
         let store = &shell.state().store;
         let workspace = store.active_workspace();
@@ -253,30 +245,36 @@ impl SettingsModal {
         }
         let usage = state.read(app);
         let palette = self.palette;
-        let count = t.documents.replace("{n}", &docs.to_string());
+        let count = affine_i18n::settings_storage_documents(locale, &docs);
         let label = if key_requires_disk(usage) {
-            t.blobs
+            Key::SettingsStorageBlobs.t(locale)
         } else {
-            t.loaded_blobs
+            Key::SettingsStorageLoadedBlobs.t(locale)
         };
         let bytes = if usage.loading {
-            t.loading.to_owned()
+            Key::SettingsStorageLoading.t(locale).to_owned()
         } else if !usage.complete && key_requires_disk(usage) {
-            t.usage_unavailable.to_owned()
+            Key::SettingsStorageUsageUnavailable.t(locale).to_owned()
         } else {
-            t.blob_usage
-                .replace("{n}", &usage.blob_count.to_string())
-                .replace("{size}", &format_bytes(usage.blob_bytes))
+            affine_i18n::settings_storage_blob_usage(
+                locale,
+                &usage.blob_count,
+                &format_bytes(usage.blob_bytes),
+            )
         };
         section(
-            Some(t.storage_use),
+            Some(Key::SettingsStorageStorageUse.t(locale)),
             [
-                setting_row(t.workspace, count.clone(), palette)
-                    .snapshot(
-                        ui::snap_id!("desktop.settings.storage.documents"),
-                        Some(MODAL_ID),
-                    )
-                    .snapshot_text(count),
+                setting_row(
+                    Key::SettingsStorageWorkspace.t(locale),
+                    count.clone(),
+                    palette,
+                )
+                .snapshot(
+                    ui::snap_id!("desktop.settings.storage.documents"),
+                    Some(MODAL_ID),
+                )
+                .snapshot_text(count),
                 setting_row(label, bytes.clone(), palette)
                     .snapshot(
                         ui::snap_id!("desktop.settings.storage.blobs"),

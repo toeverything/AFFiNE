@@ -1,16 +1,17 @@
 //! `All Frames Settings` gear button and popover menu (`Fill Screen`, `Dark background`,
 //! `Hide toolbar`) wired bidirectionally to `PlaygroundView::edgeless_presentation`.
 
+use affine_i18n::Key;
 use playground::PlaygroundView;
 use ui::{
     App, Entity, FocusHandle, FontWeight, Global, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::{ThemeMode, icons};
 
 use crate::{
     DesktopFlexExt, DesktopPalette,
-    i18n::{page_header, shell_menu},
     motion::anchored_overlay::{OverlayPlacement, TriggerBounds},
     sidebar::popover::{measure_trigger, menu_popover},
 };
@@ -140,7 +141,7 @@ pub(super) fn render_settings_popover(
     if !menu.open {
         return None;
     }
-    let copy = shell_menu(language);
+    let locale = Locale::parse(language);
     let settings = read_settings(editor.as_ref(), app);
     let section_label = |label: &'static str| {
         div()
@@ -231,27 +232,27 @@ pub(super) fn render_settings_popover(
         .flex()
         .flex_col()
         .gap(px(2.0))
-        .child(section_label(page_header(language).preview_settings))
+        .child(section_label(Key::DocPageHeaderPreviewSettings.t(locale)))
         .child(toggle_row(
             "frame-setting-fill-screen",
             "desktop.inspector.frame.setting.fill_screen",
-            copy.fill_screen,
+            Key::ShellMenuFillScreen.t(locale),
             settings.fill_screen,
             |s| s.fill_screen = !s.fill_screen,
         ))
         .child(div().w_full().h(px(1.0)).my(px(4.0)).bg(palette.border))
-        .child(section_label(copy.playback_settings))
+        .child(section_label(Key::ShellMenuPlaybackSettings.t(locale)))
         .child(toggle_row(
             "frame-setting-black-bg",
             "desktop.inspector.frame.setting.black_background",
-            copy.dark_background,
+            Key::ShellMenuDarkBackground.t(locale),
             settings.black_background,
             |s| s.black_background = !s.black_background,
         ))
         .child(toggle_row(
             "frame-setting-hide-toolbar",
             "desktop.inspector.frame.setting.hide_toolbar",
-            copy.hide_toolbar,
+            Key::ShellMenuHideToolbar.t(locale),
             settings.hide_toolbar,
             |s| s.hide_toolbar = !s.hide_toolbar,
         ));

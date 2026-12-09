@@ -17,6 +17,7 @@ use std::{
     rc::Rc,
 };
 
+use affine_i18n::Key;
 use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
 use ui::{
     App, Div, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
@@ -26,7 +27,6 @@ use ui::{
 use super::{button, created_at, resolve_tag_color, section_title, update_tag};
 use crate::{
     DesktopFlexExt, DesktopPalette,
-    i18n::page_header,
     settings_modal::page_width_picker,
     split_view::PaneId,
     views_extra::normalize_timestamp,
@@ -268,14 +268,13 @@ impl RenderOnce for Properties {
         }
         let writable = !target.is_readonly(state_ref);
         let created = created_at(&state_ref.state.store, &self.doc);
-        let t = page_header(&state_ref.state.display_language);
+        let locale = state_ref.state.locale();
         let builtins = row_order::metadata_rows(
             &custom_rows,
             &state_ref.state.store,
             &self.doc,
             created.is_some(),
-            crate::i18n::Locale::parse(&state_ref.state.display_language),
-            t,
+            locale,
         );
         let tag_stop = writable.then(|| {
             picker
@@ -357,7 +356,10 @@ impl RenderOnce for Properties {
             .flex_col()
             .gap(px(10.0))
             .w_full()
-            .child(section_title(t.workspace_properties, palette));
+            .child(section_title(
+                Key::DocPageHeaderWorkspaceProperties.t(locale),
+                palette,
+            ));
         let mut tags = Some(tags);
         if input.is_none() {
             scroll_read.tag_list_top.set(None);
@@ -376,13 +378,17 @@ impl RenderOnce for Properties {
                 "updatedAt" => date(id, normalize_timestamp(meta.updated_at_ms)),
                 "tags" => tags.take().unwrap_or_else(div),
                 "createdBy" => {
-                    let label = store.doc_author_label(&self.doc, t);
+                    let label = store.doc_author_label(&self.doc, locale);
                     let mut value = div()
                         .flex()
                         .items_center()
                         .gap(px(4.0))
                         .snapshot(ui::snap_id!("{prefix}.value.{id}"), parent_snapshot)
-                        .snapshot_text(label.unwrap_or(t.no_record).to_owned());
+                        .snapshot_text(
+                            label
+                                .unwrap_or(Key::DocPageHeaderNoRecord.t(locale))
+                                .to_owned(),
+                        );
                     if let Some(label) = label {
                         value = value
                             .child(custom_rows::icon(
@@ -391,7 +397,9 @@ impl RenderOnce for Properties {
                             ))
                             .child(label.to_owned());
                     } else {
-                        value = value.text_color(palette.text_muted).child(t.no_record);
+                        value = value
+                            .text_color(palette.text_muted)
+                            .child(Key::DocPageHeaderNoRecord.t(locale));
                     }
                     value
                 }
@@ -434,9 +442,11 @@ impl RenderOnce for Properties {
                         properties.child(self.tag_picker(input, &meta.tags, offset, &scroll, app));
                 }
                 if state.error {
-                    properties = properties.child(div().text_color(palette.danger).child(
-                        crate::i18n::shell_surfaces(&state_ref.state.display_language).tag_error,
-                    ));
+                    properties = properties.child(
+                        div()
+                            .text_color(palette.danger)
+                            .child(Key::ShellSurfaceTagError.t(locale)),
+                    );
                 }
             }
         }

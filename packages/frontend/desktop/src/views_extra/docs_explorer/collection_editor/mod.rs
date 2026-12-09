@@ -9,6 +9,7 @@ mod tests;
 use std::rc::Rc;
 
 use affine_client::domain::LocalCalendar;
+use affine_i18n::Key;
 use affine_store::workspace_db::{CollectionFilter, WorkspaceCollection};
 use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
 use ui::{
@@ -16,6 +17,7 @@ use ui::{
     IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder as _, px,
 };
+use ui_i18n::Locale;
 use ui_kit::VirtualList;
 use ui_tokens::{FONT_SANS, ThemeMode};
 
@@ -192,8 +194,7 @@ struct EditorCx {
     session: i64,
     palette: DesktopPalette,
     theme: ThemeMode,
-    locale: crate::i18n::Locale,
-    t: &'static crate::i18n::WorkbenchStrings,
+    locale: Locale,
 }
 
 impl EditorCx {
@@ -287,11 +288,8 @@ impl DesktopShellView {
             cx,
             |_, _| FilterMenuState::default(),
         );
-        let (theme, t) = (
-            self.state.theme,
-            crate::i18n::workbench(&self.state.display_language),
-        );
-        let locale = crate::i18n::Locale::parse(&self.state.display_language);
+        let theme = self.state.theme;
+        let locale = self.state.locale();
         let ecx = EditorCx {
             shell: cx.entity(),
             view,
@@ -305,13 +303,11 @@ impl DesktopShellView {
                 palette,
                 theme,
                 locale,
-                t,
             },
             session: editor.session,
             palette,
             theme,
             locale,
-            t,
         };
         let viewport = window.viewport_size();
         let width = (f32::from(viewport.width) - 64.0).clamp(0.0, MAX_WIDTH);
@@ -454,13 +450,13 @@ fn mode_switch(rules: bool, ecx: &EditorCx) -> impl IntoElement {
         .bg(palette.bg_pill)
         .child(item(
             "desktop.collection_editor.mode.pages",
-            ecx.t.pages,
+            Key::ShellWorkbenchPages.t(ecx.locale),
             !rules,
             false,
         ))
         .child(item(
             "desktop.collection_editor.mode.rules",
-            ecx.t.rules,
+            Key::ShellWorkbenchRules.t(ecx.locale),
             rules,
             true,
         ))
@@ -480,7 +476,7 @@ fn action_buttons(editor: &CollectionEditor, ecx: &EditorCx) -> impl IntoElement
         .child(
             button(
                 "desktop.collection_editor.cancel",
-                ecx.t.cancel,
+                Key::ShellWorkbenchCancel.t(ecx.locale),
                 palette,
                 true,
             )
@@ -496,7 +492,7 @@ fn action_buttons(editor: &CollectionEditor, ecx: &EditorCx) -> impl IntoElement
         .child(
             button_with_fill(
                 "desktop.collection_editor.save",
-                ecx.t.save,
+                Key::ShellWorkbenchSave.t(ecx.locale),
                 palette,
                 can_save,
                 Some(palette.accent),

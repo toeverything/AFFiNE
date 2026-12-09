@@ -1,10 +1,12 @@
 //! Visible sidebar rows and their interactions.
 
+use affine_i18n::Key;
 use affine_store::workspace_db::{FavoriteKind, FavoriteRef};
 use ui::{
     App, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
+use ui_i18n::Locale;
 
 use super::{
     DocPath, DocRoot, Expand, FavoriteExpansion, RowOpenMode, SPLIT_BREAKPOINT, SidebarRow,
@@ -16,7 +18,6 @@ use super::{
 use crate::{
     COLLECTION_ICON_SVG, DesktopPalette, JOURNAL_ICON_SVG, PLUS_ICON_SVG, TRASH_ICON_SVG,
     doc_store::{DesktopDocStore, DocViews},
-    i18n::{WorkbenchStrings, localize_sidebar_empty},
     sidebar::{SidebarState, TreeTarget, add_doc_or_folder, route_row},
     split_view::DesktopRoute,
     theme_color,
@@ -35,7 +36,7 @@ pub(super) fn render_row(
     store: &DesktopDocStore,
     views: &DocViews,
     active_route: &DesktopRoute,
-    (t, learn_more): (&'static WorkbenchStrings, &'static str),
+    (locale, learn_more): (Locale, &'static str),
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
 ) -> ui::AnyElement {
@@ -43,7 +44,7 @@ pub(super) fn render_row(
         sidebar,
         store,
         active_route,
-        t,
+        locale,
         palette,
         cx,
     };
@@ -51,21 +52,21 @@ pub(super) fn render_row(
         SidebarRow::Trash => route_row(
             "desktop.sidebar.trash",
             TRASH_ICON_SVG,
-            t.trash,
+            Key::ShellWorkbenchTrash.t(locale),
             DesktopRoute::Trash,
             matches!(active_route, DesktopRoute::Trash),
             palette,
             cx,
         )
         .snapshot("desktop.sidebar.trash", Some("desktop.sidebar.scroll"))
-        .snapshot_text(t.trash)
+        .snapshot_text(Key::ShellWorkbenchTrash.t(locale))
         .into_any_element(),
         SidebarRow::Import => {
             let shell = cx.entity();
             let el = nav_row(
                 "desktop.sidebar.import",
                 ui_tokens::icons::IMPORT.svg.as_bytes(),
-                t.import,
+                Key::ShellWorkbenchImport.t(locale),
                 false,
                 palette,
             )
@@ -73,7 +74,7 @@ pub(super) fn render_row(
                 ui::snap_id!("desktop.sidebar.import"),
                 Some("desktop.sidebar.scroll"),
             )
-            .snapshot_text(t.import);
+            .snapshot_text(Key::ShellWorkbenchImport.t(locale));
             let click_shell = shell.clone();
             readonly_action(shell, el, None, move |_, window, app| {
                 click_shell.update(app, |this, cx| {
@@ -83,7 +84,9 @@ pub(super) fn render_row(
                 });
             })
         }
-        SidebarRow::Templates => template::entrance(sidebar, t, palette, cx).into_any_element(),
+        SidebarRow::Templates => {
+            template::entrance(sidebar, locale, palette, cx).into_any_element()
+        }
         SidebarRow::LearnMore => nav_row(
             "desktop.sidebar.learn_more",
             JOURNAL_ICON_SVG,
@@ -111,7 +114,9 @@ pub(super) fn render_row(
                     "--affine-v2-text-disable",
                     theme.text_secondary,
                 ))
-                .child(localize_sidebar_empty(message, t))
+                .child(crate::locale_format::localize_sidebar_empty(
+                    locale, message,
+                ))
                 .into_any_element()
         }
         SidebarRow::EmptySection(section) => presentation.empty_section(section).into_any_element(),
@@ -253,8 +258,8 @@ pub(super) fn render_row(
             } else {
                 let tag = views.tag(id);
                 (
-                    NodeIcon::Dot(tag.map_or(0, |t| t.color(theme))),
-                    tag.map(|t| t.definition.name.clone()),
+                    NodeIcon::Dot(tag.map_or(0, |tag| tag.color(theme))),
+                    tag.map(|tag| tag.definition.name.clone()),
                     DesktopRoute::Tag(id.clone()),
                 )
             };
@@ -303,7 +308,7 @@ struct RowPresentation<'a, 'b> {
     sidebar: &'a SidebarState,
     store: &'a DesktopDocStore,
     active_route: &'a DesktopRoute,
-    t: &'static WorkbenchStrings,
+    locale: Locale,
     palette: DesktopPalette,
     cx: &'a Context<'b, DesktopShellView>,
 }

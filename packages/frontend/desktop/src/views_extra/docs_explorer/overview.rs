@@ -1,11 +1,13 @@
 use std::{cell::RefCell, rc::Rc};
 
+use affine_i18n::Key;
 use affine_store::workspace_db::FavoriteRef;
 use ui::{
     AnyElement, App, ClickEvent, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
     SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder as _, px, svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::{ThemeMode, icons};
 
 use super::{
@@ -23,7 +25,6 @@ use crate::{
         ConfirmAction, ConfirmFocus, ConfirmIds, ConfirmKey, ConfirmModal, OverlayScroll,
         confirm_key, float_confirm,
     },
-    i18n::{self, Locale},
     split_view::{DesktopRoute, DocViewMode},
     views_extra::{
         button, register_explorer_modal,
@@ -127,11 +128,19 @@ pub(super) fn render(
     let edit = state.navigation_list.editor.as_ref();
     let selecting = state.selecting && writable;
     let language = &controls.shell.read(app).state.display_language;
-    let t = i18n::workbench(language);
+    let locale = Locale::parse(language);
     let (title, create, empty) = if collections {
-        (t.collections, t.new_collection, t.no_collections)
+        (
+            Key::ShellWorkbenchCollections.t(locale),
+            Key::ShellWorkbenchNewCollection.t(locale),
+            Key::ShellWorkbenchNoCollections.t(locale),
+        )
     } else {
-        (t.tags, t.new_tag, t.no_tags)
+        (
+            Key::ShellWorkbenchTags.t(locale),
+            Key::ShellWorkbenchNewTag.t(locale),
+            Key::ShellWorkbenchNoTags.t(locale),
+        )
     };
     let add = {
         let controls = controls.clone();
@@ -168,7 +177,7 @@ pub(super) fn render(
         )
         .map(|head| match inline_create {
             Some(editor) => head.child(name_fields(
-                controls, editor, palette, theme, writable, t, app,
+                controls, editor, palette, theme, writable, locale, app,
             )),
             None => head.child(action(CREATE)),
         });
@@ -206,7 +215,7 @@ pub(super) fn render(
         &rows,
         (selecting, count),
         palette,
-        t,
+        locale,
         writable,
         app,
     );
@@ -302,9 +311,9 @@ fn render_row(
         .as_ref()
         .filter(|editor| !collection && editor.id.as_ref() == Some(&id))
     {
-        let t = i18n::workbench(&controls.shell.read(app).state.display_language);
+        let locale = controls.shell.read(app).state.locale();
         return item.child(name_fields(
-            controls, editor, palette, theme, writable, t, app,
+            controls, editor, palette, theme, writable, locale, app,
         ));
     }
     item = item.child(
@@ -535,10 +544,10 @@ fn render_delete(
     let prompt = controls.state.read(app).navigation_list.delete.as_ref()?;
     let shell = controls.shell.read(app);
     let language = &shell.state.display_language;
-    let t = i18n::workbench(language);
+    let locale = Locale::parse(language);
     let description = match prompt.ids.as_slice() {
         [id] => shell.state.store.tag_label(id),
-        ids => i18n::n_selected(Locale::parse(language), ids.len()),
+        ids => affine_i18n::shell_selection_count(locale, &ids.len()),
     };
     let (cancel, accept, ids) = (controls.clone(), controls.clone(), prompt.ids.clone());
     let dismiss: ConfirmAction = Rc::new(move |window, app| {
@@ -562,9 +571,9 @@ fn render_delete(
             body: ui::snap_id!("desktop.explorer.overview.delete.body"),
             description: ui::snap_id!("desktop.explorer.overview.delete.description"),
         },
-        title: t.delete.into(),
+        title: Key::ShellWorkbenchDelete.t(locale).into(),
         description: description.into(),
-        confirm_label: t.delete,
+        confirm_label: Key::ShellWorkbenchDelete.t(locale),
         language,
         writable,
         focus: &prompt.focus,

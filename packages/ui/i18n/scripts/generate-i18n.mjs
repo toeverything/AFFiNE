@@ -18,7 +18,9 @@
 //   V7  A text holds no control character other than a line feed, and no leading or trailing
 //       white space that its `en` text does not have.
 //
-// `--check` compares the output with the file on disk and changes nothing.
+// `--check` compares the output with the file on disk and does not write it. With
+// `--pools-out`, it still writes the pool files, so a build can check the catalog and stage
+// its pools in one step.
 //
 // On `wasm32` the catalog bundles `en` only. `--pools-out <dir>` writes the pool file of each
 // other locale (`<dir>/<locale>.pool`), which a Web host loads with `install_pool`. The format
@@ -359,10 +361,10 @@ export function main(argv) {
       return 1;
     }
     console.log(`${options.out} is up to date.`);
-    return 0;
+  } else {
+    fs.writeFileSync(options.out, output);
+    console.log(`wrote ${options.out}`);
   }
-  fs.writeFileSync(options.out, output);
-  console.log(`wrote ${options.out}`);
   if (options.poolsOut) {
     const { pools, id } = layoutCatalog(catalog);
     fs.mkdirSync(options.poolsOut, { recursive: true });

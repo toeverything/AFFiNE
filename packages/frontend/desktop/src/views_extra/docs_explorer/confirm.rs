@@ -2,10 +2,12 @@
 
 use std::rc::Rc;
 
+use affine_i18n::Key;
 use ui::{
     AnyElement, App, ElementId, Entity, FocusHandle, Focusable as _, InteractiveElement,
     KeyDownEvent, Window, div,
 };
+use ui_i18n::Locale;
 use ui_tokens::ThemeMode;
 
 use crate::{
@@ -152,24 +154,23 @@ pub(in crate::views_extra) fn render_trash_prompt(
     on_trashed: impl Fn(&[String], &mut App) + 'static,
 ) -> Option<AnyElement> {
     let language = &shell.read(app).state.display_language;
-    let locale = crate::i18n::Locale::parse(language);
-    let t = crate::i18n::workbench(language);
+    let locale = Locale::parse(language);
     let state = prompt.read(app);
     let (title, description) = match state.ids.as_slice() {
         [] => return None,
         [id] => (
-            t.delete_doc_title.to_string(),
-            crate::i18n::delete_doc_desc(
+            Key::ShellWorkbenchDeleteDocTitle.t(locale).to_string(),
+            affine_i18n::shell_delete_doc_description(
                 locale,
-                &shell
+                &&shell
                     .read(app)
                     .state
                     .route_title(&crate::split_view::DesktopRoute::Doc(id.clone())),
             ),
         ),
         ids => (
-            crate::i18n::delete_docs_title(locale, ids.len()),
-            crate::i18n::delete_docs_desc(locale, ids.len()),
+            affine_i18n::shell_delete_docs_title(locale, &ids.len()),
+            affine_i18n::shell_delete_docs_description(locale, &ids.len()),
         ),
     };
     let on_trashed: OnTrashed = Rc::new(on_trashed);
@@ -201,7 +202,7 @@ pub(in crate::views_extra) fn render_trash_prompt(
         },
         title: title.into(),
         description: description.into(),
-        confirm_label: t.delete,
+        confirm_label: Key::ShellWorkbenchDelete.t(locale),
         language,
         writable: !shell.read(app).is_workspace_readonly(),
         focus: &state.buttons,

@@ -10,9 +10,8 @@ use affine_client::{Scope, SearchHit};
 use affine_store::directory::DocMode;
 
 use crate::{
-    ThemePreference,
+    Locale, ThemePreference,
     doc_store::{DesktopDocStore, DocViews, PageWidth, QUICK_SEARCH_DOC_LIMIT},
-    i18n::Locale,
     split_view::{DocViewMode, SplitLayout},
 };
 

@@ -5,9 +5,9 @@
 use affine_client::remote::{
     BillingInterval, BillingProvider, CloudPlan, InvoiceStatus, LicenseVariant, SubscriptionStatus,
 };
+use affine_i18n::Key;
 use blocksuite_editor::block_flow::civil_from_days;
-
-use super::i18n::BillingStrings;
+use ui_i18n::Locale;
 
 const DAY_MS: i64 = 86_400_000;
 
@@ -78,21 +78,21 @@ pub(super) fn format_day(ms: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-pub(super) fn plan_name(plan: CloudPlan, b: &BillingStrings) -> &'static str {
+pub(super) fn plan_name(plan: CloudPlan, locale: Locale) -> &'static str {
     match plan {
-        CloudPlan::Free => b.plan_free,
-        CloudPlan::Pro => b.plan_pro,
-        CloudPlan::Team => b.plan_team,
-        CloudPlan::SelfHostedTeam => b.plan_selfhosted_team,
+        CloudPlan::Free => Key::CloudBillingPlanFree.t(locale),
+        CloudPlan::Pro => Key::CloudBillingPlanPro.t(locale),
+        CloudPlan::Team => Key::CloudBillingPlanTeam.t(locale),
+        CloudPlan::SelfHostedTeam => Key::CloudBillingPlanSelfhostedTeam.t(locale),
     }
 }
 
-pub(super) fn interval_name(interval: &BillingInterval, b: &BillingStrings) -> &'static str {
+pub(super) fn interval_name(interval: &BillingInterval, locale: Locale) -> &'static str {
     match interval {
-        BillingInterval::Month => b.monthly,
-        BillingInterval::Year => b.yearly,
-        BillingInterval::Lifetime => b.lifetime,
-        BillingInterval::Other(_) => b.other_period,
+        BillingInterval::Month => Key::CloudBillingMonthly.t(locale),
+        BillingInterval::Year => Key::CloudBillingYearly.t(locale),
+        BillingInterval::Lifetime => Key::CloudBillingLifetime.t(locale),
+        BillingInterval::Other(_) => Key::CloudBillingOtherPeriod.t(locale),
     }
 }
 
@@ -104,48 +104,50 @@ pub(super) enum Tone {
     Alert,
 }
 
-pub(super) fn status(status: &SubscriptionStatus, b: &BillingStrings) -> (&'static str, Tone) {
+pub(super) fn status(status: &SubscriptionStatus, locale: Locale) -> (&'static str, Tone) {
     match status {
-        SubscriptionStatus::Active => (b.status_active, Tone::Good),
-        SubscriptionStatus::Trialing => (b.status_trialing, Tone::Good),
-        SubscriptionStatus::PastDue => (b.status_past_due, Tone::Alert),
-        SubscriptionStatus::Incomplete => (b.status_incomplete, Tone::Alert),
-        SubscriptionStatus::IncompleteExpired => (b.status_incomplete_expired, Tone::Alert),
-        SubscriptionStatus::Paused => (b.status_paused, Tone::Neutral),
-        SubscriptionStatus::Canceled => (b.status_canceled, Tone::Neutral),
-        SubscriptionStatus::Unpaid => (b.status_unpaid, Tone::Alert),
-        SubscriptionStatus::Other(_) => (b.status_other, Tone::Neutral),
+        SubscriptionStatus::Active => (Key::CloudBillingStatusActive.t(locale), Tone::Good),
+        SubscriptionStatus::Trialing => (Key::CloudBillingStatusTrialing.t(locale), Tone::Good),
+        SubscriptionStatus::PastDue => (Key::CloudBillingStatusPastDue.t(locale), Tone::Alert),
+        SubscriptionStatus::Incomplete => {
+            (Key::CloudBillingStatusIncomplete.t(locale), Tone::Alert)
+        }
+        SubscriptionStatus::IncompleteExpired => (
+            Key::CloudBillingStatusIncompleteExpired.t(locale),
+            Tone::Alert,
+        ),
+        SubscriptionStatus::Paused => (Key::CloudBillingStatusPaused.t(locale), Tone::Neutral),
+        SubscriptionStatus::Canceled => (Key::CloudBillingStatusCanceled.t(locale), Tone::Neutral),
+        SubscriptionStatus::Unpaid => (Key::CloudBillingStatusUnpaid.t(locale), Tone::Alert),
+        SubscriptionStatus::Other(_) => (Key::CloudBillingStatusOther.t(locale), Tone::Neutral),
     }
 }
 
-pub(super) fn provider_name(provider: &BillingProvider, b: &BillingStrings) -> &'static str {
+pub(super) fn provider_name(provider: &BillingProvider, locale: Locale) -> &'static str {
     match provider {
-        BillingProvider::Stripe => b.provider_stripe,
-        BillingProvider::AppStore => b.provider_app_store,
-        BillingProvider::PlayStore => b.provider_play_store,
-        BillingProvider::Other(_) => b.provider_other,
+        BillingProvider::Stripe => Key::CloudBillingProviderStripe.t(locale),
+        BillingProvider::AppStore => Key::CloudBillingProviderAppStore.t(locale),
+        BillingProvider::PlayStore => Key::CloudBillingProviderPlayStore.t(locale),
+        BillingProvider::Other(_) => Key::CloudBillingProviderOther.t(locale),
     }
 }
 
-pub(super) fn invoice_status(status: &InvoiceStatus, b: &BillingStrings) -> &'static str {
+pub(super) fn invoice_status(status: &InvoiceStatus, locale: Locale) -> &'static str {
     match status {
-        InvoiceStatus::Paid => b.invoice_paid,
-        InvoiceStatus::Open => b.invoice_open,
-        InvoiceStatus::Void => b.invoice_void,
-        InvoiceStatus::Uncollectible => b.invoice_uncollectible,
-        InvoiceStatus::Draft => b.invoice_draft,
-        InvoiceStatus::Other(_) => b.invoice_other,
+        InvoiceStatus::Paid => Key::CloudBillingInvoicePaid.t(locale),
+        InvoiceStatus::Open => Key::CloudBillingInvoiceOpen.t(locale),
+        InvoiceStatus::Void => Key::CloudBillingInvoiceVoid.t(locale),
+        InvoiceStatus::Uncollectible => Key::CloudBillingInvoiceUncollectible.t(locale),
+        InvoiceStatus::Draft => Key::CloudBillingInvoiceDraft.t(locale),
+        InvoiceStatus::Other(_) => Key::CloudBillingInvoiceOther.t(locale),
     }
 }
 
-pub(super) fn license_variant(
-    variant: Option<&LicenseVariant>,
-    b: &BillingStrings,
-) -> &'static str {
+pub(super) fn license_variant(variant: Option<&LicenseVariant>, locale: Locale) -> &'static str {
     match variant {
-        Some(LicenseVariant::Onetime) => b.one_time,
-        Some(LicenseVariant::Other(_)) => b.other_license,
-        None => b.recurring,
+        Some(LicenseVariant::Onetime) => Key::CloudBillingOneTime.t(locale),
+        Some(LicenseVariant::Other(_)) => Key::CloudBillingOtherLicense.t(locale),
+        None => Key::CloudBillingRecurring.t(locale),
     }
 }
 
@@ -166,7 +168,6 @@ pub(super) fn page_rows(page: u32, rows: usize, total: u32, page_size: u32) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings_modal::i18n::billing_strings;
 
     #[test]
     fn amounts_follow_the_minor_unit_and_symbol_of_their_currency() {
@@ -209,28 +210,31 @@ mod tests {
 
     #[test]
     fn unknown_server_values_show_localized_names_only() {
-        let b = billing_strings("en");
+        let locale = Locale::En;
         assert_eq!(
-            interval_name(&BillingInterval::Other("<b>quarter</b>".into()), b),
-            b.other_period
+            interval_name(&BillingInterval::Other("<b>quarter</b>".into()), locale),
+            Key::CloudBillingOtherPeriod.t(locale)
         );
         assert_eq!(
-            status(&SubscriptionStatus::Other("weird".into()), b),
-            (b.status_other, Tone::Neutral)
+            status(&SubscriptionStatus::Other("weird".into()), locale),
+            (Key::CloudBillingStatusOther.t(locale), Tone::Neutral)
         );
         assert_eq!(
-            provider_name(&BillingProvider::Other("x".into()), b),
-            b.provider_other
+            provider_name(&BillingProvider::Other("x".into()), locale),
+            Key::CloudBillingProviderOther.t(locale)
         );
         assert_eq!(
-            invoice_status(&InvoiceStatus::Other("x".into()), b),
-            b.invoice_other
+            invoice_status(&InvoiceStatus::Other("x".into()), locale),
+            Key::CloudBillingInvoiceOther.t(locale)
         );
         assert_eq!(
-            license_variant(Some(&LicenseVariant::Other("x".into())), b),
-            b.other_license
+            license_variant(Some(&LicenseVariant::Other("x".into())), locale),
+            Key::CloudBillingOtherLicense.t(locale)
         );
-        assert_eq!(license_variant(None, b), b.recurring);
+        assert_eq!(
+            license_variant(None, locale),
+            Key::CloudBillingRecurring.t(locale)
+        );
     }
 
     #[test]

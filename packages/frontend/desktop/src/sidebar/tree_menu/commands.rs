@@ -1,6 +1,7 @@
 //! The commands of the sidebar tree menu.
 
 use affine_client::organize::LinkKind;
+use affine_i18n::Key;
 use affine_store::directory::DocMode;
 use ui::{Context, Pixels, Point, Window};
 use ui_tokens::icons;
@@ -29,8 +30,7 @@ pub(crate) fn add_doc_or_folder(
     }
     match target {
         TreeTarget::Section(SidebarSection::Folders) => {
-            let default_name =
-                crate::i18n::workbench(&shell.state.display_language).create_folder_default;
+            let default_name = Key::ShellWorkbenchCreateFolderDefault.t(shell.state.locale());
             let id = shell.state.create_folder(default_name, None);
             if !id.is_empty() {
                 shell
@@ -316,8 +316,7 @@ impl Command {
                 }
             }
             (Self::ChildFolder, TreeTarget::Folder(id)) => {
-                let default_name =
-                    crate::i18n::workbench(&shell.state.display_language).create_folder_default;
+                let default_name = Key::ShellWorkbenchCreateFolderDefault.t(shell.state.locale());
                 let child = shell.state.create_folder(default_name, Some(id.clone()));
                 if !child.is_empty() {
                     shell.state.sidebar.expanded_folders.insert(id.clone());

@@ -12,6 +12,7 @@ mod property_rows;
 mod shell_ops;
 mod tag_picker;
 
+use affine_i18n::Key;
 pub(crate) use property_cells::set_doc_journal_date;
 pub(crate) use property_rows::doc_date_label;
 pub(in crate::workbench) use shell_ops::render_topbar_lock_control;
@@ -287,13 +288,13 @@ fn render_template_banner(
 ) -> AnyElement {
     let palette = target.palette;
     let tokens = theme_tokens_for(shell.state.theme);
-    let copy = crate::i18n::page_header(&shell.state.display_language);
+    let locale = shell.state.locale();
     let can_use = !shell.is_workspace_readonly();
     let template = target.doc_id.clone();
     let use_button = div()
         .id(target.element_id("page_header.use_template"))
         .snapshot(target.snapshot("use_template"), Some("desktop.workbench"))
-        .snapshot_text(copy.use_this_template)
+        .snapshot_text(Key::DocPageHeaderUseThisTemplate.t(locale))
         .h(px(26.0))
         .px(px(10.0))
         .rounded(px(6.0))
@@ -313,7 +314,7 @@ fn render_template_banner(
                     this.use_template_doc(&template, cx);
                 }))
         })
-        .child(copy.use_this_template);
+        .child(Key::DocPageHeaderUseThisTemplate.t(locale));
     div()
         .id(target.element_id("page_header.template_banner"))
         .snapshot(
@@ -344,7 +345,7 @@ fn render_template_banner(
                         .text_size(px(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.text_primary)
-                        .child(copy.template_banner_notice),
+                        .child(Key::DocPageHeaderTemplateBannerNotice.t(locale)),
                 )
                 .child(use_button),
         )

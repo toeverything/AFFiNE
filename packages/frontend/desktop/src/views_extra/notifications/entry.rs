@@ -3,11 +3,12 @@ use ui::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px, svg,
 };
+use ui_i18n::Locale;
 
 use super::{SNAPSHOT_ROOT, display_time};
 use crate::{
     DOC_ICON_SVG, DesktopFlexExt as _, DesktopPalette, DesktopShellView, EDGELESS_ICON_SVG,
-    cloud::notifications::InboxAction, i18n::CommentsNotificationsStrings,
+    cloud::notifications::InboxAction,
 };
 
 fn kind_icon(kind: &NotificationKind) -> &'static [u8] {
@@ -46,7 +47,7 @@ fn subject_icon(entry: &Notification) -> &'static [u8] {
 
 pub(super) fn row(
     entry: &Notification,
-    t: &'static CommentsNotificationsStrings,
+    locale: Locale,
     palette: DesktopPalette,
     busy: bool,
     cx: &mut Context<DesktopShellView>,
@@ -54,7 +55,7 @@ pub(super) fn row(
     let entry_id = entry.id.clone();
     let read_id = entry_id.clone();
     let entry_key = ui::hash(&entry.id);
-    let title = t.notification_kind_title(&entry.kind);
+    let title = crate::locale_format::notification_kind_title(locale, &entry.kind);
     let subject = entry
         .target
         .doc_title

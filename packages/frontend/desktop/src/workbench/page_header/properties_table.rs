@@ -7,12 +7,14 @@ use std::{
     sync::LazyLock,
 };
 
+use affine_i18n::Key;
 use affine_store::directory::{DocId, DocMode};
 use ui::{
     AnyElement, Bounds, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
     ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, WeakEntity, canvas,
     div, fill, px, size,
 };
+use ui_i18n::Locale;
 use ui_tokens::{ThemeMode, icons};
 
 use super::{
@@ -23,10 +25,6 @@ use super::{
 use crate::{
     DesktopFlexExt, DocInspectorTab,
     doc_store::{CustomRows, DesktopDocStore},
-    i18n::{
-        Locale, PageHeaderStrings, page_header_for, page_header_hide_properties,
-        page_header_more_properties,
-    },
     theme_color, theme_tokens_for,
     views_extra::LocalZone,
     workbench::DesktopShellView,
@@ -145,7 +143,7 @@ pub(super) fn slot(
 ) -> (KeyedPageSlot, bool) {
     let state = shell.properties_table(target.pane_id, target.tab_id, &target.doc_id);
     let theme = shell.state.theme;
-    let locale = Locale::parse(&shell.state.display_language);
+    let locale = shell.state.locale();
     let Some(state) = state else {
         let height = expected_height(None, &[]);
         let content = closed_content_key(target, theme, locale);
@@ -436,7 +434,6 @@ pub(super) struct Table<'a> {
     pub(super) snapshot: &'a TableSnapshot,
     pub(super) shell: &'a WeakEntity<DesktopShellView>,
     pub(super) locale: Locale,
-    pub(super) copy: &'static PageHeaderStrings,
     pub(super) text_secondary: Hsla,
     pub(super) text_tertiary: Hsla,
     pub(super) icon_primary: Hsla,
@@ -457,7 +454,6 @@ impl<'a> Table<'a> {
             snapshot,
             shell,
             locale: snapshot.locale,
-            copy: page_header_for(snapshot.locale),
             text_secondary: color("--affine-v2-text-secondary"),
             text_tertiary: color("--affine-v2-text-tertiary"),
             icon_primary: color("--affine-v2-icon-primary"),
@@ -577,7 +573,7 @@ impl<'a> Table<'a> {
     fn header(&self, state: Option<PropertiesTableState>) -> AnyElement {
         let toggle = self
             .part("properties_toggle")
-            .snapshot_text(self.copy.info)
+            .snapshot_text(Key::DocPageHeaderInfo.t(self.locale))
             .flex()
             .flex_col()
             .w_full()
@@ -592,7 +588,7 @@ impl<'a> Table<'a> {
                     .text_size(px(16.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(self.text_secondary)
-                    .child(self.copy.info)
+                    .child(Key::DocPageHeaderInfo.t(self.locale))
                     .child(toggle_icon(state.is_some(), self.text_secondary)),
             )
             .child(self.divider());
@@ -620,7 +616,7 @@ impl<'a> Table<'a> {
             .p(px(CELL_PADDING))
             .font_weight(FontWeight::MEDIUM)
             .text_color(text)
-            .child(self.copy.workspace_properties)
+            .child(Key::DocPageHeaderWorkspaceProperties.t(self.locale))
             .child(toggle_icon(open, icon));
         let next = PropertiesTableState {
             section_collapsed: open,
@@ -644,12 +640,12 @@ impl<'a> Table<'a> {
         if hidden > 0 {
             let (label, icon) = if show_all {
                 (
-                    page_header_hide_properties(self.locale, hidden),
+                    affine_i18n::doc_page_header_hide_properties(self.locale, hidden as u64),
                     icons::ARROW_UP_SMALL,
                 )
             } else {
                 (
-                    page_header_more_properties(self.locale, hidden),
+                    affine_i18n::doc_page_header_more_properties(self.locale, hidden as u64),
                     icons::ARROW_DOWN_SMALL,
                 )
             };
@@ -697,14 +693,18 @@ impl<'a> Table<'a> {
         let mut actions = div().group(GROUP).flex().w_full().pt(px(2.0));
         if !self.target.readonly {
             let add = self
-                .action_button("properties.add", self.copy.add_property, icons::PLUS)
+                .action_button(
+                    "properties.add",
+                    Key::DocPageHeaderAddProperty.t(self.locale),
+                    icons::PLUS,
+                )
                 .w(px(NAME_WIDTH));
             actions = actions.child(self.open_sidebar_on_click(add));
         }
         let config = self
             .action_button(
                 "properties.config",
-                self.copy.config_properties,
+                Key::DocPageHeaderConfigProperties.t(self.locale),
                 icons::PROPERTY,
             )
             .w(px(NAME_WIDTH))

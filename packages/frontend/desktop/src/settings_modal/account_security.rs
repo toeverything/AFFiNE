@@ -6,18 +6,19 @@ use affine_client::{
     auth::AccountAccess,
     remote::{Quota, SessionInfo},
 };
+use affine_i18n::Key;
 use affine_store::AccountScope;
 use blocksuite_editor::block_flow::civil_from_days;
 use ui::{
     App, Div, Entity, FocusHandle, FontWeight, InteractiveElement, KeyDownEvent, MouseButton,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use ui_i18n::Locale;
 use ui_tokens::ThemeMode;
 
 use super::{
     MODAL_ID, SettingsModal,
     controls::{FocusStops, focus_stop_named, section},
-    i18n::RowStrings,
 };
 use crate::{
     DesktopFlexExt, DesktopPalette,
@@ -144,14 +145,14 @@ fn trimmed_non_empty(s: Option<&str>) -> Option<&str> {
     s.map(str::trim).filter(|s| !s.is_empty())
 }
 
-fn device_display_name(t: &RowStrings, session: &SessionInfo) -> String {
+fn device_display_name(locale: Locale, session: &SessionInfo) -> String {
     trimmed_non_empty(session.device_name.as_deref())
         .or_else(|| trimmed_non_empty(session.platform.as_deref()).map(format_platform_name))
-        .unwrap_or(t.unknown_device)
+        .unwrap_or(Key::SettingsRowUnknownDevice.t(locale))
         .to_owned()
 }
 
-fn device_meta_parts(t: &RowStrings, session: &SessionInfo, zone: &LocalZone) -> Vec<String> {
+fn device_meta_parts(locale: Locale, session: &SessionInfo, zone: &LocalZone) -> Vec<String> {
     let mut parts = Vec::new();
     let has_device_name = trimmed_non_empty(session.device_name.as_deref()).is_some();
     if has_device_name && let Some(p) = trimmed_non_empty(session.platform.as_deref()) {
@@ -162,12 +163,12 @@ fn device_meta_parts(t: &RowStrings, session: &SessionInfo, zone: &LocalZone) ->
     }
     if let Some(ms) = session.last_seen_at_ms {
         let time = format_local_datetime(ms, zone.offset_minutes(ms));
-        parts.push(t.last_used.replace("{time}", &time));
+        parts.push(affine_i18n::settings_row_last_used(locale, &time));
     }
     if parts.is_empty() {
         parts.push(session.expires_at_ms.map_or_else(
-            || t.active_session.to_owned(),
-            |ms| t.expires.replace("{date}", &format_local_datetime(ms, 0)),
+            || Key::SettingsRowActiveSession.t(locale).to_owned(),
+            |ms| affine_i18n::settings_row_expires(locale, &format_local_datetime(ms, 0)),
         ));
     }
     parts
@@ -331,14 +332,14 @@ impl SettingsModal {
         app: &mut App,
     ) -> Div {
         let palette = self.palette;
-        let strings = super::i18n::strings_for(&self.shell.read(app).state().display_language);
-        let (t, retry_label) = (strings.rows, strings.cloud.retry);
+        let locale = self.shell.read(app).state().locale();
+        let retry_label = Key::SettingsCloudRetry.t(locale);
         let loading = sec.is_some_and(|s| s.quota_loading);
         let error = sec.and_then(|s| s.quota_error.as_deref());
         let quota = sec.and_then(|s| s.quota.as_ref());
 
         let content = if loading && quota.is_none() {
-            muted_line(t.quota_loading, palette).snapshot(
+            muted_line(Key::SettingsRowQuotaLoading.t(locale), palette).snapshot(
                 ui::snap_id!("desktop.settings.account.quota.loading"),
                 Some(MODAL_ID),
             )
@@ -347,7 +348,7 @@ impl SettingsModal {
             error_retry_row(
                 ui::snap_id!("desktop.settings.account.quota.error"),
                 "desktop.settings.account.quota.retry",
-                t.quota_failed.replace("{reason}", err),
+                affine_i18n::settings_row_quota_failed(locale, &err),
                 retry_label,
                 palette,
                 stops,
@@ -369,7 +370,7 @@ impl SettingsModal {
                     format!("{used_label} / {}", format_quota_bytes(*limit)),
                     ((*storage_used_bytes as f64) / (*limit as f64)).clamp(0.0, 1.0) as f32,
                 ),
-                _ => (t.used.replace("{used}", &used_label), 0.0_f32),
+                _ => (affine_i18n::settings_row_used(locale, &used_label), 0.0_f32),
             };
             let bar_fill = if ratio >= 0.9 {
                 palette.danger
@@ -391,7 +392,11 @@ impl SettingsModal {
                         .items_center()
                         .justify_between()
                         .gap(px(8.0))
-                        .child(div().font_weight(FontWeight::MEDIUM).child(t.cloud_storage))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(Key::SettingsRowCloudStorage.t(locale)),
+                        )
                         .child(
                             div()
                                 .text_size(px(12.0))
@@ -416,9 +421,9 @@ impl SettingsModal {
                         ),
                 )
         } else {
-            muted_line(t.quota_unavailable, palette)
+            muted_line(Key::SettingsRowQuotaUnavailable.t(locale), palette)
         };
-        section(Some(t.storage), [content], palette)
+        section(Some(Key::SettingsRowStorage.t(locale)), [content], palette)
     }
 
     pub(super) fn account_devices_section(
@@ -431,8 +436,8 @@ impl SettingsModal {
         app: &mut App,
     ) -> Div {
         let palette = self.palette;
-        let strings = super::i18n::strings_for(&self.shell.read(app).state().display_language);
-        let (t, retry_label) = (strings.rows, strings.cloud.retry);
+        let locale = self.shell.read(app).state().locale();
+        let retry_label = Key::SettingsCloudRetry.t(locale);
         let loading = sec.is_some_and(|s| s.sessions_loading);
         let error = sec.and_then(|s| s.sessions_error.as_deref());
         let sessions = sec.map(|s| s.sessions.as_slice()).unwrap_or(&[]);
@@ -441,10 +446,12 @@ impl SettingsModal {
 
         let mut rows: Vec<Div> = Vec::new();
         if loading && !loaded {
-            rows.push(muted_line(t.devices_loading, palette).snapshot(
-                ui::snap_id!("desktop.settings.account.devices.loading"),
-                Some(MODAL_ID),
-            ));
+            rows.push(
+                muted_line(Key::SettingsRowDevicesLoading.t(locale), palette).snapshot(
+                    ui::snap_id!("desktop.settings.account.devices.loading"),
+                    Some(MODAL_ID),
+                ),
+            );
         } else if let Some(err) = error
             && (!loaded || sessions.is_empty())
         {
@@ -452,7 +459,7 @@ impl SettingsModal {
             rows.push(error_retry_row(
                 ui::snap_id!("desktop.settings.account.devices.error"),
                 "desktop.settings.account.devices.retry",
-                t.devices_failed.replace("{reason}", err),
+                affine_i18n::settings_row_devices_failed(locale, &err),
                 retry_label,
                 palette,
                 stops,
@@ -464,7 +471,7 @@ impl SettingsModal {
                 },
             ));
         } else if sessions.is_empty() {
-            rows.push(muted_line(t.no_devices, palette));
+            rows.push(muted_line(Key::SettingsRowNoDevices.t(locale), palette));
         } else if let Some(err) = error {
             rows.push(
                 div()
@@ -493,7 +500,7 @@ impl SettingsModal {
             let is_current = session.current
                 || current_session_id.is_some_and(|id| !id.is_empty() && id == session.id.as_str());
             rows.push(self.device_row(
-                t,
+                locale,
                 idx,
                 session,
                 is_current,
@@ -516,7 +523,7 @@ impl SettingsModal {
             };
             let btn = focused_action_button(
                 "desktop.settings.account.devices.sign_out_all".into(),
-                t.sign_out_all,
+                Key::SettingsRowSignOutAll.t(locale),
                 palette,
                 true,
                 revoking || sign_out_busy,
@@ -530,13 +537,13 @@ impl SettingsModal {
             rows.push(div().flex().pt(px(4.0)).child(div().flex_1()).child(btn));
         }
 
-        section(Some(t.devices), rows, palette).pb(px(4.0))
+        section(Some(Key::SettingsRowDevices.t(locale)), rows, palette).pb(px(4.0))
     }
 
     #[allow(clippy::too_many_arguments)]
     fn device_row(
         &self,
-        t: &'static RowStrings,
+        locale: Locale,
         idx: usize,
         session: &SessionInfo,
         is_current: bool,
@@ -550,8 +557,8 @@ impl SettingsModal {
         app: &mut App,
     ) -> Div {
         let palette = self.palette;
-        let device_name = device_display_name(t, session);
-        let meta = device_meta_parts(t, session, zone).join(" · ");
+        let device_name = device_display_name(locale, session);
+        let meta = device_meta_parts(locale, session, zone).join(" · ");
         let target = RevokeTarget {
             scope: scope.clone(),
             session_epoch,
@@ -564,7 +571,7 @@ impl SettingsModal {
         let prompt_row = prompt.clone();
         let button = focused_action_button(
             format!("desktop.settings.account.device_sign_out.{idx}").into(),
-            t.sign_out,
+            Key::SettingsRowSignOut.t(locale),
             palette,
             false,
             busy,
@@ -594,7 +601,7 @@ impl SettingsModal {
                     .text_size(px(11.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(palette.text_primary)
-                    .child(t.current),
+                    .child(Key::SettingsRowCurrent.t(locale)),
             );
         }
 
@@ -698,25 +705,25 @@ pub(super) fn render_revoke_session_overlay(
     };
 
     let viewport = window.viewport_size();
-    let t = super::i18n::strings_for(lang).rows;
+    let locale = Locale::parse(lang);
     let (title, description, confirm_label) = match &target.kind {
         RevokeKind::Single {
             device_label,
             is_current,
             ..
         } => (
-            t.sign_out_title,
+            Key::SettingsRowSignOutTitle.t(locale),
             if *is_current {
-                t.sign_out_this_device.replace("{device}", device_label)
+                affine_i18n::settings_row_sign_out_this_device(locale, &device_label)
             } else {
-                t.sign_out_other_device.replace("{device}", device_label)
+                affine_i18n::settings_row_sign_out_other_device(locale, &device_label)
             },
-            t.sign_out,
+            Key::SettingsRowSignOut.t(locale),
         ),
         RevokeKind::All => (
-            t.sign_out_all_title,
-            t.sign_out_all_confirm.to_owned(),
-            t.sign_out_all,
+            Key::SettingsRowSignOutAllTitle.t(locale),
+            Key::SettingsRowSignOutAllConfirm.t(locale).to_owned(),
+            Key::SettingsRowSignOutAll.t(locale),
         ),
     };
     let card = ConfirmModal {

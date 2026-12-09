@@ -2,6 +2,7 @@
 
 use std::{cell::Cell, rc::Rc};
 
+use affine_i18n::Key;
 use ui::{
     App, Div, Entity, FocusHandle, FontWeight, InteractiveElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, px, svg,
@@ -12,7 +13,6 @@ use super::{
     MODAL_ID, SettingsModal,
     account_security::retry_button,
     controls::{FocusStops, control_row, description_text, focus_stop, section},
-    i18n::strings_for,
     notifications_page::error_line,
     template_picker::{TemplateTarget, menu_state, template_selector, toggle_switch},
 };
@@ -117,15 +117,12 @@ impl SettingsModal {
         let readonly = state.store.is_readonly_sqlite();
         let mode = state.theme;
         let palette = self.palette;
-        let t = strings_for(&state.display_language);
-        let c = t.cloud;
-        let locale = crate::i18n::Locale::parse(&state.display_language);
-        let ls = crate::i18n::local_share(locale);
+        let locale = state.locale();
         let template_settings = state.store.template_settings();
         let cloud_owner = (ws_meta.kind == crate::WorkspaceKind::Cloud)
             .then(|| super::workspace_profile::workspace_owner(shell_read));
         let labels = super::workspace_labels::render(shell_read, palette);
-        let profile_row = self.workspace_profile(t, stops, window, app);
+        let profile_row = self.workspace_profile(locale, stops, window, app);
         let mut info_rows = vec![profile_row];
         info_rows.extend(labels);
         if ws_meta.kind == crate::WorkspaceKind::Local
@@ -145,7 +142,7 @@ impl SettingsModal {
                 .id(ENABLE_CLOUD_PREF_ID)
                 .snapshot(ui::snap_id!("{ENABLE_CLOUD_PREF_ID}"), Some(MODAL_ID))
                 .snapshot_focused(focused)
-                .snapshot_text(ls.enable_cloud)
+                .snapshot_text(Key::CollabLocalShareEnableCloud.t(locale))
                 .track_focus(&enable_stop.handle)
                 .relative()
                 .h(px(32.0))
@@ -188,17 +185,21 @@ impl SettingsModal {
                         app.stop_propagation();
                     }
                 })
-                .child(ls.enable_cloud)
+                .child(Key::CollabLocalShareEnableCloud.t(locale))
                 .child(enable_stop.probe());
             info_rows.push(control_row(
-                ls.sync_affine_cloud,
-                c.enable_cloud_desc,
+                Key::CollabLocalShareSyncAffineCloud.t(locale),
+                Key::SettingsCloudEnableCloudDesc.t(locale),
                 btn,
                 stacked,
                 palette,
             ));
         }
-        let info_section = section(Some(t.info_section), info_rows, palette);
+        let info_section = section(
+            Some(Key::SettingsGeneralInfoSection.t(locale)),
+            info_rows,
+            palette,
+        );
 
         let tpl_menu = menu_state(window, app);
         let journal_picker = template_selector(
@@ -206,7 +207,7 @@ impl SettingsModal {
             TemplateTarget::Journal,
             template_settings.journal_template_id.as_deref(),
             readonly,
-            t,
+            locale,
             &tpl_menu,
             &self.shell,
             palette,
@@ -239,15 +240,15 @@ impl SettingsModal {
         );
         let mut template_rows = vec![
             control_row(
-                t.journal_template,
-                t.journal_template_desc,
+                Key::SettingsGeneralJournalTemplate.t(locale),
+                Key::SettingsGeneralJournalTemplateDesc.t(locale),
                 journal_picker,
                 stacked,
                 palette,
             ),
             control_row(
-                t.page_template,
-                t.page_template_desc,
+                Key::SettingsGeneralPageTemplate.t(locale),
+                Key::SettingsGeneralPageTemplateDesc.t(locale),
                 page_toggle,
                 stacked,
                 palette,
@@ -259,7 +260,7 @@ impl SettingsModal {
                 TemplateTarget::Page,
                 template_settings.page_template_id.as_deref(),
                 readonly,
-                t,
+                locale,
                 &tpl_menu,
                 &self.shell,
                 palette,
@@ -269,19 +270,28 @@ impl SettingsModal {
                 app,
             );
             template_rows.push(control_row(
-                t.select_page_template,
-                t.select_page_template_desc,
+                Key::SettingsGeneralSelectPageTemplate.t(locale),
+                Key::SettingsGeneralSelectPageTemplateDesc.t(locale),
                 page_picker,
                 stacked,
                 palette,
             ));
         }
-        let template_section = section(Some(t.template_section), template_rows, palette);
+        let template_section = section(
+            Some(Key::SettingsGeneralTemplateSection.t(locale)),
+            template_rows,
+            palette,
+        );
 
         let (storage, sharing) = match cloud_owner {
-            Some(owner) => {
-                self.workspace_cloud_sections(t, owner == Some(true), stacked, stops, window, app)
-            }
+            Some(owner) => self.workspace_cloud_sections(
+                locale,
+                owner == Some(true),
+                stacked,
+                stops,
+                window,
+                app,
+            ),
             None => (None, None),
         };
         let role_failed = cloud_owner == Some(None) && {
@@ -292,24 +302,24 @@ impl SettingsModal {
             match cloud_owner {
                 Some(None) => (
                     WORKSPACE_ROLE_PENDING_ID,
-                    c.checking_role,
-                    c.checking_role_desc,
+                    Key::SettingsCloudCheckingRole.t(locale),
+                    Key::SettingsCloudCheckingRoleDesc.t(locale),
                     palette.text_secondary,
                     true,
                     false,
                 ),
                 Some(Some(false)) => (
                     LEAVE_WORKSPACE_ID,
-                    c.leave_workspace,
-                    c.leave_workspace_desc,
+                    Key::SettingsCloudLeaveWorkspace.t(locale),
+                    Key::SettingsCloudLeaveWorkspaceDesc.t(locale),
                     palette.danger,
                     false,
                     true,
                 ),
                 None | Some(Some(true)) => (
                     DELETE_WORKSPACE_ID,
-                    t.delete_workspace,
-                    t.delete_workspace_desc,
+                    Key::SettingsGeneralDeleteWorkspace.t(locale),
+                    Key::SettingsGeneralDeleteWorkspaceDesc.t(locale),
                     palette.danger,
                     false,
                     false,
@@ -417,12 +427,12 @@ impl SettingsModal {
                 .p(px(10.0))
                 .child(error_line(
                     ui::snap_id!("desktop.settings.preference.workspace_access.error"),
-                    c.role_failed,
+                    Key::SettingsCloudRoleFailed.t(locale),
                     palette,
                 ))
                 .child(retry_button(
                     WORKSPACE_ROLE_RETRY_ID,
-                    c.retry,
+                    Key::SettingsCloudRetry.t(locale),
                     palette,
                     stops,
                     window,
@@ -495,9 +505,12 @@ impl SettingsModal {
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(palette.text_secondary)
-                                .child(c.reset_sync),
+                                .child(Key::SettingsCloudResetSync.t(locale)),
                         )
-                        .child(description_text(c.reset_sync_desc, palette)),
+                        .child(description_text(
+                            Key::SettingsCloudResetSyncDesc.t(locale),
+                            palette,
+                        )),
                 )
                 .child(
                     svg()

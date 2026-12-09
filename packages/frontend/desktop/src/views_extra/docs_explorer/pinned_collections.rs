@@ -1,5 +1,6 @@
 //! `All Docs` top `PinnedCollections` capsule bar (`All`, pinned collection pills, `+`, `Edit`).
 
+use affine_i18n::Key;
 use ui::{
     App, ClickEvent, Div, ElementId, InteractiveElement, ParentElement, Pixels, SharedString,
     Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px, svg,
@@ -15,7 +16,7 @@ pub(super) fn render_pinned_collections(
     writable: bool,
     app: &mut App,
 ) -> Stateful<Div> {
-    let t = crate::i18n::workbench(&controls.shell.read(app).state.display_language);
+    let locale = controls.shell.read(app).state.locale();
     // Copy only the pinned collections that still exist, in their pinned order.
     let (pinned, active_id) = controls.update_ws_prefs(app, |prefs, ws, store| {
         let prefs = prefs.workspace_prefs(ws);
@@ -71,7 +72,7 @@ pub(super) fn render_pinned_collections(
             })
             .cursor_pointer()
             .hover(move |s| s.text_color(palette.text_primary).bg(palette.hover_overlay))
-            .child(t.all)
+            .child(Key::ShellWorkbenchAll.t(locale))
             .on_click({
                 let controls = controls.clone();
                 move |_: &ClickEvent, _, app| {
@@ -85,7 +86,7 @@ pub(super) fn render_pinned_collections(
     for (col_id, name) in &pinned {
         let is_active = active_id.as_deref() == Some(col_id.as_str());
         let title = if name.trim().is_empty() {
-            t.untitled.to_owned()
+            Key::ShellWorkbenchUntitled.t(locale).to_owned()
         } else {
             name.clone()
         };
@@ -249,7 +250,7 @@ pub(super) fn render_add_pinned_menu(
     (palette, theme, writable): (DesktopPalette, ThemeMode, bool),
     app: &mut App,
 ) -> Stateful<Div> {
-    let t = crate::i18n::workbench(&controls.shell.read(app).state.display_language);
+    let locale = controls.shell.read(app).state.locale();
     let (unpinned, no_collections) = controls.update_ws_prefs(app, |prefs, ws, store| {
         let pinned = &prefs.workspace_prefs(ws).pinned_collections;
         let unpinned: Vec<(String, String)> = store
@@ -291,7 +292,7 @@ pub(super) fn render_add_pinned_menu(
                         .flex_shrink(0.0)
                         .text_color(palette.text_secondary),
                 )
-                .child(t.filter),
+                .child(Key::ShellWorkbenchFilter.t(locale)),
         )
         .child(div().h(px(1.0)).my(px(4.0)).bg(palette.border));
     if unpinned.is_empty() {
@@ -302,15 +303,15 @@ pub(super) fn render_add_pinned_menu(
                 .text_size(px(13.0))
                 .text_color(palette.text_muted)
                 .child(if no_collections {
-                    t.no_collections
+                    Key::ShellWorkbenchNoCollections.t(locale)
                 } else {
-                    t.all
+                    Key::ShellWorkbenchAll.t(locale)
                 }),
         );
     } else {
         for (col_id, name) in unpinned {
             let title = if name.trim().is_empty() {
-                t.untitled.to_owned()
+                Key::ShellWorkbenchUntitled.t(locale).to_owned()
             } else {
                 name
             };
@@ -394,7 +395,7 @@ pub(super) fn render_add_pinned_menu(
                             .flex_shrink(0.0)
                             .text_color(palette.text_secondary),
                     )
-                    .child(t.new_collection),
+                    .child(Key::ShellWorkbenchNewCollection.t(locale)),
             );
     }
 

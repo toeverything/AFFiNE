@@ -3,11 +3,13 @@ mod thread;
 use std::{cmp::Reverse, rc::Rc};
 
 use affine_client::remote::{Comment, CommentDraftTarget, CommentEntry};
+use affine_i18n::Key;
 use ui::{
     AnyElement, App, AppContext as _, Entity, FontWeight, InteractiveElement, IntoElement,
     ParentElement, RenderOnce, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder, px, svg,
 };
+use ui_i18n::Locale;
 
 use super::{button, display_time, vertical_scroll};
 use crate::{
@@ -16,7 +18,6 @@ use crate::{
         comments::{CommentAction, Composer},
         input::CloudTextInput,
     },
-    i18n::{CommentsNotificationsStrings, comment_filters, comments_notifications},
     split_view::DocViewMode,
 };
 
@@ -85,13 +86,12 @@ impl RenderOnce for CommentsPanel {
                 Filters::default()
             });
         let shell = self.shell.read(app);
-        let t = comments_notifications(&shell.state.display_language);
+        let locale = shell.state.locale();
         let state = &shell.cloud.comments;
         let palette = self.palette;
         let writable = shell.comments_writable(&self.doc);
         let busy = state.busy;
         let has_threads = !state.rows.threads.is_empty();
-        let copy = comment_filters(&shell.state.display_language);
         let filters = *filter_state.read(app);
         let menu_state = filter_state.clone();
         let mut filter_bar = div()
@@ -102,7 +102,7 @@ impl RenderOnce for CommentsPanel {
             .h(px(40.0))
             .flex_shrink(0.0)
             .font_weight(FontWeight::SEMIBOLD)
-            .child(copy.title);
+            .child(Key::CollabCommentFilterTitle.t(locale));
         if has_threads {
             filter_bar = filter_bar.child(
                 button("desktop.comments.filter", "", palette, true)
@@ -141,19 +141,19 @@ impl RenderOnce for CommentsPanel {
         for (key, label, checked, toggle) in [
             (
                 "desktop.comments.filter.resolved",
-                copy.resolved,
+                Key::CollabCommentFilterResolved.t(locale),
                 filters.resolved,
                 (|s: &mut Filters| s.resolved = !s.resolved) as fn(&mut Filters),
             ),
             (
                 "desktop.comments.filter.mine",
-                copy.mine,
+                Key::CollabCommentFilterMine.t(locale),
                 filters.mine,
                 |s| s.mine = !s.mine,
             ),
             (
                 "desktop.comments.filter.mode",
-                copy.mode,
+                Key::CollabCommentFilterMode.t(locale),
                 filters.mode,
                 |s| s.mode = !s.mode,
             ),
@@ -215,9 +215,9 @@ impl RenderOnce for CommentsPanel {
                     .text_size(px(13.0))
                     .text_color(palette.text_secondary)
                     .child(if state.waiting_for_first_page() {
-                        t.loading_comments
+                        Key::CollabDiscussionLoadingComments.t(locale)
                     } else {
-                        t.no_comments
+                        Key::CollabDiscussionNoComments.t(locale)
                     }),
             );
         }
@@ -239,7 +239,7 @@ impl RenderOnce for CommentsPanel {
                 pending_delete,
                 &delete_focus,
                 &self.shell,
-                t,
+                locale,
                 palette,
             ));
         }
@@ -253,27 +253,35 @@ impl RenderOnce for CommentsPanel {
                         .child(error.clone()),
                 )
                 .child(
-                    button("desktop.comments.retry", t.retry, palette, !busy).on_click(
-                        move |_, _, app| {
-                            shell.update(app, |shell, cx| shell.retry_comment_action(cx))
-                        },
-                    ),
+                    button(
+                        "desktop.comments.retry",
+                        Key::CollabDiscussionRetry.t(locale),
+                        palette,
+                        !busy,
+                    )
+                    .on_click(move |_, _, app| {
+                        shell.update(app, |shell, cx| shell.retry_comment_action(cx))
+                    }),
                 );
         }
         if state.has_more() {
             let shell = self.shell.clone();
             threads = threads.child(
-                button("desktop.comments.more", t.load_more, palette, !busy).on_click(
-                    move |_, _, app| {
-                        shell.update(app, |shell, cx| {
-                            shell.run_comment_action(CommentAction::List, None, cx);
-                        })
-                    },
-                ),
+                button(
+                    "desktop.comments.more",
+                    Key::CollabDiscussionLoadMore.t(locale),
+                    palette,
+                    !busy,
+                )
+                .on_click(move |_, _, app| {
+                    shell.update(app, |shell, cx| {
+                        shell.run_comment_action(CommentAction::List, None, cx);
+                    })
+                }),
             );
         }
         let composer = writable
-            .then(|| self.render_composer(t, window, app))
+            .then(|| self.render_composer(locale, window, app))
             .flatten();
         div()
             .snapshot(ui::snap_id!("{ROOT}"), Some("desktop.inspector"))
@@ -311,7 +319,7 @@ impl RenderOnce for CommentsPanel {
 impl CommentsPanel {
     fn render_composer(
         &self,
-        t: &'static CommentsNotificationsStrings,
+        locale: Locale,
         window: &mut Window,
         app: &mut App,
     ) -> Option<AnyElement> {
@@ -331,16 +339,18 @@ impl CommentsPanel {
             let shell = self.shell.clone();
             return Some(
                 area.child(
-                    button("desktop.comments.new", t.add_comment, palette, !state.busy).on_click(
-                        move |_, _, app| {
-                            shell.update(app, |shell, cx| {
-                                shell.open_comment_composer(
-                                    Composer::New(CommentDraftTarget::Root),
-                                    cx,
-                                );
-                            })
-                        },
-                    ),
+                    button(
+                        "desktop.comments.new",
+                        Key::CollabDiscussionAddComment.t(locale),
+                        palette,
+                        !state.busy,
+                    )
+                    .on_click(move |_, _, app| {
+                        shell.update(app, |shell, cx| {
+                            shell
+                                .open_comment_composer(Composer::New(CommentDraftTarget::Root), cx);
+                        })
+                    }),
                 )
                 .into_any_element(),
             );
@@ -355,9 +365,11 @@ impl CommentsPanel {
             None
         };
         let placeholder = match &composer {
-            Composer::New(CommentDraftTarget::Reply(_)) => t.write_reply,
-            Composer::New(CommentDraftTarget::Root) => t.write_comment,
-            Composer::Edit { .. } => t.edit_comment,
+            Composer::New(CommentDraftTarget::Reply(_)) => {
+                Key::CollabDiscussionWriteReply.t(locale)
+            }
+            Composer::New(CommentDraftTarget::Root) => Key::CollabDiscussionWriteComment.t(locale),
+            Composer::Edit { .. } => Key::CollabDiscussionEditComment.t(locale),
         };
         let entry = window.use_keyed_state(
             (
@@ -438,22 +450,30 @@ impl CommentsPanel {
                     .gap(px(6.0))
                     .child(div().flex_1())
                     .child(
-                        button("desktop.comments.cancel", t.cancel, palette, !busy).on_click(
-                            move |_, _, app| {
-                                cancel_shell.update(app, |shell, cx| {
-                                    if !shell.cloud.comments.busy {
-                                        shell.cancel_comment_composer(cx);
-                                    }
-                                })
-                            },
-                        ),
+                        button(
+                            "desktop.comments.cancel",
+                            Key::CollabDiscussionCancel.t(locale),
+                            palette,
+                            !busy,
+                        )
+                        .on_click(move |_, _, app| {
+                            cancel_shell.update(app, |shell, cx| {
+                                if !shell.cloud.comments.busy {
+                                    shell.cancel_comment_composer(cx);
+                                }
+                            })
+                        }),
                     )
                     .child(
-                        button("desktop.comments.send", t.send, palette, !busy).on_click(
-                            move |_, window, app| {
-                                submit(submit_input.read(app).text().to_owned(), window, app);
-                            },
-                        ),
+                        button(
+                            "desktop.comments.send",
+                            Key::CollabDiscussionSend.t(locale),
+                            palette,
+                            !busy,
+                        )
+                        .on_click(move |_, window, app| {
+                            submit(submit_input.read(app).text().to_owned(), window, app);
+                        }),
                     ),
             )
             .into_any_element(),
