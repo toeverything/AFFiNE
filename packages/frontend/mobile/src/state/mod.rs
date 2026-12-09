@@ -84,6 +84,7 @@ pub use workspace::{
 };
 pub(crate) use workspace::{NavigationTargets, stored_doc_time};
 
+use crate::contributions::ContributedPresentation;
 pub(crate) use block_search::BlockRow;
 pub use block_search::{BLOCK_HIT_LIMIT, BlockSearch, BlockSearchFuture, BlockSearchState};
 use ui_i18n::Locale;
@@ -251,17 +252,27 @@ pub struct MobileBackCoordinator;
 
 impl MobileBackCoordinator {
     pub fn handle_back(state: &mut MobileAppState, now_ms: f64) -> BackOutcome {
+        state.last_now_ms = now_ms;
         if state.cancel_discussion_confirm() {
             return BackOutcome::CancelledConfirmation;
         }
-        if state.active_sheet == MobileSheet::Contributed && state.contrib_sub_overlay_active {
+        if state.active_sheet == MobileSheet::Contributed
+            && state.contrib_sheet_presentation.captures_input()
+            && state.contrib_sub_overlay_active
+        {
             state.contrib_sub_overlay_active = false;
             state.contrib_sub_overlay_cancelled = true;
             return BackOutcome::CancelledConfirmation;
         }
-        if state.active_sheet != MobileSheet::None {
+        if state.active_sheet_captures_input() {
             let closed = state.active_sheet;
-            state.close_sheet(now_ms);
+            if closed == MobileSheet::Contributed
+                && !state.contrib_sheet_presentation.animates_slide()
+            {
+                state.close_contributed_sheet(false, now_ms);
+            } else {
+                state.close_sheet(now_ms);
+            }
             return BackOutcome::ClosedSheet(closed);
         }
         if state.page_overlay_active {
@@ -292,6 +303,10 @@ pub struct MobileAppState {
     pub(crate) contrib_sub_overlay_cancelled: bool,
     /// Localized title of the open contributed bottom sheet for accessibility tree publication.
     pub(crate) contrib_sheet_title: Option<&'static str>,
+    /// Presentation strategy of the open or closing contributed overlay.
+    pub(crate) contrib_sheet_presentation: ContributedPresentation,
+    /// Document ID bound when a non-capturing contributed dock opened or switched in place.
+    pub(crate) contrib_sheet_bound_doc_id: Option<String>,
     /// Visible contributed Home header `(id, label)` actions for accessibility tree publication.
     pub(crate) contrib_home_header_a11y: Vec<(&'static str, &'static str)>,
     /// Visible contributed Page header `(id, label)` actions for accessibility tree publication.
@@ -307,6 +322,7 @@ pub struct MobileAppState {
     pub focused_a11y_id: Option<String>,
     pub sheet_motion: Sheet,
     pub tab_anim_start_ms: f64,
+    pub(crate) last_now_ms: f64,
     pub page_overlay_active: bool,
     pub explorer_scroll_y: f32,
     pub explorer_scroll_by_seq: std::collections::HashMap<u64, f32>,
@@ -456,7 +472,8 @@ impl MobileAppState {
             MobileTab::Search => MobileRoute::Search,
         };
         self.block_search.sent = None;
-        self.settle_route_change();
+        self.last_now_ms = now_ms;
+        self.settle_route_change(now_ms);
         let already_same_root = {
             let ws = self.active_workspace();
             ws.history
@@ -500,6 +517,53 @@ impl MobileAppState {
         self.navigate_target(NavTarget::Settings, Origin::Direct(DirectKind::Home));
     }
 
+    /// Whether an active sheet currently owns input focus and intercepts back navigation.
+    pub fn active_sheet_captures_input(&self) -> bool {
+        match self.active_sheet {
+            MobileSheet::None => false,
+            MobileSheet::Contributed => self.contrib_sheet_presentation.captures_input(),
+            _ => true,
+        }
+    }
+
+    /// Whether an active sheet currently isolates background hit-testing and accessibility nodes.
+    pub fn active_sheet_isolates_background(&self) -> bool {
+        match self.active_sheet {
+            MobileSheet::None => false,
+            MobileSheet::Contributed => self.contrib_sheet_presentation.isolates_background(),
+            _ => true,
+        }
+    }
+
+    pub(crate) fn open_contributed_sheet(
+        &mut self,
+        presentation: ContributedPresentation,
+        bound_doc_id: Option<String>,
+        animate: bool,
+        now_ms: f64,
+    ) {
+        self.contrib_sheet_presentation = presentation;
+        self.contrib_sheet_bound_doc_id = bound_doc_id;
+        self.open_sheet_from(MobileSheet::Contributed, None, now_ms);
+        if !presentation.isolates_background() {
+            self.focused_a11y_id = None;
+        }
+        if !animate {
+            self.sheet_motion
+                .settle(now_ms + ui_kit::SWIPE_DIALOG_OPEN_MS + 1.0);
+        }
+    }
+
+    pub(crate) fn close_contributed_sheet(&mut self, animate: bool, now_ms: f64) {
+        self.close_sheet(now_ms);
+        self.contrib_sheet_bound_doc_id = None;
+        if !animate {
+            self.sheet_motion
+                .settle(now_ms + ui_kit::SWIPE_DIALOG_CLOSE_MS + 1.0);
+            self.closing_sheet = None;
+        }
+    }
+
     pub fn open_sheet(&mut self, sheet: MobileSheet, now_ms: f64) {
         self.open_sheet_from(sheet, None, now_ms);
     }
@@ -510,6 +574,11 @@ impl MobileAppState {
         trigger_a11y_id: Option<&str>,
         now_ms: f64,
     ) {
+        self.last_now_ms = now_ms;
+        if sheet != MobileSheet::Contributed {
+            self.contrib_sheet_presentation = ContributedPresentation::BottomSheet;
+            self.contrib_sheet_bound_doc_id = None;
+        }
         self.page_session.doc_info = if sheet == MobileSheet::DocInfo {
             self.page_doc_id().map(str::to_owned).map(|doc_id| {
                 let breadcrumb = self.derive_breadcrumb();
@@ -540,6 +609,7 @@ impl MobileAppState {
     }
 
     pub fn close_sheet(&mut self, now_ms: f64) {
+        self.last_now_ms = now_ms;
         if self.active_sheet != MobileSheet::None {
             let closed = self.active_sheet;
             self.closing_sheet = Some(closed);
@@ -558,6 +628,7 @@ impl MobileAppState {
     }
 
     pub fn settle_animations(&mut self, now_ms: f64) {
+        self.last_now_ms = now_ms;
         self.sheet_motion.settle(now_ms);
         if !self.sheet_motion.snapshot_at(now_ms).is_open {
             self.closing_sheet = None;
@@ -653,7 +724,8 @@ impl MobileAppState {
                 self.route = MobileRoute::Settings;
             }
         }
-        self.settle_route_change();
+        let now_ms = self.last_now_ms;
+        self.settle_route_change(now_ms);
         self.restore_current_explorer_scroll();
     }
 

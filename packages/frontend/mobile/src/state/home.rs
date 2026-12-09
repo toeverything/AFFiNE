@@ -44,8 +44,21 @@ impl MobileAppState {
     }
 
     /// Whether the tab bar shows: the route has one, the software keyboard and the keyboard
-    /// toolbar of the page editor are down, and the immersive chrome is not hidden.
+    /// toolbar of the page editor are down, no contributed overlay hides it, and the immersive
+    /// chrome is not hidden.
     pub(crate) fn shows_tabbar(&self, width: f32, height: f32, keyboard: bool) -> bool {
+        if self.active_sheet == super::MobileSheet::Contributed {
+            if self.contrib_sheet_presentation.hides_tabbar() {
+                return false;
+            }
+            if matches!(
+                self.contrib_sheet_presentation,
+                crate::contributions::ContributedPresentation::BottomDock { .. }
+            ) && matches!(self.route, MobileRoute::Page(_))
+            {
+                return false;
+            }
+        }
         let toolbar = matches!(self.route, MobileRoute::Page(_))
             && self.page_session.keyboard_toolbar_visible;
         self.route.shows_tabbar(keyboard || toolbar) && !self.page_chrome_hidden(width, height)

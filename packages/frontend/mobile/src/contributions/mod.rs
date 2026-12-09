@@ -37,7 +37,7 @@ pub use navigation::ShellNavigation;
 pub use playground::{EditRejected, EditorSelection, PageEdit};
 pub use preferences_store::ShellPreferencesStore;
 use sheet_slot::ActiveContributedSheet;
-pub use sheet_slot::{ContributedSheet, SheetHandle};
+pub use sheet_slot::{ContributedPresentation, ContributedSheet, SheetHandle};
 
 use crate::{
     Locale, MobileShellView,

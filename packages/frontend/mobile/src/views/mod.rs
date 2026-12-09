@@ -131,6 +131,14 @@ pub(super) fn row_dir(dir: Direction) -> ui::Div {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum ContribFocusSync {
+    #[default]
+    None,
+    Claim,
+    Release,
+}
+
 /// Root GPU UI view for the L4 mobile product shell.
 pub struct MobileShellView {
     pub state: MobileAppState,
@@ -146,7 +154,7 @@ pub struct MobileShellView {
     a11y_sink: Arc<Mutex<dyn PlatformAccessibility + Send>>,
     insets_override: Option<WindowInsets>,
     last_viewport: (f32, f32),
-    last_safe_area: SafeAreaMetrics,
+    pub(crate) last_safe_area: SafeAreaMetrics,
     page_editor: page_editor::EmbeddedPageEditor,
     /// `PlaygroundView::keyboard_toolbar_notify_state` of the page editor at its last change.
     keyboard_toolbar_state: u8,
@@ -163,6 +171,7 @@ pub struct MobileShellView {
     pub(crate) public_view: Option<crate::public_reader::PublicDocViewer>,
     pub(crate) public_generation: u64,
     pub(crate) contributions: crate::contributions::Contributions,
+    pub(crate) contrib_focus_sync: ContribFocusSync,
     a11y_bounds: A11yBoundsMap,
     search_filter_cache: search::SearchFilterCache,
 }
@@ -221,6 +230,7 @@ impl MobileShellView {
             public_view: None,
             public_generation: 0,
             contributions,
+            contrib_focus_sync: ContribFocusSync::None,
             a11y_bounds: shell_a11y::new_a11y_bounds(),
             search_filter_cache: search::SearchFilterCache::default(),
         }
@@ -381,24 +391,52 @@ impl Render for MobileShellView {
         if !self.contributions.is_empty() {
             self.sync_live_editor();
         }
-        // An overlay sheet over the page takes the focus from the editor, so its keyboard goes
-        // down.
-        if (editor_entity.is_some()
-            || self.state.active_sheet.takes_text()
-            || self.contributed_sheet_takes_text())
-            && self.state.active_sheet != MobileSheet::None
+        match std::mem::take(&mut self.contrib_focus_sync) {
+            ContribFocusSync::None => {}
+            ContribFocusSync::Claim => {
+                if (editor_entity.is_some() || self.contributed_sheet_takes_text())
+                    && !self.search_focus.is_focused(window)
+                {
+                    window.focus(&self.search_focus, cx);
+                }
+            }
+            ContribFocusSync::Release => window.blur(cx),
+        }
+        // A built-in overlay sheet over the page takes focus from the editor so its keyboard goes
+        // down. Contributed overlays manage focus through `ContribFocusSync` so a child input
+        // inside a contributed view keeps its own focus handle.
+        if self.state.active_sheet != MobileSheet::None
+            && self.state.active_sheet != MobileSheet::Contributed
+            && (editor_entity.is_some() || self.state.active_sheet.takes_text())
             && !self.search_focus.is_focused(window)
         {
             window.focus(&self.search_focus, cx);
         }
-        // The editor reads the keyboard from the insets that this shell resolved. Its keyboard
-        // toolbar and their panels keep the bottom edge after the keyboard goes down.
+        // The editor always receives the real keyboard height so it never loses IME avoidance.
+        // A non-capturing bottom dock yields immediately when the keyboard rises or the user
+        // begins editing; while it remains open with the keyboard down, suppress the keyboard
+        // toolbar so both never compete for the bottom edge.
+        let editor_toolbar_visible = editor_entity.as_ref().is_some_and(|editor| {
+            editor.update(cx, |pv, cx| {
+                pv.sync_host_keyboard(keyboard, content_w, window, cx)
+            })
+        });
+        let passive_dock_active = self.state.active_sheet == MobileSheet::Contributed
+            && matches!(
+                self.state.contrib_sheet_presentation,
+                crate::contributions::ContributedPresentation::BottomDock {
+                    captures_input: false
+                }
+            );
+        let passive_dock_yielded =
+            passive_dock_active && self.passive_dock_should_yield(keyboard, cx);
+        if passive_dock_yielded {
+            self.state.close_contributed_sheet(false, now_ms);
+            self.sync_contributed_sheet(cx);
+        }
+        let suppress_keyboard_toolbar = passive_dock_active && !passive_dock_yielded;
         self.state.page_session.keyboard_toolbar_visible =
-            editor_entity.as_ref().is_some_and(|editor| {
-                editor.update(cx, |pv, cx| {
-                    pv.sync_host_keyboard(keyboard, content_w, window, cx)
-                })
-            });
+            !suppress_keyboard_toolbar && editor_toolbar_visible;
         let show_tabbar = self
             .state
             .shows_tabbar(viewport_w, viewport_h, keyboard > 0.0);
@@ -583,11 +621,15 @@ impl Render for MobileShellView {
             let contributed_view = (sheet_kind == MobileSheet::Contributed)
                 .then(|| self.contributed_sheet_view())
                 .flatten();
+            let contributed_presentation = self.state.contrib_sheet_presentation;
+            let overlay_safe = SafeArea::resolve_logical(&raw_insets, dir, SafeAreaEdges::all());
             root = root.child(sheet::render_active_sheet(
                 &mut self.state,
                 sheet_kind,
                 contributed_title,
                 contributed_view,
+                contributed_presentation,
+                overlay_safe,
                 viewport_h,
                 safe_metrics.bottom,
                 now_ms,

@@ -499,12 +499,23 @@ impl MobileAppState {
 
     /// After a route change: a reveal leaves with its page, and `Search` sends its query again
     /// when it shows next, because the documents can change meanwhile.
-    pub(super) fn settle_route_change(&mut self) {
+    pub(super) fn settle_route_change(&mut self, now_ms: f64) {
         if self.route != MobileRoute::Search {
             self.block_search.sent = None;
         }
         if self.page_doc_id().is_none() {
             self.page_session.pending_reveal = None;
+        }
+        if self.active_sheet == MobileSheet::Contributed
+            && matches!(
+                self.contrib_sheet_presentation,
+                crate::contributions::ContributedPresentation::BottomDock {
+                    captures_input: false
+                }
+            )
+            && self.contrib_sheet_bound_doc_id.as_deref() != self.page_doc_id()
+        {
+            self.close_contributed_sheet(false, now_ms);
         }
     }
 

@@ -11,7 +11,106 @@ use ui_i18n::Locale;
 use ui_kit::{LogicalStyled, SwipeDialogState};
 
 use super::{A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe};
-use crate::state::{MobileAppState, MobileSheet, SheetScrollExtent};
+use crate::{
+    contributions::ContributedPresentation,
+    state::{MobileAppState, MobileSheet, SheetScrollExtent},
+};
+
+pub(super) fn render_fullscreen_overlay(
+    view: Option<ui::AnyView>,
+    safe: ui_kit::LogicalEdges<ui::Pixels>,
+    accepts_input: bool,
+    bg: Hsla,
+    dir: Direction,
+    a11y_bounds: &A11yBoundsMap,
+    cx: &mut Context<MobileShellView>,
+) -> ui::AnyElement {
+    let mut container = div()
+        .id("mobile.sheet.fullscreen")
+        .snapshot("mobile.sheet.fullscreen", Some("mobile.shell.root"))
+        .absolute()
+        .inset_0()
+        .pt(safe.top)
+        .pb(safe.bottom)
+        .ps(safe.inline_start, dir)
+        .pe(safe.inline_end, dir)
+        .bg(bg)
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .child(a11y_bounds_probe("app.sheet.dialog", a11y_bounds.clone()));
+    if let Some(view) = view {
+        container = container.child(
+            div()
+                .flex_1()
+                .min_h(px(0.0))
+                .w_full()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .child(view),
+        );
+    }
+    if accepts_input {
+        container = container
+            .occlude()
+            .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()));
+    }
+    container.into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_bottom_dock(
+    view: Option<ui::AnyView>,
+    safe: ui_kit::LogicalEdges<ui::Pixels>,
+    progress: f32,
+    accepts_input: bool,
+    captures_input: bool,
+    dir: Direction,
+    a11y_bounds: &A11yBoundsMap,
+    cx: &mut Context<MobileShellView>,
+) -> ui::AnyElement {
+    let p = progress.clamp(0.0, 1.0);
+    let mut panel = div()
+        .id("mobile.sheet.dock_panel")
+        .snapshot("mobile.sheet.dock_panel", Some("mobile.sheet.dock"))
+        .relative()
+        .w_full()
+        .pb(safe.bottom)
+        .ps(safe.inline_start, dir)
+        .pe(safe.inline_end, dir)
+        .flex()
+        .flex_col()
+        .child(a11y_bounds_probe("app.sheet.dialog", a11y_bounds.clone()));
+    if let Some(view) = view {
+        panel = panel.child(view);
+    }
+    if accepts_input {
+        panel = panel
+            .occlude()
+            .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()));
+    }
+    let body = if captures_input {
+        TranslatedPanel {
+            body: panel.into_any_element(),
+            progress: p,
+        }
+        .into_any_element()
+    } else {
+        panel.into_any_element()
+    };
+    div()
+        .id("mobile.sheet.dock")
+        .snapshot("mobile.sheet.dock", Some("mobile.shell.root"))
+        .absolute()
+        .bottom(px(0.0))
+        .inset_s(px(0.0), dir)
+        .inset_e(px(0.0), dir)
+        .flex()
+        .flex_col()
+        .child(body)
+        .into_any_element()
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_sheet_frame(
@@ -339,7 +438,10 @@ impl SheetGesture {
         use ui::TouchGesture::{PanEnd, PanStart, PanUpdate, PinchEnd, PinchStart};
 
         let active = state.active_sheet;
-        if active == MobileSheet::None {
+        if active == MobileSheet::None
+            || (active == MobileSheet::Contributed
+                && state.contrib_sheet_presentation != ContributedPresentation::BottomSheet)
+        {
             self.drag = None;
             self.handle = None;
             self.panel_height = 0.0;

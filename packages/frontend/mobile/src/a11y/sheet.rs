@@ -7,10 +7,13 @@ use affine_client::{
 };
 use affine_i18n::Key;
 
-use crate::locale_format;
-use crate::state::{
-    DocAction, ExperimentalFlag, MobileAppState, MobileRoute, MobileSheet, TocEntry,
-    VIEW_MODE_SWITCH,
+use crate::{
+    contributions::ContributedPresentation,
+    locale_format,
+    state::{
+        DocAction, ExperimentalFlag, MobileAppState, MobileRoute, MobileSheet, TocEntry,
+        VIEW_MODE_SWITCH,
+    },
 };
 
 use super::{
@@ -457,10 +460,12 @@ pub(super) fn insert_sheet_a11y_nodes(
     let panel_y = (viewport_height - safe_bottom - panel_h).max(0.0);
 
     let mut sheet_children = Vec::new();
-    if !matches!(
+    let has_done_btn = !matches!(
         state.active_sheet,
         MobileSheet::ConfirmDeleteDoc | MobileSheet::ConfirmTrashDoc | MobileSheet::AddServer
-    ) {
+    ) && !(state.active_sheet == MobileSheet::Contributed
+        && state.contrib_sheet_presentation != ContributedPresentation::BottomSheet);
+    if has_done_btn {
         let done_w = 56.0_f32;
         let done_x = if is_rtl {
             pad
@@ -636,11 +641,56 @@ pub(super) fn insert_sheet_a11y_nodes(
     } else {
         state.active_sheet.title(locale)
     };
+    let (sheet_role, sheet_bounds) = if state.active_sheet == MobileSheet::Contributed {
+        match state.contrib_sheet_presentation {
+            ContributedPresentation::FullScreen => (
+                AccessibilityRole::Dialog,
+                AccessibilityBounds {
+                    x: 0.0,
+                    y: 0.0,
+                    width: viewport_width,
+                    height: viewport_height,
+                },
+            ),
+            ContributedPresentation::BottomDock { captures_input } => (
+                if captures_input {
+                    AccessibilityRole::Dialog
+                } else {
+                    AccessibilityRole::Region
+                },
+                AccessibilityBounds {
+                    x: 0.0,
+                    y: panel_y,
+                    width: viewport_width,
+                    height: panel_h,
+                },
+            ),
+            ContributedPresentation::BottomSheet => (
+                AccessibilityRole::Dialog,
+                AccessibilityBounds {
+                    x: 0.0,
+                    y: panel_y,
+                    width: viewport_width,
+                    height: panel_h,
+                },
+            ),
+        }
+    } else {
+        (
+            AccessibilityRole::Dialog,
+            AccessibilityBounds {
+                x: 0.0,
+                y: panel_y,
+                width: viewport_width,
+                height: panel_h,
+            },
+        )
+    };
     nodes.insert(
         sheet_id.clone(),
         AccessibilityNode {
             id: sheet_id.clone(),
-            role: AccessibilityRole::Dialog,
+            role: sheet_role,
             name: sheet_name.to_string(),
             value: dialog_value,
             state: AccessibilityState {
@@ -648,12 +698,7 @@ pub(super) fn insert_sheet_a11y_nodes(
                 ..AccessibilityState::default()
             },
             focused: false,
-            bounds: AccessibilityBounds {
-                x: 0.0,
-                y: panel_y,
-                width: viewport_width,
-                height: panel_h,
-            },
+            bounds: sheet_bounds,
             children: sheet_children,
         },
     );

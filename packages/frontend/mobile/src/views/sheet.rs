@@ -5,14 +5,17 @@
 use affine_client::{BreadcrumbAction, ContextState, LocationChoice};
 use affine_i18n::Key;
 use ui::{
-    Context, Direction, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, px, svg,
+    Context, Direction, FocusHandle, InteractiveElement, ParentElement, StatefulInteractiveElement,
+    Styled, Window, div, px, svg,
 };
 use ui_i18n::Locale;
 use ui_kit::LogicalStyled;
 use ui_tokens::icons;
 
-use crate::state::{MobileAppState, MobileRoute, MobileSheet};
+use crate::{
+    contributions::ContributedPresentation,
+    state::{MobileAppState, MobileRoute, MobileSheet},
+};
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe, row_dir,
@@ -24,6 +27,8 @@ pub(super) fn render_active_sheet(
     sheet_kind: MobileSheet,
     contributed_title: Option<&'static str>,
     contributed_view: Option<ui::AnyView>,
+    contributed_presentation: ContributedPresentation,
+    overlay_safe: ui_kit::LogicalEdges<ui::Pixels>,
     viewport_h: f32,
     safe_bottom: f32,
     now_ms: f64,
@@ -36,7 +41,35 @@ pub(super) fn render_active_sheet(
     a11y_bounds: &A11yBoundsMap,
     window: &Window,
     cx: &mut Context<MobileShellView>,
-) -> impl IntoElement {
+) -> ui::AnyElement {
+    if sheet_kind == MobileSheet::Contributed {
+        match contributed_presentation {
+            ContributedPresentation::FullScreen => {
+                return super::sheet_motion::render_fullscreen_overlay(
+                    contributed_view,
+                    overlay_safe,
+                    accepts_input,
+                    palette.bg_canvas,
+                    dir,
+                    a11y_bounds,
+                    cx,
+                );
+            }
+            ContributedPresentation::BottomDock { captures_input } => {
+                return super::sheet_motion::render_bottom_dock(
+                    contributed_view,
+                    overlay_safe,
+                    progress,
+                    accepts_input,
+                    captures_input,
+                    dir,
+                    a11y_bounds,
+                    cx,
+                );
+            }
+            ContributedPresentation::BottomSheet => {}
+        }
+    }
     let dark = state.resolved_theme() == ui_tokens::ThemeMode::Dark;
     let panel_bg = if dark {
         palette.bg_canvas

@@ -100,7 +100,7 @@ impl MobileTestHost {
         })
     }
 
-    fn frame_snapshot(&self) -> ui::FrameSnapshot {
+    pub(super) fn frame_snapshot(&self) -> ui::FrameSnapshot {
         self.update(|_, window, _| window.frame_snapshot().clone())
     }
 }
@@ -176,6 +176,7 @@ fn contributed_bottom_sheet_back_stack_and_reactive_theme_locale() {
             title: "Ignored",
             title_in: None,
             takes_text: false,
+            presentation: ContributedPresentation::default(),
             visible: None,
             build: Rc::new(|_, _, cx| cx.new(|_| ui::EmptyView).into()),
         });
@@ -184,6 +185,7 @@ fn contributed_bottom_sheet_back_stack_and_reactive_theme_locale() {
             title: "Panel",
             title_in: None,
             takes_text: true,
+            presentation: ContributedPresentation::default(),
             visible: None,
             build: Rc::new(move |_, _, cx| {
                 builds_cb.set(builds_cb.get() + 1);

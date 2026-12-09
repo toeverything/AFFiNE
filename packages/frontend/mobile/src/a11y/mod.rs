@@ -94,7 +94,7 @@ pub fn build_accessibility_tree_with_layout(
     let safe_top = safe.top;
     let safe_bottom = safe.bottom;
 
-    if state.active_sheet != MobileSheet::None {
+    if state.active_sheet_isolates_background() {
         let sheet_id = insert_sheet_a11y_nodes(
             state,
             viewport_width,
@@ -464,6 +464,18 @@ pub fn build_accessibility_tree_with_layout(
             },
         );
         root_children.push(tab_bar_id);
+    }
+
+    if state.active_sheet == MobileSheet::Contributed && !state.active_sheet_isolates_background() {
+        let sheet_id = insert_sheet_a11y_nodes(
+            state,
+            viewport_width,
+            viewport_height,
+            safe,
+            is_rtl,
+            &mut nodes,
+        );
+        root_children.push(sheet_id);
     }
 
     let focus_target = state

@@ -224,7 +224,7 @@ pub(crate) fn perform_a11y_action_with_layout(
             state.sheet_scroll_y = (prev + delta).clamp(0.0, state.sheet_extent.max_scroll());
             return state.sheet_scroll_y != prev;
         }
-        if state.active_sheet != MobileSheet::None {
+        if state.active_sheet_isolates_background() {
             return false;
         }
         if state.route == MobileRoute::Home {
@@ -344,7 +344,7 @@ pub(crate) fn perform_a11y_action_with_layout(
         return false;
     }
 
-    if state.active_sheet != MobileSheet::None {
+    if state.active_sheet_isolates_background() {
         return perform_sheet_a11y_action(state, node_id, now_ms);
     }
 

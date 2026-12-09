@@ -9,7 +9,8 @@ use super::{DeepLink, WorkspaceKey};
 use crate::{MobileShellView, state::MobileAppState};
 
 impl MobileShellView {
-    /// Whether the open sheet has a field or the `Search` query can take input.
+    /// Whether the open sheet (or an input-capturing contributed overlay) has a text field, or
+    /// the `Search` query can take input.
     pub fn has_text_field(&mut self) -> bool {
         self.state.active_text_field().is_some() || self.contributed_sheet_takes_text()
     }
