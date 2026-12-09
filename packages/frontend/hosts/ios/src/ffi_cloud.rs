@@ -30,6 +30,9 @@ pub const CLOUD_CALL_WS_TEXT: u32 = 4;
 pub const CLOUD_CALL_WS_BINARY: u32 = 5;
 pub const CLOUD_CALL_WS_CLOSE: u32 = 6;
 pub const CLOUD_CALL_EVENT: u32 = 7;
+pub const CLOUD_CALL_HTTP_STREAM_OPEN: u32 = 8;
+pub const CLOUD_CALL_HTTP_STREAM_CANCEL: u32 = 9;
+pub const CLOUD_CALL_HTTP_STREAM_RESUME: u32 = 10;
 
 /// One host call. Text fields are NUL-terminated UTF-8 or null. `headers` holds one
 /// `name: value` pair on each line. Free with `affine_ios_cloud_call_free`.
@@ -115,6 +118,30 @@ fn into_call(id: u64, kind: HostCallKind) -> AffineCloudCall {
             call.url = c_text(&url);
             call.headers = c_text(&header_lines(&headers));
             body
+        }
+        HostCallKind::HttpStreamOpen {
+            stream,
+            method,
+            url,
+            headers,
+            body,
+        } => {
+            call.kind = CLOUD_CALL_HTTP_STREAM_OPEN;
+            call.connection = stream;
+            call.method = c_text(method);
+            call.url = c_text(&url);
+            call.headers = c_text(&header_lines(&headers));
+            body
+        }
+        HostCallKind::HttpStreamCancel { stream } => {
+            call.kind = CLOUD_CALL_HTTP_STREAM_CANCEL;
+            call.connection = stream;
+            None
+        }
+        HostCallKind::HttpStreamResume { stream } => {
+            call.kind = CLOUD_CALL_HTTP_STREAM_RESUME;
+            call.connection = stream;
+            None
         }
         HostCallKind::WsOpen {
             connection,
@@ -300,6 +327,62 @@ pub unsafe extern "C" fn affine_ios_cloud_complete(
         body: unsafe { bytes(body, body_len) }.to_vec(),
     };
     runtime.host().complete(id, reply)
+}
+
+/// Report the HTTP status and response headers of a streamed request. Returns `false` if the
+/// stream was already cancelled or failed.
+///
+/// # Safety
+/// `handle` must be null or live; `headers` null or NUL-terminated UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn affine_ios_cloud_stream_head(
+    handle: *const AffineCloudRuntime,
+    stream: u64,
+    status: i64,
+    headers: *const c_char,
+) -> bool {
+    let Some(runtime) = (unsafe { runtime(handle) }) else {
+        return false;
+    };
+    let headers = unsafe { c_str_opt(headers) }
+        .map(parse_header_lines)
+        .unwrap_or_default();
+    runtime.host().stream_head(stream, status, headers)
+}
+
+/// Deliver one body chunk of a streamed request. Returns `0` to continue, `1` to pause reading,
+/// or `-1` when the stream was cancelled.
+///
+/// # Safety
+/// `handle` must be null or live; `data` null or readable for `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn affine_ios_cloud_stream_chunk(
+    handle: *const AffineCloudRuntime,
+    stream: u64,
+    data: *const u8,
+    len: usize,
+) -> i32 {
+    let Some(runtime) = (unsafe { runtime(handle) }) else {
+        return super::cloud::STREAM_FLOW_CANCELLED;
+    };
+    let chunk = unsafe { bytes(data, len) }.to_vec();
+    runtime.host().stream_chunk(stream, chunk)
+}
+
+/// End a streamed request (`ok == true` on clean EOF, `false` on transport error).
+///
+/// # Safety
+/// `handle` must be null or a live runtime handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn affine_ios_cloud_stream_end(
+    handle: *const AffineCloudRuntime,
+    stream: u64,
+    ok: bool,
+) -> bool {
+    let Some(runtime) = (unsafe { runtime(handle) }) else {
+        return false;
+    };
+    runtime.host().stream_end(stream, ok)
 }
 
 /// # Safety

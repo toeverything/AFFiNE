@@ -109,9 +109,12 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
   }
 
   private let lock = NSLock()
+  private let streamLock = NSLock()
   private var runtime: OpaquePointer?
   private var isClosed = false
   private var sockets: [UInt64: URLSessionWebSocketTask] = [:]
+  private var streamTasks: [UInt64: URLSessionDataTask] = [:]
+  private var streamIdsByTask: [Int: UInt64] = [:]
   private let keychain: CloudKeychainStore
   private let eventQueue: DispatchQueue
   /// Decodes the event JSON in arrival order, so a large event never blocks `eventQueue`.
@@ -380,7 +383,13 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
     let open = sockets.values
     sockets.removeAll()
     lock.unlock()
+    streamLock.lock()
+    let openStreams = Array(streamTasks.values)
+    streamTasks.removeAll()
+    streamIdsByTask.removeAll()
+    streamLock.unlock()
     open.forEach { $0.cancel(with: .goingAway, reason: nil) }
+    openStreams.forEach { $0.cancel() }
     urlSession.invalidateAndCancel()
     affine_ios_cloud_destroy(handle)
   }
@@ -429,32 +438,44 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
         complete(id, status: Int64(status), body: data)
       }
     case AFFINE_CLOUD_CALL_HTTP:
-      guard let url = URL(string: Self.text(call.url)) else {
+      guard let request = buildHttpRequest(call) else {
         complete(id, status: -1)
         return
-      }
-      var request = URLRequest(url: url)
-      request.httpMethod = Self.text(call.method)
-      request.httpShouldHandleCookies = false
-      for (name, value) in Self.headers(Self.text(call.headers)) {
-        request.setValue(value, forHTTPHeaderField: name)
-      }
-      if call.has_body {
-        request.httpBody = Self.body(call)
       }
       urlSession.dataTask(with: request) { [weak self] data, response, _ in
         guard let response = response as? HTTPURLResponse else {
           self?.complete(id, status: -1)
           return
         }
-        let headers = response.allHeaderFields.compactMap { key, value -> String? in
-          guard let key = key as? String else {
-            return nil
-          }
-          return "\(key): \(value)\n"
-        }.joined()
+        let headers = Self.formatHeaders(response)
         self?.complete(id, status: Int64(response.statusCode), headers: headers, body: data ?? Data())
       }.resume()
+    case AFFINE_CLOUD_CALL_HTTP_STREAM_OPEN:
+      let stream = call.connection
+      guard let request = buildHttpRequest(call) else {
+        streamEnd(stream, ok: false)
+        return
+      }
+      let task = urlSession.dataTask(with: request)
+      streamLock.lock()
+      streamTasks[stream] = task
+      streamIdsByTask[task.taskIdentifier] = stream
+      streamLock.unlock()
+      task.resume()
+    case AFFINE_CLOUD_CALL_HTTP_STREAM_CANCEL:
+      let stream = call.connection
+      streamLock.lock()
+      let task = streamTasks.removeValue(forKey: stream)
+      if let task {
+        streamIdsByTask.removeValue(forKey: task.taskIdentifier)
+      }
+      streamLock.unlock()
+      task?.cancel()
+    case AFFINE_CLOUD_CALL_HTTP_STREAM_RESUME:
+      let stream = call.connection
+      streamLock.lock()
+      streamTasks[stream]?.resume()
+      streamLock.unlock()
     case AFFINE_CLOUD_CALL_WS_OPEN:
       let connection = call.connection
       guard let url = URL(string: Self.text(call.url)) else {
@@ -499,6 +520,31 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
     }
   }
 
+  private func buildHttpRequest(_ call: AffineCloudCall) -> URLRequest? {
+    guard let url = URL(string: Self.text(call.url)) else {
+      return nil
+    }
+    var request = URLRequest(url: url)
+    request.httpMethod = Self.text(call.method)
+    request.httpShouldHandleCookies = false
+    for (name, value) in Self.headers(Self.text(call.headers)) {
+      request.setValue(value, forHTTPHeaderField: name)
+    }
+    if call.has_body {
+      request.httpBody = Self.body(call)
+    }
+    return request
+  }
+
+  private static func formatHeaders(_ response: HTTPURLResponse) -> String {
+    response.allHeaderFields.compactMap { key, value -> String? in
+      guard let key = key as? String else {
+        return nil
+      }
+      return "\(key): \(value)\n"
+    }.joined()
+  }
+
   private func complete(_ id: UInt64, status: Int64, headers: String? = nil, body: Data = Data()) {
     withRuntime { runtime in
       Self.withOptionalCString(headers) { headerText in
@@ -513,6 +559,37 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
           )
         }
       }
+    }
+  }
+
+  @discardableResult
+  private func streamHead(_ stream: UInt64, status: Int64, headers: String?) -> Bool {
+    withRuntime { runtime in
+      Self.withOptionalCString(headers) { headerText in
+        affine_ios_cloud_stream_head(runtime, stream, status, headerText)
+      }
+    }
+  }
+
+  private func streamChunk(_ stream: UInt64, data: Data) -> Int32 {
+    lock.lock()
+    defer { lock.unlock() }
+    guard let runtime else {
+      return -1
+    }
+    return data.withUnsafeBytes { buffer in
+      affine_ios_cloud_stream_chunk(
+        runtime,
+        stream,
+        buffer.bindMemory(to: UInt8.self).baseAddress,
+        buffer.count
+      )
+    }
+  }
+
+  private func streamEnd(_ stream: UInt64, ok: Bool) {
+    withRuntime { runtime in
+      affine_ios_cloud_stream_end(runtime, stream, ok)
     }
   }
 
@@ -708,7 +785,7 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
   }
 }
 
-extension CloudHostBridge: URLSessionWebSocketDelegate {
+extension CloudHostBridge: URLSessionDataDelegate, URLSessionWebSocketDelegate {
   func urlSession(
     _ session: URLSession,
     task: URLSessionTask,
@@ -718,6 +795,73 @@ extension CloudHostBridge: URLSessionWebSocketDelegate {
   ) {
     // The adapters answer redirects themselves; the host never follows one.
     completionHandler(nil)
+  }
+
+  func urlSession(
+    _ session: URLSession,
+    dataTask: URLSessionDataTask,
+    didReceive response: URLResponse,
+    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+  ) {
+    streamLock.lock()
+    let stream = streamIdsByTask[dataTask.taskIdentifier]
+    streamLock.unlock()
+    guard let stream else {
+      completionHandler(.allow)
+      return
+    }
+    guard let http = response as? HTTPURLResponse else {
+      streamLock.lock()
+      streamTasks.removeValue(forKey: stream)
+      streamIdsByTask.removeValue(forKey: dataTask.taskIdentifier)
+      streamLock.unlock()
+      streamEnd(stream, ok: false)
+      completionHandler(.cancel)
+      return
+    }
+    let headers = Self.formatHeaders(http)
+    if streamHead(stream, status: Int64(http.statusCode), headers: headers) {
+      completionHandler(.allow)
+    } else {
+      streamLock.lock()
+      streamTasks.removeValue(forKey: stream)
+      streamIdsByTask.removeValue(forKey: dataTask.taskIdentifier)
+      streamLock.unlock()
+      completionHandler(.cancel)
+    }
+  }
+
+  func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    streamLock.lock()
+    guard let stream = streamIdsByTask[dataTask.taskIdentifier] else {
+      streamLock.unlock()
+      return
+    }
+    // Hold `streamLock` across chunk push and suspend so a queued resume cannot overtake suspend.
+    let flow = streamChunk(stream, data: data)
+    if flow == 1 {
+      dataTask.suspend()
+      streamLock.unlock()
+    } else if flow < 0 {
+      streamTasks.removeValue(forKey: stream)
+      streamIdsByTask.removeValue(forKey: dataTask.taskIdentifier)
+      streamLock.unlock()
+      dataTask.cancel()
+    } else {
+      streamLock.unlock()
+    }
+  }
+
+  func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    streamLock.lock()
+    let stream = streamIdsByTask.removeValue(forKey: task.taskIdentifier)
+    if let stream {
+      streamTasks.removeValue(forKey: stream)
+    }
+    streamLock.unlock()
+    if let stream {
+      streamEnd(stream, ok: error == nil)
+    }
   }
 
   func urlSession(

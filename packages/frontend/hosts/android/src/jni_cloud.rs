@@ -45,6 +45,9 @@ pub const CLOUD_CALL_WS_BINARY: JInt = 5;
 pub const CLOUD_CALL_WS_CLOSE: JInt = 6;
 pub const CLOUD_CALL_EVENT: JInt = 7;
 pub const CLOUD_CALL_OPEN: JInt = 8;
+pub const CLOUD_CALL_HTTP_STREAM_OPEN: JInt = 9;
+pub const CLOUD_CALL_HTTP_STREAM_CANCEL: JInt = 10;
+pub const CLOUD_CALL_HTTP_STREAM_RESUME: JInt = 11;
 
 /// Text fields of a call for `nativeCloudCallText`.
 pub const CLOUD_FIELD_ENDPOINT: JInt = 0;
@@ -149,6 +152,9 @@ pub(crate) fn call_kind(kind: &HostCallKind) -> JInt {
         HostCallKind::WsClose { .. } => CLOUD_CALL_WS_CLOSE,
         HostCallKind::Event(_) => CLOUD_CALL_EVENT,
         HostCallKind::Open { .. } => CLOUD_CALL_OPEN,
+        HostCallKind::HttpStreamOpen { .. } => CLOUD_CALL_HTTP_STREAM_OPEN,
+        HostCallKind::HttpStreamCancel { .. } => CLOUD_CALL_HTTP_STREAM_CANCEL,
+        HostCallKind::HttpStreamResume { .. } => CLOUD_CALL_HTTP_STREAM_RESUME,
     }
 }
 
@@ -174,12 +180,20 @@ pub(crate) fn call_text(kind: &HostCallKind, field: JInt) -> Option<String> {
             CLOUD_FIELD_ENDPOINT,
         ) => Some(endpoint.clone()),
         (HostCallKind::Open { envelope, .. }, CLOUD_FIELD_ENVELOPE) => Some(envelope.clone()),
-        (HostCallKind::Http { method, .. }, CLOUD_FIELD_METHOD) => Some((*method).to_owned()),
-        (HostCallKind::Http { url, .. } | HostCallKind::WsOpen { url, .. }, CLOUD_FIELD_URL) => {
-            Some(url.clone())
-        }
         (
-            HostCallKind::Http { headers, .. } | HostCallKind::WsOpen { headers, .. },
+            HostCallKind::Http { method, .. } | HostCallKind::HttpStreamOpen { method, .. },
+            CLOUD_FIELD_METHOD,
+        ) => Some((*method).to_owned()),
+        (
+            HostCallKind::Http { url, .. }
+            | HostCallKind::HttpStreamOpen { url, .. }
+            | HostCallKind::WsOpen { url, .. },
+            CLOUD_FIELD_URL,
+        ) => Some(url.clone()),
+        (
+            HostCallKind::Http { headers, .. }
+            | HostCallKind::HttpStreamOpen { headers, .. }
+            | HostCallKind::WsOpen { headers, .. },
             CLOUD_FIELD_HEADERS,
         ) => Some(header_lines(headers)),
         _ => None,
@@ -189,7 +203,9 @@ pub(crate) fn call_text(kind: &HostCallKind, field: JInt) -> Option<String> {
 pub(crate) fn call_body(kind: &HostCallKind) -> Option<&[u8]> {
     match kind {
         HostCallKind::Seal { plaintext, .. } => Some(plaintext),
-        HostCallKind::Http { body, .. } => body.as_deref(),
+        HostCallKind::Http { body, .. } | HostCallKind::HttpStreamOpen { body, .. } => {
+            body.as_deref()
+        }
         HostCallKind::WsSendText { text, .. } => Some(text.as_bytes()),
         HostCallKind::WsSendBinary { bytes, .. } => Some(bytes),
         HostCallKind::Event(text) => Some(text.as_bytes()),
@@ -199,6 +215,9 @@ pub(crate) fn call_body(kind: &HostCallKind) -> Option<&[u8]> {
 
 fn call_connection(kind: &HostCallKind) -> u64 {
     match kind {
+        HostCallKind::HttpStreamOpen { stream, .. }
+        | HostCallKind::HttpStreamCancel { stream }
+        | HostCallKind::HttpStreamResume { stream } => *stream,
         HostCallKind::WsOpen { connection, .. }
         | HostCallKind::WsSendText { connection, .. }
         | HostCallKind::WsSendBinary { connection, .. }
@@ -483,6 +502,56 @@ pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeCloudComple
 ) -> JBoolean {
     let reply = unsafe { host_reply(env, status, headers, response) };
     JBoolean::from(cloud_complete(handle, call as u64, reply))
+}
+
+/// # Safety
+/// `env` must be a valid `JNIEnv*`; `headers` null or a valid `jstring`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeCloudStreamHead(
+    env: JniEnvPtr,
+    _class: JClass,
+    handle: JLong,
+    stream: JLong,
+    status: JLong,
+    headers: JString,
+) -> JBoolean {
+    let headers = unsafe { text(env, headers) }
+        .map(|text| parse_header_lines(&text))
+        .unwrap_or_default();
+    let accepted = self::handle(handle)
+        .is_some_and(|h| h.runtime.host().stream_head(stream as u64, status, headers));
+    JBoolean::from(accepted)
+}
+
+/// # Safety
+/// `env` must be a valid `JNIEnv*`; `chunk` null or a valid `jbyteArray`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeCloudStreamChunk(
+    env: JniEnvPtr,
+    _class: JClass,
+    handle: JLong,
+    stream: JLong,
+    chunk: JObject,
+) -> JInt {
+    let Some(bytes) = (unsafe { body(env, chunk) }) else {
+        return crate::cloud::STREAM_FLOW_CANCELLED;
+    };
+    self::handle(handle).map_or(crate::cloud::STREAM_FLOW_CANCELLED, |h| {
+        h.runtime.host().stream_chunk(stream as u64, bytes)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeCloudStreamEnd(
+    _env: JniEnvPtr,
+    _class: JClass,
+    handle: JLong,
+    stream: JLong,
+    ok: JBoolean,
+) -> JBoolean {
+    let ended =
+        self::handle(handle).is_some_and(|h| h.runtime.host().stream_end(stream as u64, ok != 0));
+    JBoolean::from(ended)
 }
 
 #[unsafe(no_mangle)]

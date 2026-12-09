@@ -7,18 +7,22 @@ mod collab_dispatch;
 mod host_calls;
 mod legacy;
 mod runtime;
+mod stream;
+#[cfg(test)]
+mod stream_tests;
 mod transport;
 mod vault;
 
 pub use affine_mobile_cloud::{callback, events};
 pub use callback::{AuthCallback, ParsedCallback, is_auth_callback, parse_auth_callback};
-pub use collab::{IosCloudMobileHost, active_mobile_cloud_host};
+pub use collab::{IosCloudMobileHost, active_byte_stream_port, active_mobile_cloud_host};
 #[cfg(test)]
 pub(crate) use collab_dispatch::active_cloud_test_guard;
 pub use collab_dispatch::active_public_doc_reader;
 pub use host_calls::{HostCallKind, HostCalls, HostGone, HostReply, KeychainOp};
 pub use legacy::LegacyImport;
 pub use runtime::{CloudCommand, CloudConfig, CloudRuntime, SignInAction, shell_cloud_binder};
+pub use stream::{PendingStream, STREAM_FLOW_CANCELLED, STREAM_FLOW_KEEP, STREAM_FLOW_PAUSE};
 pub use transport::{IosHttpTransport, PeerKey, SOCKET_PATH, WsBridge, WsFrame};
 pub use vault::{IosCredentialVault, VAULT_SERVICE};
 

@@ -155,6 +155,11 @@ impl CloudRuntime {
         Box::new(AndroidCloudMobileHost::bound(self.dispatch.clone()))
     }
 
+    /// Builds a [`affine_client::remote::ByteStreamPort`] bound directly to this runtime.
+    pub fn byte_stream_port(&self) -> Box<dyn affine_client::remote::ByteStreamPort> {
+        Box::new(AndroidCloudMobileHost::bound(self.dispatch.clone()))
+    }
+
     /// Builds a strictly anonymous [`affine_client::remote::PublicDocReader`] over this runtime's
     /// HTTP transport.
     pub fn public_doc_reader(&self) -> Box<dyn affine_client::remote::PublicDocReader + Send> {

@@ -14,13 +14,14 @@
 use std::sync::Arc;
 
 use affine_client::remote::{
-    AcceptInviteOutcome, AccountProfile, CatalogPort, Comment, CommentChangePage, CommentTarget,
-    CommentsPort, CreateCommentInput, CreateReplyInput, DocHistoryEntry, DocHistoryPage,
-    DocHistoryPort, DocHistorySnapshot, DocPublicationPort, DocShareState, InviteLinkInfo,
-    InviteLinkTtl, InviteOutcome, InvitePreview, InviteToken, MemberInviteStatus, MemberPage,
-    MemberQuery, MemberUserId, Notification, NotificationsPort, Page, PageQuery, PublicDocSummary,
-    PublicDocViewMode, Quota, RemoteError, RemoteFuture, RemoteWorkspace, Reply, ServerProbe,
-    ServerProbePort, WorkspaceCapabilities, WorkspaceMembersPort, WorkspaceRole,
+    AcceptInviteOutcome, AccountProfile, ByteStream, ByteStreamPort, CatalogPort, Comment,
+    CommentChangePage, CommentTarget, CommentsPort, CreateCommentInput, CreateReplyInput,
+    DocHistoryEntry, DocHistoryPage, DocHistoryPort, DocHistorySnapshot, DocPublicationPort,
+    DocShareState, InviteLinkInfo, InviteLinkTtl, InviteOutcome, InvitePreview, InviteToken,
+    MemberInviteStatus, MemberPage, MemberQuery, MemberUserId, Notification, NotificationsPort,
+    Page, PageQuery, PublicDocSummary, PublicDocViewMode, Quota, RemoteError, RemoteFuture,
+    RemoteWorkspace, Reply, ServerProbe, ServerProbePort, StreamRequest, WorkspaceCapabilities,
+    WorkspaceMembersPort, WorkspaceRole,
 };
 use affine_compat_v027::CompatV027Adapter;
 use affine_mobile::state::MobileCloudHost;
@@ -728,8 +729,37 @@ impl MobileCloudHost for IosCloudMobileHost {
     }
 }
 
+impl ByteStreamPort for IosCloudMobileHost {
+    fn open_stream<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        request: StreamRequest,
+    ) -> RemoteFuture<'a, ByteStream> {
+        let scope = scope.clone();
+        Box::pin(async move {
+            let Some(dispatch) = self.resolve_dispatch() else {
+                return Err(RemoteError::TransientNetwork);
+            };
+            let Some((token, generation)) = lookup_token(&dispatch, &scope).await? else {
+                return Err(RemoteError::SessionExpired);
+            };
+            let mut adapter = dispatch.scoped_adapter(&scope, token);
+            let result = adapter.open_stream(&scope, request).await;
+            if matches!(result, Err(RemoteError::SessionExpired)) {
+                let _ = handle_unauthorized(&dispatch, &scope, generation).await;
+            }
+            result
+        })
+    }
+}
+
 /// Builds the default iOS collaboration host wired to the active `CloudRuntime`.
 pub fn active_mobile_cloud_host() -> Box<dyn MobileCloudHost> {
+    Box::new(IosCloudMobileHost::active())
+}
+
+/// Builds a [`ByteStreamPort`] wired to the active `CloudRuntime`.
+pub fn active_byte_stream_port() -> Box<dyn ByteStreamPort> {
     Box::new(IosCloudMobileHost::active())
 }
 

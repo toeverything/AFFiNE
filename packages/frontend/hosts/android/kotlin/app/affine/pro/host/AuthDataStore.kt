@@ -665,6 +665,7 @@ class CloudHostBridge private constructor(
   private val openAuthorize: ((url: String, origin: String?, attempt: Long?, current: () -> Boolean) -> Unit)? = null,
 ) {
   private val sockets = ConcurrentHashMap<Long, OrderedSocket>()
+  private val streams = ConcurrentHashMap<Long, ActiveStream>()
   private val io: ExecutorService = Executors.newCachedThreadPool { runnable ->
     Thread(runnable, "affine-cloud-io").apply { isDaemon = true }
   }
@@ -749,6 +750,8 @@ class CloudHostBridge private constructor(
       NativeBridge.nativeCloudClose(handle)
       sockets.values.forEach(OrderedSocket::shutdown)
       sockets.clear()
+      streams.values.forEach(ActiveStream::cancel)
+      streams.clear()
       updateTicks(0)
       ticker.shutdown()
       io.shutdown()
@@ -793,6 +796,31 @@ class CloudHostBridge private constructor(
         } catch (_: Exception) {
           NativeBridge.nativeCloudComplete(handle, call, HTTP_TRANSPORT_FAILURE, null, ByteArray(0))
         }
+      }
+      CALL_HTTP_STREAM_OPEN -> {
+        val streamId = NativeBridge.nativeCloudCallConnection(handle, call)
+        try {
+          val method = text(call, FIELD_METHOD)
+          val url = text(call, FIELD_URL)
+          val headers = parseHeaders(text(call, FIELD_HEADERS))
+          val body = NativeBridge.nativeCloudCallBody(handle, call)
+          val active = ActiveStream()
+          streams[streamId] = active
+          io.execute {
+            runHttpStream(streamId, active, method, url, headers, body)
+          }
+        } catch (_: Exception) {
+          streams.remove(streamId)?.cancel()
+          NativeBridge.nativeCloudStreamEnd(handle, streamId, false)
+        }
+      }
+      CALL_HTTP_STREAM_CANCEL -> {
+        val streamId = NativeBridge.nativeCloudCallConnection(handle, call)
+        streams.remove(streamId)?.cancel()
+      }
+      CALL_HTTP_STREAM_RESUME -> {
+        val streamId = NativeBridge.nativeCloudCallConnection(handle, call)
+        streams[streamId]?.resume()
       }
       CALL_WS_OPEN -> {
         val connection = NativeBridge.nativeCloudCallConnection(handle, call)
@@ -849,6 +877,120 @@ class CloudHostBridge private constructor(
     NativeBridge.nativeCloudSocketEvent(handle, connection, kind, data, nowMs())
   }
 
+  private class ActiveStream {
+    private val lock = Object()
+    private var cancelled = false
+    private var paused = false
+    private var resumeEpoch = 0
+    private var connection: HttpURLConnection? = null
+
+    fun attach(conn: HttpURLConnection): Boolean = synchronized(lock) {
+      if (cancelled) {
+        conn.disconnect()
+        false
+      } else {
+        connection = conn
+        true
+      }
+    }
+
+    fun isCancelled(): Boolean = synchronized(lock) { cancelled }
+
+    fun resumeEpoch(): Int = synchronized(lock) { resumeEpoch }
+
+    fun pauseAndWait(epochBeforeChunk: Int): Boolean = synchronized(lock) {
+      if (resumeEpoch != epochBeforeChunk) return !cancelled
+      paused = true
+      while (paused && !cancelled) {
+        try {
+          lock.wait()
+        } catch (_: InterruptedException) {
+          cancelled = true
+          break
+        }
+      }
+      !cancelled
+    }
+
+    fun resume() = synchronized(lock) {
+      resumeEpoch += 1
+      paused = false
+      lock.notifyAll()
+    }
+
+    fun cancel() {
+      val conn = synchronized(lock) {
+        cancelled = true
+        paused = false
+        lock.notifyAll()
+        val current = connection
+        connection = null
+        current
+      }
+      runCatching { conn?.disconnect() }
+    }
+  }
+
+  private fun runHttpStream(
+    streamId: Long,
+    active: ActiveStream,
+    method: String,
+    url: String,
+    headers: List<Pair<String, String>>,
+    body: ByteArray?,
+  ) {
+    var conn: HttpURLConnection? = null
+    try {
+      val connection = URL(url).openConnection() as HttpURLConnection
+      conn = connection
+      connection.instanceFollowRedirects = false
+      connection.useCaches = false
+      connection.connectTimeout = 30_000
+      connection.readTimeout = 0
+      connection.requestMethod = method
+      for ((name, value) in headers) connection.setRequestProperty(name, value)
+      if (!active.attach(connection)) return
+      if (body != null) {
+        connection.doOutput = true
+        connection.setFixedLengthStreamingMode(body.size)
+        connection.outputStream.use { it.write(body) }
+      }
+      val status = connection.responseCode
+      val responseHeaders = connection.headerFields.entries
+        .filter { it.key != null }
+        .joinToString("") { (name, values) -> values.joinToString("") { "$name: $it\n" } }
+      if (!NativeBridge.nativeCloudStreamHead(handle, streamId, status.toLong(), responseHeaders)) {
+        return
+      }
+      val stream = if (status >= 400) connection.errorStream else connection.inputStream
+      if (stream != null) {
+        stream.use { input ->
+          val buffer = ByteArray(8192)
+          while (!active.isCancelled()) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            if (count == 0) continue
+            val chunk = if (count == buffer.size) buffer.copyOf() else buffer.copyOf(count)
+            val epoch = active.resumeEpoch()
+            val flow = NativeBridge.nativeCloudStreamChunk(handle, streamId, chunk)
+            if (flow < 0) return
+            if (flow == 1 && !active.pauseAndWait(epoch)) return
+          }
+        }
+      }
+      if (!active.isCancelled()) {
+        NativeBridge.nativeCloudStreamEnd(handle, streamId, true)
+      }
+    } catch (_: Exception) {
+      if (!active.isCancelled()) {
+        NativeBridge.nativeCloudStreamEnd(handle, streamId, false)
+      }
+    } finally {
+      streams.remove(streamId, active)
+      runCatching { conn?.disconnect() }
+    }
+  }
+
   companion object {
     const val CALL_SEAL = 1
     const val CALL_HTTP = 2
@@ -858,6 +1000,9 @@ class CloudHostBridge private constructor(
     const val CALL_WS_CLOSE = 6
     const val CALL_EVENT = 7
     const val CALL_OPEN = 8
+    const val CALL_HTTP_STREAM_OPEN = 9
+    const val CALL_HTTP_STREAM_CANCEL = 10
+    const val CALL_HTTP_STREAM_RESUME = 11
     const val FIELD_ENDPOINT = 0
     const val FIELD_METHOD = 1
     const val FIELD_URL = 2

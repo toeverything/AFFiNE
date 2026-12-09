@@ -8,12 +8,14 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use affine_client::remote::{
-    DocumentPeer, PeerInput, PeerTransportAction, RemoteError, RemoteFuture, RemoteResult,
+    ByteStream, DocumentPeer, PeerInput, PeerTransportAction, RemoteError, RemoteFuture,
+    RemoteResult,
 };
 use affine_compat_v027::{
     api_client::ApiHttpMethod,
     http::{RawHttpRequest, RawHttpResponse, RawHttpTransport},
     peer::LegacyDocumentPeer,
+    stream::RawStreamTransport,
 };
 pub use affine_mobile_cloud::PeerKey;
 use affine_store::CanonicalOrigin;
@@ -66,6 +68,23 @@ impl RawHttpTransport for IosHttpTransport {
                 headers: reply.headers,
                 body: reply.body,
             })
+        })
+    }
+}
+
+impl RawStreamTransport for IosHttpTransport {
+    fn open_stream(&mut self, request: RawHttpRequest) -> RemoteFuture<'_, ByteStream> {
+        Box::pin(async move {
+            let pending = self
+                .host
+                .open_stream(
+                    method_name(request.method),
+                    request.url,
+                    request.headers,
+                    request.body,
+                )
+                .map_err(|_| RemoteError::TransientNetwork)?;
+            pending.into_stream().await
         })
     }
 }

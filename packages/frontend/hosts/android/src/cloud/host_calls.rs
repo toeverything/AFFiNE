@@ -8,12 +8,14 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::{
-        Condvar, Mutex, MutexGuard,
+        Arc, Condvar, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
     },
 };
 
 use futures::channel::oneshot;
+
+use super::stream::{PendingStream, StreamTable};
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum HostCallKind {
@@ -33,6 +35,19 @@ pub enum HostCallKind {
         url: String,
         headers: Vec<(String, String)>,
         body: Option<Vec<u8>>,
+    },
+    HttpStreamOpen {
+        stream: u64,
+        method: &'static str,
+        url: String,
+        headers: Vec<(String, String)>,
+        body: Option<Vec<u8>>,
+    },
+    HttpStreamCancel {
+        stream: u64,
+    },
+    HttpStreamResume {
+        stream: u64,
     },
     WsOpen {
         connection: u64,
@@ -92,6 +107,8 @@ pub struct HostCalls {
     /// The current sign-in attempt. An OAuth start, an email, a sign-in cancel, and a close
     /// start a new one.
     auth_attempt: AtomicU64,
+    next_stream: AtomicU64,
+    streams: StreamTable,
 }
 
 impl HostCalls {
@@ -135,6 +152,62 @@ impl HostCalls {
     /// Send a call that has no answer.
     pub fn post(&self, kind: HostCallKind) {
         let _ = self.push(kind, None);
+    }
+
+    /// Queue a streamed HTTP request and return its pending response handle.
+    pub fn open_stream(
+        self: &Arc<Self>,
+        method: &'static str,
+        url: String,
+        headers: Vec<(String, String)>,
+        body: Option<Vec<u8>>,
+    ) -> Result<PendingStream, HostGone> {
+        let stream = self.next_stream.fetch_add(1, Ordering::Relaxed) + 1;
+        let (head, queue) = self.streams.register(stream);
+        if self
+            .push(
+                HostCallKind::HttpStreamOpen {
+                    stream,
+                    method,
+                    url,
+                    headers,
+                    body,
+                },
+                None,
+            )
+            .is_err()
+        {
+            self.streams.cancel(stream);
+            return Err(HostGone);
+        }
+        Ok(PendingStream::new(self.clone(), stream, head, queue))
+    }
+
+    /// Report the response status and headers of `stream`. Returns `false` if the stream was
+    /// already cancelled or failed.
+    pub fn stream_head(&self, stream: u64, status: i64, headers: Vec<(String, String)>) -> bool {
+        self.streams.deliver_head(stream, status, headers)
+    }
+
+    /// Deliver one body chunk for `stream`. Returns `0` to continue, `1` to pause reading,
+    /// or `-1` when the stream was cancelled.
+    pub fn stream_chunk(&self, stream: u64, chunk: Vec<u8>) -> i32 {
+        self.streams.deliver_chunk(stream, chunk)
+    }
+
+    /// Finish `stream` (`ok == true` on clean EOF, `false` on transport error).
+    pub fn stream_end(&self, stream: u64, ok: bool) -> bool {
+        self.streams.deliver_end(stream, ok)
+    }
+
+    pub(crate) fn cancel_stream(&self, stream: u64) {
+        if self.streams.cancel(stream) {
+            self.post(HostCallKind::HttpStreamCancel { stream });
+        }
+    }
+
+    pub(crate) fn resume_stream(&self, stream: u64) {
+        self.post(HostCallKind::HttpStreamResume { stream });
     }
 
     pub fn auth_attempt(&self) -> u64 {
@@ -197,6 +270,7 @@ impl HostCalls {
         state.closed = true;
         state.waiting.clear();
         drop(state);
+        self.streams.close_all();
         self.ready.notify_all();
     }
 }

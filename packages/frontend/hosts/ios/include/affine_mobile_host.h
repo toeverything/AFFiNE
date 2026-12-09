@@ -891,6 +891,9 @@ enum {
   AFFINE_CLOUD_CALL_WS_BINARY = 5,
   AFFINE_CLOUD_CALL_WS_CLOSE = 6,
   AFFINE_CLOUD_CALL_EVENT = 7,
+  AFFINE_CLOUD_CALL_HTTP_STREAM_OPEN = 8,
+  AFFINE_CLOUD_CALL_HTTP_STREAM_CANCEL = 9,
+  AFFINE_CLOUD_CALL_HTTP_STREAM_RESUME = 10,
 };
 
 enum {
@@ -933,6 +936,24 @@ bool affine_ios_cloud_complete(
     const char *headers,
     const uint8_t *body,
     size_t body_len);
+
+bool affine_ios_cloud_stream_head(
+    const AffineCloudRuntime *runtime,
+    uint64_t stream,
+    int64_t status,
+    const char *headers);
+
+/* Returns 0 to continue, 1 to pause reading, or -1 when the stream was cancelled. */
+int32_t affine_ios_cloud_stream_chunk(
+    const AffineCloudRuntime *runtime,
+    uint64_t stream,
+    const uint8_t *data,
+    size_t len);
+
+bool affine_ios_cloud_stream_end(
+    const AffineCloudRuntime *runtime,
+    uint64_t stream,
+    bool ok);
 
 bool affine_ios_cloud_restore(const AffineCloudRuntime *runtime, int64_t now_ms);
 

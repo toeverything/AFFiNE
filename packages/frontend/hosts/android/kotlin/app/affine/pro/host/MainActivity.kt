@@ -232,6 +232,22 @@ object NativeBridge {
     headers: String?,
     body: ByteArray?,
   ): Boolean
+  external fun nativeCloudStreamHead(
+    handle: Long,
+    stream: Long,
+    status: Long,
+    headers: String?,
+  ): Boolean
+  external fun nativeCloudStreamChunk(
+    handle: Long,
+    stream: Long,
+    chunk: ByteArray?,
+  ): Int
+  external fun nativeCloudStreamEnd(
+    handle: Long,
+    stream: Long,
+    ok: Boolean,
+  ): Boolean
   external fun nativeCloudRestore(handle: Long, nowMs: Long): Boolean
   external fun nativeCloudStartOAuth(handle: Long, origin: String, provider: String, nowMs: Long): Boolean
   external fun nativeCloudSignIn(handle: Long, origin: String, action: Int, text: String?, nowMs: Long): Boolean
