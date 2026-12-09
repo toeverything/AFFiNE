@@ -276,20 +276,19 @@ pub(super) fn layout_rich_cell_sized(
     if !allow_empty && rt.delta.is_empty() && rt.plain.is_empty() {
         return None;
     }
-    let has_workspace_index = !ctx.page_titles.is_empty();
-    let paragraph = crate::rich_text::RichParagraph::from_delta_with_reference_resolver(
-        rt.delta.clone(),
-        |page_id| {
-            if let Some(title) = ctx.page_titles.get(page_id) {
-                crate::rich_text::ReferenceResolution::Found(title.clone(), Default::default())
-            } else if has_workspace_index {
-                crate::rich_text::ReferenceResolution::Deleted
-            } else {
-                crate::rich_text::ReferenceResolution::Unknown
-            }
-        },
-    )
-    .ok()?;
+    let style = rich_cell_style(ctx, font_size, line_height, weight, ink, align);
+    layout_rich_cell_styled(ctx, rt, &style, max_width, allow_empty)
+}
+
+/// Paragraph style of a database rich cell.
+fn rich_cell_style(
+    ctx: &DbRenderCtx<'_>,
+    font_size: f32,
+    line_height: f32,
+    weight: f32,
+    ink: ui::Hsla,
+    align: InlineAlign,
+) -> crate::rich_text::RichParagraphStyle {
     let mut style = crate::rich_text::RichParagraphStyle::from_theme(ctx.theme.mode());
     let code_font_size = (font_size - 2.0).max(9.0);
     let code_scale = code_font_size / style.code_font_size;
@@ -306,27 +305,71 @@ pub(super) fn layout_rich_cell_sized(
     };
     style.text_color = ink;
     style.dpr = ctx.window.scale_factor();
+    style
+}
+
+/// Lay out `rt` in `style`. Gives `None` when `rt` is empty and `allow_empty` is not set.
+fn layout_rich_cell_styled(
+    ctx: &DbRenderCtx<'_>,
+    rt: &blocksuite_playground_doc::read::RichText,
+    style: &crate::rich_text::RichParagraphStyle,
+    max_width: f32,
+    allow_empty: bool,
+) -> Option<std::sync::Arc<crate::rich_text::LaidOutRichParagraph>> {
+    if !allow_empty && rt.delta.is_empty() && rt.plain.is_empty() {
+        return None;
+    }
+    let has_workspace_index = !ctx.page_titles.is_empty();
+    let paragraph = crate::rich_text::RichParagraph::from_delta_with_reference_resolver(
+        rt.delta.clone(),
+        |page_id| {
+            if let Some(title) = ctx.page_titles.get(page_id) {
+                crate::rich_text::ReferenceResolution::Found(title.clone(), Default::default())
+            } else if has_workspace_index {
+                crate::rich_text::ReferenceResolution::Deleted
+            } else {
+                crate::rich_text::ReferenceResolution::Unknown
+            }
+        },
+    )
+    .ok()?;
     Some(std::sync::Arc::new(paragraph.layout(
         ctx.window.text_system(),
-        &style,
+        style,
         max_width.max(1.0),
     )))
 }
 
-/// Pre-lay out rich-text and title cells for one Table row and compute the expanded row height
-/// (clamped to `[min_row_h, 600.0]`).
+/// Paragraph styles of the Table `title` (weight 500) and `rich-text` (weight 400) cells. All
+/// rows of one Table view share them.
+pub(super) struct TableRichStyles {
+    title: crate::rich_text::RichParagraphStyle,
+    body: crate::rich_text::RichParagraphStyle,
+}
+
+impl TableRichStyles {
+    pub(super) fn new(ctx: &DbRenderCtx<'_>, align: InlineAlign) -> Self {
+        let ink = ctx.palette.text_primary;
+        let style = |weight| rich_cell_style(ctx, TYPOGRAPHY.font_sm_px, 20.0, weight, ink, align);
+        Self {
+            title: style(500.0),
+            body: style(400.0),
+        }
+    }
+}
+
+/// Pre-lay out rich-text and title cells for one Table row into `layouts`, one slot for each
+/// ordered column. Gives the expanded row height (clamped to `[min_row_h, 600.0]`).
 pub(super) fn prelayout_table_row_rich_cells(
     ctx: &DbRenderCtx<'_>,
     cols: &[super::column_ops::ResolvedTableCol<'_>],
     ordered_col_indices: &[usize],
     row: &blocksuite_playground_doc::read::DatabaseRow,
     min_row_h: f32,
-    align: InlineAlign,
-) -> (
-    Vec<Option<std::sync::Arc<crate::rich_text::LaidOutRichParagraph>>>,
-    f32,
-) {
-    let mut layouts = Vec::with_capacity(ordered_col_indices.len());
+    styles: &TableRichStyles,
+    layouts: &mut Vec<Option<std::sync::Arc<crate::rich_text::LaidOutRichParagraph>>>,
+) -> f32 {
+    layouts.clear();
     let mut row_h = min_row_h;
     let empty_rt = blocksuite_playground_doc::read::RichText::default();
     for &c_idx in ordered_col_indices {
@@ -339,36 +382,14 @@ pub(super) fn prelayout_table_row_rich_cells(
             .as_ref()
             .is_some_and(|e| e.row_id == row.row_id && e.column_id == col.id);
         let laid = if col.col_type == "title" {
-            layout_rich_cell_sized(
-                ctx,
-                &row.title,
-                TYPOGRAPHY.font_sm_px,
-                20.0,
-                500.0,
-                ctx.palette.text_primary,
-                inner_w,
-                is_active,
-                align,
-            )
+            layout_rich_cell_styled(ctx, &row.title, &styles.title, inner_w, is_active)
         } else if col.col_type == "rich-text" {
             let rt = match ctx.data.cell(&row.row_id, &col.id) {
                 Some(blocksuite_playground_doc::read::DatabaseCellValue::RichText(rt)) => Some(rt),
                 _ if is_active => Some(&empty_rt),
                 _ => None,
             };
-            rt.and_then(|rt| {
-                layout_rich_cell_sized(
-                    ctx,
-                    rt,
-                    TYPOGRAPHY.font_sm_px,
-                    20.0,
-                    400.0,
-                    ctx.palette.text_primary,
-                    inner_w,
-                    is_active,
-                    align,
-                )
-            })
+            rt.and_then(|rt| layout_rich_cell_styled(ctx, rt, &styles.body, inner_w, is_active))
         } else {
             None
         };
@@ -378,7 +399,7 @@ pub(super) fn prelayout_table_row_rich_cells(
         }
         layouts.push(laid);
     }
-    (layouts, row_h)
+    row_h
 }
 
 /// Build a clipped [`DatabasePrim::Rich`] top-aligned to the first `min_row_h` baseline band so

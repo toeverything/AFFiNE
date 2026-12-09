@@ -160,6 +160,76 @@ impl InlineLayout {
         self.pieces.last().map_or(0, InlinePiece::source_end)
     }
 
+    /// `(x, visible_width, shaped)` of each piece, in text order.
+    pub(crate) fn line_pieces(&self) -> impl Iterator<Item = (f32, f32, &ShapedLine)> + '_ {
+        self.pieces
+            .iter()
+            .map(|piece| (piece.x, piece.visible_width, &piece.shaped))
+    }
+
+    /// Shape `text` in `style` as [`layout_inline`] shapes one of its pieces.
+    pub(crate) fn shape_piece(window: &Window, text: &str, style: &InlineStyle) -> ShapedLine {
+        shape(window, text, style)
+    }
+
+    /// This one-line, left-aligned layout with the pieces from `keep` on replaced by `tail`.
+    /// The result equals the [`layout_inline`] layout of the first `keep` pieces' text followed
+    /// by `tail`'s text when `tail` is one word that [`layout_inline`] keeps in one piece.
+    pub(crate) fn with_tail(&self, keep: usize, tail: ShapedLine) -> Self {
+        let keep = keep.min(self.pieces.len());
+        let (x, source_start) = match (self.pieces.get(keep), self.pieces.last()) {
+            (Some(next), _) => (next.x, next.source_start),
+            (None, Some(last)) => (last.x + f32::from(last.shaped.width()), last.source_end()),
+            (None, None) => (0.0, 0),
+        };
+        let trimmed_len = tail.text.trim_end_matches(char::is_whitespace).len();
+        let visible_width = if trimmed_len == tail.text.len() {
+            f32::from(tail.width())
+        } else {
+            f32::from(tail.x_for_index(trimmed_len))
+        };
+        let mut pieces = Vec::with_capacity(keep + 1);
+        pieces.extend(self.pieces.iter().take(keep).cloned());
+        pieces.push(InlinePiece {
+            line: 0,
+            x,
+            visible_width,
+            baseline_shift: self.baseline - baseline_in_line(self.line_height, &tail),
+            source_start,
+            source_len: tail.text.encode_utf16().count(),
+            shaped: tail,
+        });
+        Self {
+            pieces,
+            line_count: 1,
+            line_height: self.line_height,
+            width: self.width,
+            baseline: self.baseline,
+            align: self.align,
+        }
+    }
+
+    /// `(line, x, visible_width, baseline_shift, source_start, source_len, text)` of each piece.
+    #[cfg(test)]
+    pub(crate) fn piece_fields(&self) -> Vec<(usize, f32, f32, f32, usize, usize, String)> {
+        self.pieces
+            .iter()
+            .map(|p| {
+                let text = p.shaped.text.to_string();
+                let fields = (p.x, p.visible_width, p.baseline_shift);
+                (
+                    p.line,
+                    fields.0,
+                    fields.1,
+                    fields.2,
+                    p.source_start,
+                    p.source_len,
+                    text,
+                )
+            })
+            .collect()
+    }
+
     /// Per-line `(line, x0, x1)` spans covering the UTF-16 source range `start..end`.
     pub fn selection_spans(&self, start: usize, end: usize) -> Vec<(usize, f32, f32)> {
         let mut spans: Vec<(usize, f32, f32)> = Vec::new();

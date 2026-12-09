@@ -12,7 +12,8 @@ use super::{
     DatabaseHitKind, DatabaseHitTarget, DatabasePopoverAnchor, InlineAxis,
     calculate::render_calc_footer,
     cell_editor::{
-        is_editable_column_type, prelayout_table_row_rich_cells, rich_cell_prim_with_hit,
+        TableRichStyles, is_editable_column_type, prelayout_table_row_rich_cells,
+        rich_cell_prim_with_hit,
     },
     column_icon_name,
     column_ops::{
@@ -28,6 +29,15 @@ use super::{
 const HEADER_HEIGHT: f32 = 34.0;
 const ROW_HEIGHT: f32 = 34.0;
 const PAD_X: f32 = 8.0;
+
+/// What every row of one Table view shares, with the rich cell layouts of the current row.
+struct TableRowShared {
+    align: InlineAlign,
+    row_w: f32,
+    border: ui::Hsla,
+    rich_styles: TableRichStyles,
+    rich_layouts: Vec<Option<std::sync::Arc<crate::rich_text::LaidOutRichParagraph>>>,
+}
 
 #[allow(clippy::type_complexity)]
 /// Lay out the Table view of `ctx`. `groups` are its groups when the view is grouped (see
@@ -202,6 +212,18 @@ pub(super) fn render_table_view<'a>(
                 .then(|| SelectColumnStyleCache::new(col.schema, ctx.theme))
         })
         .collect();
+    let row_align = if ctx.direction.is_rtl() {
+        InlineAlign::Right
+    } else {
+        InlineAlign::Left
+    };
+    let mut shared = TableRowShared {
+        align: row_align,
+        row_w: cols.iter().map(|c| c.width).sum(),
+        border: border_col,
+        rich_styles: TableRichStyles::new(ctx, row_align),
+        rich_layouts: Vec::with_capacity(ordered_col_indices.len()),
+    };
     if let Some(buckets) = groups {
         // A multi-select row shows in each group of its tags; only the focused group (or the
         // first group that shows the row) outlines its focused cell.
@@ -236,6 +258,7 @@ pub(super) fn render_table_view<'a>(
                         ctx,
                         &cols,
                         &mut select_caches,
+                        &mut shared,
                         &ordered_col_indices,
                         row,
                         focus_slot,
@@ -292,6 +315,7 @@ pub(super) fn render_table_view<'a>(
                 ctx,
                 &cols,
                 &mut select_caches,
+                &mut shared,
                 &ordered_col_indices,
                 row,
                 true,
@@ -387,6 +411,7 @@ fn render_table_row<'a>(
     ctx: &DbRenderCtx<'a>,
     cols: &[ResolvedTableCol<'a>],
     select_caches: &mut [Option<SelectColumnStyleCache<'a>>],
+    shared: &mut TableRowShared,
     ordered_col_indices: &[usize],
     row: &DatabaseRow,
     focus_slot: bool,
@@ -399,15 +424,17 @@ fn render_table_row<'a>(
     popover_anchor: &mut Option<DatabasePopoverAnchor>,
     active_cell_rect: &mut Option<DatabaseActiveCellLayout>,
 ) -> f32 {
-    let align = if ctx.direction.is_rtl() {
-        InlineAlign::Right
-    } else {
-        InlineAlign::Left
-    };
-    let (rich_layouts, row_h) =
-        prelayout_table_row_rich_cells(ctx, cols, ordered_col_indices, row, ROW_HEIGHT, align);
-    let border_col = ctx.inside_border();
-    let row_w = cols.iter().map(|c| c.width).sum();
+    let row_h = prelayout_table_row_rich_cells(
+        ctx,
+        cols,
+        ordered_col_indices,
+        row,
+        ROW_HEIGHT,
+        &shared.rich_styles,
+        &mut shared.rich_layouts,
+    );
+    let (align, row_w, border_col) = (shared.align, shared.row_w, shared.border);
+    let rich_layouts = &shared.rich_layouts;
     push_row_select(
         ctx,
         &row.row_id,
@@ -890,6 +917,157 @@ mod tests {
                         "{view_id}: expected repeated select/orphan pills to share cached Rc<InlineLayout>, found {}",
                         shared_text_layouts.len()
                     );
+                }
+            })
+            .expect("update window");
+        });
+    }
+
+    #[test]
+    fn table_rows_lay_out_rich_cells_with_shared_styles_as_per_cell_styles_do() {
+        use blocksuite_playground_doc::read::{DatabaseCellValue, DatabaseRow};
+        use ui::{AppContext, Application, Direction, HeadlessPlatform, WindowOptions};
+
+        use crate::{
+            block_flow::FormFactor,
+            database::{DatabaseUiState, cell_editor::layout_rich_cell_sized},
+            theme::PlaygroundTheme,
+        };
+
+        let plain = |text: &str| RichText {
+            plain: text.into(),
+            delta: (!text.is_empty())
+                .then(|| y_octo::TextDeltaOp::Insert {
+                    insert: y_octo::TextInsert::Text(text.into()),
+                    format: None,
+                })
+                .into_iter()
+                .collect(),
+        };
+        let rows: Vec<DatabaseRow> = [
+            "Short",
+            "A much longer row title that wraps in its cell",
+            "",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, title)| DatabaseRow {
+            row_id: format!("r{i}"),
+            title: plain(title),
+            created_at: None,
+        })
+        .collect();
+        let mut cells = BTreeMap::new();
+        for (rid, note) in [("r0", "Notes with several words to wrap"), ("r1", "n")] {
+            cells.insert(
+                (rid.into(), "col-notes".into()),
+                DatabaseCellValue::RichText(plain(note)),
+            );
+        }
+        let column = |id: &str, column_type: &str| DatabaseColumn {
+            id: id.into(),
+            column_type: column_type.into(),
+            name: id.into(),
+            data: json!({}),
+        };
+        let view_column = |id: &str, width: f64| DatabaseViewColumn {
+            id: id.into(),
+            width: Some(width),
+            hide: None,
+            stat_calc_type: None,
+        };
+        let data = DatabaseData {
+            title: RichText::default(),
+            columns: vec![column("title", "title"), column("col-notes", "rich-text")],
+            views: vec![],
+            cells,
+            rows: vec![],
+        };
+        let view = DatabaseView {
+            id: "v-table".into(),
+            name: "Table".into(),
+            mode: DatabaseViewMode::Table,
+            columns: vec![view_column("title", 150.0), view_column("col-notes", 110.0)],
+            filter: None,
+            sort: None,
+            group_by: None,
+            group_properties: vec![],
+            header: None,
+            date: None,
+            card: None,
+            ui: None,
+            extra: BTreeMap::new(),
+        };
+        let ui_state = DatabaseUiState::default();
+        let titles = BTreeMap::new();
+        let app = Application::with_platform(HeadlessPlatform::new(900, 600, 1.0))
+            .run_embedded(|cx| crate::register_bundled_fonts(cx).expect("register fonts"));
+        let win = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+            })
+            .expect("open window");
+        app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                for theme in [PlaygroundTheme::Light, PlaygroundTheme::Dark] {
+                    for direction in [Direction::Ltr, Direction::Rtl] {
+                        let ctx = DbRenderCtx {
+                            data: &data,
+                            view: &view,
+                            rows: &rows,
+                            selectable_rows: &[],
+                            ui_state: &ui_state,
+                            theme,
+                            palette: theme.palette(),
+                            direction,
+                            form_factor: FormFactor::Desktop,
+                            width: 600.0,
+                            mobile_readonly: false,
+                            now_ms: 0,
+                            offset_at_ms: &|_| 0,
+                            page_titles: &titles,
+                            pointer_in_view: ui::Point::default(),
+                            window,
+                        };
+                        let (_, _, prims, ..) = render_table_view(&ctx, None, 0.0, &mut 0.0);
+                        let got: Vec<String> = prims
+                            .iter()
+                            .filter_map(|prim| match prim {
+                                DatabasePrim::Rich { layout, .. } => Some(format!("{layout:?}")),
+                                _ => None,
+                            })
+                            .collect();
+                        let align = if direction.is_rtl() {
+                            InlineAlign::Right
+                        } else {
+                            InlineAlign::Left
+                        };
+                        let ink = ctx.palette.text_primary;
+                        let size = TYPOGRAPHY.font_sm_px;
+                        let mut want = Vec::new();
+                        for row in &rows {
+                            let cells = [
+                                layout_rich_cell_sized(
+                                    &ctx, &row.title, size, 20.0, 500.0, ink, 134.0, false, align,
+                                ),
+                                data.cell(&row.row_id, "col-notes")
+                                    .and_then(|cell| match cell {
+                                        DatabaseCellValue::RichText(rt) => layout_rich_cell_sized(
+                                            &ctx, rt, size, 20.0, 400.0, ink, 94.0, false, align,
+                                        ),
+                                        _ => None,
+                                    }),
+                            ];
+                            let ordered: Vec<_> = if direction.is_rtl() {
+                                cells.into_iter().rev().collect()
+                            } else {
+                                cells.into_iter().collect()
+                            };
+                            want.extend(ordered.into_iter().flatten().map(|l| format!("{l:?}")));
+                        }
+                        assert_eq!(got.len(), 4, "{theme:?} {direction:?}");
+                        assert_eq!(got, want, "{theme:?} {direction:?}");
+                    }
                 }
             })
             .expect("update window");

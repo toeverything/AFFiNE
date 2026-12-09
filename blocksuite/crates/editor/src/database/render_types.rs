@@ -198,6 +198,45 @@ impl DbRenderCtx<'_> {
         max_width: f32,
         line_height: f32,
     ) -> (String, Rc<InlineLayout>) {
+        let (cut, layout) = self.truncate(text, style, max_width, line_height);
+        let shown = match cut {
+            None => text.to_string(),
+            Some(end) => {
+                let (isolated, inner) = split_isolation(text);
+                let mut shown = String::with_capacity(end + 9);
+                if isolated {
+                    shown.push('\u{2066}');
+                }
+                push_ellipsized(&mut shown, inner.get(..end).unwrap_or_default(), isolated);
+                shown
+            }
+        };
+        (shown, layout)
+    }
+
+    /// The layout of [`Self::truncate_text`] without its text.
+    pub(super) fn truncate_text_layout(
+        &self,
+        text: &str,
+        style: InlineStyle,
+        max_width: f32,
+        line_height: f32,
+    ) -> Rc<InlineLayout> {
+        self.truncate(text, style, max_width, line_height).1
+    }
+
+    /// Truncates `text` and lays out the result. Gives `None` when the whole text fits. Else gives the
+    /// byte end of the trimmed prefix before `…`, in the text inside the isolation.
+    ///
+    /// On one line, `layout_inline` keeps the pieces of the full text before the piece that
+    /// holds the cut, so a probe shapes only that last word with its `…`.
+    fn truncate(
+        &self,
+        text: &str,
+        style: InlineStyle,
+        max_width: f32,
+        line_height: f32,
+    ) -> (Option<usize>, Rc<InlineLayout>) {
         let max_width = max_width.max(1.0);
         let full = self.inline(
             text,
@@ -206,58 +245,68 @@ impl DbRenderCtx<'_> {
             line_height,
             InlineAlign::Left,
         );
-        if full.content_width() <= max_width + 0.25 {
-            return (text.to_string(), full);
+        let limit = max_width + 0.25;
+        if full.content_width() <= limit {
+            return (None, full);
         }
-        let (is_isolated, inner) = match text
-            .strip_prefix('\u{2066}')
-            .and_then(|s| s.strip_suffix('\u{2069}'))
-        {
-            Some(stripped) => (true, stripped),
-            None => (false, text),
-        };
-        let wrap = |candidate: &str| {
-            if is_isolated {
-                format!("\u{2066}{candidate}\u{2069}")
-            } else {
-                candidate.to_string()
-            }
-        };
-        let boundaries: Vec<usize> = inner.char_indices().map(|(i, _)| i).collect();
-        let (mut lo, mut hi) = (0usize, boundaries.len());
-        let mut best_text = wrap("\u{2026}");
-        let mut best_layout = self.inline(
-            &best_text,
-            style.clone(),
-            f32::MAX,
-            line_height,
-            InlineAlign::Left,
-        );
-        while lo < hi {
-            let mid = (lo + hi).div_ceil(2);
-            let cut = if mid == boundaries.len() {
-                inner.len()
-            } else {
-                boundaries[mid]
+        let (isolated, inner) = split_isolation(text);
+        let offset = if isolated { '\u{2066}'.len_utf8() } else { 0 };
+        let mut buf = String::with_capacity(text.len() + 6);
+        if text.contains('\n') {
+            let mut layout_of = |end: usize| {
+                buf.clear();
+                push_ellipsized(
+                    &mut buf,
+                    text.get(..offset + end).unwrap_or_default(),
+                    isolated,
+                );
+                self.inline(
+                    &buf,
+                    style.clone(),
+                    f32::MAX,
+                    line_height,
+                    InlineAlign::Left,
+                )
             };
-            let prefix = inner[..cut].trim_end();
-            let candidate = wrap(&format!("{prefix}\u{2026}"));
-            let layout = self.inline(
-                &candidate,
-                style.clone(),
-                f32::MAX,
-                line_height,
-                InlineAlign::Left,
-            );
-            if layout.content_width() <= max_width + 0.25 {
-                best_text = candidate;
-                best_layout = layout;
-                lo = mid;
-            } else {
-                hi = mid - 1;
-            }
+            let best = bisect_cut(inner, |end| {
+                Some(layout_of(end)).filter(|layout| layout.content_width() <= limit)
+            });
+            return match best {
+                Some((end, layout)) => (Some(end), layout),
+                None => (Some(0), layout_of(0)),
+            };
         }
-        (best_text, best_layout)
+        // `(byte start, x, widest right edge before it)` of each piece of `full`.
+        let mut pieces = Vec::new();
+        let (mut start, mut right) = (0usize, 0.0_f32);
+        for (x, visible_width, shaped) in full.line_pieces() {
+            pieces.push((start, x, right));
+            start += shaped.text.len();
+            right = right.max(x + visible_width);
+        }
+        // For a shown prefix: the piece that holds its last byte, the width of the prefix with
+        // `…`, and the shaped tail. The tail is the prefix from the start of that piece, with `…`.
+        let mut tail_of = |end: usize| {
+            let end = offset + end;
+            let m = pieces
+                .partition_point(|&(s, _, _)| s < end)
+                .saturating_sub(1);
+            let (start, x, right) = pieces.get(m).copied().unwrap_or_default();
+            buf.clear();
+            push_ellipsized(&mut buf, text.get(start..end).unwrap_or_default(), isolated);
+            let tail = InlineLayout::shape_piece(self.window, &buf, &style);
+            // The tail ends in `…` or `\u{2069}`, so all of its width is visible.
+            (m, right.max(x + f32::from(tail.width())), tail)
+        };
+        let best = bisect_cut(inner, |end| {
+            let (m, width, tail) = tail_of(end);
+            (width <= limit).then_some((m, tail))
+        });
+        let (end, (m, tail)) = best.unwrap_or_else(|| {
+            let (m, _, tail) = tail_of(0);
+            (0, (m, tail))
+        });
+        (Some(end), Rc::new(full.with_tail(m, tail)))
     }
 
     pub(super) fn single_line_clipped(
@@ -270,7 +319,7 @@ impl DbRenderCtx<'_> {
         line_height: f32,
         align: InlineAlign,
     ) -> DatabasePrim {
-        let (_, layout) = self.truncate_text(text, style, max_width, line_height);
+        let layout = self.truncate_text_layout(text, style, max_width, line_height);
         let draw_x = match align {
             InlineAlign::Left => x,
             InlineAlign::Center => x + ((max_width - layout.content_width()) * 0.5).max(0.0),
@@ -282,5 +331,238 @@ impl DbRenderCtx<'_> {
             layout,
             clip: Some(FlowRect::new(x, y, max_width.max(1.0), line_height)),
         }
+    }
+}
+
+/// Splits an outer `\u{2066}...\u{2069}` isolation off `text`.
+fn split_isolation(text: &str) -> (bool, &str) {
+    match text
+        .strip_prefix('\u{2066}')
+        .and_then(|s| s.strip_suffix('\u{2069}'))
+    {
+        Some(inner) => (true, inner),
+        None => (false, text),
+    }
+}
+
+/// Appends `head`, `…`, and the closing `\u{2069}` of an isolated text to `buf`.
+fn push_ellipsized(buf: &mut String, head: &str, isolated: bool) {
+    buf.push_str(head);
+    buf.push('\u{2026}');
+    if isolated {
+        buf.push('\u{2069}');
+    }
+}
+
+/// Bisects the character cuts of `inner` for the longest prefix that fits. Gives the byte end of
+/// the trimmed prefix and the fit of the last cut that `probe` accepts.
+fn bisect_cut<T>(inner: &str, mut probe: impl FnMut(usize) -> Option<T>) -> Option<(usize, T)> {
+    let starts: Vec<usize> = inner.char_indices().map(|(i, _)| i).collect();
+    let (mut lo, mut hi, mut best) = (0usize, starts.len(), None);
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let cut = starts.get(mid).copied().unwrap_or(inner.len());
+        let end = inner.get(..cut).unwrap_or_default().trim_end().len();
+        match probe(end) {
+            Some(fit) => (lo, best) = (mid, Some((end, fit))),
+            None => hi = mid - 1,
+        }
+    }
+    best
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use blocksuite_playground_doc::read::{DatabaseData, DatabaseView, DatabaseViewMode};
+    use ui::{AppContext, Application, Direction, HeadlessPlatform, WindowOptions};
+
+    use super::*;
+    use crate::{
+        block_flow::FormFactor,
+        database::DatabaseUiState,
+        theme::{FONT_SANS, TYPOGRAPHY},
+    };
+
+    /// The truncation that lays out every bisected candidate whole.
+    fn relayout_truncation(
+        ctx: &DbRenderCtx<'_>,
+        text: &str,
+        style: InlineStyle,
+        max_width: f32,
+        line_height: f32,
+    ) -> (String, Rc<InlineLayout>) {
+        let max_width = max_width.max(1.0);
+        let layout =
+            |s: &str| ctx.inline(s, style.clone(), f32::MAX, line_height, InlineAlign::Left);
+        let full = layout(text);
+        if full.content_width() <= max_width + 0.25 {
+            return (text.to_string(), full);
+        }
+        let (isolated, inner) = split_isolation(text);
+        let wrap = |c: &str| {
+            if isolated {
+                format!("\u{2066}{c}\u{2069}")
+            } else {
+                c.to_string()
+            }
+        };
+        let boundaries: Vec<usize> = inner.char_indices().map(|(i, _)| i).collect();
+        let (mut lo, mut hi) = (0usize, boundaries.len());
+        let mut best_text = wrap("\u{2026}");
+        let mut best_layout = layout(&best_text);
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            let cut = boundaries.get(mid).copied().unwrap_or(inner.len());
+            let candidate = wrap(&format!("{}\u{2026}", inner[..cut].trim_end()));
+            let candidate_layout = layout(&candidate);
+            if candidate_layout.content_width() <= max_width + 0.25 {
+                (best_text, best_layout, lo) = (candidate, candidate_layout, mid);
+            } else {
+                hi = mid - 1;
+            }
+        }
+        (best_text, best_layout)
+    }
+
+    type Fields = (usize, u32, u32, u32, usize, usize, String);
+
+    fn fields(layout: &InlineLayout) -> (Vec<Fields>, [u32; 4], usize) {
+        let pieces = layout
+            .piece_fields()
+            .into_iter()
+            .map(|(line, x, w, shift, start, len, text)| {
+                (
+                    line,
+                    x.to_bits(),
+                    w.to_bits(),
+                    shift.to_bits(),
+                    start,
+                    len,
+                    text,
+                )
+            })
+            .collect();
+        let scalars = [
+            layout.content_width().to_bits(),
+            layout.width.to_bits(),
+            layout.baseline.to_bits(),
+            layout.line_height.to_bits(),
+        ];
+        (pieces, scalars, layout.line_count)
+    }
+
+    fn with_ctx(f: impl FnOnce(&DbRenderCtx<'_>)) {
+        let data = DatabaseData {
+            title: Default::default(),
+            columns: vec![],
+            views: vec![],
+            cells: BTreeMap::new(),
+            rows: vec![],
+        };
+        let view = DatabaseView {
+            id: "v".into(),
+            name: "Table".into(),
+            mode: DatabaseViewMode::Table,
+            columns: vec![],
+            filter: None,
+            sort: None,
+            group_by: None,
+            group_properties: vec![],
+            header: None,
+            date: None,
+            card: None,
+            ui: None,
+            extra: BTreeMap::new(),
+        };
+        let ui_state = DatabaseUiState::default();
+        let titles = BTreeMap::new();
+        let theme = PlaygroundTheme::Light;
+        let app = Application::with_platform(HeadlessPlatform::new(800, 600, 1.0))
+            .run_embedded(|cx| crate::register_bundled_fonts(cx).expect("register fonts"));
+        let win = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+            })
+            .expect("open window");
+        app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                f(&DbRenderCtx {
+                    data: &data,
+                    view: &view,
+                    rows: &[],
+                    selectable_rows: &[],
+                    ui_state: &ui_state,
+                    theme,
+                    palette: theme.palette(),
+                    direction: Direction::Ltr,
+                    form_factor: FormFactor::Desktop,
+                    width: 600.0,
+                    mobile_readonly: false,
+                    now_ms: 0,
+                    offset_at_ms: &|_| 0,
+                    page_titles: &titles,
+                    pointer_in_view: ui::Point::default(),
+                    window,
+                })
+            })
+            .expect("update window");
+        });
+    }
+
+    #[test]
+    fn truncation_matches_whole_candidate_relayout_bisection_at_every_width() {
+        let texts = [
+            "Quarterly Product Launch Review Meeting Notes",
+            "https://example.com/very/long/path/without/any/spaces?query=value&x=1",
+            "中文混排 Emoji 😀🎉 测试文本内容很长 👨‍👩‍👧 end",
+            "\u{2066}Alpha Beta Gamma Delta Epsilon\u{2069}",
+            "\u{2066}https://example.com/isolated/url/without/spaces\u{2069}",
+            "Alpha     Beta     Gamma     Delta",
+            "      ",
+            "\u{2066}   \u{2069}",
+            "مرحبا بالعالم هذا نص عربي طويل جدا",
+            "First line is long enough\nSecond line is even longer than it",
+            "trailing spaces stay out of the ellipsis   ",
+            "  leading spaces then words",
+            "x",
+            "short",
+        ];
+        let mut mismatches = Vec::new();
+        with_ctx(|ctx| {
+            for text in texts {
+                for (size, weight) in [
+                    (TYPOGRAPHY.font_sm_px, 400.0),
+                    (TYPOGRAPHY.font_xs_px, 500.0),
+                ] {
+                    let style = InlineStyle::new(FONT_SANS, size, weight, ctx.palette.text_primary);
+                    let full = ctx.inline(text, style.clone(), f32::MAX, 20.0, InlineAlign::Left);
+                    let full_w = full.content_width();
+                    let mut widths = vec![0.5, 1.0, 4.0, 9.0, full_w, full_w + 1.0];
+                    widths.extend((1..60).map(|i| full_w * i as f32 / 60.0));
+                    for max_width in widths {
+                        let (want_text, want) =
+                            relayout_truncation(ctx, text, style.clone(), max_width, 20.0);
+                        let (got_text, got) =
+                            ctx.truncate_text(text, style.clone(), max_width, 20.0);
+                        let only = ctx.truncate_text_layout(text, style.clone(), max_width, 20.0);
+                        if got_text != want_text
+                            || fields(&got) != fields(&want)
+                            || fields(&only) != fields(&want)
+                        {
+                            mismatches.push(format!(
+                                "{text:?} at {max_width}: {got_text:?} != {want_text:?}"
+                            ));
+                        }
+                    }
+                }
+            }
+        });
+        assert!(
+            mismatches.is_empty(),
+            "{} mismatches: {mismatches:#?}",
+            mismatches.len()
+        );
     }
 }
