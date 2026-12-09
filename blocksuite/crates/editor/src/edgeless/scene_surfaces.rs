@@ -140,11 +140,15 @@ fn sync_frame_title_pills(
     }
     authoring.painted_items = empty_painted_items();
     authoring.painted_index_owner = None;
+    let saved_aabbs = authoring.take_polyline_aabbs_if_owner(&cached.painted_items);
     if let Some(items) = Rc::get_mut(&mut cached.painted_items) {
         for &(slot, fi) in &cached.frame_item_slots {
             if let (Some(item), Some(f)) = (items.get_mut(slot), frames.get(fi)) {
                 item.title_pill_rect = (!f.title_hidden).then_some(f.title_pill_rect);
             }
+        }
+        if let Some(aabbs) = saved_aabbs {
+            authoring.restore_polyline_aabbs(&cached.painted_items, aabbs);
         }
     } else {
         let mut updated: Vec<SpatialItemInfo> = cached.painted_items.iter().cloned().collect();
@@ -636,5 +640,228 @@ pub(super) fn resolve_surfaces_and_items(
         painted_items,
         painted_index_by_id,
         has_groups,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        block_flow::{InlineAlign, InlineBaseline, InlineStyle, layout_inline},
+        theme::FONT_SANS,
+    };
+    use ui::{AppContext, Application, HeadlessPlatform, Hsla};
+
+    #[test]
+    fn zoom_frame_pill_update_preserves_rc_get_mut_and_polyline_aabbs_cache() {
+        let platform = HeadlessPlatform::new(64, 64, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).unwrap();
+        });
+        let title_inline = app.update(|cx| {
+            let win = cx
+                .open_window(Default::default(), |_, cx| cx.new(|_| ui::Empty))
+                .unwrap();
+            win.update(cx, |_, window, _| {
+                let style = InlineStyle::new(FONT_SANS, 14.0, 500.0, Hsla::black());
+                Rc::new(layout_inline(
+                    "Frame 1",
+                    &style,
+                    f32::INFINITY,
+                    22.0,
+                    InlineBaseline::Of(&style),
+                    InlineAlign::Left,
+                    window,
+                ))
+            })
+            .unwrap()
+        });
+
+        let initial_pill = WorldRect::new(0.0, -26.0, 80.0, 22.0);
+        let zoomed_pill = WorldRect::new(0.0, -52.0, 160.0, 44.0);
+        let painted_items: Rc<[SpatialItemInfo]> = vec![
+            SpatialItemInfo {
+                id: "frame-1".into(),
+                kind: SpatialItemKind::Frame,
+                shape_type: None,
+                surface_id: None,
+                rect: WorldRect::new(0.0, 0.0, 400.0, 300.0),
+                rotate_deg: 0.0,
+                index: "a0".into(),
+                scale: 1.0,
+                stroke_width: 1.0,
+                polyline: Vec::new(),
+                frame_children: Vec::new(),
+                group_children: Vec::new(),
+                parent_group_id: None,
+                title_pill_rect: Some(initial_pill),
+                locked: false,
+                in_mindmap: false,
+            },
+            SpatialItemInfo {
+                id: "brush-1".into(),
+                kind: SpatialItemKind::Brush,
+                shape_type: None,
+                surface_id: Some("surf".into()),
+                rect: WorldRect::new(100.0, 100.0, 120.0, 20.0),
+                rotate_deg: 90.0,
+                index: "a1".into(),
+                scale: 1.0,
+                stroke_width: 4.0,
+                polyline: vec![(160.0, 40.0), (160.0, 220.0)],
+                frame_children: Vec::new(),
+                group_children: Vec::new(),
+                parent_group_id: None,
+                title_pill_rect: None,
+                locked: false,
+                in_mindmap: false,
+            },
+            SpatialItemInfo {
+                id: "conn-1".into(),
+                kind: SpatialItemKind::Connector,
+                shape_type: None,
+                surface_id: Some("surf".into()),
+                rect: WorldRect::default(),
+                rotate_deg: 0.0,
+                index: "a2".into(),
+                scale: 1.0,
+                stroke_width: 2.0,
+                polyline: vec![(260.0, 80.0), (360.0, 80.0)],
+                frame_children: Vec::new(),
+                group_children: Vec::new(),
+                parent_group_id: None,
+                title_pill_rect: None,
+                locked: false,
+                in_mindmap: false,
+            },
+        ]
+        .into();
+        let painted_index_by_id = Rc::new(HashMap::from([
+            ("frame-1".to_string(), 0),
+            ("brush-1".to_string(), 1),
+            ("conn-1".to_string(), 2),
+        ]));
+
+        let mut state = EdgelessCanvasState::default();
+        state
+            .authoring
+            .set_painted_items(Rc::clone(&painted_items), Rc::clone(&painted_index_by_id));
+        state.surfaces = Some(CachedSurfaces {
+            key: (1, PlaygroundTheme::Light, 1),
+            doc_id: "doc-1".into(),
+            external: BTreeMap::new(),
+            layouts: Rc::from([]),
+            order: Rc::from([]),
+            painted_items,
+            painted_index_by_id,
+            frame_item_slots: vec![(0, 0)].into_boxed_slice(),
+            frame_count: 1,
+            has_groups: false,
+        });
+
+        // Populate polyline_aabbs via hit_test_world before zoom.
+        assert_eq!(
+            state
+                .authoring
+                .hit_test_world(160.0, 50.0, 1.0)
+                .map(|i| i.id.as_str()),
+            Some("brush-1")
+        );
+        assert_eq!(
+            state
+                .authoring
+                .hit_test_world(310.0, 80.0, 1.0)
+                .map(|i| i.id.as_str()),
+            Some("conn-1")
+        );
+
+        let items_ptr_before = Rc::as_ptr(&state.surfaces.as_ref().unwrap().painted_items);
+        let aabbs_ptr_before = state
+            .authoring
+            .polyline_aabbs
+            .borrow()
+            .as_ref()
+            .expect("polyline_aabbs must be populated")
+            .1
+            .as_ptr();
+
+        let zoomed_frame = PaintFrame {
+            id: "frame-1".into(),
+            title: "Frame 1".into(),
+            title_hidden: false,
+            index: "a0".into(),
+            frame_children: Rc::from([]),
+            rect: WorldRect::new(0.0, 0.0, 400.0, 300.0),
+            title_inline,
+            title_pill_rect: zoomed_pill,
+            title_pill_screen_size: (80.0, 22.0),
+            title_pill_bg: Hsla::black(),
+            fill: None,
+            locked: false,
+        };
+        let (updated_items, updated_index) =
+            update_cached_frame_pills_for_zoom(&mut state, &[zoomed_frame])
+                .expect("zoom fast path must succeed");
+        state
+            .authoring
+            .set_painted_items(updated_items, updated_index);
+
+        // 1. Rc::get_mut succeeded in place with zero clone of SpatialItemInfo.
+        assert!(std::ptr::eq(
+            Rc::as_ptr(&state.authoring.painted_items),
+            items_ptr_before
+        ));
+        assert!(Rc::ptr_eq(
+            &state.authoring.painted_items,
+            &state.surfaces.as_ref().unwrap().painted_items
+        ));
+        assert_eq!(
+            state.authoring.painted_items[0].title_pill_rect,
+            Some(zoomed_pill)
+        );
+
+        // 2. polyline_aabbs buffer is reused directly without rebuilding.
+        let aabbs_ptr_after_zoom = state
+            .authoring
+            .polyline_aabbs
+            .borrow()
+            .as_ref()
+            .expect("polyline_aabbs must stay warm across zoom")
+            .1
+            .as_ptr();
+        assert_eq!(aabbs_ptr_after_zoom, aabbs_ptr_before);
+
+        // 3. Post-zoom hit testing sees the new pill and keeps accurate polyline hits without rebuild.
+        assert_eq!(
+            state
+                .authoring
+                .hit_test_world(120.0, -40.0, 0.5)
+                .map(|i| i.id.as_str()),
+            Some("frame-1")
+        );
+        assert_eq!(
+            state
+                .authoring
+                .hit_test_world(160.0, 50.0, 0.5)
+                .map(|i| i.id.as_str()),
+            Some("brush-1")
+        );
+        assert_eq!(
+            state
+                .authoring
+                .hit_test_world(310.0, 92.5, 0.5)
+                .map(|i| i.id.as_str()),
+            Some("conn-1")
+        );
+        assert!(state.authoring.hit_test_world(310.0, 94.0, 0.5).is_none());
+        let aabbs_ptr_after_hits = state
+            .authoring
+            .polyline_aabbs
+            .borrow()
+            .as_ref()
+            .expect("polyline_aabbs must remain intact")
+            .1
+            .as_ptr();
+        assert_eq!(aabbs_ptr_after_hits, aabbs_ptr_before);
     }
 }

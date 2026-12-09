@@ -1,6 +1,9 @@
-//! Edgeless selection state, reverse paint-order world hit-testing, and geometry helpers.
+//! Edgeless selection state, reverse paint-order world hit-testing, and polyline AABB caching.
+
+mod authoring;
 
 use std::{
+    cell::{Ref, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap},
     rc::{Rc, Weak},
 };
@@ -9,10 +12,14 @@ use ui::{CursorStyle, Pixels, Point, point, px};
 
 use super::{
     EdgelessCamera, EdgelessGesture, EdgelessInlineEdit, EdgelessLabelEditor, EdgelessProps,
-    EdgelessTool, LiveGeomOverride, ResizeMode, ShapePreset, WorldRect, constrain_shift_drag,
-    distance_to_polyline, edgeless_handle_cursor, point_in_rotated_rect, resized_rect_constrained,
-    rotate_point_around, snap_connector_port_on_items,
+    EdgelessTool, ElementSubMenu, LinkPicker, LiveGeomOverride, NOTE_MIN_WIDTH,
+    QuickConnectHoverState, ResizeMode, ShapePreset, WorldRect, constrain_shift_drag,
+    distance_to_polyline, edgeless_handle_cursor, hit_test_auto_complete_arrow,
+    point_in_rotated_rect, resized_rect_constrained, rotate_point_around, rotated_bounds,
+    snap_connector_port_on_items,
 };
+
+type PolylineAabbCache = (Weak<[SpatialItemInfo]>, Box<[Option<[f32; 4]>]>);
 
 /// Interactive handle on the current Edgeless selection box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,24 +106,24 @@ pub struct SpatialItemInfo {
 
 /// Interactive authoring state owned by `EdgelessCanvasState`.
 pub struct EdgelessAuthoringState {
-    pub element_panel_anchor: Option<(super::EdgelessCamera, BTreeSet<String>)>,
+    pub element_panel_anchor: Option<(EdgelessCamera, BTreeSet<String>)>,
     pub tool: EdgelessTool,
     /// Default properties of new elements: this session's recent ones over the settings.
     pub props: EdgelessProps,
     pub shape_picker_open: bool,
-    pub open_sub_menu: Option<super::ElementSubMenu>,
+    pub open_sub_menu: Option<ElementSubMenu>,
     pub custom_color_hex: String,
     pub custom_color_editing: bool,
     pub hovered_note_slice: Option<(String, usize)>,
     /// The note whose slicer `K` or `-` turned on. Any other selection turns it off.
     pub note_slicer: Option<String>,
-    pub link_picker: Option<super::LinkPicker>,
+    pub link_picker: Option<LinkPicker>,
     pub(super) image_ids: BTreeSet<String>,
     pub hovered_item: Option<String>,
     /// Display positions of stationary siblings in an auto-laid-out tree during a drag.
     pub stationary_mindmap_nodes: Vec<(String, String, WorldRect, Option<serde_json::Value>)>,
     pub(super) mindmap_branches: BTreeMap<String, (bool, bool)>,
-    pub quick_connect_hover: Option<super::QuickConnectHoverState>,
+    pub quick_connect_hover: Option<QuickConnectHoverState>,
     pub toolbar_hitboxes: Vec<crate::block_flow::FlowRect>,
     pub last_frame_now_ms: f64,
     pub selection: BTreeSet<String>,
@@ -129,39 +136,39 @@ pub struct EdgelessAuthoringState {
     pub painted_items: Rc<[SpatialItemInfo]>,
     pub(super) painted_index_by_id: Rc<HashMap<String, usize>>,
     pub(super) painted_index_owner: Option<Weak<[SpatialItemInfo]>>,
+    /// Parallel world-vertex AABB cache keyed by `painted_items` pointer identity.
+    pub(super) polyline_aabbs: RefCell<Option<PolylineAabbCache>>,
 }
 
-impl Default for EdgelessAuthoringState {
-    fn default() -> Self {
-        Self {
-            element_panel_anchor: None,
-            tool: EdgelessTool::default(),
-            props: EdgelessProps::default(),
-            shape_picker_open: false,
-            open_sub_menu: None,
-            custom_color_hex: String::new(),
-            custom_color_editing: false,
-            hovered_note_slice: None,
-            note_slicer: None,
-            link_picker: None,
-            image_ids: BTreeSet::new(),
-            hovered_item: None,
-            stationary_mindmap_nodes: Vec::new(),
-            mindmap_branches: BTreeMap::new(),
-            quick_connect_hover: None,
-            toolbar_hitboxes: Vec::new(),
-            last_frame_now_ms: 0.0,
-            selection: BTreeSet::new(),
-            gesture: None,
-            inline_edit: None,
-            space_pan: false,
-            hover_cursor: None,
-            next_id_seq: 0,
-            painted_items: Rc::from([]),
-            painted_index_by_id: Rc::new(HashMap::new()),
-            painted_index_owner: None,
-        }
+/// Return `[min_x, min_y, max_x, max_y]` over world vertices, or `None` if empty or non-finite.
+fn polyline_aabb(pts: &[(f32, f32)]) -> Option<[f32; 4]> {
+    let &(first_x, first_y) = pts.first()?;
+    if !first_x.is_finite() || !first_y.is_finite() {
+        return None;
     }
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (first_x, first_y, first_x, first_y);
+    for &(x, y) in &pts[1..] {
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        min_x = min_x.min(x);
+        max_x = max_x.max(x);
+        min_y = min_y.min(y);
+        max_y = max_y.max(y);
+    }
+    Some([min_x, min_y, max_x, max_y])
+}
+
+fn build_polyline_aabbs(items: &[SpatialItemInfo]) -> Box<[Option<[f32; 4]>]> {
+    items
+        .iter()
+        .map(|item| match item.kind {
+            SpatialItemKind::Connector | SpatialItemKind::Brush | SpatialItemKind::Highlighter => {
+                polyline_aabb(&item.polyline)
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 impl EdgelessAuthoringState {
@@ -170,10 +177,37 @@ impl EdgelessAuthoringState {
         items: Rc<[SpatialItemInfo]>,
         index: Rc<HashMap<String, usize>>,
     ) {
+        if self
+            .polyline_aabbs
+            .get_mut()
+            .as_ref()
+            .is_some_and(|(owner, _)| !std::ptr::eq(owner.as_ptr(), Rc::as_ptr(&items)))
+        {
+            *self.polyline_aabbs.get_mut() = None;
+        }
         self.painted_index_owner = Some(Rc::downgrade(&items));
         self.painted_items = items;
         self.painted_index_by_id = index;
     }
+
+    pub(super) fn take_polyline_aabbs_if_owner(
+        &mut self,
+        items: &Rc<[SpatialItemInfo]>,
+    ) -> Option<Box<[Option<[f32; 4]>]>> {
+        let (owner, aabbs) = self.polyline_aabbs.get_mut().take()?;
+        std::ptr::eq(owner.as_ptr(), Rc::as_ptr(items)).then_some(aabbs)
+    }
+
+    pub(super) fn restore_polyline_aabbs(
+        &mut self,
+        items: &Rc<[SpatialItemInfo]>,
+        aabbs: Box<[Option<[f32; 4]>]>,
+    ) {
+        if aabbs.len() == items.len() {
+            *self.polyline_aabbs.get_mut() = Some((Rc::downgrade(items), aabbs));
+        }
+    }
+
     pub(super) fn painted_item(&self, id: &str) -> Option<&SpatialItemInfo> {
         if self
             .painted_index_owner
@@ -187,392 +221,25 @@ impl EdgelessAuthoringState {
         }
         self.painted_items.iter().find(|i| i.id == id)
     }
-    pub fn selection_is_locked(&self) -> bool {
-        self.painted_items
-            .iter()
-            .any(|i| self.selection.contains(&i.id) && i.locked)
-    }
-    pub fn reset_transient(&mut self) {
-        self.gesture = None;
-        self.space_pan = false;
-        self.hover_cursor = None;
-    }
 
-    pub fn active_shape_type(&self) -> ShapePreset {
-        match self.tool {
-            EdgelessTool::Shape(t) => t,
-            _ => self.props.last_shape().unwrap_or(ShapePreset::Rect),
+    fn borrow_polyline_aabbs(&self) -> Option<Ref<'_, [Option<[f32; 4]>]>> {
+        let items_ptr = Rc::as_ptr(&self.painted_items);
+        let guard = self.polyline_aabbs.try_borrow().ok()?;
+        if let Ok(aabbs) = Ref::filter_map(guard, |slot| {
+            slot.as_ref().and_then(|(owner, aabbs)| {
+                (std::ptr::eq(owner.as_ptr(), items_ptr) && aabbs.len() == self.painted_items.len())
+                    .then_some(aabbs.as_ref())
+            })
+        }) {
+            return Some(aabbs);
         }
-    }
-
-    pub fn label_editor(&self) -> Option<&EdgelessLabelEditor> {
-        match &self.inline_edit {
-            Some(EdgelessInlineEdit::Label(ed)) => Some(ed),
-            _ => None,
-        }
-    }
-
-    pub fn label_editor_mut(&mut self) -> Option<&mut EdgelessLabelEditor> {
-        match &mut self.inline_edit {
-            Some(EdgelessInlineEdit::Label(ed)) => Some(ed),
-            _ => None,
-        }
-    }
-
-    pub fn editing_spatial_block(&self) -> Option<(&str, bool)> {
-        match &self.inline_edit {
-            Some(EdgelessInlineEdit::SpatialBlock {
-                block_id, is_note, ..
-            }) => Some((block_id.as_str(), *is_note)),
-            _ => None,
-        }
-    }
-
-    pub fn next_id(&mut self, prefix: &str, client_id: u64) -> String {
-        self.next_id_seq += 1;
-        format!("{prefix}:{client_id}:{}", self.next_id_seq)
-    }
-
-    /// Compute live per-item geometry overrides for an active drag/resize/rotate gesture.
-    pub fn live_overrides(&self) -> BTreeMap<String, LiveGeomOverride> {
-        let mut out = BTreeMap::new();
-        match &self.gesture {
-            Some(EdgelessGesture::DragSelection {
-                start_world,
-                current_world,
-                initial,
-                shift,
-                alt_clone,
-                ..
-            }) => {
-                if *alt_clone {
-                    return out;
-                }
-                let (dx, dy) = if *shift {
-                    constrain_shift_drag(*start_world, *current_world)
-                } else {
-                    (
-                        current_world.0 - start_world.0,
-                        current_world.1 - start_world.1,
-                    )
-                };
-                for (_, id, rect, _) in &self.stationary_mindmap_nodes {
-                    out.insert(
-                        id.clone(),
-                        LiveGeomOverride {
-                            rect: *rect,
-                            rotate_deg: None,
-                            delta: (0., 0.),
-                        },
-                    );
-                }
-                for item in initial {
-                    out.insert(
-                        item.id.clone(),
-                        LiveGeomOverride {
-                            rect: WorldRect::new(
-                                item.rect.x + dx,
-                                item.rect.y + dy,
-                                item.rect.w,
-                                item.rect.h,
-                            ),
-                            rotate_deg: None,
-                            delta: (dx, dy),
-                        },
-                    );
-                }
-            }
-            Some(EdgelessGesture::ResizeSelection {
-                handle,
-                start_world,
-                current_world,
-                initial_box,
-                initial,
-                shift,
-                rotate_deg,
-            }) => {
-                let min_w = if initial.len() == 1 && initial[0].kind == SpatialItemKind::Note {
-                    super::NOTE_MIN_WIDTH
-                } else {
-                    24.0
-                };
-                let lock_ratio = *shift
-                    || initial
-                        .iter()
-                        .any(|it| it.kind.locks_ratio_on_handle(*handle));
-                let new_box = resized_rect_constrained(
-                    *initial_box,
-                    *handle,
-                    *start_world,
-                    *current_world,
-                    min_w,
-                    24.0,
-                    lock_ratio,
-                    *rotate_deg,
-                );
-                let sx = if initial_box.w > 1e-3 {
-                    new_box.w / initial_box.w
-                } else {
-                    1.0
-                };
-                let sy = if initial_box.h > 1e-3 {
-                    new_box.h / initial_box.h
-                } else {
-                    1.0
-                };
-                for item in initial {
-                    let (nx, ny, nw, nh) = if initial.len() == 1 && rotate_deg.abs() > 1e-3 {
-                        (new_box.x, new_box.y, new_box.w, new_box.h)
-                    } else {
-                        let nx = new_box.x + (item.rect.x - initial_box.x) * sx;
-                        let ny = new_box.y + (item.rect.y - initial_box.y) * sy;
-                        let item_min_w = if item.kind == SpatialItemKind::Note {
-                            super::NOTE_MIN_WIDTH
-                        } else {
-                            16.0
-                        };
-                        let nw = (item.rect.w * sx).max(item_min_w);
-                        let nh = (item.rect.h * sy).max(16.0);
-                        (nx, ny, nw, nh)
-                    };
-                    out.insert(
-                        item.id.clone(),
-                        LiveGeomOverride {
-                            rect: WorldRect::new(nx, ny, nw, nh),
-                            rotate_deg: None,
-                            delta: (0.0, 0.0),
-                        },
-                    );
-                }
-            }
-            Some(EdgelessGesture::RotateSelection {
-                id, current_rotate, ..
-            }) => {
-                if let Some(info) = self.painted_item(id) {
-                    out.insert(
-                        id.clone(),
-                        LiveGeomOverride {
-                            rect: info.rect,
-                            rotate_deg: Some(*current_rotate as f32),
-                            delta: (0.0, 0.0),
-                        },
-                    );
-                }
-            }
-            _ => {}
-        }
-        out
-    }
-
-    /// True if the selection contains at least one item that supports the 8 resize handles
-    /// (connectors hide the 8 resize handles because their geometry comes from endpoints).
-    pub fn selection_has_non_connector(&self) -> bool {
-        self.painted_items.iter().any(|item| {
-            self.selection.contains(&item.id) && item.kind != SpatialItemKind::Connector
+        let built = build_polyline_aabbs(&self.painted_items);
+        *self.polyline_aabbs.try_borrow_mut().ok()? =
+            Some((Rc::downgrade(&self.painted_items), built));
+        Ref::filter_map(self.polyline_aabbs.try_borrow().ok()?, |slot| {
+            slot.as_ref().map(|(_, aabbs)| aabbs.as_ref())
         })
-    }
-
-    /// Compute the selection's combined world-space bounding box (with live gesture overrides).
-    pub fn selection_world_box(&self) -> Option<WorldRect> {
-        let overrides = self.live_overrides();
-        let mut combined = WorldRect::default();
-        let mut any = false;
-        for item in self.painted_items.iter() {
-            if !self.selection.contains(&item.id) {
-                continue;
-            }
-            let rect = overrides.get(&item.id).map_or(item.rect, |o| o.rect);
-            combined = if any { combined.union(rect) } else { rect };
-            any = true;
-        }
-        any.then_some(combined)
-    }
-
-    /// World-space axis-aligned bounding box covering all selected items after rotation.
-    /// World-space bounding box of every painted item matched by `include`, using live bounds.
-    pub fn world_aabb_for_ids(&self, mut include: impl FnMut(&str) -> bool) -> Option<WorldRect> {
-        let overrides = self.live_overrides();
-        let mut combined = WorldRect::default();
-        let mut any = false;
-        for item in self.painted_items.iter() {
-            if !include(&item.id) {
-                continue;
-            }
-            let (rect, rotate_deg) = match overrides.get(&item.id) {
-                Some(o) => (o.rect, o.rotate_deg.unwrap_or(item.rotate_deg)),
-                None => (item.rect, item.rotate_deg),
-            };
-            let aabb = super::rotated_bounds(rect, rotate_deg);
-            combined = if any { combined.union(aabb) } else { aabb };
-            any = true;
-        }
-        any.then_some(combined)
-    }
-
-    pub fn selection_world_aabb(&self) -> Option<WorldRect> {
-        self.world_aabb_for_ids(|id| self.selection.contains(id))
-    }
-
-    pub(super) fn record_mindmap_branches(
-        &mut self,
-        mm: &blocksuite_playground_doc::read::SurfaceMindmap,
-    ) {
-        let Some(tree) = crate::surface::build_mindmap_tree(mm) else {
-            return;
-        };
-        let mut pending = vec![(&tree.root, tree.right_ids.is_empty())];
-        while let Some((node, left)) = pending.pop() {
-            if !node.children.is_empty() {
-                self.mindmap_branches
-                    .insert(node.id.clone(), (node.collapsed, left));
-                pending.extend(node.children.iter().map(|child| {
-                    (
-                        child,
-                        if node.id == tree.root.id {
-                            tree.left_ids.contains(&child.id)
-                        } else {
-                            left
-                        },
-                    )
-                }));
-            }
-        }
-    }
-
-    pub(super) fn mindmap_buttons(
-        &self,
-        zoom: f32,
-    ) -> impl Iterator<Item = (&str, f32, f32, bool)> {
-        self.painted_items.iter().filter_map(move |item| {
-            let &(collapsed, left) = self.mindmap_branches.get(&item.id)?;
-            if item.locked
-                || self.inline_edit.is_some()
-                || self.tool != EdgelessTool::Select
-                || (self.hovered_item.as_ref() != Some(&item.id)
-                    && !self.selection.contains(&item.id))
-            {
-                return None;
-            }
-            let offset = 8.0 / zoom;
-            let x = if left {
-                item.rect.x - offset
-            } else {
-                item.rect.right() + offset
-            };
-            Some((item.id.as_str(), x, item.rect.center().1, collapsed))
-        })
-    }
-
-    pub fn hit_mindmap_button(&self, x: f32, y: f32, zoom: f32) -> Option<String> {
-        self.mindmap_buttons(zoom)
-            .find(|(_, bx, by, _)| (x - bx).hypot(y - by) * zoom <= 12.0)
-            .map(|(id, ..)| id.to_owned())
-    }
-
-    pub(super) fn hovered_group(&self) -> Option<&str> {
-        let hovered = self.hovered_item.as_deref()?;
-        let item = self.painted_item(hovered)?;
-        if item.kind == SpatialItemKind::Group {
-            Some(hovered)
-        } else {
-            item.parent_group_id.as_deref()
-        }
-    }
-
-    pub fn single_selected(&self) -> Option<&SpatialItemInfo> {
-        if self.selection.len() != 1 {
-            return None;
-        }
-        let id = self.selection.iter().next()?;
-        self.painted_item(id)
-    }
-
-    /// Active resize mode for the current selection (`interactivity/manager.ts:905-928` handle
-    /// intersection across selected non-connector items).
-    pub fn selection_resize_mode(&self) -> ResizeMode {
-        if self.selection.is_empty() {
-            return ResizeMode::None;
-        }
-        if let Some(single) = self.single_selected() {
-            return single.kind.resize_mode();
-        }
-        let mut mode: Option<ResizeMode> = None;
-        for item in self.painted_items.iter() {
-            if !self.selection.contains(&item.id) || item.kind == SpatialItemKind::Connector {
-                continue;
-            }
-            mode = Some(match mode {
-                Some(acc) => acc.intersect(item.kind.resize_mode()),
-                None => item.kind.resize_mode(),
-            });
-        }
-        mode.unwrap_or(ResizeMode::None)
-    }
-
-    /// True when `screen_pt` (window coordinates) lies inside the floating element toolbar or
-    /// any open sub-popover/color-picker hitbox.
-    pub fn point_in_toolbar(&self, screen_pt: Point<Pixels>, vp_origin: Point<Pixels>) -> bool {
-        let vx = f32::from(screen_pt.x) - f32::from(vp_origin.x);
-        let vy = f32::from(screen_pt.y) - f32::from(vp_origin.y);
-        self.toolbar_hitboxes
-            .iter()
-            .any(|r| vx >= r.x && vx <= r.right() && vy >= r.y && vy <= r.bottom())
-    }
-
-    /// Resolve the active hover or gesture cursor for the Edgeless canvas at `screen_pt`.
-    pub fn cursor_for_pointer(
-        &self,
-        screen_pt: Point<Pixels>,
-        vp_origin: Point<Pixels>,
-        viewport_width: f32,
-        viewport_height: f32,
-        camera: EdgelessCamera,
-        readonly: bool,
-    ) -> Option<CursorStyle> {
-        if self.gesture.is_none() && self.point_in_toolbar(screen_pt, vp_origin) {
-            return Some(CursorStyle::Arrow);
-        }
-        if let Some(gesture) = &self.gesture {
-            return match gesture {
-                EdgelessGesture::ResizeSelection {
-                    handle, rotate_deg, ..
-                } => Some(edgeless_handle_cursor(*handle, *rotate_deg)),
-                EdgelessGesture::RotateSelection { .. }
-                | EdgelessGesture::Pan { .. }
-                | EdgelessGesture::DragSelection { .. } => Some(CursorStyle::ClosedHand),
-                EdgelessGesture::CreateShape { .. }
-                | EdgelessGesture::CreateFrame { .. }
-                | EdgelessGesture::CreateNote { .. }
-                | EdgelessGesture::CreateConnector { .. }
-                | EdgelessGesture::DragConnectorEndpoint { .. }
-                | EdgelessGesture::QuickConnect { .. }
-                | EdgelessGesture::DrawStroke { .. }
-                | EdgelessGesture::Erase { .. } => Some(CursorStyle::Crosshair),
-                EdgelessGesture::Marquee { .. } | EdgelessGesture::SelectLabelText { .. } => None,
-            };
-        }
-        if readonly || self.tool == EdgelessTool::Hand || self.space_pan {
-            return Some(CursorStyle::OpenHand);
-        }
-        if self.tool == EdgelessTool::Select && self.inline_edit.is_none() {
-            if let Some(single) = self.single_selected()
-                && super::hit_test_auto_complete_arrow(single, screen_pt, vp_origin, camera)
-                    .is_some()
-            {
-                return Some(CursorStyle::PointingHand);
-            }
-            if let Some(handle) = self.hit_test_handles(
-                screen_pt,
-                vp_origin,
-                viewport_width,
-                viewport_height,
-                camera,
-            ) {
-                let rot_deg = self.single_selected().map_or(0.0, |s| s.rotate_deg);
-                return Some(edgeless_handle_cursor(handle, rot_deg));
-            }
-        }
-        None
+        .ok()
     }
 
     /// Hit-test active selection handles in screen space (`vp_origin`-relative).
@@ -652,7 +319,7 @@ impl EdgelessAuthoringState {
             return None;
         }
 
-        // Corner handles (14x14px) have higher priority than full-edge bands and outer rotation zones.
+        // Corner handles (14x14px) take priority over full-edge bands and outer rotation zones.
         let corners = [
             (HandleKind::NW, x0, y0, -1.0_f32, -1.0_f32),
             (HandleKind::NE, x1, y0, 1.0_f32, -1.0_f32),
@@ -681,7 +348,7 @@ impl EdgelessAuthoringState {
             }
         }
 
-        // Invisible outer-corner rotation hot zones (18px outward quadrant, non-overlapping with corners/edges).
+        // Invisible outer-corner rotation hot zones (18px outward quadrant).
         if rotatable {
             for (_, cx, cy, sx, sy) in corners {
                 let ox = (rx_pt - cx) * sx;
@@ -702,7 +369,10 @@ impl EdgelessAuthoringState {
         zoom: f32,
     ) -> Option<&SpatialItemInfo> {
         let inv_zoom = 1.0 / zoom.max(0.1);
-        for item in self.painted_items.iter().rev() {
+        let finite_query = world_x.is_finite() && world_y.is_finite();
+        let mut aabbs: Option<Ref<'_, [Option<[f32; 4]>]>> = None;
+
+        for (idx, item) in self.painted_items.iter().enumerate().rev() {
             match item.kind {
                 SpatialItemKind::Shape
                 | SpatialItemKind::SurfaceText
@@ -726,6 +396,20 @@ impl EdgelessAuthoringState {
                 | SpatialItemKind::Highlighter => {
                     let threshold = (item.stroke_width * 0.5 + 6.0 * inv_zoom).max(6.0);
                     if !item.polyline.is_empty() {
+                        if finite_query && threshold.is_finite() {
+                            if aabbs.is_none() {
+                                aabbs = self.borrow_polyline_aabbs();
+                            }
+                            if let Some(cache) = aabbs.as_deref()
+                                && let Some(Some([min_x, min_y, max_x, max_y])) = cache.get(idx)
+                                && (world_x < *min_x - threshold
+                                    || world_x > *max_x + threshold
+                                    || world_y < *min_y - threshold
+                                    || world_y > *max_y + threshold)
+                            {
+                                continue;
+                            }
+                        }
                         if distance_to_polyline((world_x, world_y), &item.polyline) <= threshold {
                             return Some(item);
                         }
@@ -801,6 +485,97 @@ mod tests {
     use std::collections::BTreeMap;
     use ui::{AppContext, Application, HeadlessPlatform};
 
+    fn polyline_item(
+        id: &str,
+        kind: SpatialItemKind,
+        rect: WorldRect,
+        rotate_deg: f32,
+        stroke_width: f32,
+        polyline: Vec<(f32, f32)>,
+    ) -> SpatialItemInfo {
+        SpatialItemInfo {
+            id: id.into(),
+            kind,
+            shape_type: None,
+            surface_id: Some("surf".into()),
+            rect,
+            rotate_deg,
+            index: "a0".into(),
+            scale: 1.0,
+            stroke_width,
+            polyline,
+            frame_children: Vec::new(),
+            group_children: Vec::new(),
+            parent_group_id: None,
+            title_pill_rect: None,
+            locked: false,
+            in_mindmap: false,
+        }
+    }
+
+    fn hit_test_world_reference(
+        items: &[SpatialItemInfo],
+        world_x: f32,
+        world_y: f32,
+        zoom: f32,
+    ) -> Option<&str> {
+        let inv_zoom = 1.0 / zoom.max(0.1);
+        for item in items.iter().rev() {
+            let hit = match item.kind {
+                SpatialItemKind::Shape
+                | SpatialItemKind::SurfaceText
+                | SpatialItemKind::EdgelessText
+                | SpatialItemKind::SurfaceBlock => {
+                    point_in_rotated_rect(world_x, world_y, item.rect, item.rotate_deg)
+                }
+                SpatialItemKind::Note => {
+                    world_x >= item.rect.x
+                        && world_x <= item.rect.right()
+                        && world_y >= item.rect.y
+                        && world_y <= item.rect.bottom()
+                }
+                SpatialItemKind::Connector
+                | SpatialItemKind::Brush
+                | SpatialItemKind::Highlighter => {
+                    let threshold = (item.stroke_width * 0.5 + 6.0 * inv_zoom).max(6.0);
+                    if !item.polyline.is_empty() {
+                        distance_to_polyline((world_x, world_y), &item.polyline) <= threshold
+                    } else {
+                        world_x >= item.rect.x - threshold
+                            && world_x <= item.rect.right() + threshold
+                            && world_y >= item.rect.y - threshold
+                            && world_y <= item.rect.bottom() + threshold
+                    }
+                }
+                SpatialItemKind::Frame => {
+                    let pill = item.title_pill_rect.is_some_and(|p| {
+                        world_x >= p.x
+                            && world_x <= p.right()
+                            && world_y >= p.y
+                            && world_y <= p.bottom()
+                    });
+                    let tol = (8.0 * inv_zoom).max(6.0);
+                    let in_outer = world_x >= item.rect.x - tol
+                        && world_x <= item.rect.right() + tol
+                        && world_y >= item.rect.y - tol
+                        && world_y <= item.rect.bottom() + tol;
+                    let in_inner = world_x > item.rect.x + tol
+                        && world_x < item.rect.right() - tol
+                        && world_y > item.rect.y + tol
+                        && world_y < item.rect.bottom() - tol;
+                    pill || (in_outer && !in_inner)
+                }
+                SpatialItemKind::Group => item
+                    .title_pill_rect
+                    .is_some_and(|rect| point_in_rotated_rect(world_x, world_y, rect, 0.0)),
+            };
+            if hit {
+                return Some(item.id.as_str());
+            }
+        }
+        None
+    }
+
     #[test]
     fn reverse_paint_order_hit_test_handles_rotated_obb_polyline_and_frame_border() {
         let mut state = EdgelessAuthoringState::default();
@@ -841,33 +616,23 @@ mod tests {
                 locked: false,
                 in_mindmap: false,
             },
-            SpatialItemInfo {
-                id: "brush1".into(),
-                kind: SpatialItemKind::Brush,
-                shape_type: None,
-                surface_id: Some("surf".into()),
-                rect: WorldRect::new(250.0, 50.0, 100.0, 10.0),
-                rotate_deg: 0.0,
-                index: "a2".into(),
-                scale: 1.0,
-                stroke_width: 4.0,
-                polyline: vec![(250.0, 55.0), (350.0, 55.0)],
-                frame_children: vec![],
-                group_children: Vec::new(),
-                parent_group_id: None,
-                title_pill_rect: None,
-                locked: false,
-                in_mindmap: false,
-            },
+            polyline_item(
+                "brush1",
+                SpatialItemKind::Brush,
+                WorldRect::new(250.0, 50.0, 100.0, 10.0),
+                0.0,
+                4.0,
+                vec![(250.0, 55.0), (350.0, 55.0)],
+            ),
         ]
         .into();
-        // Clicking empty interior of frame does NOT hit frame (allows marquee).
+        // Clicking empty interior of frame does not hit frame (allows marquee).
         assert!(state.hit_test_world(50.0, 50.0, 1.0).is_none());
         // Clicking frame title pill hits frame.
         assert_eq!(state.hit_test_world(20.0, -15.0, 1.0).unwrap().id, "frame1");
         // Clicking frame border hits frame.
         assert_eq!(state.hit_test_world(2.0, 150.0, 1.0).unwrap().id, "frame1");
-        // Rotated 90° around (150, 120): (150, 75) is inside rotated 100x40 box!
+        // Rotated 90 deg around (150, 120): (150, 75) is inside rotated 100x40 box.
         assert_eq!(
             state.hit_test_world(150.0, 75.0, 1.0).unwrap().id,
             "rot_shape"
@@ -875,6 +640,317 @@ mod tests {
         // Polyline hit within stroke_width/2 + 6px.
         assert_eq!(state.hit_test_world(300.0, 58.0, 1.0).unwrap().id, "brush1");
         assert!(state.hit_test_world(300.0, 75.0, 1.0).is_none());
+    }
+
+    #[test]
+    fn polyline_aabb_guard_handles_rotated_strokes_out_of_rect_zero_width_nan_and_cache_refresh() {
+        // 1. Rotated 90 deg Brush and Highlighter whose world polyline extends far outside item.rect.
+        // 2. Eraser-style polyline placed completely outside item.rect.
+        // 3. Zero-width vertical connector and zero-height horizontal connector at +/-threshold.
+        // 4. Single-point polyline and NaN-vertex polyline (fail-open).
+        let mut state = EdgelessAuthoringState::default();
+        state.painted_items = vec![
+            polyline_item(
+                "rot_brush",
+                SpatialItemKind::Brush,
+                WorldRect::new(100.0, 100.0, 200.0, 20.0),
+                90.0,
+                4.0,
+                vec![(200.0, 10.0), (200.0, 210.0)],
+            ),
+            polyline_item(
+                "rot_hl",
+                SpatialItemKind::Highlighter,
+                WorldRect::new(400.0, 100.0, 200.0, 20.0),
+                90.0,
+                12.0,
+                vec![(500.0, 0.0), (500.0, 220.0)],
+            ),
+            polyline_item(
+                "out_of_rect_brush",
+                SpatialItemKind::Brush,
+                WorldRect::new(100.0, 100.0, 100.0, 100.0),
+                0.0,
+                4.0,
+                vec![(100.0, 300.0), (200.0, 300.0)],
+            ),
+            polyline_item(
+                "vert_conn",
+                SpatialItemKind::Connector,
+                WorldRect::default(),
+                0.0,
+                2.0,
+                vec![(700.0, 50.0), (700.0, 250.0)],
+            ),
+            polyline_item(
+                "horiz_conn",
+                SpatialItemKind::Connector,
+                WorldRect::default(),
+                0.0,
+                2.0,
+                vec![(800.0, 150.0), (1000.0, 150.0)],
+            ),
+            polyline_item(
+                "single_pt",
+                SpatialItemKind::Brush,
+                WorldRect::default(),
+                0.0,
+                4.0,
+                vec![(1100.0, 100.0)],
+            ),
+            polyline_item(
+                "nan_poly",
+                SpatialItemKind::Brush,
+                WorldRect::default(),
+                0.0,
+                4.0,
+                vec![(f32::NAN, 0.0), (1200.0, 100.0), (1300.0, 100.0)],
+            ),
+        ]
+        .into();
+
+        // Threshold at zoom=1.0: Brush(4.0)->8.0, Highlighter(12.0)->12.0, Connector(2.0)->7.0.
+        let cases: &[(&str, (f32, f32), f32, Option<&str>)] = &[
+            (
+                "rot_brush_far_above_rect",
+                (200.0, 25.0),
+                1.0,
+                Some("rot_brush"),
+            ),
+            (
+                "rot_brush_far_below_rect",
+                (200.0, 195.0),
+                1.0,
+                Some("rot_brush"),
+            ),
+            ("rot_brush_miss_past_threshold", (208.5, 25.0), 1.0, None),
+            ("rot_hl_above_rect_edge", (511.9, 10.0), 1.0, Some("rot_hl")),
+            ("rot_hl_miss_past_threshold", (512.1, 10.0), 1.0, None),
+            (
+                "out_of_rect_brush_hit",
+                (150.0, 307.9),
+                1.0,
+                Some("out_of_rect_brush"),
+            ),
+            ("out_of_rect_brush_miss", (150.0, 308.1), 1.0, None),
+            (
+                "vert_conn_exact_boundary",
+                (707.0, 150.0),
+                1.0,
+                Some("vert_conn"),
+            ),
+            ("vert_conn_past_boundary", (707.05, 150.0), 1.0, None),
+            (
+                "vert_conn_zoomed_out_band",
+                (712.9, 150.0),
+                0.5,
+                Some("vert_conn"),
+            ),
+            ("vert_conn_zoomed_out_miss", (713.1, 150.0), 0.5, None),
+            (
+                "horiz_conn_exact_boundary",
+                (900.0, 157.0),
+                1.0,
+                Some("horiz_conn"),
+            ),
+            ("horiz_conn_past_boundary", (900.0, 157.05), 1.0, None),
+            ("single_pt_hit", (1107.9, 100.0), 1.0, Some("single_pt")),
+            ("single_pt_miss", (1108.1, 100.0), 1.0, None),
+            (
+                "nan_poly_finite_segment_hit",
+                (1250.0, 104.0),
+                1.0,
+                Some("nan_poly"),
+            ),
+            ("nan_query_x_safe_miss", (f32::NAN, 100.0), 1.0, None),
+            ("nan_query_y_safe_miss", (200.0, f32::NAN), 1.0, None),
+            ("inf_query_safe_miss", (f32::INFINITY, 100.0), 1.0, None),
+        ];
+        for &(label, (wx, wy), zoom, expected) in cases {
+            let got = state.hit_test_world(wx, wy, zoom).map(|it| it.id.as_str());
+            assert_eq!(got, expected, "case {label}");
+        }
+
+        // Direct painted_items overwrite invalidates cached AABBs without reading stale bounds.
+        state.painted_items = vec![polyline_item(
+            "moved_brush",
+            SpatialItemKind::Brush,
+            WorldRect::new(0.0, 0.0, 10.0, 10.0),
+            0.0,
+            4.0,
+            vec![(2000.0, 2000.0), (2100.0, 2000.0)],
+        )]
+        .into();
+        assert!(state.hit_test_world(200.0, 25.0, 1.0).is_none());
+        assert_eq!(
+            state
+                .hit_test_world(2050.0, 2000.0, 1.0)
+                .map(|i| i.id.as_str()),
+            Some("moved_brush")
+        );
+
+        // set_painted_items preserves cache for identical Rc and clears it for a new Rc.
+        let same_rc = Rc::clone(&state.painted_items);
+        state.set_painted_items(same_rc, Rc::new(HashMap::new()));
+        assert!(state.polyline_aabbs.borrow().is_some());
+        let next_rc: Rc<[SpatialItemInfo]> = vec![polyline_item(
+            "third_brush",
+            SpatialItemKind::Brush,
+            WorldRect::default(),
+            0.0,
+            4.0,
+            vec![(3000.0, 3000.0), (3050.0, 3050.0)],
+        )]
+        .into();
+        state.set_painted_items(next_rc, Rc::new(HashMap::new()));
+        assert!(state.polyline_aabbs.borrow().is_none());
+        assert!(state.hit_test_world(2050.0, 2000.0, 1.0).is_none());
+        assert_eq!(
+            state
+                .hit_test_world(3025.0, 3025.0, 1.0)
+                .map(|i| i.id.as_str()),
+            Some("third_brush")
+        );
+    }
+
+    #[test]
+    fn hit_test_world_matches_unguarded_reference_on_grid_and_random_samples() {
+        let mut items = vec![
+            SpatialItemInfo {
+                id: "frame".into(),
+                kind: SpatialItemKind::Frame,
+                shape_type: None,
+                surface_id: None,
+                rect: WorldRect::new(20.0, 20.0, 360.0, 260.0),
+                rotate_deg: 0.0,
+                index: "a0".into(),
+                scale: 1.0,
+                stroke_width: 1.0,
+                polyline: Vec::new(),
+                frame_children: Vec::new(),
+                group_children: Vec::new(),
+                parent_group_id: None,
+                title_pill_rect: Some(WorldRect::new(20.0, -4.0, 70.0, 20.0)),
+                locked: false,
+                in_mindmap: false,
+            },
+            SpatialItemInfo {
+                id: "shape".into(),
+                kind: SpatialItemKind::Shape,
+                shape_type: Some(blocksuite_playground_doc::read::ShapeType::Rect),
+                surface_id: Some("surf".into()),
+                rect: WorldRect::new(80.0, 90.0, 90.0, 50.0),
+                rotate_deg: 37.0,
+                index: "a1".into(),
+                scale: 1.0,
+                stroke_width: 2.0,
+                polyline: Vec::new(),
+                frame_children: Vec::new(),
+                group_children: Vec::new(),
+                parent_group_id: None,
+                title_pill_rect: None,
+                locked: false,
+                in_mindmap: false,
+            },
+            polyline_item(
+                "rot_brush",
+                SpatialItemKind::Brush,
+                WorldRect::new(150.0, 120.0, 120.0, 14.0),
+                90.0,
+                5.0,
+                vec![(210.0, 50.0), (225.0, 140.0), (195.0, 240.0)],
+            ),
+            polyline_item(
+                "hl",
+                SpatialItemKind::Highlighter,
+                WorldRect::new(10.0, 10.0, 20.0, 20.0),
+                45.0,
+                16.0,
+                vec![(60.0, 210.0), (180.0, 180.0), (310.0, 230.0)],
+            ),
+            polyline_item(
+                "conn_v",
+                SpatialItemKind::Connector,
+                WorldRect::default(),
+                0.0,
+                2.0,
+                vec![(280.0, 40.0), (280.0, 260.0)],
+            ),
+            polyline_item(
+                "conn_h",
+                SpatialItemKind::Connector,
+                WorldRect::default(),
+                0.0,
+                3.0,
+                vec![(40.0, 160.0), (340.0, 160.0)],
+            ),
+            polyline_item(
+                "single",
+                SpatialItemKind::Brush,
+                WorldRect::default(),
+                0.0,
+                6.0,
+                vec![(330.0, 75.0)],
+            ),
+            polyline_item(
+                "nan_stroke",
+                SpatialItemKind::Brush,
+                WorldRect::default(),
+                0.0,
+                4.0,
+                vec![(f32::NAN, 10.0), (50.0, 50.0), (120.0, 70.0)],
+            ),
+            polyline_item(
+                "empty_poly_fallback",
+                SpatialItemKind::Connector,
+                WorldRect::new(300.0, 260.0, 50.0, 30.0),
+                0.0,
+                2.0,
+                Vec::new(),
+            ),
+        ];
+        // Add a deterministic zigzag brush with 60 vertices.
+        let zigzag: Vec<(f32, f32)> = (0..60)
+            .map(|k| (40.0 + k as f32 * 5.5, 290.0 + ((k % 5) as f32 - 2.0) * 14.0))
+            .collect();
+        items.push(polyline_item(
+            "zigzag",
+            SpatialItemKind::Brush,
+            WorldRect::default(),
+            0.0,
+            4.0,
+            zigzag,
+        ));
+
+        let mut state = EdgelessAuthoringState::default();
+        state.painted_items = items.into();
+
+        // Sweep grid and pseudo-random samples across three zoom tiers.
+        let mut seed: u64 = 0x1234_5678_9abc_def0;
+        let mut next_f32 = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 33) as f32) / ((1u64 << 31) as f32)
+        };
+        for zoom in [0.25_f32, 1.0, 3.0] {
+            for gx in 0..40 {
+                for gy in 0..36 {
+                    let wx = -20.0 + gx as f32 * 11.0;
+                    let wy = -20.0 + gy as f32 * 10.5;
+                    let expected = hit_test_world_reference(&state.painted_items, wx, wy, zoom);
+                    let got = state.hit_test_world(wx, wy, zoom).map(|it| it.id.as_str());
+                    assert_eq!(got, expected, "grid ({wx}, {wy}) zoom={zoom}");
+                }
+            }
+            for sample in 0..500 {
+                let wx = -40.0 + next_f32() * 480.0;
+                let wy = -40.0 + next_f32() * 420.0;
+                let expected = hit_test_world_reference(&state.painted_items, wx, wy, zoom);
+                let got = state.hit_test_world(wx, wy, zoom).map(|it| it.id.as_str());
+                assert_eq!(got, expected, "rand #{sample} ({wx}, {wy}) zoom={zoom}");
+            }
+        }
     }
 
     #[test]
@@ -1119,14 +1195,14 @@ mod tests {
             assert_eq!(got, expected, "shape case {label}");
         }
 
-        // 2. ResizeMode matrix across Note, Shape, EdgelessText, Image(SurfaceBlock), Frame, Connector.
+        // 2. ResizeMode matrix across Note, Shape, EdgelessText, Image, Frame, Connector.
         let mode_cases: &[(
             SpatialItemKind,
             ResizeMode,
-            Option<HandleKind>, // NW corner
-            Option<HandleKind>, // N edge 30%
-            Option<HandleKind>, // E edge 30%
-            Option<HandleKind>, // outer NW 8px rotate
+            Option<HandleKind>,
+            Option<HandleKind>,
+            Option<HandleKind>,
+            Option<HandleKind>,
         )] = &[
             (
                 SpatialItemKind::Note,
@@ -1207,7 +1283,7 @@ mod tests {
             );
         }
 
-        // 3. Multi-selection intersects allowed handles (`Shape + Shape => All`, `Shape + Note => Edge`, no outer rotate).
+        // 3. Multi-selection intersects allowed handles.
         let mut multi_shapes = EdgelessAuthoringState::default();
         multi_shapes.painted_items = vec![
             mk_item(
