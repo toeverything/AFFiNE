@@ -20,6 +20,7 @@ const NAME_MAX_UTF16: usize = 64;
 const NAME: &str = "desktop.settings.preference.workspace_name";
 const SAVE: &str = "desktop.settings.preference.save_name";
 const AVATAR: &str = "desktop.settings.preference.avatar";
+const DEFAULT_AVATAR: &str = "desktop.settings.preference.avatar.default";
 const CANCEL_AVATAR: &str = "desktop.settings.preference.avatar.cancel";
 const COLORS: [(&str, &str, u32); 6] = [
     ("desktop.settings.preference.avatar.blue", "Blue", 0x2659b9),
@@ -48,7 +49,7 @@ const COLORS: [(&str, &str, u32); 6] = [
 
 #[derive(Default)]
 struct AvatarPreferences {
-    chosen: BTreeMap<(Option<std::path::PathBuf>, String), usize>,
+    chosen: BTreeMap<(Option<std::path::PathBuf>, String), Option<usize>>,
 }
 impl ui::Global for AvatarPreferences {}
 
@@ -90,31 +91,40 @@ pub(super) fn initial(name: &str) -> String {
 }
 
 pub(crate) struct WorkspaceAvatar {
+    name: String,
     letter: String,
-    preset: usize,
+    preset: Option<usize>,
 }
 
 impl WorkspaceAvatar {
-    pub(crate) fn bg_color(&self, palette: DesktopPalette) -> ui::Hsla {
-        COLORS
-            .get(self.preset)
-            .map_or(palette.accent, |(_, _, rgb)| ui::rgb(*rgb).into())
+    pub(crate) fn preset_color(&self) -> Option<ui::Hsla> {
+        self.preset
+            .and_then(|preset| COLORS.get(preset).map(|(_, _, rgb)| ui::rgb(*rgb).into()))
     }
 
     pub(crate) fn render(&self, size: f32, radius: f32, palette: DesktopPalette) -> Div {
-        let color = self.bg_color(palette);
-        div()
-            .size(px(size))
-            .flex_shrink(0.0)
-            .rounded(px(radius))
-            .bg(color)
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(if size >= 40.0 { 22.0 } else { 12.0 }))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(ui::white())
-            .child(self.letter.clone())
+        if let Some(color) = self.preset_color() {
+            return div()
+                .size(px(size))
+                .flex_shrink(0.0)
+                .rounded(px(radius))
+                .bg(color)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(if size >= 40.0 { 22.0 } else { 12.0 }))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ui::white())
+                .child(self.letter.clone());
+        }
+        // Matches JS 0.27.5 ColorfulFallback three-stop blurred gradient.
+        ui_kit::render_colorful_avatar(
+            &self.name,
+            size,
+            radius,
+            palette.bg_canvas.l < 0.5,
+            palette.bg_pill,
+        )
     }
 }
 
@@ -134,25 +144,19 @@ pub(crate) fn workspace_avatar_for_id(
     } else {
         let preset = {
             #[cfg(not(target_arch = "wasm32"))]
-            if let Some(saved) = prefs_path
-                .and_then(|path| {
-                    read_avatar_prefs(&path.with_extension("workspace-avatars.json"))
-                        .remove(workspace_id)
-                })
-                .filter(|&value| value < COLORS.len())
             {
-                saved
-            } else {
-                (ui::hash(&workspace_id) as usize) % COLORS.len()
+                prefs_path
+                    .and_then(|path| {
+                        read_avatar_prefs(&path.with_extension("workspace-avatars.json"))
+                            .remove(workspace_id)
+                    })
+                    .filter(|&value| value < COLORS.len())
             }
             #[cfg(target_arch = "wasm32")]
-            if let Some(saved) = crate::wasm_entry::web_local_storage_get(&avatar_key(workspace_id))
-                .and_then(|value| value.parse::<usize>().ok())
-                .filter(|&value| value < COLORS.len())
             {
-                saved
-            } else {
-                (ui::hash(&workspace_id) as usize) % COLORS.len()
+                crate::wasm_entry::web_local_storage_get(&avatar_key(workspace_id))
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .filter(|&value| value < COLORS.len())
             }
         };
         prefs.chosen.insert(
@@ -165,6 +169,7 @@ pub(crate) fn workspace_avatar_for_id(
         preset
     };
     WorkspaceAvatar {
+        name: workspace_name.to_owned(),
         letter: initial(workspace_name),
         preset,
     }
@@ -202,6 +207,29 @@ fn save_avatar_preset(path: &std::path::Path, id: &str, index: usize) -> anyhow:
 
     let mut prefs = read_avatar_prefs(path);
     prefs.insert(id.to_owned(), index);
+    let bytes = serde_json::to_vec(&prefs)?;
+    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    super::file_save::replace_file(path, |file| file.write_all(&bytes))?;
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn clear_avatar_preset(path: &std::path::Path, id: &str) -> anyhow::Result<()> {
+    use std::io::Write as _;
+
+    let mut prefs = read_avatar_prefs(path);
+    if prefs.remove(id).is_none() {
+        return Ok(());
+    }
+    if prefs.is_empty() {
+        match std::fs::remove_file(path) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err.into()),
+        }
+    }
     let bytes = serde_json::to_vec(&prefs)?;
     if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
@@ -329,8 +357,9 @@ impl SettingsModal {
                 let shell = self.shell.downgrade();
                 let workspace_id = workspace.id.clone();
                 let preset = WorkspaceAvatar {
+                    name: workspace.name.clone(),
                     letter: avatar.letter.clone(),
-                    preset: index,
+                    preset: Some(index),
                 };
                 options = options.child(
                     action(id, palette, stops, window, app, move |window, app| {
@@ -358,7 +387,7 @@ impl SettingsModal {
                             }
                             app.default_global::<AvatarPreferences>()
                                 .chosen
-                                .insert((prefs_path, workspace_id.clone()), index);
+                                .insert((prefs_path, workspace_id.clone()), Some(index));
                             #[cfg(target_arch = "wasm32")]
                             crate::wasm_entry::web_local_storage_set(
                                 &avatar_key(&workspace_id),
@@ -371,7 +400,7 @@ impl SettingsModal {
                     .px(px(6.0))
                     .py(px(4.0))
                     .gap(px(6.0))
-                    .bg(if index == avatar.preset {
+                    .bg(if Some(index) == avatar.preset {
                         palette.hover_color
                     } else {
                         ui::transparent_black()
@@ -380,6 +409,70 @@ impl SettingsModal {
                     .child(label),
                 );
             }
+            let default_preview = WorkspaceAvatar {
+                name: workspace.name.clone(),
+                letter: avatar.letter.clone(),
+                preset: None,
+            };
+            let default_picker = picker.clone();
+            let default_shell = self.shell.downgrade();
+            let default_workspace_id = workspace.id.clone();
+            options = options.child(
+                action(
+                    DEFAULT_AVATAR,
+                    palette,
+                    stops,
+                    window,
+                    app,
+                    move |window, app| {
+                        if matches!(
+                            default_shell.read_with(app, |shell, _| {
+                                can_edit_profile(shell, &default_workspace_id)
+                            }),
+                            Ok(true)
+                        ) {
+                            #[cfg(not(target_arch = "wasm32"))]
+                            let prefs_path = default_shell
+                                .read_with(app, |shell, _| shell.state().prefs_path.clone())
+                                .ok()
+                                .flatten();
+                            #[cfg(target_arch = "wasm32")]
+                            let prefs_path: Option<std::path::PathBuf> = None;
+                            #[cfg(not(target_arch = "wasm32"))]
+                            if let Some(ref path) = prefs_path
+                                && clear_avatar_preset(
+                                    &path.with_extension("workspace-avatars.json"),
+                                    &default_workspace_id,
+                                )
+                                .is_err()
+                            {
+                                return;
+                            }
+                            app.default_global::<AvatarPreferences>()
+                                .chosen
+                                .insert((prefs_path, default_workspace_id.clone()), None);
+                            #[cfg(target_arch = "wasm32")]
+                            {
+                                crate::wasm_entry::web_local_storage_remove(&avatar_key(
+                                    &default_workspace_id,
+                                ));
+                            }
+                            let _ = default_shell.update(app, |_, cx| cx.notify());
+                        }
+                        close_avatar_picker(&default_picker, window, app);
+                    },
+                )
+                .px(px(6.0))
+                .py(px(4.0))
+                .gap(px(6.0))
+                .bg(if avatar.preset.is_none() {
+                    palette.hover_color
+                } else {
+                    ui::transparent_black()
+                })
+                .child(default_preview.render(20.0, 4.0, palette))
+                .child("Default"),
+            );
             container = container.child(
                 options.child(
                     action(
@@ -553,8 +646,7 @@ mod tests {
         let path_a = dir.join("a.json");
         let path_b = dir.join("b.json");
         let ws_id = "shared-workspace-id";
-        let fallback_preset = (ui::hash(&ws_id) as usize) % COLORS.len();
-        let disk_preset_a = (fallback_preset + 1) % COLORS.len();
+        let disk_preset_a = 1;
         save_avatar_preset(
             &path_a.with_extension("workspace-avatars.json"),
             ws_id,
@@ -567,13 +659,60 @@ mod tests {
         app.update(|cx| {
             let mem = workspace_avatar_for_id(ws_id, "Demo", None, cx);
             assert_eq!(
-                mem.preset, fallback_preset,
-                "prefs_path == None must never read disk"
+                mem.preset, None,
+                "prefs_path == None must never read disk and defaults to colorful fallback"
             );
             let a = workspace_avatar_for_id(ws_id, "Demo", Some(&path_a), cx);
-            assert_eq!(a.preset, disk_preset_a);
+            assert_eq!(a.preset, Some(disk_preset_a));
             let b = workspace_avatar_for_id(ws_id, "Demo", Some(&path_b), cx);
-            assert_eq!(b.preset, fallback_preset);
+            assert_eq!(b.preset, None);
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_avatar_preset_removes_key_and_deletes_empty_file_across_sessions() {
+        let nonce = blocksuite_playground_doc::try_random_client_id().expect("nonce");
+        let dir = std::env::temp_dir().join(format!("affine-avatar-clear-{nonce:x}"));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let prefs_path = dir.join("prefs.json");
+        let avatar_path = prefs_path.with_extension("workspace-avatars.json");
+
+        save_avatar_preset(&avatar_path, "ws-a", 1).expect("save ws-a");
+        save_avatar_preset(&avatar_path, "ws-b", 3).expect("save ws-b");
+        assert_eq!(read_avatar_prefs(&avatar_path).get("ws-a"), Some(&1));
+        assert_eq!(read_avatar_prefs(&avatar_path).get("ws-b"), Some(&3));
+
+        clear_avatar_preset(&avatar_path, "ws-a").expect("clear ws-a");
+        assert!(avatar_path.exists());
+        assert_eq!(read_avatar_prefs(&avatar_path).get("ws-a"), None);
+        assert_eq!(read_avatar_prefs(&avatar_path).get("ws-b"), Some(&3));
+
+        let app_a =
+            Application::with_platform(HeadlessPlatform::new(320, 200, 1.0)).run_embedded(|_| {});
+        app_a.update(|cx| {
+            assert_eq!(
+                workspace_avatar_for_id("ws-a", "Alpha", Some(&prefs_path), cx).preset,
+                None
+            );
+            assert_eq!(
+                workspace_avatar_for_id("ws-b", "Beta", Some(&prefs_path), cx).preset,
+                Some(3)
+            );
+        });
+
+        clear_avatar_preset(&avatar_path, "ws-b").expect("clear ws-b");
+        assert!(
+            !avatar_path.exists(),
+            "clearing the last saved preset must remove the empty json file"
+        );
+        let app_b =
+            Application::with_platform(HeadlessPlatform::new(320, 200, 1.0)).run_embedded(|_| {});
+        app_b.update(|cx| {
+            assert_eq!(
+                workspace_avatar_for_id("ws-b", "Beta", Some(&prefs_path), cx).preset,
+                None
+            );
         });
         let _ = std::fs::remove_dir_all(&dir);
     }

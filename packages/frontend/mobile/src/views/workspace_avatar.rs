@@ -1,32 +1,9 @@
 //! Shared workspace avatar artwork for Home and the selector.
 
-use std::sync::{Arc, OnceLock};
-
-use ui::{ParentElement, Styled, div, prelude::FluentBuilder, px};
+use ui_kit::render_colorful_avatar;
 use ui_tokens::ThemeMode;
 
 use super::MobilePalette;
-
-fn avatar_image(name: &str, mode: ThemeMode) -> Option<Arc<ui::RenderImage>> {
-    // The JS fallback hashes the first UTF-16 code unit after uppercasing it.
-    let index = name.encode_utf16().next().map_or(8, |unit| {
-        let upper = char::from_u32(u32::from(unit)).and_then(|ch| ch.to_uppercase().next());
-        upper.map_or(usize::from(unit), |ch| ch as usize) % 8
-    });
-    static IMAGES: [[OnceLock<Option<Arc<ui::RenderImage>>>; 9]; 2] =
-        [const { [const { OnceLock::new() }; 9] }; 2];
-    let theme = usize::from(mode == ThemeMode::Dark);
-    IMAGES[theme][index]
-        .get_or_init(|| {
-            let classes = format!("variant-{index} theme-{}", ["light", "dark"][theme]);
-            let svg =
-                include_str!("workspace_avatar.svg").replace("variant-N theme-light", &classes);
-            ui::Image::from_bytes(ui::ImageFormat::Svg, svg.into_bytes())
-                .to_image_data(ui::SvgRenderer::new(Arc::new(())))
-                .ok()
-        })
-        .clone()
-}
 
 pub(super) fn workspace_avatar(
     name: &str,
@@ -34,18 +11,14 @@ pub(super) fn workspace_avatar(
     radius: f32,
     palette: MobilePalette,
 ) -> ui::Div {
-    let image = avatar_image(name, palette.mode);
-    div()
-        .size(px(size))
-        .flex_shrink(0.0)
-        .when(image.is_none(), |avatar| {
-            avatar.rounded(px(radius)).bg(palette.bg_pill)
-        })
-        .children(
-            image
-                .into_iter()
-                .map(|image| ui::img(image).size(px(size)).rounded(px(radius))),
-        )
+    // Matches JS 0.27.5 ColorfulFallback three-stop blurred gradient.
+    render_colorful_avatar(
+        name,
+        size,
+        radius,
+        palette.mode == ThemeMode::Dark,
+        palette.bg_pill,
+    )
 }
 
 #[cfg(test)]
@@ -56,15 +29,16 @@ mod tests {
         Application, Bounds, HeadlessPlatform, WindowBounds, WindowOptions, audit_frame_snapshot,
         point, prelude::*, px, size,
     };
+    use ui_kit::colorful_avatar_image;
     use ui_tokens::ThemeMode;
 
-    use super::avatar_image;
     use crate::{MobileLocale, register_mobile_fonts, seed_showcase_state, views::MobileShellView};
 
     #[test]
     fn empty_name_portrait_has_distinct_silhouette_and_bright_dark_foreground() {
         for (mode, dark_theme) in [(ThemeMode::Light, false), (ThemeMode::Dark, true)] {
-            let image = avatar_image("", mode).expect("variant-8 SVG must rasterize");
+            let image =
+                colorful_avatar_image("", dark_theme).expect("variant-8 SVG must rasterize");
             let img_size = image.size(0);
             let w = img_size.width.0 as usize;
             let h = img_size.height.0 as usize;

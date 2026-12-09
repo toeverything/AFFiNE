@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="144" height="144" class="variant-N theme-light">
-  <!-- AFFiNE 0.27.5 ColorfulFallback at rest. The first code unit selects a palette. -->
+  <!-- Three-stop blurred gradient fallback avatar at rest. The first code unit selects a palette. -->
   <style>
     .variant-0 .top { fill: #ff0000; } .variant-0 .middle { fill: #ff00e5; } .variant-0 .bottom { fill: #ffae73; }
     .variant-1 .top { fill: #ff5c00; } .variant-1 .middle { fill: #ffc700; } .variant-1 .bottom { fill: #ffe073; }

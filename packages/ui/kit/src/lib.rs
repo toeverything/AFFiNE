@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod breadcrumb;
+pub mod colorful_avatar;
 pub mod logical;
 pub mod micro_icon;
 pub mod motion;
@@ -19,6 +20,7 @@ pub use breadcrumb::{
     MIN_TOUCH_HEIGHT, MIN_TOUCH_WIDTH, bidi_isolate, layout_breadcrumb_bar,
     layout_breadcrumb_bar_with_measurer,
 };
+pub use colorful_avatar::{colorful_avatar_image, colorful_avatar_variant, render_colorful_avatar};
 pub use logical::{LogicalEdges, LogicalStyled};
 pub use micro_icon::{
     BakedMicroIconSpec, BakedStroke, MicroIconFrame, MicroIconKeyframe, MicroIconKind, VecPoint,

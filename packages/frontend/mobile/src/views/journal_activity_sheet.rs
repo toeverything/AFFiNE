@@ -7,11 +7,11 @@ use ui::{
     Styled, div, px, svg,
 };
 use ui_kit::LogicalStyled;
-use ui_tokens::icons;
 
 use crate::{
     a11y::a11y_bounds_probe_clipped,
-    state::{DocMode, MobileAppState, MobileDocRecord, MobileTab},
+    home_model::HomeDocIcon,
+    state::{MobileAppState, MobileDocRecord, MobileTab},
     strings::MobileStrings,
 };
 
@@ -99,11 +99,7 @@ pub(super) fn render_journal_activity_content(
         top += window.leading_spacer;
         for index in window.visible_range {
             let doc = docs[index];
-            let icon = match (doc.journal_date.is_some(), doc.primary_mode) {
-                (true, _) => icons::TODAY,
-                (false, DocMode::Edgeless) => icons::EDGELESS,
-                (false, DocMode::Page) => icons::PAGE,
-            };
+            let icon = HomeDocIcon::from_doc(doc, &state.today_date).icon_def();
             let id = journal_activity_row_id(updated, &doc.id);
             let mut row = row_dir(dir)
                 .id(id.clone())
@@ -188,5 +184,129 @@ impl MobileShellView {
             return self.state.open_journal_date(date, now_ms);
         }
         !self.open_or_create_journal_action(date, now_ms).is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use ui::{
+        Application, Bounds, HeadlessPlatform, WindowBounds, WindowOptions, audit_frame_snapshot,
+        point, prelude::*, px, size,
+    };
+    use ui_tokens::{ThemeMode, icons};
+
+    use super::journal_activity_row_id;
+    use crate::{
+        MobileLocale,
+        home_model::HomeDocIcon,
+        register_mobile_fonts,
+        showcase::seed_showcase_state,
+        state::{DocMode, JournalActivity, MobileSheet},
+        views::MobileShellView,
+    };
+
+    #[test]
+    fn journal_activity_sheet_renders_distinct_past_today_and_future_journal_icons() {
+        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let today = state.today_date.clone();
+        let ws = state.active_workspace_mut();
+        let mut docs = ws.docs().to_vec();
+        assert!(docs.len() >= 3, "showcase needs at least 3 docs");
+        let past_id = docs[0].id.clone();
+        let today_id = docs[1].id.clone();
+        let future_id = docs[2].id.clone();
+        docs[0].journal_date = Some("2026-11-24".into());
+        docs[0].primary_mode = DocMode::Page;
+        docs[1].journal_date = Some("2026-11-25".into());
+        docs[1].primary_mode = DocMode::Edgeless;
+        docs[2].journal_date = Some("2026-11-26".into());
+        docs[2].primary_mode = DocMode::Page;
+        for (doc, expected) in [
+            (&docs[0], icons::YESTERDAY),
+            (&docs[1], icons::TODAY),
+            (&docs[2], icons::TOMORROW),
+        ] {
+            assert_eq!(HomeDocIcon::from_doc(doc, &today).icon_def(), expected);
+        }
+        let mut probe = docs[0].clone();
+        probe.journal_date = None;
+        for (mode, expected) in [
+            (DocMode::Page, icons::PAGE),
+            (DocMode::Edgeless, icons::EDGELESS),
+        ] {
+            probe.primary_mode = mode;
+            assert_eq!(HomeDocIcon::from_doc(&probe, &today).icon_def(), expected);
+        }
+        *ws.docs_mut() = docs;
+        state.open_sheet(MobileSheet::JournalActivity, 0.0);
+        state.settle_animations(1_000.0);
+        state.page_session.journal_activity = Some(JournalActivity {
+            created: vec![past_id.clone(), today_id.clone(), future_id.clone()],
+            updated: Vec::new(),
+        });
+
+        let platform = HeadlessPlatform::new(390, 844, 1.0);
+        let slot = Rc::new(RefCell::new(None));
+        let win_slot = slot.clone();
+        let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {
+            register_mobile_fonts(cx).unwrap();
+            let wh = cx
+                .open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(390.0), px(844.0)),
+                        ))),
+                        ..WindowOptions::default()
+                    },
+                    |_, cx| cx.new(|cx| MobileShellView::new(state, cx)),
+                )
+                .unwrap();
+            *win_slot.borrow_mut() = Some(wh);
+        });
+        let win = slot.borrow_mut().take().unwrap();
+        platform.windows()[0].request_frame();
+        platform.run_until_parked();
+        let (snap, img) = app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                (
+                    window.frame_snapshot().clone(),
+                    window.render_to_image().unwrap(),
+                )
+            })
+            .unwrap()
+        });
+        let violations = audit_frame_snapshot(&snap);
+        assert!(violations.is_empty(), "frame violations: {violations:?}");
+
+        let icon_patch = |doc_id: &str| -> Vec<[u8; 4]> {
+            let row = snap.elements[&journal_activity_row_id(false, doc_id)].bounds;
+            let x0 = (row.x + 14.0).round() as u32;
+            let y0 = (row.y + (row.height - 20.0) * 0.5).round() as u32;
+            let mut pixels = Vec::with_capacity(400);
+            for dy in 0..20 {
+                for dx in 0..20 {
+                    pixels.push(img.get_pixel(x0 + dx, y0 + dy).0);
+                }
+            }
+            pixels
+        };
+        let past_px = icon_patch(&past_id);
+        let today_px = icon_patch(&today_id);
+        let future_px = icon_patch(&future_id);
+        assert_ne!(
+            past_px, today_px,
+            "past and today journal icons must differ"
+        );
+        assert_ne!(
+            today_px, future_px,
+            "today and future journal icons must differ"
+        );
+        assert_ne!(
+            past_px, future_px,
+            "past and future journal icons must differ"
+        );
     }
 }

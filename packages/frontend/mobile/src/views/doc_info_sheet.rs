@@ -99,12 +99,8 @@ fn reference_icon(doc: Option<&MobileDocRecord>, today: &str) -> IconDef {
     let Some(doc) = doc else {
         return icons::LINKED_PAGE;
     };
-    if let Some(date) = doc.journal_date.as_deref() {
-        return match date.cmp(today) {
-            std::cmp::Ordering::Less => icons::YESTERDAY,
-            std::cmp::Ordering::Equal => icons::TODAY,
-            std::cmp::Ordering::Greater => icons::TOMORROW,
-        };
+    if doc.journal_date.is_some() {
+        return crate::home_model::HomeDocIcon::from_doc(doc, today).icon_def();
     }
     match doc.primary_mode {
         DocMode::Page => icons::LINKED_PAGE,
