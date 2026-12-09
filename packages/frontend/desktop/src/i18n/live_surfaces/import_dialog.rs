@@ -1,0 +1,278 @@
+use super::{Locale, LocaleCache, compact_pool, compact_strings};
+
+compact_strings! {
+    pub(crate) struct ImportDialogStrings {
+        pub(crate) title: str,
+        pub(crate) markdown: str,
+        pub(crate) html: str,
+        pub(crate) snapshot: str,
+        pub(crate) markdown_zip_help: str,
+        pub(crate) html_help: str,
+        pub(crate) notion_help: str,
+        pub(crate) snapshot_help: str,
+    }
+}
+
+pub(crate) fn import_dialog(language: &str) -> &'static ImportDialogStrings {
+    static TABLES: LocaleCache<ImportDialogStrings> = LocaleCache::new();
+    TABLES.get(
+        Locale::parse(language),
+        &EN,
+        pool,
+        ImportDialogStrings::decode,
+    )
+}
+
+static EN: ImportDialogStrings = ImportDialogStrings {
+    title: "Import",
+    markdown: "Markdown files (.md)",
+    html: "HTML",
+    snapshot: "Snapshot",
+    markdown_zip_help: "Please upload a markdown zip file with attachments, experimental function, there may be data loss.",
+    html_help: "This is an experimental feature that is not perfect and may cause your data to be missing after import.",
+    notion_help: "Import your Notion data. Supported import formats: HTML with subpages.",
+    snapshot_help: "Import your AFFiNE workspace and page snapshot file.",
+};
+
+fn pool(locale: Locale) -> Option<&'static str> {
+    Some(match locale {
+        Locale::En => return None,
+        Locale::ZhHans => compact_pool!(ImportDialogStrings {
+            title: "导入",
+            markdown: "Markdown 文件 (.md)",
+            html: "HTML",
+            snapshot: "快照",
+            markdown_zip_help: "请上传带有附件的 Markdown 压缩包，这是一个实验性功能，可能不完全完美，导入后可能会导致数据丢失。",
+            html_help: "这是一个实验性功能，可能不完全完美，导入后可能会导致数据丢失。",
+            notion_help: "导入您的 Notion 数据。支持导入格式：HTML 带子页面。",
+            snapshot_help: "导入您的 AFFiNE 工作区和页面快照文件。",
+        }),
+        Locale::ZhHant => compact_pool!(ImportDialogStrings {
+            title: "匯入",
+            markdown: "Markdown 文件 (.md)",
+            html: "HTML 檔案",
+            snapshot: "快照",
+            markdown_zip_help: "請上傳帶有附件的 Markdown 壓縮包，這是一個實驗性功能，可能不完全完美，匯入後可能會導致資料丟失。",
+            html_help: "這是一個實驗性功能，可能不完全完美，匯入後可能會導致資料丟失。",
+            notion_help: "匯入您的 Notion 資料。支援匯入格式：HTML 帶子頁面。",
+            snapshot_help: "匯入您的 AFFiNE 工作區和頁面快照文件。",
+        }),
+        Locale::Ja => compact_pool!(ImportDialogStrings {
+            title: "インポート",
+            markdown: "Markdown ファイル (.md)",
+            html: "HTML",
+            snapshot: "スナップショット",
+            markdown_zip_help: "添付ファイル付きのMarkdown zipファイルをアップロードしてください。この機能は実験的で、データが失われる可能性があります。",
+            html_help: "これは実験的な機能であり、完全ではないため、インポート後にデータが失われる可能性があります。",
+            notion_help: "Notion のデータをインポートします。サポートされているインポート形式：サブページ付き HTML。",
+            snapshot_help: "AFFiNEワークスペースとページスナップショットファイルをインポート。",
+        }),
+        Locale::Ko => compact_pool!(ImportDialogStrings {
+            title: "가져오기",
+            markdown: "Markdown 파일 (.md)",
+            html: "HTML",
+            snapshot: "스냅샷",
+            markdown_zip_help: "첨부 파일이 포함된 markdown zip 파일을 업로드하세요. 실험적 기능이므로 데이터 손실이 있을 수 있습니다.",
+            html_help: "이것은 완벽하지 않은 실험적 기능이며 가져온 후 데이터가 누락될 수 있습니다.",
+            notion_help: "Notion 데이터를 가져옵니다. 지원되는 가져오기 형식: 하위 페이지가 포함된 HTML.",
+            snapshot_help: "AFFiNE 워크스페이스 및 페이지 스냅샷 파일을 가져옵니다.",
+        }),
+        Locale::De => compact_pool!(ImportDialogStrings {
+            title: "Importieren",
+            markdown: "Markdown-Dateien (.md)",
+            html: "HTML",
+            snapshot: "Snapshot",
+            markdown_zip_help: "Bitte lade eine Markdown-ZIP-Datei mit Anhängen hoch. Experimentelle Funktion, es kann zu Datenverlust kommen.",
+            html_help: "Dies ist eine experimentelle Funktion, die nicht perfekt ist und dazu führen kann, dass deine Daten nach dem Import fehlen.",
+            notion_help: "Importiere deine Notion-Daten. Unterstützte Importformate: HTML mit Unterseiten.",
+            snapshot_help: "Importiere deine AFFiNE-Workspace- und Seiten-Snapshot-Datei.",
+        }),
+        Locale::Fr => compact_pool!(ImportDialogStrings {
+            title: "Importer",
+            markdown: "Fichiers Markdown (.md)",
+            html: "HTML",
+            snapshot: "Snapshot",
+            markdown_zip_help: "Veuillez télécharger un fichier zip markdown avec des pièces jointes, fonction expérimentale, il peut y avoir une perte de données.",
+            html_help: "Il s'agit d'une fonctionnalité expérimentale qui n'est pas parfaite et peut entraîner la perte de vos données après l'importation.",
+            notion_help: "Importez vos données Notion. Formats d'importation pris en charge : HTML avec sous-pages.",
+            snapshot_help: "Importer votre espace de travail AFFiNE et votre fichier d'instantané de page.",
+        }),
+        Locale::Es => compact_pool!(ImportDialogStrings {
+            title: "Importar",
+            markdown: "Archivos Markdown (.md)",
+            html: "HTML",
+            snapshot: "Instantánea",
+            markdown_zip_help: "Por favor, cargue un archivo zip de markdown con archivos adjuntos, función experimental, puede haber pérdida de datos.",
+            html_help: "Esta es una función experimental que no es perfecta y puede provocar que sus datos se pierdan después de la importación.",
+            notion_help: "Importa tus datos de Notion. Formatos de importación compatibles: HTML con subpáginas.",
+            snapshot_help: "Importar su espacio de trabajo AFFiNE y archivo de instantánea de la página.",
+        }),
+        Locale::PtBr => compact_pool!(ImportDialogStrings {
+            title: "Importar",
+            markdown: "Arquivos Markdown (.md)",
+            html: "HTML",
+            snapshot: "Snapshot",
+            markdown_zip_help: "Por favor, faça upload de um arquivo zip markdown com anexos, função experimental, pode haver perda de dados.",
+            html_help: "Este é um recurso experimental que não é perfeito e pode fazer com que seus dados desapareçam após a importação.",
+            notion_help: "Importe seus dados do Notion. Formatos de importação suportados: HTML com subpáginas.",
+            snapshot_help: "Importe seu espaço de trabalho AFFiNE e o arquivo de snapshot da página.",
+        }),
+        Locale::Ru => compact_pool!(ImportDialogStrings {
+            title: "Импортировать",
+            markdown: "Файлы Markdown (.md)",
+            html: "HTML",
+            snapshot: "Снимок",
+            markdown_zip_help: "Пожалуйста, загрузите zip-файл markdown c вложениями, это экспериментальная функция, возможна потеря данных.",
+            html_help: "Это экспериментальная функция, которая не является совершенной и может привести к потере данных после импорта.",
+            notion_help: "Импортируйте ваши данные из Notion. Поддерживаемые форматы импорта: HTML с подстраницами.",
+            snapshot_help: "Импортируйте ваш AFFiNE рабочее пространство и файл снимка страницы.",
+        }),
+        Locale::Pl => compact_pool!(ImportDialogStrings {
+            title: "Importuj",
+            markdown: "Pliki Markdown (.md)",
+            html: "HTML",
+            snapshot: "Migawka",
+            markdown_zip_help: "Prześlij plik zip z markdown z załącznikami, funkcja eksperymentalna, mogą wystąpić utraty danych.",
+            html_help: "To funkcja eksperymentalna, która nie jest doskonała i może spowodować brak danych po imporcie.",
+            notion_help: "Importuj swoje dane z Notion. Obsługiwane formaty importu: HTML z podstronami.",
+            snapshot_help: "Importuj swój plik roboczy i zrzut strony AFFiNE.",
+        }),
+        Locale::Uk => compact_pool!(ImportDialogStrings {
+            title: "Імпортувати",
+            markdown: "Markdown файли (.md)",
+            html: "HTML",
+            snapshot: "Знімок",
+            markdown_zip_help: "Будь ласка, завантажте zip-файл markdown з вкладеннями, експериментальна функція, можлива втрата даних.",
+            html_help: "Це експериментальна функція, яка не є досконалою і може призвести до втрати даних після імпорту.",
+            notion_help: "Імпортуйте ваші дані з Notion. Підтримувані формати імпорту: HTML з підсторінками.",
+            snapshot_help: "Імпортуйте ваш AFFiNE робочий простір і файл зі знімком сторінки.",
+        }),
+        Locale::It => compact_pool!(ImportDialogStrings {
+            title: "importa",
+            markdown: "File Markdown (.md)",
+            html: "HTML",
+            snapshot: "Istantanea",
+            markdown_zip_help: "Per favore carica un file zip di markdown con allegati, funzionalità sperimentale, potrebbero esserci perdite di dati.",
+            html_help: "Questa è una funzionalità sperimentale che non è perfetta e potrebbe causare la perdita di dati dopo l'importazione.",
+            notion_help: "Importa i tuoi dati di Notion. Formati di importazione supportati: HTML con sottopagine.",
+            snapshot_help: "Importa il tuo spazio di lavoro AFFiNE e il file snapshot della pagina.",
+        }),
+        Locale::Ca => compact_pool!(ImportDialogStrings {
+            title: "Importa",
+            markdown: "Fitxers Markdown (.md)",
+            html: "HTML",
+            snapshot: "Instantània",
+            markdown_zip_help: "Si us plau, carregueu un fitxer zip de markdown amb fitxers adjunts, funció experimental, pot haver-hi pèrdua de dades.",
+            html_help: "Aquesta és una funció experimental que no és perfecta i pot provocar que les vostres dades es perdin després de la importació.",
+            notion_help: "Importa les teves dades de Notion. Formats d'importació compatibles: HTML amb subpàgines.",
+            snapshot_help: "Importa el teu espai de treball AFFiNE i fitxer d'instantània de la pàgina.",
+        }),
+        Locale::Da => compact_pool!(ImportDialogStrings {
+            title: "Importer",
+            markdown: "Markdown files (.md)",
+            html: "HTML",
+            snapshot: "Snapshot",
+            markdown_zip_help: "Please upload a markdown zip file with attachments, experimental function, there may be data loss.",
+            html_help: "This is an experimental feature that is not perfect and may cause your data to be missing after import.",
+            notion_help: "Import your Notion data. Supported import formats: HTML with subpages.",
+            snapshot_help: "Import your AFFiNE workspace and page snapshot file.",
+        }),
+        Locale::NbNo => compact_pool!(ImportDialogStrings {
+            title: "Importéring",
+            markdown: "Markdown-filer (.md)",
+            html: "HTML",
+            snapshot: "Øyeblikksbilde",
+            markdown_zip_help: "Please upload a markdown zip file with attachments, experimental function, there may be data loss.",
+            html_help: "This is an experimental feature that is not perfect and may cause your data to be missing after import.",
+            notion_help: "Import your Notion data. Supported import formats: HTML with subpages.",
+            snapshot_help: "Import your AFFiNE workspace and page snapshot file.",
+        }),
+        Locale::SvSe => compact_pool!(ImportDialogStrings {
+            title: "Importera",
+            markdown: "Markdown-filer (.md)",
+            html: "HTML",
+            snapshot: "Ögonblicksbild",
+            markdown_zip_help: "Vänligen ladda upp en markdown-zip-fil med bilagor, experimentell funktion, det kan uppstå dataförlust.",
+            html_help: "Detta är en experimentell funktion som inte är perfekt och kan orsaka att dina data saknas efter import.",
+            notion_help: "Importera dina Notion-data. Stödda importformat: HTML med undersidor.",
+            snapshot_help: "Importera din AFFiNE-arbetsyta och sidanm instantbildfil.",
+        }),
+        Locale::Ar => compact_pool!(ImportDialogStrings {
+            title: "استيراد",
+            markdown: "ملفات Markdown (.md)",
+            html: "لغة ترميز النص التشعبي",
+            snapshot: "لقطة",
+            markdown_zip_help: "يرجى تحميل ملف مضغوط بصيغة Markdown يحتوي على المرفقات، وظيفة تجريبية قد يحدث فقدان للبيانات.",
+            html_help: "هذه ميزة تجريبية قد لا تكون مثالية وقد تتسبب في فقدان بياناتك بعد الاستيراد.",
+            notion_help: "استيراد بيانات Notion الخاصة بك. تنسيقات الاستيراد المدعومة: HTML مع الصفحات الفرعية.",
+            snapshot_help: "استيراد مساحة العمل AFFiNE وملف لقطة الصفحة.",
+        }),
+        Locale::Fa => compact_pool!(ImportDialogStrings {
+            title: "وارد کردن",
+            markdown: "فایل‌های Markdown (.md)",
+            html: "HTML",
+            snapshot: "عکس فوری",
+            markdown_zip_help: "لطفاً یک فایل zip markdown با پیوست‌ها بارگذاری کنید، این یک عملکرد آزمایشی است و ممکن است باعث از دست رفتن داده‌ها شود.",
+            html_help: "این یک ویژگی آزمایشی است که کامل نیست و ممکن است باعث از دست رفتن داده‌های شما پس از وارد کردن شود.",
+            notion_help: "داده‌های Notion خود را وارد کنید. فرمت‌های واردات پشتیبانی شده: HTML با زیرصفحات.",
+            snapshot_help: "فضای کاری و فایل اسنپ شات صفحه AFFiNE خود را وارد کنید.",
+        }),
+        Locale::Tr => compact_pool!(ImportDialogStrings {
+            title: "İçe aktar",
+            markdown: "Markdown dosyaları (.md)",
+            html: "HTML",
+            snapshot: "Anlık Görüntü",
+            markdown_zip_help: "Lütfen ekleri olan, deneysel işlevli bir Markdown zip dosyası yükleyin, veri kaybı olabilir.",
+            html_help: "Bu mükemmel olmayan deneysel bir özelliktir ve verilerinizin içe aktarma sonrasında kaybolmasına neden olabilir.",
+            notion_help: "Notion verilerinizi içe aktarın. Desteklenen içe aktarma formatları: Alt sayfalı HTML.",
+            snapshot_help: "AFFiNE çalışma alanınızı ve sayfa anlık görüntü dosyanızı içe aktarın.",
+        }),
+        Locale::Hi => compact_pool!(ImportDialogStrings {
+            title: "Import",
+            markdown: "Markdown files (.md)",
+            html: "HTML",
+            snapshot: "Snapshot",
+            markdown_zip_help: "Please upload a markdown zip file with attachments, experimental function, there may be data loss.",
+            html_help: "This is an experimental feature that is not perfect and may cause your data to be missing after import.",
+            notion_help: "Import your Notion data. Supported import formats: HTML with subpages.",
+            snapshot_help: "Import your AFFiNE workspace and page snapshot file.",
+        }),
+        Locale::Kk => compact_pool!(ImportDialogStrings {
+            title: "Импортта",
+            markdown: "Markdown файлдары (.md)",
+            html: "HTML",
+            snapshot: "Снапшот",
+            markdown_zip_help: "Тіркемелері бар markdown zip-файлын жүкте, бұл тәжірибелік функция, деректер жоғалуы мүмкін.",
+            html_help: "Бұл тәжірибелік функция болғандықтан мінсіз емес және импорттаудан кейін деректеріңнің жоғалуына әкелуі мүмкін.",
+            notion_help: "Notion деректерін импортта. Қолдау көрсетілетін пішім: ішкі беттері бар HTML.",
+            snapshot_help: "AFFiNE жұмыс кеңістігін және бет снапшотының файлын импортта.",
+        }),
+        Locale::Ur => compact_pool!(ImportDialogStrings {
+            title: "درآمد کریں۔",
+            markdown: "مارک ڈاؤن فائلز (.md)",
+            html: "ایچ ٹی ایم ایل",
+            snapshot: "سنیپ شاٹ",
+            markdown_zip_help: "براہ کرم منسلکات، تجرباتی فنکشن کے ساتھ مارک ڈاؤن زپ فائل اپ لوڈ کریں، ڈیٹا کا نقصان ہو سکتا ہے۔",
+            html_help: "یہ ایک تجرباتی خصوصیت ہے جو کامل نہیں ہے اور اس کی وجہ سے درآمد کے بعد آپ کا ڈیٹا غائب ہو سکتا ہے۔",
+            notion_help: "اپنا تصور ڈیٹا درآمد کریں۔ معاون درآمدی فارمیٹس: ذیلی صفحات کے ساتھ HTML۔",
+            snapshot_help: "اپنی AFFiNE ورک اسپیس اور صفحہ اسنیپ شاٹ فائل درآمد کریں۔",
+        }),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{assert_pools, locale_code};
+
+    #[test]
+    fn compact_pools_round_trip_in_every_locale() {
+        assert_pools(
+            ImportDialogStrings::named_texts,
+            pool,
+            ImportDialogStrings::decode,
+            |locale| import_dialog(locale_code(locale)),
+            &[],
+        );
+    }
+}

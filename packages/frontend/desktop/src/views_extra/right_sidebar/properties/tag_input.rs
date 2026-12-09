@@ -14,12 +14,13 @@ use ui::{
 };
 
 use super::{
-    Properties, PropertiesLocation, PropertiesScrollState, PropertyFocusStop, TagEdit, Tags,
-    apply_tag_edit, button, input_line::InputLine,
+    CELL_PADDING, Properties, PropertiesLocation, PropertiesScrollState, PropertyFocusStop,
+    ROW_HEIGHT, TagEdit, Tags, apply_tag_edit, input_line::InputLine,
 };
-use crate::{DesktopPalette, doc_store::DesktopDocStore, workbench::DesktopShellView};
+use crate::{
+    DesktopFlexExt, DesktopPalette, doc_store::DesktopDocStore, workbench::DesktopShellView,
+};
 
-const PLACEHOLDER: &str = "Search or create tag…";
 pub(super) const TAG_ROW_HEIGHT: f32 = 28.0;
 pub(super) const TAG_ROW_GAP: f32 = 2.0;
 pub(super) const TAG_ROW_STRIDE: f32 = TAG_ROW_HEIGHT + TAG_ROW_GAP;
@@ -114,17 +115,57 @@ impl Properties {
                 cx.notify();
             });
         };
+        let shell_ref = self.shell.read(app);
+        let is_empty = shell_ref
+            .state
+            .store
+            .get_doc(&self.doc)
+            .is_none_or(|entry| entry.meta.tags.is_empty());
+        let copy = crate::i18n::page_header(&shell_ref.state.display_language);
+        let label = if is_empty {
+            copy.empty
+        } else {
+            copy.add_tag_pill
+        };
         let click = toggle.clone();
         let palette = self.palette;
-        button(id, "Add tag", palette, true)
+        let trigger = div()
+            .id(id)
             .snapshot(id, Some(self.location.parent_snapshot()))
+            .snapshot_text(label)
             .snapshot_focused(stop.handle.is_focused(window))
             .track_focus(&stop.handle.clone().tab_stop(is_closed))
             .tab_stop(is_closed)
             .relative()
+            .flex()
+            .items_center()
+            .rounded(px(4.0))
             .border(px(PropertyFocusStop::BORDER_WIDTH))
             .border_color(ui::transparent_black())
             .focus_visible(move |style| style.border_color(palette.text_primary))
+            .text_size(px(13.0))
+            .line_height(px(22.0))
+            .text_color(palette.text_muted)
+            .cursor_pointer()
+            .hover(move |style| style.bg(palette.hover_color));
+        let trigger = if is_empty {
+            trigger
+                .flex_1()
+                .min_w_0()
+                .min_h(px(ROW_HEIGHT))
+                .px(px(CELL_PADDING - PropertyFocusStop::BORDER_WIDTH))
+                .mx(px(-CELL_PADDING))
+                .my(px(-CELL_PADDING))
+        } else {
+            trigger
+                .flex_shrink(0.0)
+                .justify_center()
+                .min_h(px(22.0))
+                .px(px(6.0))
+                .my(px(-PropertyFocusStop::BORDER_WIDTH))
+        };
+        trigger
+            .child(label)
             .child(stop.measure())
             .on_click(move |_, window, app| click(window, app))
             .on_key_down(move |event, window, app| {
@@ -410,8 +451,18 @@ impl TagInput {
         cx.stop_propagation();
     }
 
-    fn line(&self, bounds: Bounds<Pixels>, palette: DesktopPalette, window: &Window) -> InputLine {
-        InputLine::new(&self.buffer, PLACEHOLDER, bounds, palette, window)
+    fn placeholder(&self, cx: &ui::App) -> &'static str {
+        crate::i18n::page_header(&self.shell.read(cx).state.display_language).search_or_create_tag
+    }
+
+    fn line(
+        &self,
+        bounds: Bounds<Pixels>,
+        palette: DesktopPalette,
+        placeholder: &str,
+        window: &Window,
+    ) -> InputLine {
+        InputLine::new(&self.buffer, placeholder, bounds, palette, window)
     }
 }
 
@@ -432,9 +483,16 @@ impl Render for TagInput {
         let layout_entity = entity.clone();
         let focus = self.focus.handle.clone();
         let palette = self.palette(cx);
+        let placeholder = self.placeholder(cx);
+        let shown_text = if self.buffer.text().is_empty() && marked.is_none() {
+            placeholder.to_owned()
+        } else {
+            self.buffer.display_text()
+        };
         div()
             .id(id)
             .snapshot(id, Some(self.location.parent_snapshot()))
+            .snapshot_text(shown_text)
             .snapshot_focused(self.focus.handle.is_focused(window))
             .track_focus(&self.focus.handle)
             .tab_stop(true)
@@ -451,7 +509,7 @@ impl Render for TagInput {
                 canvas(
                     move |bounds, window, cx| {
                         let field = layout_entity.read(cx);
-                        field.line(bounds, field.palette(cx), window)
+                        field.line(bounds, field.palette(cx), field.placeholder(cx), window)
                     },
                     move |bounds, layout, window, cx| {
                         entity.update(cx, |field, _| field.bounds = Some(bounds));
@@ -483,8 +541,9 @@ impl Render for TagInput {
                     }
                     if let Some(bounds) = this.bounds {
                         let palette = this.palette(cx);
+                        let placeholder = this.placeholder(cx);
                         let index = this
-                            .line(bounds, palette, window)
+                            .line(bounds, palette, placeholder, window)
                             .index_at_x(event.position.x);
                         this.buffer.unmark();
                         this.buffer.move_caret(index, event.modifiers.shift);
@@ -561,7 +620,11 @@ impl EntityInputHandler for TagInput {
         cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let palette = self.palette(cx);
-        Some(self.line(bounds, palette, window).range_bounds(range))
+        let placeholder = self.placeholder(cx);
+        Some(
+            self.line(bounds, palette, placeholder, window)
+                .range_bounds(range),
+        )
     }
 
     fn character_index_for_point(
@@ -572,9 +635,11 @@ impl EntityInputHandler for TagInput {
     ) -> Option<usize> {
         let bounds = self.bounds?;
         let palette = self.palette(cx);
-        bounds
-            .contains(&position)
-            .then(|| self.line(bounds, palette, window).index_at_x(position.x))
+        let placeholder = self.placeholder(cx);
+        bounds.contains(&position).then(|| {
+            self.line(bounds, palette, placeholder, window)
+                .index_at_x(position.x)
+        })
     }
 }
 
@@ -709,5 +774,199 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn empty_tags_row_renders_muted_localized_placeholder_aligned_with_dates() {
+        const DOC: &str = "doc-sync";
+        for (theme, lang) in [
+            (ThemeMode::Light, "en"),
+            (ThemeMode::Dark, "en"),
+            (ThemeMode::Light, "zh-Hans"),
+            (ThemeMode::Dark, "ja"),
+            (ThemeMode::Light, "de"),
+        ] {
+            let copy = crate::i18n::page_header(lang);
+            let palette = crate::palette_for(theme);
+            for in_dialog in [false, true] {
+                let mut state = DesktopAppState::seed_showcase(theme, "2026-12-02");
+                state.display_language = lang.into();
+                state.open_doc_in_active_pane(DOC);
+                state.store.docs.get_mut(DOC).unwrap().meta.tags.clear();
+                state.inspector_tab = (!in_dialog).then_some(DocInspectorTab::Info);
+                let (_, app, handle, window) = open_test_shell(state, 1280, 800);
+                window.request_frame();
+
+                let click_id = |id: &str| {
+                    let bounds = app.update(|cx| {
+                        handle
+                            .update(cx, |_, win, _| win.frame_snapshot().elements[id].bounds)
+                            .expect("desktop view")
+                    });
+                    window.simulate_click(point(
+                        px(bounds.x + bounds.width * 0.5),
+                        px(bounds.y + bounds.height * 0.5),
+                    ));
+                    window.request_frame();
+                };
+
+                let prefix = if in_dialog {
+                    click_id("desktop.topbar.more");
+                    click_id("desktop.header.menu.doc_info");
+                    "desktop.header.info"
+                } else {
+                    "desktop.inspector"
+                };
+
+                let (tag_bounds, tag_text, created_bounds, updated_bounds, glyph_color, image) =
+                    app.update(|cx| {
+                        handle
+                            .update(cx, |_, win, _| {
+                                let snap = win.frame_snapshot();
+                                let tag = &snap.elements[&format!("{prefix}.tag.add")];
+                                let created =
+                                    snap.elements[&format!("{prefix}.value.createdAt")].bounds;
+                                let updated =
+                                    snap.elements[&format!("{prefix}.value.updatedAt")].bounds;
+                                let glyph_color = win
+                                    .rendered_scene()
+                                    .monochrome_sprites
+                                    .iter()
+                                    .rev()
+                                    .find(|sprite| {
+                                        let c = sprite.bounds.center();
+                                        c.x.0 >= tag.bounds.x
+                                            && c.x.0 <= tag.bounds.right()
+                                            && c.y.0 >= tag.bounds.y
+                                            && c.y.0 <= tag.bounds.bottom()
+                                    })
+                                    .map(|sprite| sprite.color);
+                                let image = win.render_to_image().expect("properties frame");
+                                (
+                                    tag.bounds,
+                                    tag.text.clone(),
+                                    created,
+                                    updated,
+                                    glyph_color,
+                                    image,
+                                )
+                            })
+                            .expect("desktop view")
+                    });
+
+                assert_eq!(
+                    tag_text.as_deref(),
+                    Some(copy.empty),
+                    "{theme:?} {lang} {prefix}: empty tags label"
+                );
+                assert!(
+                    (tag_bounds.x - created_bounds.x).abs() <= 0.5
+                        && (tag_bounds.x - updated_bounds.x).abs() <= 0.5,
+                    "{theme:?} {lang} {prefix}: tag={tag_bounds:?} must align with created={created_bounds:?} and updated={updated_bounds:?}"
+                );
+                if !in_dialog {
+                    assert_eq!(
+                        glyph_color,
+                        Some(palette.text_muted),
+                        "{theme:?} {lang} {prefix}: empty tags placeholder must use text_muted"
+                    );
+                }
+
+                // Verify rendered glyph ink left alignment and muted contrast against Created.
+                let is_dark = matches!(theme, ThemeMode::Dark);
+                let bg = *image.get_pixel(
+                    (tag_bounds.right().floor() as u32).saturating_sub(2),
+                    (tag_bounds.y + tag_bounds.height * 0.5).round() as u32,
+                );
+                let sample_ink = |bounds: ui::SnapshotRect| {
+                    let (x0, y0, x1, y1) = (
+                        bounds.x.ceil() as u32 + 1,
+                        bounds.y.ceil() as u32 + 1,
+                        bounds.right().floor() as u32 - 1,
+                        bounds.bottom().floor() as u32 - 1,
+                    );
+                    let mut min_x = u32::MAX;
+                    let mut peak_luma = if is_dark { 0u8 } else { 255u8 };
+                    for y in y0..y1 {
+                        for x in x0..x1 {
+                            let p = image.get_pixel(x, y);
+                            let diff = p[0]
+                                .abs_diff(bg[0])
+                                .max(p[1].abs_diff(bg[1]))
+                                .max(p[2].abs_diff(bg[2]));
+                            if diff >= 24 {
+                                min_x = min_x.min(x);
+                                let luma = p[0];
+                                peak_luma = if is_dark {
+                                    peak_luma.max(luma)
+                                } else {
+                                    peak_luma.min(luma)
+                                };
+                            }
+                        }
+                    }
+                    (min_x, peak_luma)
+                };
+                let (tag_ink_x, tag_peak) = sample_ink(tag_bounds);
+                let (created_ink_x, created_peak) = sample_ink(created_bounds);
+                assert!(
+                    tag_ink_x != u32::MAX && created_ink_x != u32::MAX,
+                    "{theme:?} {lang} {prefix}: missing rendered ink (tag={tag_ink_x}, created={created_ink_x})"
+                );
+                assert!(
+                    tag_ink_x.abs_diff(created_ink_x) <= 2,
+                    "{theme:?} {lang} {prefix}: rendered ink x tag={tag_ink_x} vs created={created_ink_x}"
+                );
+                if is_dark {
+                    assert!(
+                        tag_peak + 15 < created_peak,
+                        "{theme:?} {lang} {prefix}: dark empty tag ink {tag_peak} must be dimmer than primary {created_peak}"
+                    );
+                } else {
+                    assert!(
+                        tag_peak > created_peak + 15,
+                        "{theme:?} {lang} {prefix}: light empty tag ink {tag_peak} must be lighter than primary {created_peak}"
+                    );
+                }
+
+                // Clicking the empty placeholder opens the localized tag search field.
+                click_id(&format!("{prefix}.tag.add"));
+                let input_text = app.update(|cx| {
+                    handle
+                        .update(cx, |_, win, _| {
+                            win.frame_snapshot().elements[&format!("{prefix}.tag.input")]
+                                .text
+                                .clone()
+                        })
+                        .expect("desktop view")
+                });
+                assert_eq!(
+                    input_text.as_deref(),
+                    Some(copy.search_or_create_tag),
+                    "{theme:?} {lang} {prefix}: tag search placeholder"
+                );
+            }
+        }
+
+        // Attached tags keep the localized add pill instead of showing Empty next to tags.
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        state.display_language = "zh-Hans".into();
+        state.open_doc_in_active_pane(DOC);
+        state.inspector_tab = Some(DocInspectorTab::Info);
+        let (_, app, handle, window) = open_test_shell(state, 1280, 800);
+        window.request_frame();
+        let text = app.update(|cx| {
+            handle
+                .update(cx, |_, win, _| {
+                    win.frame_snapshot().elements["desktop.inspector.tag.add"]
+                        .text
+                        .clone()
+                })
+                .expect("desktop view")
+        });
+        assert_eq!(
+            text.as_deref(),
+            Some(crate::i18n::page_header("zh-Hans").add_tag_pill)
+        );
     }
 }

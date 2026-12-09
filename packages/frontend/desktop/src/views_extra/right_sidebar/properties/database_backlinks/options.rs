@@ -459,21 +459,57 @@ impl Panel<'_> {
             let write = self.write(row, &column.id);
             let sections = self.sections.clone();
             let id = option.id.clone();
-            let (control, stop) = self.control(&format!("{base}.delete"), Some(icons::DELETE));
-            activate(
-                control
-                    .text_color(palette.danger)
-                    .child(div().child("Delete")),
-                stop,
-                move |_, app| {
-                    if write(DatabaseCellEdit::DeleteOption(id.clone()), app) {
-                        sections.update(app, |state, cx| {
-                            state.option_menu = None;
-                            cx.notify();
-                        });
-                    }
-                },
+            let delete_id = format!("{base}.delete");
+            let stop = self.focus_stop(&delete_id);
+            let focused = stop.handle.is_focused(self.window);
+            let snapshot = ui::snap_id!(
+                "{}.database.{delete_id}",
+                self.properties.location.snapshot_prefix()
+            );
+            let group = ui::SharedString::from(format!("database-option-delete.{base}"));
+            let delete_label = crate::i18n::workbench(
+                &self.properties.shell.read(self.app).state.display_language,
             )
+            .delete;
+            let control = div()
+                .id(self.properties.database_key(self.target, &delete_id))
+                .group(group.clone())
+                .snapshot(snapshot, None)
+                .snapshot_focused(focused)
+                .track_focus(&stop.handle)
+                .tab_stop(true)
+                .relative()
+                .flex()
+                .flex_shrink(0.0)
+                .items_center()
+                .gap(px(6.0))
+                .min_h(px(28.0))
+                .px(px(8.0))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(if focused {
+                    palette.accent
+                } else {
+                    ui::transparent_black()
+                })
+                .text_size(px(13.0))
+                .text_color(palette.text_primary)
+                .cursor_pointer()
+                .hover(move |style| style.bg(palette.danger_soft).text_color(palette.danger))
+                .child(stop.measure())
+                .child(
+                    icon(icons::DELETE, palette.text_muted)
+                        .group_hover(group, move |style| style.text_color(palette.danger)),
+                )
+                .child(div().child(delete_label));
+            activate(control, stop, move |_, app| {
+                if write(DatabaseCellEdit::DeleteOption(id.clone()), app) {
+                    sections.update(app, |state, cx| {
+                        state.option_menu = None;
+                        cx.notify();
+                    });
+                }
+            })
         };
         div()
             .flex()
@@ -728,6 +764,147 @@ mod tests {
                     save_evidence(&app, handle, &format!("after-picker-{tag}-{theme_tag}.png"));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn option_delete_menu_item_turns_danger_only_on_hover() {
+        use ui::{MouseMoveEvent, PlatformInput};
+
+        let key = "doc-arch/db-picker-test/row-sync";
+        let is_red_ink = |px: &image::Rgba<u8>| {
+            px[0] > px[1].saturating_add(25) && px[0] > px[2].saturating_add(25)
+        };
+        let hsla_rgb = |color: ui::Hsla| {
+            let rgba: ui::Rgba = color.into();
+            [
+                (rgba.r * 255.0).round() as u8,
+                (rgba.g * 255.0).round() as u8,
+                (rgba.b * 255.0).round() as u8,
+            ]
+        };
+        let near_rgb = |px: &image::Rgba<u8>, target: [u8; 3]| {
+            px[0].abs_diff(target[0]) <= 2
+                && px[1].abs_diff(target[1]) <= 2
+                && px[2].abs_diff(target[2]) <= 2
+        };
+
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            let palette = crate::palette_for(theme);
+            let danger_soft_rgb = hsla_rgb(palette.danger_soft);
+            let state = state_with_select_backlink(theme);
+            let (_, app, handle, window) = open_test_shell(state, 1280, 800);
+            window.request_frame();
+
+            let click_id = |id: &str| {
+                let bounds = app.update(|cx| {
+                    handle
+                        .update(cx, |_, win, _| win.frame_snapshot().elements[id].bounds)
+                        .expect("view")
+                });
+                window.simulate_click(point(
+                    px(bounds.x + bounds.width * 0.5),
+                    px(bounds.y + bounds.height * 0.5),
+                ));
+                window.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(0.0), px(0.0)),
+                    ..Default::default()
+                }));
+                window.request_frame();
+            };
+
+            click_id(&format!("desktop.inspector.database.{key}"));
+            click_id(&format!(
+                "desktop.inspector.database.{key}.cell.col-status.value"
+            ));
+            click_id(&format!(
+                "desktop.inspector.database.{key}.cell.col-status.option.opt-todo.more"
+            ));
+            let delete_id =
+                format!("desktop.inspector.database.{key}.cell.col-status.option.opt-todo.delete");
+
+            let inspect = || {
+                app.update(|cx| {
+                    handle
+                        .update(cx, |_, win, _| {
+                            let bounds = win.frame_snapshot().elements[&delete_id].bounds;
+                            let scene = win.rendered_scene();
+                            let inside = |x: f32, y: f32| {
+                                x >= bounds.x
+                                    && x <= bounds.right()
+                                    && y >= bounds.y
+                                    && y <= bounds.bottom()
+                            };
+                            let icon_color = scene
+                                .monochrome_sprites
+                                .iter()
+                                .rev()
+                                .find(|sprite| {
+                                    let c = sprite.bounds.center();
+                                    (sprite.bounds.size.width.0 - 16.0).abs() <= 0.5
+                                        && inside(c.x.0, c.y.0)
+                                })
+                                .expect("delete icon")
+                                .color;
+                            let has_soft_quad = scene.quads.iter().any(|quad| {
+                                let c = quad.bounds.center();
+                                inside(c.x.0, c.y.0)
+                                    && quad.background == palette.danger_soft.into()
+                            });
+                            let image = win.render_to_image().expect("option editor frame");
+                            (bounds, icon_color, has_soft_quad, image)
+                        })
+                        .expect("view")
+                })
+            };
+
+            let (bounds, rest_icon, rest_soft_quad, rest_img) = inspect();
+            assert_eq!(rest_icon, palette.text_muted, "{theme:?} rest icon");
+            assert!(!rest_soft_quad, "{theme:?} rest soft quad");
+            let (x0, y0, x1, y1) = (
+                bounds.x.ceil() as u32 + 1,
+                bounds.y.ceil() as u32 + 1,
+                bounds.right().floor() as u32 - 1,
+                bounds.bottom().floor() as u32 - 1,
+            );
+            let rest_red = (y0..y1)
+                .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+                .filter(|&(x, y)| is_red_ink(rest_img.get_pixel(x, y)))
+                .count();
+            assert_eq!(rest_red, 0, "{theme:?} resting delete must have 0 red");
+
+            window.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(
+                    px(bounds.x + bounds.width * 0.5),
+                    px(bounds.y + bounds.height * 0.5),
+                ),
+                ..Default::default()
+            }));
+            window.request_frame();
+
+            let (_, hover_icon, hover_soft_quad, hover_img) = inspect();
+            assert_eq!(hover_icon, palette.danger, "{theme:?} hover icon");
+            assert!(hover_soft_quad, "{theme:?} hover soft quad");
+            let icon_split_x = (bounds.x + 26.0).round() as u32;
+            let (mut icon_red, mut label_red, mut soft_bg) = (0usize, 0usize, 0usize);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let pixel = hover_img.get_pixel(x, y);
+                    if near_rgb(pixel, danger_soft_rgb) {
+                        soft_bg += 1;
+                    }
+                    if is_red_ink(pixel) {
+                        if x < icon_split_x {
+                            icon_red += 1;
+                        } else {
+                            label_red += 1;
+                        }
+                    }
+                }
+            }
+            assert!(soft_bg > 50, "{theme:?} hover danger_soft fill");
+            assert!(icon_red > 5, "{theme:?} hover red icon");
+            assert!(label_red > 5, "{theme:?} hover red label");
         }
     }
 }

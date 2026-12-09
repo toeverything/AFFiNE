@@ -1,7 +1,9 @@
 mod cloud;
+mod import_dialog;
 mod shell;
 
 pub(crate) use cloud::cloud_dialog;
+pub(crate) use import_dialog::import_dialog;
 pub(crate) use shell::{property_weekdays, shell_surfaces};
 
 use super::{Locale, LocaleCache, compact_pool, compact_strings};
@@ -335,170 +337,6 @@ fn notification_popover_pool(locale: Locale) -> Option<&'static str> {
 }
 
 compact_strings! {
-    pub(crate) struct ImportDialogStrings {
-        pub(crate) title: str,
-        pub(crate) markdown: str,
-        pub(crate) html: str,
-        pub(crate) snapshot: str,
-    }
-}
-
-pub(crate) fn import_dialog(language: &str) -> &'static ImportDialogStrings {
-    static TABLES: LocaleCache<ImportDialogStrings> = LocaleCache::new();
-    TABLES.get(
-        Locale::parse(language),
-        &IMPORT_DIALOG_EN,
-        import_dialog_pool,
-        ImportDialogStrings::decode,
-    )
-}
-
-static IMPORT_DIALOG_EN: ImportDialogStrings = ImportDialogStrings {
-    title: "Import",
-    markdown: "Markdown files (.md)",
-    html: "HTML",
-    snapshot: "Snapshot",
-};
-
-fn import_dialog_pool(locale: Locale) -> Option<&'static str> {
-    Some(match locale {
-        Locale::En => return None,
-        Locale::ZhHans => compact_pool!(ImportDialogStrings {
-            title: "导入",
-            markdown: "Markdown 文件 (.md)",
-            html: "HTML",
-            snapshot: "快照",
-        }),
-        Locale::ZhHant => compact_pool!(ImportDialogStrings {
-            title: "匯入",
-            markdown: "Markdown 文件 (.md)",
-            html: "HTML 檔案",
-            snapshot: "快照",
-        }),
-        Locale::Ja => compact_pool!(ImportDialogStrings {
-            title: "インポート",
-            markdown: "Markdown ファイル (.md)",
-            html: "HTML",
-            snapshot: "スナップショット",
-        }),
-        Locale::Ko => compact_pool!(ImportDialogStrings {
-            title: "가져오기",
-            markdown: "Markdown 파일 (.md)",
-            html: "HTML",
-            snapshot: "스냅샷",
-        }),
-        Locale::De => compact_pool!(ImportDialogStrings {
-            title: "Importieren",
-            markdown: "Markdown-Dateien (.md)",
-            html: "HTML",
-            snapshot: "Snapshot",
-        }),
-        Locale::Fr => compact_pool!(ImportDialogStrings {
-            title: "Importer",
-            markdown: "Fichiers Markdown (.md)",
-            html: "HTML",
-            snapshot: "Snapshot",
-        }),
-        Locale::Es => compact_pool!(ImportDialogStrings {
-            title: "Importar",
-            markdown: "Archivos Markdown (.md)",
-            html: "HTML",
-            snapshot: "Instantánea",
-        }),
-        Locale::PtBr => compact_pool!(ImportDialogStrings {
-            title: "Importar",
-            markdown: "Arquivos Markdown (.md)",
-            html: "HTML",
-            snapshot: "Snapshot",
-        }),
-        Locale::Ru => compact_pool!(ImportDialogStrings {
-            title: "Импортировать",
-            markdown: "Файлы Markdown (.md)",
-            html: "HTML",
-            snapshot: "Снимок",
-        }),
-        Locale::Pl => compact_pool!(ImportDialogStrings {
-            title: "Importuj",
-            markdown: "Pliki Markdown (.md)",
-            html: "HTML",
-            snapshot: "Migawka",
-        }),
-        Locale::Uk => compact_pool!(ImportDialogStrings {
-            title: "Імпортувати",
-            markdown: "Markdown файли (.md)",
-            html: "HTML",
-            snapshot: "Знімок",
-        }),
-        Locale::It => compact_pool!(ImportDialogStrings {
-            title: "importa",
-            markdown: "File Markdown (.md)",
-            html: "HTML",
-            snapshot: "Istantanea",
-        }),
-        Locale::Ca => compact_pool!(ImportDialogStrings {
-            title: "Importa",
-            markdown: "Fitxers Markdown (.md)",
-            html: "HTML",
-            snapshot: "Instantània",
-        }),
-        Locale::Da => compact_pool!(ImportDialogStrings {
-            title: "Importer",
-            markdown: "Markdown files (.md)",
-            html: "HTML",
-            snapshot: "Snapshot",
-        }),
-        Locale::NbNo => compact_pool!(ImportDialogStrings {
-            title: "Importéring",
-            markdown: "Markdown-filer (.md)",
-            html: "HTML",
-            snapshot: "Øyeblikksbilde",
-        }),
-        Locale::SvSe => compact_pool!(ImportDialogStrings {
-            title: "Importera",
-            markdown: "Markdown-filer (.md)",
-            html: "HTML",
-            snapshot: "Ögonblicksbild",
-        }),
-        Locale::Ar => compact_pool!(ImportDialogStrings {
-            title: "استيراد",
-            markdown: "ملفات Markdown (.md)",
-            html: "لغة ترميز النص التشعبي",
-            snapshot: "لقطة",
-        }),
-        Locale::Fa => compact_pool!(ImportDialogStrings {
-            title: "وارد کردن",
-            markdown: "فایل‌های Markdown (.md)",
-            html: "HTML",
-            snapshot: "عکس فوری",
-        }),
-        Locale::Tr => compact_pool!(ImportDialogStrings {
-            title: "İçe aktar",
-            markdown: "Markdown dosyaları (.md)",
-            html: "HTML",
-            snapshot: "Anlık Görüntü",
-        }),
-        Locale::Hi => compact_pool!(ImportDialogStrings {
-            title: "Import",
-            markdown: "Markdown files (.md)",
-            html: "HTML",
-            snapshot: "Snapshot",
-        }),
-        Locale::Kk => compact_pool!(ImportDialogStrings {
-            title: "Импортта",
-            markdown: "Markdown файлдары (.md)",
-            html: "HTML",
-            snapshot: "Снапшот",
-        }),
-        Locale::Ur => compact_pool!(ImportDialogStrings {
-            title: "درآمد کریں۔",
-            markdown: "مارک ڈاؤن فائلز (.md)",
-            html: "ایچ ٹی ایم ایل",
-            snapshot: "سنیپ شاٹ",
-        }),
-    })
-}
-
-compact_strings! {
     pub(crate) struct HistoryTimelineStrings {
         pub(crate) title: str,
         pub(crate) back: str,
@@ -657,13 +495,6 @@ mod tests {
             notification_popover_pool,
             NotificationPopoverStrings::decode,
             |locale| notification_popover(locale_code(locale)),
-            &[],
-        );
-        assert_pools(
-            ImportDialogStrings::named_texts,
-            import_dialog_pool,
-            ImportDialogStrings::decode,
-            |locale| import_dialog(locale_code(locale)),
             &[],
         );
         assert_pools(

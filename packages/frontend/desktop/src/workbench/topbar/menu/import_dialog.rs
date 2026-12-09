@@ -8,7 +8,6 @@ use ui_tokens::icons;
 
 use crate::{
     DesktopFlexExt,
-    i18n::Locale,
     import_export::{ImportFormat, SourceFile, choose_files, show_error},
     sidebar::close_drawer,
 };
@@ -194,7 +193,6 @@ struct ImportOption {
 fn import_options(language: &str) -> [ImportOption; 5] {
     let copy = crate::i18n::import_dialog(language);
     let archives = crate::i18n::shell_surfaces(language);
-    let [zip_help, html_help, notion_help, snapshot_help] = import_help(Locale::parse(language));
     [
         ImportOption {
             format: ImportFormat::Markdown,
@@ -208,28 +206,28 @@ fn import_options(language: &str) -> [ImportOption; 5] {
             id: "desktop.header.import.markdown_zip",
             label: archives.markdown_zip,
             icon: icons::ZIP,
-            help: Some(zip_help),
+            help: Some(copy.markdown_zip_help),
         },
         ImportOption {
             format: ImportFormat::Html,
             id: "desktop.header.import.html",
             label: copy.html,
             icon: icons::EXPORT_TO_HTML,
-            help: Some(html_help),
+            help: Some(copy.html_help),
         },
         ImportOption {
             format: ImportFormat::Snapshot,
             id: "desktop.header.import.notion",
             label: archives.notion,
             icon: icons::NOTION,
-            help: Some(notion_help),
+            help: Some(copy.notion_help),
         },
         ImportOption {
             format: ImportFormat::Snapshot,
             id: "desktop.header.import.snapshot",
             label: copy.snapshot,
             icon: icons::PAGE,
-            help: Some(snapshot_help),
+            help: Some(copy.snapshot_help),
         },
     ]
 }
@@ -352,149 +350,6 @@ pub(super) fn complete_import(
             window,
             cx,
         );
-    }
-}
-
-fn import_help(locale: Locale) -> [&'static str; 4] {
-    match locale {
-        Locale::En => [
-            "Please upload a markdown zip file with attachments, experimental function, there may be data loss.",
-            "This is an experimental feature that is not perfect and may cause your data to be missing after import.",
-            "Import your Notion data. Supported import formats: HTML with subpages.",
-            "Import your AFFiNE workspace and page snapshot file.",
-        ],
-        Locale::ZhHans => [
-            "请上传带有附件的 Markdown 压缩包，这是一个实验性功能，可能不完全完美，导入后可能会导致数据丢失。",
-            "这是一个实验性功能，可能不完全完美，导入后可能会导致数据丢失。",
-            "导入您的 Notion 数据。支持导入格式：HTML 带子页面。",
-            "导入您的 AFFiNE 工作区和页面快照文件。",
-        ],
-        Locale::ZhHant => [
-            "請上傳帶有附件的 Markdown 壓縮包，這是一個實驗性功能，可能不完全完美，匯入後可能會導致資料丟失。",
-            "這是一個實驗性功能，可能不完全完美，匯入後可能會導致資料丟失。",
-            "匯入您的 Notion 資料。支援匯入格式：HTML 帶子頁面。",
-            "匯入您的 AFFiNE 工作區和頁面快照文件。",
-        ],
-        Locale::Ja => [
-            "添付ファイル付きのMarkdown zipファイルをアップロードしてください。この機能は実験的で、データが失われる可能性があります。",
-            "これは実験的な機能であり、完全ではないため、インポート後にデータが失われる可能性があります。",
-            "Notion のデータをインポートします。サポートされているインポート形式：サブページ付き HTML。",
-            "AFFiNEワークスペースとページスナップショットファイルをインポート。",
-        ],
-        Locale::Ko => [
-            "첨부 파일이 포함된 markdown zip 파일을 업로드하세요. 실험적 기능이므로 데이터 손실이 있을 수 있습니다.",
-            "이것은 완벽하지 않은 실험적 기능이며 가져온 후 데이터가 누락될 수 있습니다.",
-            "Notion 데이터를 가져옵니다. 지원되는 가져오기 형식: 하위 페이지가 포함된 HTML.",
-            "AFFiNE 워크스페이스 및 페이지 스냅샷 파일을 가져옵니다.",
-        ],
-        Locale::De => [
-            "Bitte lade eine Markdown-ZIP-Datei mit Anhängen hoch. Experimentelle Funktion, es kann zu Datenverlust kommen.",
-            "Dies ist eine experimentelle Funktion, die nicht perfekt ist und dazu führen kann, dass deine Daten nach dem Import fehlen.",
-            "Importiere deine Notion-Daten. Unterstützte Importformate: HTML mit Unterseiten.",
-            "Importiere deine AFFiNE-Workspace- und Seiten-Snapshot-Datei.",
-        ],
-        Locale::Fr => [
-            "Veuillez télécharger un fichier zip markdown avec des pièces jointes, fonction expérimentale, il peut y avoir une perte de données.",
-            "Il s'agit d'une fonctionnalité expérimentale qui n'est pas parfaite et peut entraîner la perte de vos données après l'importation.",
-            "Importez vos données Notion. Formats d'importation pris en charge : HTML avec sous-pages.",
-            "Importer votre espace de travail AFFiNE et votre fichier d'instantané de page.",
-        ],
-        Locale::Es => [
-            "Por favor, cargue un archivo zip de markdown con archivos adjuntos, función experimental, puede haber pérdida de datos.",
-            "Esta es una función experimental que no es perfecta y puede provocar que sus datos se pierdan después de la importación.",
-            "Importa tus datos de Notion. Formatos de importación compatibles: HTML con subpáginas.",
-            "Importar su espacio de trabajo AFFiNE y archivo de instantánea de la página.",
-        ],
-        Locale::PtBr => [
-            "Por favor, faça upload de um arquivo zip markdown com anexos, função experimental, pode haver perda de dados.",
-            "Este é um recurso experimental que não é perfeito e pode fazer com que seus dados desapareçam após a importação.",
-            "Importe seus dados do Notion. Formatos de importação suportados: HTML com subpáginas.",
-            "Importe seu espaço de trabalho AFFiNE e o arquivo de snapshot da página.",
-        ],
-        Locale::Ru => [
-            "Пожалуйста, загрузите zip-файл markdown c вложениями, это экспериментальная функция, возможна потеря данных.",
-            "Это экспериментальная функция, которая не является совершенной и может привести к потере данных после импорта.",
-            "Импортируйте ваши данные из Notion. Поддерживаемые форматы импорта: HTML с подстраницами.",
-            "Импортируйте ваш AFFiNE рабочее пространство и файл снимка страницы.",
-        ],
-        Locale::Pl => [
-            "Prześlij plik zip z markdown z załącznikami, funkcja eksperymentalna, mogą wystąpić utraty danych.",
-            "To funkcja eksperymentalna, która nie jest doskonała i może spowodować brak danych po imporcie.",
-            "Importuj swoje dane z Notion. Obsługiwane formaty importu: HTML z podstronami.",
-            "Importuj swój plik roboczy i zrzut strony AFFiNE.",
-        ],
-        Locale::Uk => [
-            "Будь ласка, завантажте zip-файл markdown з вкладеннями, експериментальна функція, можлива втрата даних.",
-            "Це експериментальна функція, яка не є досконалою і може призвести до втрати даних після імпорту.",
-            "Імпортуйте ваші дані з Notion. Підтримувані формати імпорту: HTML з підсторінками.",
-            "Імпортуйте ваш AFFiNE робочий простір і файл зі знімком сторінки.",
-        ],
-        Locale::It => [
-            "Per favore carica un file zip di markdown con allegati, funzionalità sperimentale, potrebbero esserci perdite di dati.",
-            "Questa è una funzionalità sperimentale che non è perfetta e potrebbe causare la perdita di dati dopo l'importazione.",
-            "Importa i tuoi dati di Notion. Formati di importazione supportati: HTML con sottopagine.",
-            "Importa il tuo spazio di lavoro AFFiNE e il file snapshot della pagina.",
-        ],
-        Locale::Ca => [
-            "Si us plau, carregueu un fitxer zip de markdown amb fitxers adjunts, funció experimental, pot haver-hi pèrdua de dades.",
-            "Aquesta és una funció experimental que no és perfecta i pot provocar que les vostres dades es perdin després de la importació.",
-            "Importa les teves dades de Notion. Formats d'importació compatibles: HTML amb subpàgines.",
-            "Importa el teu espai de treball AFFiNE i fitxer d'instantània de la pàgina.",
-        ],
-        Locale::Da => [
-            "Please upload a markdown zip file with attachments, experimental function, there may be data loss.",
-            "This is an experimental feature that is not perfect and may cause your data to be missing after import.",
-            "Import your Notion data. Supported import formats: HTML with subpages.",
-            "Import your AFFiNE workspace and page snapshot file.",
-        ],
-        Locale::NbNo => [
-            "Please upload a markdown zip file with attachments, experimental function, there may be data loss.",
-            "This is an experimental feature that is not perfect and may cause your data to be missing after import.",
-            "Import your Notion data. Supported import formats: HTML with subpages.",
-            "Import your AFFiNE workspace and page snapshot file.",
-        ],
-        Locale::SvSe => [
-            "Vänligen ladda upp en markdown-zip-fil med bilagor, experimentell funktion, det kan uppstå dataförlust.",
-            "Detta är en experimentell funktion som inte är perfekt och kan orsaka att dina data saknas efter import.",
-            "Importera dina Notion-data. Stödda importformat: HTML med undersidor.",
-            "Importera din AFFiNE-arbetsyta och sidanm instantbildfil.",
-        ],
-        Locale::Ar => [
-            "يرجى تحميل ملف مضغوط بصيغة Markdown يحتوي على المرفقات، وظيفة تجريبية قد يحدث فقدان للبيانات.",
-            "هذه ميزة تجريبية قد لا تكون مثالية وقد تتسبب في فقدان بياناتك بعد الاستيراد.",
-            "استيراد بيانات Notion الخاصة بك. تنسيقات الاستيراد المدعومة: HTML مع الصفحات الفرعية.",
-            "استيراد مساحة العمل AFFiNE وملف لقطة الصفحة.",
-        ],
-        Locale::Fa => [
-            "لطفاً یک فایل zip markdown با پیوست‌ها بارگذاری کنید، این یک عملکرد آزمایشی است و ممکن است باعث از دست رفتن داده‌ها شود.",
-            "این یک ویژگی آزمایشی است که کامل نیست و ممکن است باعث از دست رفتن داده‌های شما پس از وارد کردن شود.",
-            "داده‌های Notion خود را وارد کنید. فرمت‌های واردات پشتیبانی شده: HTML با زیرصفحات.",
-            "فضای کاری و فایل اسنپ شات صفحه AFFiNE خود را وارد کنید.",
-        ],
-        Locale::Tr => [
-            "Lütfen ekleri olan, deneysel işlevli bir Markdown zip dosyası yükleyin, veri kaybı olabilir.",
-            "Bu mükemmel olmayan deneysel bir özelliktir ve verilerinizin içe aktarma sonrasında kaybolmasına neden olabilir.",
-            "Notion verilerinizi içe aktarın. Desteklenen içe aktarma formatları: Alt sayfalı HTML.",
-            "AFFiNE çalışma alanınızı ve sayfa anlık görüntü dosyanızı içe aktarın.",
-        ],
-        Locale::Hi => [
-            "Please upload a markdown zip file with attachments, experimental function, there may be data loss.",
-            "This is an experimental feature that is not perfect and may cause your data to be missing after import.",
-            "Import your Notion data. Supported import formats: HTML with subpages.",
-            "Import your AFFiNE workspace and page snapshot file.",
-        ],
-        Locale::Kk => [
-            "Тіркемелері бар markdown zip-файлын жүкте, бұл тәжірибелік функция, деректер жоғалуы мүмкін.",
-            "Бұл тәжірибелік функция болғандықтан мінсіз емес және импорттаудан кейін деректеріңнің жоғалуына әкелуі мүмкін.",
-            "Notion деректерін импортта. Қолдау көрсетілетін пішім: ішкі беттері бар HTML.",
-            "AFFiNE жұмыс кеңістігін және бет снапшотының файлын импортта.",
-        ],
-        Locale::Ur => [
-            "براہ کرم منسلکات، تجرباتی فنکشن کے ساتھ مارک ڈاؤن زپ فائل اپ لوڈ کریں، ڈیٹا کا نقصان ہو سکتا ہے۔",
-            "یہ ایک تجرباتی خصوصیت ہے جو کامل نہیں ہے اور اس کی وجہ سے درآمد کے بعد آپ کا ڈیٹا غائب ہو سکتا ہے۔",
-            "اپنا تصور ڈیٹا درآمد کریں۔ معاون درآمدی فارمیٹس: ذیلی صفحات کے ساتھ HTML۔",
-            "اپنی AFFiNE ورک اسپیس اور صفحہ اسنیپ شاٹ فائل درآمد کریں۔",
-        ],
     }
 }
 

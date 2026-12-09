@@ -19,6 +19,10 @@ compact_strings! {
         pub tag_error: str,
         pub sign_out_desc: str,
         pub outline_empty: str,
+        pub joined_workspace: str,
+        pub local_workspace: str,
+        pub team_workspace: str,
+        pub self_hosted_server: str,
     }
 }
 
@@ -50,6 +54,10 @@ static EN: ShellSurfaceStrings = ShellSurfaceStrings {
     tag_error: "Could not update tags.",
     sign_out_desc: "Securely sign out of your account.",
     outline_empty: "Use headings to create a table of contents.",
+    joined_workspace: "Joined Workspace",
+    local_workspace: "Local",
+    team_workspace: "Team Workspace",
+    self_hosted_server: "Self-Hosted Server",
 };
 
 fn pool(locale: Locale) -> Option<&'static str> {
@@ -73,6 +81,10 @@ fn pool(locale: Locale) -> Option<&'static str> {
             tag_error: "无法更新标签。",
             sign_out_desc: "安全登出账户",
             outline_empty: "使用标题创建目录。",
+            joined_workspace: "加入的工作区",
+            local_workspace: "本地",
+            team_workspace: "团队空间",
+            self_hosted_server: "自托管服务器",
         }),
         Locale::ZhHant => compact_pool!(ShellSurfaceStrings {
             import_failed: "匯入失敗",
@@ -92,6 +104,10 @@ fn pool(locale: Locale) -> Option<&'static str> {
             tag_error: "無法更新標籤。",
             sign_out_desc: "安全登出您的帳號。",
             outline_empty: "使用標題建立目錄。",
+            joined_workspace: "加入的工作區",
+            local_workspace: "本機",
+            team_workspace: "團隊工作區",
+            self_hosted_server: "自托管伺服器",
         }),
         Locale::Ja => compact_pool!(ShellSurfaceStrings {
             import_failed: "インポート失敗",
@@ -111,6 +127,10 @@ fn pool(locale: Locale) -> Option<&'static str> {
             tag_error: "タグを更新できませんでした。",
             sign_out_desc: "アカウントから安全にサインアウトします。",
             outline_empty: "見出しを使って目次を作成します。",
+            joined_workspace: "ワークスペースに参加",
+            local_workspace: "ローカル",
+            team_workspace: "チームワークスペース",
+            self_hosted_server: "セルフホスト型サーバー",
         }),
         Locale::Ko => compact_pool!(ShellSurfaceStrings {
             import_failed: "가져오기 실패",
@@ -130,6 +150,10 @@ fn pool(locale: Locale) -> Option<&'static str> {
             tag_error: "태그를 업데이트하지 못했습니다.",
             sign_out_desc: "계정에서 안전하게 로그아웃하세요.",
             outline_empty: "제목을 사용하여 목차를 만드세요.",
+            joined_workspace: "가입한 워크스페이스",
+            local_workspace: "로컬",
+            team_workspace: "팀 워크스페이스",
+            self_hosted_server: "Self-Hosted 서버",
         }),
         Locale::De => compact_pool!(ShellSurfaceStrings {
             import_failed: "Importfehler",
@@ -149,6 +173,10 @@ fn pool(locale: Locale) -> Option<&'static str> {
             tag_error: "Tags konnten nicht aktualisiert werden.",
             sign_out_desc: "Sicher von deinem Konto abmelden.",
             outline_empty: "Verwende Überschriften, um ein Inhaltsverzeichnis zu erstellen.",
+            joined_workspace: "Workspace beigetreten",
+            local_workspace: "Lokal",
+            team_workspace: "Team-Workspace",
+            self_hosted_server: "Selbst gehosteter Server",
         }),
         Locale::Fr => compact_pool!(ShellSurfaceStrings {
             import_failed: "Échec de l'importation",
@@ -168,6 +196,10 @@ fn pool(locale: Locale) -> Option<&'static str> {
             tag_error: "Impossible de mettre à jour les étiquettes.",
             sign_out_desc: "Déconnecté de manière sécurisée de votre compte",
             outline_empty: "Utilisez des titres pour créer une table des matières.",
+            joined_workspace: "Espace de travail rejoint",
+            local_workspace: "Local",
+            team_workspace: "Espace de travail d'équipe",
+            self_hosted_server: "Serveur auto-hébergé",
         }),
         Locale::Es => compact_pool!(ShellSurfaceStrings {
             import_failed: "Falla de importación",
@@ -187,6 +219,10 @@ fn pool(locale: Locale) -> Option<&'static str> {
             tag_error: "No se pudieron actualizar las etiquetas.",
             sign_out_desc: "Cerrar sesión de su cuenta de forma segura.",
             outline_empty: "Usa encabezados para crear un índice.",
+            joined_workspace: "Espacio de Trabajo Unido",
+            local_workspace: "Local",
+            team_workspace: "Espacio de trabajo de equipo",
+            self_hosted_server: "Servidor autohospedado",
         }),
         Locale::PtBr => compact_pool!(ShellSurfaceStrings {
             import_failed: "Falha na importação",
@@ -206,6 +242,10 @@ fn pool(locale: Locale) -> Option<&'static str> {
             tag_error: "Não foi possível atualizar as etiquetas.",
             sign_out_desc: "Saia com segurança da sua conta.",
             outline_empty: "Use títulos para criar um sumário.",
+            joined_workspace: "Workspace associado",
+            local_workspace: "Local",
+            team_workspace: "Workspace de Equipe",
+            self_hosted_server: "Servidor Auto-hospedado",
         }),
         Locale::Ru => compact_pool!(ShellSurfaceStrings {
             import_failed: "Ошибка импорта",
@@ -225,6 +265,10 @@ fn pool(locale: Locale) -> Option<&'static str> {
             tag_error: "Не удалось обновить теги.",
             sign_out_desc: "Безопасно выйти из своего аккаунта.",
             outline_empty: "Используйте заголовки для создания оглавления.",
+            joined_workspace: "Присоединённое рабочее пространство",
+            local_workspace: "Локально",
+            team_workspace: "Командное рабочее пространство",
+            self_hosted_server: "Self-Hosted сервер",
         }),
         Locale::Pl => compact_pool!(ShellSurfaceStrings {
             import_failed: "Błąd importu",
@@ -244,6 +288,10 @@ fn pool(locale: Locale) -> Option<&'static str> {
             tag_error: "Nie udało się zaktualizować tagów.",
             sign_out_desc: "Bezpiecznie wyloguj się ze swojego konta.",
             outline_empty: "Użyj nagłówków, aby utworzyć spis treści.",
+            joined_workspace: "Dołączona przestrzeń robocza",
+            local_workspace: "Lokalnie",
+            team_workspace: "Przestrzeń Robocza Zespołu",
+            self_hosted_server: "Serwer lokalny",
         }),
         Locale::Uk => compact_pool!(ShellSurfaceStrings {
             import_failed: "Помилка імпорту",
@@ -263,6 +311,10 @@ fn pool(locale: Locale) -> Option<&'static str> {
             tag_error: "Не вдалося оновити теги.",
             sign_out_desc: "Безпечно вийдіть з вашого облікового запису.",
             outline_empty: "Використовуйте заголовки для створення змісту.",
+            joined_workspace: "Приєднаний робочий простір",
+            local_workspace: "Локальний",
+            team_workspace: "Робочий простір команди",
+            self_hosted_server: "Сервер з власною хостингом",
         }),
         Locale::It => compact_pool!(ShellSurfaceStrings {
             import_failed: "Importazione fallita",
@@ -282,6 +334,10 @@ fn pool(locale: Locale) -> Option<&'static str> {
             tag_error: "Impossibile aggiornare le etichette.",
             sign_out_desc: "Esci dal tuo account in sicurezza.",
             outline_empty: "Usa le intestazioni per creare un indice.",
+            joined_workspace: "Spazio di lavoro unito",
+            local_workspace: "Locale",
+            team_workspace: "Spazio di Lavoro di Squadra",
+            self_hosted_server: "Server autogestito",
         }),
         Locale::Ca => compact_pool!(ShellSurfaceStrings {
             import_failed: "Ha fallat la importació",
@@ -301,6 +357,10 @@ fn pool(locale: Locale) -> Option<&'static str> {
             tag_error: "No s’han pogut actualitzar les etiquetes.",
             sign_out_desc: "Tanca sessió del teu compte de forma segura.",
             outline_empty: "Fes servir encapçalaments per crear un índex.",
+            joined_workspace: "Espai de Treball Unit",
+            local_workspace: "Local",
+            team_workspace: "Espai de treball d'equip",
+            self_hosted_server: "Servidor autoallotjat",
         }),
         Locale::Da => compact_pool!(ShellSurfaceStrings {
             import_failed: "Import mislykkedes",
@@ -320,6 +380,10 @@ fn pool(locale: Locale) -> Option<&'static str> {
             tag_error: "Kunne ikke opdatere tags.",
             sign_out_desc: "Log sikkert ud af din konto.",
             outline_empty: "Brug overskrifter til at oprette en indholdsfortegnelse.",
+            joined_workspace: "Joined Workspace",
+            local_workspace: "Local",
+            team_workspace: "Team Workspace",
+            self_hosted_server: "Self-Hosted Server",
         }),
         Locale::NbNo => compact_pool!(ShellSurfaceStrings {
             import_failed: "Import mislyktes",
@@ -339,6 +403,10 @@ fn pool(locale: Locale) -> Option<&'static str> {
             tag_error: "Kunne ikke oppdatere etikettene.",
             sign_out_desc: "Logg trygt ut av kontoen din.",
             outline_empty: "Bruk overskrifter til å lage en innholdsfortegnelse.",
+            joined_workspace: "Joined Workspace",
+            local_workspace: "Lokal",
+            team_workspace: "Team Workspace",
+            self_hosted_server: "Self-Hosted Server",
         }),
         Locale::SvSe => compact_pool!(ShellSurfaceStrings {
             import_failed: "Importfel",
@@ -358,6 +426,10 @@ fn pool(locale: Locale) -> Option<&'static str> {
             tag_error: "Det gick inte att uppdatera taggarna.",
             sign_out_desc: "Logga säkert ut från ditt konto.",
             outline_empty: "Använd rubriker för att skapa en innehållsförteckning.",
+            joined_workspace: "Gått med i arbetsyta",
+            local_workspace: "Lokal",
+            team_workspace: "Teamarbetsyta",
+            self_hosted_server: "Självhostad server",
         }),
         Locale::Ar => compact_pool!(ShellSurfaceStrings {
             import_failed: "فشل الاستيراد",
@@ -377,6 +449,10 @@ fn pool(locale: Locale) -> Option<&'static str> {
             tag_error: "تعذّر تحديث الوسوم.",
             sign_out_desc: "تسجيل الخروج من حسابك بأمان.",
             outline_empty: "استخدم العناوين لإنشاء جدول محتويات.",
+            joined_workspace: "مساحة العمل المشتركة",
+            local_workspace: "محلي",
+            team_workspace: "مساحة العمل الفريقية",
+            self_hosted_server: "خادم مستضاف ذاتيًا",
         }),
         Locale::Fa => compact_pool!(ShellSurfaceStrings {
             import_failed: "شکست در وارد کردن",
@@ -396,6 +472,10 @@ fn pool(locale: Locale) -> Option<&'static str> {
             tag_error: "به‌روزرسانی برچسب‌ها ممکن نبود.",
             sign_out_desc: "با امنیت از حساب خود خارج شوید.",
             outline_empty: "برای ساخت فهرست مطالب از عنوان‌ها استفاده کنید.",
+            joined_workspace: "فضای کاری پیوسته",
+            local_workspace: "محلی",
+            team_workspace: "فضای کاری تیم",
+            self_hosted_server: "سرور خود میزبانی شده",
         }),
         Locale::Tr => compact_pool!(ShellSurfaceStrings {
             import_failed: "İçe aktarma hatası",
@@ -415,6 +495,10 @@ fn pool(locale: Locale) -> Option<&'static str> {
             tag_error: "Etiketler güncellenemedi.",
             sign_out_desc: "Hesabınızdan güvenli bir şekilde çıkış yapın.",
             outline_empty: "İçindekiler tablosu oluşturmak için başlıkları kullanın.",
+            joined_workspace: "Katılan Çalışma Alanı",
+            local_workspace: "Yerel",
+            team_workspace: "Ekip Çalışma Alanı",
+            self_hosted_server: "Kendi Kendine Barındırılan Sunucu",
         }),
         Locale::Hi => compact_pool!(ShellSurfaceStrings {
             import_failed: "आयात विफल रहा",
@@ -434,6 +518,10 @@ fn pool(locale: Locale) -> Option<&'static str> {
             tag_error: "टैग अपडेट नहीं हो सके।",
             sign_out_desc: "अपने खाते से सुरक्षित रूप से साइन आउट करें।",
             outline_empty: "विषय-सूची बनाने के लिए शीर्षकों का उपयोग करें।",
+            joined_workspace: "Joined Workspace",
+            local_workspace: "Local",
+            team_workspace: "Team Workspace",
+            self_hosted_server: "Self-Hosted Server",
         }),
         Locale::Kk => compact_pool!(ShellSurfaceStrings {
             import_failed: "Импорттау қатесі",
@@ -453,6 +541,10 @@ fn pool(locale: Locale) -> Option<&'static str> {
             tag_error: "Тегтер жаңартылмады.",
             sign_out_desc: "Аккаунтыңнан қауіпсіз түрде шық.",
             outline_empty: "Мазмұнды жасау үшін тақырыптарды пайдаланыңыз.",
+            joined_workspace: "Қосылған жұмыс кеңістігі",
+            local_workspace: "Жергілікті",
+            team_workspace: "Командалық жұмыс кеңістігі",
+            self_hosted_server: "Self-Hosted сервер",
         }),
         Locale::Ur => compact_pool!(ShellSurfaceStrings {
             import_failed: "درآمد میں ناکامی۔",
@@ -472,6 +564,10 @@ fn pool(locale: Locale) -> Option<&'static str> {
             tag_error: "ٹیگز اپ ڈیٹ نہیں ہو سکے۔",
             sign_out_desc: "اپنے اکاؤنٹ سے محفوظ طریقے سے سائن آؤٹ کریں۔",
             outline_empty: "فہرستِ مضامین بنانے کے لیے سرخیاں استعمال کریں۔",
+            joined_workspace: "ورک اسپیس میں شمولیت اختیار کی۔",
+            local_workspace: "مقامی",
+            team_workspace: "ٹیم ورک اسپیس",
+            self_hosted_server: "سیلف ہوسٹڈ سرور",
         }),
     })
 }

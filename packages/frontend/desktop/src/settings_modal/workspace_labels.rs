@@ -17,13 +17,16 @@ pub(super) fn render(shell: &DesktopShellView, palette: DesktopPalette) -> Optio
         } else {
             None
         };
-        let deployment = shell
-            .cloud
-            .servers
-            .iter()
-            .find(|server| server.base_url == scope.origin.as_str())
-            .map(|server| server.is_self_hosted)
-            .or_else(|| capabilities.map(|caps| caps.is_selfhosted))
+        let deployment = capabilities
+            .map(|caps| caps.is_selfhosted)
+            .or_else(|| {
+                shell
+                    .cloud
+                    .servers
+                    .iter()
+                    .find(|server| server.base_url == scope.origin.as_str())
+                    .map(|server| server.is_self_hosted)
+            })
             .or_else(|| {
                 shell
                     .cloud
@@ -38,20 +41,28 @@ pub(super) fn render(shell: &DesktopShellView, palette: DesktopPalette) -> Optio
     });
     let (joined, team, deployment) = cloud.unwrap_or_default();
     let locale = Locale::parse(&state.display_language);
-    let [joined_label, local_label, team_label, self_hosted] = workspace_label_copy(locale);
+    let copy = crate::i18n::shell_surfaces(&state.display_language);
     let labels = [
-        (joined, "--affine-v2-chip-label-yellow", joined_label),
-        (is_local, "--affine-v2-chip-label-orange", local_label),
+        (
+            joined,
+            "--affine-v2-chip-label-yellow",
+            copy.joined_workspace,
+        ),
+        (
+            is_local,
+            "--affine-v2-chip-label-orange",
+            copy.local_workspace,
+        ),
         (
             deployment == Some(false),
             "--affine-v2-chip-label-blue",
             crate::i18n::sync_affine_cloud(locale),
         ),
-        (team, "--affine-v2-chip-label-purple", team_label),
+        (team, "--affine-v2-chip-label-purple", copy.team_workspace),
         (
             deployment == Some(true),
             "--affine-v2-chip-label-purple",
-            self_hosted,
+            copy.self_hosted_server,
         ),
     ];
     let tokens = crate::theme_tokens_for(state.theme);
@@ -93,141 +104,6 @@ pub(super) fn render(shell: &DesktopShellView, palette: DesktopPalette) -> Optio
             .mt(px(12.0))
             .children(chips)
     })
-}
-
-fn workspace_label_copy(locale: crate::i18n::Locale) -> [&'static str; 4] {
-    use crate::i18n::Locale;
-
-    match locale {
-        Locale::En => [
-            "Joined Workspace",
-            "Local",
-            "Team Workspace",
-            "Self-Hosted Server",
-        ],
-        Locale::ZhHans => ["加入的工作区", "本地", "团队空间", "自托管服务器"],
-        Locale::ZhHant => ["加入的工作區", "本機", "團隊工作區", "自托管伺服器"],
-        Locale::Ja => [
-            "ワークスペースに参加",
-            "ローカル",
-            "チームワークスペース",
-            "セルフホスト型サーバー",
-        ],
-        Locale::Ko => [
-            "가입한 워크스페이스",
-            "로컬",
-            "팀 워크스페이스",
-            "Self-Hosted 서버",
-        ],
-        Locale::De => [
-            "Workspace beigetreten",
-            "Lokal",
-            "Team-Workspace",
-            "Selbst gehosteter Server",
-        ],
-        Locale::Fr => [
-            "Espace de travail rejoint",
-            "Local",
-            "Espace de travail d'équipe",
-            "Serveur auto-hébergé",
-        ],
-        Locale::Es => [
-            "Espacio de Trabajo Unido",
-            "Local",
-            "Espacio de trabajo de equipo",
-            "Servidor autohospedado",
-        ],
-        Locale::PtBr => [
-            "Workspace associado",
-            "Local",
-            "Workspace de Equipe",
-            "Servidor Auto-hospedado",
-        ],
-        Locale::Ru => [
-            "Присоединённое рабочее пространство",
-            "Локально",
-            "Командное рабочее пространство",
-            "Self-Hosted сервер",
-        ],
-        Locale::Pl => [
-            "Dołączona przestrzeń robocza",
-            "Lokalnie",
-            "Przestrzeń Robocza Zespołu",
-            "Serwer lokalny",
-        ],
-        Locale::Uk => [
-            "Приєднаний робочий простір",
-            "Локальний",
-            "Робочий простір команди",
-            "Сервер з власною хостингом",
-        ],
-        Locale::It => [
-            "Spazio di lavoro unito",
-            "Locale",
-            "Spazio di Lavoro di Squadra",
-            "Server autogestito",
-        ],
-        Locale::Ca => [
-            "Espai de Treball Unit",
-            "Local",
-            "Espai de treball d'equip",
-            "Servidor autoallotjat",
-        ],
-        Locale::Da => [
-            "Joined Workspace",
-            "Local",
-            "Team Workspace",
-            "Self-Hosted Server",
-        ],
-        Locale::NbNo => [
-            "Joined Workspace",
-            "Lokal",
-            "Team Workspace",
-            "Self-Hosted Server",
-        ],
-        Locale::SvSe => [
-            "Gått med i arbetsyta",
-            "Lokal",
-            "Teamarbetsyta",
-            "Självhostad server",
-        ],
-        Locale::Ar => [
-            "مساحة العمل المشتركة",
-            "محلي",
-            "مساحة العمل الفريقية",
-            "خادم مستضاف ذاتيًا",
-        ],
-        Locale::Fa => [
-            "فضای کاری پیوسته",
-            "محلی",
-            "فضای کاری تیم",
-            "سرور خود میزبانی شده",
-        ],
-        Locale::Tr => [
-            "Katılan Çalışma Alanı",
-            "Yerel",
-            "Ekip Çalışma Alanı",
-            "Kendi Kendine Barındırılan Sunucu",
-        ],
-        Locale::Hi => [
-            "Joined Workspace",
-            "Local",
-            "Team Workspace",
-            "Self-Hosted Server",
-        ],
-        Locale::Kk => [
-            "Қосылған жұмыс кеңістігі",
-            "Жергілікті",
-            "Командалық жұмыс кеңістігі",
-            "Self-Hosted сервер",
-        ],
-        Locale::Ur => [
-            "ورک اسپیس میں شمولیت اختیار کی۔",
-            "مقامی",
-            "ٹیم ورک اسپیس",
-            "سیلف ہوسٹڈ سرور",
-        ],
-    }
 }
 
 #[cfg(test)]
@@ -312,10 +188,20 @@ mod tests {
             session.click(Page::Preference.id());
             session.run_until_parked();
             if cloud.is_some_and(|case| case.is_selfhosted) {
-                // Drop the registry after opening Preference so the next frame uses the
-                // deployment in the active workspace's member response.
-                session.shell(|view, _, cx| {
+                // Loaded workspace capabilities win even before the server registry is cleared,
+                // and continue to resolve after clearing the server registry.
+                session.shell(|view, window, cx| {
                     assert!(view.collab.members.capabilities().unwrap().is_selfhosted);
+                    let before_clear: Vec<_> = window
+                        .frame_snapshot()
+                        .elements
+                        .iter()
+                        .filter_map(|(id, el)| {
+                            id.starts_with("desktop.settings.preference.label.")
+                                .then(|| el.text.as_deref().unwrap())
+                        })
+                        .collect();
+                    assert!(before_clear.contains(&"Self-Hosted Server"));
                     view.cloud.servers.clear();
                     cx.notify();
                 });

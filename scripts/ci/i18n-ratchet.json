@@ -1,9 +1,8 @@
 {
-  "total": 6,
+  "total": 4,
   "files": {
     "packages/frontend/desktop/src/import_export/web.rs": 2,
     "packages/frontend/desktop/src/views_extra/right_sidebar/mod.rs": 1,
-    "packages/frontend/desktop/src/views_extra/right_sidebar/properties/database_backlinks/options.rs": 1,
-    "packages/frontend/desktop/src/views_extra/right_sidebar/properties/tag_input.rs": 2
+    "packages/frontend/desktop/src/views_extra/right_sidebar/properties/database_backlinks/options.rs": 1
   }
 }

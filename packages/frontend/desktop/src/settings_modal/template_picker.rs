@@ -566,6 +566,8 @@ pub(super) fn template_selector(
         }
         let remove_idx = template_docs.len();
         let remove_pick = apply_choice;
+        let remove_group =
+            ui::SharedString::from(format!("settings-tpl-remove.{}", target as usize));
         items_list = items_list
             .child(
                 div()
@@ -577,6 +579,7 @@ pub(super) fn template_selector(
             .child(
                 div()
                     .id(("settings-tpl-remove", target as usize))
+                    .group(remove_group.clone())
                     .snapshot(remove_snap, Some(MODAL_ID))
                     .flex()
                     .items_center()
@@ -591,10 +594,18 @@ pub(super) fn template_selector(
                     } else {
                         ui::transparent_black()
                     })
-                    .hover(move |s| s.bg(palette.hover_color))
+                    .hover(move |s| s.bg(palette.danger_soft).text_color(palette.danger))
                     .text_size(px(12.0))
-                    .text_color(palette.danger)
+                    .text_color(palette.text_primary)
                     .on_click(move |_, _, app| remove_pick(None, app))
+                    .child(
+                        svg()
+                            .data(icons::DELETE.svg.as_bytes())
+                            .size(px(14.0))
+                            .flex_shrink(0.0)
+                            .text_color(palette.text_secondary)
+                            .group_hover(remove_group, move |s| s.text_color(palette.danger)),
+                    )
                     .child(t.none_option),
             );
 
@@ -641,4 +652,107 @@ pub(super) fn template_selector(
         );
     }
     wrapper
+}
+
+#[cfg(test)]
+mod tests {
+    use ui::{MouseMoveEvent, PlatformInput, point, px};
+    use ui_tokens::ThemeMode;
+
+    use crate::settings_modal::{Page, tests::Session};
+
+    #[test]
+    fn template_remove_menu_item_turns_danger_only_on_hover() {
+        const REMOVE_ITEM: &str = "desktop.settings.preference.journal_template.menu.remove";
+        let is_red_ink = |px: &image::Rgba<u8>| {
+            px[0] > px[1].saturating_add(25) && px[0] > px[2].saturating_add(25)
+        };
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            let palette = crate::palette_for(theme);
+            let session = Session::new(1280, 800, theme);
+            session.click(Page::Preference.id());
+            session.click("desktop.settings.preference.journal_template");
+            session
+                .window
+                .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(0.0), px(0.0)),
+                    ..Default::default()
+                }));
+            session.window.request_frame();
+
+            let inspect = || {
+                session.shell(|_, window, _| {
+                    let bounds = window.frame_snapshot().elements[REMOVE_ITEM].bounds;
+                    let scene = window.rendered_scene();
+                    let inside = |x: f32, y: f32| {
+                        x >= bounds.x
+                            && x <= bounds.right()
+                            && y >= bounds.y
+                            && y <= bounds.bottom()
+                    };
+                    let icon_color = scene
+                        .monochrome_sprites
+                        .iter()
+                        .rev()
+                        .find(|sprite| {
+                            let c = sprite.bounds.center();
+                            (sprite.bounds.size.width.0 - 14.0).abs() <= 0.5 && inside(c.x.0, c.y.0)
+                        })
+                        .expect("remove delete icon")
+                        .color;
+                    let has_soft_quad = scene.quads.iter().any(|quad| {
+                        let c = quad.bounds.center();
+                        inside(c.x.0, c.y.0) && quad.background == palette.danger_soft.into()
+                    });
+                    let image = window.render_to_image().expect("template menu frame");
+                    (bounds, icon_color, has_soft_quad, image)
+                })
+            };
+
+            let (bounds, rest_icon, rest_soft, rest_img) = inspect();
+            assert_eq!(rest_icon, palette.text_secondary, "{theme:?} rest icon");
+            assert!(!rest_soft, "{theme:?} rest soft quad");
+            let (x0, y0, x1, y1) = (
+                bounds.x.ceil() as u32 + 1,
+                bounds.y.ceil() as u32 + 1,
+                bounds.right().floor() as u32 - 1,
+                bounds.bottom().floor() as u32 - 1,
+            );
+            let rest_red = (y0..y1)
+                .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+                .filter(|&(x, y)| is_red_ink(rest_img.get_pixel(x, y)))
+                .count();
+            assert_eq!(rest_red, 0, "{theme:?} resting remove must have 0 red");
+
+            session
+                .window
+                .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(
+                        px(bounds.x + bounds.width * 0.5),
+                        px(bounds.y + bounds.height * 0.5),
+                    ),
+                    ..Default::default()
+                }));
+            session.window.request_frame();
+
+            let (_, hover_icon, hover_soft, hover_img) = inspect();
+            assert_eq!(hover_icon, palette.danger, "{theme:?} hover icon");
+            assert!(hover_soft, "{theme:?} hover soft quad");
+            let icon_split_x = (bounds.x + 24.0).round() as u32;
+            let (mut icon_red, mut label_red) = (0usize, 0usize);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    if is_red_ink(hover_img.get_pixel(x, y)) {
+                        if x < icon_split_x {
+                            icon_red += 1;
+                        } else {
+                            label_red += 1;
+                        }
+                    }
+                }
+            }
+            assert!(icon_red > 5, "{theme:?} hover red icon");
+            assert!(label_red > 5, "{theme:?} hover red label");
+        }
+    }
 }

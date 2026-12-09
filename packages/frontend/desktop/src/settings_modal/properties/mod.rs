@@ -37,8 +37,6 @@ pub(in crate::settings_modal) struct MenuEntry {
 struct MenuColors {
     icon: Hsla,
     icon_disabled: Hsla,
-    error: Hsla,
-    error_bg: Hsla,
 }
 
 fn menu_colors(mode: ThemeMode) -> MenuColors {
@@ -47,11 +45,6 @@ fn menu_colors(mode: ThemeMode) -> MenuColors {
     MenuColors {
         icon: color("--affine-v2-icon-primary", tokens.text_primary),
         icon_disabled: color("--affine-v2-icon-disable", tokens.text_secondary),
-        error: color("--affine-error-color", tokens.text_primary),
-        error_bg: color(
-            "--affine-background-error-color",
-            tokens.background_overlay_panel,
-        ),
     }
 }
 
@@ -141,6 +134,8 @@ pub(in crate::settings_modal) fn menu_item(
         || entry.label.clone(),
         |suffix| format!("{} {suffix}", entry.label).into(),
     );
+    let danger_group = (entry.danger && entry.enabled)
+        .then(|| SharedString::from(format!("settings-property-danger.{}", entry.id)));
     let mut item = div()
         .id(("desktop.settings.properties.menu.item", ui::hash(&entry.id)))
         .snapshot(entry.snap.clone(), Some(MODAL_ID))
@@ -155,8 +150,19 @@ pub(in crate::settings_modal) fn menu_item(
             palette.text_primary
         } else {
             palette.text_secondary
-        })
-        .children(entry.icon.map(|icon| glyph(icon, 20.0, icon_color)))
+        });
+    if let Some(group) = danger_group.clone() {
+        item = item.group(group);
+    }
+    item = item
+        .children(entry.icon.map(|icon| {
+            let svg = glyph(icon, 20.0, icon_color);
+            if let Some(group) = danger_group.clone() {
+                svg.group_hover(group, move |s| s.text_color(palette.danger))
+            } else {
+                svg
+            }
+        }))
         .child(
             div()
                 .flex_1()
@@ -182,8 +188,7 @@ pub(in crate::settings_modal) fn menu_item(
         item = item.bg(palette.hover_color);
     }
     if entry.danger {
-        let (error, error_bg) = (colors.error, colors.error_bg);
-        item = item.hover(move |s| s.bg(error_bg).text_color(error));
+        item = item.hover(move |s| s.bg(palette.danger_soft).text_color(palette.danger));
     } else {
         item = item.hover(move |s| s.bg(palette.hover_color));
     }
@@ -192,4 +197,109 @@ pub(in crate::settings_modal) fn menu_item(
         app.stop_propagation();
         run_entry(&entry, &page, &shell, window, app);
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use ui::{MouseMoveEvent, PlatformInput, point, px};
+    use ui_tokens::ThemeMode;
+
+    use super::menu_colors;
+    use crate::settings_modal::{Page, tests::Session};
+
+    #[test]
+    fn settings_property_delete_menu_item_turns_icon_and_label_danger_on_hover() {
+        const DELETE_ITEM: &str = "desktop.settings.properties.menu.delete";
+        let is_red_ink = |px: &image::Rgba<u8>| {
+            px[0] > px[1].saturating_add(25) && px[0] > px[2].saturating_add(25)
+        };
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            let palette = crate::palette_for(theme);
+            let rest_icon_expected = menu_colors(theme).icon;
+            let session = Session::new(1280, 800, theme);
+            session.click(Page::Properties.id());
+            session.click("desktop.settings.properties.item.tags.more");
+            session
+                .window
+                .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(0.0), px(0.0)),
+                    ..Default::default()
+                }));
+            session.window.request_frame();
+
+            let inspect = || {
+                session.shell(|_, window, _| {
+                    let bounds = window.frame_snapshot().elements[DELETE_ITEM].bounds;
+                    let scene = window.rendered_scene();
+                    let inside = |x: f32, y: f32| {
+                        x >= bounds.x
+                            && x <= bounds.right()
+                            && y >= bounds.y
+                            && y <= bounds.bottom()
+                    };
+                    let icon_color = scene
+                        .monochrome_sprites
+                        .iter()
+                        .rev()
+                        .find(|sprite| {
+                            let c = sprite.bounds.center();
+                            (sprite.bounds.size.width.0 - 20.0).abs() <= 0.5 && inside(c.x.0, c.y.0)
+                        })
+                        .expect("delete icon")
+                        .color;
+                    let has_soft_quad = scene.quads.iter().any(|quad| {
+                        let c = quad.bounds.center();
+                        inside(c.x.0, c.y.0) && quad.background == palette.danger_soft.into()
+                    });
+                    let image = window.render_to_image().expect("property menu frame");
+                    (bounds, icon_color, has_soft_quad, image)
+                })
+            };
+
+            let (bounds, rest_icon, rest_soft, rest_img) = inspect();
+            assert_eq!(rest_icon, rest_icon_expected, "{theme:?} rest icon");
+            assert!(!rest_soft, "{theme:?} rest soft quad");
+            let (x0, y0, x1, y1) = (
+                bounds.x.ceil() as u32 + 1,
+                bounds.y.ceil() as u32 + 1,
+                bounds.right().floor() as u32 - 1,
+                bounds.bottom().floor() as u32 - 1,
+            );
+            let rest_red = (y0..y1)
+                .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+                .filter(|&(x, y)| is_red_ink(rest_img.get_pixel(x, y)))
+                .count();
+            assert_eq!(rest_red, 0, "{theme:?} resting delete must have 0 red");
+
+            session
+                .window
+                .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(
+                        px(bounds.x + bounds.width * 0.5),
+                        px(bounds.y + bounds.height * 0.5),
+                    ),
+                    ..Default::default()
+                }));
+            session.window.request_frame();
+
+            let (_, hover_icon, hover_soft, hover_img) = inspect();
+            assert_eq!(hover_icon, palette.danger, "{theme:?} hover icon");
+            assert!(hover_soft, "{theme:?} hover soft quad");
+            let icon_split_x = (bounds.x + 28.0).round() as u32;
+            let (mut icon_red, mut label_red) = (0usize, 0usize);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    if is_red_ink(hover_img.get_pixel(x, y)) {
+                        if x < icon_split_x {
+                            icon_red += 1;
+                        } else {
+                            label_red += 1;
+                        }
+                    }
+                }
+            }
+            assert!(icon_red > 5, "{theme:?} hover red icon");
+            assert!(label_red > 5, "{theme:?} hover red label");
+        }
+    }
 }
