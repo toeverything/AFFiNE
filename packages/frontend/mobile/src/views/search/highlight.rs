@@ -1,18 +1,37 @@
 //! UTF-16 highlight span rendering and snippet window cropping for Mobile Search, preserving
 //! cursive Arabic word ligatures.
 
+use playground::directory::Utf16HighlightSpan;
 use ui::{Direction, Hsla, IntoElement, ParentElement, Styled, div, px};
 
 use super::{row_dir, utf16_to_byte};
+
+/// A half-open UTF-16 highlight range `[start, end)`, read in place from the span list of its
+/// caller.
+pub(crate) trait Utf16Span: Copy {
+    fn range(self) -> (usize, usize);
+}
+
+impl Utf16Span for (usize, usize) {
+    fn range(self) -> (usize, usize) {
+        self
+    }
+}
+
+impl Utf16Span for Utf16HighlightSpan {
+    fn range(self) -> (usize, usize) {
+        (self.start, self.end)
+    }
+}
 
 fn contains_arabic(text: &str) -> bool {
     text.chars()
         .any(|c| matches!(c, '\u{0600}'..='\u{06FF}' | '\u{0750}'..='\u{077F}' | '\u{08A0}'..='\u{08FF}'))
 }
 
-pub(super) fn render_highlighted_line(
+pub(super) fn render_highlighted_line<S: Utf16Span>(
     text: &str,
-    utf16_spans: &[(usize, usize)],
+    utf16_spans: &[S],
     font_size: f32,
     normal_color: Hsla,
     hi_color: Hsla,
@@ -50,17 +69,17 @@ fn byte_to_utf16_offset(text: &str, byte_target: usize) -> usize {
 
 /// Crops a long body preview to a UTF-16 window of at most `max_utf16` code units centered
 /// around the first match span, adding leading/trailing `"…"` ellipses and rebasing spans.
-pub(crate) fn snippet_window_utf16(
+pub(crate) fn snippet_window_utf16<S: Utf16Span>(
     text: &str,
-    spans: &[(usize, usize)],
+    spans: &[S],
     max_utf16: usize,
 ) -> (String, Vec<(usize, usize)>) {
     let total_utf16: usize = text.encode_utf16().count();
     if total_utf16 <= max_utf16 || max_utf16 == 0 {
-        return (text.to_string(), spans.to_vec());
+        return (text.to_string(), spans.iter().map(|s| s.range()).collect());
     }
 
-    let first_hit = spans.iter().copied().min_by_key(|(s, _)| *s);
+    let first_hit = spans.iter().map(|s| s.range()).min_by_key(|(s, _)| *s);
     let (raw_start, raw_end) = if let Some((hs, he)) = first_hit {
         let lead = (max_utf16 / 2).min(24);
         let mut s = hs.saturating_sub(lead);
@@ -116,7 +135,8 @@ pub(crate) fn snippet_window_utf16(
 
     let shifted = spans
         .iter()
-        .filter_map(|&(s, e)| {
+        .filter_map(|span| {
+            let (s, e) = span.range();
             let cs = s.max(win_start);
             let ce = e.min(win_end);
             (ce > cs).then_some((cs - win_start + prefix_utf16, ce - win_start + prefix_utf16))
@@ -125,9 +145,9 @@ pub(crate) fn snippet_window_utf16(
     (out, shifted)
 }
 
-fn split_utf16_highlights_mode(
+fn split_utf16_highlights_mode<S: Utf16Span>(
     text: &str,
-    spans: &[(usize, usize)],
+    spans: &[S],
     expand_to_word_boundaries: bool,
 ) -> Vec<(String, bool)> {
     if spans.is_empty() {
@@ -135,7 +155,8 @@ fn split_utf16_highlights_mode(
     }
     let mut byte_spans: Vec<(usize, usize)> = spans
         .iter()
-        .map(|&(u_start, u_end)| {
+        .map(|span| {
+            let (u_start, u_end) = span.range();
             let mut b_start = utf16_to_byte(text, u_start);
             let mut b_end = utf16_to_byte(text, u_end).max(b_start);
             if expand_to_word_boundaries && b_end > b_start {
@@ -211,6 +232,36 @@ mod tests {
             runs.iter().any(|(seg, hi)| *hi && seg == "المزامنة"),
             "Arabic highlight must keep whole cursive word intact, got {runs:?}"
         );
+    }
+
+    #[test]
+    fn highlight_span_lists_match_tuple_lists() {
+        let body = "This document describes the architecture of the local storage layer, the deterministic event queue, and the SpaceSync engine used for zero-loss mobile upgrades.";
+        let cases: [(&str, &[(usize, usize)]); 5] = [
+            ("Offline Sync Protocol v1", &[]),
+            ("Offline Sync Protocol v1", &[(8, 12), (0, 3), (2, 9)]),
+            ("بروتوكول المزامنة دون اتصال", &[(11, 15)]),
+            ("猫🚀猫 notes", &[(0, 4), (5, 9)]),
+            (body, &[(113, 117), (20, 30)]),
+        ];
+        for (text, tuples) in cases {
+            let spans: Vec<Utf16HighlightSpan> = tuples
+                .iter()
+                .map(|&(start, end)| Utf16HighlightSpan { start, end })
+                .collect();
+            for expand in [false, true] {
+                assert_eq!(
+                    split_utf16_highlights_mode(text, &spans, expand),
+                    split_utf16_highlights_mode(text, tuples, expand),
+                    "{text:?} expand={expand}"
+                );
+            }
+            assert_eq!(
+                snippet_window_utf16(text, &spans, 44),
+                snippet_window_utf16(text, tuples, 44),
+                "{text:?}"
+            );
+        }
     }
 
     #[test]

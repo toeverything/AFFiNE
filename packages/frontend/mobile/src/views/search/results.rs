@@ -1,5 +1,7 @@
 //! Grouped `Docs`, `In Docs`, `Collections`, `Tags`, and `Create doc` result lists for Mobile `Search`.
 
+use std::ops::Range;
+
 use affine_client::{DirectKind, NavTarget, Origin, SearchHit};
 use ui::{
     Context, Direction, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
@@ -46,11 +48,11 @@ pub(super) fn render_search_results(
     cx: &mut Context<MobileShellView>,
 ) -> impl IntoElement {
     let avail_h = (viewport_h - 64.0 - 32.0 - 46.0 - 12.0).max(60.0);
+    let doc_rows_h: f32 = hits.iter().map(doc_hit_row_height).sum();
     let docs_h = if hits.is_empty() {
         0.0
     } else {
-        let rows_h: f32 = hits.iter().map(doc_hit_row_height).sum();
-        26.0 + rows_h + 14.0
+        26.0 + doc_rows_h + 14.0
     };
     let blocks_h = if block_rows.is_empty() {
         0.0
@@ -83,6 +85,11 @@ pub(super) fn render_search_results(
         let list = render_doc_hit_list(
             state,
             hits,
+            DocHitWindow {
+                rows_h: doc_rows_h,
+                scroll_y,
+                avail_h,
+            },
             &mut cursor_y,
             &in_view,
             palette,
@@ -215,10 +222,59 @@ fn doc_hit_row_height(hit: &SearchHit) -> f32 {
     }
 }
 
+/// The scroll state that selects the mounted document hit rows.
+#[derive(Clone, Copy)]
+struct DocHitWindow {
+    /// The sum of the heights of all hit rows.
+    rows_h: f32,
+    scroll_y: f32,
+    avail_h: f32,
+}
+
+/// The hit rows to mount and the heights of the rows above and below them.
+struct DocHitMount {
+    top_h: f32,
+    rows: Range<usize>,
+    bottom_h: f32,
+}
+
+/// Selects the hit rows that touch the viewport with an overscan of 96 px above and 128 px
+/// below. The list starts at `list_start_y` in the coordinates of `window.scroll_y`.
+fn doc_hit_mount(hits: &[SearchHit], list_start_y: f32, window: DocHitWindow) -> DocHitMount {
+    let mount_top = window.scroll_y - 96.0;
+    let mount_bottom = window.scroll_y + window.avail_h + 128.0;
+    let mut row_y = list_start_y;
+    let mut top_h = 0.0;
+    let mut first = hits.len();
+    let mut end = hits.len();
+    for (idx, hit) in hits.iter().enumerate() {
+        if row_y >= mount_bottom {
+            end = idx;
+            break;
+        }
+        let row_h = doc_hit_row_height(hit);
+        if row_y + row_h <= mount_top {
+            top_h += row_h;
+        } else if first == hits.len() {
+            first = idx;
+        }
+        row_y += row_h;
+    }
+    let first = first.min(end);
+    DocHitMount {
+        top_h,
+        rows: first..end,
+        bottom_h: list_start_y + window.rows_h - row_y,
+    }
+}
+
+/// Mounts only the rows that `doc_hit_mount` selects. Spacers of the exact height of the other
+/// rows keep the list height, and `cursor_y` moves past all rows.
 #[allow(clippy::too_many_arguments)]
 fn render_doc_hit_list(
     state: &MobileAppState,
     hits: &[SearchHit],
+    window: DocHitWindow,
     cursor_y: &mut f32,
     in_view: &dyn Fn(f32, f32) -> bool,
     palette: MobilePalette,
@@ -226,6 +282,8 @@ fn render_doc_hit_list(
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::Div {
+    let list_start_y = *cursor_y;
+    let mount = doc_hit_mount(hits, list_start_y, window);
     let mut list = div()
         .w_full()
         .rounded(px(12.0))
@@ -235,8 +293,18 @@ fn render_doc_hit_list(
         .flex()
         .flex_col()
         .overflow_hidden();
+    if mount.top_h > 0.0 {
+        list = list.child(div().h(px(mount.top_h)).flex_shrink(0.0));
+    }
 
-    for (idx, hit) in hits.iter().enumerate() {
+    let mut row_y = list_start_y + mount.top_h;
+    for (idx, hit) in hits
+        .iter()
+        .enumerate()
+        .take(mount.rows.end)
+        .skip(mount.rows.start)
+    {
+        let row_h = doc_hit_row_height(hit);
         let doc_id = hit.doc_id.clone();
         let hit_id = ui::SharedString::from(format!("mobile.search.hit.{doc_id}"));
         let doc = state.doc_by_id(&doc_id);
@@ -246,8 +314,6 @@ fn render_doc_hit_list(
                 HomeDocIcon::from_doc(d, &state.today_date)
             })
             .icon_def();
-        let tags = workspace_tags(state.active_workspace(), &hit.matched_tags);
-        let row_h = doc_hit_row_height(hit);
         let mut row = div()
             .id(hit_id.clone())
             .relative()
@@ -265,24 +331,15 @@ fn render_doc_hit_list(
                 cx.notify();
             }))
             .child(a11y_bounds_probe(hit_id.clone(), a11y_bounds.clone()));
-        if in_view(*cursor_y, row_h) {
+        if in_view(row_y, row_h) {
             row = row.snapshot(ui::snap_id!("{hit_id}"), Some("mobile.shell.root"));
         }
-        *cursor_y += row_h;
+        row_y += row_h;
         if idx > 0 {
             row = row.border_t(px(1.0)).border_color(palette.border);
         }
-        let title_spans: Vec<(usize, usize)> = hit
-            .title_highlights
-            .iter()
-            .map(|s| (s.start, s.end))
-            .collect();
-        let body_spans: Vec<(usize, usize)> = hit
-            .body_highlights
-            .iter()
-            .map(|s| (s.start, s.end))
-            .collect();
-        let (snippet_text, snippet_spans) = snippet_window_utf16(body_preview, &body_spans, 44);
+        let (snippet_text, snippet_spans) =
+            snippet_window_utf16(body_preview, &hit.body_highlights, 44);
         let title_row =
             row_dir(dir)
                 .w_full()
@@ -300,7 +357,7 @@ fn render_doc_hit_list(
                 .child(div().flex_1().min_w(px(0.0)).overflow_hidden().child(
                     render_highlighted_line(
                         &hit.title,
-                        &title_spans,
+                        &hit.title_highlights,
                         14.0,
                         palette.text_primary,
                         palette.accent,
@@ -319,9 +376,16 @@ fn render_doc_hit_list(
                 palette.accent_soft,
                 dir,
             )));
-        row = row.children(doc_tags_row(tags, palette, dir));
+        if !hit.matched_tags.is_empty() {
+            let tags = workspace_tags(state.active_workspace(), &hit.matched_tags);
+            row = row.children(doc_tags_row(tags, palette, dir));
+        }
         list = list.child(row);
     }
+    if mount.bottom_h > 0.0 {
+        list = list.child(div().h(px(mount.bottom_h)).flex_shrink(0.0));
+    }
+    *cursor_y = list_start_y + window.rows_h;
     list
 }
 
@@ -529,6 +593,182 @@ mod tests {
         MobileLocale, MobileTab, register_mobile_fonts, seed_showcase_state, state::DocMode,
         views::palette_for,
     };
+
+    fn mixed_hits(count: usize) -> Vec<SearchHit> {
+        (0..count)
+            .map(|idx| SearchHit {
+                doc_id: format!("doc-{idx}"),
+                title: format!("Doc {idx}"),
+                score: 0.0,
+                title_highlights: Vec::new(),
+                matched_tags: if idx % 3 == 0 {
+                    vec!["tag".into()]
+                } else {
+                    Vec::new()
+                },
+                body_highlights: Vec::new(),
+                updated_at_ms: 0,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn doc_hit_mount_keeps_full_list_geometry_at_top_middle_and_bottom() {
+        let hits = mixed_hits(500);
+        let heights: Vec<f32> = hits.iter().map(doc_hit_row_height).collect();
+        let rows_h: f32 = heights.iter().sum();
+        let start_y = 26.0;
+        let avail_h = 844.0 - 64.0 - 32.0 - 46.0 - 12.0;
+        let max_scroll = start_y + rows_h + 14.0 + 8.0 - avail_h;
+        let prefix = |idx: usize| heights[..idx].iter().sum::<f32>();
+        for scroll_y in [0.0, (max_scroll / 2.0).round(), max_scroll] {
+            let window = DocHitWindow {
+                rows_h,
+                scroll_y,
+                avail_h,
+            };
+            let mount = doc_hit_mount(&hits, start_y, window);
+            let mounted_h: f32 = heights[mount.rows.clone()].iter().sum();
+            assert_eq!(mount.top_h, prefix(mount.rows.start), "top at {scroll_y}");
+            assert_eq!(
+                mount.top_h + mounted_h + mount.bottom_h,
+                rows_h,
+                "list height at {scroll_y}"
+            );
+            assert!(
+                !mount.rows.is_empty() && mount.rows.len() <= 20,
+                "mounted {:?} at {scroll_y}",
+                mount.rows
+            );
+            for (idx, row_h) in heights.iter().enumerate() {
+                let row_y = start_y + prefix(idx);
+                let touches = row_y + row_h > scroll_y - 96.0 && row_y < scroll_y + avail_h + 128.0;
+                assert_eq!(
+                    mount.rows.contains(&idx),
+                    touches,
+                    "row {idx} at {scroll_y}"
+                );
+                let in_view = row_y >= scroll_y - 0.5 && row_y + row_h <= scroll_y + avail_h - 12.0;
+                assert!(!in_view || touches, "visible row {idx} at {scroll_y}");
+            }
+        }
+    }
+
+    #[test]
+    fn search_doc_hits_mount_window_and_keep_later_sections_in_place_while_scrolled() {
+        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-09");
+        {
+            let ws = state.active_workspace_mut();
+            ws.tags.push(("tag-virt".into(), "Virt tag".into()));
+            let template = ws.docs()[0].clone();
+            for idx in 0..24 {
+                let mut doc = template.clone();
+                doc.id = format!("virt-{idx:02}");
+                doc.title = format!("Virt {idx:02}");
+                doc.trashed = false;
+                doc.tags = if idx % 3 == 0 {
+                    vec!["tag-virt".into()]
+                } else {
+                    Vec::new()
+                };
+                ws.docs_mut().push(doc);
+            }
+        }
+        state.switch_tab(MobileTab::Search, 0.0);
+        state.search_query = "Virt".into();
+        let hits = state.search_hits();
+        assert_eq!(hits.len(), 20, "the search keeps at most 20 hits");
+        assert!(hits.iter().any(|hit| !hit.matched_tags.is_empty()));
+        let heights: Vec<f32> = hits.iter().map(doc_hit_row_height).collect();
+        let prefix = |idx: usize| heights[..idx].iter().sum::<f32>();
+        let hit_ids: Vec<String> = hits
+            .iter()
+            .map(|hit| format!("mobile.search.hit.{}", hit.doc_id))
+            .collect();
+
+        let (vp_w, vp_h) = (320_u32, 568_u32);
+        let avail_h = vp_h as f32 - 64.0 - 32.0 - 46.0 - 12.0;
+        let platform = HeadlessPlatform::new(vp_w, vp_h, 1.0);
+        let window_slot = Rc::new(RefCell::new(None));
+        let slot = window_slot.clone();
+        let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {
+            register_mobile_fonts(cx).unwrap();
+            let wh = cx
+                .open_window(ui::WindowOptions::default(), |_, cx| {
+                    cx.new(|cx| MobileShellView::new(state, cx))
+                })
+                .unwrap();
+            *slot.borrow_mut() = Some(wh);
+        });
+        let win = window_slot.borrow_mut().take().unwrap();
+        let frame_at = |scroll_y: f32| {
+            app.update(|cx| {
+                win.update(cx, |shell, _, cx| {
+                    shell.state.search_scroll_y = scroll_y;
+                    cx.notify();
+                })
+                .unwrap();
+            });
+            platform.windows()[0].request_frame();
+            platform.run_until_parked();
+            app.update(|cx| {
+                win.update(cx, |shell, window, _| {
+                    (
+                        shell.state.search_scroll_y,
+                        window.frame_snapshot().clone(),
+                        shell.a11y_bounds.borrow().clone(),
+                    )
+                })
+                .unwrap()
+            })
+        };
+
+        let (_, _, top_bounds) = frame_at(0.0);
+        let list_y0 = top_bounds[hit_ids[0].as_str()].y;
+        let tag_id = "mobile.search.tag.tag-virt";
+        let tag_y0 = top_bounds[tag_id].y;
+        let create_y0 = top_bounds["mobile.search.create_doc_btn"].y;
+        for requested in [0.0, 600.0, 1.0e6] {
+            let (scroll_y, snap, bounds) = frame_at(requested);
+            let violations = audit_frame_snapshot(&snap);
+            assert!(
+                violations.is_empty(),
+                "violations at {scroll_y}: {violations:?}"
+            );
+            let mut mounted = 0;
+            for (idx, hit_id) in hit_ids.iter().enumerate() {
+                let content_y = 26.0 + prefix(idx);
+                let in_view = content_y >= scroll_y - 0.5
+                    && content_y + heights[idx] <= scroll_y + avail_h - 12.0;
+                assert_eq!(
+                    snap.elements.contains_key(hit_id.as_str()),
+                    in_view,
+                    "snapshot of `{hit_id}` at {scroll_y}"
+                );
+                if let Some(row) = bounds.get(hit_id.as_str()) {
+                    mounted += 1;
+                    // The probe measures inside the top divider of every row after the first.
+                    let divider = if idx > 0 { 1.0 } else { 0.0 };
+                    assert_eq!(
+                        row.y,
+                        list_y0 + prefix(idx) + divider - scroll_y,
+                        "`{hit_id}` y"
+                    );
+                    assert_eq!(row.height, heights[idx] - divider, "`{hit_id}` height");
+                }
+            }
+            assert!(
+                (1..hit_ids.len()).contains(&mounted),
+                "mounted {mounted} hit rows at {scroll_y}"
+            );
+            assert_eq!(bounds[tag_id].y, tag_y0 - scroll_y, "tag row at {scroll_y}");
+            assert_eq!(
+                bounds["mobile.search.create_doc_btn"].y,
+                create_y0 - scroll_y,
+                "create row at {scroll_y}"
+            );
+        }
+    }
 
     #[test]
     fn search_tag_items_resolve_distinct_palette_colors_in_light_and_dark_themes() {
