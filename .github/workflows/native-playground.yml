@@ -554,7 +554,6 @@ jobs:
             exit 0
           fi
           cargo test --locked -p affine-desktop
-          cargo test --locked -p affine-desktop --features harness --bin desktop-harness
           cargo run --locked -p affine-desktop --features harness --bin desktop-harness -- audit
           if [ "${{ needs.changes.outputs.desktop-rs-only }}" != "true" ]; then
             cargo check --locked -p affine-desktop --all-targets --features harness
@@ -586,8 +585,8 @@ jobs:
               MOBILE_HARNESS_ARGS=()
               ;;
           esac
-          cargo test --locked -p ui --features harness --test bidi_multiline_controls --test snapshot_scroll_range --test touch_dispatch
-          cargo test --locked --workspace "${EXCLUDE_ARGS[@]}" --features harness --bin bs-harness --bin desktop-harness "${MOBILE_HARNESS_ARGS[@]}"
+          cargo test --locked -p ui --features harness --test ui_harness_integration
+          cargo test --locked --workspace "${EXCLUDE_ARGS[@]}" --features harness --bin bs-harness "${MOBILE_HARNESS_ARGS[@]}"
           echo "Workspace tests (harness)	$(( $(date +%s) - t0 ))" >> /tmp/np-headless-timings.tsv
 
       - name: Deterministic headless render, audit, 4-fps check, and 30-frame bench
@@ -600,7 +599,7 @@ jobs:
               EXCLUDE_ARGS=(--exclude affine-mobile --exclude affine-android-host --exclude affine-ios-host --exclude blocksuite-preview)
               ;;
           esac
-          cargo build --locked --workspace "${EXCLUDE_ARGS[@]}" --features harness --bin bs-harness --bin desktop-harness --test touch_dispatch
+          cargo build --locked --workspace "${EXCLUDE_ARGS[@]}" --features harness --bin bs-harness --bin desktop-harness --test ui_harness_integration
           mkdir -p artifacts
           ./target/debug/bs-harness render \
             --out artifacts/linux-run1.png \

@@ -2,8 +2,6 @@
 //! blob ingestion (`compute_blob_key` + `detect_image_dimensions`), upload queue tracking
 //! (`list_pending_blob_uploads` keys and sizes), and WAL checkpoint reload.
 
-#![cfg(not(target_family = "wasm"))]
-
 use affine_store::{
     blob::{compute_blob_key, detect_image_dimensions},
     directory::{CreateDocId, CreateDocRequest, DocMode, WorkspaceDirectory},

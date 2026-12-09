@@ -1,8 +1,6 @@
 //! A linked document that `StoreBackedDocDirectory::seed_created_doc` seeds is listed in the
 //! workspace and keeps its blocks after the session flushes to SQLite and the store reopens.
 
-#![cfg(not(target_family = "wasm"))]
-
 use affine_client::{
     EditorDocMode, HostKind, SqliteWorkspaceStore, StoreBackedDocDirectory, WorkspaceDocDirectory,
 };

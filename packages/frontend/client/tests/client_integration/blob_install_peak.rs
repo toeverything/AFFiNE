@@ -1,8 +1,6 @@
 //! Integration regressions for large attachment queueing, SQLite persistence, failure retry,
 //! and deduplicated upload queueing in `WorkspaceSession` + `SqliteWorkspaceStore`.
 
-#![cfg(not(target_family = "wasm"))]
-
 use std::sync::Arc;
 
 use affine_client::{HostKind, SqliteWorkspaceStore};

@@ -1,5 +1,3 @@
-#![cfg(not(target_family = "wasm"))]
-
 use std::{sync::Arc, time::Duration};
 use ui::{PlatformDispatcher, RunnableVariant, scheduler::Priority};
 

@@ -1,5 +1,3 @@
-#![cfg(not(target_family = "wasm"))]
-
 use affine_store::{
     AccountScope, CanonicalOrigin, CommitReceipt, DocAddress, DocRoute, LocalSeq, StoreError,
     WorkspaceResource,

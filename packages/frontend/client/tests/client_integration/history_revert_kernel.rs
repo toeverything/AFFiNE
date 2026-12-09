@@ -1,6 +1,4 @@
-#![cfg(all(not(target_family = "wasm"), feature = "cloud-sync"))]
-
-#[path = "support/document_peer.rs"]
+#[path = "../support/document_peer.rs"]
 mod document_peer;
 
 use std::{collections::BTreeMap, fs, path::PathBuf};

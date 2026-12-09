@@ -109,10 +109,8 @@ expected_targets = {
     ("affine-mobile", "bin", "mobile-harness"),
 }
 expected_integration_tests = {
-    "packages/ui/ui/tests/bidi_multiline_controls.rs",
     "packages/ui/ui/tests/metal_atlas_fence.rs",
-    "packages/ui/ui/tests/snapshot_scroll_range.rs",
-    "packages/ui/ui/tests/touch_dispatch.rs",
+    "packages/ui/ui/tests/ui_harness_integration/main.rs",
 }
 if targets != expected_targets or integration_tests != expected_integration_tests:
     for label, actual, expected in (

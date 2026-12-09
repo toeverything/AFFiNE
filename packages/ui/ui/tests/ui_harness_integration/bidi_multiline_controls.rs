@@ -1,5 +1,3 @@
-#![cfg(not(target_family = "wasm"))]
-
 use std::borrow::Cow;
 use ui::{
     BaseDirection, Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId, LineLayout,
@@ -129,7 +127,6 @@ impl PlatformTextSystem for DeterministicBidiTextSystem {
     }
 }
 
-#[cfg(feature = "harness")]
 mod headless_controls {
     use super::*;
     use std::cell::{Cell, RefCell};

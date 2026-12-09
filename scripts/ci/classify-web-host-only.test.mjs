@@ -105,7 +105,6 @@ await test('Native Playground CI applies desktop gates under the correct conditi
     'exit 0',
     'fi',
     'cargo test --locked -p affine-desktop',
-    'cargo test --locked -p affine-desktop --features harness --bin desktop-harness',
     'cargo run --locked -p affine-desktop --features harness --bin desktop-harness -- audit',
     'if [ "${{ needs.changes.outputs.desktop-rs-only }}" != "true" ]; then',
     allTargetsCheck,
