@@ -380,6 +380,8 @@ fn doc_meta_hash(store: &DesktopDocStore, doc_id: &str) -> u64 {
     entry.meta.updated_at_ms.hash(&mut hasher);
     create_date_ms.hash(&mut hasher);
     is_template.hash(&mut hasher);
+    store.doc_created_by(doc_id).hash(&mut hasher);
+    store.doc_edgeless_color_theme(doc_id).hash(&mut hasher);
     hasher.finish()
 }
 

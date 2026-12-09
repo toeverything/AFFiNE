@@ -4,8 +4,15 @@ use affine_store::{directory::DocMode, workspace_db::DocCustomPropertyInfoRow};
 use ui::{AnyElement, Div, InteractiveElement, ParentElement, Styled, div, px};
 use ui_tokens::icons;
 
-use crate::workbench::page_header::property_cells::{
-    PropertyRadioOption, property_checkbox, property_radio_group, set_doc_journal_date,
+use crate::{
+    doc_store::{DesktopDocStore, PageWidth, SYSTEM_PROPERTIES},
+    i18n::{Locale, PageHeaderStrings},
+    workbench::{
+        DesktopShellView,
+        page_header::property_cells::{
+            PropertyRadioOption, property_checkbox, property_radio_group, set_doc_journal_date,
+        },
+    },
 };
 
 use super::{
@@ -14,94 +21,113 @@ use super::{
 };
 
 #[derive(Clone, Copy)]
-pub(super) struct Builtin<'a> {
-    pub(super) id: &'static str,
+pub(super) struct MetadataRow<'a> {
+    pub(super) id: &'a str,
+    pub(super) kind: &'static str,
     pub(super) label: &'a str,
     index: &'a str,
     hidden: bool,
 }
 
 pub(super) enum RenderedRow<'a> {
-    Builtin(Builtin<'a>),
+    Metadata(MetadataRow<'a>),
     Custom(AnyElement),
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum OrderedRow<'a> {
-    Builtin(Builtin<'a>),
+    Metadata(MetadataRow<'a>),
     Custom(Row<'a>),
 }
 
 impl OrderedRow<'_> {
     fn key(&self) -> (&str, &str) {
         match self {
-            Self::Builtin(row) => (row.index, row.id),
+            Self::Metadata(row) => (row.index, row.id),
             Self::Custom(row) => (row.info.index.as_deref().unwrap_or_default(), &row.info.id),
         }
     }
 
     pub(super) fn hidden(self) -> bool {
         match self {
-            Self::Builtin(row) => row.hidden,
+            Self::Metadata(row) => row.hidden,
             Self::Custom(row) => row.hidden(),
         }
     }
 }
 
-pub(super) fn builtins<'a>(
+pub(super) fn metadata_rows<'a>(
     definitions: &'a [(DocCustomPropertyInfoRow, String)],
-    has_tags: bool,
+    store: &DesktopDocStore,
+    doc: &str,
     has_created: bool,
-    has_width: bool,
-    has_journal: bool,
-    is_template: bool,
-    t: &crate::i18n::PageHeaderStrings,
-) -> Vec<Builtin<'a>> {
-    [
-        ("tags", t.tags, "a0000001", has_tags, true),
-        ("docPrimaryMode", t.doc_mode, "a0000002", true, false),
-        ("journal", t.journal, "a0000003", has_journal, false),
-        ("template", t.template, "a00000031", is_template, false),
-        ("createdAt", t.created, "a0000004", has_created, true),
-        ("updatedAt", t.updated, "a0000005", true, true),
-        ("pageWidth", t.page_width, "a0000008", has_width, false),
-    ]
-    .into_iter()
-    .filter_map(|(id, label, index, populated, default_visible)| {
-        let row = definitions.iter().find(|(row, _)| row.id == id);
-        match row {
-            Some((row, _)) if row.is_deleted == Some(true) => None,
-            Some((row, _)) => Some(Builtin {
+    locale: Locale,
+    t: &'static PageHeaderStrings,
+) -> Vec<MetadataRow<'a>> {
+    let Some(entry) = store.get_doc(doc) else {
+        return Vec::new();
+    };
+    let meta = &entry.meta;
+    let stored = definitions
+        .iter()
+        .filter(|(row, _)| row.is_deleted != Some(true))
+        .map(|(row, _)| {
+            (
+                row.id.as_str(),
+                row.property_type.as_str(),
+                row.name.as_deref(),
+                row.index.as_deref().unwrap_or_default(),
+                row.show.as_deref(),
+            )
+        });
+    let defaults = SYSTEM_PROPERTIES
+        .into_iter()
+        .filter(|(id, _, show)| {
+            *show != "always-hide" && definitions.iter().all(|(row, _)| row.id != *id)
+        })
+        .map(|(id, index, show)| (id, id, None, index, Some(show)));
+    stored
+        .chain(defaults)
+        .filter_map(|(id, kind, name, index, show)| {
+            let &(kind, _, _) = SYSTEM_PROPERTIES.iter().find(|(key, _, _)| *key == kind)?;
+            let (label, populated) = match kind {
+                "tags" => (t.tags, !meta.tags.is_empty()),
+                "docPrimaryMode" => (t.doc_mode, true),
+                "journal" => (t.journal, meta.journal_date.is_some()),
+                "template" => (t.template, store.doc_is_template(doc)),
+                "createdAt" => (t.created, has_created),
+                "updatedAt" => (
+                    t.updated,
+                    super::normalize_timestamp(meta.updated_at_ms).is_some(),
+                ),
+                "pageWidth" => (t.page_width, meta.page_width.is_some()),
+                "createdBy" => (
+                    DesktopShellView::workspace_property_name(locale, kind)?,
+                    store.doc_author_label(doc, t).is_some(),
+                ),
+                "edgelessTheme" => (
+                    DesktopShellView::workspace_property_name(locale, kind)?,
+                    true,
+                ),
+                _ => return None,
+            };
+            Some(MetadataRow {
                 id,
-                label: row
-                    .name
-                    .as_deref()
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or(label),
-                index: row.index.as_deref().unwrap_or_default(),
-                hidden: match row.show.as_deref() {
-                    Some("always-hide") => true,
-                    Some("hide-when-empty") => !populated,
-                    _ => false,
-                },
-            }),
-            None if default_visible => Some(Builtin {
-                id,
-                label,
+                kind,
                 index,
-                hidden: false,
-            }),
-            None => None,
-        }
-    })
-    .collect()
+                label: name.filter(|name| !name.is_empty()).unwrap_or(label),
+                hidden: show == Some("always-hide")
+                    || show == Some("hide-when-empty") && !populated,
+            })
+        })
+        .collect()
 }
 
-pub(super) fn merge<'a>(builtins: &[Builtin<'a>], custom: &[Row<'a>]) -> Vec<OrderedRow<'a>> {
+pub(super) fn merge<'a>(builtins: &[MetadataRow<'a>], custom: &[Row<'a>]) -> Vec<OrderedRow<'a>> {
     let mut rows = builtins
         .iter()
         .copied()
-        .map(OrderedRow::Builtin)
+        .map(OrderedRow::Metadata)
         .chain(custom.iter().copied().map(OrderedRow::Custom))
         .collect::<Vec<_>>();
     rows.sort_by(|a, b| a.key().cmp(&b.key()));
@@ -109,44 +135,39 @@ pub(super) fn merge<'a>(builtins: &[Builtin<'a>], custom: &[Row<'a>]) -> Vec<Ord
 }
 
 impl Panel<'_> {
-    pub(super) fn builtin_value(
+    pub(super) fn metadata_value(
         &mut self,
-        id: &'static str,
+        row: MetadataRow<'_>,
         writable: bool,
         t: &crate::i18n::PageHeaderStrings,
     ) -> Option<Div> {
         let shell = self.properties.shell.read(self.app);
         let store = &shell.state.store;
         let meta = &store.get_doc(&self.properties.doc)?.meta;
-        match id {
+        let MetadataRow { id, kind, .. } = row;
+        match kind {
             "docPrimaryMode" => {
-                let current = meta.default_mode;
-                let mode = shell.state.theme;
-                let options = [
-                    ("page", t.page, DocMode::Page),
-                    ("edgeless", t.edgeless, DocMode::Edgeless),
-                ]
-                .map(|(value, label, option)| {
-                    let selected = current == option;
-                    let editable = writable && !selected;
-                    let control = if editable {
-                        let (button, stop) = self.control_row(value);
-                        let save = self.builtin_commit("docPrimaryMode");
-                        activate(button.min_h(px(0.0)).p(px(0.0)), stop, move |_, app| {
-                            save(value.to_owned(), app);
-                        })
-                    } else {
-                        div().id(value)
-                    };
-                    PropertyRadioOption {
-                        group: value.into(),
-                        label,
-                        selected,
-                        editable,
-                        control,
-                    }
-                });
-                Some(property_radio_group(mode, options))
+                let options = [("page", t.page), ("edgeless", t.edgeless)];
+                Some(self.metadata_radio(row, meta.default_mode.as_str(), options, writable))
+            }
+            "pageWidth" if id != kind => {
+                let current = if shell.state.effective_page_full_width(&self.properties.doc) {
+                    "fullWidth"
+                } else {
+                    "standard"
+                };
+                let options = [("standard", t.standard_width), ("fullWidth", t.full_width)];
+                Some(self.metadata_radio(row, current, options, writable))
+            }
+            "edgelessTheme" => {
+                let current = store.doc_edgeless_color_theme(&self.properties.doc);
+                let locale = Locale::parse(&shell.state.display_language);
+                Some(self.metadata_radio(
+                    row,
+                    current.as_deref().unwrap_or("system"),
+                    DesktopShellView::edgeless_theme_options(locale),
+                    writable,
+                ))
             }
             "journal" => {
                 let date = meta.journal_date.clone();
@@ -164,7 +185,7 @@ impl Panel<'_> {
                 let mut value = div().flex().items_center().gap(px(4.0));
                 if writable {
                     let (button, stop) = self.control_row(id);
-                    let save = self.builtin_commit(id);
+                    let save = self.metadata_commit(kind);
                     value = value.child(activate(
                         button.px(px(1.0)).child(check),
                         stop,
@@ -183,7 +204,7 @@ impl Panel<'_> {
                         let month = date_month(&date).unwrap_or_default();
                         value = value.child(
                             self.menu_trigger(
-                                "journal.date",
+                                &format!("{id}.date"),
                                 &label,
                                 icons::TODAY,
                                 Menu::Journal(month),
@@ -203,7 +224,7 @@ impl Panel<'_> {
                     property_checkbox(checked, palette.accent, super::icon_secondary(palette));
                 Some(if writable {
                     let (button, stop) = self.control_row(id);
-                    let save = self.builtin_commit(id);
+                    let save = self.metadata_commit(kind);
                     div().child(activate(
                         button.px(px(1.0)).child(check),
                         stop,
@@ -219,7 +240,45 @@ impl Panel<'_> {
         }
     }
 
-    pub(super) fn builtin_commit(&self, key: &'static str) -> Commit {
+    fn metadata_radio<const N: usize>(
+        &mut self,
+        row: MetadataRow<'_>,
+        current: &str,
+        options: [(&'static str, &'static str); N],
+        writable: bool,
+    ) -> Div {
+        let theme = self.properties.shell.read(self.app).state.theme;
+        property_radio_group(
+            theme,
+            options.map(|(value, label)| {
+                let key = if row.id == "docPrimaryMode" {
+                    value.to_owned()
+                } else {
+                    format!("{}.{value}", row.id)
+                };
+                let selected = current == value;
+                let editable = writable && !selected;
+                let control = if editable {
+                    let (button, stop) = self.control_row(&key);
+                    let save = self.metadata_commit(row.kind);
+                    activate(button.min_h(px(0.0)).p(px(0.0)), stop, move |_, app| {
+                        save(value.to_owned(), app);
+                    })
+                } else {
+                    div().id(ui::SharedString::from(key.clone()))
+                };
+                PropertyRadioOption {
+                    group: key.into(),
+                    label,
+                    selected,
+                    editable,
+                    control,
+                }
+            }),
+        )
+    }
+
+    pub(super) fn metadata_commit(&self, key: &'static str) -> Commit {
         let shell = self.properties.shell.clone();
         let target = self.target.clone();
         let doc = self.properties.doc.clone();
@@ -238,6 +297,15 @@ impl Panel<'_> {
                             DocMode::Page
                         },
                     ),
+                    "pageWidth" => store.set_doc_page_width(
+                        &doc,
+                        if value == "fullWidth" {
+                            PageWidth::Full
+                        } else {
+                            PageWidth::Standard
+                        },
+                    ),
+                    "edgelessTheme" => store.set_doc_edgeless_color_theme(&doc, &value),
                     "template" => store.set_doc_is_template(&doc, value == "true"),
                     "journal" => set_doc_journal_date(
                         store,

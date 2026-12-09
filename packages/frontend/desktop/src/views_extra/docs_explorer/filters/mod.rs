@@ -205,6 +205,8 @@ impl FilterCx {
 pub(super) enum ValueKind {
     /// Tag IDs, separated by commas.
     Tags,
+    /// Creator IDs, separated by commas.
+    People,
     /// `YYYY-MM-DD`, or two dates separated by a comma for `between`.
     Date,
     /// `true` or `false`.
@@ -247,13 +249,14 @@ impl FilterDef {
             "Number" => crate::i18n::page_header_for(locale).prop_number,
             "Checkbox" => crate::i18n::page_header_for(locale).prop_checkbox,
             "Date" => crate::i18n::page_header_for(locale).prop_date,
-            _ => self.key,
+            _ => DesktopShellView::workspace_property_name(locale, self.key).unwrap_or(self.key),
         }
     }
 }
 
 pub(super) fn choice_label(
     stored: &str,
+    locale: crate::i18n::Locale,
     t: &'static crate::i18n::WorkbenchStrings,
 ) -> &'static str {
     match stored {
@@ -261,7 +264,10 @@ pub(super) fn choice_label(
         "fullWidth" => t.full_width,
         "page" => t.page,
         "edgeless" => t.edgeless,
-        _ => "",
+        _ => DesktopShellView::edgeless_theme_options(locale)
+            .into_iter()
+            .find_map(|(value, label)| (value == stored).then_some(label))
+            .unwrap_or_default(),
     }
 }
 
@@ -382,7 +388,7 @@ pub(super) fn has_value(def: &FilterDef, method: &str) -> bool {
         ValueKind::Tags => method.starts_with("include") || method.starts_with("not-include"),
         ValueKind::Date => matches!(method, "after" | "before" | "between"),
         ValueKind::Text | ValueKind::Number => !matches!(method, "is-empty" | "is-not-empty"),
-        ValueKind::Flag | ValueKind::Choice(_) => true,
+        ValueKind::Flag | ValueKind::Choice(_) | ValueKind::People => true,
     }
 }
 
@@ -591,7 +597,7 @@ fn condition(
         .iter()
         .find(|method| **method == filter.method)
         .map_or("unknown", |method| method_label(fcx.locale, method));
-    if def.methods.len() > 1 {
+    if def.methods.len() > 1 || matches!(def.value, ValueKind::People) {
         chip = chip.child(segment(
             "filter.method",
             method.into(),
@@ -685,7 +691,17 @@ fn value_label(
         ValueKind::Choice(choices) => choices
             .iter()
             .find(|stored| **stored == value)
-            .map_or_else(String::new, |stored| choice_label(stored, t).into()),
+            .map_or_else(String::new, |stored| choice_label(stored, locale, t).into()),
+        ValueKind::People => value
+            .split(',')
+            .filter(|id| !id.is_empty())
+            .map(|id| {
+                store
+                    .member_display_name(id)
+                    .unwrap_or(crate::i18n::page_header_for(locale).no_record)
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
         ValueKind::Date | ValueKind::Text | ValueKind::Number => value.into(),
     }
 }

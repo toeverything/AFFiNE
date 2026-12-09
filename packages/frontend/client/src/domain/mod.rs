@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ops::Deref,
     sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard},
 };
 
@@ -249,22 +250,131 @@ pub struct PropertyColumn {
     pub values: BTreeMap<String, String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorkspacePropertyKind {
+    Tags,
+    Mode,
+    Journal,
+    Template,
+    CreatedAt,
+    UpdatedAt,
+    CreatedBy,
+    EdgelessTheme,
+    PageWidth,
+}
+
+impl WorkspacePropertyKind {
+    fn parse(kind: &str) -> Option<Self> {
+        Some(match kind {
+            "tags" => Self::Tags,
+            "docPrimaryMode" => Self::Mode,
+            "journal" => Self::Journal,
+            "template" => Self::Template,
+            "createdAt" => Self::CreatedAt,
+            "updatedAt" => Self::UpdatedAt,
+            "createdBy" => Self::CreatedBy,
+            "edgelessTheme" => Self::EdgelessTheme,
+            "pageWidth" => Self::PageWidth,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Default)]
+struct PropertySnapshot {
+    columns: Arc<PropertyColumns>,
+    kinds: BTreeMap<String, WorkspacePropertyKind>,
+    template_docs: BTreeSet<String>,
+    creators: BTreeMap<String, String>,
+    edgeless_themes: BTreeMap<String, String>,
+}
+
+pub struct PropertyReadGuard<'a>(RwLockReadGuard<'a, Arc<PropertySnapshot>>);
+
+impl Deref for PropertyReadGuard<'_> {
+    type Target = Arc<PropertyColumns>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0.columns
+    }
+}
+
 /// The current custom properties of a workspace. A store replaces them when the property
 /// tables change, and each filter reads the current properties.
 #[derive(Debug, Default)]
-pub struct PropertySource(RwLock<Arc<PropertyColumns>>);
+pub struct PropertySource(RwLock<Arc<PropertySnapshot>>);
 
 impl PropertySource {
     pub fn new(columns: PropertyColumns) -> Self {
-        Self(RwLock::new(Arc::new(columns)))
+        Self(RwLock::new(Arc::new(PropertySnapshot {
+            columns: Arc::new(columns),
+            ..PropertySnapshot::default()
+        })))
     }
 
-    pub fn read(&self) -> RwLockReadGuard<'_, Arc<PropertyColumns>> {
+    fn snapshot(&self) -> RwLockReadGuard<'_, Arc<PropertySnapshot>> {
         self.0.read().unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub fn read(&self) -> PropertyReadGuard<'_> {
+        PropertyReadGuard(self.snapshot())
+    }
+
     pub fn replace(&self, columns: PropertyColumns) {
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(columns);
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(PropertySnapshot {
+            columns: Arc::new(columns),
+            ..PropertySnapshot::default()
+        });
+    }
+
+    /// Resolve property IDs to the document fields used by the workspace property types.
+    pub fn replace_workspace(&self, db: &WorkspaceDb) {
+        let definitions = crate::WorkspaceSession::custom_property_definitions(db);
+        let mut snapshot = PropertySnapshot {
+            columns: Arc::new(read_property_columns(db)),
+            ..PropertySnapshot::default()
+        };
+        for (id, _, _) in crate::WorkspaceSession::BUILTIN_PROPERTIES {
+            if definitions.iter().all(|row| row.id != id)
+                && let Some(kind) = WorkspacePropertyKind::parse(id)
+            {
+                snapshot.kinds.insert(id.to_owned(), kind);
+            }
+        }
+        for row in definitions
+            .into_iter()
+            .filter(|row| row.is_deleted != Some(true))
+        {
+            if let Some(kind) = WorkspacePropertyKind::parse(&row.property_type) {
+                snapshot.kinds.insert(row.id, kind);
+            }
+        }
+        if let Some(table) = db.db_table(WorkspaceDbTableName::DocProperties) {
+            let mut templates = Vec::new();
+            table.for_each_row_field(|doc, field, read_text| match field {
+                "isTemplate" => templates.push(doc.to_owned()),
+                "createdBy" => {
+                    if let Some(id) = read_text() {
+                        snapshot.creators.insert(doc.to_owned(), id);
+                    }
+                }
+                "edgelessColorTheme" => {
+                    if let Some(theme) = read_text() {
+                        snapshot.edgeless_themes.insert(doc.to_owned(), theme);
+                    }
+                }
+                _ => {}
+            });
+            snapshot
+                .template_docs
+                .extend(templates.into_iter().filter(|doc| {
+                    table
+                        .get_raw_row(doc)
+                        .and_then(|row| row.get("isTemplate").and_then(serde_json::Value::as_bool))
+                        == Some(true)
+                }));
+        }
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(snapshot);
     }
 }
 

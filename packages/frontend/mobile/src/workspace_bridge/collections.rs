@@ -102,7 +102,7 @@ fn scan_workspace_properties(db: &WorkspaceDb) -> ScannedProperties {
     }
 }
 
-/// Project document properties, custom properties, and saved collection filter rules in one pass.
+/// Project document properties and saved collection filters.
 pub(super) fn project_properties_and_collections(
     db: &WorkspaceDb,
     today: Option<CivilDate>,
@@ -127,37 +127,24 @@ pub(super) fn project_properties_and_collections(
         .flat_map(|collection| &collection.filters)
         .any(|filter| filter.kind == "property");
 
-    let (doc_properties, properties) = if needs_property_source {
-        let doc_properties = definitions
-            .into_iter()
-            .filter_map(|row| {
-                let column = columns.get(&row.id)?;
-                (column.kind != PropertyKind::Other).then(|| MobileDocProperty {
-                    id: row.id,
-                    name: row.name.unwrap_or_default(),
-                    kind: column.kind,
-                    show: row.show.unwrap_or_else(|| "always-show".to_string()),
-                    values: column.values.clone(),
-                })
+    let doc_properties = definitions
+        .into_iter()
+        .filter_map(|row| {
+            let column = columns.remove(&row.id)?;
+            (column.kind != PropertyKind::Other).then(|| MobileDocProperty {
+                id: row.id,
+                name: row.name.unwrap_or_default(),
+                kind: column.kind,
+                show: row.show.unwrap_or_else(|| "always-show".to_string()),
+                values: column.values,
             })
-            .collect();
-        (doc_properties, Some(Arc::new(PropertySource::new(columns))))
-    } else {
-        let doc_properties = definitions
-            .into_iter()
-            .filter_map(|row| {
-                let column = columns.remove(&row.id)?;
-                (column.kind != PropertyKind::Other).then(|| MobileDocProperty {
-                    id: row.id,
-                    name: row.name.unwrap_or_default(),
-                    kind: column.kind,
-                    show: row.show.unwrap_or_else(|| "always-show".to_string()),
-                    values: column.values,
-                })
-            })
-            .collect();
-        (doc_properties, None)
-    };
+        })
+        .collect();
+    let properties = needs_property_source.then(|| {
+        let source = PropertySource::default();
+        source.replace_workspace(db);
+        Arc::new(source)
+    });
 
     let scope = Arc::new(FilterScope {
         today,
@@ -348,6 +335,64 @@ mod tests {
         );
         assert_eq!(ws.doc("doc-deleted").unwrap().primary_mode, DocMode::Page);
         assert_eq!(ws.doc("doc-deleted").unwrap().journal_date, None);
+    }
+
+    #[test]
+    fn a_saved_template_property_rule_reads_the_shared_document_flag() {
+        let mut db = WorkspaceDb::new("workspace", "user", 1);
+        db.initialize_meta().unwrap();
+        db.upsert_db_row(
+            WorkspaceDbTableName::DocCustomPropertyInfo,
+            &serde_json::json!({
+                "id": "second-template", "name": "Template 2", "type": "template",
+            }),
+        )
+        .unwrap();
+        db.upsert_db_row(
+            WorkspaceDbTableName::DocProperties,
+            &serde_json::json!({
+                "id": "template-page", "isTemplate": true,
+            }),
+        )
+        .unwrap();
+        db.edit_navigation(
+            &NavigationEdit::CreateCollection(WorkspaceCollection {
+                id: "templates".into(),
+                name: "Templates".into(),
+                allow_list: Vec::new(),
+                filters: vec![CollectionFilter {
+                    kind: "property".into(),
+                    key: "second-template".into(),
+                    method: "is".into(),
+                    value: Some("true".into()),
+                }],
+            }),
+            100,
+        )
+        .unwrap();
+
+        let projection = project_properties_and_collections(&db, None, &[]);
+        let CollectionRule::Filter(filter) = &projection.collection_rules["templates"][0] else {
+            panic!("expected property filter");
+        };
+        for (id, expected) in [("template-page", true), ("ordinary-page", false)] {
+            assert_eq!(
+                filter.matches(&DocFacts {
+                    id,
+                    title: "",
+                    tags: &[],
+                    mode: "page",
+                    page_width: None,
+                    favorite: false,
+                    journal: false,
+                    trashed: false,
+                    created: None,
+                    updated: None,
+                }),
+                Some(expected)
+            );
+        }
+        assert!(projection.doc_properties.is_empty());
     }
 
     #[test]

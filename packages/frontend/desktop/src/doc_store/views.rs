@@ -462,6 +462,7 @@ type ViewsKey = (u64, Option<super::navigation::PropertiesKey>);
 /// Revision counter and lazily built caches of the derived views.
 #[derive(Default)]
 pub(crate) struct DerivedCache {
+    pub(super) member_labels: BTreeMap<String, String>,
     pub(super) navigation: BTreeMap<String, super::navigation::NavigationProjection>,
     /// The date that relative collection date filters count from.
     pub(super) today: Option<affine_client::domain::CivilDate>,

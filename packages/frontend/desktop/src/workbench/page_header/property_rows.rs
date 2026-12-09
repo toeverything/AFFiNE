@@ -3,16 +3,17 @@
 
 use std::rc::Rc;
 
-use affine_store::{directory::DocId, workspace_db::DocCustomPropertyInfoRow};
+use affine_store::directory::DocId;
 use blocksuite_editor::block_flow::civil_from_days;
 use ui::SharedString;
-use ui_tokens::icons::{self, IconDef};
+use ui_tokens::icons::IconDef;
 
 use crate::{
-    doc_store::{CustomPropertyRowsCache, CustomRows, DesktopDocStore},
+    doc_store::{CustomPropertyRowsCache, CustomRows, DesktopDocStore, SYSTEM_PROPERTIES},
     i18n::{Locale, page_header_for},
     state::parse_day,
     views_extra::normalize_timestamp,
+    workbench::DesktopShellView,
 };
 
 const DAY_MS: i64 = 86_400_000;
@@ -25,6 +26,8 @@ pub(super) enum RowValue {
     Template(bool),
     Text(SharedString),
     PageWidth,
+    EdgelessTheme(SharedString),
+    Author(Option<SharedString>),
     Checkbox(bool),
     /// A custom text, number, or date value, which the properties sidebar edits.
     Custom(SharedString),
@@ -63,39 +66,6 @@ pub(super) fn build_property_rows(
         return Rc::from([]);
     };
     let copy = page_header_for(locale);
-    let builtins: [(&str, &str, IconDef, &str, bool); 7] = [
-        ("tags", copy.tags, icons::TAG, "a0000001", false),
-        (
-            "docPrimaryMode",
-            copy.doc_mode,
-            icons::FILE,
-            "a0000002",
-            true,
-        ),
-        ("journal", copy.journal, icons::TODAY, "a0000003", true),
-        (
-            "template",
-            copy.template,
-            icons::TEMPLATE,
-            "a00000031",
-            true,
-        ),
-        ("createdAt", copy.created, icons::HISTORY, "a0000004", false),
-        (
-            "updatedAt",
-            copy.updated,
-            icons::DATE_TIME,
-            "a0000005",
-            false,
-        ),
-        (
-            "pageWidth",
-            copy.page_width,
-            icons::PAGE_WIDTH,
-            "a0000008",
-            true,
-        ),
-    ];
     let meta = &entry.meta;
     let created = DocId::new(doc_id)
         .ok()
@@ -107,95 +77,92 @@ pub(super) fn build_property_rows(
             |ms| relative_date(ms, today, copy.today, offset_minutes),
         ))
     };
-    let mut rows: Vec<(String, PropertyRow)> = builtins
+    let stored = definitions
+        .iter()
+        .filter(|(row, _)| row.is_deleted != Some(true))
+        .map(|(row, value)| {
+            (
+                row.id.as_str(),
+                row.property_type.as_str(),
+                row.name.as_deref(),
+                row.index.as_deref().unwrap_or_default(),
+                row.show.as_deref(),
+                value.as_str(),
+            )
+        });
+    let defaults = SYSTEM_PROPERTIES
         .into_iter()
-        .filter_map(|(id, label, icon, index, hidden)| {
-            let stored = definitions
-                .iter()
-                .map(|(row, _)| row)
-                .find(|row| row.id == id);
-            if stored.is_some_and(|row| row.is_deleted == Some(true)) {
-                return None;
-            }
-            let value = match id {
+        .filter(|(id, _, _)| definitions.iter().all(|(row, _)| row.id != *id))
+        .map(|(id, index, show)| (id, id, None, index, Some(show), ""));
+    let mut rows: Vec<_> = stored
+        .chain(defaults)
+        .filter_map(|(id, kind, name, index, show, value)| {
+            let fallback = match kind {
+                "tags" => copy.tags,
+                "docPrimaryMode" => copy.doc_mode,
+                "journal" => copy.journal,
+                "template" => copy.template,
+                "createdAt" => copy.created,
+                "updatedAt" => copy.updated,
+                "pageWidth" => copy.page_width,
+                "text" => copy.prop_text,
+                "number" => copy.prop_number,
+                "checkbox" => copy.prop_checkbox,
+                "date" => copy.prop_date,
+                _ => DesktopShellView::workspace_property_name(locale, kind)?,
+            };
+            let value = match kind {
                 "tags" => RowValue::Tags,
                 "docPrimaryMode" => RowValue::DocMode,
                 "journal" => RowValue::Journal(meta.journal_date.clone().map(SharedString::from)),
                 "template" => RowValue::Template(store.doc_is_template(doc_id)),
                 "createdAt" => date(created),
                 "updatedAt" => date(normalize_timestamp(meta.updated_at_ms)),
-                _ => RowValue::PageWidth,
+                "createdBy" => RowValue::Author(
+                    store
+                        .doc_author_label(doc_id, copy)
+                        .map(|name| SharedString::from(name.to_owned())),
+                ),
+                "edgelessTheme" => RowValue::EdgelessTheme(
+                    store
+                        .doc_edgeless_color_theme(doc_id)
+                        .unwrap_or_else(|| "system".into())
+                        .into(),
+                ),
+                "pageWidth" => RowValue::PageWidth,
+                "checkbox" => RowValue::Checkbox(value == "true"),
+                "text" | "number" | "date" => RowValue::Custom(value.to_owned().into()),
+                _ => return None,
             };
             let empty = match &value {
                 RowValue::Tags => meta.tags.is_empty(),
-                RowValue::Text(text) => text.is_empty(),
+                RowValue::Text(text) | RowValue::Custom(text) => text.is_empty(),
                 RowValue::Journal(date) => date.is_none(),
+                RowValue::Author(author) => author.is_none(),
+                RowValue::Template(checked) => !checked,
+                RowValue::PageWidth => meta.page_width.is_none(),
                 _ => false,
             };
             Some((
-                stored.map_or_else(
-                    || index.to_owned(),
-                    |row| row.index.clone().unwrap_or_default(),
-                ),
+                index,
                 PropertyRow {
-                    id: SharedString::new_static(id),
-                    label: label_or_static(stored, label),
-                    icon,
+                    id: id.to_owned().into(),
+                    label: name.filter(|name| !name.is_empty()).map_or_else(
+                        || SharedString::new_static(fallback),
+                        |name| name.to_owned().into(),
+                    ),
+                    icon: DesktopShellView::workspace_property_icon(kind),
                     value,
-                    hidden: stored.map_or(hidden, |row| is_hidden(row, empty)),
+                    hidden: show == Some("always-hide") || show == Some("hide-when-empty") && empty,
                 },
             ))
         })
         .collect();
-    rows.extend(definitions.iter().filter_map(|(row, value)| {
-        if row.is_deleted == Some(true) {
-            return None;
-        }
-        let (label, icon) = match row.property_type.as_str() {
-            "text" => (copy.prop_text, icons::TEXT),
-            "number" => (copy.prop_number, icons::NUMBER),
-            "checkbox" => (copy.prop_checkbox, icons::CHECKBOX_CHECKED_LINEAR),
-            "date" => (copy.prop_date, icons::DATE_TIME),
-            _ => return None,
-        };
-        let checkbox = row.property_type == "checkbox";
-        Some((
-            row.index.clone().unwrap_or_default(),
-            PropertyRow {
-                id: SharedString::from(row.id.clone()),
-                label: label_or_static(Some(row), label),
-                icon,
-                value: if checkbox {
-                    RowValue::Checkbox(value == "true")
-                } else {
-                    RowValue::Custom(SharedString::from(value.clone()))
-                },
-                hidden: is_hidden(row, !checkbox && value.is_empty()),
-            },
-        ))
-    }));
     rows.sort_by(|(a_index, a), (b_index, b)| (a_index, &a.id).cmp(&(b_index, &b.id)));
     rows.into_iter()
         .map(|(_, row)| row)
         .collect::<Vec<_>>()
         .into()
-}
-
-fn label_or_static(row: Option<&DocCustomPropertyInfoRow>, fallback: &'static str) -> SharedString {
-    row.and_then(|row| row.name.as_deref())
-        .filter(|name| !name.is_empty())
-        .map_or_else(
-            || SharedString::new_static(fallback),
-            |name| SharedString::from(name.to_owned()),
-        )
-}
-
-fn is_hidden(row: &DocCustomPropertyInfoRow, empty: bool) -> bool {
-    match row.show.as_deref() {
-        Some("always-hide") => true,
-        Some("hide-when-empty") => empty,
-        _ => false,
-    }
 }
 
 /// The created or updated date of a document as `CreateAtValue` and `UpdatedAtValue` show it in
@@ -276,6 +243,8 @@ mod tests {
             ("template", true),
             ("createdAt", false),
             ("updatedAt", false),
+            ("createdBy", true),
+            ("edgelessTheme", true),
             ("pageWidth", true),
         ]
         .map(|(id, hidden)| (id.to_owned(), hidden));

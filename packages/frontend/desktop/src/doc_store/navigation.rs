@@ -9,7 +9,7 @@ use affine_client::{
     ClientError, ClientResult,
     domain::{
         CivilDate, CollectionRule, CompiledFilter, DocFacts, FilterParams, FilterRule, FilterScope,
-        LocalCalendar, filters_match, property_table_revisions, read_property_columns,
+        LocalCalendar, filters_match, property_table_revisions,
     },
 };
 use affine_store::{
@@ -52,7 +52,7 @@ impl NavigationSnapshot {
             collection
                 .filters
                 .iter()
-                .any(|filter| filter.key == "createdAt")
+                .any(|filter| filter.key == "createdAt" || filter.kind == "property")
         });
         Self {
             tags: root.navigation_tags(),
@@ -177,7 +177,7 @@ impl DesktopDocStore {
             revisions: property_table_revisions(db),
         };
         if self.derived.properties_key.get() != Some(key) {
-            self.derived.properties.replace(read_property_columns(db));
+            self.derived.properties.replace_workspace(db);
             self.derived.properties_key.set(Some(key));
         }
     }
@@ -279,7 +279,7 @@ impl DesktopDocStore {
             record
                 .filters
                 .iter()
-                .any(|filter| filter.key == "createdAt"),
+                .any(|filter| filter.key == "createdAt" || filter.kind == "property"),
         );
         let filters: Vec<_> = record
             .filters

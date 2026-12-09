@@ -7,7 +7,7 @@ use ui_tokens::{
 };
 
 use super::{
-    custom_rows::{KINDS, Menu, Panel, Row, activate, builtin_icon, close_menu, icon},
+    custom_rows::{KINDS, Menu, Panel, Row, activate, close_menu, icon, property_type_icon},
     property_input::PropertyInput,
     row_order::OrderedRow,
 };
@@ -58,7 +58,7 @@ impl Panel<'_> {
         for row in rows.iter().copied().filter(|row| row.hidden()) {
             let (id, label, icon) = match row {
                 OrderedRow::Custom(row) => (row.info.id.as_str(), row.label, row.icon),
-                OrderedRow::Builtin(row) => (row.id, row.label, builtin_icon(row.id)),
+                OrderedRow::Metadata(row) => (row.id, row.label, property_type_icon(row.kind)),
             };
             let (button, stop) = self.control(&format!("show.{id}"), label, Some(icon));
             let controls = self.controls.clone();

@@ -279,6 +279,7 @@ impl DesktopDocStore {
         std::mem::swap(&mut self.link_graph, &mut incoming.link_graph);
         self.workspace_buckets.insert(old_idx, incoming);
         self.active_workspace_idx = index;
+        self.derived.member_labels.clear();
         self.clear_last_archive_error();
         self.folders_changed();
         self.sync_active_workspace_name_from_root();
@@ -308,6 +309,9 @@ impl DesktopDocStore {
 
     pub(crate) fn remove_cloud_workspaces(&mut self, ids: &std::collections::BTreeSet<String>) {
         let active = self.active_workspace().id.clone();
+        if ids.contains(&active) {
+            self.derived.member_labels.clear();
+        }
         let mut buckets = std::mem::take(&mut self.workspace_buckets);
         let mut prior_index = 0;
         let mut next_index = 0;

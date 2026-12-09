@@ -23,6 +23,10 @@ impl WorkspaceSession {
         ("pageWidth", "a0000008", "always-hide"),
     ];
 
+    pub fn workspace_property_unique_id(kind: &str) -> Option<&'static str> {
+        (kind == "tags").then_some("tags")
+    }
+
     pub fn can_create_workspace_property(kind: &str) -> bool {
         is_custom_kind(kind)
             || Self::BUILTIN_PROPERTIES
@@ -169,22 +173,31 @@ impl WorkspaceSession {
         before: bool,
     ) -> ClientResult<Option<(String, Vec<u8>)>> {
         let name = name.trim();
-        let builtin = Self::BUILTIN_PROPERTIES
-            .iter()
-            .find(|(id, _, _)| before && *id == kind);
-        if name.is_empty() || (!is_custom_kind(kind) && builtin.is_none()) {
-            return Ok(None);
-        }
-        let rows = Self::custom_property_definitions(db);
-        if builtin.is_some()
-            && !rows
-                .iter()
-                .any(|row| row.id == kind && row.is_deleted == Some(true))
+        if name.is_empty()
+            || !(is_custom_kind(kind) || before && Self::can_create_workspace_property(kind))
         {
             return Ok(None);
         }
+        let rows = Self::custom_property_definitions(db);
+        let unique_id = Self::workspace_property_unique_id(kind);
+        let default = Self::BUILTIN_PROPERTIES
+            .iter()
+            .find(|(id, _, _)| *id == kind);
+        let default_row = rows.iter().find(|row| row.id == kind);
+        if unique_id.is_some() && default_row.is_none_or(|row| row.is_deleted != Some(true)) {
+            return Ok(None);
+        }
         let active = || rows.iter().filter(|row| row.is_deleted != Some(true));
-        let taken = |name: &str| active().any(|row| row.name.as_deref() == Some(name));
+        let implicit_name = default.is_some()
+            && default_row.is_none_or(|row| {
+                row.is_deleted != Some(true)
+                    && row.property_type == kind
+                    && row.name.as_deref().is_none_or(str::is_empty)
+            });
+        let taken = |candidate: &str| {
+            (implicit_name && candidate == name)
+                || active().any(|row| row.name.as_deref() == Some(candidate))
+        };
         let unique_name = if taken(name) {
             let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
             let suffix = name[stem.len()..].parse::<u64>().ok();
@@ -219,8 +232,8 @@ impl WorkspaceSession {
         };
         let index = generate_key_between(bounds.0, bounds.1)
             .map_err(|err| ClientError::Store(err.to_string()))?;
-        let id = if builtin.is_some() {
-            kind.to_owned()
+        let id = if let Some(id) = unique_id {
+            id.to_owned()
         } else {
             let random =
                 try_random_client_id().map_err(|err| ClientError::Store(err.to_string()))?;
@@ -230,7 +243,7 @@ impl WorkspaceSession {
             id: id.clone(),
             name: Some(unique_name),
             property_type: kind.to_owned(),
-            show: builtin.map(|(_, _, show)| (*show).to_owned()),
+            show: None,
             index: Some(index),
             icon: None,
             additional_data: None,
@@ -364,6 +377,48 @@ fn is_custom_kind(kind: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_property_creation_uses_a_stable_id_only_for_tags() {
+        let mut db = WorkspaceDb::new("workspace", "user", 1);
+        assert!(
+            WorkspaceSession::create_workspace_property_before_in(&mut db, "Tags", "tags")
+                .unwrap()
+                .is_none()
+        );
+        let add = |db: &mut WorkspaceDb, name, kind| {
+            WorkspaceSession::create_workspace_property_before_in(db, name, kind)
+                .unwrap()
+                .expect("new definition")
+                .0
+        };
+        let first = add(&mut db, "Journal", "journal");
+        let second = add(&mut db, "Journal", "journal");
+        assert_ne!(first, "journal");
+        assert_ne!(second, first);
+        let rows = WorkspaceSession::custom_property_definitions(&db);
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.id.as_str(), row.name.as_deref()))
+                .collect::<Vec<_>>(),
+            [(&*second, Some("Journal 3")), (&*first, Some("Journal 2"))]
+        );
+        assert!(rows[0].index < rows[1].index);
+        assert!(rows[1].index.as_deref().unwrap() < "a0000001");
+        for (kind, name) in [("journal", "Journal"), ("tags", "Tags")] {
+            db.upsert_db_row(INFO, &json!({"id": kind, "type": kind, "isDeleted": true}))
+                .unwrap();
+            let id = add(&mut db, name, kind);
+            assert_eq!(id == kind, kind == "tags");
+            let row = db
+                .db_table(INFO)
+                .unwrap()
+                .get_row::<DocCustomPropertyInfoRow>(kind)
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.is_deleted, Some(kind != "tags"));
+        }
+    }
 
     #[test]
     fn text_property_normalizes_line_endings_and_reopens_the_doc_properties_table() {

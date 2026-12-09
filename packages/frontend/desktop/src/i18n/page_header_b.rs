@@ -3,6 +3,8 @@
 use super::page_header::PageHeaderStrings;
 
 pub(super) static IT: PageHeaderStrings = PageHeaderStrings {
+    local_user: "Utente locale",
+    no_record: "Nessun record",
     use_this_template: "Usa questo modello",
     template_banner_notice: "Questo documento è un modello.",
     add_icon: "Aggiungi icona",
@@ -54,6 +56,8 @@ pub(super) static IT: PageHeaderStrings = PageHeaderStrings {
 };
 
 pub(super) static CA: PageHeaderStrings = PageHeaderStrings {
+    local_user: "Usuari local",
+    no_record: "Sense registre",
     use_this_template: "Usar aquesta plantilla",
     template_banner_notice: "Aquest document és una plantilla.",
     add_icon: "Afegeix icona",
@@ -105,6 +109,8 @@ pub(super) static CA: PageHeaderStrings = PageHeaderStrings {
 };
 
 pub(super) static DA: PageHeaderStrings = PageHeaderStrings {
+    local_user: "Lokal bruger",
+    no_record: "Ingen registrering",
     use_this_template: "Brug denne skabelon",
     template_banner_notice: "Dette dokument er en skabelon.",
     add_icon: "Tilføj ikon",
@@ -156,6 +162,8 @@ pub(super) static DA: PageHeaderStrings = PageHeaderStrings {
 };
 
 pub(super) static NB_NO: PageHeaderStrings = PageHeaderStrings {
+    local_user: "Lokal bruker",
+    no_record: "Ingen oppføring",
     use_this_template: "Bruk denne malen",
     template_banner_notice: "Dette dokumentet er en mal.",
     add_icon: "Legg til ikon",
@@ -207,6 +215,8 @@ pub(super) static NB_NO: PageHeaderStrings = PageHeaderStrings {
 };
 
 pub(super) static SV_SE: PageHeaderStrings = PageHeaderStrings {
+    local_user: "Lokal användare",
+    no_record: "Ingen post",
     use_this_template: "Använd denna mall",
     template_banner_notice: "Detta dokument är en mall.",
     add_icon: "Lägg till ikon",
@@ -258,6 +268,8 @@ pub(super) static SV_SE: PageHeaderStrings = PageHeaderStrings {
 };
 
 pub(super) static AR: PageHeaderStrings = PageHeaderStrings {
+    local_user: "المستخدم المحلي",
+    no_record: "لا توجد سجلات",
     use_this_template: "استخدام هذا القالب",
     template_banner_notice: "هذا المستند قالب.",
     add_icon: "إضافة أيقونة",
@@ -309,6 +321,8 @@ pub(super) static AR: PageHeaderStrings = PageHeaderStrings {
 };
 
 pub(super) static FA: PageHeaderStrings = PageHeaderStrings {
+    local_user: "کاربر محلی",
+    no_record: "بدون رکورد",
     use_this_template: "از این الگو استفاده کنید",
     template_banner_notice: "این سند یک الگو است.",
     add_icon: "افزودن آیکون",
@@ -360,6 +374,8 @@ pub(super) static FA: PageHeaderStrings = PageHeaderStrings {
 };
 
 pub(super) static TR: PageHeaderStrings = PageHeaderStrings {
+    local_user: "Yerel kullanıcı",
+    no_record: "Kayıt Yok",
     use_this_template: "Bu şablonu kullan",
     template_banner_notice: "Bu doküman bir şablondur.",
     add_icon: "Simge ekle",
@@ -411,6 +427,8 @@ pub(super) static TR: PageHeaderStrings = PageHeaderStrings {
 };
 
 pub(super) static HI: PageHeaderStrings = PageHeaderStrings {
+    local_user: "स्थानीय उपयोगकर्ता",
+    no_record: "कोई रिकॉर्ड नहीं",
     use_this_template: "इस टेम्पलेट का उपयोग करें",
     template_banner_notice: "यह दस्तावेज़ एक टेम्पलेट है।",
     add_icon: "आइकन जोड़ें",
@@ -462,6 +480,8 @@ pub(super) static HI: PageHeaderStrings = PageHeaderStrings {
 };
 
 pub(super) static KK: PageHeaderStrings = PageHeaderStrings {
+    local_user: "Жергілікті қолданушы",
+    no_record: "Жазба жоқ",
     use_this_template: "Осы шаблонды пайдалан",
     template_banner_notice: "Бұл құжат үлгі болып табылады.",
     add_icon: "Иконка қос",
@@ -513,6 +533,8 @@ pub(super) static KK: PageHeaderStrings = PageHeaderStrings {
 };
 
 pub(super) static UR: PageHeaderStrings = PageHeaderStrings {
+    local_user: "مقامی صارف",
+    no_record: "کوئی ریکارڈ نہیں۔",
     use_this_template: "یہ سانچہ استعمال کریں",
     template_banner_notice: "یہ دستاویز ایک سانچہ ہے۔",
     add_icon: "آئیکن شامل کریں",

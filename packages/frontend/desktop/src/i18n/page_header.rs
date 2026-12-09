@@ -18,6 +18,8 @@ pub struct PageHeaderStrings {
     pub config_properties: &'static str,
     pub add_tag_pill: &'static str,
     pub empty: &'static str,
+    pub local_user: &'static str,
+    pub no_record: &'static str,
     pub today: &'static str,
     pub tags: &'static str,
     pub doc_mode: &'static str,

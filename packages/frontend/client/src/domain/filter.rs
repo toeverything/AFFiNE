@@ -6,7 +6,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{CivilDate, FilterScope, PropertyColumns, PropertyKind};
+use super::{CivilDate, FilterScope, PropertyKind, PropertySnapshot, WorkspacePropertyKind};
 
 /// Smart collection filter rule.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -105,8 +105,8 @@ impl FilterRule {
     fn matches_with_scratch(&self, doc: &DocFacts<'_>, scratch: &mut String) -> Option<bool> {
         let (prepared, value) = (self.prepared(), self.params.value.as_deref());
         if let PreparedFilter::Property { .. } = prepared {
-            let columns = self.scope.properties.as_ref()?.read();
-            return prepared.matches(value, &self.scope, doc, scratch, Some(&**columns));
+            let columns = self.scope.properties.as_ref()?.snapshot();
+            return prepared.matches(value, &self.scope, doc, scratch, Some(&columns));
         }
         prepared.matches(value, &self.scope, doc, scratch, None)
     }
@@ -135,7 +135,7 @@ pub struct PreparedRule<'a> {
     value: Option<&'a str>,
     scope: &'a FilterScope,
     /// The custom properties at compile time, for a custom property filter.
-    properties: Option<Arc<PropertyColumns>>,
+    properties: Option<Arc<PropertySnapshot>>,
 }
 
 impl<'a> PreparedRule<'a> {
@@ -148,7 +148,7 @@ impl<'a> PreparedRule<'a> {
             PreparedFilter::Property { .. } => scope
                 .properties
                 .as_ref()
-                .map(|source| Arc::clone(&*source.read())),
+                .map(|source| Arc::clone(&source.snapshot())),
             _ => None,
         };
         Self {
@@ -250,9 +250,14 @@ enum PropertyTest {
     /// empty text.
     Empty(bool),
     /// A number comparison with `Number(value)`, where `Number(undefined)` is `NaN`.
-    Number { op: NumberOp, target: f64 },
+    Number {
+        op: NumberOp,
+        target: f64,
+    },
     /// A `YYYY-MM-DD` value in the range, for date properties.
     Date(RangeInclusive<CivilDate>),
+    People,
+    Tags(Box<PreparedFilter>),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -266,9 +271,15 @@ enum NumberOp {
 }
 
 impl PropertyTest {
-    fn new(method: &str, value: Option<&str>, today: Option<CivilDate>) -> Option<Self> {
+    fn new(method: &str, value: Option<&str>, scope: &FilterScope) -> Option<Self> {
         let op = match method {
             "is" | "is-not" => return Some(Self::Equal(method == "is")),
+            "include" => return Some(Self::People),
+            "include-all" | "include-any-of" | "not-include-all" | "not-include-any-of" => {
+                return Some(Self::Tags(Box::new(PreparedFilter::new(
+                    "system", "tags", method, value, scope,
+                ))));
+            }
             "is-empty" | "is-not-empty" => return Some(Self::Empty(method == "is-empty")),
             "=" => NumberOp::Equal,
             "≠" => NumberOp::NotEqual,
@@ -276,7 +287,7 @@ impl PropertyTest {
             "<" => NumberOp::Less,
             "≥" => NumberOp::GreaterOrEqual,
             "≤" => NumberOp::LessOrEqual,
-            _ => return date_range(method, value, today).map(Self::Date),
+            _ => return date_range(method, value, scope.today).map(Self::Date),
         };
         Some(Self::Number {
             op,
@@ -369,13 +380,12 @@ impl PreparedFilter {
         if kind == "property" {
             // The filter reads the property and its type with each value, so it stays valid when
             // the properties change. An unknown method is an error for every type.
-            return PropertyTest::new(method, value, scope.today).map_or(
-                Self::Unsupported,
-                |test| Self::Property {
+            return PropertyTest::new(method, value, scope).map_or(Self::Unsupported, |test| {
+                Self::Property {
                     key: key.to_owned(),
                     test,
-                },
-            );
+                }
+            });
         }
         if kind != "system" {
             return Self::Unsupported;
@@ -453,7 +463,7 @@ impl PreparedFilter {
         scope: &FilterScope,
         doc: &DocFacts<'_>,
         scratch: &mut String,
-        properties: Option<&PropertyColumns>,
+        properties: Option<&PropertySnapshot>,
     ) -> Option<bool> {
         Some(match self {
             Self::Unsupported => return None,
@@ -481,14 +491,7 @@ impl PreparedFilter {
                 matched == *include
             }
             Self::Date { created, test } => {
-                let date = if *created {
-                    doc.created
-                        .or_else(|| scope.created.get(doc.id).copied())
-                        .map(|ms| scope.calendar.date(ms))
-                        .or(scope.today)
-                } else {
-                    doc.updated.map(|ms| scope.calendar.date(ms))
-                };
+                let date = document_date(*created, scope, doc);
                 match test {
                     DateTest::Empty(empty) => date.is_none() == *empty,
                     DateTest::Range(range) => date.is_some_and(|date| range.contains(&date)),
@@ -499,11 +502,81 @@ impl PreparedFilter {
             Self::Journal(expected) => doc.journal == *expected,
             // An unknown or deleted property is an error.
             Self::Property { key, test } => {
-                let column = properties?.get(key)?;
+                let properties = properties?;
+                if let Some(kind) = properties.kinds.get(key) {
+                    return test.matches_workspace(*kind, properties, doc, value, scope, scratch);
+                }
+                let column = properties.columns.get(key)?;
                 let stored = column.values.get(doc.id).map(String::as_str);
                 return test.matches(column.kind, stored, value);
             }
         })
+    }
+}
+
+impl PropertyTest {
+    fn matches_workspace(
+        &self,
+        kind: WorkspacePropertyKind,
+        properties: &PropertySnapshot,
+        doc: &DocFacts<'_>,
+        value: Option<&str>,
+        scope: &FilterScope,
+        scratch: &mut String,
+    ) -> Option<bool> {
+        use WorkspacePropertyKind::*;
+        Some(match (self, kind) {
+            (Self::Equal(equal), Journal) => (doc.journal == (value == Some("true"))) == *equal,
+            (Self::Equal(equal), Template) => {
+                let stored = if properties.template_docs.contains(doc.id) {
+                    "true"
+                } else {
+                    "false"
+                };
+                (Some(stored) == value) == *equal
+            }
+            (Self::Equal(equal), Mode) => (Some(doc.mode) == value) == *equal,
+            (Self::Equal(equal), PageWidth) => {
+                (Some(doc.page_width.unwrap_or("standard")) == value) == *equal
+            }
+            (Self::Equal(equal), EdgelessTheme) => {
+                let stored = properties
+                    .edgeless_themes
+                    .get(doc.id)
+                    .map_or("system", String::as_str);
+                (Some(stored) == value) == *equal
+            }
+            (Self::Empty(empty), CreatedAt | UpdatedAt) => {
+                document_date(kind == CreatedAt, scope, doc).is_none() == *empty
+            }
+            (Self::Date(range), CreatedAt | UpdatedAt) => {
+                document_date(kind == CreatedAt, scope, doc)
+                    .is_some_and(|date| range.contains(&date))
+            }
+            (Self::People, CreatedBy) => properties.creators.get(doc.id).is_some_and(|creator| {
+                value
+                    .unwrap_or_default()
+                    .split(',')
+                    .any(|id| !id.is_empty() && id == creator)
+            }),
+            (Self::Empty(empty), Tags) => {
+                return PreparedFilter::TagPresence { present: !empty }
+                    .matches(value, scope, doc, scratch, None);
+            }
+            (Self::Tags(filter), Tags) => return filter.matches(value, scope, doc, scratch, None),
+            _ => return None,
+        })
+    }
+}
+
+fn document_date(created: bool, scope: &FilterScope, doc: &DocFacts<'_>) -> Option<CivilDate> {
+    if created {
+        doc.created
+            .or_else(|| scope.created.get(doc.id).copied())
+            .map(|ms| scope.calendar.date(ms))
+            .or(scope.today)
+    } else {
+        doc.updated.map(|ms| scope.calendar.date(ms))
     }
 }
 
@@ -665,10 +738,90 @@ pub fn filters_match(mut results: impl Iterator<Item = Option<bool>>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use crate::domain::PropertyColumns;
     use std::collections::{BTreeMap, BTreeSet};
 
     use super::*;
     use crate::domain::{LocalCalendar, PropertyColumn, PropertySource};
+
+    #[test]
+    fn workspace_property_ids_select_all_document_metadata_filter_types() {
+        use affine_store::workspace_db::{WorkspaceDb, WorkspaceDbTableName};
+        use serde_json::json;
+
+        let mut db = WorkspaceDb::new("workspace", "user", 1);
+        let types = [
+            ("journal", "is", Some("true")),
+            ("docPrimaryMode", "is", Some("edgeless")),
+            ("pageWidth", "is", Some("fullWidth")),
+            ("edgelessTheme", "is", Some("dark")),
+            ("createdAt", "after", Some("2026-12-01")),
+            ("updatedAt", "is-not-empty", None),
+            ("createdBy", "include", Some("another,member")),
+            ("tags", "include-all", Some("important")),
+            ("template", "is", Some("true")),
+        ];
+        for (kind, _, _) in types {
+            db.upsert_db_row(
+                WorkspaceDbTableName::DocCustomPropertyInfo,
+                &json!({
+                    "id": format!("copy-{kind}"), "type": kind,
+                }),
+            )
+            .unwrap();
+        }
+        db.upsert_db_row(WorkspaceDbTableName::DocProperties, &json!({
+            "id": "populated", "isTemplate": true, "createdBy": "member", "edgelessColorTheme": "dark",
+        })).unwrap();
+        let source = Arc::new(PropertySource::default());
+        source.replace_workspace(&db);
+        let scope = FilterScope {
+            properties: Some(source),
+            ..FilterScope::default()
+        };
+        let tags = [String::from("important")];
+        let empty = DocFacts {
+            id: "empty",
+            title: "",
+            tags: &[],
+            mode: "page",
+            page_width: None,
+            favorite: false,
+            journal: false,
+            trashed: false,
+            created: None,
+            updated: None,
+        };
+        let populated = DocFacts {
+            id: "populated",
+            tags: &tags,
+            mode: "edgeless",
+            page_width: Some("fullWidth"),
+            journal: true,
+            created: Some(1_796_342_400_000),
+            updated: Some(1_796_342_400_000),
+            ..empty
+        };
+        for (kind, method, value) in types.into_iter().chain([
+            ("createdAt", "is-not-empty", None),
+            ("updatedAt", "after", Some("2026-12-01")),
+            ("tags", "is-not-empty", None),
+        ]) {
+            let filter =
+                CompiledFilter::new("property", &format!("copy-{kind}"), method, value, &scope);
+            let mut scratch = String::new();
+            assert_eq!(
+                filter.matches(&populated, &mut scratch),
+                Some(true),
+                "{kind} {method}"
+            );
+            assert_eq!(
+                filter.matches(&empty, &mut scratch),
+                Some(false),
+                "{kind} {method}"
+            );
+        }
+    }
 
     #[test]
     fn civil_dates_round_trip_and_start_relative_ranges() {

@@ -72,6 +72,24 @@ impl<'a> Table<'a> {
             RowValue::Text(text) => hoverable(cell)
                 .child(self.text_or_empty(text))
                 .into_any_element(),
+            RowValue::Author(author) => {
+                let cell = hoverable(cell)
+                    .snapshot_text(author.clone().unwrap_or_else(|| self.copy.no_record.into()));
+                match author {
+                    Some(author) => cell
+                        .child(
+                            svg()
+                                .data(icons::ACCOUNT.svg.as_bytes())
+                                .size(px(16.0))
+                                .text_color(self.icon_secondary),
+                        )
+                        .child(self.text_or_empty(author)),
+                    None => cell
+                        .text_color(self.text_tertiary)
+                        .child(self.copy.no_record),
+                }
+                .into_any_element()
+            }
             RowValue::Custom(text) => {
                 let cell = hoverable(cell).child(self.text_or_empty(text));
                 if editable {
@@ -145,14 +163,30 @@ impl<'a> Table<'a> {
                 };
                 cell.p(px(3.0))
                     .px(px(CELL_PADDING))
-                    .child(self.radio_group([
-                        option("prop.doc_mode.page", self.copy.page, DocMode::Page),
-                        option(
-                            "prop.doc_mode.edgeless",
-                            self.copy.edgeless,
-                            DocMode::Edgeless,
-                        ),
-                    ]))
+                    .child(self.radio_group(
+                        row,
+                        "docPrimaryMode",
+                        [
+                            option("prop.doc_mode.page", self.copy.page, DocMode::Page),
+                            option(
+                                "prop.doc_mode.edgeless",
+                                self.copy.edgeless,
+                                DocMode::Edgeless,
+                            ),
+                        ],
+                    ))
+                    .into_any_element()
+            }
+            RowValue::EdgelessTheme(current) => {
+                let options = super::DesktopShellView::edgeless_theme_options(self.locale);
+                let options = options.map(|(value, label)| {
+                    let edit: Edit =
+                        Rc::new(move |store, doc| store.set_doc_edgeless_color_theme(doc, value));
+                    (value, label, current.as_ref() == value, edit)
+                });
+                cell.p(px(3.0))
+                    .px(px(CELL_PADDING))
+                    .child(self.radio_group(row, "edgelessTheme", options))
                     .into_any_element()
             }
             RowValue::PageWidth => {
@@ -164,14 +198,18 @@ impl<'a> Table<'a> {
                 };
                 cell.p(px(3.0))
                     .px(px(CELL_PADDING))
-                    .child(self.radio_group([
-                        option(
-                            "prop.width.standard",
-                            self.copy.standard_width,
-                            PageWidth::Standard,
-                        ),
-                        option("prop.width.full", self.copy.full_width, PageWidth::Full),
-                    ]))
+                    .child(self.radio_group(
+                        row,
+                        "pageWidth",
+                        [
+                            option(
+                                "prop.width.standard",
+                                self.copy.standard_width,
+                                PageWidth::Standard,
+                            ),
+                            option("prop.width.full", self.copy.full_width, PageWidth::Full),
+                        ],
+                    ))
                     .into_any_element()
             }
         }
@@ -190,18 +228,30 @@ impl<'a> Table<'a> {
         property_checkbox(checked, self.target.palette.accent, self.icon_primary)
     }
 
-    fn radio_group(&self, options: [(&'static str, &'static str, bool, Edit); 2]) -> Div {
+    fn radio_group<const N: usize>(
+        &self,
+        row: &PropertyRow,
+        default_id: &str,
+        options: [(&'static str, &'static str, bool, Edit); N],
+    ) -> Div {
         property_radio_group(
             self.snapshot.theme,
             options.map(|(part, label, selected, edit)| {
                 let editable = !self.target.readonly && !selected;
-                let control = self.part(part);
+                let key = format!(
+                    "prop.{}.{}",
+                    row.id,
+                    part.rsplit('.').next().unwrap_or(part)
+                );
+                let control = if row.id.as_ref() == default_id && part.starts_with("prop.") {
+                    self.part(part)
+                } else {
+                    div()
+                        .id(self.target.keyed_element_id(part, row.id.clone()))
+                        .snapshot(self.target.snapshot(&key), Some("desktop.workbench"))
+                };
                 PropertyRadioOption {
-                    group: if self.target.pane_idx == 0 {
-                        part.into()
-                    } else {
-                        format!("{part}.{}", self.target.pane_idx).into()
-                    },
+                    group: format!("{key}.{}", self.target.pane_idx).into(),
                     label,
                     selected,
                     editable,
@@ -373,9 +423,9 @@ pub(crate) struct PropertyRadioOption {
 }
 
 /// `PropertyRadioGroup`: 20 px options in a 194 px track.
-pub(crate) fn property_radio_group(
+pub(crate) fn property_radio_group<const N: usize>(
     mode: ui_tokens::ThemeMode,
-    options: [PropertyRadioOption; 2],
+    options: [PropertyRadioOption; N],
 ) -> Div {
     let tokens = theme_tokens_for(mode);
     let color = |name| theme_color(tokens, name, tokens.text_primary);

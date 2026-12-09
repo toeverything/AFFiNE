@@ -619,8 +619,8 @@ fn create_entries(
         .zip(w.property_kinds)
         .filter(|(kind, _)| affine_client::WorkspaceSession::can_create_workspace_property(kind))
         .map(|(&kind, name)| {
-            let added = SYSTEM_PROPERTIES.iter().any(|(id, _, _)| *id == kind)
-                && entries.iter().any(|entry| entry.id == kind);
+            let added = affine_client::WorkspaceSession::workspace_property_unique_id(kind)
+                .is_some_and(|id| entries.iter().any(|entry| entry.id == id));
             let shell = shell.clone();
             let workspace_id = workspace_id.to_owned();
             MenuEntry {
@@ -650,4 +650,37 @@ fn create_entries(
             }
         })
         .collect()
+}
+
+impl DesktopShellView {
+    pub(crate) fn workspace_property_name(
+        locale: crate::i18n::Locale,
+        kind: &str,
+    ) -> Option<&'static str> {
+        workspace_strings(property_language(locale)).kind_name(kind)
+    }
+
+    pub(crate) fn workspace_property_icon(kind: &str) -> IconDef {
+        kind_icon(kind)
+    }
+}
+
+fn property_language(locale: crate::i18n::Locale) -> &'static str {
+    affine_client::i18n::SUPPORTED_LANGUAGES
+        .iter()
+        .find(|language| crate::i18n::Locale::parse(language.code) == locale)
+        .map_or("en", |language| language.code)
+}
+
+impl DesktopShellView {
+    pub(crate) fn edgeless_theme_options(
+        locale: crate::i18n::Locale,
+    ) -> [(&'static str, &'static str); 3] {
+        let copy = super::i18n::strings_for(property_language(locale));
+        [
+            ("system", copy.theme_system),
+            ("light", copy.theme_light),
+            ("dark", copy.theme_dark),
+        ]
+    }
 }

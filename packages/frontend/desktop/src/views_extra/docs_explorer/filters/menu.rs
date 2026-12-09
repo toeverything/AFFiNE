@@ -13,11 +13,13 @@ use affine_store::workspace_db::CollectionFilter;
 
 use super::{
     FILTERS, FilterCx, FilterEdits as _, FilterMenu, ValueKind, choice_label,
-    definition::{custom_definition, custom_property, definition, method_label},
+    definition::{definition, method_label, property_filter, workspace_filter},
     has_value,
 };
 use crate::{
-    DesktopFlexExt as _, doc_store::DesktopDocStore, motion::anchored_overlay::AnchoredOverlay,
+    DesktopFlexExt as _,
+    doc_store::{DesktopDocStore, SYSTEM_PROPERTIES, WorkspaceKind},
+    motion::anchored_overlay::AnchoredOverlay,
 };
 
 /// The height of one menu row.
@@ -77,28 +79,47 @@ fn menu_rows(
                     }),
                 ));
             }
-            for property in
-                affine_client::WorkspaceSession::custom_property_definitions(store.directory.db())
+            let read = affine_client::WorkspaceSession::custom_property_definitions;
+            let properties = store
+                .try_read_connected_property_db(read)
+                .unwrap_or_else(|| read(store.directory.db()));
+            let people_available = store.active_workspace().kind == WorkspaceKind::Cloud;
+            let stored = properties.iter().filter_map(|property| {
+                let def = property_filter(&property.property_type)?;
+                (property.is_deleted != Some(true)
+                    && !FILTERS.iter().any(|system| system.key == property.id))
+                .then_some((property.id.as_str(), def, property.name.as_deref()))
+            });
+            let defaults = SYSTEM_PROPERTIES.into_iter().filter_map(|(id, _, _)| {
+                if FILTERS.iter().any(|def| def.key == id)
+                    || properties.iter().any(|row| row.id == id)
+                {
+                    return None;
+                }
+                Some((id, property_filter(id)?, None))
+            });
+            for (id, def, name) in stored
+                .chain(defaults)
+                .filter(|(_, def, _)| !matches!(def.value, ValueKind::People) || people_available)
             {
-                let Some(def) = custom_definition(&property.property_type)
-                    .filter(|_| property.is_deleted != Some(true))
-                else {
-                    continue;
-                };
-                let name = property
-                    .name
+                let name = name
                     .filter(|name| !name.is_empty())
-                    .unwrap_or_else(|| def.name(fcx.locale, fcx.t).to_owned());
-                let id = property.id;
+                    .unwrap_or_else(|| def.name(fcx.locale, fcx.t));
+                let id = id.to_owned();
                 let mut item = row(
-                    name.into(),
+                    name.to_owned().into(),
                     Some(def.icon),
                     false,
                     Box::new({
                         let id = id.clone();
                         move |filters| {
-                            filters.add_filter("property", &id, def)?;
-                            None
+                            let index = filters.add_filter("property", &id, def)?;
+                            let opens_value = has_value(&def, &filters[index].method)
+                                && !matches!(
+                                    def.value,
+                                    ValueKind::Date | ValueKind::Text | ValueKind::Number
+                                );
+                            opens_value.then_some(FilterMenu::Value(index))
                         }
                     }),
                 );
@@ -160,10 +181,27 @@ fn menu_rows(
                         ));
                     }
                 }
+                ValueKind::People => {
+                    let mut creators: Vec<_> = store.member_labels().collect();
+                    creators.sort_by_key(|(id, label)| (*label, *id));
+                    for (id, label) in creators {
+                        let checked = value.split(',').any(|selected| selected == id);
+                        let id = id.to_owned();
+                        rows.push(row(
+                            label.to_owned().into(),
+                            Some(icons::ACCOUNT.svg.as_bytes()),
+                            checked,
+                            Box::new(move |filters| {
+                                filters.toggle_tag(index, &id);
+                                Some(FilterMenu::Value(index))
+                            }),
+                        ));
+                    }
+                }
                 ValueKind::Choice(choices) => {
                     for &stored in choices {
                         rows.push(row(
-                            choice_label(stored, fcx.t).into(),
+                            choice_label(stored, fcx.locale, fcx.t).into(),
                             None,
                             value == stored,
                             Box::new(move |filters| {
@@ -228,7 +266,7 @@ fn apply(fcx: &FilterCx, menu: FilterMenu, property: Option<&str>, action: &Acti
     let Some((open, anchor)) = fcx.menu.read(app).menu.filter(|(open, _)| *open == menu) else {
         return;
     };
-    if property.is_some_and(|id| custom_property(&fcx.shell.read(app).state.store, id).is_none()) {
+    if property.is_some_and(|id| workspace_filter(&fcx.shell.read(app).state.store, id).is_none()) {
         return;
     }
     let method_index = match open {

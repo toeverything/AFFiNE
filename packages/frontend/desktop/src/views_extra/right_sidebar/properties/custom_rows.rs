@@ -14,7 +14,7 @@ use crate::DesktopFlexExt;
 use super::{
     Properties, PropertyFocusStop,
     property_input::{Commit, PropertyInput},
-    row_order::{Builtin, OrderedRow, RenderedRow},
+    row_order::{MetadataRow, OrderedRow, RenderedRow},
 };
 
 pub(super) const KINDS: [(&str, &str, IconDef); 4] = [
@@ -24,17 +24,8 @@ pub(super) const KINDS: [(&str, &str, IconDef); 4] = [
     ("date", "Date", icons::DATE_TIME),
 ];
 
-pub(super) fn builtin_icon(id: &str) -> IconDef {
-    match id {
-        "tags" => icons::TAG,
-        "docPrimaryMode" => icons::FILE,
-        "journal" => icons::TODAY,
-        "template" => icons::TEMPLATE,
-        "createdAt" => icons::HISTORY,
-        "updatedAt" => icons::DATE_TIME,
-        "pageWidth" => icons::PAGE_WIDTH,
-        _ => icons::TEXT,
-    }
+pub(super) fn property_type_icon(id: &str) -> IconDef {
+    crate::workbench::DesktopShellView::workspace_property_icon(id)
 }
 
 #[derive(Clone, PartialEq)]
@@ -87,7 +78,7 @@ impl Properties {
         rows: &'a [(DocCustomPropertyInfoRow, String)],
         writable: bool,
         target: &super::PropertyTarget,
-        builtins: &[Builtin<'a>],
+        builtins: &[MetadataRow<'a>],
         tag_stop: Option<PropertyFocusStop>,
         window: &mut Window,
         app: &mut App,
@@ -163,15 +154,15 @@ impl Panel<'_> {
             .copied()
             .filter(|row| expanded || !row.hidden())
             .map(|row| match row {
-                OrderedRow::Builtin(builtin) => {
-                    if builtin.id == "tags" {
+                OrderedRow::Metadata(builtin) => {
+                    if builtin.kind == "tags" {
                         self.stops.extend(tag_stop.clone());
                     }
-                    if let Some(value) = self.builtin_value(builtin.id, writable, t) {
+                    if let Some(value) = self.metadata_value(builtin, writable, t) {
                         let prefix = self.properties.location.snapshot_prefix();
                         return RenderedRow::Custom(
                             super::property(
-                                builtin_icon(builtin.id),
+                                property_type_icon(builtin.kind),
                                 builtin.label,
                                 value,
                                 self.properties.palette,
@@ -183,7 +174,7 @@ impl Panel<'_> {
                             .into_any_element(),
                         );
                     }
-                    RenderedRow::Builtin(builtin)
+                    RenderedRow::Metadata(builtin)
                 }
                 OrderedRow::Custom(row) => {
                     RenderedRow::Custom(self.row(row, writable).into_any_element())
@@ -229,7 +220,7 @@ impl Panel<'_> {
                         .store
                         .get_doc(&self.properties.doc)
                         .and_then(|entry| entry.meta.journal_date.clone());
-                    date.map(|date| self.date_menu(&date, self.builtin_commit("journal"), month))
+                    date.map(|date| self.date_menu(&date, self.metadata_commit("journal"), month))
                 }
             };
             if let Some((content, bounds)) = content.zip(anchor.bounds.get()) {
@@ -514,7 +505,11 @@ impl Panel<'_> {
         let anchor = stop.clone();
         activate(button, stop, move |_, app| {
             controls.update(app, |state, cx| {
-                state.menu = if state.menu.as_ref().is_some_and(|(open, _)| open == &menu) {
+                state.menu = if state
+                    .menu
+                    .as_ref()
+                    .is_some_and(|(open, stop)| open == &menu && stop.handle == anchor.handle)
+                {
                     None
                 } else {
                     Some((menu.clone(), anchor.clone()))

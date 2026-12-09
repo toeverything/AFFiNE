@@ -81,7 +81,7 @@ pub fn filter_method_label(locale: Locale, method: &str) -> &'static str {
         "this-month" => f.op_this_month,
         "this-quarter" => f.op_this_quarter,
         "this-year" => f.op_this_year,
-        "include-all" => f.op_contains_all,
+        "include" | "include-all" => f.op_contains_all,
         "include-any-of" => f.op_contains_one_of,
         "not-include-all" => f.op_does_not_contain_all,
         "not-include-any-of" => f.op_does_not_contain_one_of,

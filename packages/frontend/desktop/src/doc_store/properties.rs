@@ -310,25 +310,82 @@ impl DesktopDocStore {
     }
 
     pub fn doc_is_template(&self, doc_id: &str) -> bool {
-        self.directory
-            .db()
-            .db_table(DOC_PROPERTIES)
-            .and_then(|table| table.get_raw_row(doc_id))
-            .and_then(|row| row.get("isTemplate").and_then(JsonValue::as_bool))
+        self.doc_metadata_field(doc_id, "isTemplate")
+            .and_then(|value| value.as_bool())
             == Some(true)
+    }
+
+    pub(crate) fn doc_created_by(&self, doc_id: &str) -> Option<String> {
+        self.doc_metadata_field(doc_id, "createdBy")?
+            .as_str()
+            .map(str::to_owned)
+    }
+
+    pub(crate) fn set_member_labels(
+        &mut self,
+        labels: impl IntoIterator<Item = (String, String)>,
+    ) -> bool {
+        let mut changed = false;
+        for (id, label) in labels {
+            if self.derived.member_labels.get(&id) != Some(&label) {
+                self.derived.member_labels.insert(id, label);
+                changed = true;
+            }
+        }
+        if changed {
+            self.touch_meta();
+        }
+        changed
+    }
+
+    pub(crate) fn clear_member_labels(&mut self) -> bool {
+        if self.derived.member_labels.is_empty() {
+            return false;
+        }
+        self.derived.member_labels.clear();
+        self.touch_meta();
+        true
+    }
+
+    pub(crate) fn member_display_name(&self, user_id: &str) -> Option<&str> {
+        self.derived.member_labels.get(user_id).map(String::as_str)
+    }
+
+    pub(crate) fn member_labels(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.derived
+            .member_labels
+            .iter()
+            .map(|(id, label)| (id.as_str(), label.as_str()))
+    }
+
+    pub(crate) fn doc_author_label(
+        &self,
+        doc_id: &str,
+        copy: &'static crate::i18n::PageHeaderStrings,
+    ) -> Option<&str> {
+        if self.active_workspace().kind == super::WorkspaceKind::Local {
+            Some(copy.local_user)
+        } else {
+            self.member_display_name(&self.doc_created_by(doc_id)?)
+        }
+    }
+
+    fn doc_metadata_field(&self, doc_id: &str, key: &str) -> Option<JsonValue> {
+        let read = |db: &WorkspaceDb| {
+            db.db_table(DOC_PROPERTIES)?
+                .get_raw_row(doc_id)?
+                .get(key)
+                .cloned()
+        };
+        self.try_read_connected_property_db(read)
+            .unwrap_or_else(|| read(self.directory.db()))
     }
 
     /// Returns the persisted `db$docProperties.edgelessColorTheme` for `doc_id`, if set.
     pub fn doc_edgeless_color_theme(&self, doc_id: &str) -> Option<String> {
-        self.directory
-            .db()
-            .db_table(DOC_PROPERTIES)
-            .and_then(|table| table.get_raw_row(doc_id))
-            .and_then(|row| {
-                row.get("edgelessColorTheme")
-                    .and_then(JsonValue::as_str)
-                    .map(str::to_owned)
-            })
+        self.doc_metadata_field(doc_id, "edgelessColorTheme")?
+            .as_str()
+            .map(str::to_owned)
     }
 
     /// Writes `db$docProperties.edgelessColorTheme` for `doc_id` (`"dark"`, `"light"`, or `"system"`).

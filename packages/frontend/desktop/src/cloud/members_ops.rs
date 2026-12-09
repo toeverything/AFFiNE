@@ -14,6 +14,14 @@ use super::{
 };
 use crate::DesktopShellView;
 
+fn member_label(name: Option<&str>, email: Option<&str>) -> Option<String> {
+    name.into_iter()
+        .chain(email)
+        .map(str::trim)
+        .find(|label| !label.is_empty())
+        .map(str::to_owned)
+}
+
 impl DesktopShellView {
     /// Attach optional collaboration ports supplied by the composition root.
     /// `PublicDocReader` is stored in its own physically isolated runtime.
@@ -35,11 +43,29 @@ impl DesktopShellView {
         self.public_reader_runtime.set_reader(ports.public_reader);
         self.apply_cached_workspace_names();
         self.collab_runtime.catalog_observer = Some(cx.observe(&cx.entity(), |shell, _, cx| {
-            if shell.apply_collab_catalog_changes() {
+            let catalog_changed = shell.apply_collab_catalog_changes();
+            if shell.sync_actor_member_label() || catalog_changed {
                 cx.notify();
             }
         }));
         cx.notify();
+    }
+
+    fn sync_actor_member_label(&mut self) -> bool {
+        let Some((scope, _, _, _)) = self.active_cloud_workspace() else {
+            return self.state.store.clear_member_labels();
+        };
+        if self.cloud.access(&scope) != affine_client::AccountAccess::Active {
+            return self.state.store.clear_member_labels();
+        }
+        let profile = self
+            .cloud
+            .accounts
+            .get(&scope)
+            .and_then(|account| account.profile.as_ref());
+        let label = profile
+            .and_then(|profile| member_label(profile.name.as_deref(), profile.email.as_deref()));
+        label.is_some_and(|label| self.state.store.set_member_labels([(scope.user_id, label)]))
     }
 
     /// Keep a server receipt until the cloud controller is available to update its catalog.
@@ -213,6 +239,23 @@ impl DesktopShellView {
                 }
                 match result {
                     Ok((caps, page, invite_link)) => {
+                        if this
+                            .active_cloud_workspace()
+                            .is_some_and(|(active, id, _, _)| active == scope && id == workspace_id)
+                            && this.cloud.access(&scope) == affine_client::AccountAccess::Active
+                        {
+                            this.state
+                                .store
+                                .set_member_labels(page.members.iter().filter_map(|member| {
+                                    Some((
+                                        member.user_id.clone()?,
+                                        member_label(
+                                            member.name.as_deref(),
+                                            member.email.as_deref(),
+                                        )?,
+                                    ))
+                                }));
+                        }
                         if let Some(caps) = caps {
                             this.collab.members.capabilities = Some(caps);
                             this.collab.members.invite_link = invite_link;

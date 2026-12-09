@@ -3,6 +3,8 @@
 use super::page_header::PageHeaderStrings;
 
 pub(super) static EN: PageHeaderStrings = PageHeaderStrings {
+    local_user: "Local user",
+    no_record: "No Record",
     use_this_template: "Use this template",
     template_banner_notice: "This document is a template.",
     add_icon: "Add icon",
@@ -54,6 +56,8 @@ pub(super) static EN: PageHeaderStrings = PageHeaderStrings {
 };
 
 pub(super) static ZH_HANS: PageHeaderStrings = PageHeaderStrings {
+    local_user: "本地用户",
+    no_record: "暂无记录",
     use_this_template: "使用此模板",
     template_banner_notice: "此文档是一个模板。",
     add_icon: "添加图标",
@@ -105,6 +109,8 @@ pub(super) static ZH_HANS: PageHeaderStrings = PageHeaderStrings {
 };
 
 pub(super) static ZH_HANT: PageHeaderStrings = PageHeaderStrings {
+    local_user: "本機使用者",
+    no_record: "暫無記錄",
     use_this_template: "使用此範本",
     template_banner_notice: "此文件是一個範本。",
     add_icon: "新增圖示",
@@ -156,6 +162,8 @@ pub(super) static ZH_HANT: PageHeaderStrings = PageHeaderStrings {
 };
 
 pub(super) static JA: PageHeaderStrings = PageHeaderStrings {
+    local_user: "ローカルユーザー",
+    no_record: "記録なし",
     use_this_template: "このテンプレートを使用する",
     template_banner_notice: "このドキュメントはテンプレートです。",
     add_icon: "アイコンを追加",
@@ -207,6 +215,8 @@ pub(super) static JA: PageHeaderStrings = PageHeaderStrings {
 };
 
 pub(super) static KO: PageHeaderStrings = PageHeaderStrings {
+    local_user: "로컬 사용자",
+    no_record: "기록 없음",
     use_this_template: "이 템플릿 사용",
     template_banner_notice: "이 문서는 템플릿입니다.",
     add_icon: "아이콘 추가",
@@ -258,6 +268,8 @@ pub(super) static KO: PageHeaderStrings = PageHeaderStrings {
 };
 
 pub(super) static DE: PageHeaderStrings = PageHeaderStrings {
+    local_user: "Lokaler Benutzer",
+    no_record: "Kein Eintrag",
     use_this_template: "Diese Vorlage verwenden",
     template_banner_notice: "Dieses Dokument ist eine Vorlage.",
     add_icon: "Icon hinzufügen",
@@ -309,6 +321,8 @@ pub(super) static DE: PageHeaderStrings = PageHeaderStrings {
 };
 
 pub(super) static FR: PageHeaderStrings = PageHeaderStrings {
+    local_user: "Utilisateur local",
+    no_record: "Aucun enregistrement",
     use_this_template: "Utiliser ce modèle",
     template_banner_notice: "Ce document est un modèle.",
     add_icon: "Ajouter une icône",
@@ -360,6 +374,8 @@ pub(super) static FR: PageHeaderStrings = PageHeaderStrings {
 };
 
 pub(super) static ES: PageHeaderStrings = PageHeaderStrings {
+    local_user: "Usuario local",
+    no_record: "Sin registro",
     use_this_template: "Usar esta plantilla",
     template_banner_notice: "Este documento es una plantilla.",
     add_icon: "Añadir icono",
@@ -411,6 +427,8 @@ pub(super) static ES: PageHeaderStrings = PageHeaderStrings {
 };
 
 pub(super) static PT_BR: PageHeaderStrings = PageHeaderStrings {
+    local_user: "Usuário local",
+    no_record: "Sem Registro",
     use_this_template: "Usar este modelo",
     template_banner_notice: "Este documento é um modelo.",
     add_icon: "Adicionar ícone",
@@ -462,6 +480,8 @@ pub(super) static PT_BR: PageHeaderStrings = PageHeaderStrings {
 };
 
 pub(super) static RU: PageHeaderStrings = PageHeaderStrings {
+    local_user: "Локальный пользователь",
+    no_record: "Нет записей",
     use_this_template: "Использовать этот шаблон",
     template_banner_notice: "Этот документ является шаблоном.",
     add_icon: "Добавить иконку",
@@ -513,6 +533,8 @@ pub(super) static RU: PageHeaderStrings = PageHeaderStrings {
 };
 
 pub(super) static PL: PageHeaderStrings = PageHeaderStrings {
+    local_user: "Lokalny użytkownik",
+    no_record: "Brak zapisu",
     use_this_template: "Użyj tego szablonu",
     template_banner_notice: "Ten dokument jest szablonem.",
     add_icon: "Dodaj ikonę",
@@ -564,6 +586,8 @@ pub(super) static PL: PageHeaderStrings = PageHeaderStrings {
 };
 
 pub(super) static UK: PageHeaderStrings = PageHeaderStrings {
+    local_user: "Локальний користувач",
+    no_record: "Немає записів",
     use_this_template: "Використати цей шаблон",
     template_banner_notice: "Цей документ є шаблоном.",
     add_icon: "Додати іконку",

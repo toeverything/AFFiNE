@@ -662,8 +662,9 @@ fn deleting_a_selected_property_does_not_save_its_neighbor() {
         assert_eq!(option("A"), "desktop.explorer.filters.menu.item.7");
         let stale = shell.center(&option("A"));
         if key.is_some() {
-            shell.key("up");
-            shell.key("up");
+            for _ in 0..8 {
+                shell.key("down");
+            }
         }
         shell.app.update(|cx| {
             assert!(
@@ -717,7 +718,9 @@ fn deleting_a_selected_property_does_not_save_its_neighbor() {
         assert!(!shell.contains("desktop.explorer.filters.filter.0"));
         assert_eq!(option("B"), "desktop.explorer.filters.menu.item.7");
         if let Some(key) = key {
-            shell.key("up");
+            for _ in 0..8 {
+                shell.key("down");
+            }
             shell.key(key);
         } else {
             shell.click(&option("B"));
@@ -766,4 +769,60 @@ fn adding_a_custom_property_filter_narrows_the_visible_documents() {
     shell.click(option);
     assert!(shell.contains("desktop.list.doc.doc-arch"));
     assert!(!shell.contains("desktop.list.doc.doc-sync"));
+}
+
+#[test]
+fn template_property_filter_uses_document_metadata_and_keeps_its_definition_id() {
+    let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+    assert!(state.store.set_doc_is_template("doc-arch", true));
+    let settings = Shell::open_at_height(state, 800);
+    settings.click("desktop.sidebar.settings");
+    settings.click("desktop.settings.properties");
+    settings.click("desktop.settings.properties.add");
+    settings.click("desktop.settings.properties.create.template");
+    let id = settings.update(|view, _, _| {
+        view.state
+            .store
+            .workspace_custom_properties()
+            .into_iter()
+            .find(|row| row.name.as_deref() == Some("Template 2"))
+            .expect("template definition")
+            .id
+    });
+    settings.key("escape");
+    settings.click("desktop.sidebar.all_docs");
+    assert!(settings.contains("desktop.list.doc.doc-arch"));
+    assert!(settings.contains("desktop.list.doc.doc-sync"));
+    settings.click("desktop.explorer.pinned.add");
+    settings.click("desktop.explorer.pinned.filter");
+    let option = "desktop.explorer.filters.menu.item.7";
+    assert_eq!(settings.text(option).as_deref(), Some("Template 2"));
+    settings.click(option);
+    assert!(settings.contains("desktop.list.doc.doc-arch"));
+    assert!(!settings.contains("desktop.list.doc.doc-sync"));
+    settings.key("escape");
+    settings.click("desktop.explorer.filters.save");
+    settings.type_text("Templates");
+    settings.click("desktop.explorer.save_filters.confirm");
+    settings.update(|view, _, _| {
+        let store = &view.state.store;
+        let saved = store
+            .collections
+            .iter()
+            .find(|collection| collection.name == "Templates")
+            .expect("saved collection");
+        let [affine_client::domain::CollectionRule::Filter(filter)] = saved.rules.as_slice() else {
+            panic!("expected a single property filter");
+        };
+        assert_eq!(filter.params().key, id);
+        assert_eq!(filter.params().kind, "property");
+        assert_eq!(
+            store
+                .docs_for_collection(&saved.id)
+                .iter()
+                .map(|doc| doc.id.as_str())
+                .collect::<Vec<_>>(),
+            ["doc-arch"]
+        );
+    });
 }

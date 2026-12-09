@@ -263,19 +263,18 @@ impl RenderOnce for Properties {
             window.request_animation_frame();
         }
         let state_ref = self.shell.read(app);
-        let Some(entry) = state_ref.state.store.get_doc(&self.doc) else {
+        if state_ref.state.store.get_doc(&self.doc).is_none() {
             return div().flex_1().min_h_0().w_full().into_any_element();
-        };
-        let (meta, writable) = (&entry.meta, !target.is_readonly(state_ref));
+        }
+        let writable = !target.is_readonly(state_ref);
         let created = created_at(&state_ref.state.store, &self.doc);
         let t = page_header(&state_ref.state.display_language);
-        let builtins = row_order::builtins(
+        let builtins = row_order::metadata_rows(
             &custom_rows,
-            !meta.tags.is_empty(),
+            &state_ref.state.store,
+            &self.doc,
             created.is_some(),
-            meta.page_width.is_some(),
-            meta.journal_date.is_some(),
-            state_ref.state.store.doc_is_template(&self.doc),
+            crate::i18n::Locale::parse(&state_ref.state.display_language),
             t,
         );
         let tag_stop = writable.then(|| {
@@ -326,7 +325,7 @@ impl RenderOnce for Properties {
         let raw_offset = scroll_read.offset;
         let tag_visible = ordered
             .iter()
-            .any(|r| matches!(r, row_order::RenderedRow::Builtin(b) if b.id == "tags"));
+            .any(|r| matches!(r, row_order::RenderedRow::Metadata(b) if b.kind == "tags"));
         let state = picker.read(app);
         let input = state.input.as_ref().filter(|_| writable && tag_visible);
         if !outgoing.is_empty() {
@@ -369,13 +368,33 @@ impl RenderOnce for Properties {
                     properties = properties.child(row);
                     continue;
                 }
-                row_order::RenderedRow::Builtin(builtin) => builtin,
+                row_order::RenderedRow::Metadata(builtin) => builtin,
             };
             let id = builtin.id;
-            let value = match id {
+            let value = match builtin.kind {
                 "createdAt" => date(id, created),
                 "updatedAt" => date(id, normalize_timestamp(meta.updated_at_ms)),
                 "tags" => tags.take().unwrap_or_else(div),
+                "createdBy" => {
+                    let label = store.doc_author_label(&self.doc, t);
+                    let mut value = div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .snapshot(ui::snap_id!("{prefix}.value.{id}"), parent_snapshot)
+                        .snapshot_text(label.unwrap_or(t.no_record).to_owned());
+                    if let Some(label) = label {
+                        value = value
+                            .child(custom_rows::icon(
+                                ui_tokens::icons::ACCOUNT,
+                                icon_secondary(palette),
+                            ))
+                            .child(label.to_owned());
+                    } else {
+                        value = value.text_color(palette.text_muted).child(t.no_record);
+                    }
+                    value
+                }
                 "pageWidth" => {
                     let ids = if self.location.is_inspector() {
                         [
@@ -401,10 +420,15 @@ impl RenderOnce for Properties {
                 _ => continue,
             };
             properties = properties.child(
-                property(custom_rows::builtin_icon(id), builtin.label, value, palette)
-                    .snapshot(ui::snap_id!("{prefix}.builtin.{id}"), parent_snapshot),
+                property(
+                    custom_rows::property_type_icon(builtin.kind),
+                    builtin.label,
+                    value,
+                    palette,
+                )
+                .snapshot(ui::snap_id!("{prefix}.builtin.{id}"), parent_snapshot),
             );
-            if id == "tags" {
+            if builtin.kind == "tags" {
                 if let Some(input) = input {
                     properties =
                         properties.child(self.tag_picker(input, &meta.tags, offset, &scroll, app));

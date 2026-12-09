@@ -380,7 +380,7 @@ fn a_text_drag_crosses_the_open_table_and_ends_on_it() {
 
 #[test]
 fn slots_scroll_with_the_title_also_when_the_pointer_is_on_the_table() {
-    let shell = Shell::open(1280, |_, _| {});
+    let shell = Shell::open_at(1280, 900, |_, _| {});
     shell.click(TOGGLE);
     shell.click("desktop.page_header.properties.more");
     let ids = ["desktop.page_header.prop.createdAt", FIRST];
@@ -519,12 +519,12 @@ fn page_header_and_lock_pill_localize_in_zh_hans_and_restore_en() {
     shell.click(TOGGLE);
     assert_eq!(
         shell.text("desktop.page_header.properties.more").as_deref(),
-        Some("4 more properties")
+        Some("6 more properties")
     );
     shell.click("desktop.page_header.properties.more");
     assert_eq!(
         shell.text("desktop.page_header.properties.more").as_deref(),
-        Some("hide 4 properties")
+        Some("hide 6 properties")
     );
     assert_eq!(
         shell.text("desktop.page_header.properties.add").as_deref(),
@@ -549,7 +549,7 @@ fn page_header_and_lock_pill_localize_in_zh_hans_and_restore_en() {
     );
     assert_eq!(
         shell.text("desktop.page_header.properties.more").as_deref(),
-        Some("隐藏了 4 个属性")
+        Some("隐藏了 6 个属性")
     );
     assert_eq!(
         shell.text("desktop.topbar.lock_toggle").as_deref(),
@@ -567,6 +567,6 @@ fn page_header_and_lock_pill_localize_in_zh_hans_and_restore_en() {
     assert_eq!(shell.text(TOGGLE).as_deref(), Some("Info"));
     assert_eq!(
         shell.text("desktop.page_header.properties.more").as_deref(),
-        Some("hide 4 properties")
+        Some("hide 6 properties")
     );
 }
