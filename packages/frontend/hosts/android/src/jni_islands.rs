@@ -32,6 +32,29 @@ pub(crate) unsafe fn read_jbyte_array_bounded(
     arr: JObject,
     max_len: usize,
 ) -> Option<Vec<u8>> {
+    unsafe { read_jbyte_array_prefix(env, arr, None, max_len) }
+}
+
+/// Reads the leading `count` bytes of a JNI `jbyteArray` up to `max_len` bytes using
+/// `GetByteArrayRegion` directly, avoiding an extra Kotlin-side `copyOf` allocation.
+pub(crate) unsafe fn read_jbyte_array_prefix_bounded(
+    env: JniEnvPtr,
+    arr: JObject,
+    count: JSize,
+    max_len: usize,
+) -> Option<Vec<u8>> {
+    if count < 0 {
+        return None;
+    }
+    unsafe { read_jbyte_array_prefix(env, arr, Some(count), max_len) }
+}
+
+unsafe fn read_jbyte_array_prefix(
+    env: JniEnvPtr,
+    arr: JObject,
+    prefix: Option<JSize>,
+    max_len: usize,
+) -> Option<Vec<u8>> {
     if env.is_null() || arr.is_null() {
         return None;
     }
@@ -49,10 +72,15 @@ pub(crate) unsafe fn read_jbyte_array_bounded(
     let get_region: GetByteArrayRegionFn = unsafe { core::mem::transmute(get_region_ptr) };
     let exc_check: ExceptionCheckFn = unsafe { core::mem::transmute(exc_check_ptr) };
 
-    let len = unsafe { get_len(env, arr) };
-    if len < 0 {
+    let arr_len = unsafe { get_len(env, arr) };
+    if arr_len < 0 {
         return None;
     }
+    let len = match prefix {
+        Some(count) if count <= arr_len => count,
+        Some(_) => return None,
+        None => arr_len,
+    };
     if len == 0 {
         return Some(Vec::new());
     }

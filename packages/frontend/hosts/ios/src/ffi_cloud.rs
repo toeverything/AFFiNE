@@ -23,6 +23,9 @@ pub struct AffineCloudRuntime {
     runtime: CloudRuntime,
 }
 
+/// The largest body or stream chunk that the host may pass back: 64 MiB, aligned with Android.
+const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
+
 pub const CLOUD_CALL_KEYCHAIN: u32 = 1;
 pub const CLOUD_CALL_HTTP: u32 = 2;
 pub const CLOUD_CALL_WS_OPEN: u32 = 3;
@@ -365,6 +368,10 @@ pub unsafe extern "C" fn affine_ios_cloud_stream_chunk(
     let Some(runtime) = (unsafe { runtime(handle) }) else {
         return super::cloud::STREAM_FLOW_CANCELLED;
     };
+    if len > MAX_BODY_BYTES {
+        runtime.host().stream_end(stream, false);
+        return super::cloud::STREAM_FLOW_CANCELLED;
+    }
     let chunk = unsafe { bytes(data, len) }.to_vec();
     runtime.host().stream_chunk(stream, chunk)
 }
@@ -653,6 +660,7 @@ mod tests {
 
     #[test]
     fn c_abi_cloud_calls_round_trip_and_close_ends_the_loop() {
+        let _guard = crate::cloud::active_cloud_test_guard();
         let installation = CString::new("6f1c2c1e-0b7e-4d36-9d6a-2a1f3e4b5c6d").expect("id");
         let handle = unsafe { affine_ios_cloud_create(installation.as_ptr(), core::ptr::null()) };
         assert!(!handle.is_null());
@@ -715,6 +723,14 @@ mod tests {
                 ("b".into(), "x: y".into()),
             ])),
             vec![("a".into(), "1".into()), ("b".into(), "x: y".into())]
+        );
+
+        assert_eq!(
+            unsafe {
+                affine_ios_cloud_stream_chunk(handle, 99, core::ptr::null(), MAX_BODY_BYTES + 1)
+            },
+            crate::cloud::STREAM_FLOW_CANCELLED,
+            "oversized stream chunk is rejected before reading data"
         );
 
         unsafe { affine_ios_cloud_close(handle) };

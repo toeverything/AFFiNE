@@ -970,9 +970,8 @@ class CloudHostBridge private constructor(
             val count = input.read(buffer)
             if (count < 0) break
             if (count == 0) continue
-            val chunk = if (count == buffer.size) buffer.copyOf() else buffer.copyOf(count)
             val epoch = active.resumeEpoch()
-            val flow = NativeBridge.nativeCloudStreamChunk(handle, streamId, chunk)
+            val flow = NativeBridge.nativeCloudStreamChunk(handle, streamId, buffer, count)
             if (flow < 0) return
             if (flow == 1 && !active.pauseAndWait(epoch)) return
           }

@@ -242,6 +242,7 @@ object NativeBridge {
     handle: Long,
     stream: Long,
     chunk: ByteArray?,
+    length: Int,
   ): Int
   external fun nativeCloudStreamEnd(
     handle: Long,

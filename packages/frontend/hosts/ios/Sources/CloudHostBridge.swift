@@ -96,6 +96,11 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
   /// The largest socket message that the host accepts, as on Android. A larger message ends
   /// the socket with one error.
   static let maxSocketMessageBytes = 64 * 1024 * 1024
+  /// Request timeout for unary HTTP calls (aligned with Android `readTimeout = 60_000`).
+  static let unaryRequestTimeoutSeconds: TimeInterval = 60
+  /// Large idle timeout for streamed HTTP calls (aligned with Android `readTimeout = 0` so long
+  /// SSE pauses or `suspend()` backpressure never trigger `NSURLErrorTimedOut`).
+  static let streamRequestTimeoutSeconds: TimeInterval = 60 * 60 * 24 * 7
 
   /// One open system sign-in sheet. Only the active attempt can cancel the sign-in flow of its
   /// origin, so a late callback of a replaced sheet never cancels a newer sign-in.
@@ -159,6 +164,7 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
     configuration.httpCookieStorage = nil
     configuration.urlCache = nil
     configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+    configuration.timeoutIntervalForRequest = Self.streamRequestTimeoutSeconds
     urlSession = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
     let thread = Thread { [self] in runLoop(created) }
     thread.name = "affine-cloud-host"
@@ -438,7 +444,7 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
         complete(id, status: Int64(status), body: data)
       }
     case AFFINE_CLOUD_CALL_HTTP:
-      guard let request = buildHttpRequest(call) else {
+      guard let request = buildHttpRequest(call, timeoutInterval: Self.unaryRequestTimeoutSeconds) else {
         complete(id, status: -1)
         return
       }
@@ -452,7 +458,7 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
       }.resume()
     case AFFINE_CLOUD_CALL_HTTP_STREAM_OPEN:
       let stream = call.connection
-      guard let request = buildHttpRequest(call) else {
+      guard let request = buildHttpRequest(call, timeoutInterval: Self.streamRequestTimeoutSeconds) else {
         streamEnd(stream, ok: false)
         return
       }
@@ -520,11 +526,14 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
     }
   }
 
-  private func buildHttpRequest(_ call: AffineCloudCall) -> URLRequest? {
+  private func buildHttpRequest(
+    _ call: AffineCloudCall,
+    timeoutInterval: TimeInterval
+  ) -> URLRequest? {
     guard let url = URL(string: Self.text(call.url)) else {
       return nil
     }
-    var request = URLRequest(url: url)
+    var request = URLRequest(url: url, timeoutInterval: timeoutInterval)
     request.httpMethod = Self.text(call.method)
     request.httpShouldHandleCookies = false
     for (name, value) in Self.headers(Self.text(call.headers)) {

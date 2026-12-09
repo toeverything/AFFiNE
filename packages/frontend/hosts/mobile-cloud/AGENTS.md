@@ -1,6 +1,6 @@
 # Working in `packages/frontend/hosts/mobile-cloud/` (for agents)
 
-`affine-mobile-cloud` shares sign-in callback parsing, peer keys, and shell event JSON between the Android and iOS hosts.
+`affine-mobile-cloud` shares sign-in callback parsing, peer keys, shell event JSON, and the streaming HTTP chunk queue / flow-control table (`stream`) between the Android and iOS hosts.
 
 - Keep this crate free of platform APIs, clocks, transport, and credential storage.
 - Use `affine-store` for account and peer types. Keep compatibility adapters in the platform hosts.

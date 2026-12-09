@@ -24,7 +24,7 @@ use super::{
     collab_dispatch::active_cloud_test_guard,
     host_calls::{HostCallKind, HostCalls},
     runtime::{CloudCommand, CloudConfig, CloudRuntime},
-    stream::{ChunkQueue, STREAM_FLOW_CANCELLED, STREAM_FLOW_KEEP, STREAM_FLOW_PAUSE},
+    stream::STREAM_FLOW_CANCELLED,
     transport::IosHttpTransport,
     vault::{
         IosCredentialVault,
@@ -291,85 +291,6 @@ fn loopback_http_stream_delivers_chunks_cancels_on_drop_and_keeps_error_and_redi
 
     host.close();
     driver.join().expect("driver");
-}
-
-#[test]
-fn stream_backpressure_pending_drop_and_close_behave_deterministically() {
-    let host = Arc::new(HostCalls::default());
-    let mut transport = IosHttpTransport::new(host.clone());
-
-    // Dropping open_stream future before headers arrive posts HttpStreamCancel.
-    {
-        let mut fut = transport.open_stream(RawHttpRequest {
-            method: ApiHttpMethod::Post,
-            url: "https://app.affine.pro/api/stream".into(),
-            headers: Vec::new(),
-            body: Some(b"{}".to_vec()),
-            credentials_mode: CredentialsMode::Omit,
-        });
-        assert!(futures::executor::block_on(futures::future::poll_fn(
-            |cx| { std::task::Poll::Ready(fut.as_mut().poll(cx).is_pending()) }
-        )));
-    }
-    let (_, open_call) = host.try_next().expect("open");
-    let HostCallKind::HttpStreamOpen { stream, .. } = open_call else {
-        panic!("expected HttpStreamOpen");
-    };
-    assert_eq!(
-        host.try_next().map(|(_, k)| k),
-        Some(HostCallKind::HttpStreamCancel { stream })
-    );
-
-    // Backpressure: > HIGH returns Pause, draining to <= LOW posts HttpStreamResume.
-    let pending = host
-        .open_stream(
-            "GET",
-            "https://app.affine.pro/api/stream".into(),
-            Vec::new(),
-            None,
-        )
-        .expect("open");
-    let HostCallKind::HttpStreamOpen { stream, .. } = host.try_next().expect("open").1 else {
-        panic!("expected open");
-    };
-    assert!(host.stream_head(
-        stream,
-        200,
-        vec![("Content-Type".into(), "text/plain".into())]
-    ));
-    let mut body = block_on(pending.into_stream()).expect("stream");
-    assert_eq!(body.header("content-type"), Some("text/plain"));
-    let quarter = ChunkQueue::LOW;
-    let flows: Vec<i32> = (0..6)
-        .map(|_| host.stream_chunk(stream, vec![b'a'; quarter]))
-        .collect();
-    assert_eq!(
-        flows,
-        [
-            STREAM_FLOW_KEEP,
-            STREAM_FLOW_KEEP,
-            STREAM_FLOW_KEEP,
-            STREAM_FLOW_KEEP,
-            STREAM_FLOW_PAUSE,
-            STREAM_FLOW_KEEP,
-        ]
-    );
-    for _ in 0..5 {
-        let chunk = block_on(body.next_chunk()).expect("ok").expect("chunk");
-        assert_eq!(chunk.len(), quarter);
-    }
-    assert_eq!(
-        host.try_next().map(|(_, k)| k),
-        Some(HostCallKind::HttpStreamResume { stream })
-    );
-
-    // Closing host fails remaining stream reads with TransientNetwork.
-    let _ = block_on(body.next_chunk()).expect("last buffered chunk");
-    host.close();
-    assert_eq!(
-        block_on(body.next_chunk()),
-        Err(RemoteError::TransientNetwork)
-    );
 }
 
 #[test]

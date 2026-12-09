@@ -745,7 +745,10 @@ impl ByteStreamPort for AndroidCloudMobileHost {
             };
             let mut adapter = dispatch.scoped_adapter(&scope, token);
             let result = adapter.open_stream(&scope, request).await;
-            if matches!(result, Err(RemoteError::SessionExpired)) {
+            if matches!(
+                result,
+                Err(RemoteError::SessionExpired | RemoteError::AccountDeleted)
+            ) {
                 let _ = handle_unauthorized(&dispatch, &scope, generation).await;
             }
             result
