@@ -14,9 +14,8 @@ use affine_client::{
         StoredCredential, VaultError, VaultResult,
     },
     remote::{
-        CatalogPort, CommentTarget, CommentsPort, MemberQuery, NotificationsPort, PageQuery,
-        RemoteError, ServerProbePort, SessionCredentials, SessionGrant, SessionInfo, SessionPort,
-        WorkspaceMembersPort,
+        CatalogPort, CommentTarget, CommentsPort, NotificationsPort, PageQuery, RemoteError,
+        ServerProbePort, SessionCredentials, SessionGrant, SessionInfo, SessionPort,
     },
 };
 use affine_compat_v027::http::RawHttpResponse;
@@ -33,7 +32,8 @@ use tokio::runtime::Runtime;
 
 use super::{
     host::{CloudShared, NativeCloudHost},
-    ports::{AccountTokens, BearerPorts, SessionNotices},
+    ports::BearerPorts,
+    refresh::NativeAuth,
     transport::{
         ByteHttp, ByteHttpError, ByteHttpFuture, ByteRequest, ByteSocket, ByteStreamFuture,
         NativeHttp, SocketCommand, SocketEvent,
@@ -129,85 +129,64 @@ impl ByteHttp for Tape {
     }
 }
 
-pub(super) fn ports(
+pub(super) fn ports_fixture(
+    dir: &std::path::Path,
+    runtime: &Runtime,
     tape: &Arc<Tape>,
-    tokens: &AccountTokens,
-    notices: &SessionNotices,
-) -> BearerPorts {
-    BearerPorts::new(
-        NativeHttp(tape.clone()),
+    users: &[&str],
+) -> (Rc<CloudShared>, BearerPorts) {
+    let mut host = NativeCloudHost::new(Rc::new(CloudShared::new(
+        dir.to_owned(),
+        runtime.handle().clone(),
+        Arc::new(Server::default()),
         "install".into(),
-        tokens.clone(),
-        notices.clone(),
-    )
+        Rc::new(|_| {}),
+        NativeAuth::new(NativeHttp(tape.clone()), Arc::new(BoundRecordCipher)),
+    )));
+    for user in users {
+        resume(&mut host, user, &format!("{user}-token"));
+    }
+    let ports = BearerPorts::new(NativeHttp(tape.clone()), &host.0);
+    (host.0, ports)
 }
 
 #[test]
-fn ports_bind_the_token_of_each_account_and_report_collaboration_session_errors() {
+fn ports_bind_each_accounts_token_and_refuse_an_unknown_account() {
     let workspaces = json!({"data":{"workspaces":[{"id":"ws","role":"Owner","permissions":{"Workspace_CreateDoc":true}}]}});
-    let tape = Tape::new([
-        (200, workspaces.clone()),
-        (200, workspaces),
-        (401, json!({"errors":[{"message":"expired"}]})),
-    ]);
-    let tokens = AccountTokens::default();
-    let notices = SessionNotices::default();
-    tokens.lock().expect("tokens").extend([
-        (scope("alice"), "alice-token".to_owned()),
-        (scope("bob"), "bob-token".to_owned()),
-    ]);
-    let mut ports = ports(&tape, &tokens, &notices);
+    let tape = Tape::new([(200, workspaces.clone()), (200, workspaces)]);
+    let dir = fresh_dir("port-scope");
+    let rt = runtime();
+    let (_shared, mut ports) = ports_fixture(&dir, &rt, &tape, &["alice", "bob"]);
     for user in ["alice", "bob"] {
-        let listed = block_on(ports.list_workspaces(&scope(user))).expect("list");
-        assert_eq!(listed[0].id, "ws", "{user}");
+        let listed = block_on(ports.list_workspaces(&scope(user))).unwrap();
+        assert_eq!(listed[0].id, "ws");
     }
-    // An account without a token sends nothing.
     assert_eq!(
-        block_on(ports.list_workspaces(&scope("carol"))).map(|_| ()),
-        Err(RemoteError::SessionExpired)
+        block_on(ports.list_workspaces(&scope("carol"))),
+        Err(RemoteError::TransientNetwork)
     );
-    let members = block_on(ports.list_members(
-        &scope("alice"),
-        "ws",
-        MemberQuery {
-            skip: 0,
-            take: 10,
-            query: None,
-        },
-    ));
-    assert_eq!(members.map(|_| ()), Err(RemoteError::SessionExpired));
-
-    let sent = tape.sent.lock().expect("tape");
+    let sent = tape.sent.lock().unwrap();
     let bearers: Vec<_> = sent
         .iter()
-        .map(|sent| sent.header("authorization").unwrap_or_default())
+        .map(|request| request.header("authorization"))
         .collect();
     assert_eq!(
         bearers,
-        [
-            "Bearer alice-token",
-            "Bearer bob-token",
-            "Bearer alice-token"
-        ]
+        [Some("Bearer alice-token"), Some("Bearer bob-token")]
     );
-    assert!(sent.iter().all(|sent| sent.method == "POST"));
-    assert!(sent.iter().all(|sent| sent.header("cookie").is_none()));
-    assert_eq!(
-        *notices.lock().expect("notices"),
-        [(scope("alice"), None, RemoteError::SessionExpired)]
+    assert!(
+        sent.iter()
+            .all(|sent| sent.method == "POST" && sent.header("cookie").is_none())
     );
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn bearer_ports_forward_workspace_root_snapshot_with_account_token() {
     let tape = Tape::new([(200, json!(null))]);
-    let tokens = AccountTokens::default();
-    let notices = SessionNotices::default();
-    tokens
-        .lock()
-        .expect("tokens")
-        .insert(scope("alice"), "alice-token".to_owned());
-    let mut ports = ports(&tape, &tokens, &notices);
+    let dir = fresh_dir("port-snapshot");
+    let rt = runtime();
+    let (_shared, mut ports) = ports_fixture(&dir, &rt, &tape, &["alice"]);
     let snapshot = block_on(ports.workspace_root_snapshot(&scope("alice"), "ws-1"))
         .expect("root snapshot request");
     assert!(snapshot.is_some());
@@ -216,10 +195,11 @@ fn bearer_ports_forward_workspace_root_snapshot_with_account_token() {
     assert_eq!(sent[0].method, "GET");
     assert!(sent[0].url.ends_with("/docs/ws-1"));
     assert_eq!(sent[0].header("authorization"), Some("Bearer alice-token"));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
-fn comments_and_notifications_ports_bind_bearer_and_record_session_notices() {
+fn comments_and_notifications_ports_bind_their_account_bearer() {
     let comments_ok = json!({
         "data": {
             "workspace": {
@@ -242,20 +222,10 @@ fn comments_and_notifications_ports_bind_bearer_and_record_session_notices() {
             }
         }
     });
-    let expired = json!({"errors":[{"message":"expired"}]});
-    let tape = Tape::new([
-        (200, comments_ok),
-        (200, notifications_ok),
-        (401, expired.clone()),
-        (401, expired),
-    ]);
-    let tokens = AccountTokens::default();
-    let notices = SessionNotices::default();
-    tokens.lock().expect("tokens").extend([
-        (scope("alice"), "alice-token".to_owned()),
-        (scope("bob"), "bob-token".to_owned()),
-    ]);
-    let mut ports = ports(&tape, &tokens, &notices);
+    let tape = Tape::new([(200, comments_ok), (200, notifications_ok)]);
+    let dir = fresh_dir("collab-ports");
+    let rt = runtime();
+    let (_shared, mut ports) = ports_fixture(&dir, &rt, &tape, &["alice", "bob"]);
     let target = CommentTarget {
         workspace_id: "ws".into(),
         doc_id: "doc".into(),
@@ -274,38 +244,20 @@ fn comments_and_notifications_ports_bind_bearer_and_record_session_notices() {
             .total_count,
         0
     );
-    assert_eq!(
-        block_on(ports.list_comments(&scope("alice"), &target, &query)).map(|_| ()),
-        Err(RemoteError::SessionExpired)
-    );
-    assert_eq!(
-        block_on(ports.list_notifications(&scope("bob"), &query)).map(|_| ()),
-        Err(RemoteError::SessionExpired)
-    );
-
-    let sent = tape.sent.lock().expect("tape");
+    let sent = tape.sent.lock().unwrap();
     let bearers: Vec<_> = sent
         .iter()
-        .map(|sent| sent.header("authorization").unwrap_or_default())
+        .map(|request| request.header("authorization"))
         .collect();
     assert_eq!(
         bearers,
-        [
-            "Bearer alice-token",
-            "Bearer bob-token",
-            "Bearer alice-token",
-            "Bearer bob-token"
-        ]
+        [Some("Bearer alice-token"), Some("Bearer bob-token")]
     );
-    assert!(sent.iter().all(|sent| sent.method == "POST"));
-    assert!(sent.iter().all(|sent| sent.header("cookie").is_none()));
-    assert_eq!(
-        *notices.lock().expect("notices"),
-        [
-            (scope("alice"), None, RemoteError::SessionExpired),
-            (scope("bob"), None, RemoteError::SessionExpired),
-        ]
+    assert!(
+        sent.iter()
+            .all(|sent| sent.method == "POST" && sent.header("cookie").is_none())
     );
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -320,8 +272,9 @@ fn the_probe_accepts_servers_from_0_27_5_and_oauth_carries_a_native_nonce() {
             json!({"url":"https://accounts.example.com/auth?state=s-1&client_id=affine"}),
         ),
     ]);
-    let (tokens, notices) = (AccountTokens::default(), SessionNotices::default());
-    let mut ports = ports(&tape, &tokens, &notices);
+    let dir = fresh_dir("port-probe");
+    let rt = runtime();
+    let (_shared, mut ports) = ports_fixture(&dir, &rt, &tape, &[]);
     let origin = CanonicalOrigin::parse(ORIGIN).expect("origin");
     for expected in [
         Err(RemoteError::UnsupportedServerVersion),
@@ -346,9 +299,10 @@ fn the_probe_accepts_servers_from_0_27_5_and_oauth_carries_a_native_nonce() {
     );
     assert!(oauth.get("redirect_uri").is_none_or(Value::is_null));
     assert!(sent.iter().all(|sent| sent.url.starts_with(ORIGIN)));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
-fn credentials(user: &str, generation: u64, token: &str) -> AccountCredentials {
+pub(super) fn credentials(user: &str, generation: u64, token: &str) -> AccountCredentials {
     AccountCredentials {
         scope: scope(user),
         generation,
@@ -609,6 +563,7 @@ pub(super) fn shared(
         server.clone(),
         "install".into(),
         Rc::new(|_| {}),
+        NativeAuth::new(NativeHttp(Tape::new([])), Arc::new(BoundRecordCipher)),
     ))
 }
 
@@ -629,6 +584,29 @@ pub(super) fn settle(
 }
 
 pub(super) fn resume(host: &mut NativeCloudHost, user: &str, token: &str) {
+    let mut vault = host.0.vault();
+    let current = block_on(vault.load(&scope(user))).ok();
+    if current
+        .as_ref()
+        .is_none_or(|record| record.credential.access_token() != Some(token))
+    {
+        let mut next = credentials(
+            user,
+            current.as_ref().map_or(1, |record| record.generation + 1),
+            token,
+        );
+        next.session_epoch = current
+            .as_ref()
+            .map_or(1, |record| record.session_epoch + 1);
+        if let StoredCredential::Tokens {
+            access_expires_at_ms,
+            ..
+        } = &mut next.credential
+        {
+            *access_expires_at_ms = None;
+        }
+        block_on(vault.compare_and_swap(current.map(|record| record.generation), next)).unwrap();
+    }
     block_on(host.apply_account_effect(
         AuthEffect::ResumeSync {
             scope: scope(user),
@@ -644,7 +622,7 @@ fn each_account_pushes_with_its_own_token_stops_alone_and_keeps_its_pages_after_
     let dir = fresh_dir("replica");
     let runtime = runtime();
     let server = Arc::new(Server::default());
-    let mut host = NativeCloudHost(shared(&dir, &runtime, &server));
+    let mut host = NativeCloudHost::new(shared(&dir, &runtime, &server));
     resume(&mut host, "alice", "alice-token");
     resume(&mut host, "bob", "bob-token");
     let alice = block_on(host.open_workspace(&scope("alice"), "ws")).expect("open alice");
@@ -689,15 +667,8 @@ fn each_account_pushes_with_its_own_token_stops_alone_and_keeps_its_pages_after_
         NOW,
     ))
     .expect("stop bob");
-    let tokens: Vec<_> = host
-        .0
-        .tokens
-        .lock()
-        .expect("tokens")
-        .keys()
-        .cloned()
-        .collect();
-    assert_eq!(tokens, [scope("alice")]);
+    assert!(host.0.auth.token(&scope("alice")).is_some());
+    assert!(host.0.auth.token(&scope("bob")).is_none());
     server.answer();
     let open: Vec<_> = server
         .users()
@@ -713,7 +684,7 @@ fn each_account_pushes_with_its_own_token_stops_alone_and_keeps_its_pages_after_
     );
 
     host.0.close_all().expect("close");
-    let mut restarted = NativeCloudHost(shared(&dir, &runtime, &server));
+    let mut restarted = NativeCloudHost::new(shared(&dir, &runtime, &server));
     let reopened = block_on(restarted.open_workspace(&scope("alice"), "ws")).expect("reopen");
     let session = reopened.session.lock().expect("session");
     let page = session
@@ -732,39 +703,11 @@ fn each_account_pushes_with_its_own_token_stops_alone_and_keeps_its_pages_after_
 }
 
 #[test]
-fn a_refused_token_reports_an_expired_session_and_a_new_token_reconnects() {
-    let dir = fresh_dir("expired");
-    let runtime = runtime();
-    let server = Arc::new(Server::default());
-    let mut host = NativeCloudHost(shared(&dir, &runtime, &server));
-    resume(&mut host, "alice", "expired");
-    block_on(host.open_workspace(&scope("alice"), "ws")).expect("open");
-    let errors = settle(&mut host, &server);
-    assert_eq!(
-        errors.first(),
-        Some(&(scope("alice"), None, RemoteError::SessionExpired))
-    );
-    // A new sign-in resumes sync while a tick of the refused session still waits to run. That
-    // tick reports nothing to the new session.
-    let _ = host.tick_web_workspace(None, NOW);
-    resume(&mut host, "alice", "fresh");
-    assert_eq!(settle(&mut host, &server), []);
-    let users: Vec<_> = server
-        .users()
-        .into_iter()
-        .map(|(_, user, _)| user)
-        .collect();
-    assert_eq!(users.last(), Some(&Some("fresh".to_owned())));
-    host.0.close_all().expect("close");
-    std::fs::remove_dir_all(dir).expect("clean up");
-}
-
-#[test]
 fn the_host_refuses_moves_and_local_copies_until_they_land() {
     let dir = fresh_dir("refused");
     let runtime = runtime();
     let server = Arc::new(Server::default());
-    let mut host = NativeCloudHost(shared(&dir, &runtime, &server));
+    let mut host = NativeCloudHost::new(shared(&dir, &runtime, &server));
     assert!(block_on(host.prepare_migration(&scope("alice"), "local", "Local")).is_err());
     assert!(
         block_on(host.apply_account_effect(
@@ -776,22 +719,5 @@ fn the_host_refuses_moves_and_local_copies_until_they_land() {
         .is_err()
     );
     assert_eq!(block_on(host.oauth_redirect_uri()).expect("redirect"), "");
-    std::fs::remove_dir_all(dir).expect("clean up");
-}
-
-#[test]
-fn a_connect_refusal_without_a_structured_code_keeps_the_session() {
-    let dir = fresh_dir("transient");
-    let runtime = runtime();
-    let server = Arc::new(Server::default());
-    let mut host = NativeCloudHost(shared(&dir, &runtime, &server));
-    resume(&mut host, "alice", "transient");
-    block_on(host.open_workspace(&scope("alice"), "ws")).expect("open");
-    assert!(
-        !settle(&mut host, &server)
-            .iter()
-            .any(|(_, _, error)| *error == RemoteError::SessionExpired)
-    );
-    host.0.close_all().expect("close");
     std::fs::remove_dir_all(dir).expect("clean up");
 }

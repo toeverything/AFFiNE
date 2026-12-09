@@ -333,6 +333,25 @@ impl AuthCoordinator {
             }
             Err(err) => return Err(err.into()),
         };
+        self.refresh_record(
+            vault,
+            async |scope, attempt| port.refresh(scope, attempt).await,
+            record,
+            observed_generation,
+            None,
+        )
+        .await
+    }
+
+    pub(super) async fn refresh_record(
+        &mut self,
+        vault: &mut dyn CredentialVault,
+        mut refresh: impl AsyncFnMut(&AccountScope, RefreshAttempt) -> Result<SessionGrant, RemoteError>,
+        record: AccountCredentials,
+        observed_generation: u64,
+        required_epoch: Option<u64>,
+    ) -> Result<RefreshOutcome, AuthError> {
+        let scope = record.scope.clone();
         if record.session_expired
             || (record.pending_refresh.is_none() && record.generation != observed_generation)
         {
@@ -344,7 +363,8 @@ impl AuthCoordinator {
             None => match self.persist_attempt(vault, record).await {
                 Ok(stored) => stored,
                 Err(AuthError::Vault(VaultError::GenerationConflict { .. })) => {
-                    let current = vault.load(scope).await?;
+                    let current = vault.load(&scope).await?;
+                    Self::check_refresh_epoch(&current, required_epoch)?;
                     match pending_of(&current, epoch) {
                         Some(pending) => (pending, current),
                         None => return self.join(current),
@@ -357,11 +377,15 @@ impl AuthCoordinator {
             refresh_attempt_id: pending.refresh_attempt_id.clone(),
             credential: record.credential.refresh_credential(),
         };
-        let grant = match port.refresh(scope, attempt).await {
+        let grant = match refresh(&scope, attempt).await {
             Ok(grant) => grant,
-            Err(err) => return Err(self.on_refresh_failed(vault, record, err).await),
+            Err(err) => {
+                return self
+                    .on_refresh_failed(vault, record, err, required_epoch)
+                    .await;
+            }
         };
-        if grant.scope != *scope {
+        if grant.scope != scope {
             return Err(AuthError::ScopeMismatch);
         }
         let generation = record.generation.saturating_add(1);
@@ -378,7 +402,8 @@ impl AuthCoordinator {
         match vault.compare_and_swap(Some(record.generation), next).await {
             Ok(()) => {}
             Err(VaultError::GenerationConflict { .. }) => {
-                let current = vault.load(scope).await?;
+                let current = vault.load(&scope).await?;
+                Self::check_refresh_epoch(&current, required_epoch)?;
                 return self.join(current);
             }
             Err(err) => return Err(err.into()),
@@ -426,7 +451,8 @@ impl AuthCoordinator {
         vault: &mut dyn CredentialVault,
         record: AccountCredentials,
         err: RemoteError,
-    ) -> AuthError {
+        required_epoch: Option<u64>,
+    ) -> Result<RefreshOutcome, AuthError> {
         let scope = record.scope.clone();
         match err {
             RemoteError::SessionExpired => {
@@ -438,27 +464,39 @@ impl AuthCoordinator {
                     session_expired: true,
                     ..record.clone()
                 };
-                if vault
-                    .compare_and_swap(Some(record.generation), next)
+                match vault
+                    .compare_and_swap(Some(record.generation), next.clone())
                     .await
-                    .is_ok()
-                    && let Some(account) = self.accounts.get_mut(&scope)
                 {
-                    account.generation = Some(generation);
+                    Ok(()) => return self.join(next),
+                    Err(VaultError::GenerationConflict { .. }) => {
+                        let current = vault.load(&scope).await?;
+                        Self::check_refresh_epoch(&current, required_epoch)?;
+                        return self.join(current);
+                    }
+                    Err(err) => return Err(err.into()),
                 }
-                self.on_session_expired(&scope);
             }
-            RemoteError::PermissionRevoked | RemoteError::AccountDeleted => {
-                self.seal(&scope, None);
-            }
+            RemoteError::AccountDeleted => self.seal(&scope, None),
+            RemoteError::PermissionRevoked if required_epoch.is_none() => self.seal(&scope, None),
             _ => {}
         }
-        err.into()
+        Err(err.into())
     }
 
-    /// Take the credential that another caller committed. A session that the server already
-    /// rejected stays rejected: the caller gets `SessionExpired`, never the dead credential.
-    fn join(&mut self, record: AccountCredentials) -> Result<RefreshOutcome, AuthError> {
+    fn check_refresh_epoch(
+        record: &AccountCredentials,
+        required_epoch: Option<u64>,
+    ) -> Result<(), AuthError> {
+        if required_epoch.is_some_and(|epoch| epoch != record.session_epoch) {
+            return Err(AuthError::UnknownAccount);
+        }
+        Ok(())
+    }
+
+    /// Take another caller's committed credential or return `SessionExpired` for an expired record.
+    /// Keep the cached token and session ID for explicit sign-out within the same session epoch. Clear both when the epoch differs.
+    pub(super) fn join(&mut self, record: AccountCredentials) -> Result<RefreshOutcome, AuthError> {
         if record.session_expired {
             let account = self
                 .accounts
@@ -467,8 +505,11 @@ impl AuthCoordinator {
                     AccountState::new(AccountAccess::ReauthRequired, None, None, None, None)
                 });
             account.generation = Some(record.generation);
-            account.access_token = None;
-            account.session_id = None;
+            // A live host can still end this session explicitly after refresh is refused.
+            if account.session_epoch != Some(record.session_epoch) {
+                account.access_token = None;
+                account.session_id = None;
+            }
             account.session_epoch = Some(record.session_epoch);
             if account.access != AccountAccess::Sealed {
                 account.access = AccountAccess::ReauthRequired;
@@ -622,7 +663,9 @@ fn new_attempt_id() -> Result<String, AuthError> {
 mod tests {
     use super::*;
     use crate::{
-        auth::{SignOutChoice, SignOutGuard, SignOutProgress, vault::VaultFuture},
+        auth::{
+            SignOutChoice, SignOutGuard, SignOutProgress, StoredCredential, vault::VaultFuture,
+        },
         test_ports::{MemoryVault, ScriptedSessionPort, block_on, grant, scope},
     };
 
@@ -632,6 +675,113 @@ mod tests {
         block_on(auth.complete_sign_in(&mut vault, grant(user, "s-1", "access-1", "refresh-1")))
             .unwrap();
         (auth, vault)
+    }
+
+    #[test]
+    fn native_token_preflight_uses_expiry_and_skips_ineligible_records() {
+        let alice = scope("alice");
+        let now_ms = 100_000;
+        for (name, expiry, cookie, sealed, signed_out, refresh) in [
+            ("before window", Some(160_001), false, false, false, false),
+            ("inside window", Some(160_000), false, false, false, true),
+            ("expired", Some(99_999), false, false, false, true),
+            ("no expiry", None, false, false, false, false),
+            ("cookie", Some(99_999), true, false, false, false),
+            ("sealed", Some(99_999), false, true, false, false),
+            ("signed out", Some(99_999), false, false, true, false),
+        ] {
+            let (mut auth, mut vault) = signed_in("alice");
+            let record = vault.records.get_mut(&alice).unwrap();
+            let observed = record.native_credential().unwrap().stamp;
+            if let StoredCredential::Tokens {
+                access_expires_at_ms,
+                ..
+            } = &mut record.credential
+            {
+                *access_expires_at_ms = expiry;
+            }
+            if cookie {
+                record.credential = StoredCredential::Cookie;
+            }
+            if sealed {
+                auth.on_permission_revoked(&alice, None);
+            }
+            if signed_out {
+                block_on(vault.remove(&alice, observed.generation)).unwrap();
+            }
+            let mut port = ScriptedSessionPort::default();
+            port.refresh_results
+                .push_back(Ok(grant("alice", "s-1", "access-2", "refresh-2")));
+            let token = block_on(auth.refresh_native(
+                &mut vault,
+                &mut port,
+                &alice,
+                observed,
+                crate::auth::NativeRefresh::BeforeExpiry {
+                    now_ms,
+                    window_ms: 60_000,
+                },
+            ))
+            .unwrap();
+            assert_eq!(port.refresh_calls.len(), usize::from(refresh), "{name}");
+            assert_eq!(
+                token.map(|token| token.access_token),
+                if cookie || sealed || signed_out {
+                    None
+                } else if refresh {
+                    Some("access-2".into())
+                } else {
+                    Some("access-1".into())
+                },
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn native_refresh_uses_a_newer_generation_only_within_the_observed_sign_in() {
+        let alice = scope("alice");
+        let (mut auth, mut vault) = signed_in("alice");
+        let observed = vault.records[&alice].native_credential().unwrap().stamp;
+        let mut port = ScriptedSessionPort::default();
+        port.refresh_results
+            .push_back(Ok(grant("alice", "s-1", "access-2", "refresh-2")));
+        let recovered = block_on(auth.refresh_native(
+            &mut vault,
+            &mut port,
+            &alice,
+            observed,
+            crate::auth::NativeRefresh::Rejected,
+        ))
+        .unwrap()
+        .unwrap();
+        let joined = block_on(auth.refresh_native(
+            &mut vault,
+            &mut port,
+            &alice,
+            observed,
+            crate::auth::NativeRefresh::Rejected,
+        ))
+        .unwrap()
+        .unwrap();
+        assert!(joined == recovered);
+        assert_eq!(port.refresh_calls.len(), 1);
+
+        block_on(auth.complete_sign_in(
+            &mut vault,
+            grant("alice", "s-2", "new-sign-in", "new-refresh"),
+        ))
+        .unwrap();
+        let stale = block_on(auth.refresh_native(
+            &mut vault,
+            &mut port,
+            &alice,
+            observed,
+            crate::auth::NativeRefresh::Rejected,
+        ))
+        .unwrap();
+        assert!(stale.is_none());
+        assert_eq!(port.refresh_calls.len(), 1);
     }
 
     #[test]

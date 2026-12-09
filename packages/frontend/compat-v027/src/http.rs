@@ -1,4 +1,6 @@
-use affine_client::remote::{RemoteError, RemoteFuture, RemoteResult};
+use affine_client::remote::{
+    RefreshAttempt, RemoteError, RemoteFuture, RemoteResult, SessionGrant, SessionPort,
+};
 use affine_store::{AccountScope, CanonicalOrigin, blob::compute_sha256_hex};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -17,6 +19,7 @@ pub enum CredentialsMode {
 }
 
 /// The host sends this request without following redirects to another origin.
+#[derive(Clone)]
 pub struct RawHttpRequest {
     pub method: ApiHttpMethod,
     pub url: String,
@@ -70,6 +73,7 @@ pub struct CompatV027Adapter<T> {
     pub(crate) now_ms: i64,
     bearer: Option<(AccountScope, String)>,
     cookie_scope: Option<AccountScope>,
+    refresh_accepted: bool,
     pub(crate) session_flow: crate::session_api::SessionFlow,
     pub(crate) blob_ids: Option<(AccountScope, affine_store::IdConverter)>,
 }
@@ -82,6 +86,7 @@ impl<T> CompatV027Adapter<T> {
             now_ms,
             bearer: None,
             cookie_scope: None,
+            refresh_accepted: false,
             session_flow: Default::default(),
             blob_ids: None,
         }
@@ -101,6 +106,10 @@ impl<T> CompatV027Adapter<T> {
 
     pub fn bind_blob_ids(&mut self, scope: AccountScope, ids: affine_store::IdConverter) {
         self.blob_ids = Some((scope, ids));
+    }
+
+    pub fn transport_mut(&mut self) -> &mut T {
+        &mut self.transport
     }
 
     pub fn into_transport(self) -> T {
@@ -135,6 +144,29 @@ impl<T> CompatV027Adapter<T> {
 }
 
 impl<T: RawHttpTransport> CompatV027Adapter<T> {
+    /// Refresh a native session. Once the refresh endpoint issued a token, a failed session
+    /// lookup keeps the durable refresh attempt available for retry.
+    pub async fn refresh_native_checked(
+        &mut self,
+        scope: &AccountScope,
+        attempt: RefreshAttempt,
+    ) -> RemoteResult<SessionGrant> {
+        self.refresh_accepted = false;
+        let result = self.refresh(scope, attempt).await;
+        if self.refresh_accepted
+            && matches!(
+                result,
+                Err(RemoteError::SessionExpired
+                    | RemoteError::PermissionRevoked
+                    | RemoteError::AccountDeleted),
+            )
+        {
+            Err(RemoteError::TransientNetwork)
+        } else {
+            result
+        }
+    }
+
     pub(crate) async fn send(
         &mut self,
         origin: &CanonicalOrigin,
@@ -147,7 +179,9 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
             HttpClient::Web { .. } => return Err(RemoteError::PermissionRevoked),
             HttpClient::Native(_) => CredentialsMode::Omit,
         };
-        self.transport
+        let is_refresh = request.path == "/api/auth/session/refresh";
+        let response = self
+            .transport
             .send(RawHttpRequest {
                 method: request.method,
                 url: format!("{origin}{}", request.path),
@@ -155,7 +189,11 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
                 body: request.body,
                 credentials_mode,
             })
-            .await
+            .await?;
+        if is_refresh {
+            self.refresh_accepted = (200..300).contains(&response.status);
+        }
+        Ok(response)
     }
 
     pub(crate) async fn checked(
@@ -176,6 +214,96 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
         let response = self.checked(origin, request).await?;
         decode_graphql(&response, self.now_ms)
     }
+}
+
+/// Whether a credential rejection allows this request to be sent again.
+pub fn response_requires_auth(
+    request: &RawHttpRequest,
+    response: &RawHttpResponse,
+    now_ms: i64,
+) -> bool {
+    if !(200..300).contains(&response.status) {
+        return check_status(response, now_ms) == Err(RemoteError::SessionExpired);
+    }
+    if !request.url.ends_with("/graphql")
+        || !response
+            .body
+            .windows(br#""errors""#.len())
+            .any(|part| part == br#""errors""#)
+    {
+        return false;
+    }
+    let Ok(envelope) = decode_json::<GraphqlResponse<Value>>(&response.body) else {
+        return false;
+    };
+    if envelope.data.as_ref().is_some_and(|data| {
+        !data.is_null()
+            && !data
+                .as_object()
+                .is_some_and(|fields| fields.values().all(Value::is_null))
+    }) {
+        return false;
+    }
+    let expired = |error: &crate::api_client::GraphqlError| {
+        normalize_error(
+            error.extensions.as_ref().unwrap_or(&Value::Null),
+            response.status,
+            response,
+            now_ms,
+        ) == RemoteError::SessionExpired
+    };
+    if is_read_query(request) {
+        return envelope.errors.iter().any(expired);
+    }
+    !envelope.errors.is_empty()
+        && envelope
+            .errors
+            .iter()
+            .all(|error| error.path.as_ref().is_none_or(|path| path.len() <= 1) && expired(error))
+}
+
+fn is_read_query(request: &RawHttpRequest) -> bool {
+    let Some(body) = request.body.as_deref() else {
+        return false;
+    };
+    let Ok(envelope) = serde_json::from_slice::<Value>(body) else {
+        return false;
+    };
+    let Some(document) = envelope["query"].as_str().map(str::trim) else {
+        return false;
+    };
+    let selected = match &envelope["operationName"] {
+        Value::Null => None,
+        Value::String(name) => Some(name.as_str()),
+        _ => return false,
+    };
+    if !document.ends_with('}') {
+        return false;
+    }
+    if document.starts_with('{') {
+        return selected.is_none();
+    }
+    let Some(definition) = document
+        .strip_prefix("query")
+        .filter(|rest| rest.starts_with(char::is_whitespace) || rest.starts_with('{'))
+        .map(str::trim_start)
+    else {
+        return false;
+    };
+    if definition.starts_with('{') {
+        return selected.is_none();
+    }
+
+    // The adapter emits the named operation first. A different operationName could select a
+    // mutation later in the document. Without a name, GraphQL requires a single operation.
+    let name_end = definition.find(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_');
+    let Some(name_end) = name_end else {
+        return false;
+    };
+    let (name, rest) = definition.split_at(name_end);
+    name.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
+        && selected.is_none_or(|selected| selected == name)
+        && rest.trim_start().starts_with(['(', '@', '{'])
 }
 
 pub(crate) fn check_status(response: &RawHttpResponse, now_ms: i64) -> RemoteResult<()> {
@@ -224,6 +352,16 @@ pub(crate) fn normalize_error(
     response: &RawHttpResponse,
     now_ms: i64,
 ) -> RemoteError {
+    // A transient HTTP status takes precedence over the body of a gateway error.
+    match http_status {
+        429 => {
+            return RemoteError::RateLimited {
+                retry_after_ms: retry_after(response, now_ms),
+            };
+        }
+        408 | 500..=599 => return RemoteError::TransientNetwork,
+        _ => {}
+    }
     for key in ["name", "type", "code"] {
         match error[key].as_str() {
             Some("MEMBER_QUOTA_EXCEEDED" | "NO_MORE_SEAT") => {
@@ -420,6 +558,49 @@ pub(crate) fn valid_path_segment(segment: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_replay_requires_a_query_matching_the_selected_operation() {
+        for (document, selected, read) in [
+            ("query Read { item { id } }", Some("Read"), true),
+            ("query Read { item }", None, true),
+            ("{ item }", None, true),
+            (
+                "query Read { item } mutation Write { change }",
+                Some("Write"),
+                false,
+            ),
+            (
+                "query Read { item } mutation Write { change }",
+                Some("Read"),
+                true,
+            ),
+            ("mutation Write { change }", Some("Write"), false),
+            ("query Read(", Some("Read"), false),
+        ] {
+            let request = RawHttpRequest {
+                method: ApiHttpMethod::Post,
+                url: "https://example.invalid/graphql".into(),
+                headers: Vec::new(),
+                body: Some(
+                    json!({"query":document,"operationName":selected})
+                        .to_string()
+                        .into_bytes(),
+                ),
+                credentials_mode: CredentialsMode::Omit,
+            };
+            let response = RawHttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: br#"{"data":{"item":null},"errors":[{"message":"expired","path":["item","id"],"extensions":{"name":"AUTHENTICATION_REQUIRED"}}]}"#.to_vec(),
+            };
+            assert_eq!(
+                response_requires_auth(&request, &response, 0),
+                read,
+                "{document}"
+            );
+        }
+    }
 
     #[test]
     fn multipart_preallocates_exact_capacity_for_empty_multibyte_collision_and_4mib_payloads() {

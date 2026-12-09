@@ -14,8 +14,7 @@ use futures::executor::block_on;
 use serde_json::json;
 
 use super::{
-    ports::{AccountTokens, SessionNotices},
-    tests::{ORIGIN, Sent, Tape, ports, scope},
+    tests::{ORIGIN, Sent, Tape, ports_fixture, scope},
     transport::{ByteHttp, ByteHttpError, ByteRequest, ByteStreamFuture},
 };
 
@@ -157,15 +156,11 @@ impl Tape {
 }
 
 #[test]
-fn streams_bind_the_token_of_their_account_and_report_session_errors() {
-    let tape = Tape::new([(200, json!("data: a")), (401, json!({}))]);
-    let tokens = AccountTokens::default();
-    let notices = SessionNotices::default();
-    tokens
-        .lock()
-        .expect("tokens")
-        .insert(scope("alice"), "alice-token".to_owned());
-    let mut ports = ports(&tape, &tokens, &notices);
+fn streams_bind_their_account_bearer_and_refuse_an_unknown_account() {
+    let tape = Tape::new([(200, json!("data: a"))]);
+    let dir = super::tests::fresh_dir("stream-port");
+    let rt = super::tests::runtime();
+    let (_shared, mut ports) = ports_fixture(&dir, &rt, &tape, &["alice"]);
     let request = StreamRequest {
         method: StreamMethod::Get,
         path: "/api/items".into(),
@@ -176,26 +171,12 @@ fn streams_bind_the_token_of_their_account_and_report_session_errors() {
     let chunk = block_on(stream.next_chunk()).expect("chunk");
     assert_eq!(chunk.as_deref(), Some(&br#""data: a""#[..]));
     assert_eq!(
-        block_on(ports.open_stream(&scope("alice"), request.clone())).err(),
-        Some(RemoteError::SessionExpired)
-    );
-    // An account without a token sends nothing.
-    assert_eq!(
         block_on(ports.open_stream(&scope("bob"), request)).err(),
-        Some(RemoteError::SessionExpired)
+        Some(RemoteError::TransientNetwork)
     );
-    let sent = tape.sent.lock().expect("tape");
-    let sent: Vec<_> = (sent.iter())
-        .map(|sent| (sent.url.as_str(), sent.header("authorization")))
-        .collect();
-    let url = format!("{ORIGIN}/api/items");
-    let alice = Some("Bearer alice-token");
-    assert_eq!(sent, [(url.as_str(), alice), (url.as_str(), alice)]);
-    assert_eq!(
-        *notices.lock().expect("notices"),
-        [
-            (scope("alice"), None, RemoteError::SessionExpired),
-            (scope("bob"), None, RemoteError::SessionExpired)
-        ]
-    );
+    let sent = tape.sent.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].url, format!("{ORIGIN}/api/items"));
+    assert_eq!(sent[0].header("authorization"), Some("Bearer alice-token"));
+    std::fs::remove_dir_all(dir).unwrap();
 }

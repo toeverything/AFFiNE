@@ -311,6 +311,8 @@ pub struct GraphqlRequest {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct GraphqlError {
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<Vec<Value>>,
     #[serde(default)]
     pub extensions: Option<Value>,
 }

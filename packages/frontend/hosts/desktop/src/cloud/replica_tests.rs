@@ -36,7 +36,7 @@ use crate::{
 };
 
 /// Create a page in the workspace session, and return its ID.
-fn create_page(workspace: &DesktopCloudWorkspace, title: &str) -> String {
+pub(super) fn create_page(workspace: &DesktopCloudWorkspace, title: &str) -> String {
     let mut session = workspace.session.lock().expect("session");
     let (doc, updates) = session
         .create_document(title, EditorDocMode::Page, None, NOW)
@@ -61,7 +61,7 @@ fn a_discarded_account_loses_its_unpushed_pages_and_its_databases_and_another_ac
     let dir = fresh_dir("discard");
     let runtime = runtime();
     let server = Arc::new(Server::default());
-    let mut host = NativeCloudHost(shared(&dir, &runtime, &server));
+    let mut host = NativeCloudHost::new(shared(&dir, &runtime, &server));
     // Alice edits offline, Bob online, both in the shared workspace `ws-1`.
     resume(&mut host, "bob", "bob-token");
     let alice = block_on(host.open_workspace(&scope("alice"), "ws-1")).expect("open alice");
@@ -88,7 +88,7 @@ fn a_discarded_account_loses_its_unpushed_pages_and_its_databases_and_another_ac
     assert!(bob_path.join("ws-1.db").is_file());
     host.0.close_all().expect("close");
 
-    let mut restarted = NativeCloudHost(shared(&dir, &runtime, &server));
+    let mut restarted = NativeCloudHost::new(shared(&dir, &runtime, &server));
     resume(&mut restarted, "alice", "alice-token");
     resume(&mut restarted, "bob", "bob-token");
     let alice = block_on(restarted.open_workspace(&scope("alice"), "ws-1")).expect("reopen");
@@ -110,7 +110,7 @@ fn an_open_that_an_account_discard_overtakes_leaves_no_replica_and_no_database()
     let alice_dir = account_path(&dir, &scope("alice"));
     let page = {
         let runtime = runtime();
-        let mut host = NativeCloudHost(shared(&dir, &runtime, &server));
+        let mut host = NativeCloudHost::new(shared(&dir, &runtime, &server));
         let workspace = block_on(host.open_workspace(&scope("alice"), "ws")).expect("open");
         let page = create_page(&workspace, "Kept page");
         host.0.close_all().expect("close");
@@ -125,8 +125,8 @@ fn an_open_that_an_account_discard_overtakes_leaves_no_replica_and_no_database()
         .expect("runtime");
     let state = shared(&dir, &paused, &server);
     let (mut first, mut second) = (
-        NativeCloudHost(state.clone()),
-        NativeCloudHost(state.clone()),
+        NativeCloudHost::new(state.clone()),
+        NativeCloudHost::new(state.clone()),
     );
     let alice = scope("alice");
     let mut open = first.open_workspace(&alice, "ws");
@@ -154,7 +154,7 @@ fn an_open_that_an_account_discard_overtakes_leaves_no_replica_and_no_database()
     drop((first, second, state));
 
     let runtime = runtime();
-    let mut host = NativeCloudHost(shared(&dir, &runtime, &server));
+    let mut host = NativeCloudHost::new(shared(&dir, &runtime, &server));
     resume(&mut host, "alice", "alice-token");
     let workspace = block_on(host.open_workspace(&scope("alice"), "ws")).expect("sign in again");
     assert!(
@@ -238,8 +238,8 @@ fn two_windows_that_open_one_account_workspace_at_once_share_one_replica_and_one
     let server = Arc::new(Server::default());
     let shared = shared(&dir, &runtime, &server);
     let (mut first, mut second) = (
-        NativeCloudHost(shared.clone()),
-        NativeCloudHost(shared.clone()),
+        NativeCloudHost::new(shared.clone()),
+        NativeCloudHost::new(shared.clone()),
     );
     resume(&mut first, "alice", "alice-token");
     let (left, right) = block_on(futures::future::join(
@@ -282,7 +282,7 @@ fn a_cloud_replica_that_cannot_save_fails_the_pool_save_and_quit_asks_first() {
         .expect("cloud"),
     );
     let shared = pool.cloud().expect("cloud").shared();
-    let mut host = NativeCloudHost(shared.clone());
+    let mut host = NativeCloudHost::new(shared.clone());
     let workspace = block_on(host.open_workspace(&scope("alice"), "ws")).expect("open");
     create_page(&workspace, "Unsaved");
     pool.save().expect("a healthy replica saves");
@@ -333,7 +333,7 @@ fn a_tick_that_waits_while_sync_stops_sends_nothing() {
     let dir = fresh_dir("epoch");
     let runtime = runtime();
     let server = Arc::new(Server::default());
-    let mut host = NativeCloudHost(shared(&dir, &runtime, &server));
+    let mut host = NativeCloudHost::new(shared(&dir, &runtime, &server));
     resume(&mut host, "alice", "alice-token");
     let workspace = block_on(host.open_workspace(&scope("alice"), "ws")).expect("open");
     assert!(settle(&mut host, &server).is_empty());
@@ -375,7 +375,7 @@ fn the_custom_event_link_of_a_replica_follows_its_sync_and_closes_with_it() {
     let dir = fresh_dir("opaque-link");
     let runtime = runtime();
     let server = Arc::new(Server::default());
-    let mut host = NativeCloudHost(shared(&dir, &runtime, &server));
+    let mut host = NativeCloudHost::new(shared(&dir, &runtime, &server));
     let events = host.0.opaque_events.clone();
     let alice = scope("alice");
     let refused = |events: &affine_client::remote::OpaqueEventHub| {

@@ -4,10 +4,7 @@
 //! token never reaches another account's request. The account tokens come from the
 //! `ResumeSync` effects that the host applies after each sign-in, restore, and refresh.
 
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use std::rc::{Rc, Weak};
 
 use affine_client::remote::*;
 use affine_compat_v027::{
@@ -17,53 +14,86 @@ use affine_compat_v027::{
 use affine_store::{AccountScope, CanonicalOrigin};
 use serde_json::Value;
 
-use super::transport::NativeHttp;
+use super::{authenticated_http::AuthenticatedHttp, host::CloudShared, transport::NativeHttp};
 use crate::platform::unix_ms;
 
-/// The access token of each signed-in account.
-pub type AccountTokens = Arc<Mutex<BTreeMap<AccountScope, String>>>;
-
-/// The session errors that collaboration requests met, for the next shell tick.
-pub type SessionNotices = Arc<Mutex<Vec<(AccountScope, Option<String>, RemoteError)>>>;
-
-pub(crate) fn token_of(tokens: &AccountTokens, scope: &AccountScope) -> Option<String> {
-    tokens
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .get(scope)
-        .cloned()
-}
-
-pub struct BearerPorts {
-    adapter: CompatV027Adapter<NativeHttp>,
-    tokens: AccountTokens,
-    notices: SessionNotices,
-}
-
-impl BearerPorts {
-    pub fn new(
-        http: NativeHttp,
-        installation_id: String,
-        tokens: AccountTokens,
-        notices: SessionNotices,
-    ) -> Self {
-        let client = HttpClient::Native(NativeClient {
+pub(super) fn native_adapter<T>(
+    http: T,
+    installation_id: String,
+    now_ms: i64,
+) -> CompatV027Adapter<T> {
+    CompatV027Adapter::new(
+        http,
+        HttpClient::Native(NativeClient {
             installation_id,
             platform: NativePlatform::Electron,
             device_name: None,
-        });
+        }),
+        now_ms,
+    )
+}
+
+pub struct BearerPorts {
+    adapter: CompatV027Adapter<AuthenticatedHttp>,
+    cloud: Weak<CloudShared>,
+}
+
+struct BoundSession {
+    cloud: Weak<CloudShared>,
+    scope: AccountScope,
+    epoch: Option<u64>,
+}
+
+impl BoundSession {
+    fn classify(self, error: RemoteError) -> RemoteError {
+        if error == RemoteError::SessionExpired
+            && !self
+                .cloud
+                .upgrade()
+                .is_some_and(|cloud| cloud.confirmed_expiry(&self.scope, self.epoch))
+        {
+            return RemoteError::TransientNetwork;
+        }
+        error
+    }
+}
+
+impl BearerPorts {
+    pub(super) fn new(http: NativeHttp, cloud: &Rc<CloudShared>) -> Self {
+        let weak = Rc::downgrade(cloud);
         Self {
-            adapter: CompatV027Adapter::new(http, client, unix_ms()),
-            tokens,
-            notices,
+            adapter: native_adapter(
+                AuthenticatedHttp::new(http, weak.clone()),
+                cloud.installation_id.clone(),
+                unix_ms(),
+            ),
+            cloud: weak,
         }
     }
 
-    fn prepare(&mut self, scope: Option<&AccountScope>) {
-        let bearer = scope
-            .and_then(|scope| token_of(&self.tokens, scope).map(|token| (scope.clone(), token)));
-        self.adapter.bind_bearer(bearer);
+    fn prepare(&mut self, scope: Option<&AccountScope>) -> Option<BoundSession> {
+        let cloud = self.cloud.upgrade();
+        let token = scope.and_then(|scope| cloud.as_ref()?.auth.token(scope));
+        let epoch = scope.and_then(|scope| cloud.as_ref()?.account_epoch(scope));
+        self.adapter.transport_mut().bind(scope, epoch);
+        self.adapter.bind_bearer(
+            scope
+                .zip(token)
+                .map(|(scope, token)| (scope.clone(), token.access_token)),
+        );
         self.adapter.set_now_ms(unix_ms());
+        scope.map(|scope| BoundSession {
+            cloud: self.cloud.clone(),
+            scope: scope.clone(),
+            epoch,
+        })
+    }
+}
+
+fn classify(session: Option<BoundSession>, error: RemoteError) -> RemoteError {
+    match session {
+        Some(session) => session.classify(error),
+        None => error,
     }
 }
 
@@ -73,21 +103,9 @@ impl ByteStreamPort for BearerPorts {
         scope: &'a AccountScope,
         request: StreamRequest,
     ) -> RemoteFuture<'a, ByteStream> {
-        self.prepare(Some(scope));
-        let notices = self.notices.clone();
+        let session = self.prepare(Some(scope));
         let opened = self.adapter.open_stream(scope, request);
-        Box::pin(async move {
-            let opened = opened.await;
-            if let Err(error @ (RemoteError::SessionExpired | RemoteError::AccountDeleted)) =
-                &opened
-            {
-                notices
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner())
-                    .push((scope.clone(), None, error.clone()));
-            }
-            opened
-        })
+        Box::pin(async move { opened.await.map_err(|error| classify(session, error)) })
     }
 }
 
@@ -99,37 +117,22 @@ macro_rules! forward {
                 &'a mut self, $first: $first_ty, $($arg: $ty),*
             ) -> RemoteFuture<'a, $ret> {
                 let scope = forward!(@scope $first, $first);
-                self.prepare(scope);
+                let session = self.prepare(scope);
                 let result = self.adapter.$name($first, $($arg),*);
-                let notices = self.notices.clone();
-                Box::pin(async move {
-                    let result = result.await;
-                    if forward!(@collab $trait)
-                        && let (Some(scope), Err(error @ (RemoteError::SessionExpired | RemoteError::AccountDeleted))) = (scope, &result)
-                    {
-                        notices
-                            .lock()
-                            .unwrap_or_else(|poison| poison.into_inner())
-                            .push((scope.clone(), None, error.clone()));
-                    }
-                    result
-                })
+                Box::pin(async move { result.await.map_err(|error| classify(session, error)) })
             })*
+            forward!(@additional $trait);
         }
     };
+    (@additional SessionPort) => {
+        fn refresh<'a>(&'a mut self, scope: &'a AccountScope, attempt: RefreshAttempt) -> RemoteFuture<'a, SessionGrant> {
+            self.prepare(None);
+            Box::pin(self.adapter.refresh_native_checked(scope, attempt))
+        }
+    };
+    (@additional $trait:ident) => {};
     (@scope scope, $value:ident) => { Some($value) };
     (@scope origin, $value:ident) => { None };
-    (@collab WorkspaceMembersPort) => { true };
-    (@collab DocPublicationPort) => { true };
-    (@collab DocHistoryPort) => { true };
-    (@collab CommentsPort) => { true };
-    (@collab NotificationsPort) => { true };
-    (@collab UserSettingsPort) => { true };
-    (@collab AccountPort) => { true };
-    (@collab WorkspaceSettingsPort) => { true };
-    (@collab BlobManagementPort) => { true };
-    (@collab BillingPort) => { true };
-    (@collab $trait:ident) => { false };
 }
 
 forward! {
@@ -139,7 +142,6 @@ forward! {
     send_magic_link(origin: &'a CanonicalOrigin, login: &'a str, client_nonce: Option<&'a str>, captcha: Option<CaptchaProof>) -> ();
     start_oauth(origin: &'a CanonicalOrigin, provider: &'a str, redirect_uri: &'a str) -> OAuthStart;
     exchange(origin: &'a CanonicalOrigin, exchange: LoginExchange) -> SessionGrant;
-    refresh(scope: &'a AccountScope, attempt: RefreshAttempt) -> SessionGrant;
     sign_out(scope: &'a AccountScope, session_id: &'a str) -> ();
     revoke_all_sessions(scope: &'a AccountScope) -> ();
     sessions(scope: &'a AccountScope) -> Vec<SessionInfo>;
@@ -254,19 +256,13 @@ forward! {
     selfhost_customer_portal_url(scope: &'a AccountScope, workspace_id: &'a str) -> String;
 }
 
-fn record_license_session_notice<T>(
-    notices: &SessionNotices,
-    scope: &AccountScope,
-    result: &LicenseMutationResult<T>,
-) {
-    if let Err(LicenseMutationError::Remote(
-        error @ (RemoteError::SessionExpired | RemoteError::AccountDeleted),
-    )) = result
-    {
-        notices
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .push((scope.clone(), None, error.clone()));
+fn license_error(
+    session: Option<BoundSession>,
+    error: LicenseMutationError,
+) -> LicenseMutationError {
+    match error {
+        LicenseMutationError::Remote(error) => classify(session, error).into(),
+        other => other,
     }
 }
 
@@ -277,16 +273,11 @@ impl LicensePort for BearerPorts {
         workspace_id: &'a str,
         license_key: &'a str,
     ) -> LicenseMutationFuture<'a, WorkspaceLicense> {
-        self.prepare(Some(scope));
-        let notices = self.notices.clone();
+        let session = self.prepare(Some(scope));
         let result = self
             .adapter
             .activate_workspace_license(scope, workspace_id, license_key);
-        Box::pin(async move {
-            let result = result.await;
-            record_license_session_notice(&notices, scope, &result);
-            result
-        })
+        Box::pin(async move { result.await.map_err(|error| license_error(session, error)) })
     }
 
     fn install_workspace_license<'a>(
@@ -296,16 +287,11 @@ impl LicensePort for BearerPorts {
         filename: &'a str,
         license_bytes: &'a [u8],
     ) -> LicenseMutationFuture<'a, WorkspaceLicense> {
-        self.prepare(Some(scope));
-        let notices = self.notices.clone();
+        let session = self.prepare(Some(scope));
         let result =
             self.adapter
                 .install_workspace_license(scope, workspace_id, filename, license_bytes);
-        Box::pin(async move {
-            let result = result.await;
-            record_license_session_notice(&notices, scope, &result);
-            result
-        })
+        Box::pin(async move { result.await.map_err(|error| license_error(session, error)) })
     }
 
     fn deactivate_workspace_license<'a>(
@@ -313,15 +299,10 @@ impl LicensePort for BearerPorts {
         scope: &'a AccountScope,
         workspace_id: &'a str,
     ) -> LicenseMutationFuture<'a, ()> {
-        self.prepare(Some(scope));
-        let notices = self.notices.clone();
+        let session = self.prepare(Some(scope));
         let result = self
             .adapter
             .deactivate_workspace_license(scope, workspace_id);
-        Box::pin(async move {
-            let result = result.await;
-            record_license_session_notice(&notices, scope, &result);
-            result
-        })
+        Box::pin(async move { result.await.map_err(|error| license_error(session, error)) })
     }
 }

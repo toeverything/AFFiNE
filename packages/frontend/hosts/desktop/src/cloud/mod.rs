@@ -6,6 +6,7 @@
 //! The byte transports and the credential cipher come from the composition root:
 //! [`NativeCloudConfig::system`] gives the transports and the cipher of the system.
 
+mod authenticated_http;
 pub mod host;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
@@ -21,12 +22,15 @@ mod macos_objc;
 pub mod macos_ws;
 pub mod plain;
 pub mod ports;
+mod refresh;
 mod replica;
 mod sockets;
 pub mod transport;
 pub mod vault;
 mod workspace_names;
 
+#[cfg(test)]
+mod refresh_tests;
 #[cfg(test)]
 mod replica_tests;
 #[cfg(test)]
@@ -123,13 +127,8 @@ pub struct NativeCloud {
     shared: Rc<CloudShared>,
 }
 
-fn bearer_ports(http: &Arc<dyn ByteHttp>, shared: &CloudShared) -> BearerPorts {
-    BearerPorts::new(
-        NativeHttp(http.clone()),
-        shared.installation_id.clone(),
-        shared.tokens.clone(),
-        shared.notices.clone(),
-    )
+fn bearer_ports(http: &Arc<dyn ByteHttp>, shared: &Rc<CloudShared>) -> BearerPorts {
+    BearerPorts::new(NativeHttp(http.clone()), shared)
 }
 
 /// The installation ID of this data directory, created on the first start.
@@ -149,6 +148,7 @@ fn installation_id(data_dir: &Path) -> Result<String> {
 impl NativeCloud {
     pub fn new(config: NativeCloudConfig) -> Result<Self> {
         let installation_id = installation_id(&config.data_dir)?;
+        let auth = refresh::NativeAuth::new(NativeHttp(config.http.clone()), config.cipher.clone());
         Ok(Self {
             http: config.http,
             cipher: config.cipher,
@@ -158,6 +158,7 @@ impl NativeCloud {
                 config.sockets,
                 installation_id,
                 config.open_url,
+                auth,
             )),
         })
     }
@@ -204,7 +205,7 @@ impl NativeCloud {
             None,
             Box::new(self.ports()),
             Box::new(vault),
-            Box::new(NativeCloudHost(shared.clone())),
+            Box::new(NativeCloudHost::new(shared.clone())),
         )?
         .with_billing(Box::new(self.ports()))
         .with_license(Box::new(self.ports()));

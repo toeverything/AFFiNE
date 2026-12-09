@@ -1,6 +1,6 @@
 //! Translate typed document addresses and events at the transport boundary.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use affine_client::{
     ClientResult, WorkspaceSession,
@@ -36,6 +36,13 @@ pub enum SyncProtocol {
     V2,
 }
 
+/// A connection result for the host to verify with its account credentials.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PeerAuthSignal {
+    Required,
+    ConnectRejected,
+}
+
 pub struct LegacyDocumentPeer {
     scope: AccountScope,
     space: SpaceKind,
@@ -45,6 +52,7 @@ pub struct LegacyDocumentPeer {
     connection_epoch: u64,
     connection_active: bool,
     opaque: Option<OpaqueEventLink>,
+    auth_signal: Option<Arc<dyn Fn(PeerAuthSignal) + Send + Sync>>,
     /// The sent custom events that wait for an answer, with their send times.
     opaque_emits: BTreeMap<u64, (OpaqueReply, i64)>,
     /// The connection that the link last got as ready, or `0`.
@@ -82,6 +90,7 @@ impl LegacyDocumentPeer {
             connection_epoch: 0,
             connection_active: false,
             opaque: None,
+            auth_signal: None,
             opaque_emits: BTreeMap::new(),
             opaque_ready: 0,
         }
@@ -104,6 +113,15 @@ impl LegacyDocumentPeer {
         session: &mut WorkspaceSession,
         link: Option<OpaqueEventLink>,
     ) -> ClientResult<()> {
+        Self::bind_workspace_with_signals(session, link, None)
+    }
+
+    /// Bind a peer and report possible authentication failures separately from sync events.
+    pub fn bind_workspace_with_signals(
+        session: &mut WorkspaceSession,
+        link: Option<OpaqueEventLink>,
+        auth_signal: Option<Arc<dyn Fn(PeerAuthSignal) + Send + Sync>>,
+    ) -> ClientResult<()> {
         if session.document_peer().is_some() {
             return Ok(());
         }
@@ -123,6 +141,7 @@ impl LegacyDocumentPeer {
             IdConverter::new(id),
         );
         peer.opaque = link;
+        peer.auth_signal = auth_signal;
         session.bind_document_peer(Box::new(peer))
     }
 
@@ -520,7 +539,20 @@ impl DocumentPeer for LegacyDocumentPeer {
                         reply.resolve(Ok(payload));
                     }
                 }
-                other => events.extend(self.convert_event(other)),
+                other => {
+                    let signal = match &other {
+                        SpaceSyncEvent::AuthRequired { .. } => Some(PeerAuthSignal::Required),
+                        SpaceSyncEvent::Disconnected {
+                            connect_rejected: true,
+                            ..
+                        } => Some(PeerAuthSignal::ConnectRejected),
+                        _ => None,
+                    };
+                    if let (Some(notify), Some(signal)) = (&self.auth_signal, signal) {
+                        notify(signal);
+                    }
+                    events.extend(self.convert_event(other));
+                }
             }
         }
         events
@@ -573,8 +605,12 @@ impl LegacyDocumentPeer {
                     }
                 };
                 let state = self.engine.state();
-                if state == SpaceSyncState::AuthRequired
-                    && matches!(input, PeerInput::CredentialsChanged(_))
+                let changed_native_token = self.auth_signal.is_some()
+                    && matches!(mode, SocketAuthMode::NativeJwt { .. })
+                    && self.engine.auth_mode() != &mode
+                    && matches!(state, SpaceSyncState::Connecting | SpaceSyncState::Joining);
+                if matches!(input, PeerInput::CredentialsChanged(_))
+                    && (state == SpaceSyncState::AuthRequired || changed_native_token)
                 {
                     self.engine
                         .resume_with_auth(Some(self.scope.user_id.clone()), mode, now_ms);

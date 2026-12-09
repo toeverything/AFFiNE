@@ -5,6 +5,7 @@
 
 mod cookie;
 mod coordinator;
+mod native;
 mod sign_in;
 mod vault;
 
@@ -12,6 +13,7 @@ pub use cookie::CookieCheck;
 pub use coordinator::{
     AccountAccess, AuthCoordinator, AuthEffect, PendingLocalCleanup, RefreshOutcome, RevokeScope,
 };
+pub use native::{NativeCredential, NativeRefresh, TokenStamp};
 pub use sign_in::{CaptchaGate, RESEND_COOLDOWN_MS, SignInFlow, SignInStep};
 pub use vault::{
     AccountCredentials, CredentialVault, PendingRefreshRecord, StoredCredential, VaultError,
@@ -363,7 +365,7 @@ impl AuthCoordinator {
                 Ok(record) => {
                     vault.set_signed_out(scope, true).await?;
                     let confirmed = port.sign_out(scope, &record.session.id).await.is_ok();
-                    vault.remove(scope, record.generation).await?;
+                    remove_vault_epoch(vault, scope, record).await?;
                     // The server ended the session, so its cookie can sign nothing in again.
                     if confirmed {
                         let _ = vault.set_signed_out(scope, false).await;

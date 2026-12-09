@@ -14,19 +14,21 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
 use affine_client::{
     ClientError, ClientResult, HostBridge, HostKind, SqliteSyncHost, SqliteWorkspaceStore,
     WorkspaceSession, WorkspaceSyncStatus,
+    auth::TokenStamp,
     remote::{OpaqueEventLink, OpaqueLinkGuard, RemoteError},
 };
 use affine_compat_v027::peer::LegacyDocumentPeer;
 use affine_desktop::doc_store::{PendingUpdates, merge_pending_updates};
 use affine_store::{
-    AccountScope, PeerSyncEvent, blob::compute_sha256_hex, sqlite::sanitize_peer_name,
+    AccountScope, PeerSyncEvent, PeerSyncState, blob::compute_sha256_hex,
+    sqlite::sanitize_peer_name,
 };
 use futures::FutureExt as _;
 use tokio::{runtime::Handle, task::JoinHandle};
@@ -94,6 +96,9 @@ pub(crate) struct Replica {
     runtime: Handle,
     /// Sync runs while the account has a credential and the workspace is not sealed.
     active: bool,
+    /// The host should start sync when it has a fresh credential.
+    pub(crate) wants_sync: bool,
+    auth_signal: Arc<AtomicBool>,
     /// The sync epoch. `resume` and `stop` start a new one.
     epoch: Arc<AtomicU64>,
     /// The tick that runs on the runtime.
@@ -123,12 +128,14 @@ impl Replica {
         runtime: Handle,
         now_ms: i64,
     ) -> ClientResult<Self> {
+        let auth_signal = Arc::new(AtomicBool::new(false));
         let guard = events.as_ref().map(OpaqueEventLink::guard);
         let client_id = blocksuite_playground_doc::try_random_client_id()
             .map_err(|error| ClientError::Store(format!("making a client ID: {error}")))?;
         let task = {
             let scope = scope.clone();
             let runtime = runtime.clone();
+            let auth_signal = auth_signal.clone();
             runtime.clone().spawn(async move {
                 let server = sanitize_peer_name(scope.origin.as_str());
                 // From here on, a dropped open closes the database.
@@ -156,7 +163,13 @@ impl Replica {
                         now_ms,
                     )
                     .await?;
-                LegacyDocumentPeer::bind_workspace_with_events(&mut session, events)?;
+                LegacyDocumentPeer::bind_workspace_with_signals(
+                    &mut session,
+                    events,
+                    Some(Arc::new(move |_| {
+                        auth_signal.store(true, Ordering::Release)
+                    })),
+                )?;
                 Ok::<_, ClientError>((store, session))
             })
         };
@@ -177,6 +190,8 @@ impl Replica {
             url,
             runtime,
             active: false,
+            wants_sync: false,
+            auth_signal,
             epoch: Arc::default(),
             tick: None,
             events: guard,
@@ -195,13 +210,29 @@ impl Replica {
     }
 
     /// Install the access token and connect the document peer.
-    pub(crate) fn resume(&mut self, token: Option<String>, now_ms: i64) -> ClientResult<()> {
+    pub(crate) fn resume(
+        &mut self,
+        token: Option<String>,
+        stamp: Option<TokenStamp>,
+        now_ms: i64,
+    ) -> ClientResult<()> {
+        if self.active
+            && lock(&self.sockets)
+                .next_stamp
+                .map(|stamp| stamp.session_epoch)
+                != stamp.map(|stamp| stamp.session_epoch)
+        {
+            self.stop(now_ms)?;
+        }
         self.next_epoch();
         let mut session = self.session.lock().map_err(lock_error)?;
         let mut sockets = lock(&self.sockets);
+        sockets.next_stamp = stamp;
+        self.auth_signal.store(false, Ordering::Release);
         session.refresh_sync_credentials(&mut *sockets, &self.url, token, now_ms)?;
         session.connect_sync(&mut *sockets, &self.url, now_ms)?;
         self.active = true;
+        self.wants_sync = true;
         self.set_events_enabled(true);
         Ok(())
     }
@@ -209,6 +240,7 @@ impl Replica {
     /// Stop sync and close the socket. Pending updates stay in the replica.
     pub(crate) fn stop(&mut self, now_ms: i64) -> ClientResult<()> {
         self.active = false;
+        self.wants_sync = false;
         self.set_events_enabled(false);
         self.next_epoch();
         let mut session = self.session.lock().map_err(lock_error)?;
@@ -274,7 +306,41 @@ impl Replica {
 
     /// Report the result of the last tick and start the next one unless one still runs.
     /// Return the account error that the replica met in the current epoch.
+    #[cfg(test)]
     pub(crate) fn tick(&mut self, now_ms: i64) -> Option<RemoteError> {
+        self.tick_sync(now_ms, true)
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.active
+    }
+
+    pub(crate) fn needs_connection(&self, now_ms: i64) -> bool {
+        self.wants_sync
+            && (!self.active
+                || self.session.try_lock().map_or(true, |session| {
+                    matches!(session.sync_status(), WorkspaceSyncStatus::ReconnectScheduled {
+                next_attempt_at_ms, ..
+            } if now_ms >= next_attempt_at_ms)
+                }))
+    }
+
+    pub(crate) fn suspicious_credential(&self) -> Option<TokenStamp> {
+        if !self.active || !self.auth_signal.load(Ordering::Acquire) {
+            return None;
+        }
+        if let Ok(session) = self.session.try_lock()
+            && session
+                .document_peer()
+                .is_some_and(|peer| peer.state() == PeerSyncState::Ready)
+        {
+            self.auth_signal.store(false, Ordering::Release);
+            return None;
+        }
+        lock(&self.sockets).opened_stamp
+    }
+
+    pub(crate) fn tick_sync(&mut self, now_ms: i64, allow_network: bool) -> Option<RemoteError> {
         let finished = match self.tick.take() {
             Some(running) if !running.is_finished() => {
                 self.tick = Some(running);
@@ -293,16 +359,19 @@ impl Replica {
             .then(|| self.session.try_lock().ok().map(|s| s.sync_status()))
             .flatten();
         let error = error.or(match status {
-            Some(WorkspaceSyncStatus::AuthRequired) => Some(RemoteError::SessionExpired),
             Some(WorkspaceSyncStatus::PermissionRevoked) => Some(RemoteError::PermissionRevoked),
             _ => None,
         });
-        let events = lock(&self.sockets).drain();
+        let events = if allow_network {
+            lock(&self.sockets).drain()
+        } else {
+            Vec::new()
+        };
         let (sync, session, editor, active, current) = (
             self.sync.clone(),
             self.session.clone(),
             self.editor.clone(),
-            self.active,
+            self.active && allow_network,
             self.epoch.clone(),
         );
         self.tick = Some(self.runtime.spawn(async move {

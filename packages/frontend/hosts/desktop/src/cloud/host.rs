@@ -9,7 +9,7 @@ use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, rc::Rc, sync::Arc
 
 use affine_client::{
     ClientError, ClientResult,
-    auth::AuthEffect,
+    auth::{AuthEffect, CredentialVault, NativeCredential, NativeRefresh, TokenStamp, VaultError},
     enable_cloud::SourceFuture,
     remote::{OpaqueEventHub, RemoteError},
     search::BlockSearchHit,
@@ -24,7 +24,7 @@ use tokio::runtime::Handle;
 
 use super::{
     NativeCloud,
-    ports::{AccountTokens, SessionNotices, token_of},
+    refresh::{NativeAuth, REFRESH_WINDOW_MS},
     replica::{Replica, account_path},
     sockets::SocketHost,
     transport::ByteSocket,
@@ -39,8 +39,9 @@ pub struct CloudShared {
     pub(crate) runtime: Handle,
     pub(crate) sockets: Arc<dyn ByteSocket>,
     pub(crate) installation_id: String,
-    pub(crate) tokens: AccountTokens,
-    pub(crate) notices: SessionNotices,
+    pub(super) auth: NativeAuth,
+    /// Each window's coordinator takes the confirmed result once.
+    terminal: RefCell<BTreeMap<AccountScope, (TokenStamp, RemoteError)>>,
     /// Open the authorization page in the system browser.
     pub(crate) open_url: Rc<dyn Fn(&str)>,
     pub(crate) replicas: RefCell<BTreeMap<Key, Replica>>,
@@ -56,12 +57,13 @@ pub struct CloudShared {
 }
 
 impl CloudShared {
-    pub(crate) fn new(
+    pub(super) fn new(
         data_dir: PathBuf,
         runtime: Handle,
         sockets: Arc<dyn ByteSocket>,
         installation_id: String,
         open_url: Rc<dyn Fn(&str)>,
+        auth: NativeAuth,
     ) -> Self {
         Self {
             search: BlockSearchService::new(runtime.clone()),
@@ -69,8 +71,8 @@ impl CloudShared {
             runtime,
             sockets,
             installation_id,
-            tokens: Default::default(),
-            notices: Default::default(),
+            auth,
+            terminal: RefCell::default(),
             open_url,
             replicas: RefCell::default(),
             opening: RefCell::default(),
@@ -153,12 +155,119 @@ impl CloudShared {
         workspace: Option<&str>,
         mut act: impl FnMut(&mut Replica) -> ClientResult<()>,
     ) -> ClientResult<()> {
+        let mut result = Ok(());
         for ((account, id), replica) in self.replicas.borrow_mut().iter_mut() {
             if account == scope && workspace.is_none_or(|wanted| wanted == id) {
-                act(replica)?;
+                let applied = act(replica);
+                if result.is_ok() {
+                    result = applied;
+                }
             }
         }
-        Ok(())
+        result
+    }
+
+    pub(super) fn account_epoch(&self, scope: &AccountScope) -> Option<u64> {
+        self.auth
+            .token(scope)
+            .map(|token| token.stamp.session_epoch)
+            .or_else(|| {
+                self.terminal
+                    .borrow()
+                    .get(scope)
+                    .map(|(stamp, _)| stamp.session_epoch)
+            })
+    }
+
+    pub(super) fn confirmed_expiry(&self, scope: &AccountScope, epoch: Option<u64>) -> bool {
+        self.terminal
+            .borrow()
+            .get(scope)
+            .is_some_and(|(stamp, error)| {
+                Some(stamp.session_epoch) == epoch && *error == RemoteError::SessionExpired
+            })
+    }
+
+    fn connection_allowed(
+        &self,
+        scope: &AccountScope,
+        token: &NativeCredential,
+        now_ms: i64,
+    ) -> bool {
+        !token.expires_within(now_ms, REFRESH_WINDOW_MS)
+            || (self.auth.backing_off(scope, now_ms) && !token.expires_within(now_ms, 0))
+    }
+
+    pub(super) fn publish_token(
+        &self,
+        scope: &AccountScope,
+        token: &NativeCredential,
+        now_ms: i64,
+    ) {
+        if let Err(error) = self.each(scope, None, |replica| {
+            if replica.wants_sync {
+                replica.resume(Some(token.access_token.clone()), Some(token.stamp), now_ms)?;
+            }
+            Ok(())
+        }) {
+            eprintln!("AFFiNE could not resume a cloud workspace: {error:#}");
+        }
+    }
+
+    pub(super) fn stop_account(
+        &self,
+        scope: &AccountScope,
+        observed: TokenStamp,
+        error: RemoteError,
+        now_ms: i64,
+    ) {
+        self.auth.remove(scope);
+        if let Err(stop_error) = self.each(scope, None, |replica| replica.stop(now_ms)) {
+            eprintln!("AFFiNE could not stop a cloud workspace: {stop_error:#}");
+        }
+        self.terminal
+            .borrow_mut()
+            .insert(scope.clone(), (observed, error));
+    }
+
+    fn refresh_sockets(self: &Rc<Self>, now_ms: i64) {
+        self.auth.settle_flights();
+        let mut stale = BTreeMap::new();
+        let mut checks = BTreeMap::new();
+        for ((scope, _), replica) in self.replicas.borrow().iter() {
+            let Some(token) = self.auth.token(scope) else {
+                continue;
+            };
+            if let Some(observed) = replica.suspicious_credential()
+                && observed != token.stamp
+            {
+                stale.insert(scope.clone(), token);
+            } else if replica.needs_connection(now_ms)
+                && !self.connection_allowed(scope, &token, now_ms)
+            {
+                checks.insert(
+                    scope.clone(),
+                    (
+                        token.stamp,
+                        NativeRefresh::BeforeExpiry {
+                            now_ms,
+                            window_ms: REFRESH_WINDOW_MS,
+                        },
+                    ),
+                );
+            } else if let Some(observed) = replica.suspicious_credential() {
+                checks
+                    .entry(scope.clone())
+                    .or_insert((observed, NativeRefresh::Rejected));
+            }
+        }
+        for (scope, token) in stale {
+            checks.remove(&scope);
+            self.publish_token(&scope, &token, now_ms);
+        }
+        for (scope, (stamp, reason)) in checks {
+            self.start_refresh(&scope, stamp, now_ms, reason, true);
+        }
     }
 
     /// Flush pending edits of the open replica for `shell_id` to SQLite, then return its
@@ -239,7 +348,16 @@ impl Drop for ReleaseWaiters<'_> {
     }
 }
 
-pub struct NativeCloudHost(pub(crate) Rc<CloudShared>);
+pub struct NativeCloudHost(
+    pub(crate) Rc<CloudShared>,
+    BTreeMap<AccountScope, TokenStamp>,
+);
+
+impl NativeCloudHost {
+    pub(super) fn new(shared: Rc<CloudShared>) -> Self {
+        Self(shared, BTreeMap::new())
+    }
+}
 
 impl DesktopCloudHost for NativeCloudHost {
     fn tick_web_workspace(
@@ -248,16 +366,31 @@ impl DesktopCloudHost for NativeCloudHost {
         now_ms: i64,
     ) -> Vec<(AccountScope, Option<String>, RemoteError)> {
         let shared = &self.0;
-        let mut errors = std::mem::take(
-            &mut *shared
-                .notices
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner()),
-        );
+        shared.refresh_sockets(now_ms);
+        let mut errors = Vec::new();
+        for (scope, (stamp, error)) in shared.terminal.borrow().iter() {
+            if self.1.insert(scope.clone(), *stamp) != Some(*stamp) {
+                errors.push((scope.clone(), None, error.clone()));
+            }
+        }
         for ((scope, id), replica) in shared.replicas.borrow_mut().iter_mut() {
-            if let Some(error) = replica.tick(now_ms) {
-                let workspace = (error != RemoteError::SessionExpired).then(|| id.clone());
-                errors.push((scope.clone(), workspace, error));
+            let mut allow_network = true;
+            if replica.needs_connection(now_ms)
+                && let Some(token) = shared.auth.token(scope)
+            {
+                allow_network = shared.connection_allowed(scope, &token, now_ms);
+                if allow_network
+                    && !replica.is_active()
+                    && let Err(error) =
+                        replica.resume(Some(token.access_token), Some(token.stamp), now_ms)
+                {
+                    eprintln!("AFFiNE could not resume a cloud workspace: {error:#}");
+                }
+            }
+            if let Some(error) = replica.tick_sync(now_ms, allow_network)
+                && error != RemoteError::SessionExpired
+            {
+                errors.push((scope.clone(), Some(id.clone()), error));
             }
         }
         errors
@@ -272,22 +405,33 @@ impl DesktopCloudHost for NativeCloudHost {
     fn apply_account_effect(&mut self, effect: AuthEffect, now_ms: i64) -> SourceFuture<'_, ()> {
         let shared = self.0.clone();
         Box::pin(async move {
-            let tokens = || {
-                shared
-                    .tokens
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner())
-            };
             match effect {
                 AuthEffect::ResumeSync {
                     scope,
                     access_token,
                 } => {
-                    if let Some(token) = &access_token {
-                        tokens().insert(scope.clone(), token.clone());
+                    let Some(access_token) = access_token else {
+                        return Ok(());
+                    };
+                    let (token, changed) = shared.install_session(&scope, &access_token).await?;
+                    if changed {
+                        shared.terminal.borrow_mut().remove(&scope);
                     }
                     shared.each(&scope, None, |replica| {
-                        replica.resume(access_token.clone(), now_ms)
+                        if !changed && replica.wants_sync {
+                            return Ok(());
+                        }
+                        if shared.connection_allowed(&scope, &token, now_ms) || replica.is_active()
+                        {
+                            replica.resume(
+                                Some(token.access_token.clone()),
+                                Some(token.stamp),
+                                now_ms,
+                            )
+                        } else {
+                            replica.wants_sync = true;
+                            Ok(())
+                        }
                     })
                 }
                 AuthEffect::StopSync {
@@ -300,7 +444,13 @@ impl DesktopCloudHost for NativeCloudHost {
                 } => {
                     // An account that stops as a whole sends no more requests with its token.
                     if workspace_id.is_none() {
-                        tokens().remove(&scope);
+                        shared.auth.remove(&scope);
+                        if matches!(
+                            shared.vault().load(&scope).await,
+                            Err(VaultError::NotFound | VaultError::Revoked)
+                        ) {
+                            shared.terminal.borrow_mut().remove(&scope);
+                        }
                     }
                     shared.each(&scope, workspace_id.as_deref(), |replica| {
                         replica.stop(now_ms)
@@ -308,7 +458,8 @@ impl DesktopCloudHost for NativeCloudHost {
                 }
                 AuthEffect::DiscardUnsynced { scope } => {
                     // A later sign-in downloads the workspaces again from the server.
-                    tokens().remove(&scope);
+                    shared.auth.remove(&scope);
+                    shared.terminal.borrow_mut().remove(&scope);
                     shared.discard_account(&scope)
                 }
                 AuthEffect::SaveLocalCopy { .. } => Err(ClientError::Host(
@@ -371,7 +522,7 @@ impl DesktopCloudHost for NativeCloudHost {
                     shared: &shared,
                     key: &key,
                 };
-                let now_ms = unix_ms();
+                let now_ms = (shared.auth.clock)();
                 let discards = shared.discards_of(scope);
                 let opened = async {
                     let mut replica = Replica::open(
@@ -393,8 +544,11 @@ impl DesktopCloudHost for NativeCloudHost {
                             "The account dropped its workspaces while this one opened.".into(),
                         ));
                     }
-                    if let Some(token) = token_of(&shared.tokens, scope) {
-                        replica.resume(Some(token), now_ms)?;
+                    if let Some(token) = shared.auth.token(scope) {
+                        replica.wants_sync = true;
+                        if shared.connection_allowed(scope, &token, now_ms) {
+                            replica.resume(Some(token.access_token), Some(token.stamp), now_ms)?;
+                        }
                     }
                     Ok::<_, ClientError>(replica)
                 }
@@ -467,7 +621,7 @@ mod tests {
         let runtime = runtime();
         let server = Arc::new(Server::default());
         let shared = shared(&dir, &runtime, &server);
-        let mut host = NativeCloudHost(shared.clone());
+        let mut host = NativeCloudHost::new(shared.clone());
         // Both accounts open the workspace `ws-1`. Each replica gets a page of its own.
         let db = |user: &str| account_path(&dir, &scope(user)).join("ws-1.db");
         let index = |user: &str| db(user).with_extension("memidx");
@@ -541,7 +695,7 @@ mod tests {
         let runtime = runtime();
         let server = Arc::new(Server::default());
         let shared = shared(&dir, &runtime, &server);
-        let mut host = NativeCloudHost(shared.clone());
+        let mut host = NativeCloudHost::new(shared.clone());
         let workspace = block_on(host.open_workspace(&scope("alice"), "ws-1")).expect("open");
         let shell_id = cloud_shell_workspace_id(&scope("alice"), "ws-1");
 

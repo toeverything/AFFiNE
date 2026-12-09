@@ -6,7 +6,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use affine_client::{ClientError, ClientResult, HostBridge, HostKind, WsHandle};
+use affine_client::{ClientError, ClientResult, HostBridge, HostKind, WsHandle, auth::TokenStamp};
 use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 use super::transport::{ByteSocket, SocketCommand, SocketEvent};
@@ -20,6 +20,8 @@ pub(crate) struct SocketHost {
     connector: Arc<dyn ByteSocket>,
     installation_id: String,
     next: u64,
+    pub(crate) next_stamp: Option<TokenStamp>,
+    pub(crate) opened_stamp: Option<TokenStamp>,
     sockets: BTreeMap<WsHandle, OpenSocket>,
 }
 
@@ -29,6 +31,8 @@ impl SocketHost {
             connector,
             installation_id,
             next: 0,
+            next_stamp: None,
+            opened_stamp: None,
             sockets: BTreeMap::new(),
         }
     }
@@ -52,6 +56,7 @@ impl SocketHost {
 
     /// Close every socket. Their late frames never reach a session.
     pub(crate) fn close_all(&mut self) {
+        self.opened_stamp = None;
         for (_, socket) in std::mem::take(&mut self.sockets) {
             let _ = socket.commands.unbounded_send(SocketCommand::Close);
         }
@@ -77,6 +82,7 @@ impl HostBridge for SocketHost {
     fn ws_connect(&mut self, url: &str, headers: &[(String, String)]) -> ClientResult<WsHandle> {
         self.next = self.next.saturating_add(1);
         let handle = WsHandle(self.next);
+        self.opened_stamp = self.next_stamp;
         let (sender, events) = mpsc::unbounded();
         let commands = self
             .connector
