@@ -1,0 +1,321 @@
+//! Workspace mount, restore, open, detach, and drop lifecycle of [`HostSyncBridge`].
+
+use super::*;
+
+fn close_store(store: &Arc<SqliteWorkspaceStore>, sync: &SqliteSyncHost, checkpoint: bool) {
+    // A cloud move can still read the store; it closes when that move drops it.
+    let sole_owner = Arc::strong_count(store) <= 2;
+    let _ = sync.save_local_with(|runtime, store| {
+        if checkpoint {
+            runtime.block_on(store.checkpoint())?;
+        }
+        if sole_owner {
+            runtime.block_on(store.close());
+        }
+        Ok(())
+    });
+}
+
+impl HostSyncBridge {
+    /// List the local workspaces `entries` in the shell in place of its showcase workspaces and
+    /// mount the one of the last session, else the first. The shell keeps its accounts, its
+    /// settings, and an open sheet.
+    pub fn mount(
+        &mut self,
+        shell: &mut MobileShellView,
+        entries: &[LocalWorkspace],
+        now_ms: i64,
+        cx: &mut Context<MobileShellView>,
+    ) -> ClientResult<()> {
+        if entries.is_empty() || self.mounted.is_some() {
+            return Err(ClientError::Store("no local workspace to mount".into()));
+        }
+        let locale = shell.state.locale();
+        let state = shell.state_mut();
+        // The showcase workspaces leave; the cloud workspaces that the catalog listed stay.
+        let cloud: Vec<WorkspaceData> = state
+            .workspace_store
+            .drain(..)
+            .filter(|ws| workspace_account_scope(ws).is_some())
+            .collect();
+        state.workspace_store = entries
+            .iter()
+            .map(|entry| {
+                WorkspaceData::empty(
+                    Scope::new(LOCAL_PEER_DIR, "", entry.space_id.as_str()),
+                    WorkspaceSummary {
+                        id: entry.space_id.clone(),
+                        name: entry.name.clone(),
+                        doc_count: 0,
+                        is_cloud: false,
+                    },
+                    locale,
+                )
+            })
+            .chain(cloud)
+            .collect();
+        state.active_workspace_idx = self
+            .restore
+            .as_ref()
+            .filter(|key| key.account.is_none())
+            .and_then(|key| entries.iter().position(|e| e.space_id == key.space_id))
+            .unwrap_or(0);
+        if self
+            .restore
+            .as_ref()
+            .is_some_and(|key| key.account.is_none())
+        {
+            self.restore = None;
+        }
+        let account = state
+            .cloud
+            .active_account
+            .as_ref()
+            .and_then(|scope| state.cloud.accounts.get(scope))
+            .map(|info| (info.email.clone(), info.plan_label.clone()));
+        let (email, plan) = account.unwrap_or_default();
+        state.settings.account_email = email;
+        state.settings.account_plan = plan;
+        state.sync_route_from_history();
+        self.reconcile(shell, now_ms, cx);
+        if self.mounted.is_some() {
+            Ok(())
+        } else {
+            Err(ClientError::Store("the workspace did not mount".into()))
+        }
+    }
+
+    pub(super) fn mounted_key(&self) -> ClientResult<WorkspaceKey> {
+        self.mounted
+            .as_ref()
+            .map(|m| m.key.clone())
+            .ok_or_else(|| ClientError::Store("no workspace is mounted".into()))
+    }
+
+    /// Select the cloud workspace of the last session once the shell lists it.
+    pub(super) fn select_restored(&mut self, shell: &mut MobileShellView, now_ms: i64) {
+        let Some(key) = &self.restore else {
+            return;
+        };
+        let Some(idx) = shell
+            .state
+            .workspace_store
+            .iter()
+            .position(|ws| &WorkspaceKey::of(ws) == key)
+        else {
+            return;
+        };
+        self.restore = None;
+        if shell.state.active_workspace_idx != idx {
+            shell.state.select_workspace(idx, now_ms as f64);
+        }
+    }
+
+    /// Show the page of a link once its workspace is mounted. The page loads from SQLite when
+    /// the shell shows it, as a tapped row does.
+    pub(super) fn open_pending_doc(&mut self, shell: &mut MobileShellView) {
+        let Some((key, doc_id, mode)) = &self.pending_doc else {
+            return;
+        };
+        if self.mounted.as_ref().map(|m| &m.key) != Some(key) {
+            return;
+        }
+        let (doc_id, mode) = (doc_id.clone(), *mode);
+        self.pending_doc = None;
+        if shell
+            .state
+            .active_workspace()
+            .docs()
+            .iter()
+            .any(|d| d.id == doc_id)
+        {
+            shell
+                .state
+                .open_doc(&doc_id, Origin::Direct(DirectKind::Link));
+            if let Some(mode) = mode {
+                shell.state.set_page_view_mode(&doc_id, mode, 0.0);
+            }
+        }
+    }
+
+    /// Leave the mounted workspace: commit and disconnect it, checkpoint and close its store,
+    /// and, with `evict`, drop its cached pages from the shell. A failed commit keeps it
+    /// mounted.
+    pub(super) fn detach(
+        &mut self,
+        shell: &mut MobileShellView,
+        now_ms: i64,
+        evict: bool,
+    ) -> ClientResult<()> {
+        if self.mounted.is_none() {
+            return Ok(());
+        }
+        if shell.connection.is_some() || shell.workspace_bridge.is_some() {
+            shell.disconnect_workspace(now_ms)?;
+        }
+        let Some(mounted) = self.mounted.take() else {
+            return Ok(());
+        };
+        #[cfg(feature = "block-search")]
+        {
+            self.search.release();
+            shell.state.block_search.set_source(None);
+        }
+        close_store(&mounted.store, &mounted.sync, true);
+        if let Some(release) = mounted.release {
+            release();
+        }
+        if evict {
+            evict_pages(&mut shell.state, &mounted.key);
+        }
+        Ok(())
+    }
+
+    pub(super) fn open(
+        &mut self,
+        shell: &mut MobileShellView,
+        key: WorkspaceKey,
+        now_ms: i64,
+        cx: &mut Context<MobileShellView>,
+    ) -> ClientResult<()> {
+        let server_id = key.account.as_ref().map(|scope| {
+            shell
+                .state
+                .cloud
+                .accounts
+                .get(scope)
+                .map(|info| info.server_id.clone())
+                .filter(|id| !id.is_empty())
+                .unwrap_or_else(|| DEFAULT_CLOUD_SERVER_ID.to_owned())
+        });
+        let binding = match (&key.account, &server_id) {
+            (Some(scope), Some(server_id)) => Some(
+                self.binder
+                    .as_mut()
+                    .and_then(|bind| {
+                        bind(&CloudTarget {
+                            scope,
+                            space_id: &key.space_id,
+                            server_id,
+                        })
+                    })
+                    .ok_or_else(|| {
+                        ClientError::Store("the host has no peer for this account".into())
+                    })?,
+            ),
+            _ => None,
+        };
+        let (url, transport, peer, release) = match binding {
+            Some(b) => (b.url, b.transport, Some(b.peer), b.release),
+            None => (
+                String::new(),
+                Arc::new(Mutex::new(NoSocket)) as Arc<Mutex<dyn HostBridge + Send>>,
+                None,
+                None,
+            ),
+        };
+        // Until the mount completes, a failure closes what the open opened and releases the
+        // peer.
+        let mut opening = Opening {
+            store: None,
+            release,
+        };
+        let server_id = server_id.unwrap_or_default();
+        let peer_dir = if key.account.is_some() {
+            server_id.clone()
+        } else {
+            LOCAL_PEER_DIR.to_owned()
+        };
+        let (user, base_url) = match &key.account {
+            Some(scope) => (scope.user_id.clone(), scope.origin.as_str().to_owned()),
+            None => (LOCAL_SESSION_USER.to_owned(), LOCAL_SESSION_URL.to_owned()),
+        };
+        let store = Arc::new(
+            self.runtime
+                .open_store(&self.base_dir, &peer_dir, &key.space_id)?,
+        );
+        let sync = self.runtime.sync_host(store.clone(), transport, url);
+        opening.store = Some((store.clone(), sync.clone()));
+        let client_id = blocksuite_playground_doc::try_random_client_id()
+            .map_err(|e| ClientError::Store(format!("making a client ID: {e}")))?;
+        let mut session = sync.save_local_with(move |runtime, store| {
+            runtime.block_on(store.load_workspace_session(
+                &user,
+                client_id,
+                HostKind::Native,
+                &server_id,
+                &base_url,
+                now_ms,
+            ))
+        })?;
+        if let Some(peer) = peer {
+            session.bind_document_peer(peer)?;
+        }
+        let ticks = self.ticks.clone();
+        shell.connect_workspace(
+            MobileWorkspaceBridge::new(session),
+            sync.clone(),
+            now_ms,
+            move |result| {
+                if result.is_ok() {
+                    *ticks.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+                }
+            },
+            cx,
+        )?;
+        // While the workspace of the last session waits for the catalog, a fallback mount keeps
+        // the stored choice.
+        if self.restore.is_none() {
+            restore::write(&self.base_dir, &key);
+        }
+        opening.store = None;
+        #[cfg(feature = "block-search")]
+        if let Ok(runtime) = sync.save_local_with(|runtime, _| Ok(runtime.clone())) {
+            let db = PathBuf::from(store.storage().path());
+            let source = self.search.attach(db, &key.space_id, runtime);
+            shell.state.block_search.set_source(Some(source));
+        }
+        self.mounted = Some(Mounted {
+            key,
+            store,
+            sync,
+            hydrated: HashSet::new(),
+            failed: None,
+            release: opening.release.take(),
+        });
+        Ok(())
+    }
+}
+
+/// What a failing [`HostSyncBridge::open`] opened. Its drop closes the store and releases the
+/// peer.
+struct Opening {
+    store: Option<(Arc<SqliteWorkspaceStore>, SqliteSyncHost)>,
+    release: Option<Box<dyn FnOnce()>>,
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        if let Some((store, sync)) = self.store.take() {
+            close_store(&store, &sync, false);
+        }
+        if let Some(release) = self.release.take() {
+            release();
+        }
+    }
+}
+
+impl Drop for HostSyncBridge {
+    /// Stop block search workers before checkpointing and closing the mounted workspace store,
+    /// then release its peer. The shell committed its edits at its last flush or sync tick.
+    fn drop(&mut self) {
+        #[cfg(feature = "block-search")]
+        self.search.shut_down();
+        if let Some(mounted) = self.mounted.take() {
+            close_store(&mounted.store, &mounted.sync, true);
+            if let Some(release) = mounted.release {
+                release();
+            }
+        }
+    }
+}
