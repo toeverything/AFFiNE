@@ -1841,6 +1841,28 @@ mod tests {
         }
     }
 
+    fn glyph_centers_above(
+        scene: &ui::Scene,
+        background_order: ui::DrawOrder,
+    ) -> impl Iterator<Item = ui::Point<ui::ScaledPixels>> + '_ {
+        scene
+            .monochrome_sprites
+            .iter()
+            .map(|sprite| (sprite.order, sprite.bounds, sprite.tile.bounds.size))
+            .chain(
+                scene
+                    .subpixel_sprites
+                    .iter()
+                    .map(|sprite| (sprite.order, sprite.bounds, sprite.tile.bounds.size)),
+            )
+            .filter(move |(order, _, size)| {
+                // CoreText can allocate empty tiles for spaces and bidi controls.
+                // Antialiasing and subpixel padding alone fit in a 3×3 device-pixel tile.
+                *order > background_order && (size.width > 3.into() || size.height > 3.into())
+            })
+            .map(|(_, bounds, _)| bounds.center())
+    }
+
     #[test]
     fn quick_search_creation_icons_block_meta_sidebar_copy_and_split_keycaps() {
         use affine_client::search::{BlockSearchHit, SnippetPart};
@@ -1908,42 +1930,37 @@ mod tests {
 
                             let row_id = format!("desktop.qs.cmd.{cmd_idx}");
                             let row_bounds = bounds_for(window, &row_id);
-                            let mut keycaps: Vec<_> = window
-                                .rendered_scene()
+                            let scene = window.rendered_scene();
+                            let mut keycaps: Vec<_> = scene
                                 .quads
                                 .iter()
                                 .filter(|q| {
                                     q.background == keycap_bg
                                         && row_bounds.contains(&q.bounds.center())
                                 })
-                                .map(|q| {
-                                    (
-                                        q.bounds.origin.x.as_f32(),
-                                        q.bounds.size.width.as_f32(),
-                                        q.bounds.size.height.as_f32(),
-                                        q.bounds,
-                                    )
-                                })
                                 .collect();
-                            keycaps.sort_by(|a, b| a.0.total_cmp(&b.0));
+                            keycaps.sort_by(|a, b| {
+                                a.bounds.origin.x.as_f32().total_cmp(&b.bounds.origin.x.as_f32())
+                            });
                             assert_eq!(
                                 keycaps.len(),
                                 2,
                                 "{theme:?} sidebar_open={sidebar_open}: expected 2 split keycap pills, got {keycaps:?}"
                             );
-                            for &(_, w, h, _) in &keycaps {
+                            for keycap in &keycaps {
+                                let w = keycap.bounds.size.width.as_f32();
+                                let h = keycap.bounds.size.height.as_f32();
                                 assert!(w >= 24.0, "keycap min_w 24px, got {w}");
                                 assert!((h - 20.0).abs() < 0.01, "keycap height 20px, got {h}");
                             }
                             let mac = cx.platform_info().is_mac();
                             assert_eq!(keybinding_fragment("$mod", mac), if mac { "⌘" } else { "CTRL" });
-                            let scene = window.rendered_scene();
-                            let modifier_glyphs = scene.monochrome_sprites.iter().map(|s| s.bounds)
-                                .chain(scene.subpixel_sprites.iter().map(|s| s.bounds))
-                                .filter(|bounds| keycaps[0].3.contains(&bounds.center()))
+                            let modifier = keycaps[0];
+                            let modifier_glyphs = glyph_centers_above(scene, modifier.order)
+                                .filter(|center| modifier.bounds.contains(center))
                                 .count();
                             assert_eq!(modifier_glyphs, if mac { 1 } else { 4 });
-                            let gap = keycaps[1].0 - (keycaps[0].0 + keycaps[0].1);
+                            let gap = (keycaps[1].bounds.origin.x - modifier.bounds.right()).as_f32();
                             assert!(
                                 (gap - 2.0).abs() < 0.5,
                                 "expected 2px gap between split keycaps, got {gap}"
@@ -2074,21 +2091,23 @@ mod tests {
                             assert_icon(&format!("desktop.qs.cmd.{index}"), icon.as_bytes());
                         }
 
+                        let panel = Background::from(rgba_to_hsla(tokens.background_overlay_panel));
+                        let modal = bounds_for(window, "desktop.qs.modal");
+                        let panel_order = scene
+                            .quads
+                            .iter()
+                            .find(|quad| quad.bounds == modal && quad.background == panel)
+                            .expect("Quick Search panel background")
+                            .order;
+
                         for (doc, block, icon) in [
                             (&edgeless_id, "blk-e", EDGELESS_ICON_SVG),
                             (&journal_id, "blk-j", JOURNAL_ICON_SVG),
                         ] {
                             let row_id = format!("desktop.qs.block.{doc}.{block}");
                             let row = assert_icon(&row_id, icon);
-                            let timestamp_glyphs = scene
-                                .monochrome_sprites
-                                .iter()
-                                .map(|s| s.bounds)
-                                .chain(scene.subpixel_sprites.iter().map(|s| s.bounds))
-                                .filter(|bounds| {
-                                    row.contains(&bounds.center())
-                                        && bounds.center().x > row.center().x
-                                })
+                            let timestamp_glyphs = glyph_centers_above(scene, panel_order)
+                                .filter(|center| row.contains(center) && center.x > row.center().x)
                                 .count();
                             // Twelve digits and three separators in yyyy/MM/dd HH:mm.
                             assert_eq!(timestamp_glyphs, 15, "{row_id}: timestamp");
