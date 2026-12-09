@@ -50,15 +50,17 @@ fn snapshot(layout: &LineLayout) -> impl std::fmt::Debug + PartialEq + use<> {
         layout.width,
         layout.ascent,
         layout.descent,
-        glyphs(layout)
-            .map(|(font, level, glyph)| {
+        layout
+            .runs
+            .iter()
+            .map(|run| {
                 (
-                    font,
-                    level,
-                    glyph.id,
-                    glyph.index,
-                    glyph.position,
-                    glyph.is_emoji,
+                    run.font_id,
+                    run.bidi_level,
+                    run.glyphs
+                        .iter()
+                        .map(|glyph| (glyph.id, glyph.index, glyph.position, glyph.is_emoji))
+                        .collect::<Vec<_>>(),
                 )
             })
             .collect::<Vec<_>>(),
@@ -197,6 +199,64 @@ fn mixed_bidi_runs_keep_visual_order_after_separator_and_empty_layouts() {
             snapshot(&shape(&system, mixed, primary, 19.)),
             snapshot(&expected)
         );
+    }
+}
+
+#[test]
+fn reused_layout_matches_fresh_layout_across_directions_empty_lines_and_font_spans() {
+    let system = test_system();
+    let long = "Quick office type with spaces and ligatures. ".repeat(12);
+    let cases = [
+        (
+            long.as_str(),
+            BaseDirection::Ltr,
+            &[(long.len(), false)][..],
+        ),
+        ("", BaseDirection::Ltr, &[]),
+        (long.as_str(), BaseDirection::Ltr, &[(long.len(), false)]),
+        (
+            "אבג Quick אבג",
+            BaseDirection::Rtl,
+            &[("אבג Quick אבג".len(), false)],
+        ),
+        ("Quick office", BaseDirection::Ltr, &[(6, true), (6, false)]),
+        (
+            "אבג Quick אבג",
+            BaseDirection::Rtl,
+            &[("אבג Quick אבג".len(), true)],
+        ),
+        ("Quick office", BaseDirection::Ltr, &[(6, false), (6, true)]),
+        ("Quick office", BaseDirection::Ltr, &[(6, false)]),
+    ];
+    let layout = |system: &CosmicTextSystem, text, direction, spans: &[(usize, bool)]| {
+        let normal = system.font_id(&font("Inter")).unwrap();
+        let slanted = system.font_id(&font("Inter").italic()).unwrap();
+        let runs = spans
+            .iter()
+            .map(|&(len, italic)| FontRun {
+                len,
+                font_id: if italic { slanted } else { normal },
+            })
+            .collect::<Vec<_>>();
+        system.layout_line_with_direction(text, px(19.), &runs, direction)
+    };
+
+    for _ in 0..2 {
+        for (text, direction, spans) in cases {
+            let expected = layout(&test_system(), text, direction, spans);
+            let actual = layout(&system, text, direction, spans);
+            assert_eq!(snapshot(&actual), snapshot(&expected), "{text:?} {spans:?}");
+            assert_eq!(actual.base_direction, direction);
+            if text.is_empty() {
+                assert_eq!(
+                    snapshot(&actual),
+                    snapshot(&LineLayout {
+                        font_size: px(19.),
+                        ..Default::default()
+                    })
+                );
+            }
+        }
     }
 }
 

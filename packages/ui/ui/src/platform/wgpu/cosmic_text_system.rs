@@ -70,6 +70,8 @@ struct CosmicTextSystemState {
     font_system: FontSystem,
     scratch: ShapeBuffer,
     layout_scratch: Vec<LayoutLine>,
+    shape_line_scratch: Option<ShapeLine>,
+    attrs_scratch: AttrsList,
     swash_scale_context: ScaleContext,
     pending_glyph_images: HashMap<RenderGlyphParams, swash::scale::image::Image>,
     /// Contains all already loaded fonts, including all faces. Indexed by `FontId`.
@@ -152,6 +154,8 @@ impl CosmicTextSystem {
             font_system,
             scratch: ShapeBuffer::default(),
             layout_scratch: Vec::new(),
+            shape_line_scratch: None,
+            attrs_scratch: AttrsList::new(&Attrs::new()),
             swash_scale_context: ScaleContext::new(),
             pending_glyph_images: HashMap::default(),
             loaded_fonts: Vec::new(),
@@ -172,6 +176,8 @@ impl CosmicTextSystem {
             font_system,
             scratch: ShapeBuffer::default(),
             layout_scratch: Vec::new(),
+            shape_line_scratch: None,
+            attrs_scratch: AttrsList::new(&Attrs::new()),
             swash_scale_context: ScaleContext::new(),
             pending_glyph_images: HashMap::default(),
             loaded_fonts: Vec::new(),
@@ -843,20 +849,25 @@ impl CosmicTextSystemState {
         font_size: Pixels,
         font_runs: &[FontRun],
     ) -> LineLayout {
-        let mut layout_lines = std::mem::take(&mut self.layout_scratch);
-        layout_lines.clear();
-        let mut attrs_list = AttrsList::new(&Attrs::new());
+        // Keep the glyph buffer for the next nonempty line.
+        if text.is_empty() {
+            return LineLayout {
+                font_size,
+                ..Default::default()
+            };
+        }
+        self.attrs_scratch.clear_spans();
         let mut offs = 0;
         for run in font_runs {
             let run_end = offs + run.len;
-            let loaded = self.loaded_font(run.font_id);
+            let loaded = &self.loaded_fonts[run.font_id.0];
             let Some(family) = &loaded.primary_family_name else {
                 offs = run_end;
                 continue;
             };
             let primary_attrs = loaded.attributes(run.font_id, family);
             if loaded.user_fallback_chain.is_empty() {
-                attrs_list.add_span(offs..run_end, &primary_attrs);
+                self.attrs_scratch.add_span(offs..run_end, &primary_attrs);
             } else {
                 let fallback_attrs: SmallVec<[Attrs<'_>; 4]> = loaded
                     .user_fallback_chain
@@ -876,19 +887,20 @@ impl CosmicTextSystemState {
                         None => &primary_attrs,
                         Some(ix) => &fallback_attrs[ix],
                     };
-                    attrs_list.add_span(span.start..span.end, attrs);
+                    self.attrs_scratch.add_span(span.start..span.end, attrs);
                 }
             }
             offs = run_end;
         }
 
-        let line = ShapeLine::new(
-            &mut self.font_system,
-            text,
-            &attrs_list,
-            cosmic_text::Shaping::Advanced,
-            4,
-        );
+        let shaping = cosmic_text::Shaping::Advanced;
+        let line = if let Some(mut line) = self.shape_line_scratch.take() {
+            line.build(&mut self.font_system, text, &self.attrs_scratch, shaping, 4);
+            line
+        } else {
+            ShapeLine::new(&mut self.font_system, text, &self.attrs_scratch, shaping, 4)
+        };
+        let mut layout_lines = std::mem::take(&mut self.layout_scratch);
         line.layout_to_buffer(
             &mut self.scratch,
             f32::from(font_size),
@@ -900,17 +912,15 @@ impl CosmicTextSystemState {
             None,
             cosmic_text::Hinting::Disabled,
         );
+        let rtl = line.rtl;
+        self.shape_line_scratch = Some(line);
 
         let Some(layout) = layout_lines.first_mut() else {
             self.layout_scratch = layout_lines;
             return LineLayout {
                 font_size,
-                width: Pixels::ZERO,
-                ascent: Pixels::ZERO,
-                descent: Pixels::ZERO,
-                runs: Vec::new(),
                 len: text.len(),
-                base_direction: crate::BaseDirection::Ltr,
+                ..Default::default()
             };
         };
 
@@ -979,7 +989,7 @@ impl CosmicTextSystemState {
                     varied.advance_width(glyph.glyph_id) - upright.advance_width(glyph.glyph_id)
                 })
             });
-            let shift = if line.rtl {
+            let shift = if rtl {
                 -advance_shift - advance_delta
             } else {
                 advance_shift
@@ -1014,7 +1024,7 @@ impl CosmicTextSystemState {
             }
         }
 
-        if line.rtl && advance_shift != 0.0 {
+        if rtl && advance_shift != 0.0 {
             for glyph in runs.iter_mut().flat_map(|run| &mut run.glyphs) {
                 glyph.position.x += crate::px(advance_shift);
             }
@@ -1030,7 +1040,7 @@ impl CosmicTextSystemState {
             descent: layout.max_descent.into(),
             runs,
             len: text.len(),
-            base_direction: if line.rtl {
+            base_direction: if rtl {
                 crate::BaseDirection::Rtl
             } else {
                 crate::BaseDirection::Ltr
