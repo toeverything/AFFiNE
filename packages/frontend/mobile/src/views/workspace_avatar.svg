@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="144" height="144" class="variant-N theme-light">
+  <!-- AFFiNE 0.27.5 ColorfulFallback at rest. The first code unit selects a palette. -->
+  <style>
+    .variant-0 .top { fill: #ff0000; } .variant-0 .middle { fill: #ff00e5; } .variant-0 .bottom { fill: #ffae73; }
+    .variant-1 .top { fill: #ff5c00; } .variant-1 .middle { fill: #ffc700; } .variant-1 .bottom { fill: #ffe073; }
+    .variant-2 .top { fill: #ffda16; } .variant-2 .middle { fill: #fffba6; } .variant-2 .bottom { fill: #ffbe73; }
+    .variant-3 .top { fill: #8cd317; } .variant-3 .middle { fill: #fcff5c; } .variant-3 .bottom { fill: #67cae9; }
+    .variant-4 .top { fill: #28e19f; } .variant-4 .middle { fill: #89ffc6; } .variant-4 .bottom { fill: #39a880; }
+    .variant-5 .top { fill: #35b7e0; } .variant-5 .middle { fill: #77ffce; } .variant-5 .bottom { fill: #5076ff; }
+    .variant-6 .top { fill: #3d39ff; } .variant-6 .middle { fill: #77beff; } .variant-6 .bottom { fill: #3502ff; }
+    .variant-7 .top { fill: #bd08eb; } .variant-7 .middle { fill: #755fff; } .variant-7 .bottom { fill: #6967e4; }
+    .theme-light .primary { fill: #1e96eb; }
+    .theme-dark .primary { fill: #1c9ee4; }
+    .portrait { display: none; }
+    .variant-8 .portrait { display: inline; }
+    .variant-8 .artwork { display: none; }
+    .theme-light .portrait-bg { fill: #000; fill-opacity: 0.1; }
+    .theme-dark .portrait-bg { fill: #fff; fill-opacity: 0.17; }
+  </style>
+  <defs>
+    <filter id="blur" color-interpolation-filters="sRGB" x="-100%" y="-100%" width="300%" height="300%">
+      <feGaussianBlur stdDeviation="30"/>
+    </filter>
+  </defs>
+  <g class="artwork">
+    <rect class="primary" width="100" height="100"/>
+    <g opacity=".8" filter="url(#blur)">
+      <rect class="bottom" x="-52" y="-47" width="104" height="94" transform="translate(78 17) matrix(-.28 -.96 .93 -.37 0 0)"/>
+    </g>
+    <g opacity=".8" filter="url(#blur)">
+      <rect class="middle" x="-41.5" y="-40.5" width="83" height="81" transform="translate(11.5 10.5) matrix(-.48 -.88 .8 -.6 0 0)"/>
+    </g>
+    <g opacity=".8" filter="url(#blur)">
+      <rect class="top" x="-49" y="-48.5" width="98" height="97" transform="translate(38 4.5) matrix(-.29 -.96 .94 -.35 0 0)"/>
+    </g>
+  </g>
+  <svg class="portrait" viewBox="0 0 22 22" width="100" height="100">
+    <rect class="portrait-bg" width="22" height="22"/>
+    <circle cx="11" cy="7.92" r="4.18" opacity=".22"/>
+    <path fill-opacity=".22" d="M1.68 24.64C1.48118 24.64 1.31933 24.4782 1.32649 24.2795C1.51473 19.0599 5.77368 14.8867 11 14.8867C16.2263 14.8867 20.4853 19.0599 20.6735 24.2795C20.6807 24.4782 20.5188 24.64 20.32 24.64H1.68Z"/>
+  </svg>
+</svg>

@@ -15,6 +15,7 @@ use crate::{
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe, row_dir,
+    workspace_avatar::workspace_avatar,
 };
 
 pub(super) fn floating_header(
@@ -186,13 +187,6 @@ fn workspace_button(
     cx: &mut Context<MobileShellView>,
 ) -> ui::Stateful<ui::Div> {
     let name = &state.active_workspace().summary.name;
-    let initial = name
-        .trim()
-        .chars()
-        .next()
-        .map(|ch| ch.to_uppercase().collect::<String>())
-        .unwrap_or_default();
-    let avatar_size = px(if compact { 28.0 } else { 48.0 });
     row_dir(dir)
         .id("mobile.home.workspace_btn")
         .when(visible, |el| {
@@ -216,20 +210,7 @@ fn workspace_button(
             "mobile.home.workspace_btn",
             bounds.clone(),
         ))
-        .child(
-            div()
-                .size(avatar_size)
-                .flex_shrink(0.0)
-                .rounded(px(10.0))
-                .bg(palette.bg_pill)
-                .text_color(palette.text_primary)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(if compact { 15.0 } else { 23.0 }))
-                .font_weight(ui::FontWeight::SEMIBOLD)
-                .child(initial),
-        )
+        .child(workspace_avatar(name, 40.0, 3.0, palette))
         .child(
             div()
                 .min_w(px(0.0))

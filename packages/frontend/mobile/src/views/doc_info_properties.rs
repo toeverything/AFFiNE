@@ -16,7 +16,9 @@ use crate::{
 
 use super::{
     A11yBoundsMap, MobilePalette, MobileShellView,
-    doc_info_sheet::{doc_info_tag_id, group_box, heading, info_row},
+    doc_card::tag_pill,
+    doc_info_sheet::{doc_info_tag_id, group_box, heading, info_row, info_row_frame},
+    row_dir,
 };
 
 /// Gap between the sections of `Doc Info`.
@@ -92,17 +94,22 @@ pub(super) fn render_doc_properties(
     let mut group = group_box(palette);
     let mut has_any_row = false;
 
-    for (tag_id, name) in &state.active_workspace().tags {
+    let ws = state.active_workspace();
+    for (tag_id, name) in &ws.tags {
+        let color = ws.tag_colors.get(tag_id).map(String::as_str);
         let selected = doc_tags.contains(tag_id);
-        let mut row = info_row(
+        let mut row = info_row_frame(
             doc_info_tag_id(tag_id),
-            (icons::TAG, name, String::new()),
-            false,
-            palette,
             dir,
             visible(*top),
             Some(a11y_bounds),
         )
+        .child(row_dir(dir).flex_1().min_w(px(0.0)).child(tag_pill(
+            name,
+            palette.tag_dot_color(color),
+            palette,
+            dir,
+        )))
         .when(selected, |row| {
             row.child(
                 svg()

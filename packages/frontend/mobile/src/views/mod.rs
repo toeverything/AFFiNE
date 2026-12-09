@@ -46,6 +46,7 @@ mod shell_a11y;
 mod shell_text_input;
 mod sign_in_sheet;
 mod toc_sheet;
+mod workspace_avatar;
 mod workspace_selector;
 
 pub(crate) use doc_info_sheet::{

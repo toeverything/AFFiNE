@@ -205,7 +205,12 @@ pub(super) fn doc_tags_row<'a>(
     )
 }
 
-fn tag_pill(name: &str, color: ui::Hsla, palette: MobilePalette, dir: Direction) -> ui::Div {
+pub(super) fn tag_pill(
+    name: &str,
+    color: ui::Hsla,
+    palette: MobilePalette,
+    dir: Direction,
+) -> ui::Div {
     let border = ui_tokens::tokens::theme(palette.mode)
         .color("--affine-v2-layer-insideBorder-blackBorder")
         .map_or(palette.mobile_border, |color| {

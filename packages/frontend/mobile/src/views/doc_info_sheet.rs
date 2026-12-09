@@ -11,7 +11,7 @@ use ui_tokens::{IconDef, icons};
 
 use crate::{
     a11y::a11y_bounds_probe_clipped,
-    state::{MobileAppState, stored_doc_time},
+    state::{DocMode, MobileAppState, MobileDocRecord, stored_doc_time},
     strings::MobileStrings,
 };
 
@@ -87,12 +87,29 @@ pub(crate) fn doc_info_times(state: &MobileAppState, doc_id: &str) -> Vec<InfoRo
     {
         times.push((
             "mobile.sheet.doc_info.updated",
-            icons::EDIT,
+            icons::DATE_TIME,
             strings.doc_info_updated,
             format_local_ms(updated, state.utc_offset_minutes),
         ));
     }
     times
+}
+
+fn reference_icon(doc: Option<&MobileDocRecord>, today: &str) -> IconDef {
+    let Some(doc) = doc else {
+        return icons::LINKED_PAGE;
+    };
+    if let Some(date) = doc.journal_date.as_deref() {
+        return match date.cmp(today) {
+            std::cmp::Ordering::Less => icons::YESTERDAY,
+            std::cmp::Ordering::Equal => icons::TODAY,
+            std::cmp::Ordering::Greater => icons::TOMORROW,
+        };
+    }
+    match doc.primary_mode {
+        DocMode::Page => icons::LINKED_PAGE,
+        DocMode::Edgeless => icons::LINKED_EDGELESS,
+    }
 }
 
 /// The `Backlinks` or `Outgoing links` row with its count, and a chevron when it has links to
@@ -160,11 +177,8 @@ pub(super) fn heading(text: &'static str, palette: MobilePalette, dir: Direction
         .child(text)
 }
 
-pub(super) fn info_row(
+pub(super) fn info_row_frame(
     id: String,
-    (icon, label, value): (IconDef, &str, String),
-    trailing_accent: bool,
-    palette: MobilePalette,
     dir: Direction,
     published: bool,
     a11y_bounds: Option<&A11yBoundsMap>,
@@ -184,6 +198,18 @@ pub(super) fn info_row(
         .when_some(a11y_bounds, |row, bounds| {
             row.child(a11y_bounds_probe_clipped(id, bounds.clone()))
         })
+}
+
+pub(super) fn info_row(
+    id: String,
+    (icon, label, value): (IconDef, &str, String),
+    trailing_accent: bool,
+    palette: MobilePalette,
+    dir: Direction,
+    published: bool,
+    a11y_bounds: Option<&A11yBoundsMap>,
+) -> ui::Stateful<ui::Div> {
+    info_row_frame(id, dir, published, a11y_bounds)
         .child(
             svg()
                 .data(icon.svg.as_bytes())
@@ -374,14 +400,16 @@ pub(super) fn render_doc_info_content(
         top += window.leading_spacer;
         for index in window.visible_range {
             let backlink = &info.backlinks.items[index];
-            let title = state.doc_by_id(&backlink.source_doc_id).map_or_else(
+            let source = state.doc_by_id(&backlink.source_doc_id);
+            let title = source.map_or_else(
                 || backlink.source_doc_id.clone(),
                 |doc| doc.display_title(state.locale()),
             );
+            let icon = reference_icon(source, &state.today_date);
             let id = format!("mobile.sheet.backlink.{index}");
             let mut row = info_row(
                 id.clone(),
-                (icons::LINKED_PAGE, &title, String::new()),
+                (icon, &title, String::new()),
                 false,
                 palette,
                 dir,
@@ -471,10 +499,7 @@ pub(super) fn render_doc_info_content(
         top += window.leading_spacer;
         for index in window.visible_range {
             let target = targets[index];
-            let icon = match target.primary_mode {
-                crate::state::DocMode::Edgeless => icons::LINKED_EDGELESS,
-                crate::state::DocMode::Page => icons::LINKED_PAGE,
-            };
+            let icon = reference_icon(Some(target), &state.today_date);
             let mut row = info_row(
                 doc_info_outgoing_id(index),
                 (icon, &target.display_title(state.locale()), String::new()),
@@ -543,8 +568,34 @@ pub(crate) fn doc_info_tag_id(tag_id: &str) -> String {
 mod tests {
     use ui_tokens::ThemeMode;
 
-    use super::doc_info_times;
+    use super::{DocMode, doc_info_times, icons, reference_icon};
     use crate::{MobileLocale, showcase::seed_showcase_state};
+
+    #[test]
+    fn doc_info_dates_and_document_references_select_the_official_icons() {
+        let state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let today = &state.today_date;
+        assert!(
+            doc_info_times(&state, "doc-arch")
+                .iter()
+                .any(|(id, icon, _, _)| {
+                    *id == "mobile.sheet.doc_info.updated" && *icon == icons::DATE_TIME
+                })
+        );
+        assert_eq!(reference_icon(None, today), icons::LINKED_PAGE);
+        let mut doc = state.doc_by_id("doc-sync").unwrap().clone();
+        for (mode, date, icon) in [
+            (DocMode::Page, None, icons::LINKED_PAGE),
+            (DocMode::Edgeless, None, icons::LINKED_EDGELESS),
+            (DocMode::Page, Some("2026-11-24"), icons::YESTERDAY),
+            (DocMode::Edgeless, Some("2026-11-25"), icons::TODAY),
+            (DocMode::Page, Some("2026-11-26"), icons::TOMORROW),
+        ] {
+            doc.primary_mode = mode;
+            doc.journal_date = date.map(str::to_owned);
+            assert_eq!(reference_icon(Some(&doc), today), icon);
+        }
+    }
 
     #[test]
     fn doc_info_times_read_unix_seconds_and_milliseconds_as_the_same_dates() {

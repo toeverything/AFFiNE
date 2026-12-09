@@ -26,6 +26,7 @@ use super::{
     field_text::LineText,
     row_dir,
     sign_in_sheet::{CloudFieldSpec, action_button, render_cloud_field},
+    workspace_avatar::workspace_avatar,
 };
 
 type WsRowCache = (usize, SharedString, SharedString, WorkspaceSyncStatus);
@@ -294,6 +295,8 @@ pub(super) fn render_workspace_selector_content(
         sections.push(sec);
     }
 
+    let plus = icons::PLUS.svg.as_bytes();
+    let add_icon = || svg().data(plus).size(px(14.0)).text_color(palette.accent);
     let ws = state.active_workspace();
     let mut enable_opt = None;
     if !ws.summary.is_cloud {
@@ -319,14 +322,7 @@ pub(super) fn render_workspace_selector_content(
                 "mobile.sheet.ws.enable_cloud_btn",
                 a11y_bounds.clone(),
             ))
-            .child(
-                svg()
-                    .data(icons::PLUS.svg.as_bytes())
-                    .w(px(14.0))
-                    .h(px(14.0))
-                    .flex_shrink(0.0)
-                    .text_color(palette.accent),
-            )
+            .child(add_icon().flex_shrink(0.0))
             .child(
                 div()
                     .flex_1()
@@ -375,14 +371,7 @@ pub(super) fn render_workspace_selector_content(
                 "mobile.sheet.ws.add_server_btn",
                 a11y_bounds.clone(),
             ))
-            .child(
-                svg()
-                    .data(icons::PLUS.svg.as_bytes())
-                    .w(px(14.0))
-                    .h(px(14.0))
-                    .flex_shrink(0.0)
-                    .text_color(palette.accent),
-            )
+            .child(add_icon().flex_shrink(0.0))
             .child(
                 div()
                     .flex_1()
@@ -423,11 +412,19 @@ pub(super) fn render_workspace_selector_content(
         .border_1()
         .border_color(palette.border)
         .justify_center()
+        .gap(px(6.0))
         .overflow_hidden()
         .child(a11y_bounds_probe(
             "mobile.sheet.ws.sign_in_btn",
             a11y_bounds.clone(),
         ))
+        .child(
+            svg()
+                .data(icons::ACCOUNT.svg.as_bytes())
+                .size(px(20.0))
+                .flex_shrink(0.0)
+                .text_color(palette.icon_primary),
+        )
         .child(
             div()
                 .min_w(px(0.0))
@@ -562,6 +559,7 @@ fn render_workspace_group_box(
             .gap(px(8.0))
             .overflow_hidden()
             .child(a11y_bounds_probe(row_id.clone(), a11y_bounds.clone()))
+            .child(workspace_avatar(name, 32.0, 6.0, palette))
             .child(
                 div()
                     .flex_1()
@@ -589,8 +587,7 @@ fn render_workspace_group_box(
                     .children(selected.then(|| {
                         svg()
                             .data(icons::DONE.svg.as_bytes())
-                            .w(px(16.0))
-                            .h(px(16.0))
+                            .size(px(16.0))
                             .flex_shrink(0.0)
                             .text_color(palette.accent)
                     })),
@@ -625,8 +622,7 @@ fn render_workspace_group_box(
             .child(
                 svg()
                     .data(icons::PLUS.svg.as_bytes())
-                    .w(px(14.0))
-                    .h(px(14.0))
+                    .size(px(14.0))
                     .flex_shrink(0.0)
                     .text_color(palette.accent),
             )
@@ -693,8 +689,7 @@ pub(super) fn render_add_server_content(
             svg()
                 .data(icons::ARROW_LEFT_SMALL.svg.as_bytes())
                 .mirror_in_rtl(true)
-                .w(px(15.0))
-                .h(px(15.0))
+                .size(px(15.0))
                 .text_color(palette.accent),
         )
         .child(
@@ -781,11 +776,68 @@ mod tests {
     use affine_store::CanonicalOrigin;
     use ui_tokens::ThemeMode;
 
-    use super::{CachedGroup, WorkspaceSelectorCache};
+    use super::{CachedGroup, MobileSheet, MobileShellView, WorkspaceSelectorCache};
     use crate::{
         MobileLocale, seed_showcase_state,
         state::{MobileAccountInfo, WorkspaceData, WorkspaceSummary},
     };
+
+    #[test]
+    fn workspace_selector_paints_colorful_avatars_and_account_icon() {
+        use ui::{Application, HeadlessPlatform, WindowOptions, prelude::*};
+
+        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        state.workspace_store[1].summary.name = "Design".into();
+        state.open_sheet(MobileSheet::WorkspaceSelector, 0.0);
+        state.settle_animations(1_000.0);
+        let platform = HeadlessPlatform::new(390, 844, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let shell = app.update(|cx| {
+            crate::register_mobile_fonts(cx).unwrap();
+            cx.open_window(WindowOptions::default(), |_, cx| {
+                cx.new(|cx| MobileShellView::new(state, cx))
+            })
+            .unwrap()
+        });
+        platform.windows()[0].request_frame();
+        platform.run_until_parked();
+        app.update(|cx| {
+            shell
+                .update(cx, |_, window, _| {
+                    let snapshot = window.frame_snapshot();
+                    let image = window.render_to_image().unwrap();
+                    let colors = ["ws-mobile-rust", "ws-personal"].map(|id| {
+                        let row = snapshot.elements[&format!("mobile.sheet.ws.{id}")].bounds;
+                        let x = (row.x + 12.0).round() as u32;
+                        let y = (row.center_y() - 16.0).round() as u32;
+                        let center = image.get_pixel(x + 16, y + 16).0;
+                        assert_eq!(image.get_pixel(x, y), image.get_pixel(x - 1, y));
+                        assert_ne!(center, image.get_pixel(x + 9, y + 9).0);
+                        center
+                    });
+                    assert!(
+                        colors[0]
+                            .iter()
+                            .zip(colors[1])
+                            .any(|(a, b)| a.abs_diff(b) > 20)
+                    );
+
+                    let button = snapshot.elements["mobile.sheet.ws.sign_in_btn"].bounds;
+                    let y = (button.center_y() - 10.0).round() as u32;
+                    let left = (button.x + 10.0).ceil() as u32;
+                    let center = (button.x + button.width * 0.5).floor() as u32;
+                    let background = image.get_pixel(left, y).0;
+                    let ink = |x, dy| {
+                        image.get_pixel(x, y + dy).0[..3]
+                            .iter()
+                            .zip(background)
+                            .any(|(a, b)| a.abs_diff(b) > 35)
+                    };
+                    assert!((left..center).any(|x| ink(x, 3) && ink(x, 17) && !ink(x, 10)));
+                })
+                .unwrap();
+        });
+    }
 
     #[test]
     fn workspace_selector_cache_invalidates_on_account_workspace_and_locale_changes() {

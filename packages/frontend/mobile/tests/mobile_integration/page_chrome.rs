@@ -190,6 +190,99 @@ fn doc_info_with_links_and_properties() -> MobileAppState {
     state
 }
 
+#[test]
+fn doc_info_renders_date_reference_glyphs_and_workspace_tag_color() {
+    use std::sync::Arc;
+    use ui::{SvgRenderer, SvgSize};
+    use ui_tokens::icons;
+
+    let mut state = doc_info_with_links_and_properties();
+    let ws = state.active_workspace_mut();
+    ws.doc_mut("doc-sync").unwrap().primary_mode = DocMode::Edgeless;
+    ws.tag_colors.insert("rust".into(), "#3ba46c".into());
+    let shell = Shell::launch(390, 932, state);
+    shell.platform.run_until_parked();
+    let tree = shell.tree();
+    shell.app.update(|cx| {
+        shell
+            .window
+            .update(cx, |view, window, _| {
+                let frame = window.frame_snapshot();
+                let pixels = window.render_to_image().unwrap();
+                let svg = SvgRenderer::new(Arc::new(()));
+                let mut rows = vec![
+                    (
+                        "mobile.sheet.doc_info.updated".to_string(),
+                        icons::DATE_TIME,
+                    ),
+                    ("mobile.sheet.doc_info.outgoing.0".to_string(), icons::TODAY),
+                ];
+                for (id, node) in &tree.nodes {
+                    if id.starts_with("mobile.sheet.backlink.") {
+                        let icon = if node.name.contains("Offline Sync") {
+                            icons::LINKED_EDGELESS
+                        } else {
+                            icons::TODAY
+                        };
+                        rows.push((id.clone(), icon));
+                    }
+                }
+                assert_eq!(rows.len(), 4);
+                for (id, icon) in rows {
+                    let rect = frame.elements[&id].bounds;
+                    let inset = if id.ends_with("updated") { 14.0 } else { 28.0 };
+                    let x = (rect.x + inset).round() as u32;
+                    let y = (rect.center_y() - 9.0).round() as u32;
+                    let background = pixels.get_pixel(x, y).0;
+                    let source = svg.parse_svg(icon.svg.as_bytes()).unwrap();
+                    let expected = svg
+                        .render_parsed(&source, SvgSize::ExactSize(size(18.into(), 18.into())))
+                        .unwrap();
+                    let alpha = expected.as_bytes(0).unwrap();
+                    let mut shared = 0;
+                    let mut union = 0;
+                    for dy in 0..18 {
+                        for dx in 0..18 {
+                            let expected_ink = alpha[((dy * 18 + dx) * 4 + 3) as usize] > 75;
+                            let actual_ink = pixels.get_pixel(x + dx, y + dy).0[..3]
+                                .iter()
+                                .zip(background)
+                                .any(|(a, b)| a.abs_diff(b) > 28);
+                            shared += usize::from(expected_ink && actual_ink);
+                            union += usize::from(expected_ink || actual_ink);
+                        }
+                    }
+                    assert!(
+                        union > 24 && shared * 4 > union * 3,
+                        "{id} {}: {shared}/{union}",
+                        icon.name
+                    );
+                }
+                let rect = frame.elements["mobile.sheet.doc_info.tag.rust"].bounds;
+                let colored = pixels
+                    .enumerate_pixels()
+                    .filter(|(x, y, pixel)| {
+                        rect.contains_point(*x as f32, *y as f32)
+                            && pixel.0[..3]
+                                .iter()
+                                .zip([0x3b, 0xa4, 0x6c])
+                                .all(|(a, b)| a.abs_diff(b) <= 2)
+                    })
+                    .count();
+                assert!(colored >= 12, "{colored} tag color pixels");
+                assert!(
+                    view.state
+                        .doc_by_id("doc-arch")
+                        .unwrap()
+                        .tags
+                        .iter()
+                        .any(|tag| tag == "rust")
+                );
+            })
+            .unwrap();
+    });
+}
+
 /// `Today's activity` of a journal whose day has `extra` more updated documents.
 fn journal_activity_with(extra: usize) -> MobileAppState {
     // The showcase stores update times of 2025-11-24 UTC.
