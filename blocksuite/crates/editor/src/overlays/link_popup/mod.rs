@@ -6,6 +6,7 @@
 
 mod open_menu;
 mod open_target;
+mod render;
 
 pub(super) use open_menu::{
     OpenDocMenuConfig, clear_embed_open_menu_if_not, clear_link_open_menu,
@@ -15,14 +16,9 @@ pub(super) use open_menu::{
 };
 pub(super) use open_target::OpenTarget;
 
-use ui::{
-    AnyElement, ClickEvent, Context, FontWeight, MouseButton, MouseDownEvent, div, prelude::*, px,
-};
+use std::borrow::Cow;
 
-use crate::{
-    block_flow::FlowRect,
-    theme::{Palette, TYPOGRAPHY},
-};
+use crate::block_flow::FlowRect;
 
 use super::*;
 
@@ -75,17 +71,21 @@ impl LinkPopupTarget {
         }
     }
 
-    pub fn display_label(&self) -> String {
+    pub(super) fn display_label_cow(&self) -> Cow<'_, str> {
         match self {
-            Self::Link { url, .. } => hostname_preview(url),
+            Self::Link { url, .. } => Cow::Owned(hostname_preview(url)),
             Self::Reference { title, .. } => {
                 if title.is_empty() {
-                    "Untitled".to_string()
+                    Cow::Borrowed("Untitled")
                 } else {
-                    title.clone()
+                    Cow::Borrowed(title.as_str())
                 }
             }
         }
+    }
+
+    pub fn display_label(&self) -> String {
+        self.display_label_cow().into_owned()
     }
 }
 
@@ -189,11 +189,11 @@ impl Overlays {
         }
     }
 
-    fn link_popup_label_width(label_text: &str) -> f32 {
+    pub(super) fn link_popup_label_width(label_text: &str) -> f32 {
         (label_text.chars().count() as f32 * 6.8 + 16.0).clamp(60.0, 140.0)
     }
 
-    fn link_popup_layout(
+    pub(super) fn link_popup_layout(
         show_open_split: bool,
         popup: &LinkPopupState,
         scene: &OverlayScene<'_>,
@@ -244,7 +244,7 @@ impl Overlays {
         )
     }
 
-    fn compute_link_popup_rect(
+    pub(super) fn compute_link_popup_rect(
         overlays: &Overlays,
         popup: &LinkPopupState,
         scene: &OverlayScene<'_>,
@@ -255,7 +255,7 @@ impl Overlays {
             show_open_split,
             popup,
             scene,
-            Self::link_popup_label_width(&popup.target.display_label()),
+            Self::link_popup_label_width(&popup.target.display_label_cow()),
         )
         .0
     }
@@ -304,489 +304,62 @@ impl Overlays {
         popup.submenu_rect.is_some_and(|r| r.contains(x, y))
             || safe_bridge_contains(rect, anchor, x, y)
     }
+}
 
-    pub(super) fn render_link_popup<V: OverlayHost>(
-        &mut self,
-        scene: &OverlayScene<'_>,
-        palette: &Palette,
-        now_ms: f64,
-        cx: &mut Context<V>,
-    ) -> Vec<AnyElement> {
-        if self.open_toolbar().is_some()
-            || self.slash_menu().is_some()
-            || self.linked_doc_menu().is_some()
-            || self.active_text_field().is_some()
-        {
-            return Vec::new();
-        }
-        let is_ref_target = self
-            .link_popup
-            .as_ref()
-            .is_some_and(|p| matches!(p.target, LinkPopupTarget::Reference { .. }));
-        let show_open_split = is_ref_target && desktop_open_menu_active(self, scene);
-        let raw_view_open = self.block_submenu == Some(BlockToolbarSubmenu::LinkPopupView);
-        if !raw_view_open || !show_open_split {
-            clear_link_open_menu(self);
-        }
-        let open_menu_open = show_open_split && raw_view_open && link_open_menu_flag(self);
-        let view_open = raw_view_open && !open_menu_open;
-        let more_open = self.block_submenu == Some(BlockToolbarSubmenu::LinkPopupMore);
-        let (_, allow_split, _) = desktop_open_items_available(self, scene);
-        let target_mode = open_menu::reference_target_mode_from_scene(self, scene);
-        let ref_same_doc = self
-            .link_popup
-            .as_ref()
-            .and_then(|p| match &p.target {
-                LinkPopupTarget::Reference { page_id, .. } => {
-                    Some(is_same_open_doc(scene, page_id, target_mode.as_deref()))
-                }
-                LinkPopupTarget::Link { .. } => None,
-            })
-            .unwrap_or(false);
-        let open_menu_panel = if open_menu_open {
-            self.link_popup
-                .as_ref()
-                .map(|p| p.presence.progress(now_ms))
-        } else {
-            None
-        };
-        let open_menu_btn_measure = self
-            .toolbar_bounds
-            .measure("link-popup-open-menu", open_menu_open);
-        let view_btn_measure = self.toolbar_bounds.measure("link-popup-view", view_open);
-        let link_bar_measure = self
-            .toolbar_bounds
-            .measure("link", view_open || more_open || open_menu_open);
-        let more_btn_measure = self.toolbar_bounds.measure("link-popup-more", more_open);
-        let view_anchor = if view_open {
-            self.link_popup.as_ref().map(|p| {
-                self.toolbar_bounds.anchor(
-                    "link",
-                    "link-popup-view",
-                    Self::compute_link_popup_rect(self, p, scene),
-                    TOOLBAR_MENU_MIN_W,
-                    scene.direction,
-                )
-            })
-        } else {
-            None
-        };
-        let more_anchor = if more_open {
-            self.link_popup.as_ref().map(|p| {
-                self.toolbar_bounds.anchor(
-                    "link",
-                    "link-popup-more",
-                    Self::compute_link_popup_rect(self, p, scene),
-                    TOOLBAR_MENU_MIN_W,
-                    scene.direction,
-                )
-            })
-        } else {
-            None
-        };
-        let open_dropdown_built = if let Some(raw_progress) = open_menu_panel
-            && let Some(popup_ref) = self.link_popup.as_ref()
-            && !popup_ref.presence.closing
-        {
-            Some(open_menu::build_link_popup_open_dropdown(
-                self,
-                scene,
-                Self::compute_link_popup_rect(self, popup_ref, scene),
-                raw_progress,
-                ref_same_doc,
-                palette,
-                cx,
-            ))
-        } else {
-            None
-        };
-        let split_probe = open_menu_open.then(|| viewport_split_probe(self, allow_split));
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-        let Some(popup) = self.link_popup.as_mut() else {
-            return Vec::new();
-        };
-        popup.rect = None;
-        popup.submenu_rect = None;
-        let progress = popup.presence.progress(now_ms);
-        if popup.presence.closing && progress <= 0.0 {
-            return Vec::new();
-        }
-        let interactive = !popup.presence.closing;
-        let progress = if interactive {
-            progress.max(0.01)
-        } else {
-            progress
-        };
-        if !scene.anchor_visible(&popup.anchor_world) {
-            if popup.from_hover {
-                self.link_popup = None;
-            }
-            return Vec::new();
-        }
-
-        let touch = scene.form_factor != crate::block_flow::FormFactor::Desktop;
-        let vp = scene.popover_viewport();
-        let is_ref = matches!(popup.target, LinkPopupTarget::Reference { .. });
-        let show_view = !touch
-            && match &popup.target {
-                LinkPopupTarget::Link { .. } => true,
-                LinkPopupTarget::Reference { can_convert, .. } => *can_convert,
-            };
-        let can_embed = interactive
-            && !scene.page_readonly
-            && view_open
-            && match &popup.target {
-                LinkPopupTarget::Link { url, .. } => embed_view_kind_for_url(url).is_some(),
-                LinkPopupTarget::Reference { can_embed, .. } => *can_embed,
-            };
-        let label_text = popup.target.display_label();
-        let label_w = Self::link_popup_label_width(&label_text);
-        let (placed_rect, label_w, content_width) =
-            Self::link_popup_layout(show_open_split, popup, scene, label_w);
-        popup.rect = Some(placed_rect);
-
-        let btn = TOOLBAR_CHROME_BTN;
-        let group_gap = TOOLBAR_CHROME_GAP;
-        let sep_w = TOOLBAR_SEP_SLOT;
-        let hover_bg = palette.hover;
-        let mut cursor_x = placed_rect.x + TOOLBAR_CHROME_BORDER + TOOLBAR_CHROME_PX;
-        let btn_y = placed_rect.y + (TOOLBAR_CHROME_HEIGHT - btn) * 0.5;
-        let mut groups: Vec<Vec<AnyElement>> = Vec::new();
-
-        if show_open_split {
-            groups.push(vec![render_open_doc_split_button(
-                "link-popup-open-doc",
-                "link-popup-open-menu",
-                ui::snap_id!("overlay.link_popup.open_doc"),
-                ui::snap_id!("overlay.link_popup.open_menu"),
-                "overlay.link_popup",
-                OpenTarget::Doc,
-                ref_same_doc,
-                open_menu_open,
-                interactive,
-                btn,
-                OverlayEvent::LinkPopupAction(LinkPopupAction::Open),
-                OverlayEvent::LinkPopupAction(LinkPopupAction::ToggleOpenMenu),
-                open_menu_btn_measure,
-                palette,
-                cx,
-            )]);
-            cursor_x += OpenTarget::Doc.split_width() + group_gap + sep_w + group_gap;
-        }
-
-        let mut preview = div()
-            .id("link-popup-open")
-            .flex_none()
-            .w(px(label_w))
-            .h(px(btn))
-            .px(px(6.0))
-            .rounded(px(TOOLBAR_CHROME_BTN_RADIUS))
-            .overflow_hidden()
-            .flex()
-            .items_center()
-            .text_size(px(TYPOGRAPHY.font_sm_px))
-            .text_color(if is_ref {
-                palette.text_primary
-            } else {
-                chrome_link_color(palette)
-            })
-            .snapshot(
-                ui::snap_id!("overlay.link_popup.open"),
-                Some("overlay.link_popup"),
-            )
-            .snapshot_text(&label_text)
-            .child(div().w_full().truncate().child(label_text));
-        if interactive {
-            preview = preview
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(emit(cx, |_: &ClickEvent| {
-                    OverlayEvent::LinkPopupAction(LinkPopupAction::Open)
-                }));
-        }
-        cursor_x += label_w + group_gap + sep_w + group_gap;
-        groups.push(vec![preview.into_any_element()]);
-
-        if scene.page_readonly {
-            groups.push(vec![toolbar_icon_button(
-                "link-popup-copy",
-                ui::snap_id!("overlay.link_popup.copy"),
-                "overlay.link_popup",
-                "Copy link",
-                FlowRect::new(cursor_x, btn_y, btn, btn),
-                false,
-                interactive,
-                icon("CopyIcon", TOOLBAR_CHROME_ICON, palette.icon).into_any_element(),
-                OverlayEvent::LinkPopupAction(LinkPopupAction::Copy),
-                palette,
-                cx,
-            )]);
-        } else {
-            let mut g_actions = vec![toolbar_icon_button(
-                "link-popup-copy",
-                ui::snap_id!("overlay.link_popup.copy"),
-                "overlay.link_popup",
-                "Copy link",
-                FlowRect::new(cursor_x, btn_y, btn, btn),
-                false,
-                interactive,
-                icon("CopyIcon", TOOLBAR_CHROME_ICON, palette.icon).into_any_element(),
-                OverlayEvent::LinkPopupAction(LinkPopupAction::Copy),
-                palette,
-                cx,
-            )];
-            cursor_x += btn + 4.0;
-            if is_ref {
-                g_actions.push(toolbar_icon_button(
-                    "link-popup-alias",
-                    ui::snap_id!("overlay.link_popup.alias"),
-                    "overlay.link_popup",
-                    "Edit Alias",
-                    FlowRect::new(cursor_x, btn_y, btn, btn),
-                    false,
-                    interactive,
-                    chrome_icon(ChromeIcon::Edit, TOOLBAR_CHROME_ICON, palette.icon),
-                    OverlayEvent::LinkPopupAction(LinkPopupAction::EditAlias),
-                    palette,
-                    cx,
-                ));
-            } else {
-                g_actions.push(toolbar_icon_button(
-                    "link-popup-edit",
-                    ui::snap_id!("overlay.link_popup.edit"),
-                    "overlay.link_popup",
-                    "Edit Description",
-                    FlowRect::new(cursor_x, btn_y, btn, btn),
-                    false,
-                    interactive,
-                    chrome_icon(ChromeIcon::Edit, TOOLBAR_CHROME_ICON, palette.icon),
-                    OverlayEvent::LinkPopupAction(LinkPopupAction::Edit),
-                    palette,
-                    cx,
-                ));
-            }
-            groups.push(g_actions);
-            cursor_x += btn + group_gap + sep_w + group_gap;
-
-            if show_view {
-                let view_ink = if view_open {
-                    palette.brand
-                } else {
-                    palette.text_primary
-                };
-                let mut view_btn = div()
-                    .id("link-popup-view")
-                    .relative()
-                    .child(view_btn_measure)
-                    .flex_none()
-                    .w(px(92.0))
-                    .h(px(btn))
-                    .px(px(6.0))
-                    .rounded(px(TOOLBAR_CHROME_BTN_RADIUS))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(4.0))
-                    .text_size(px(TYPOGRAPHY.font_xs_px))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(view_ink)
-                    .snapshot(
-                        ui::snap_id!("overlay.link_popup.view"),
-                        Some("overlay.link_popup"),
-                    )
-                    .snapshot_focused(view_open)
-                    .snapshot_text("Inline view")
-                    .child("Inline view")
-                    .child(chrome_icon(ChromeIcon::ChevronDown, 12.0, view_ink));
-                if interactive {
-                    let ev = if open_menu_open {
-                        OverlayEvent::LinkPopupAction(LinkPopupAction::SwitchToViewMenu)
-                    } else {
-                        OverlayEvent::ToggleBlockSubmenu(BlockToolbarSubmenu::LinkPopupView)
-                    };
-                    view_btn = view_btn
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover_bg))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(emit(cx, move |_: &ClickEvent| ev.clone()));
-                }
-                groups.push(vec![view_btn.into_any_element()]);
-            }
-
-            let more_ink = if more_open {
-                palette.brand
-            } else {
-                palette.icon
-            };
-            let more_btn = toolbar_icon_button(
-                "link-popup-more",
-                ui::snap_id!("overlay.link_popup.more"),
-                "overlay.link_popup",
-                "More",
-                FlowRect::new(cursor_x, btn_y, btn, btn),
-                more_open,
-                interactive,
-                chrome_icon(ChromeIcon::MoreVertical, TOOLBAR_CHROME_ICON, more_ink),
-                OverlayEvent::ToggleBlockSubmenu(BlockToolbarSubmenu::LinkPopupMore),
-                palette,
-                cx,
-            );
-            groups.push(vec![
-                div()
-                    .relative()
-                    .flex_none()
-                    .child(more_btn)
-                    .child(more_btn_measure)
-                    .into_any_element(),
-            ]);
-        }
-
-        let mut submenu_panel = None;
-        if let Some((menu_rect, panel)) = open_dropdown_built {
-            popup.submenu_rect = Some(menu_rect);
-            submenu_panel = Some(panel);
-        } else if interactive && !scene.page_readonly && view_open {
-            let mut rows: Vec<(&str, &str, bool, Option<LinkPopupAction>)> = vec![
-                ("inline", "Inline view", true, None),
-                (
-                    "card",
-                    "Card view",
-                    false,
-                    Some(LinkPopupAction::ConvertToCard),
-                ),
-            ];
-            if can_embed {
-                rows.push((
-                    "embed",
-                    "Embed view",
-                    false,
-                    Some(LinkPopupAction::ConvertToEmbed),
-                ));
-            }
-            let menu_h = (2.0 * (TOOLBAR_MENU_PADDING + TOOLBAR_CHROME_BORDER)
-                + rows.len() as f32 * TOOLBAR_MENU_ROW_H)
-                .round();
-            let menu_placed = place_popover(
-                view_anchor.unwrap_or(placed_rect),
-                (TOOLBAR_MENU_MIN_W, menu_h),
-                vp,
-                Placement::BelowStart,
-                4.0,
-                POPOVER_EDGE_MARGIN,
-            );
-            popup.submenu_rect = Some(menu_placed.rect);
-            let mut panel = toolbar_dropdown_panel(
-                "link-popup-view-menu",
-                menu_placed.rect,
-                progress,
-                interactive,
-                ui::snap_id!("overlay.link_popup.view_menu"),
-                "overlay.link_popup",
-                palette,
-            );
-            for (suffix, label, selected, act) in rows {
-                let ev = match act {
-                    Some(action) => OverlayEvent::LinkPopupAction(action),
-                    None => OverlayEvent::ToggleBlockSubmenu(BlockToolbarSubmenu::LinkPopupView),
-                };
-                panel = panel.child(toolbar_menu_row(
-                    format!("link-popup-view-{suffix}"),
-                    ui::snap_id!("overlay.link_popup.{suffix}"),
-                    "overlay.link_popup.view_menu",
-                    label,
-                    chrome_icon(ChromeIcon::Bookmark, TOOLBAR_MENU_ICON, palette.icon),
-                    selected,
-                    MenuActionVariant::Normal,
-                    interactive,
-                    ev,
-                    palette,
-                    cx,
-                ));
-            }
-            submenu_panel = Some(panel.into_any_element());
-        } else if interactive && !scene.page_readonly && more_open {
-            let menu_h =
-                (2.0 * (TOOLBAR_MENU_PADDING + TOOLBAR_CHROME_BORDER) + TOOLBAR_MENU_ROW_H).round();
-            let menu_placed = place_popover(
-                more_anchor.unwrap_or(placed_rect),
-                (TOOLBAR_MENU_MIN_W, menu_h),
-                vp,
-                Placement::BelowStart,
-                4.0,
-                POPOVER_EDGE_MARGIN,
-            );
-            popup.submenu_rect = Some(menu_placed.rect);
-            let unlink_label = if is_ref { "Delete" } else { "Remove link" };
-            let panel = toolbar_dropdown_panel(
-                "link-popup-more-menu",
-                menu_placed.rect,
-                progress,
-                interactive,
-                ui::snap_id!("overlay.link_popup.more_menu"),
-                "overlay.link_popup",
-                palette,
-            )
-            .child(toolbar_menu_row(
-                "link-popup-unlink",
-                ui::snap_id!("overlay.link_popup.unlink"),
-                "overlay.link_popup.more_menu",
-                unlink_label,
-                if is_ref {
-                    icon("DeleteIcon", TOOLBAR_MENU_ICON, palette.icon).into_any_element()
-                } else {
-                    chrome_icon(ChromeIcon::Unlink, TOOLBAR_MENU_ICON, palette.icon)
+    #[test]
+    fn display_label_cow_matches_display_label_and_borrows_reference() {
+        let cases = [
+            (
+                LinkPopupTarget::Link {
+                    block_id: "b1".into(),
+                    start_utf16: 0,
+                    end_utf16: 4,
+                    url: "https://www.affine.pro/docs/".into(),
                 },
                 false,
-                MenuActionVariant::Destructive,
-                interactive,
-                OverlayEvent::LinkPopupAction(LinkPopupAction::Unlink),
-                palette,
-                cx,
-            ));
-            submenu_panel = Some(panel.into_any_element());
-        }
-        let submenu_rect = popup
-            .submenu_rect
-            .map(|rect| OverlayScene::rect_to_window(rect, scene.pane_origin));
-        let available =
-            (placed_rect.w - 2.0 * (TOOLBAR_CHROME_PX + TOOLBAR_CHROME_BORDER)).max(1.0);
-        let strip = self.scroll_toolbar(
-            "link",
-            (available, TOOLBAR_CHROME_HEIGHT),
-            content_width,
-            scene.direction.is_rtl(),
-            append_toolbar_groups(
-                div().flex().items_center().gap(px(group_gap)),
-                groups,
-                palette,
             ),
-            cx,
-        );
-        let mut root = toolbar_chrome_container(
-            "link-popup",
-            placed_rect,
-            progress,
-            interactive,
-            ui::snap_id!("overlay.link_popup"),
-            palette,
-        )
-        .child(link_bar_measure)
-        .when_some(split_probe, |el, probe| el.child(probe))
-        .child(strip);
-        if interactive {
-            root = root.on_mouse_down_out(cx.listener(
-                move |view, ev: &MouseDownEvent, window, cx| {
-                    let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
-                    if submenu_rect.is_some_and(|r| r.contains(x, y)) {
-                        return;
-                    }
-                    view.dispatch_overlay(OverlayEvent::CloseLinkPopup, window, cx);
+            (
+                LinkPopupTarget::Link {
+                    block_id: "b2".into(),
+                    start_utf16: 1,
+                    end_utf16: 8,
+                    url: "http://example.com".into(),
                 },
-            ));
+                false,
+            ),
+            (
+                LinkPopupTarget::Reference {
+                    block_id: "b3".into(),
+                    utf16_offset: 0,
+                    page_id: "p1".into(),
+                    title: "Design Spec".into(),
+                    can_convert: true,
+                    can_embed: true,
+                },
+                true,
+            ),
+            (
+                LinkPopupTarget::Reference {
+                    block_id: "b4".into(),
+                    utf16_offset: 2,
+                    page_id: "p2".into(),
+                    title: String::new(),
+                    can_convert: false,
+                    can_embed: false,
+                },
+                true,
+            ),
+        ];
+
+        for (target, expect_borrowed) in cases {
+            let expected = target.display_label();
+            let cow = target.display_label_cow();
+            assert_eq!(cow.as_ref(), expected);
+            assert_eq!(matches!(cow, Cow::Borrowed(_)), expect_borrowed);
         }
-        let mut out = vec![root.into_any_element()];
-        out.extend(submenu_panel);
-        out
     }
 }
