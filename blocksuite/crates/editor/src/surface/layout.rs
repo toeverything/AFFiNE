@@ -179,15 +179,15 @@ fn build_ordered_indices(
     elements: &[SurfaceElement],
     collapsed_hidden: &BTreeSet<String>,
 ) -> Rc<[usize]> {
-    let mut ordered: Vec<(usize, &SurfaceElement)> = elements
+    let ordered: Vec<(usize, &SurfaceElement)> = elements
         .iter()
         .enumerate()
         .filter(|(_, e)| !e.hidden && !collapsed_hidden.contains(&e.id))
         .collect();
     if let Some(root) = doc_root {
-        let layers = crate::edgeless::Layers::from_root(root);
-        ordered.sort_by(|(_, a), (_, b)| layers.cmp_ids(&a.id, &b.id));
-        ordered.into_iter().map(|(idx, _)| idx).collect()
+        crate::edgeless::Layers::from_root(root)
+            .sort_by_id(ordered.into_iter().map(|(idx, e)| (e.id.as_str(), idx)))
+            .into()
     } else {
         let index_by_ptr: HashMap<usize, usize> = ordered
             .iter()
