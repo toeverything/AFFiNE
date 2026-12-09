@@ -1,4 +1,8 @@
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::{Rc, Weak},
+};
 
 use ui::{
     AnyElement, Hsla, ShapedLine, SharedString, TextAlign, Window, canvas, div, point, prelude::*,
@@ -57,35 +61,45 @@ impl FlowLayout {
         palette: &Palette,
         window: &Window,
     ) -> Vec<PresenceMark> {
-        let text_blocks: Vec<(usize, &FlowBlock, &FlowText)> = self
-            .blocks
+        if !presences
             .iter()
-            .enumerate()
-            .filter_map(|(index, block)| block.body.text.as_ref().map(|text| (index, block, text)))
-            .collect();
-        let find = |block_id: &str| {
-            text_blocks
-                .iter()
-                .position(|(_, block, _)| block.block_id == block_id)
-        };
-
+            .any(|presence| presence.selection.is_some())
+        {
+            return Vec::new();
+        }
         let mut marks = Vec::new();
         for presence in presences {
             let Some(selection) = &presence.selection else {
                 continue;
             };
-            let Some(from_index) = find(&selection.from.block_id) else {
+            // One pass finds the first text block of each end. The `to` end counts only
+            // after the `from` end. Otherwise the selection stays in one block.
+            let to_id = selection.to.as_ref().map(|to| to.block_id.as_str());
+            let mut from = None;
+            let mut to_first = None;
+            for (index, block) in self.blocks.iter().enumerate() {
+                let Some(text) = &block.body.text else {
+                    continue;
+                };
+                if from.is_none() && block.block_id == selection.from.block_id {
+                    from = Some((index, block, text));
+                }
+                if to_first.is_none() && to_id == Some(block.block_id.as_str()) {
+                    to_first = Some((index, block, text));
+                }
+                if from.is_some() && (to_id.is_none() || to_first.is_some()) {
+                    break;
+                }
+            }
+            let Some((from_index, from_block, from_text)) = from else {
                 continue;
             };
-            let to_index = selection
-                .to
-                .as_ref()
-                .and_then(|to| find(&to.block_id))
-                .filter(|to_index| *to_index > from_index);
+            let to_end = to_first
+                .filter(|(to_index, _, _)| *to_index > from_index)
+                .zip(selection.to.as_ref());
 
             let mut highlights = Vec::new();
-            let mut cover = |position: usize, start: usize, end: usize| {
-                let (_, block, text) = text_blocks[position];
+            let mut cover = |block: &FlowBlock, text: &FlowText, start: usize, end: usize| {
                 let scrollable_code = block.body.code_scroll.is_some();
                 for (line, x0, x1) in text.layout.selection_spans(start, end) {
                     let left = (block.x + text.x + x0).floor();
@@ -107,24 +121,29 @@ impl FlowLayout {
                 }
             };
             let from_end = selection.from.index.saturating_add(selection.from.length);
-            cover(from_index, selection.from.index, from_end);
-            if let (Some(to_index), Some(to)) = (to_index, &selection.to) {
-                for between in from_index + 1..to_index {
-                    cover(between, 0, usize::MAX);
+            cover(from_block, from_text, selection.from.index, from_end);
+            if let Some(((to_index, to_block, to_text), to)) = to_end {
+                for block in self.blocks.iter().take(to_index).skip(from_index + 1) {
+                    if let Some(text) = &block.body.text {
+                        cover(block, text, 0, usize::MAX);
+                    }
                 }
-                cover(to_index, to.index, to.index.saturating_add(to.length));
+                cover(
+                    to_block,
+                    to_text,
+                    to.index,
+                    to.index.saturating_add(to.length),
+                );
             }
 
             // The caret sits at the focus end of the selection.
-            let (caret_position, caret_offset) = if selection.reverse {
-                (from_index, selection.from.index)
-            } else {
-                match (to_index, &selection.to) {
-                    (Some(to_index), Some(to)) => (to_index, to.index.saturating_add(to.length)),
-                    _ => (from_index, from_end),
+            let (block, text, caret_offset) = match to_end {
+                Some(((_, to_block, to_text), to)) if !selection.reverse => {
+                    (to_block, to_text, to.index.saturating_add(to.length))
                 }
+                _ if selection.reverse => (from_block, from_text, selection.from.index),
+                _ => (from_block, from_text, from_end),
             };
-            let (_, block, text) = text_blocks[caret_position];
             let (caret_x, caret_line) = text.layout.caret(caret_offset);
             let line_height = text.layout.line_height();
             let raw_caret_x = (block.x + text.x + caret_x - 1.0).round();
@@ -216,15 +235,8 @@ pub fn page_elements(
     paint: &PagePaint,
 ) -> Vec<AnyElement> {
     let mut elements = Vec::new();
-    let viewport_bottom = viewport.scroll_y + viewport.height;
-    for block in &layout.blocks {
+    for block in visible_blocks(layout, &viewport) {
         let rect = block.rect();
-        if rect.y >= viewport_bottom {
-            break;
-        }
-        if rect.bottom() <= viewport.scroll_y {
-            continue;
-        }
         let body = block.body.clone();
         let mut state = paint
             .blocks
@@ -266,26 +278,9 @@ pub fn page_elements(
     // Presence paints after every block so name tags stay above neighbouring text. Marks
     // in a sideways-scrolled code block follow its lines and stay inside its code area;
     // each highlight span uses its own block's horizontal scroll before clamping.
-    let code_blocks: HashMap<&str, ScrolledCode> = layout
-        .blocks
-        .iter()
-        .filter_map(|block| {
-            let code = block.body.code_scroll?;
-            let scroll_x = paint
-                .blocks
-                .get(&block.block_id)
-                .map_or(0.0, |state| state.code_scroll_x)
-                .clamp(0.0, code.max_x);
-            Some((
-                block.block_id.as_str(),
-                ScrolledCode {
-                    block: block.rect(),
-                    area: code.area.translated(block.x, block.y),
-                    scroll_x,
-                },
-            ))
-        })
-        .collect();
+    // The lookup reads only the code blocks that the marks touch. Thus Select All keeps
+    // the cost linear in the block count.
+    let code_blocks = marked_code_blocks(layout, &marks, paint);
     for mut mark in marks {
         let mut resolved_highlights = Vec::with_capacity(mark.highlights.len());
         for (block_id, rect) in &mark.highlights {
@@ -407,11 +402,179 @@ pub fn page_elements(
     elements
 }
 
+/// Layouts with fewer blocks scan from the first block: an index costs more than it saves.
+const CULL_INDEX_MIN_BLOCKS: usize = 64;
+/// Layouts that keep an index at one time: split panes, synced documents and probes.
+const CULL_INDEX_SLOTS: usize = 4;
+
+/// The running maximum of the block bottoms of one layout, in block order. A viewport
+/// scan starts at the first block whose running maximum is below the viewport top. All
+/// blocks before that block end above the viewport.
+struct CullIndex {
+    /// The layout of the index. While this reference lives, no new value gets the address
+    /// of the layout, and `Rc::get_mut` cannot change the layout.
+    owner: Weak<FlowLayout>,
+    len: usize,
+    used: u64,
+    /// Empty when a block box is not finite or a block starts above the block before it.
+    /// Then each scan starts at the first block.
+    prefix_bottom: Vec<f32>,
+}
+
+impl CullIndex {
+    fn build(layout: &Rc<FlowLayout>, used: u64) -> Self {
+        let mut prefix_bottom = Vec::with_capacity(layout.blocks.len());
+        let mut max_bottom = f32::NEG_INFINITY;
+        let mut previous_y = f32::NEG_INFINITY;
+        for block in &layout.blocks {
+            let rect = block.rect();
+            let bottom = rect.bottom();
+            if !(rect.y.is_finite() && rect.h.is_finite() && bottom.is_finite())
+                || rect.y < previous_y
+            {
+                prefix_bottom = Vec::new();
+                break;
+            }
+            previous_y = rect.y;
+            max_bottom = max_bottom.max(bottom);
+            prefix_bottom.push(max_bottom);
+        }
+        Self {
+            owner: Rc::downgrade(layout),
+            len: layout.blocks.len(),
+            used,
+            prefix_bottom,
+        }
+    }
+
+    fn owns(&self, layout: &Rc<FlowLayout>) -> bool {
+        self.owner.strong_count() > 0
+            && std::ptr::eq(self.owner.as_ptr(), Rc::as_ptr(layout))
+            && self.len == layout.blocks.len()
+    }
+
+    fn first_candidate(&self, scroll_y: f32) -> usize {
+        self.prefix_bottom
+            .partition_point(|&bottom| bottom <= scroll_y)
+    }
+}
+
+thread_local! {
+    static CULL_INDEXES: RefCell<(u64, Vec<CullIndex>)> = const { RefCell::new((0, Vec::new())) };
+}
+
+/// The index of the first block that can intersect `viewport`. Each block before it ends
+/// at or above the viewport top, and the block tops do not go back up.
+fn first_candidate(layout: &Rc<FlowLayout>, viewport: &PageViewport) -> usize {
+    if layout.blocks.len() < CULL_INDEX_MIN_BLOCKS
+        || !viewport.scroll_y.is_finite()
+        || !viewport.height.is_finite()
+    {
+        return 0;
+    }
+    CULL_INDEXES.with_borrow_mut(|(clock, indexes)| {
+        *clock += 1;
+        if let Some(index) = indexes.iter_mut().find(|index| index.owns(layout)) {
+            index.used = *clock;
+            return index.first_candidate(viewport.scroll_y);
+        }
+        let built = CullIndex::build(layout, *clock);
+        let start = built.first_candidate(viewport.scroll_y);
+        if indexes.len() < CULL_INDEX_SLOTS {
+            indexes.push(built);
+        } else if let Some(slot) = indexes
+            .iter_mut()
+            .min_by_key(|index| (index.owner.strong_count() > 0, index.used))
+        {
+            // A slot of a dropped layout goes first, then the least recently used one.
+            *slot = built;
+        }
+        start
+    })
+}
+
+/// The blocks that intersect `viewport`, in layout order. The result is equal to a scan
+/// from the first block that stops at the first block below the viewport.
+fn visible_blocks<'a>(
+    layout: &'a Rc<FlowLayout>,
+    viewport: &PageViewport,
+) -> impl Iterator<Item = &'a FlowBlock> {
+    let scroll_y = viewport.scroll_y;
+    let viewport_bottom = scroll_y + viewport.height;
+    layout
+        .blocks
+        .iter()
+        .skip(first_candidate(layout, viewport))
+        .take_while(move |block| {
+            let below = block.y >= viewport_bottom;
+            !below
+        })
+        .filter(move |block| {
+            let above = block.rect().bottom() <= scroll_y;
+            !above
+        })
+}
+
+/// The code blocks that `marks` touch, with their horizontal scroll in `paint`.
+fn marked_code_blocks<'a>(
+    layout: &'a FlowLayout,
+    marks: &[PresenceMark],
+    paint: &PagePaint,
+) -> HashMap<&'a str, ScrolledCode> {
+    let scrolled = |block: &'a FlowBlock| {
+        let code = block.body.code_scroll?;
+        let scroll_x = paint
+            .blocks
+            .get(&block.block_id)
+            .map_or(0.0, |state| state.code_scroll_x)
+            .clamp(0.0, code.max_x);
+        Some((
+            block.block_id.as_str(),
+            ScrolledCode {
+                block: block.rect(),
+                area: code.area.translated(block.x, block.y),
+                scroll_x,
+            },
+        ))
+    };
+    let mut ids = marks.iter().flat_map(|mark| {
+        mark.highlights
+            .iter()
+            .map(|(block_id, _)| block_id.as_str())
+            .chain([mark.caret_block_id.as_str()])
+    });
+    let Some(first) = ids.next() else {
+        return HashMap::new();
+    };
+    if ids.clone().all(|block_id| block_id == first) {
+        // With equal block IDs, the last code block wins, as in a map of all code blocks.
+        return layout
+            .blocks
+            .iter()
+            .rev()
+            .find(|block| block.body.code_scroll.is_some() && block.block_id == first)
+            .and_then(scrolled)
+            .into_iter()
+            .collect();
+    }
+    let wanted: HashSet<&str> = ids.chain([first]).collect();
+    layout
+        .blocks
+        .iter()
+        .filter(|block| {
+            block.body.code_scroll.is_some() && wanted.contains(block.block_id.as_str())
+        })
+        .filter_map(scrolled)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use ui::{Application, HeadlessPlatform, WindowOptions};
 
     use crate::theme::{PlaygroundTheme, register_bundled_fonts};
+
+    use blocksuite_playground_doc::read::{BlockContent, BlockNode};
 
     use super::layout::tests::{large_page, layout_page};
     use super::*;
@@ -575,5 +738,444 @@ mod tests {
             page_elements(&layout, marks(), viewport, &scrolled_paint).len(),
             empty,
         );
+    }
+
+    /// The scan that `visible_blocks` replaces: from the first block, up to the first
+    /// block below the viewport.
+    fn linear_scan(layout: &FlowLayout, viewport: &PageViewport) -> Vec<String> {
+        let viewport_bottom = viewport.scroll_y + viewport.height;
+        let mut ids = Vec::new();
+        for block in &layout.blocks {
+            let rect = block.rect();
+            if rect.y >= viewport_bottom {
+                break;
+            }
+            if rect.bottom() <= viewport.scroll_y {
+                continue;
+            }
+            ids.push(block.block_id.clone());
+        }
+        ids
+    }
+
+    fn boxes_layout(boxes: &[(f32, f32)]) -> Rc<FlowLayout> {
+        let blocks = boxes
+            .iter()
+            .enumerate()
+            .map(|(index, &(y, h))| FlowBlock {
+                block_id: format!("b{index}"),
+                is_title_block: false,
+                x: 0.0,
+                y,
+                has_gutter_chevron: false,
+                body: Rc::new(BlockBody {
+                    kind: FlowKind::Divider,
+                    width: 100.0,
+                    height: h,
+                    margin_top: 0.0,
+                    margin_bottom: 0.0,
+                    plain: String::new(),
+                    text: None,
+                    prefix: None,
+                    code_scroll: None,
+                    pdf_controls: None,
+                    table_cells: Vec::new(),
+                    caption_slot: None,
+                    prims: Vec::new(),
+                }),
+            })
+            .collect();
+        Rc::new(FlowLayout {
+            blocks,
+            width: 100.0,
+            height: 0.0,
+            direction: ui::Direction::Ltr,
+            stats: FlowStats::default(),
+        })
+    }
+
+    fn rows(count: usize, row: f32) -> Vec<(f32, f32)> {
+        (0..count).map(|index| (index as f32 * row, row)).collect()
+    }
+
+    fn assert_matches_linear_scan(name: &str, layout: &Rc<FlowLayout>) {
+        let end = layout
+            .blocks
+            .last()
+            .map_or(0.0, |block| block.rect().bottom());
+        let middle = layout
+            .blocks
+            .get(layout.blocks.len() / 2)
+            .map_or(0.0, |block| block.y);
+        let tops = [
+            f32::NEG_INFINITY,
+            -1.0e4,
+            -5000.0,
+            -0.5,
+            0.0,
+            1.0,
+            23.9,
+            24.0,
+            12_600.0,
+            13_199.0,
+            middle,
+            middle + 0.5,
+            end - 100.0,
+            end,
+            end + 1.0,
+            f32::INFINITY,
+            f32::NAN,
+        ];
+        let heights = [0.0, 1.0, 100.0, 800.0, -50.0, f32::INFINITY, f32::NAN];
+        for scroll_y in tops {
+            for height in heights {
+                let viewport = PageViewport {
+                    column_x: 0.0,
+                    height,
+                    scroll_y,
+                };
+                let culled: Vec<_> = visible_blocks(layout, &viewport)
+                    .map(|block| block.block_id.clone())
+                    .collect();
+                assert_eq!(
+                    culled,
+                    linear_scan(layout, &viewport),
+                    "{name} {viewport:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn visible_blocks_match_linear_scan_for_odd_boxes_and_index_eviction() {
+        let wrapped = {
+            // A tall parent box over the short boxes of its children.
+            let mut boxes = rows(1000, 24.0);
+            boxes[500].1 = 24.0 * 50.0;
+            boxes
+        };
+        let folded = rows(1000, 24.0)
+            .into_iter()
+            .enumerate()
+            .map(|(index, (y, h))| (y, if index % 3 == 0 { 0.0 } else { h }))
+            .collect::<Vec<_>>();
+        let negative = rows(1000, 24.0)
+            .into_iter()
+            .enumerate()
+            .map(|(index, (y, h))| (y - 5000.0, if index % 7 == 0 { -10.0 } else { h }))
+            .collect::<Vec<_>>();
+        let unordered = {
+            let mut boxes = rows(1000, 24.0);
+            boxes.swap(600, 601);
+            boxes
+        };
+        let not_finite = {
+            let mut boxes = rows(1000, 24.0);
+            boxes[700].0 = f32::NAN;
+            boxes[10].1 = f32::INFINITY;
+            boxes
+        };
+        let cases: [(&str, Vec<(f32, f32)>, bool); 8] = [
+            ("short", rows(10, 24.0), false),
+            (
+                "below_threshold",
+                rows(CULL_INDEX_MIN_BLOCKS - 1, 24.0),
+                false,
+            ),
+            ("rows", rows(10_000, 24.0), true),
+            ("wrapped", wrapped, true),
+            ("folded", folded, true),
+            ("negative", negative, true),
+            ("unordered", unordered, false),
+            ("not_finite", not_finite, false),
+        ];
+        for (name, boxes, indexed) in cases {
+            let layout = boxes_layout(&boxes);
+            assert_matches_linear_scan(name, &layout);
+            let built = CULL_INDEXES.with_borrow(|(_, indexes)| {
+                indexes
+                    .iter()
+                    .find(|index| index.owns(&layout))
+                    .map(|index| !index.prefix_bottom.is_empty())
+            });
+            let expected = (layout.blocks.len() >= CULL_INDEX_MIN_BLOCKS).then_some(indexed);
+            assert_eq!(built, expected, "{name}");
+        }
+
+        // Five live layouts share four slots. A dropped layout gives its slot first. A
+        // new layout at a reused address gets its own index.
+        let mut layouts: Vec<_> = (0..5)
+            .map(|shift| {
+                let boxes: Vec<_> = rows(2000, 24.0)
+                    .into_iter()
+                    .map(|(y, h)| (y + shift as f32 * 7.0, h + shift as f32))
+                    .collect();
+                boxes_layout(&boxes)
+            })
+            .collect();
+        for round in 0..3 {
+            for (slot, layout) in layouts.iter().enumerate() {
+                assert_matches_linear_scan(&format!("round {round} layout {slot}"), layout);
+            }
+        }
+        for slot in 0..layouts.len() {
+            layouts[slot] = boxes_layout(&rows(2000, 48.0 + slot as f32));
+            assert_matches_linear_scan(&format!("rebuilt {slot}"), &layouts[slot]);
+        }
+        for size in [2000, 2000, 1999] {
+            drop(layouts.pop());
+            let layout = boxes_layout(&rows(size, 30.0));
+            assert_matches_linear_scan(&format!("reused {size}"), &layout);
+            layouts.push(layout);
+        }
+        CULL_INDEXES.with_borrow(|(_, indexes)| {
+            assert!(indexes.len() <= CULL_INDEX_SLOTS);
+            assert!(
+                indexes
+                    .iter()
+                    .all(|index| index.prefix_bottom.len() <= index.len)
+            );
+        });
+    }
+
+    type MarkGeometry = (Vec<(String, FlowRect)>, String, FlowRect);
+
+    /// The resolution that `presence_marks` replaces: through a list of the text blocks.
+    fn text_block_scan(layout: &FlowLayout, presences: &[RemotePresence]) -> Vec<MarkGeometry> {
+        let text_blocks: Vec<(&FlowBlock, &FlowText)> = layout
+            .blocks
+            .iter()
+            .filter_map(|block| block.body.text.as_ref().map(|text| (block, text)))
+            .collect();
+        let find = |block_id: &str| {
+            text_blocks
+                .iter()
+                .position(|(block, _)| block.block_id == block_id)
+        };
+        let mut marks = Vec::new();
+        for presence in presences {
+            let Some(selection) = &presence.selection else {
+                continue;
+            };
+            let Some(from_index) = find(&selection.from.block_id) else {
+                continue;
+            };
+            let to_index = selection
+                .to
+                .as_ref()
+                .and_then(|to| find(&to.block_id))
+                .filter(|to_index| *to_index > from_index);
+            let mut highlights = Vec::new();
+            let mut cover = |position: usize, start: usize, end: usize| {
+                let (block, text) = text_blocks[position];
+                for (line, x0, x1) in text.layout.selection_spans(start, end) {
+                    let left = (block.x + text.x + x0).floor();
+                    let raw_right = (block.x + text.x + x1).ceil();
+                    let right = if block.body.code_scroll.is_some() {
+                        raw_right
+                    } else {
+                        raw_right.min(layout.width)
+                    };
+                    highlights.push((
+                        block.block_id.clone(),
+                        FlowRect::new(
+                            left,
+                            block.y + text.y + line as f32 * text.layout.line_height(),
+                            (right - left).max(0.0),
+                            text.layout.line_height(),
+                        ),
+                    ));
+                }
+            };
+            let from_end = selection.from.index.saturating_add(selection.from.length);
+            cover(from_index, selection.from.index, from_end);
+            if let (Some(to_index), Some(to)) = (to_index, &selection.to) {
+                for between in from_index + 1..to_index {
+                    cover(between, 0, usize::MAX);
+                }
+                cover(to_index, to.index, to.index.saturating_add(to.length));
+            }
+            let (caret_position, caret_offset) = if selection.reverse {
+                (from_index, selection.from.index)
+            } else {
+                match (to_index, &selection.to) {
+                    (Some(to_index), Some(to)) => (to_index, to.index.saturating_add(to.length)),
+                    _ => (from_index, from_end),
+                }
+            };
+            let (block, text) = text_blocks[caret_position];
+            let (caret_x, caret_line) = text.layout.caret(caret_offset);
+            let raw_caret_x = (block.x + text.x + caret_x - 1.0).round();
+            let caret = FlowRect::new(
+                if block.body.code_scroll.is_some() {
+                    raw_caret_x
+                } else {
+                    raw_caret_x.clamp(0.0, (layout.width - 2.0).max(0.0))
+                },
+                block.y + text.y + caret_line as f32 * text.layout.line_height(),
+                2.0,
+                text.layout.line_height(),
+            );
+            marks.push((highlights, block.block_id.clone(), caret));
+        }
+        marks
+    }
+
+    fn presence(client_id: u64, from: &str, to: Option<&str>, reverse: bool) -> RemotePresence {
+        let point = |block_id: &str, index: usize| RemotePoint {
+            block_id: block_id.into(),
+            index,
+            length: 1,
+        };
+        RemotePresence {
+            client_id,
+            name: format!("Peer {client_id}"),
+            color: PlaygroundTheme::Light.palette().text_primary,
+            selection: Some(RemoteSelection {
+                from: point(from, 0),
+                to: to.map(|to| point(to, 0)),
+                reverse,
+            }),
+        }
+    }
+
+    #[test]
+    fn presence_marks_and_marked_code_blocks_match_text_block_scan() {
+        let platform = HeadlessPlatform::new(800, 600, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|cx| {
+            register_bundled_fonts(cx).unwrap();
+        });
+        app.update(|cx| {
+            let handle = cx
+                .open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+                .unwrap();
+            handle
+                .update(cx, |_, window, _| {
+                    let mut page = large_page();
+                    let note = &mut page.root.as_mut().unwrap().children[0];
+                    note.children.insert(
+                        12,
+                        BlockNode {
+                            id: "divider".into(),
+                            flavour: "affine:divider".into(),
+                            version: Some(1),
+                            content: BlockContent::Divider,
+                            props: Default::default(),
+                            children: vec![],
+                        },
+                    );
+                    let mut flow = BlockFlow::new();
+                    let layout = layout_page(&mut flow, &page, window, None);
+                    assert!(layout.block("divider").unwrap().body.text.is_none());
+                    assert!(layout.block("code").unwrap().body.code_scroll.is_some());
+                    let palette = PlaygroundTheme::Light.palette();
+                    let geometry = |marks: &[PresenceMark]| -> Vec<MarkGeometry> {
+                        marks
+                            .iter()
+                            .map(|mark| {
+                                (
+                                    mark.highlights.clone(),
+                                    mark.caret_block_id.clone(),
+                                    mark.caret,
+                                )
+                            })
+                            .collect()
+                    };
+
+                    let mut idle = presence(9, "p10", None, false);
+                    idle.selection = None;
+                    for presences in [vec![], vec![idle.clone(), idle]] {
+                        assert!(
+                            layout
+                                .presence_marks(&presences, &palette, window)
+                                .is_empty()
+                        );
+                    }
+
+                    let ends: [(&str, Option<&str>); 11] = [
+                        ("p10", None),
+                        ("p10", Some("p20")),
+                        ("p20", Some("p10")),
+                        ("p10", Some("p10")),
+                        ("p10", Some("missing")),
+                        ("missing", Some("p10")),
+                        ("divider", Some("p20")),
+                        ("p10", Some("divider")),
+                        ("p3", Some("callout-tail")),
+                        ("p0", Some("code")),
+                        ("code", None),
+                    ];
+                    let mut all = Vec::new();
+                    for (index, (from, to)) in ends.into_iter().enumerate() {
+                        for reverse in [false, true] {
+                            let one = [presence(index as u64, from, to, reverse)];
+                            let marks = layout.presence_marks(&one, &palette, window);
+                            let expected = text_block_scan(&layout, &one);
+                            assert_eq!(geometry(&marks), expected, "{from} {to:?} {reverse}");
+                            all.extend(one);
+                        }
+                    }
+                    let marks = layout.presence_marks(&all, &palette, window);
+                    assert_eq!(geometry(&marks), text_block_scan(&layout, &all));
+
+                    // The code blocks the marks touch, as a map of all code blocks has them.
+                    let mut paint = PagePaint::default();
+                    paint.blocks.insert(
+                        "code".into(),
+                        BlockPaint {
+                            code_scroll_x: 30.0,
+                            ..Default::default()
+                        },
+                    );
+                    let all_code: HashMap<&str, ScrolledCode> = layout
+                        .blocks
+                        .iter()
+                        .filter_map(|block| {
+                            let scroll_x = paint
+                                .blocks
+                                .get(&block.block_id)
+                                .map_or(0.0, |state| state.code_scroll_x);
+                            let code = block.body.code_scroll?;
+                            Some((
+                                block.block_id.as_str(),
+                                ScrolledCode {
+                                    block: block.rect(),
+                                    area: code.area.translated(block.x, block.y),
+                                    scroll_x: scroll_x.clamp(0.0, code.max_x),
+                                },
+                            ))
+                        })
+                        .collect();
+                    for (name, presences) in [
+                        ("none", vec![]),
+                        ("code only", vec![presence(1, "code", None, false)]),
+                        ("text only", vec![presence(1, "p10", None, false)]),
+                        ("across code", vec![presence(1, "p0", Some("code"), false)]),
+                        ("all marks", all.clone()),
+                    ] {
+                        let marks = layout.presence_marks(&presences, &palette, window);
+                        let touched: HashSet<&str> = marks
+                            .iter()
+                            .flat_map(|mark| {
+                                mark.highlights
+                                    .iter()
+                                    .map(|(block_id, _)| block_id.as_str())
+                                    .chain([mark.caret_block_id.as_str()])
+                            })
+                            .collect();
+                        let expected: HashMap<_, _> = all_code
+                            .iter()
+                            .filter(|(block_id, _)| touched.contains(*block_id))
+                            .map(|(block_id, code)| (*block_id, *code))
+                            .collect();
+                        assert_eq!(
+                            marked_code_blocks(&layout, &marks, &paint),
+                            expected,
+                            "{name}"
+                        );
+                    }
+                })
+                .unwrap();
+        });
     }
 }
