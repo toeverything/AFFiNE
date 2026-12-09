@@ -5,7 +5,7 @@
 //! and `affine:database` row derivation (`DatabaseData::rows`) always run across live
 //! assembled children so cross-block invariants never drift.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde_json::Value as JsonValue;
 use y_octo::{Any, PathSegment, SessionCommit, SessionReadValue, TypeIdentity, TypeTarget};
@@ -21,6 +21,17 @@ use super::{
     SnapshotReader, SurfaceElement, any_as_f64,
 };
 
+#[derive(Default)]
+struct SurfaceElementDirtyPatch {
+    dirty_ids: BTreeSet<String>,
+    membership_changed: bool,
+}
+
+struct CachedSurfaceElements {
+    value_map_id: TypeIdentity,
+    order: Vec<String>,
+}
+
 struct CachedLeafBlock {
     flavour: String,
     version: Option<i64>,
@@ -28,7 +39,7 @@ struct CachedLeafBlock {
     sys_created_at: Option<i64>,
     props: BTreeMap<String, JsonValue>,
     content: BlockContent,
-    surface_order: Option<Vec<String>>,
+    surface: Option<CachedSurfaceElements>,
 }
 
 /// Per-session L2 leaf cache for [`PageDocSession::read_page_snapshot`].
@@ -39,6 +50,7 @@ pub(crate) struct SnapshotReadCache {
     initialized: bool,
     leaves: BTreeMap<String, CachedLeafBlock>,
     dirty_blocks: BTreeSet<String>,
+    dirty_surface_elements: BTreeMap<String, SurfaceElementDirtyPatch>,
     surface_ids: BTreeSet<String>,
 }
 
@@ -51,6 +63,7 @@ impl SnapshotReadCache {
         self.initialized = false;
         self.leaves.clear();
         self.dirty_blocks.clear();
+        self.dirty_surface_elements.clear();
         self.surface_ids.clear();
     }
 
@@ -60,49 +73,68 @@ impl SnapshotReadCache {
         }
         self.leaves.remove(block_id);
         self.surface_ids.remove(block_id);
+        self.dirty_surface_elements.remove(block_id);
         self.dirty_blocks.insert(block_id.to_owned());
     }
 
-    /// Evict blocks touched by `commits`. Fails closed (full clear) on any non-`blocks`
-    /// root, missing path, indexed root segment, or empty change summary.
+    fn mark_surface_dirty(&mut self, sid: &str, el_ids: &[String], membership_changed: bool) {
+        if self.dirty_blocks.contains(sid)
+            || !self.leaves.get(sid).is_some_and(|l| l.surface.is_some())
+        {
+            return self.mark_dirty(sid);
+        }
+        let patch = self
+            .dirty_surface_elements
+            .entry(sid.to_owned())
+            .or_default();
+        patch.membership_changed |= membership_changed;
+        patch.dirty_ids.extend(el_ids.iter().cloned());
+    }
+
+    /// Evict blocks or surface elements touched by `commits`. Fails closed (full clear) on
+    /// any non-`blocks` root, missing path, indexed root segment, or empty change summary.
     pub(crate) fn invalidate_commits(&mut self, commits: &[SessionCommit<SelectionSnapshot>]) {
         if !self.initialized {
             return;
         }
         for commit in commits {
             if commit.changed.is_empty() {
-                self.clear();
-                return;
+                return self.clear();
             }
             for change in &commit.changed {
-                let Some(path) = &change.path else {
-                    self.clear();
-                    return;
+                let Some(path) = change.path.as_ref().filter(|p| p.root == "blocks") else {
+                    return self.clear();
                 };
-                if path.root != "blocks" {
-                    self.clear();
-                    return;
-                }
-                match path.segments.first() {
-                    None => {
-                        if change.keys.is_empty() {
-                            self.clear();
-                            return;
-                        }
-                        for block_id in &change.keys {
-                            self.mark_dirty(block_id);
-                        }
+                use PathSegment::{Index, Key};
+                match path.segments.as_slice() {
+                    [] if change.keys.is_empty() => return self.clear(),
+                    [] => change.keys.iter().for_each(|id| self.mark_dirty(id)),
+                    [Index(_), ..] => return self.clear(),
+                    [Key(sid), Key(pe), Key(val), Key(el_id), ..]
+                        if pe == "prop:elements" && val == "value" =>
+                    {
+                        // Depth >= 4: mark the element dirty even when `keys` is empty (Y.Text)
+                        // or a deeper segment is `Index` (nested Y.Array).
+                        self.mark_surface_dirty(sid, std::slice::from_ref(el_id), false);
                     }
-                    Some(PathSegment::Key(block_id)) => {
-                        self.mark_dirty(block_id);
+                    [Key(sid), Key(pe), Key(val)]
+                        if pe == "prop:elements" && val == "value" && !change.keys.is_empty() =>
+                    {
+                        self.mark_surface_dirty(sid, &change.keys, true);
                     }
-                    Some(PathSegment::Index(_)) => {
-                        self.clear();
-                        return;
-                    }
+                    [Key(block_id), ..] => self.mark_dirty(block_id),
                 }
             }
         }
+    }
+
+    fn store_leaf(&mut self, block_id: String, leaf: CachedLeafBlock) {
+        if leaf.flavour == "affine:surface" {
+            self.surface_ids.insert(block_id.clone());
+        } else {
+            self.surface_ids.remove(&block_id);
+        }
+        self.leaves.insert(block_id, leaf);
     }
 }
 
@@ -114,118 +146,98 @@ impl PageDocSession {
         if self.tx_depth() > 0 {
             return self.read_page_snapshot_uncached();
         }
-
         let mut cache = self.snapshot_cache_mut();
+        if let Err(err) = self.refresh_snapshot_cache(&mut cache) {
+            cache.clear();
+            return Err(err);
+        }
+        Ok(assemble_snapshot(self, &cache.leaves))
+    }
+
+    fn refresh_snapshot_cache(&self, cache: &mut SnapshotReadCache) -> DocResult {
         if !cache.initialized {
-            cache.leaves.clear();
-            cache.dirty_blocks.clear();
-            cache.surface_ids.clear();
-            for (block_id, value) in self.inner().read_map(self.blocks_target())? {
-                let SessionReadValue::Map(identity) = value else {
-                    continue;
-                };
-                let leaf = decode_leaf_block(self, &block_id, identity)?;
-                if leaf.flavour == "affine:surface" {
-                    cache.surface_ids.insert(block_id.clone());
+            cache.clear();
+            for (id, value) in self.inner().read_map(self.blocks_target())? {
+                if let SessionReadValue::Map(ident) = value {
+                    let leaf = decode_leaf_block(self, &id, ident)?;
+                    cache.store_leaf(id, leaf);
                 }
-                cache.leaves.insert(block_id, leaf);
             }
             cache.initialized = true;
-        } else {
-            // Re-decode any surface block whose canvas tie-break order changed out of band.
-            let drifted_surfaces: Vec<String> = cache
-                .surface_ids
-                .iter()
-                .filter(|sid| {
-                    cache
-                        .leaves
-                        .get(*sid)
-                        .and_then(|leaf| leaf.surface_order.as_deref())
-                        .is_some_and(|expected| !self.surface_element_order_matches(sid, expected))
-                })
-                .cloned()
-                .collect();
-            for sid in drifted_surfaces {
+            return Ok(());
+        }
+        for (sid, patch) in std::mem::take(&mut cache.dirty_surface_elements) {
+            let patched = cache.dirty_blocks.contains(&sid)
+                || cache
+                    .leaves
+                    .get_mut(&sid)
+                    .map(|l| patch_surface_leaf(self, &sid, l, &patch))
+                    .transpose()?
+                    .unwrap_or(false);
+            if !patched {
                 cache.mark_dirty(&sid);
             }
-
-            if !cache.dirty_blocks.is_empty() {
-                let dirty = std::mem::take(&mut cache.dirty_blocks);
-                for block_id in dirty {
-                    let entry = match self.inner().get_map_value(self.blocks_target(), &block_id) {
-                        Ok(entry) => entry,
-                        Err(err) => {
-                            cache.clear();
-                            return Err(err.into());
-                        }
-                    };
-                    match entry {
-                        Some(SessionReadValue::Map(identity)) => {
-                            let leaf = match decode_leaf_block(self, &block_id, identity) {
-                                Ok(leaf) => leaf,
-                                Err(err) => {
-                                    cache.clear();
-                                    return Err(err);
-                                }
-                            };
-                            if leaf.flavour == "affine:surface" {
-                                cache.surface_ids.insert(block_id.clone());
-                            } else {
-                                cache.surface_ids.remove(&block_id);
-                            }
-                            cache.leaves.insert(block_id, leaf);
-                        }
-                        _ => {
-                            cache.leaves.remove(&block_id);
-                            cache.surface_ids.remove(&block_id);
-                        }
-                    }
-                }
+        }
+        // Re-decode any surface block whose canvas tie-break order changed out of band.
+        let drifted: Vec<String> = cache
+            .surface_ids
+            .iter()
+            .filter(|sid| {
+                cache
+                    .leaves
+                    .get(*sid)
+                    .and_then(|l| l.surface.as_ref())
+                    .is_some_and(|s| !self.surface_element_order_matches(sid, &s.order))
+            })
+            .cloned()
+            .collect();
+        drifted.iter().for_each(|sid| cache.mark_dirty(sid));
+        for id in std::mem::take(&mut cache.dirty_blocks) {
+            if let Some(SessionReadValue::Map(ident)) =
+                self.inner().get_map_value(self.blocks_target(), &id)?
+            {
+                let leaf = decode_leaf_block(self, &id, ident)?;
+                cache.store_leaf(id, leaf);
+            } else {
+                cache.leaves.remove(&id);
+                cache.surface_ids.remove(&id);
             }
         }
-
-        Ok(assemble_snapshot(self, &cache.leaves))
+        Ok(())
     }
 
     /// Cold full-document read bypassing [`SnapshotReadCache`].
     pub(crate) fn read_page_snapshot_uncached(&self) -> DocResult<PageSnapshot> {
-        let mut reader = SnapshotReader {
-            page: self,
-            raw: BTreeMap::new(),
-            visited: BTreeSet::new(),
-        };
+        let mut reader = snapshot_reader(self);
         reader.load()?;
-
         let root_id = reader
             .raw
             .iter()
-            .find(|(_, block)| block.flavour == "affine:page")
+            .find(|(_, b)| b.flavour == "affine:page")
             .map(|(id, _)| id.clone());
-        let root = match root_id {
-            Some(id) => reader.build(&id, 0)?,
-            None => None,
-        };
+        let root = root_id
+            .map(|id| reader.build(&id, 0))
+            .transpose()?
+            .flatten();
 
         // Detached subtrees start at unvisited blocks nobody else references; whatever is
         // still unvisited afterwards sits on a reference cycle and is cut at its lowest id.
         let referenced: BTreeSet<String> = reader
             .raw
             .values()
-            .flat_map(|block| block.children.iter().cloned())
+            .flat_map(|b| b.children.iter().cloned())
             .collect();
         let ids: Vec<String> = reader.raw.keys().cloned().collect();
         let mut detached = Vec::new();
-        for id in ids.iter().filter(|id| !referenced.contains(*id)) {
+        for id in ids
+            .iter()
+            .filter(|id| !referenced.contains(*id))
+            .chain(&ids)
+        {
             if let Some(node) = reader.build(id, 0)? {
                 detached.push(node);
             }
         }
-        for id in &ids {
-            if let Some(node) = reader.build(id, 0)? {
-                detached.push(node);
-            }
-        }
-
         Ok(PageSnapshot {
             doc_id: self.guid().to_string(),
             root,
@@ -267,6 +279,14 @@ fn read_raw_block(page: &PageDocSession, identity: TypeIdentity) -> DocResult<Ra
     })
 }
 
+fn snapshot_reader(page: &PageDocSession) -> SnapshotReader<'_> {
+    SnapshotReader {
+        page,
+        raw: BTreeMap::new(),
+        visited: BTreeSet::new(),
+    }
+}
+
 fn decode_leaf_block(
     page: &PageDocSession,
     block_id: &str,
@@ -277,32 +297,20 @@ fn decode_leaf_block(
         SessionReadValue::Any(any) => any_as_f64(any).map(|n| n as i64),
         _ => None,
     });
+    let is_surface = raw.flavour == "affine:surface";
     let mut props = BTreeMap::new();
     for (key, value) in &raw.entries {
-        if key.starts_with("prop:") {
+        if key.starts_with("prop:") && !(is_surface && key == "prop:elements") {
             props.insert(key.clone(), page.export_y_value(value)?);
         }
     }
-    let reader = SnapshotReader {
-        page,
-        raw: BTreeMap::new(),
-        visited: BTreeSet::new(),
-    };
-    let (content, surface_order) = if raw.flavour == "affine:surface" {
-        let (elements, order) = reader.surface_elements_with_order(
-            block_id,
-            raw.entries.get("prop:elements"),
-            props.get("prop:elements"),
-        )?;
-        (
-            BlockContent::Surface {
-                element_count: elements.len(),
-                elements,
-            },
-            order,
-        )
+    let (content, surface) = if is_surface {
+        decode_surface_prop_elements(page, block_id, raw.entries.get("prop:elements"), &mut props)?
     } else {
-        (reader.read_content(block_id, &raw, &props, &[])?, None)
+        (
+            snapshot_reader(page).read_content(block_id, &raw, &props, &[])?,
+            None,
+        )
     };
     Ok(CachedLeafBlock {
         flavour: raw.flavour,
@@ -311,8 +319,173 @@ fn decode_leaf_block(
         sys_created_at,
         props,
         content,
-        surface_order,
+        surface,
     })
+}
+
+fn decode_surface_prop_elements(
+    page: &PageDocSession,
+    block_id: &str,
+    value: Option<&SessionReadValue>,
+    props: &mut BTreeMap<String, JsonValue>,
+) -> DocResult<(BlockContent, Option<CachedSurfaceElements>)> {
+    let (mut elements, mut surface) = (Vec::new(), None);
+    if let Some(SessionReadValue::Map(outer_id)) = value {
+        let session = page.inner();
+        let outer = session.read_map(&TypeTarget::Identity(outer_id.clone()))?;
+        let mut outer_json = serde_json::Map::with_capacity(outer.len());
+        let reader = snapshot_reader(page);
+        for (k, v) in outer {
+            if k == "value"
+                && let SessionReadValue::Map(value_map_id) = v
+            {
+                let entries = session.read_map(&TypeTarget::Identity(value_map_id.clone()))?;
+                let order = page.refresh_surface_element_order(block_id, &entries);
+                let mut by_id: HashMap<_, _> = entries.into_iter().collect();
+                let mut val_json = serde_json::Map::with_capacity(order.len());
+                elements = Vec::with_capacity(order.len());
+                for id in &order {
+                    if let Some(el_val) = by_id.remove(id) {
+                        let (el_json, el) = decode_surface_element(&reader, id, &el_val)?;
+                        val_json.insert(id.clone(), el_json);
+                        elements.push(el);
+                    }
+                }
+                elements.sort_by(|a, b| a.index.cmp(&b.index));
+                outer_json.insert(k, JsonValue::Object(val_json));
+                surface = Some(CachedSurfaceElements {
+                    value_map_id,
+                    order,
+                });
+            } else {
+                outer_json.insert(k, page.export_y_value(&v)?);
+            }
+        }
+        props.insert("prop:elements".to_owned(), JsonValue::Object(outer_json));
+    } else if let Some(other) = value {
+        props.insert("prop:elements".to_owned(), page.export_y_value(other)?);
+    }
+    let content = BlockContent::Surface {
+        element_count: elements.len(),
+        elements,
+    };
+    Ok((content, surface))
+}
+
+fn patch_surface_leaf(
+    page: &PageDocSession,
+    sid: &str,
+    leaf: &mut CachedLeafBlock,
+    patch: &SurfaceElementDirtyPatch,
+) -> DocResult<bool> {
+    let (
+        Some(surface),
+        BlockContent::Surface {
+            element_count,
+            elements,
+        },
+        Some(value_json),
+    ) = (
+        leaf.surface.as_mut(),
+        &mut leaf.content,
+        leaf.props
+            .get_mut("prop:elements")
+            .and_then(|v| v.as_object_mut()?.get_mut("value")?.as_object_mut()),
+    )
+    else {
+        return Ok(false);
+    };
+    let target = TypeTarget::Identity(surface.value_map_id.clone());
+    let mut needs_resort = patch.membership_changed;
+    if patch.membership_changed {
+        let map_entries = page.inner().read_map(&target)?;
+        surface.order = page.refresh_surface_element_order(sid, &map_entries);
+    }
+    let reader = snapshot_reader(page);
+    let single = patch.dirty_ids.len() == 1;
+    if !single {
+        elements.retain(|el| !patch.dirty_ids.contains(&el.id));
+        needs_resort = true;
+    }
+    for el_id in &patch.dirty_ids {
+        let existing = single
+            .then(|| elements.iter().position(|el| el.id == *el_id))
+            .flatten();
+        if let Some(el_val) = page.inner().get_map_value(&target, el_id)? {
+            let (el_json, new_el) = decode_surface_element(&reader, el_id, &el_val)?;
+            value_json.insert(el_id.clone(), el_json);
+            if let Some(slot) = existing.and_then(|i| elements.get_mut(i)) {
+                needs_resort |= slot.index != new_el.index;
+                *slot = new_el;
+            } else {
+                elements.push(new_el);
+                needs_resort = true;
+            }
+        } else {
+            value_json.remove(el_id);
+            if let Some(pos) = existing {
+                elements.swap_remove(pos);
+                needs_resort = true;
+            }
+        }
+    }
+    if elements.len() != surface.order.len() || value_json.len() != surface.order.len() {
+        return Ok(false);
+    }
+    if needs_resort {
+        let rank: HashMap<_, _> = surface
+            .order
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (id.as_str(), i))
+            .collect();
+        if elements.iter().any(|el| !rank.contains_key(el.id.as_str())) {
+            return Ok(false);
+        }
+        elements.sort_by(|a, b| {
+            a.index
+                .cmp(&b.index)
+                .then_with(|| rank.get(a.id.as_str()).cmp(&rank.get(b.id.as_str())))
+        });
+    }
+    *element_count = elements.len();
+    Ok(true)
+}
+
+fn decode_surface_element(
+    reader: &SnapshotReader<'_>,
+    id: &str,
+    value: &SessionReadValue,
+) -> DocResult<(JsonValue, SurfaceElement)> {
+    let page = reader.page;
+    let SessionReadValue::Map(identity) = value else {
+        let el_json = page.export_y_value(value)?;
+        let wrapped = serde_json::json!({ "value": el_json.clone() });
+        let el = SurfaceElement::from_properties(id.to_owned(), wrapped, RichText::default());
+        return Ok((el_json, el));
+    };
+    let entries = page
+        .inner()
+        .read_map(&TypeTarget::Identity(identity.clone()))?;
+    let mut map = serde_json::Map::with_capacity(entries.len());
+    let (mut text_field, mut title_field) = (None, None);
+    for (k, v) in entries {
+        let json = page.export_y_value(&v)?;
+        match k.as_str() {
+            "text" => text_field = Some(v),
+            "title" => title_field = Some(v),
+            _ => {}
+        }
+        map.insert(k, json);
+    }
+    let field = match map.get("type").and_then(JsonValue::as_str) {
+        Some("group") => title_field,
+        _ => text_field,
+    };
+    let text = reader.rich_text(field.as_ref())?;
+    let el_json = JsonValue::Object(map);
+    let el = SurfaceElement::from_properties(id.to_owned(), el_json.clone(), text);
+    Ok((el_json, el))
 }
 
 fn assemble_snapshot(
@@ -331,16 +504,13 @@ fn assemble_snapshot(
             .values()
             .flat_map(|leaf| leaf.children.iter().map(String::as_str))
             .collect();
-        for id in leaves.keys().filter(|id| !referenced.contains(id.as_str())) {
+        for id in leaves
+            .keys()
+            .filter(|id| !referenced.contains(id.as_str()))
+            .chain(leaves.keys())
+        {
             if let Some(node) = build_cached_node(leaves, id, 0, &mut visited) {
                 detached.push(node);
-            }
-        }
-        if visited.len() < leaves.len() {
-            for id in leaves.keys() {
-                if let Some(node) = build_cached_node(leaves, id, 0, &mut visited) {
-                    detached.push(node);
-                }
             }
         }
     }
@@ -475,31 +645,16 @@ impl SnapshotReader<'_> {
         value: Option<&SessionReadValue>,
         normalized: Option<&JsonValue>,
     ) -> DocResult<Vec<SurfaceElement>> {
-        Ok(self
-            .surface_elements_with_order(surface_id, value, normalized)?
-            .0)
-    }
-
-    pub(super) fn surface_elements_with_order(
-        &self,
-        surface_id: &str,
-        value: Option<&SessionReadValue>,
-        normalized: Option<&JsonValue>,
-    ) -> DocResult<(Vec<SurfaceElement>, Option<Vec<String>>)> {
-        let Some(SessionReadValue::Map(elements)) = value else {
-            return Ok((vec![], None));
-        };
         let session = self.page.inner();
+        let (Some(SessionReadValue::Map(elements)), Some(raw)) =
+            (value, normalized.and_then(|v| v.get("value")?.as_object()))
+        else {
+            return Ok(vec![]);
+        };
         let Some(SessionReadValue::Map(value)) =
             session.get_map_value(&TypeTarget::Identity(elements.clone()), "value")?
         else {
-            return Ok((vec![], None));
-        };
-        let Some(raw) = normalized
-            .and_then(|v| v.get("value"))
-            .and_then(JsonValue::as_object)
-        else {
-            return Ok((vec![], None));
+            return Ok(vec![]);
         };
         let map_entries = session.read_map(&TypeTarget::Identity(value))?;
         let ordered_ids = self
@@ -508,11 +663,11 @@ impl SnapshotReader<'_> {
         let mut by_id: BTreeMap<String, SessionReadValue> = map_entries.into_iter().collect();
         let mut elements = Vec::with_capacity(ordered_ids.len());
         for id in &ordered_ids {
-            let Some(value) = by_id.remove(id) else {
+            let Some(val) = by_id.remove(id) else {
                 continue;
             };
             let properties = raw.get(id).unwrap_or(&JsonValue::Null);
-            let (props, text) = if let SessionReadValue::Map(identity) = value {
+            let (props, text) = if let SessionReadValue::Map(identity) = val {
                 let key = if properties["type"] == "group" {
                     "title"
                 } else {
@@ -521,12 +676,15 @@ impl SnapshotReader<'_> {
                 let field = session.get_map_value(&TypeTarget::Identity(identity), key)?;
                 (properties.clone(), self.rich_text(field.as_ref())?)
             } else {
-                (serde_json::json!({"value":properties}), RichText::default())
+                (
+                    serde_json::json!({ "value": properties }),
+                    RichText::default(),
+                )
             };
             elements.push(SurfaceElement::from_properties(id.clone(), props, text));
         }
         elements.sort_by(|a, b| a.index.cmp(&b.index));
-        Ok((elements, Some(ordered_ids)))
+        Ok(elements)
     }
 }
 
@@ -1041,6 +1199,297 @@ mod tests {
             );
         }
         assert_matches_uncached(&page, "after exact commit eviction")?;
+        Ok(())
+    }
+
+    #[test]
+    fn surface_element_incremental_patch_matches_cold_and_uncached_reads() -> DocResult {
+        let assert_cold_cache_parity =
+            |page: &PageDocSession, step: &str| -> DocResult<PageSnapshot> {
+                let snap = assert_matches_uncached(page, step)?;
+                *page.snapshot_cache_mut() = SnapshotReadCache::default();
+                let cold_snap = page.read_page_snapshot()?;
+                assert_eq!(snap, cold_snap, "cold SnapshotReadCache mismatch at {step}");
+                Ok(snap)
+            };
+        let assert_cold_parity = |page: &PageDocSession, step: &str| -> DocResult<PageSnapshot> {
+            let snap = assert_matches_uncached(page, step)?;
+            let mut cold = PageDocSession::new(page.guid(), page.client_id() + 100)?;
+            cold.apply_remote_update_v1(&page.encode_update_v1()?)?;
+            let cold_snap = cold.read_page_snapshot()?;
+            assert_eq!(snap, cold_snap, "cold session mismatch at {step}");
+            Ok(snap)
+        };
+
+        let mut page = seed_rich_page(50)?;
+        let mut peer = PageDocSession::new("doc:cache-parity", 60)?;
+        peer.apply_remote_update_v1(&page.encode_update_v1()?)?;
+        let initial = assert_cold_parity(&page, "initial cold load")?;
+        assert_eq!(
+            initial.block("surface").unwrap().props["prop:elements"]["type"],
+            json!("$blocksuite:internal:native$")
+        );
+        peer.read_page_snapshot()?;
+
+        // 1. Single-element field edit patches only that element without evicting surface.
+        page.set_surface_element_field(
+            "surface",
+            "s1",
+            "xywh",
+            SessionValue::Any(Any::String("[50,60,140,80]".into())),
+            1000,
+        )?;
+        {
+            let cache = page.snapshot_cache_mut();
+            assert!(cache.dirty_blocks.is_empty());
+            assert!(cache.leaves.contains_key("surface"));
+            let patch = cache.dirty_surface_elements.get("surface").unwrap();
+            assert_eq!(patch.dirty_ids, BTreeSet::from(["s1".to_string()]));
+            assert!(!patch.membership_changed);
+        }
+        assert_cold_parity(&page, "single element xywh edit")?;
+
+        // 2. Nested Y.Text edit (`change.keys == []`) stays element-granular (depth >= 4).
+        page.splice_surface_element_text("surface", "s1", "text", 5, 0, " typed", 1100)?;
+        {
+            let cache = page.snapshot_cache_mut();
+            assert!(cache.dirty_blocks.is_empty());
+            let patch = cache.dirty_surface_elements.get("surface").unwrap();
+            assert_eq!(patch.dirty_ids, BTreeSet::from(["s1".to_string()]));
+            assert!(!patch.membership_changed);
+        }
+        let after_text = assert_cold_parity(&page, "surface element Y.Text splice")?;
+        assert_eq!(
+            after_text.block("surface").unwrap().props["prop:elements"]["type"],
+            json!("$blocksuite:internal:native$")
+        );
+
+        // 3. Depth >= 4 nested Index stays element-granular. Depth == 3 empty keys fails closed.
+        let make_commit = |path: TypePath, keys: Vec<String>| SessionCommit {
+            revision: 1,
+            update: Vec::new(),
+            is_local: true,
+            origin_kind: SessionOriginKind::LocalTransact,
+            changed: vec![SessionChangedType {
+                identity: TypeIdentity::Root("blocks".into()),
+                path: Some(path),
+                keys,
+            }],
+            subdocs_added: Vec::new(),
+            subdocs_removed: Vec::new(),
+            can_undo: false,
+            can_redo: false,
+            selection_meta: None,
+        };
+        {
+            let mut cache = page.snapshot_cache_mut();
+            cache.invalidate_commits(&[make_commit(
+                TypePath::root("blocks")
+                    .key("surface")
+                    .key("prop:elements")
+                    .key("value")
+                    .key("s1")
+                    .key("points")
+                    .index(0),
+                vec![],
+            )]);
+            assert!(cache.dirty_blocks.is_empty());
+            assert_eq!(
+                cache.dirty_surface_elements["surface"].dirty_ids,
+                BTreeSet::from(["s1".to_string()])
+            );
+            cache.invalidate_commits(&[make_commit(
+                TypePath::root("blocks")
+                    .key("surface")
+                    .key("prop:elements")
+                    .key("value"),
+                vec![],
+            )]);
+            assert!(cache.dirty_blocks.contains("surface"));
+            assert!(!cache.dirty_surface_elements.contains_key("surface"));
+        }
+        assert_cold_parity(&page, "after depth-3 empty-keys fallback")?;
+
+        // 4. Add/remove elements and equal-index CRDT tie-break order (z-tie before a-tie).
+        for (id, idx, ts) in [("z-tie", "m0", 1200), ("a-tie", "m0", 1300)] {
+            page.add_surface_element(
+                "surface",
+                id,
+                idx,
+                SurfaceElementSpec::Shape {
+                    shape_type: "rect".into(),
+                    xywh: "[0,0,40,40]".into(),
+                    seed: 7,
+                    filled: false,
+                    text: Some(id.into()),
+                },
+                ts,
+            )?;
+            {
+                let cache = page.snapshot_cache_mut();
+                assert!(cache.dirty_blocks.is_empty());
+                let patch = cache.dirty_surface_elements.get("surface").unwrap();
+                assert!(patch.membership_changed);
+                assert_eq!(patch.dirty_ids, BTreeSet::from([id.to_string()]));
+            }
+            assert_cold_parity(&page, &format!("add {id}"))?;
+        }
+        // Moving s1 onto the same index "m0" triggers resort using surface.order tie-break.
+        page.set_surface_element_field(
+            "surface",
+            "s1",
+            "index",
+            SessionValue::Any(Any::String("m0".into())),
+            1400,
+        )?;
+        let tie_snap = assert_cold_parity(&page, "equal-index resort")?;
+        let BlockContent::Surface { elements, .. } = &tie_snap.block("surface").unwrap().content
+        else {
+            panic!("expected surface");
+        };
+        let tie_ids: Vec<&str> = elements
+            .iter()
+            .filter(|el| el.index == "m0")
+            .map(|el| el.id.as_str())
+            .collect();
+        assert_eq!(tie_ids, ["s1", "z-tie", "a-tie"]);
+
+        page.remove_surface_element("surface", "z-tie", 1500)?;
+        {
+            let cache = page.snapshot_cache_mut();
+            assert!(cache.dirty_blocks.is_empty());
+            assert!(cache.dirty_surface_elements["surface"].membership_changed);
+        }
+        assert_cold_parity(&page, "remove z-tie")?;
+
+        // 5. Preserve outer prop:elements keys (marker + custom metadata) across cold & patch.
+        page.inner_mut().map_set(
+            &TypeTarget::Path(TypePath::root("blocks").key("surface").key("prop:elements")),
+            "$blocksuite:internal:native$".into(),
+            SessionValue::Any(Any::True),
+        )?;
+        page.inner_mut().map_set(
+            &TypeTarget::Path(TypePath::root("blocks").key("surface").key("prop:elements")),
+            "customMeta".into(),
+            SessionValue::Any(Any::String("keep-me".into())),
+        )?;
+        let with_meta = assert_cold_parity(&page, "cold load with custom outer key")?;
+        assert_eq!(
+            with_meta.block("surface").unwrap().props["prop:elements"]["type"],
+            json!("$blocksuite:internal:native$")
+        );
+        assert_eq!(
+            with_meta.block("surface").unwrap().props["prop:elements"]["$blocksuite:internal:native$"],
+            json!(true)
+        );
+        assert_eq!(
+            with_meta.block("surface").unwrap().props["prop:elements"]["customMeta"],
+            json!("keep-me")
+        );
+        page.set_surface_element_field(
+            "surface",
+            "a-tie",
+            "xywh",
+            SessionValue::Any(Any::String("[12,34,56,78]".into())),
+            1600,
+        )?;
+        let after_meta_patch = assert_cold_parity(&page, "incremental patch keeps outer keys")?;
+        assert_eq!(
+            after_meta_patch.block("surface").unwrap().props["prop:elements"]["type"],
+            json!("$blocksuite:internal:native$")
+        );
+        assert_eq!(
+            after_meta_patch.block("surface").unwrap().props["prop:elements"]["customMeta"],
+            json!("keep-me")
+        );
+        assert_eq!(
+            after_meta_patch.block("surface").unwrap().props["prop:elements"]["$blocksuite:internal:native$"],
+            json!(true)
+        );
+
+        // 6. Same-transaction mixed edit (`prop:elements.value` + `sys:children`) clears patch.
+        page.structural_edit(1700, |tx| {
+            tx.set_surface_element_field(
+                "surface",
+                "a-tie",
+                "xywh",
+                SessionValue::Any(Any::String("[1,2,3,4]".into())),
+                1700,
+            )?;
+            tx.add_block(
+                "frame-mixed",
+                BlockSpec::Frame {
+                    title: "Mixed".into(),
+                    xywh: Some("[0,0,200,200]".into()),
+                    presentation_index: Some("a0".into()),
+                },
+                Some("surface"),
+                None,
+                1700,
+            )?;
+            Ok(())
+        })?;
+        {
+            let cache = page.snapshot_cache_mut();
+            assert!(cache.dirty_blocks.contains("surface"));
+            assert!(!cache.dirty_surface_elements.contains_key("surface"));
+        }
+        assert_cold_parity(&page, "mixed transaction surface+children")?;
+
+        // 7. Remote field/text edits stay incremental. Membership changes clear the patch.
+        peer.apply_remote_update_v1(&page.encode_diff_v1(&peer.encode_state_vector_v1()?)?)?;
+        assert_cold_cache_parity(&peer, "peer synced before remote edits")?;
+        let base_sv = page.encode_state_vector_v1()?;
+        peer.set_surface_element_field(
+            "surface",
+            "s1",
+            "xywh",
+            SessionValue::Any(Any::String("[99,88,77,66]".into())),
+            1800,
+        )?;
+        peer.splice_surface_element_text("surface", "s1", "text", 0, 0, "Remote ", 1850)?;
+        page.apply_remote_update_v1(&peer.encode_diff_v1(&base_sv)?)?;
+        {
+            let cache = page.snapshot_cache_mut();
+            assert!(cache.dirty_blocks.is_empty());
+            assert_eq!(
+                cache.dirty_surface_elements["surface"].dirty_ids,
+                BTreeSet::from(["s1".to_string()])
+            );
+        }
+        assert_cold_parity(&page, "remote element field+text edit")?;
+
+        let before_add_sv = page.encode_state_vector_v1()?;
+        peer.add_surface_element(
+            "surface",
+            "remote-el",
+            "m0",
+            SurfaceElementSpec::Group {
+                seed: 9,
+                title: "Remote Group".into(),
+                children: vec!["s1".into()],
+            },
+            1900,
+        )?;
+        page.apply_remote_update_v1(&peer.encode_diff_v1(&before_add_sv)?)?;
+        {
+            let cache = page.snapshot_cache_mut();
+            assert!(cache.dirty_blocks.contains("surface"));
+            assert!(!cache.dirty_surface_elements.contains_key("surface"));
+        }
+        assert_cold_cache_parity(&page, "remote element add")?;
+
+        // Group title Y.Text incremental edit.
+        page.splice_surface_element_text("surface", "remote-el", "title", 6, 0, " Edited", 2000)?;
+        {
+            let cache = page.snapshot_cache_mut();
+            assert!(cache.dirty_blocks.is_empty());
+            assert_eq!(
+                cache.dirty_surface_elements["surface"].dirty_ids,
+                BTreeSet::from(["remote-el".to_string()])
+            );
+        }
+        assert_cold_cache_parity(&page, "group title Y.Text splice")?;
         Ok(())
     }
 }
