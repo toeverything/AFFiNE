@@ -13,9 +13,9 @@ mod wrap;
 
 #[cfg(test)]
 pub(super) use wrap::inline_segments;
-pub(super) use wrap::layout_highlighted_code_line;
 pub use wrap::layout_inline;
 pub(crate) use wrap::truncate_to_width;
+pub(super) use wrap::{CodeLineScratch, layout_highlighted_code_line_with_scratch};
 
 /// Style of a plain, single-style run of text.
 #[derive(Clone, Debug, PartialEq)]
@@ -225,13 +225,55 @@ pub(super) fn shape(window: &Window, text: &str, style: &InlineStyle) -> ShapedL
     )
 }
 
-pub(super) fn shape_highlighted(
+/// Lay out a 1-based code block line number using stack formatting and a precomputed baseline.
+pub(super) fn layout_code_line_number(
+    line_number: usize,
+    style: &InlineStyle,
+    line_height: f32,
+    baseline: f32,
+    window: &Window,
+) -> InlineLayout {
+    let mut buf = [0u8; 20];
+    let mut n = line_number;
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    let num_str = std::str::from_utf8(&buf[pos..]).unwrap_or("");
+    let shaped = shape(window, num_str, style);
+    let piece = InlinePiece {
+        line: 0,
+        x: 0.0,
+        visible_width: f32::from(shaped.width()),
+        baseline_shift: baseline - baseline_in_line(line_height, &shaped),
+        shaped,
+        source_start: 0,
+        source_len: num_str.len(),
+    };
+    InlineLayout {
+        pieces: vec![piece],
+        line_count: 1,
+        line_height,
+        width: f32::MAX,
+        baseline,
+        align: InlineAlign::Left,
+    }
+}
+
+pub(super) fn shape_highlighted_with_scratch(
     window: &Window,
     text: &str,
     style: &InlineStyle,
     spans: &[crate::highlight::HighlightSpan],
     mode: crate::theme::ThemeMode,
+    runs_scratch: &mut Vec<TextRun>,
 ) -> ShapedLine {
+    runs_scratch.clear();
     if text.is_empty() || spans.is_empty() {
         return shape(window, text, style);
     }
@@ -244,16 +286,15 @@ pub(super) fn shape_highlighted(
         underline: None,
         strikethrough: None,
     };
-    let mut runs = Vec::with_capacity(spans.len());
     let mut cursor = 0usize;
     for span in spans {
         let start = span.bytes.start.min(text.len());
         let end = span.bytes.end.min(text.len());
         if start > cursor {
-            runs.push(make_run(start - cursor, font.clone(), style.color));
+            runs_scratch.push(make_run(start - cursor, font.clone(), style.color));
         }
         if end > start {
-            runs.push(make_run(
+            runs_scratch.push(make_run(
                 end - start,
                 font.clone(),
                 crate::highlight::syntax_color(span.kind, mode),
@@ -262,14 +303,26 @@ pub(super) fn shape_highlighted(
         }
     }
     if cursor < text.len() {
-        runs.push(make_run(text.len() - cursor, font, style.color));
+        runs_scratch.push(make_run(text.len() - cursor, font, style.color));
     }
     window.text_system().shape_line(
         SharedString::from(text.to_string()),
         px(style.size),
-        &runs,
+        runs_scratch,
         None,
     )
+}
+
+#[cfg(test)]
+pub(super) fn shape_highlighted(
+    window: &Window,
+    text: &str,
+    style: &InlineStyle,
+    spans: &[crate::highlight::HighlightSpan],
+    mode: crate::theme::ThemeMode,
+) -> ShapedLine {
+    let mut runs = Vec::with_capacity(spans.len());
+    shape_highlighted_with_scratch(window, text, style, spans, mode, &mut runs)
 }
 
 /// Collapse hard line breaks (`\r\n`, `\n`, `\r`) into spaces for single-line text shaping.

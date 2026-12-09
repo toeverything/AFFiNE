@@ -321,40 +321,53 @@ impl FlowPass<'_> {
 
         let is_collapsed_cut = collapsed && text.split('\n').nth(CODE_COLLAPSED_LINES).is_some();
 
-        let mut prims = Vec::new();
-        let mut y = pad_y;
-        let mut code_pieces = Vec::new();
-        let mut line_offset = 0;
-        let mut source_offset = 0;
-        let mut widest_line = 0.0_f32;
+        let code_baseline = baseline_in_line(line_height, &shape(self.window, "Ag", &code_style));
+        let mut empty_shaped: Option<ui::ShapedLine> = None;
+        let mut line_scratch = super::inline::CodeLineScratch::default();
         let highlighted_lines = crate::highlight::highlight_block_cached(block_id, language, text);
         let theme_mode = self.input.theme.mode();
         let limit = collapsed
             .then_some(CODE_COLLAPSED_LINES)
             .unwrap_or(usize::MAX);
+        let est_lines = highlighted_lines.len().min(limit);
+        let prims_per_line = if show_line_numbers { 2 } else { 1 };
+        let fade_prims = if is_collapsed_cut { 10 } else { 0 };
+        let mut prims = Vec::with_capacity(1 + est_lines * prims_per_line + fade_prims);
+        prims.push(Prim::Quad {
+            rect: FlowRect::new(0.0, 0.0, width, 0.0),
+            fill: Some(self.palette.code_background),
+            border: None,
+            radius: CODE_RADIUS,
+            dashed: false,
+        });
+        let mut y = pad_y;
+        let mut code_pieces = Vec::with_capacity(est_lines);
+        let mut line_offset = 0;
+        let mut source_offset = 0;
+        let mut widest_line = 0.0_f32;
         for (index, line) in text.split('\n').take(limit).enumerate() {
             let hl_spans = highlighted_lines
                 .get(index)
                 .map(|hl| hl.spans.as_slice())
                 .unwrap_or(&[]);
-            let layout = Rc::new(super::inline::layout_highlighted_code_line(
+            let layout = Rc::new(super::inline::layout_highlighted_code_line_with_scratch(
                 line,
                 &code_style,
                 hl_spans,
                 theme_mode,
                 if wrap { code_width } else { f32::MAX },
                 line_height,
+                code_baseline,
                 self.window,
+                &mut line_scratch,
             ));
             if show_line_numbers {
                 // Line numbers sit on the baseline of the code they count.
-                let number = Rc::new(layout_inline(
-                    &(index + 1).to_string(),
+                let number = Rc::new(super::inline::layout_code_line_number(
+                    index + 1,
                     &number_style,
-                    f32::MAX,
                     line_height,
-                    InlineBaseline::Of(&code_style),
-                    InlineAlign::Left,
+                    code_baseline,
                     self.window,
                 ));
                 prims.push(Prim::Text {
@@ -367,12 +380,15 @@ impl FlowPass<'_> {
             let height = layout.height();
             // Empty lines have a caret stop at x=0 even when no glyph was shaped.
             if layout.pieces.is_empty() {
+                let shaped = empty_shaped
+                    .get_or_insert_with(|| shape(self.window, "", &code_style))
+                    .clone();
                 code_pieces.push(InlinePiece {
                     line: line_offset,
                     x: 0.0,
                     visible_width: 0.0,
                     baseline_shift: 0.0,
-                    shaped: shape(self.window, "", &code_style),
+                    shaped,
                     source_start: source_offset,
                     source_len: 0,
                 });
@@ -385,7 +401,7 @@ impl FlowPass<'_> {
                 });
             }
             line_offset += layout.line_count;
-            source_offset += line.encode_utf16().count() + 1;
+            source_offset += layout.laid_out_utf16_end() + 1;
             widest_line = widest_line.max(layout.content_width());
             prims.push(if wrap {
                 Prim::Text {
@@ -418,16 +434,9 @@ impl FlowPass<'_> {
         };
         let height = y + bottom_padding;
 
-        prims.insert(
-            0,
-            Prim::Quad {
-                rect: FlowRect::new(0.0, 0.0, width, height),
-                fill: Some(self.palette.code_background),
-                border: None,
-                radius: CODE_RADIUS,
-                dashed: false,
-            },
-        );
+        if let Some(Prim::Quad { rect, .. }) = prims.first_mut() {
+            rect.h = height;
+        }
         if is_collapsed_cut {
             // Fade the last 80 px of a collapsed code block to its background.
             const FADE_BANDS: usize = 10;
@@ -467,7 +476,7 @@ impl FlowPass<'_> {
                     line_count: line_offset,
                     line_height,
                     width: code_width,
-                    baseline: baseline_in_line(line_height, &shape(self.window, "Ag", &code_style)),
+                    baseline: code_baseline,
                     align: InlineAlign::Left,
                 })),
                 plain_utf16_len: crate::inline_input::utf16_len(text),
@@ -836,6 +845,195 @@ mod tests {
                             if expect_fade { 11 } else { 1 },
                             "{label}: fade band quad count mismatch"
                         );
+                    }
+                    cx.new(|_| ui::Empty)
+                },
+            );
+        });
+        drop(app);
+    }
+
+    #[test]
+    fn code_body_line_numbers_empty_lines_and_utf16_source_offsets_match_expected() {
+        use crate::block_flow::{
+            FlowTextLayout, InlineAlign, InlineBaseline, InlineStyle, layout_inline,
+        };
+        use crate::theme::{FONT_CODE, FONT_SANS, TYPOGRAPHY};
+
+        let platform = HeadlessPlatform::new(800, 600, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|cx| {
+            register_bundled_fonts(cx).expect("fonts");
+            let _ = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(800.0), px(600.0)),
+                    ))),
+                    ..Default::default()
+                },
+                |window, cx| {
+                    let code = "\nlet emoji = \"🚀👨‍👩‍👧‍👦\";\n\n// 中文注释 with long wrapped suffix: alpha beta gamma delta epsilon zeta eta theta iota kappa\nlet end = 42;\n";
+                    let lines: Vec<&str> = code.split('\n').collect();
+                    let titles = BTreeMap::new();
+                    let images = HashMap::new();
+
+                    let theme = PlaygroundTheme::Light;
+                    let palette = theme.palette();
+                    let font_size = TYPOGRAPHY.font_base_px - 3.0;
+                    let line_height = font_size + 8.0;
+                    let code_style =
+                        InlineStyle::new(FONT_CODE, font_size, 400.0, palette.text_primary);
+                    let number_style =
+                        InlineStyle::new(FONT_SANS, font_size, 400.0, palette.text_secondary);
+
+                    for wrap in [false, true] {
+                        let mut code_props = BTreeMap::new();
+                        code_props.insert("prop:lineNumber".into(), serde_json::Value::Bool(true));
+                        let code_node = BlockNode {
+                            id: format!("code-wrap-{wrap}"),
+                            flavour: "affine:code".into(),
+                            version: None,
+                            content: BlockContent::Code {
+                                language: "rust".into(),
+                                text: code.into(),
+                                caption: String::new(),
+                                wrap,
+                            },
+                            props: code_props,
+                            children: Vec::new(),
+                        };
+                        let note = BlockNode {
+                            id: "note".into(),
+                            flavour: "affine:note".into(),
+                            version: None,
+                            content: BlockContent::Note {
+                                display_mode:
+                                    blocksuite_playground_doc::read::NoteDisplayMode::Both,
+                                xywh: String::new(),
+                                background: serde_json::Value::Null,
+                                hidden: false,
+                            },
+                            props: BTreeMap::new(),
+                            children: vec![code_node],
+                        };
+                        let root = BlockNode {
+                            id: "root".into(),
+                            flavour: "affine:page".into(),
+                            version: None,
+                            content: BlockContent::Page {
+                                title: RichText::default(),
+                            },
+                            props: BTreeMap::new(),
+                            children: vec![note],
+                        };
+                        let snap = PageSnapshot {
+                            doc_id: "code-utf16-test".into(),
+                            surface_ref_registration: Default::default(),
+                            root: Some(root),
+                            detached: Vec::new(),
+                        };
+                        let mut flow = BlockFlow::new();
+                        let input = FlowInput {
+                            typography: Default::default(),
+                            snapshot: &snap,
+                            width: 360.0,
+                            theme,
+                            page_titles: &titles,
+                            images: &images,
+                            pdf_previews: None,
+                            doc_directory: None,
+                            equation_draft: None,
+                            env_rev: 0,
+                            direction: Direction::Ltr,
+                            form_factor: FormFactor::Desktop,
+                            default_code_line_numbers: None,
+                            utc_offset_minutes: 0,
+                            utc_offset_at: None,
+                        };
+                        let laid = flow.layout(&input, window);
+                        let blk = laid
+                            .block(&format!("code-wrap-{wrap}"))
+                            .expect("code block");
+
+                        // Slot 0 background quad matches final block height.
+                        match blk.body.prims.first() {
+                            Some(Prim::Quad { rect, .. }) => {
+                                assert_eq!(rect.h, blk.body.height, "wrap={wrap}: quad height");
+                            }
+                            _ => panic!("wrap={wrap}: first prim must be background quad"),
+                        }
+
+                        // Line number prims sit at pad_x and match `layout_inline` bitwise.
+                        let (_, pad_x) = super::super::code_padding_for_form_factor(FormFactor::Desktop);
+                        let number_prims: Vec<_> = blk
+                            .body
+                            .prims
+                            .iter()
+                            .filter_map(|p| match p {
+                                Prim::Text { x, layout, .. } if (*x - pad_x).abs() < 0.01 => {
+                                    Some(layout)
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        assert_eq!(number_prims.len(), lines.len(), "wrap={wrap}: line numbers");
+                        for (idx, got_num) in number_prims.iter().enumerate() {
+                            let expected_num = layout_inline(
+                                &(idx + 1).to_string(),
+                                &number_style,
+                                f32::MAX,
+                                line_height,
+                                InlineBaseline::Of(&code_style),
+                                InlineAlign::Left,
+                                window,
+                            );
+                            assert_eq!(got_num.width, f32::MAX);
+                            assert_eq!(got_num.baseline, expected_num.baseline);
+                            assert_eq!(got_num.pieces.len(), 1);
+                            assert_eq!(
+                                got_num.pieces[0].baseline_shift,
+                                expected_num.pieces[0].baseline_shift,
+                                "wrap={wrap} line={}: baseline_shift",
+                                idx + 1
+                            );
+                            assert_eq!(
+                                got_num.pieces[0].shaped.text.as_ref(),
+                                expected_num.pieces[0].shaped.text.as_ref()
+                            );
+                        }
+
+                        // Verify every logical line's UTF-16 source_start and empty-line caret stops.
+                        let FlowTextLayout::Plain(ref plain_layout) =
+                            blk.body.text.as_ref().expect("code text").layout
+                        else {
+                            panic!("expected plain code layout");
+                        };
+                        let mut expected_offset = 0usize;
+                        let mut piece_idx = 0usize;
+                        for (line_idx, logical_line) in lines.iter().enumerate() {
+                            let expected_len = logical_line.encode_utf16().count();
+                            let first_piece =
+                                &plain_layout.pieces[piece_idx];
+                            assert_eq!(
+                                first_piece.source_start, expected_offset,
+                                "wrap={wrap} line={line_idx}: source_start"
+                            );
+                            if expected_len == 0 {
+                                assert_eq!(first_piece.source_len, 0);
+                                piece_idx += 1;
+                            } else {
+                                let mut covered = 0usize;
+                                while covered < expected_len {
+                                    let p = &plain_layout.pieces[piece_idx];
+                                    assert_eq!(p.source_start, expected_offset + covered);
+                                    covered += p.source_len;
+                                    piece_idx += 1;
+                                }
+                                assert_eq!(covered, expected_len);
+                            }
+                            expected_offset += expected_len + 1;
+                        }
+                        assert_eq!(piece_idx, plain_layout.pieces.len());
                     }
                     cx.new(|_| ui::Empty)
                 },

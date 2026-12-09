@@ -1,11 +1,19 @@
-use ui::{ShapedLine, Window, px};
+use ui::{ShapedLine, TextRun, Window, px};
 
 use crate::{highlight::HighlightSpan, theme::ThemeMode};
 
 use super::{
     InlineAlign, InlineBaseline, InlineLayout, InlinePiece, InlineStyle, baseline_in_line,
-    sanitize_single_line, shape, shape_highlighted,
+    sanitize_single_line, shape, shape_highlighted_with_scratch,
 };
+
+/// Reusable scratch buffers for laying out consecutive lines inside one code block.
+#[derive(Default)]
+pub(crate) struct CodeLineScratch {
+    runs: Vec<TextRun>,
+    sub_spans: Vec<HighlightSpan>,
+    char_ends: Vec<usize>,
+}
 
 /// Find the largest index `k` in `1..=max_k` where `try_fit(k)` returns `Some(val)`,
 /// starting from `seed` with local exponential bracketing and binary search.
@@ -54,36 +62,29 @@ fn search_max_fit<T>(
     Some((lo, best_val))
 }
 
-/// Find the exact byte split point in `rem` for one wrapped code visual line.
+/// Find the exact character count for one wrapped code visual line starting at `byte_start`.
 ///
-/// Matches the character-by-character prefix scan: finds the longest fitting character prefix
-/// (always advancing by at least one character), then breaks right after the last whitespace
-/// character inside that prefix so trailing whitespace stays on the current visual line.
-fn find_code_wrap_split(
+/// `rem_char_ends` starts at `byte_start` and stores absolute byte end offsets for every remaining
+/// character in `line`. Matches the character-by-character prefix scan: finds the longest fitting
+/// character prefix (always advancing by at least one character), then breaks right after the last
+/// whitespace character inside that prefix so trailing whitespace stays on the current visual line.
+fn find_code_wrap_split_from_seed(
     window: &Window,
-    rem: &str,
-    rem_shaped: &ShapedLine,
+    line: &str,
+    byte_start: usize,
+    rem_char_ends: &[usize],
+    seed: usize,
     style: &InlineStyle,
     max_width: f32,
-    char_ends: &mut Vec<usize>,
 ) -> usize {
-    char_ends.clear();
-    char_ends.push(0);
-    char_ends.extend(rem.char_indices().map(|(idx, ch)| idx + ch.len_utf8()));
-    let n = char_ends.len() - 1;
+    let n = rem_char_ends.len().saturating_sub(1);
     if n <= 1 {
-        return rem.len();
+        return n;
     }
 
     let fits = |k: usize| -> bool {
-        f32::from(shape(window, &rem[..char_ends[k]], style).width()) <= max_width
+        f32::from(shape(window, &line[byte_start..rem_char_ends[k]], style).width()) <= max_width
     };
-
-    let seed_byte = rem_shaped.index_for_x(px(max_width)).unwrap_or(rem.len());
-    let seed = char_ends
-        .partition_point(|&b| b <= seed_byte)
-        .saturating_sub(1)
-        .clamp(1, n - 1);
 
     let mut lo = search_max_fit(seed, n, |k| fits(k).then_some(())).map_or(1, |(k, ())| k);
 
@@ -97,28 +98,38 @@ fn find_code_wrap_split(
     }
 
     if lo == n {
-        return rem.len();
+        return n;
     }
-    let overflow_idx = char_ends[lo];
-    rem[..overflow_idx]
-        .char_indices()
+    let overflow_end = rem_char_ends[lo];
+    line[byte_start..overflow_end]
+        .chars()
         .rev()
-        .find(|&(_, ch)| ch.is_whitespace())
-        .map(|(ws_idx, ch)| ws_idx + ch.len_utf8())
-        .unwrap_or(overflow_idx)
+        .position(char::is_whitespace)
+        .map_or(lo, |from_end| lo - from_end)
 }
 
-/// Lay out a single syntax-highlighted code line, optionally wrapping at `max_width`.
-pub(crate) fn layout_highlighted_code_line(
+#[inline]
+fn utf16_unit_len(text: &str) -> usize {
+    if text.is_ascii() {
+        text.len()
+    } else {
+        text.encode_utf16().count()
+    }
+}
+
+/// Lay out a single syntax-highlighted code line using a precomputed baseline and scratch buffers.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn layout_highlighted_code_line_with_scratch(
     line: &str,
     style: &InlineStyle,
     spans: &[HighlightSpan],
     mode: ThemeMode,
     max_width: f32,
     line_height: f32,
+    baseline: f32,
     window: &Window,
+    scratch: &mut CodeLineScratch,
 ) -> InlineLayout {
-    let baseline = baseline_in_line(line_height, &shape(window, "Ag", style));
     let finish = |pieces: Vec<InlinePiece>, line_count: usize| InlineLayout {
         pieces,
         line_count,
@@ -139,21 +150,28 @@ pub(crate) fn layout_highlighted_code_line(
     if line.is_empty() {
         return finish(Vec::new(), 1);
     }
-    let shaped = shape_highlighted(window, line, style, spans, mode);
-    if f32::from(shaped.width()) <= max_width || !max_width.is_finite() {
-        let source_len = line.encode_utf16().count();
-        return finish(vec![make_piece(0, shaped, 0, source_len)], 1);
+    let full_shaped =
+        shape_highlighted_with_scratch(window, line, style, spans, mode, &mut scratch.runs);
+    let full_w = f32::from(full_shaped.width());
+    if full_w <= max_width || !max_width.is_finite() {
+        let source_len = utf16_unit_len(line);
+        return finish(vec![make_piece(0, full_shaped, 0, source_len)], 1);
     }
 
     // Wrap across visual lines while preserving per-byte syntax highlight spans.
     let spans_sorted = spans
         .windows(2)
         .all(|w| w[0].bytes.start <= w[1].bytes.start && w[0].bytes.end <= w[1].bytes.end);
+    scratch.char_ends.clear();
+    scratch.char_ends.push(0);
+    scratch
+        .char_ends
+        .extend(line.char_indices().map(|(idx, ch)| idx + ch.len_utf8()));
+    let total_chars = scratch.char_ends.len().saturating_sub(1);
+    let is_pure_ltr = full_shaped.runs.iter().all(|run| !run.is_rtl());
+
     let mut pieces = Vec::new();
-    let mut sub_spans = Vec::new();
-    let mut char_ends = Vec::new();
-    let (mut byte_start, mut utf16_offset, mut line_idx, mut span_cursor) = (0, 0, 0, 0);
-    let mut first_shaped = Some(shaped);
+    let (mut base_char_idx, mut utf16_offset, mut line_idx, mut span_cursor) = (0, 0, 0, 0);
 
     let slice_spans =
         |cursor: usize, seg_start: usize, seg_end: usize, out: &mut Vec<HighlightSpan>| {
@@ -172,36 +190,57 @@ pub(crate) fn layout_highlighted_code_line(
             }
         };
 
-    while byte_start < line.len() {
-        let rem = &line[byte_start..];
+    while base_char_idx < total_chars {
+        let byte_start = scratch.char_ends[base_char_idx];
         if spans_sorted {
             while span_cursor < spans.len() && spans[span_cursor].bytes.end <= byte_start {
                 span_cursor += 1;
             }
         }
-        let rem_shaped = if let Some(initial) = first_shaped.take() {
-            initial
-        } else {
-            slice_spans(span_cursor, byte_start, line.len(), &mut sub_spans);
-            let candidate = shape_highlighted(window, rem, style, &sub_spans, mode);
-            if f32::from(candidate.width()) <= max_width {
-                let source_len = rem.encode_utf16().count();
-                pieces.push(make_piece(line_idx, candidate, utf16_offset, source_len));
-                line_idx += 1;
-                break;
+        let rem_char_ends = &scratch.char_ends[base_char_idx..];
+        let n = total_chars - base_char_idx;
+        let seed = if n <= 1 {
+            n
+        } else if is_pure_ltr {
+            let start_x = f32::from(full_shaped.x_for_index(byte_start));
+            if full_w - start_x <= max_width + 2.0 {
+                n
+            } else {
+                let seed_abs_byte = full_shaped
+                    .index_for_x(px(start_x + max_width))
+                    .unwrap_or(line.len());
+                rem_char_ends
+                    .partition_point(|&b| b <= seed_abs_byte)
+                    .saturating_sub(1)
+                    .clamp(1, n - 1)
             }
-            candidate
+        } else {
+            (((total_chars as f32) * (max_width / full_w.max(1.0))) as usize).clamp(1, n)
         };
 
-        let split =
-            find_code_wrap_split(window, rem, &rem_shaped, style, max_width, &mut char_ends);
-        let seg = &rem[..split];
-        let seg_end = byte_start + split;
-        slice_spans(span_cursor, byte_start, seg_end, &mut sub_spans);
-        let piece_shaped = shape_highlighted(window, seg, style, &sub_spans, mode);
-        let source_len = seg.encode_utf16().count();
+        let split_chars = find_code_wrap_split_from_seed(
+            window,
+            line,
+            byte_start,
+            rem_char_ends,
+            seed,
+            style,
+            max_width,
+        );
+        base_char_idx += split_chars;
+        let seg_end = scratch.char_ends[base_char_idx];
+        let seg = &line[byte_start..seg_end];
+        slice_spans(span_cursor, byte_start, seg_end, &mut scratch.sub_spans);
+        let piece_shaped = shape_highlighted_with_scratch(
+            window,
+            seg,
+            style,
+            &scratch.sub_spans,
+            mode,
+            &mut scratch.runs,
+        );
+        let source_len = utf16_unit_len(seg);
         pieces.push(make_piece(line_idx, piece_shaped, utf16_offset, source_len));
-        byte_start = seg_end;
         utf16_offset += source_len;
         line_idx += 1;
     }
@@ -432,7 +471,32 @@ mod tests {
         theme::ThemeMode,
     };
 
+    use super::super::{layout_code_line_number, shape_highlighted};
     use super::*;
+
+    fn layout_highlighted_code_line(
+        line: &str,
+        style: &InlineStyle,
+        spans: &[HighlightSpan],
+        mode: ThemeMode,
+        max_width: f32,
+        line_height: f32,
+        window: &Window,
+    ) -> InlineLayout {
+        let baseline = baseline_in_line(line_height, &shape(window, "Ag", style));
+        let mut scratch = CodeLineScratch::default();
+        layout_highlighted_code_line_with_scratch(
+            line,
+            style,
+            spans,
+            mode,
+            max_width,
+            line_height,
+            baseline,
+            window,
+            &mut scratch,
+        )
+    }
 
     fn with_test_window(f: impl FnOnce(&Window)) {
         let platform = HeadlessPlatform::new(800, 600, 1.0);
@@ -815,6 +879,47 @@ mod tests {
             let emoji_text = "🚀🎉🔥👨‍👩‍👧‍👦 flag 🇯🇵 rocket 🚀 end ".repeat(5);
             let rtl_text = "مرحبا بالعالم hello world שלום עולם 12345 ".repeat(4);
 
+            let long_multi_span_unit =
+                "const item = compute(value, \"quoted string\", /* note */ 42); ";
+            let very_long_multi_span = long_multi_span_unit.repeat(36);
+            let mut very_long_spans = Vec::new();
+            for rep in 0..36 {
+                let base = rep * long_multi_span_unit.len();
+                very_long_spans.push(HighlightSpan {
+                    bytes: base..(base + 5),
+                    kind: TokenKind::Keyword,
+                });
+                let q0 = base + long_multi_span_unit.find('"').expect("quote");
+                let q1 = base + long_multi_span_unit.rfind('"').expect("quote end") + 1;
+                very_long_spans.push(HighlightSpan {
+                    bytes: q0..q1,
+                    kind: TokenKind::String,
+                });
+                let c0 = base + long_multi_span_unit.find("/*").expect("comment");
+                let c1 = base + long_multi_span_unit.find("*/").expect("comment end") + 2;
+                very_long_spans.push(HighlightSpan {
+                    bytes: c0..c1,
+                    kind: TokenKind::Comment,
+                });
+            }
+            let long_rtl_bidi =
+                "مرحبا بالعالم const label = \"שלום עולם 12345\"; // تجربة النص الثنائي الاتجاه "
+                    .repeat(18);
+            let long_rtl_spans = vec![
+                HighlightSpan {
+                    bytes: 0..25,
+                    kind: TokenKind::Comment,
+                },
+                HighlightSpan {
+                    bytes: 26..50,
+                    kind: TokenKind::Keyword,
+                },
+                HighlightSpan {
+                    bytes: 60..140,
+                    kind: TokenKind::String,
+                },
+            ];
+
             let cases: &[(&str, &str, &[HighlightSpan], &InlineStyle, &[f32])] = &[
                 ("empty", "", &[], &mono, &[120.0]),
                 (
@@ -849,20 +954,38 @@ mod tests {
                 ),
                 ("emoji", &emoji_text, &[], &proportional, &[70.0, 140.0]),
                 ("rtl_bidi", &rtl_text, &[], &proportional, &[85.0, 160.0]),
+                (
+                    "very_long_multi_span",
+                    &very_long_multi_span,
+                    &very_long_spans,
+                    &mono,
+                    &[160.0, 340.0],
+                ),
+                (
+                    "very_long_rtl_bidi",
+                    &long_rtl_bidi,
+                    &long_rtl_spans,
+                    &proportional,
+                    &[110.0, 220.0],
+                ),
                 ("ultra_narrow", "abcdef 12345", &[], &mono, &[1.0, 4.0, 8.0]),
                 ("single_char_narrow", "W", &[], &mono, &[1.0]),
             ];
 
+            let mut shared_scratch = CodeLineScratch::default();
             for &(name, text, spans, style, widths) in cases {
+                let baseline = baseline_in_line(20.0, &shape(window, "Ag", style));
                 for &w in widths {
-                    let got = layout_highlighted_code_line(
+                    let got = layout_highlighted_code_line_with_scratch(
                         text,
                         style,
                         spans,
                         ThemeMode::Light,
                         w,
                         20.0,
+                        baseline,
                         window,
+                        &mut shared_scratch,
                     );
                     let expected = ref_layout_highlighted_code_line(
                         text,
@@ -875,6 +998,71 @@ mod tests {
                     );
                     assert_layouts_match(&format!("{name}@{w}"), &got, &expected);
                 }
+            }
+            // Verify the thin wrapper remains equivalent on a highlighted line.
+            let wrapped = layout_highlighted_code_line(
+                long_code,
+                &mono,
+                &code_spans,
+                ThemeMode::Light,
+                140.0,
+                20.0,
+                window,
+            );
+            let expected = ref_layout_highlighted_code_line(
+                long_code,
+                &mono,
+                &code_spans,
+                ThemeMode::Light,
+                140.0,
+                20.0,
+                window,
+            );
+            assert_layouts_match("wrapper_check", &wrapped, &expected);
+        });
+    }
+
+    #[test]
+    fn layout_code_line_number_matches_layout_inline_bitwise() {
+        with_test_window(|window| {
+            let code_style =
+                InlineStyle::new("IBM Plex Mono", 12.0, 400.0, hsla(0.0, 0.0, 0.1, 1.0));
+            let number_style = InlineStyle::new("Inter", 12.0, 400.0, hsla(0.0, 0.0, 0.4, 1.0));
+            let line_height = 20.0;
+            let code_baseline = baseline_in_line(line_height, &shape(window, "Ag", &code_style));
+
+            for line_number in [1usize, 9, 10, 42, 400, 9_999, 1_234_567, usize::MAX] {
+                let got = layout_code_line_number(
+                    line_number,
+                    &number_style,
+                    line_height,
+                    code_baseline,
+                    window,
+                );
+                let expected = layout_inline(
+                    &line_number.to_string(),
+                    &number_style,
+                    f32::MAX,
+                    line_height,
+                    InlineBaseline::Of(&code_style),
+                    InlineAlign::Left,
+                    window,
+                );
+                assert_eq!(got.width, expected.width, "line={line_number}: width");
+                assert_eq!(
+                    got.baseline, expected.baseline,
+                    "line={line_number}: baseline"
+                );
+                assert_eq!(got.align, expected.align, "line={line_number}: align");
+                assert_eq!(
+                    got.line_height, expected.line_height,
+                    "line={line_number}: line_height"
+                );
+                assert_layouts_match(&format!("line_number_{line_number}"), &got, &expected);
+                assert_eq!(
+                    got.pieces[0].baseline_shift, expected.pieces[0].baseline_shift,
+                    "line={line_number}: baseline_shift"
+                );
             }
         });
     }
