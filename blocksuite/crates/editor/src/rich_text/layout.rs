@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::sync::{Arc, OnceLock};
 
 use ui::{
     Bounds, FontStyle, Pixels, Point, ShapedLine, Size, TextAlign, WindowTextSystem, point, px,
@@ -6,14 +7,25 @@ use ui::{
 };
 use unicode_linebreak::linebreaks;
 
-use super::shaping::{GraphemeCell, ParagraphShaper, StyledFragment, visual_ranges};
-use super::{CaretPosition, InlineDecoration, RichParagraph, RichParagraphStyle, WrapAffinity};
+use super::shaping::{
+    GraphemeCell, ParagraphShaper, StyledFragment, append_fragment_cells, visual_ranges,
+};
+use super::{
+    CaretPosition, InlineDecoration, RichParagraph, RichParagraphStyle, RichSpan, TextBiIndex,
+    WrapAffinity,
+};
 
 #[derive(Debug)]
 pub(super) struct Fragment {
     pub(super) shaped: ShapedLine,
     pub(super) x: Pixels,
-    pub(super) math: Option<(std::sync::Arc<ui::RenderImage>, Size<Pixels>, Pixels)>,
+    pub(super) math: Option<(Arc<ui::RenderImage>, Size<Pixels>, Pixels)>,
+    cell_left: Pixels,
+    cell_right: Pixels,
+    inset_start: Pixels,
+    bytes: Range<usize>,
+    is_chip: bool,
+    base_rtl: Option<bool>,
 }
 
 #[derive(Debug)]
@@ -25,26 +37,55 @@ pub struct LaidOutRichLine {
     pub width: Pixels,
     pub baseline_y: Pixels,
     pub top: Pixels,
-    cells: Vec<GraphemeCell>,
+    cells: OnceLock<Vec<GraphemeCell>>,
+    index: Arc<TextBiIndex>,
     pub(super) fragments: Vec<Fragment>,
 }
 
 impl LaidOutRichLine {
+    pub(super) fn cells(&self) -> &[GraphemeCell] {
+        self.cells.get_or_init(|| {
+            let mut cells = Vec::new();
+            for fragment in &self.fragments {
+                append_fragment_cells(
+                    &self.index,
+                    &fragment.shaped,
+                    &fragment.bytes,
+                    fragment.inset_start,
+                    fragment.is_chip,
+                    fragment.base_rtl,
+                    fragment.cell_left,
+                    fragment.cell_right,
+                    &mut cells,
+                );
+            }
+            if self.x > Pixels::ZERO {
+                for cell in &mut cells {
+                    cell.leading += self.x;
+                    cell.trailing += self.x;
+                }
+            }
+            cells
+        })
+    }
+
     fn x_for_offset(&self, offset: u64) -> Pixels {
-        self.cells
-            .get(self.cells.partition_point(|c| c.source.end <= offset))
+        let cells = self.cells();
+        cells
+            .get(cells.partition_point(|c| c.source.end <= offset))
             .map(|c| c.leading)
-            .or_else(|| self.cells.last().map(|c| c.trailing))
+            .or_else(|| cells.last().map(|c| c.trailing))
             .unwrap_or(self.x)
     }
 
     fn nearest_offset(&self, x: Pixels) -> u64 {
-        self.cells
+        let cells = self.cells();
+        cells
             .iter()
             .map(|c| (c.source.start, c.leading))
             .chain(std::iter::once((
                 self.source_utf16.end,
-                self.cells.last().map_or(self.x, |c| c.trailing),
+                cells.last().map_or(self.x, |c| c.trailing),
             )))
             .min_by_key(|(_, pos)| (*pos - x).abs())
             .map_or(self.source_utf16.end, |(offset, _)| offset)
@@ -117,12 +158,13 @@ impl<'a> ParagraphLayout<'a> {
         prior_width: Pixels,
         frag: &StyledFragment<'_>,
     ) -> usize {
-        let slice = &self.shaper.paragraph.index.graphemes()[start..probe_end];
-        let at_byte = |byte| start + slice.partition_point(|b| b.byte <= byte).saturating_sub(1);
+        let index = &self.shaper.paragraph.index;
         let (min_g, max_g) = (start + 1, probe_end - 1);
 
         if frag.spans.first().is_some_and(|s| s.chip) {
-            return at_byte(frag.bytes.start).clamp(min_g, max_g);
+            return index
+                .grapheme_at_or_before_byte_in(start..probe_end, frag.bytes.start)
+                .clamp(min_g, max_g);
         }
         let pure_ltr = self.shaper.style.letter_spacing == 0.0
             && frag.base_rtl != Some(true)
@@ -139,14 +181,13 @@ impl<'a> ParagraphLayout<'a> {
                 .map(|g| g.index)
                 .max()
                 .unwrap_or(0);
-            return at_byte(frag.bytes.start + byte_in_frag).clamp(min_g, max_g);
+            return index
+                .grapheme_at_or_before_byte_in(start..probe_end, frag.bytes.start + byte_in_frag)
+                .clamp(min_g, max_g);
         }
 
-        let frag_start = at_byte(frag.bytes.start);
-        let frag_end = start
-            + slice
-                .partition_point(|b| b.byte < frag.bytes.end)
-                .min(probe_end - start);
+        let frag_start = index.grapheme_at_or_before_byte_in(start..probe_end, frag.bytes.start);
+        let frag_end = index.grapheme_before_end_byte_in(start..probe_end, frag.bytes.end);
         let (frag_w, rem_w) = (
             f32::from(frag.width()),
             f32::from((self.limit - prior_width).max(Pixels::ZERO)),
@@ -220,7 +261,7 @@ impl<'a> ParagraphLayout<'a> {
                 self.refine_bracket(start, lo, lo_frags, hi)
             }
             ProbeResult::Overflow(gp, gf) if guess == start + 1 => {
-                let end_byte = self.shaper.paragraph.index.graphemes()[start + 1].byte;
+                let end_byte = self.shaper.paragraph.index.grapheme_byte(start + 1);
                 let ok = gp == Pixels::ZERO && gf.bytes.end == end_byte;
                 (start + 1, ok.then(|| vec![gf]))
             }
@@ -257,24 +298,30 @@ impl<'a> ParagraphLayout<'a> {
         let first_decoration = decorations.len();
         let mut x = Pixels::ZERO;
         let mut fragments = Vec::with_capacity(styled_fragments.len());
-        let mut cells = Vec::new();
         for fragment in styled_fragments {
             let right = (x + fragment.width()).min(self.limit);
             let text_x = (x + fragment.inset_start).min(right);
-            let fragment_cells = fragment.cells(index, x, right);
-            fragment.push_decorations(
-                index,
-                style,
-                &fragment_cells,
-                text_x..right,
-                (top, baseline_y, self.line_height),
-                decorations,
-            );
-            cells.extend(fragment_cells);
+            if fragment.spans.iter().any(RichSpan::has_visual_decoration) {
+                let fragment_cells = fragment.cells(index, x, right);
+                fragment.push_decorations(
+                    index,
+                    style,
+                    &fragment_cells,
+                    text_x..right,
+                    (top, baseline_y, self.line_height),
+                    decorations,
+                );
+            }
             fragments.push(Fragment {
                 x: text_x,
                 shaped: fragment.shaped,
                 math: fragment.math,
+                cell_left: x,
+                cell_right: right,
+                inset_start: fragment.inset_start,
+                bytes: fragment.bytes,
+                is_chip: fragment.spans.first().is_some_and(|s| s.chip),
+                base_rtl: fragment.base_rtl,
             });
             x = right;
         }
@@ -290,22 +337,18 @@ impl<'a> ParagraphLayout<'a> {
             for fragment in &mut fragments {
                 fragment.x += offset;
             }
-            for cell in &mut cells {
-                cell.leading += offset;
-                cell.trailing += offset;
-            }
             for decoration in &mut decorations[first_decoration..] {
                 decoration.bounds.origin.x += offset;
             }
         }
-        let graphemes = index.graphemes();
         LaidOutRichLine {
-            source_utf16: graphemes[start].utf16..graphemes[end].utf16,
+            source_utf16: index.grapheme_utf16(start)..index.grapheme_utf16(end),
             x: offset,
             width: x,
             baseline_y,
             top,
-            cells,
+            cells: OnceLock::new(),
+            index: Arc::clone(index),
             fragments,
         }
     }
@@ -350,22 +393,22 @@ impl RichParagraph {
         max_width: f32,
     ) -> (LaidOutRichParagraph, usize) {
         let line_height = px(style.line_height.max(1.));
-        let mut font = ui::font(style.font_family.clone());
-        font.weight = style.base_weight;
-        if style.base_italic {
-            font.style = FontStyle::Italic;
-        }
-        let id = ts.resolve_font(&font);
-        let ascent = ts.ascent(id, px(style.font_size));
-        let descent = ts.descent(id, px(style.font_size)).abs();
+        let baseline = style.baseline_offset.map(px).unwrap_or_else(|| {
+            let mut font = ui::font(style.font_family.clone());
+            font.weight = style.base_weight;
+            if style.base_italic {
+                font.style = FontStyle::Italic;
+            }
+            let id = ts.resolve_font(&font);
+            let ascent = ts.ascent(id, px(style.font_size));
+            let descent = ts.descent(id, px(style.font_size)).abs();
+            ((line_height + ascent - descent) / 2.).round()
+        });
         let layout = ParagraphLayout {
             shaper: ParagraphShaper::new(self, style, ts),
             limit: px(max_width.max(0.)),
             line_height,
-            baseline: style
-                .baseline_offset
-                .map(px)
-                .unwrap_or_else(|| ((line_height + ascent - descent) / 2.).round()),
+            baseline,
         };
         let mut breaks: Option<Vec<usize>> = None;
         let mut lines = Vec::new();
@@ -379,9 +422,12 @@ impl RichParagraph {
             lines.push(line);
             top += line_height;
         };
-        let graphemes = self.index.graphemes();
         for end in (0..self.index.grapheme_count())
-            .filter(|&i| line_break_cluster(&self.source[graphemes[i].byte..graphemes[i + 1].byte]))
+            .filter(|&i| {
+                line_break_cluster(
+                    &self.source[self.index.grapheme_byte(i)..self.index.grapheme_byte(i + 1)],
+                )
+            })
             .chain(std::iter::once(self.index.grapheme_count()))
         {
             if start == end {
@@ -392,10 +438,11 @@ impl RichParagraph {
                 let mut next = fitted;
                 if fitted < end {
                     let breaks = breaks.get_or_insert_with(|| self.break_opportunities());
-                    let i = breaks.partition_point(|&b| b <= graphemes[fitted].byte);
+                    let fitted_byte = self.index.grapheme_byte(fitted);
+                    let i = breaks.partition_point(|&b| b <= fitted_byte);
                     if let Some(&byte) = i.checked_sub(1).and_then(|j| breaks.get(j))
-                        && byte > graphemes[start].byte
-                        && let Ok(boundary) = graphemes.binary_search_by_key(&byte, |b| b.byte)
+                        && byte > self.index.grapheme_byte(start)
+                        && let Some(boundary) = self.index.exact_grapheme_at_byte(byte)
                     {
                         next = boundary;
                     }
@@ -503,12 +550,14 @@ impl LaidOutRichParagraph {
             .iter()
             .take_while(|line| line.source_utf16.start < end)
             .flat_map(|line| {
-                visual_ranges(&line.cells, start..end).into_iter().map(|r| {
-                    Bounds::new(
-                        point(r.start, line.top),
-                        size(r.end - r.start, self.line_height),
-                    )
-                })
+                visual_ranges(line.cells(), start..end)
+                    .into_iter()
+                    .map(|r| {
+                        Bounds::new(
+                            point(r.start, line.top),
+                            size(r.end - r.start, self.line_height),
+                        )
+                    })
             })
             .collect()
     }
@@ -959,7 +1008,7 @@ mod tests {
                 assert!(
                     edge(i) > edge(i + 1) && edge(i + 1) > edge(i + 2),
                     "{text}: {:?}",
-                    layout.lines()[0].cells
+                    layout.lines()[0].cells()
                 );
                 for n in 0..p.index().utf16_len() {
                     assert!(layout.selection_rects(n, n + 1)[0].size.width > px(0.));
@@ -1257,10 +1306,12 @@ mod tests {
             lines.push(line);
             top += line_height;
         };
-        let graphemes = paragraph.index.graphemes();
         for end in (0..paragraph.index.grapheme_count())
             .filter(|&i| {
-                line_break_cluster(&paragraph.source[graphemes[i].byte..graphemes[i + 1].byte])
+                line_break_cluster(
+                    &paragraph.source
+                        [paragraph.index.grapheme_byte(i)..paragraph.index.grapheme_byte(i + 1)],
+                )
             })
             .chain(std::iter::once(paragraph.index.grapheme_count()))
         {
@@ -1271,10 +1322,11 @@ mod tests {
                 let fitted = fit_end(start, end);
                 let mut next = fitted;
                 if fitted < end {
-                    let i = breaks.partition_point(|&b| b <= graphemes[fitted].byte);
+                    let fitted_byte = paragraph.index.grapheme_byte(fitted);
+                    let i = breaks.partition_point(|&b| b <= fitted_byte);
                     if let Some(&byte) = i.checked_sub(1).and_then(|j| breaks.get(j))
-                        && byte > graphemes[start].byte
-                        && let Ok(boundary) = graphemes.binary_search_by_key(&byte, |b| b.byte)
+                        && byte > paragraph.index.grapheme_byte(start)
+                        && let Some(boundary) = paragraph.index.exact_grapheme_at_byte(byte)
                     {
                         next = boundary;
                     }
@@ -1563,9 +1615,34 @@ mod tests {
                 let para = RichParagraph::from_delta(ops).unwrap();
                 for max_width in widths {
                     let actual = para.layout(&ts, &style, max_width);
-                    let (expected, _) = legacy_layout_counted(&para, &ts, &style, max_width);
                     let label = format!("{name} @ width={max_width}");
+                    for line in actual.lines() {
+                        assert!(
+                            line.cells.get().is_none(),
+                            "{label}: cells must stay lazy before interaction"
+                        );
+                    }
+                    let (expected, _) = legacy_layout_counted(&para, &ts, &style, max_width);
                     assert_layouts_bit_identical(&label, &para, &actual, &expected);
+                    for line in actual.lines() {
+                        assert!(
+                            line.cells.get().is_some(),
+                            "{label}: cells must be populated after interaction"
+                        );
+                        let actual_cells = line.cells();
+                        let expected_cells = expected.lines()[actual
+                            .lines()
+                            .iter()
+                            .position(|l| std::ptr::eq(l, line))
+                            .unwrap()]
+                        .cells();
+                        assert_eq!(actual_cells.len(), expected_cells.len(), "{label}: cell len");
+                        for (a, e) in actual_cells.iter().zip(expected_cells) {
+                            assert_eq!(a.source, e.source, "{label}: cell source");
+                            assert_eq!(a.leading, e.leading, "{label}: cell leading");
+                            assert_eq!(a.trailing, e.trailing, "{label}: cell trailing");
+                        }
+                    }
                 }
             }
         });

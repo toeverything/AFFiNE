@@ -15,7 +15,7 @@ use super::{
 };
 
 /// Logical ends of a grapheme have decreasing x in an RTL run.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(super) struct GraphemeCell {
     pub(super) source: Range<u64>,
     pub(super) leading: Pixels,
@@ -43,6 +43,213 @@ pub(super) fn visual_ranges(cells: &[GraphemeCell], source: Range<u64>) -> Vec<R
     merged
 }
 
+#[inline]
+fn push_ascii_cluster_cells(
+    start_byte: usize,
+    end_byte: usize,
+    start_x: Pixels,
+    end_x: Pixels,
+    out: &mut Vec<GraphemeCell>,
+) {
+    let count = end_byte - start_byte;
+    if count == 1 {
+        out.push(GraphemeCell {
+            source: start_byte as u64..end_byte as u64,
+            leading: start_x,
+            trailing: end_x,
+        });
+        return;
+    }
+    let mut leading = start_x;
+    for n in 0..count {
+        let trailing = if n + 1 == count {
+            end_x
+        } else {
+            start_x + (end_x - start_x) * ((n + 1) as f32 / count as f32)
+        };
+        let b = (start_byte + n) as u64;
+        out.push(GraphemeCell {
+            source: b..b + 1,
+            leading,
+            trailing,
+        });
+        leading = trailing;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_ascii_ltr_cells(
+    shaped: &ShapedLine,
+    bytes: &Range<usize>,
+    inset_start: Pixels,
+    left: Pixels,
+    right: Pixels,
+    out: &mut Vec<GraphemeCell>,
+) -> bool {
+    let base_len = out.len();
+    let origin = left + inset_start;
+    let mut cur: Option<(usize, Pixels)> = None;
+    let mut prev_byte = 0;
+    let mut prev_glyph_x = Pixels::ZERO;
+    for g in shaped.runs.iter().flat_map(|r| &r.glyphs) {
+        let byte = (bytes.start + g.index).min(bytes.end);
+        if byte >= bytes.end {
+            out.truncate(base_len);
+            return false;
+        }
+        let x = (origin + g.position.x).clamp(left, right);
+        if let Some((cur_byte, cur_x)) = cur {
+            if byte < prev_byte || x < prev_glyph_x {
+                out.truncate(base_len);
+                return false;
+            }
+            if byte == prev_byte {
+                continue;
+            }
+            push_ascii_cluster_cells(cur_byte, byte, cur_x, x, out);
+            cur = Some((byte, x));
+            prev_byte = byte;
+            prev_glyph_x = x;
+        } else {
+            cur = Some((bytes.start, left));
+            prev_byte = byte;
+            prev_glyph_x = x;
+        }
+    }
+    if let Some((cur_byte, cur_x)) = cur {
+        push_ascii_cluster_cells(cur_byte, bytes.end, cur_x, right, out);
+    } else if !bytes.is_empty() {
+        push_ascii_cluster_cells(bytes.start, bytes.end, left, right, out);
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn append_fragment_cells(
+    index: &TextBiIndex,
+    shaped: &ShapedLine,
+    bytes: &Range<usize>,
+    inset_start: Pixels,
+    is_chip: bool,
+    base_rtl: Option<bool>,
+    left: Pixels,
+    right: Pixels,
+    out: &mut Vec<GraphemeCell>,
+) {
+    if is_chip {
+        out.push(GraphemeCell {
+            source: index.utf8_to_utf16(bytes.start)..index.utf8_to_utf16(bytes.end),
+            leading: left,
+            trailing: right,
+        });
+        return;
+    }
+    if index.is_ascii()
+        && shaped.text.is_ascii()
+        && base_rtl != Some(true)
+        && shaped.runs.iter().all(|r| !r.is_rtl())
+        && append_ascii_ltr_cells(shaped, bytes, inset_start, left, right, out)
+    {
+        return;
+    }
+    append_general_cells(
+        index,
+        shaped,
+        bytes,
+        inset_start,
+        base_rtl,
+        left,
+        right,
+        out,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_general_cells(
+    index: &TextBiIndex,
+    shaped: &ShapedLine,
+    bytes: &Range<usize>,
+    inset_start: Pixels,
+    base_rtl: Option<bool>,
+    left: Pixels,
+    right: Pixels,
+    out: &mut Vec<GraphemeCell>,
+) {
+    let origin = left + inset_start;
+    let mut clusters: Vec<_> = shaped
+        .runs
+        .iter()
+        .flat_map(|r| &r.glyphs)
+        .map(|g| {
+            (
+                index
+                    .grapheme_at_or_before_byte(bytes.start + g.index)
+                    .max(bytes.start),
+                (origin + g.position.x).clamp(left, right),
+            )
+        })
+        .collect();
+    clusters.sort_by_key(|&(byte, x)| (byte, x));
+    clusters.dedup_by_key(|entry| entry.0);
+    if clusters.is_empty() {
+        clusters.push((bytes.start, left));
+    }
+    // First recover visual extents independent of the order in which the
+    // platform enumerates glyphs. Then walk those extents in logical order.
+    clusters.sort_by_key(|&(_, x)| x);
+    if let Some(first) = clusters.first_mut() {
+        first.1 = left;
+    }
+    let mut edges: Vec<_> = clusters
+        .iter()
+        .enumerate()
+        .map(|(i, &(byte, x))| {
+            (
+                byte,
+                x,
+                clusters.get(i + 1).map_or(right, |&(_, next)| next),
+            )
+        })
+        .collect();
+    edges.sort_by_key(|&(byte, _, _)| byte);
+    if let Some(first) = edges.first_mut() {
+        first.0 = bytes.start;
+    }
+    let para_level = base_rtl.map(|rtl| {
+        if rtl {
+            unicode_bidi::Level::rtl()
+        } else {
+            unicode_bidi::Level::ltr()
+        }
+    });
+    let levels = (!shaped.text.is_ascii()).then(|| BidiInfo::new(shaped.text.as_ref(), para_level));
+    for (i, &(byte, mut start_x, mut end_x)) in edges.iter().enumerate() {
+        let end = edges.get(i + 1).map_or(bytes.end, |c| c.0);
+        if levels
+            .as_ref()
+            .is_some_and(|b| b.levels[byte - bytes.start].is_rtl())
+        {
+            std::mem::swap(&mut start_x, &mut end_x);
+        }
+        let range = index.grapheme_range_for_bytes(byte, end);
+        let count = range.len();
+        let mut leading = start_x;
+        for (n, idx) in range.enumerate() {
+            let trailing = if n + 1 == count {
+                end_x
+            } else {
+                start_x + (end_x - start_x) * ((n + 1) as f32 / count as f32)
+            };
+            out.push(GraphemeCell {
+                source: index.grapheme_utf16(idx - 1)..index.grapheme_utf16(idx),
+                leading,
+                trailing,
+            });
+            leading = trailing;
+        }
+    }
+}
+
 pub(super) struct StyledFragment<'a> {
     pub(super) spans: &'a [RichSpan],
     pub(super) bytes: Range<usize>,
@@ -68,94 +275,19 @@ impl StyledFragment<'_> {
         left: Pixels,
         right: Pixels,
     ) -> Vec<GraphemeCell> {
-        let source = index.utf8_to_utf16(self.bytes.start)..index.utf8_to_utf16(self.bytes.end);
-        if self.spans.first().is_some_and(|s| s.chip) {
-            return vec![GraphemeCell {
-                source,
-                leading: left,
-                trailing: right,
-            }];
-        }
-        let origin = left + self.inset_start;
-        let bounds = index.graphemes();
-        let mut clusters: Vec<_> = self
-            .shaped
-            .runs
-            .iter()
-            .flat_map(|r| &r.glyphs)
-            .map(|g| {
-                let i = bounds
-                    .partition_point(|b| b.byte <= self.bytes.start + g.index)
-                    .saturating_sub(1);
-                (
-                    bounds[i].byte.max(self.bytes.start),
-                    (origin + g.position.x).clamp(left, right),
-                )
-            })
-            .collect();
-        clusters.sort_by_key(|&(byte, x)| (byte, x));
-        clusters.dedup_by_key(|entry| entry.0);
-        if clusters.is_empty() {
-            clusters.push((self.bytes.start, left));
-        }
-        // First recover visual extents independent of the order in which the
-        // platform enumerates glyphs. Then walk those extents in logical order.
-        clusters.sort_by_key(|&(_, x)| x);
-        if let Some(first) = clusters.first_mut() {
-            first.1 = left;
-        }
-        let mut edges: Vec<_> = clusters
-            .iter()
-            .enumerate()
-            .map(|(i, &(byte, x))| {
-                (
-                    byte,
-                    x,
-                    clusters.get(i + 1).map_or(right, |&(_, next)| next),
-                )
-            })
-            .collect();
-        edges.sort_by_key(|&(byte, _, _)| byte);
-        if let Some(first) = edges.first_mut() {
-            first.0 = self.bytes.start;
-        }
-        let para_level = self.base_rtl.map(|rtl| {
-            if rtl {
-                unicode_bidi::Level::rtl()
-            } else {
-                unicode_bidi::Level::ltr()
-            }
-        });
-        let levels = (!self.shaped.text.is_ascii())
-            .then(|| BidiInfo::new(self.shaped.text.as_ref(), para_level));
-        let mut cells = Vec::new();
-        for (i, &(byte, mut start_x, mut end_x)) in edges.iter().enumerate() {
-            let end = edges.get(i + 1).map_or(self.bytes.end, |c| c.0);
-            if levels
-                .as_ref()
-                .is_some_and(|b| b.levels[byte - self.bytes.start].is_rtl())
-            {
-                std::mem::swap(&mut start_x, &mut end_x);
-            }
-            let first = bounds.partition_point(|b| b.byte <= byte);
-            let last = bounds.partition_point(|b| b.byte <= end);
-            let count = last - first;
-            let mut leading = start_x;
-            for (n, b) in bounds[first..last].iter().enumerate() {
-                let trailing = if n + 1 == count {
-                    end_x
-                } else {
-                    start_x + (end_x - start_x) * ((n + 1) as f32 / count as f32)
-                };
-                cells.push(GraphemeCell {
-                    source: bounds[first + n - 1].utf16..b.utf16,
-                    leading,
-                    trailing,
-                });
-                leading = trailing;
-            }
-        }
-        cells
+        let mut out = Vec::new();
+        append_fragment_cells(
+            index,
+            &self.shaped,
+            &self.bytes,
+            self.inset_start,
+            self.spans.first().is_some_and(|s| s.chip),
+            self.base_rtl,
+            left,
+            right,
+            &mut out,
+        );
+        out
     }
 
     pub(super) fn push_decorations(
@@ -333,9 +465,8 @@ impl<'a> ParagraphShaper<'a> {
         to: usize,
     ) -> impl Iterator<Item = StyledFragment<'a>> + '_ {
         let p = self.paragraph;
-        let graphemes = p.index.graphemes();
-        let start = graphemes[from].byte;
-        let end = graphemes[to].byte;
+        let start = p.index.grapheme_byte(from);
+        let end = p.index.grapheme_byte(to);
         let first = p.spans.partition_point(|s| s.source_bytes.end <= start);
         let last = p
             .spans
@@ -361,7 +492,7 @@ impl<'a> ParagraphShaper<'a> {
             let bytes = start.max(first.source_bytes.start)..end.min(last_span.source_bytes.end);
             let style = self.style;
             let text = if first.chip {
-                let raw = &p.display[first.display_bytes.clone()];
+                let raw = &p.display_text()[first.display_bytes.clone()];
                 if first.marks.reference.is_some() {
                     raw.strip_prefix(PAGE_PREFIX).unwrap_or(raw)
                 } else {
@@ -505,5 +636,164 @@ impl<'a> ParagraphShaper<'a> {
                 base_rtl,
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ui::{
+        FontId, FontMetrics, FontRun, GlyphId, LineLayout, PlatformTextSystem, Point,
+        RenderGlyphParams, ShapedGlyph, ShapedRun, TextRenderingMode,
+    };
+
+    struct FixedTextSystem(Vec<(usize, f32)>, f32);
+
+    impl PlatformTextSystem for FixedTextSystem {
+        fn add_fonts(&self, _: Vec<Cow<'static, [u8]>>) -> ui::Result<()> {
+            Ok(())
+        }
+        fn all_font_names(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn font_id(&self, _: &ui::Font) -> ui::Result<FontId> {
+            Ok(FontId(0))
+        }
+        fn font_metrics(&self, _: FontId) -> FontMetrics {
+            FontMetrics {
+                units_per_em: 1000,
+                ascent: 800.0,
+                descent: -200.0,
+                line_gap: 0.0,
+                underline_position: -100.0,
+                underline_thickness: 50.0,
+                cap_height: 700.0,
+                x_height: 500.0,
+                bounding_box: Bounds::default(),
+            }
+        }
+        fn typographic_bounds(&self, _: FontId, _: GlyphId) -> ui::Result<Bounds<f32>> {
+            Ok(Bounds::default())
+        }
+        fn advance(&self, _: FontId, _: GlyphId) -> ui::Result<Size<f32>> {
+            Ok(Size::default())
+        }
+        fn glyph_for_char(&self, _: FontId, _: char) -> Option<GlyphId> {
+            Some(GlyphId(0))
+        }
+        fn glyph_raster_bounds(
+            &self,
+            _: &RenderGlyphParams,
+        ) -> ui::Result<Bounds<ui::DevicePixels>> {
+            Ok(Bounds::default())
+        }
+        fn rasterize_glyph(
+            &self,
+            _: &RenderGlyphParams,
+            _: Bounds<ui::DevicePixels>,
+        ) -> ui::Result<(Size<ui::DevicePixels>, Vec<u8>)> {
+            Ok((Size::default(), Vec::new()))
+        }
+        fn layout_line(&self, text: &str, font_size: Pixels, _: &[FontRun]) -> LineLayout {
+            LineLayout {
+                font_size,
+                width: px(self.1),
+                ascent: px(12.0),
+                descent: px(3.0),
+                runs: vec![ShapedRun {
+                    font_id: FontId(0),
+                    glyphs: self
+                        .0
+                        .iter()
+                        .map(|&(index, x)| ShapedGlyph {
+                            id: GlyphId(0),
+                            position: Point::new(px(x), px(0.0)),
+                            index,
+                            is_emoji: false,
+                        })
+                        .collect(),
+                    bidi_level: 0,
+                }],
+                len: text.len(),
+                base_direction: ui::BaseDirection::Ltr,
+            }
+        }
+        fn recommended_rendering_mode(&self, _: FontId, _: Pixels) -> TextRenderingMode {
+            TextRenderingMode::Subpixel
+        }
+    }
+
+    fn make_shaped(text: &str, glyphs: &[(usize, f32)], width: f32) -> ShapedLine {
+        let ts = WindowTextSystem::new(Arc::new(ui::TextSystem::new(Arc::new(FixedTextSystem(
+            glyphs.to_vec(),
+            width,
+        )))));
+        let run = TextRun {
+            len: text.len(),
+            font: ui::font("Inter"),
+            color: ui::black(),
+            ..Default::default()
+        };
+        ts.shape_line(text.to_owned().into(), px(15.0), &[run], None)
+    }
+
+    #[test]
+    fn ascii_fast_cells_match_general_algorithm_for_ligatures_and_negative_kerning() {
+        let cases = [
+            ("ligature cluster", "ffi", vec![(0, 0.0)], 24.0, 0.0),
+            (
+                "negative kerning fallback",
+                "AV",
+                vec![(0, 0.0), (1, -2.0)],
+                16.0,
+                0.0,
+            ),
+            (
+                "out of bounds index fallback",
+                "ab",
+                vec![(0, 0.0), (2, 12.0)],
+                12.0,
+                5.0,
+            ),
+            (
+                "duplicate byte glyph keeps min x",
+                "ab",
+                vec![(0, 0.0), (0, 2.0), (1, 8.0)],
+                16.0,
+                4.0,
+            ),
+        ];
+        for (name, text, glyphs, width, inset_start) in cases {
+            let index = TextBiIndex::new(text);
+            let shaped = make_shaped(text, &glyphs, width);
+            let bytes = 0..text.len();
+            let left = px(10.0);
+            let right = px(10.0 + inset_start + width);
+
+            let mut fast_out = Vec::new();
+            append_fragment_cells(
+                &index,
+                &shaped,
+                &bytes,
+                px(inset_start),
+                false,
+                None,
+                left,
+                right,
+                &mut fast_out,
+            );
+            let mut general_out = Vec::new();
+            append_general_cells(
+                &index,
+                &shaped,
+                &bytes,
+                px(inset_start),
+                None,
+                left,
+                right,
+                &mut general_out,
+            );
+            assert_eq!(fast_out, general_out, "{name}");
+        }
     }
 }

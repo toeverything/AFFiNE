@@ -5,6 +5,7 @@ mod paint;
 mod shaping;
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::directory::{DocLinkIcon, EditorDocDisplay};
 pub use crate::theme::ThemeMode;
@@ -183,13 +184,26 @@ pub struct RichSpan {
     pub(super) link_icon: DocLinkIcon,
 }
 
+impl RichSpan {
+    pub(super) fn has_visual_decoration(&self) -> bool {
+        self.chip
+            || self.deleted_reference
+            || self.marks.code
+            || self.marks.underline
+            || self.marks.strike
+            || self.marks.background.is_some()
+            || self.marks.link.is_some()
+            || !self.marks.comments.is_empty()
+    }
+}
+
 /// Owns the original snapshot, including opaque attributes and embedded values.
 pub struct RichParagraph {
     delta: Vec<TextDeltaOp>,
     pub(super) source: String,
-    pub(super) display: String,
+    pub(super) display: Option<String>,
     pub(super) spans: Vec<RichSpan>,
-    pub(super) index: TextBiIndex,
+    pub(super) index: Arc<TextBiIndex>,
 }
 
 impl RichParagraph {
@@ -213,7 +227,7 @@ impl RichParagraph {
         resolve_reference: impl Fn(&str) -> ReferenceResolution,
     ) -> anyhow::Result<Self> {
         let mut source = String::new();
-        let mut display = String::new();
+        let mut display: Option<String> = None;
         let mut spans = Vec::new();
         let mut utf16 = 0;
         for op in &delta {
@@ -235,14 +249,23 @@ impl RichParagraph {
                     return;
                 }
                 let start = source.len();
-                let display_start = display.len();
+                let display_start = display.as_ref().map_or(start, String::len);
+                let display_end = if chip {
+                    let buf = display.get_or_insert_with(|| source.clone());
+                    buf.push_str(label);
+                    buf.len()
+                } else if let Some(buf) = display.as_mut() {
+                    buf.push_str(label);
+                    buf.len()
+                } else {
+                    start + text.len()
+                };
                 source.push_str(text);
-                display.push_str(label);
                 let end = utf16 + text.encode_utf16().count() as u64;
                 spans.push(RichSpan {
                     source_bytes: start..source.len(),
                     source_utf16: utf16..end,
-                    display_bytes: display_start..display.len(),
+                    display_bytes: display_start..display_end,
                     marks: marks.clone(),
                     chip,
                     deleted_reference,
@@ -292,7 +315,7 @@ impl RichParagraph {
                 }
             }
         }
-        let index = TextBiIndex::new(&source);
+        let index = Arc::new(TextBiIndex::new(&source));
         Ok(Self {
             delta,
             source,
@@ -309,7 +332,7 @@ impl RichParagraph {
         &self.source
     }
     pub fn display_text(&self) -> &str {
-        &self.display
+        self.display.as_deref().unwrap_or(&self.source)
     }
     pub fn spans(&self) -> &[RichSpan] {
         &self.spans
@@ -321,7 +344,7 @@ impl RichParagraph {
     /// Maps a document position to a UTF-8 boundary in the flattened display string.
     pub fn display_byte_for_utf16(&self, offset: u64) -> usize {
         let i = self.spans.partition_point(|s| s.source_utf16.end <= offset);
-        self.spans.get(i).map_or(self.display.len(), |s| {
+        self.spans.get(i).map_or(self.display_text().len(), |s| {
             s.display_bytes.start
                 + (self.index.utf16_to_utf8_clamped(offset) - s.source_bytes.start)
         })
@@ -773,5 +796,33 @@ mod tests {
                     .any(|d| d.kind == DecorationKind::Strikethrough)
             );
         });
+    }
+
+    #[test]
+    fn lazy_display_buffer_allocates_only_on_chip_and_keeps_trailing_text() {
+        let plain =
+            RichParagraph::from_delta(vec![insert("hello ", None), insert("world", None)]).unwrap();
+        assert!(plain.display.is_none());
+        assert_eq!(plain.display_text(), "hello world");
+
+        let reference = Any::Object(Box::new(
+            [
+                ("type".into(), Any::String("LinkedPage".into())),
+                ("pageId".into(), Any::String("doc:1".into())),
+                ("title".into(), Any::String("Spec".into())),
+            ]
+            .into_iter()
+            .collect(),
+        ));
+        let leading_chip = RichParagraph::from_delta(vec![
+            insert(" ", Some([("reference".into(), reference)].into())),
+            insert(" after", None),
+        ])
+        .unwrap();
+        assert!(leading_chip.display.is_some());
+        assert_eq!(leading_chip.display_text(), "▤ Spec after");
+        assert_eq!(leading_chip.display_byte_for_utf16(0), 0);
+        assert_eq!(leading_chip.display_byte_for_utf16(1), "▤ Spec".len());
+        assert_eq!(leading_chip.utf16_for_display_byte("▤ Spec ".len()), 2);
     }
 }
