@@ -50,7 +50,7 @@ pub use contributions::{
     EditorHandle, EditorSelection, HostAction, HostActionSurface, PageEdit, PanelHandle,
     ShellConfigure, ShellDocDirectory, ShellEditors, ShellLocale, ShellNavigation,
     ShellPreferencesStore, ShellTheme, SidebarNavItem, SidebarTab, SidebarTabPlacement,
-    TAB_VIEWS_PER_TAB, WindowContributions,
+    TAB_VIEWS_PER_TAB, TextCatalog, WindowContributions, register_text_catalog,
 };
 pub use doc_store::{
     DerivedWork, DesktopCollection, DesktopDocMeta, DesktopDocStore, DesktopWorkspace,

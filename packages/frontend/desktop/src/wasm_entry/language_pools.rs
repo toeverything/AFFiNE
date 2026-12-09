@@ -10,6 +10,8 @@ use std::cell::RefCell;
 use ui_i18n::Locale;
 use wasm_bindgen::prelude::wasm_bindgen;
 
+use crate::contributions::{install_pool_key, missing_pool_keys};
+
 #[wasm_bindgen]
 extern "C" {
     /// Installed by `hosts/web/desktop/start.js`. It loads the missing pools of `code` and then
@@ -29,25 +31,24 @@ pub(crate) fn keep_refresh(refresh: impl Fn() + 'static) {
 
 /// Ask the host to load the pools that `locale` does not have yet.
 pub(crate) fn request_language_pools(locale: Locale) {
-    if affine_i18n::missing_pools(locale).next().is_some() {
+    if !missing_pool_keys(locale).is_empty() {
         // A host without the loader keeps the `en` texts.
         let _ = load_language_pools(locale.code());
     }
 }
 
-/// Canonical tags of the languages whose pools the language tag `tag` still needs.
+/// The keys of the pools that the language tag `tag` still needs: `<code>` for the shell texts
+/// and `<catalog>/<code>` for a registered text catalog. The host loads `<key>.pool`.
 #[wasm_bindgen]
 pub fn web_desktop_missing_language_pools(tag: &str) -> Vec<String> {
-    affine_i18n::missing_pools(Locale::parse(tag))
-        .map(|locale| locale.code().to_owned())
-        .collect()
+    missing_pool_keys(Locale::parse(tag))
 }
 
-/// Load the pool file `bytes` for the language `code`. Return `false` for an unknown language
-/// or a pool file that the catalog refuses.
+/// Load the pool file `bytes` under `key`. Return `false` for an unknown catalog or language,
+/// or for a pool file that the catalog refuses.
 #[wasm_bindgen]
-pub fn install_web_desktop_language_pool(code: &str, bytes: &[u8]) -> bool {
-    Locale::from_code(code).is_some_and(|locale| affine_i18n::install_pool(locale, bytes).is_ok())
+pub fn install_web_desktop_language_pool(key: &str, bytes: &[u8]) -> bool {
+    install_pool_key(key, bytes)
 }
 
 /// Render the shell again after the host loaded the pools of a language.

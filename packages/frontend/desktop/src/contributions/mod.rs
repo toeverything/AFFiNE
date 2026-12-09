@@ -13,6 +13,7 @@ mod navigation;
 mod preferences_store;
 #[cfg(test)]
 mod tab_cache_tests;
+mod text_catalogs;
 
 use std::{
     cell::{Cell, RefCell},
@@ -37,6 +38,9 @@ pub(crate) use navigation::render_corner_widget;
 pub use navigation::{CornerState, CornerWidget, ShellNavigation};
 pub use playground::{EditRejected, EditorSelection, HostAction, HostActionSurface, PageEdit};
 pub use preferences_store::ShellPreferencesStore;
+pub use text_catalogs::{TextCatalog, register_text_catalog};
+#[cfg(target_arch = "wasm32")]
+pub(crate) use text_catalogs::{install_pool_key, missing_pool_keys};
 
 use crate::{
     DesktopShellView, DocInspectorTab,
@@ -234,6 +238,11 @@ impl WindowContributions<'_> {
     /// The display language of this shell, for the views of contributions.
     pub fn locale(&self) -> ShellLocale {
         self.shell.contributions.locale.clone()
+    }
+
+    /// Add a text catalog whose pools the Web host loads (see [`register_text_catalog`]).
+    pub fn add_text_catalog(&mut self, catalog: TextCatalog) -> bool {
+        register_text_catalog(catalog)
     }
 
     /// The document editors of this shell.

@@ -592,6 +592,9 @@ pub fn mount_web_desktop_with_configure(
                         let _ = refresh_shell.update(app, |_, cx| cx.notify());
                     });
                 });
+                // Loads the pools of a catalog that `configure` added after the host loaded the
+                // pools of the stored language.
+                language_pools::request_language_pools(shell.state.locale());
                 if let Some((sessions, store, initial_blobs)) = local {
                     let workspaces = shell.bind_local_workspaces_with_blobs(
                         sessions,
