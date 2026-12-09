@@ -273,6 +273,42 @@ impl FirstSeenKeys {
     }
 }
 
+fn push_bucket_row(
+    bucket_rows: &mut HashMap<String, Vec<usize>>,
+    key_meta: &mut HashMap<String, (String, Option<String>)>,
+    default_keys: &mut FirstSeenKeys,
+    key: &str,
+    row_idx: usize,
+) {
+    if let Some(bucket) = bucket_rows.get_mut(key) {
+        bucket.push(row_idx);
+        return;
+    }
+    if !key_meta.contains_key(key) {
+        let owned = key.to_owned();
+        key_meta.insert(owned.clone(), (owned, None));
+    }
+    default_keys.note(key);
+    bucket_rows.insert(key.to_owned(), vec![row_idx]);
+}
+
+fn push_bucket_row_owned(
+    bucket_rows: &mut HashMap<String, Vec<usize>>,
+    key_meta: &mut HashMap<String, (String, Option<String>)>,
+    default_keys: &mut FirstSeenKeys,
+    key: String,
+    label: String,
+    row_idx: usize,
+) {
+    if let Some(bucket) = bucket_rows.get_mut(&key) {
+        bucket.push(row_idx);
+        return;
+    }
+    key_meta.entry(key.clone()).or_insert((label, None));
+    default_keys.note(&key);
+    bucket_rows.insert(key, vec![row_idx]);
+}
+
 /// Group rows into ordered buckets, expanding `@reference` chips via `page_titles`.
 pub fn group_database_rows_with_titles(
     rows: &[DatabaseRow],
@@ -295,15 +331,13 @@ pub fn group_database_rows_with_titles(
     let default_hide_empty = !matches!(col_type, "select" | "multi-select");
     let hide_empty = group_by.hide_empty.unwrap_or(default_hide_empty);
 
-    let mut key_meta: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
+    let mut key_meta: HashMap<String, (String, Option<String>)> = HashMap::with_capacity(8);
     let mut default_keys = FirstSeenKeys::default();
-    let no_value_key = UNGROUPS_KEY.to_string();
-    let no_value_label = format!("No {col_name}");
-    key_meta.insert(no_value_key.clone(), (no_value_label, None));
+    key_meta.insert(UNGROUPS_KEY.to_string(), (format!("No {col_name}"), None));
 
     // `0.27.5` `define.ts`: every non-boolean matcher seeds `defaultKeys` with `[ungroups, ...]`.
     if col_type != "checkbox" {
-        default_keys.note(&no_value_key);
+        default_keys.note(UNGROUPS_KEY);
     }
 
     if matches!(col_type, "select" | "multi-select")
@@ -335,66 +369,180 @@ pub fn group_database_rows_with_titles(
     let is_date = col_type == "date" || group_by.name.starts_with("date");
     let is_number = col_type == "number" || group_by.name == "number";
 
-    let mut bucket_rows: BTreeMap<String, Vec<DatabaseRow>> = BTreeMap::new();
-    for row in rows {
+    let mut bucket_rows: HashMap<String, Vec<usize>> =
+        HashMap::with_capacity(rows.len().clamp(8, 32));
+    for (row_idx, row) in rows.iter().enumerate() {
         let cell = data.cell(&row.row_id, &group_by.column_id);
-        let keys: Vec<String> = match (col_type, cell) {
-            ("select", Some(DatabaseCellValue::Text(id))) if !id.is_empty() => vec![id.clone()],
-            ("multi-select", Some(val)) => {
-                let list = val.as_string_list();
-                if list.is_empty() {
-                    vec![no_value_key.clone()]
+        match (col_type, cell) {
+            ("multi-select", Some(DatabaseCellValue::MultiSelect(items))) => {
+                if items.is_empty() {
+                    push_bucket_row(
+                        &mut bucket_rows,
+                        &mut key_meta,
+                        &mut default_keys,
+                        UNGROUPS_KEY,
+                        row_idx,
+                    );
                 } else {
-                    list
+                    for key in items {
+                        push_bucket_row(
+                            &mut bucket_rows,
+                            &mut key_meta,
+                            &mut default_keys,
+                            key.as_str(),
+                            row_idx,
+                        );
+                    }
                 }
             }
-            ("checkbox", Some(val)) => {
-                let checked = val.as_bool().unwrap_or(false);
-                vec![if checked { "true" } else { "false" }.to_string()]
+            ("multi-select", Some(DatabaseCellValue::Text(s))) if !s.is_empty() => {
+                push_bucket_row(
+                    &mut bucket_rows,
+                    &mut key_meta,
+                    &mut default_keys,
+                    s.as_str(),
+                    row_idx,
+                );
             }
-            ("checkbox", None) => vec!["false".to_string()],
+            ("multi-select", Some(DatabaseCellValue::Json(serde_json::Value::Array(items)))) => {
+                let mut pushed = false;
+                for item in items {
+                    if let Some(key) = item.as_str() {
+                        push_bucket_row(
+                            &mut bucket_rows,
+                            &mut key_meta,
+                            &mut default_keys,
+                            key,
+                            row_idx,
+                        );
+                        pushed = true;
+                    }
+                }
+                if !pushed {
+                    push_bucket_row(
+                        &mut bucket_rows,
+                        &mut key_meta,
+                        &mut default_keys,
+                        UNGROUPS_KEY,
+                        row_idx,
+                    );
+                }
+            }
+            ("multi-select", _) => {
+                push_bucket_row(
+                    &mut bucket_rows,
+                    &mut key_meta,
+                    &mut default_keys,
+                    UNGROUPS_KEY,
+                    row_idx,
+                );
+            }
+            ("select", Some(DatabaseCellValue::Text(id))) if !id.is_empty() => {
+                push_bucket_row(
+                    &mut bucket_rows,
+                    &mut key_meta,
+                    &mut default_keys,
+                    id.as_str(),
+                    row_idx,
+                );
+            }
+            ("checkbox", Some(val)) => {
+                let key = if val.as_bool().unwrap_or(false) {
+                    "true"
+                } else {
+                    "false"
+                };
+                push_bucket_row(
+                    &mut bucket_rows,
+                    &mut key_meta,
+                    &mut default_keys,
+                    key,
+                    row_idx,
+                );
+            }
+            ("checkbox", None) => {
+                push_bucket_row(
+                    &mut bucket_rows,
+                    &mut key_meta,
+                    &mut default_keys,
+                    "false",
+                    row_idx,
+                );
+            }
             (_, Some(val)) if is_date => {
                 if let Some(ts) = val.as_i64() {
                     let (k, label) =
                         date_group_key_and_label(ts, &group_by.name, now_ms, offset_at_ms);
-                    key_meta.entry(k.clone()).or_insert_with(|| (label, None));
-                    default_keys.note(&k);
-                    vec![k]
+                    push_bucket_row_owned(
+                        &mut bucket_rows,
+                        &mut key_meta,
+                        &mut default_keys,
+                        k,
+                        label,
+                        row_idx,
+                    );
                 } else {
-                    vec![no_value_key.clone()]
+                    push_bucket_row(
+                        &mut bucket_rows,
+                        &mut key_meta,
+                        &mut default_keys,
+                        UNGROUPS_KEY,
+                        row_idx,
+                    );
                 }
             }
             (_, Some(val)) if is_number => {
                 if let Some(n) = val.as_f64() {
                     let (k, label) = number_group_key_and_label(n);
-                    key_meta.entry(k.clone()).or_insert_with(|| (label, None));
-                    default_keys.note(&k);
-                    vec![k]
+                    push_bucket_row_owned(
+                        &mut bucket_rows,
+                        &mut key_meta,
+                        &mut default_keys,
+                        k,
+                        label,
+                        row_idx,
+                    );
                 } else {
-                    vec![no_value_key.clone()]
+                    push_bucket_row(
+                        &mut bucket_rows,
+                        &mut key_meta,
+                        &mut default_keys,
+                        UNGROUPS_KEY,
+                        row_idx,
+                    );
                 }
             }
             (_, Some(val)) if !val.is_empty() => {
                 let label = row_cell_text_with_titles(data, row, &group_by.column_id, page_titles);
                 if label.is_empty() {
-                    vec![no_value_key.clone()]
+                    push_bucket_row(
+                        &mut bucket_rows,
+                        &mut key_meta,
+                        &mut default_keys,
+                        UNGROUPS_KEY,
+                        row_idx,
+                    );
                 } else {
                     let k = emotion_hash(&label);
-                    key_meta
-                        .entry(k.clone())
-                        .or_insert_with(|| (label.clone(), None));
-                    default_keys.note(&k);
-                    vec![k]
+                    push_bucket_row_owned(
+                        &mut bucket_rows,
+                        &mut key_meta,
+                        &mut default_keys,
+                        k,
+                        label,
+                        row_idx,
+                    );
                 }
             }
-            _ => vec![no_value_key.clone()],
-        };
-        for key in keys {
-            if !key_meta.contains_key(&key) {
-                key_meta.insert(key.clone(), (key.clone(), None));
+            _ => {
+                push_bucket_row(
+                    &mut bucket_rows,
+                    &mut key_meta,
+                    &mut default_keys,
+                    UNGROUPS_KEY,
+                    row_idx,
+                );
             }
-            default_keys.note(&key);
-            bucket_rows.entry(key).or_default().push(row.clone());
         }
     }
 
@@ -440,12 +588,12 @@ pub fn group_database_rows_with_titles(
         if gp.is_some_and(|p| p.hide) {
             continue;
         }
-        let mut group_rows = bucket_rows.remove(&key).unwrap_or_default();
-        if hide_empty && group_rows.is_empty() {
+        let mut row_indices = bucket_rows.remove(&key).unwrap_or_default();
+        if hide_empty && row_indices.is_empty() {
             continue;
         }
         if let Some(gp) = gp
-            && group_rows.len() > 1
+            && row_indices.len() > 1
             && !gp.manually_card_sort.is_empty()
         {
             // The first place of a card id in the manual order ranks the card. Cards
@@ -455,14 +603,18 @@ pub fn group_database_rows_with_titles(
             for (rank, id) in gp.manually_card_sort.iter().enumerate() {
                 ranks.entry(id.as_str()).or_insert(rank);
             }
-            group_rows.sort_by_cached_key(|r| {
-                ranks.get(r.row_id.as_str()).copied().unwrap_or(usize::MAX)
+            row_indices.sort_by_cached_key(|&idx| {
+                ranks
+                    .get(rows[idx].row_id.as_str())
+                    .copied()
+                    .unwrap_or(usize::MAX)
             });
         }
-        let (label, color) = key_meta
-            .get(&key)
-            .cloned()
-            .unwrap_or_else(|| (key.clone(), None));
+        let group_rows = row_indices
+            .into_iter()
+            .map(|idx| rows[idx].clone())
+            .collect();
+        let (label, color) = key_meta.remove(&key).unwrap_or_else(|| (key.clone(), None));
         let seed_value = if key == UNGROUPS_KEY {
             None
         } else {
@@ -979,5 +1131,445 @@ mod tests {
         let (havana_fall_key, _) =
             date_group_key_and_label(1_793_550_000_000, "date-day", 1_793_550_000_000, &havana_tz);
         assert_eq!(havana_fall_key, "1793505600000");
+    }
+
+    #[test]
+    fn json_array_non_string_and_mixed_cells_fall_back_without_dropping_rows() {
+        let rows = vec![
+            make_row("r-non-str"),
+            make_row("r-mixed"),
+            make_row("r-empty"),
+        ];
+        let mut cells = BTreeMap::new();
+        cells.insert(
+            ("r-non-str".into(), "col-tags".into()),
+            DatabaseCellValue::Json(json!([null, 123, true])),
+        );
+        cells.insert(
+            ("r-mixed".into(), "col-tags".into()),
+            DatabaseCellValue::Json(json!([null, "opt-a", 456, "opt-b"])),
+        );
+        cells.insert(
+            ("r-empty".into(), "col-tags".into()),
+            DatabaseCellValue::Json(json!([])),
+        );
+        let data = DatabaseData {
+            title: RichText::default(),
+            columns: vec![DatabaseColumn {
+                id: "col-tags".into(),
+                column_type: "multi-select".into(),
+                name: "Tags".into(),
+                data: json!({"options": [
+                    {"id": "opt-a", "value": "A", "color": "blue"},
+                    {"id": "opt-b", "value": "B", "color": "green"}
+                ]}),
+            }],
+            views: vec![],
+            cells,
+            rows: rows.clone(),
+        };
+        let gb = DatabaseGroupBy {
+            kind: "groupBy".into(),
+            column_id: "col-tags".into(),
+            name: "multi-select".into(),
+            hide_empty: Some(false),
+            sort: None,
+        };
+        let buckets = group_database_rows(&rows, &gb, &[], &data, 0, &|_| 0);
+        let actual: Vec<(&str, Vec<&str>)> = buckets
+            .iter()
+            .map(|b| {
+                (
+                    b.key.as_str(),
+                    b.rows.iter().map(|r| r.row_id.as_str()).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            vec![
+                (UNGROUPS_KEY, vec!["r-non-str", "r-empty"]),
+                ("opt-a", vec!["r-mixed"]),
+                ("opt-b", vec!["r-mixed"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn multi_select_empty_and_multi_tag_bucket_order() {
+        let rows = vec![make_row("r1"), make_row("r2"), make_row("r3")];
+        let mut cells = BTreeMap::new();
+        cells.insert(
+            ("r1".into(), "col-tags".into()),
+            DatabaseCellValue::MultiSelect(vec![]),
+        );
+        cells.insert(
+            ("r2".into(), "col-tags".into()),
+            DatabaseCellValue::MultiSelect(vec!["tag-b".into(), "tag-a".into()]),
+        );
+        cells.insert(
+            ("r3".into(), "col-tags".into()),
+            DatabaseCellValue::MultiSelect(vec!["tag-a".into()]),
+        );
+        let data = DatabaseData {
+            title: RichText::default(),
+            columns: vec![DatabaseColumn {
+                id: "col-tags".into(),
+                column_type: "multi-select".into(),
+                name: "Tags".into(),
+                data: json!({"options": [
+                    {"id": "tag-a", "value": "Alpha", "color": "blue"},
+                    {"id": "tag-b", "value": "Beta", "color": "green"}
+                ]}),
+            }],
+            views: vec![],
+            cells,
+            rows: rows.clone(),
+        };
+        let gb = DatabaseGroupBy {
+            kind: "groupBy".into(),
+            column_id: "col-tags".into(),
+            name: "multi-select".into(),
+            hide_empty: Some(false),
+            sort: None,
+        };
+        let buckets = group_database_rows(&rows, &gb, &[], &data, 0, &|_| 0);
+        let actual: Vec<(&str, Vec<&str>)> = buckets
+            .iter()
+            .map(|b| {
+                (
+                    b.key.as_str(),
+                    b.rows.iter().map(|r| r.row_id.as_str()).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            vec![
+                (UNGROUPS_KEY, vec!["r1"]),
+                ("tag-a", vec!["r2", "r3"]),
+                ("tag-b", vec!["r2"]),
+            ]
+        );
+    }
+
+    /// Reference implementation matching the pre-optimization per-row `Vec<String>` + `BTreeMap`
+    /// logic, used to verify bit-for-bit parity across 500 rows and all column types.
+    fn reference_group_database_rows(
+        rows: &[DatabaseRow],
+        group_by: &DatabaseGroupBy,
+        group_properties: &[DatabaseGroupProperty],
+        data: &DatabaseData,
+        now_ms: i64,
+        offset_at_ms: &dyn Fn(i64) -> i32,
+        page_titles: &BTreeMap<String, String>,
+    ) -> Vec<DatabaseGroupBucket> {
+        let col = data.columns.iter().find(|c| c.id == group_by.column_id);
+        let col_name = col.map_or("Value", |c| {
+            if c.name.is_empty() {
+                "Value"
+            } else {
+                c.name.as_str()
+            }
+        });
+        let col_type = col.map_or(group_by.name.as_str(), |c| c.column_type.as_str());
+        let default_hide_empty = !matches!(col_type, "select" | "multi-select");
+        let hide_empty = group_by.hide_empty.unwrap_or(default_hide_empty);
+
+        let mut key_meta: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
+        let mut default_keys = FirstSeenKeys::default();
+        let no_value_key = UNGROUPS_KEY.to_string();
+        key_meta.insert(no_value_key.clone(), (format!("No {col_name}"), None));
+        if col_type != "checkbox" {
+            default_keys.note(&no_value_key);
+        }
+        if matches!(col_type, "select" | "multi-select")
+            && let Some(col) = col
+        {
+            for opt in col.select_options() {
+                default_keys.note(&opt.id);
+                key_meta.insert(opt.id, (opt.value, Some(opt.color)));
+            }
+        } else if col_type == "checkbox" {
+            default_keys.note("true");
+            default_keys.note("false");
+            key_meta.insert(
+                "true".to_string(),
+                (
+                    "Checked".to_string(),
+                    Some("var(--affine-tag-green)".into()),
+                ),
+            );
+            key_meta.insert(
+                "false".to_string(),
+                (
+                    "Unchecked".to_string(),
+                    Some("var(--affine-tag-gray)".into()),
+                ),
+            );
+        }
+
+        let is_date = col_type == "date" || group_by.name.starts_with("date");
+        let is_number = col_type == "number" || group_by.name == "number";
+        let mut bucket_rows: BTreeMap<String, Vec<DatabaseRow>> = BTreeMap::new();
+        for row in rows {
+            let cell = data.cell(&row.row_id, &group_by.column_id);
+            let keys: Vec<String> = match (col_type, cell) {
+                ("select", Some(DatabaseCellValue::Text(id))) if !id.is_empty() => vec![id.clone()],
+                ("multi-select", Some(val)) => {
+                    let list = val.as_string_list();
+                    if list.is_empty() {
+                        vec![no_value_key.clone()]
+                    } else {
+                        list
+                    }
+                }
+                ("checkbox", Some(val)) => {
+                    let checked = val.as_bool().unwrap_or(false);
+                    vec![if checked { "true" } else { "false" }.to_string()]
+                }
+                ("checkbox", None) => vec!["false".to_string()],
+                (_, Some(val)) if is_date => {
+                    if let Some(ts) = val.as_i64() {
+                        let (k, label) =
+                            date_group_key_and_label(ts, &group_by.name, now_ms, offset_at_ms);
+                        key_meta.entry(k.clone()).or_insert_with(|| (label, None));
+                        default_keys.note(&k);
+                        vec![k]
+                    } else {
+                        vec![no_value_key.clone()]
+                    }
+                }
+                (_, Some(val)) if is_number => {
+                    if let Some(n) = val.as_f64() {
+                        let (k, label) = number_group_key_and_label(n);
+                        key_meta.entry(k.clone()).or_insert_with(|| (label, None));
+                        default_keys.note(&k);
+                        vec![k]
+                    } else {
+                        vec![no_value_key.clone()]
+                    }
+                }
+                (_, Some(val)) if !val.is_empty() => {
+                    let label =
+                        row_cell_text_with_titles(data, row, &group_by.column_id, page_titles);
+                    if label.is_empty() {
+                        vec![no_value_key.clone()]
+                    } else {
+                        let k = emotion_hash(&label);
+                        key_meta
+                            .entry(k.clone())
+                            .or_insert_with(|| (label.clone(), None));
+                        default_keys.note(&k);
+                        vec![k]
+                    }
+                }
+                _ => vec![no_value_key.clone()],
+            };
+            for key in keys {
+                if !key_meta.contains_key(&key) {
+                    key_meta.insert(key.clone(), (key.clone(), None));
+                }
+                default_keys.note(&key);
+                bucket_rows.entry(key).or_default().push(row.clone());
+            }
+        }
+
+        let sort_asc = group_by.sort.as_deref() != Some("desc");
+        let ordered_keys: Vec<String> = if is_date {
+            let mut keys = default_keys.into_ordered();
+            keys.sort_by(|a, b| compare_date_keys(&group_by.name, sort_asc, a, b));
+            keys
+        } else {
+            let mut placed = vec![false; default_keys.0.len()];
+            let mut order = Vec::with_capacity(placed.len());
+            for property in group_properties {
+                if let Some(rank) = default_keys.rank(&property.key)
+                    && !std::mem::replace(&mut placed[rank], true)
+                {
+                    order.push(rank);
+                }
+            }
+            order.extend((0..placed.len()).filter(|&rank| !placed[rank]));
+            let mut by_rank = default_keys.into_ordered();
+            let mut keys: Vec<String> = order
+                .into_iter()
+                .map(|rank| std::mem::take(&mut by_rank[rank]))
+                .collect();
+            if !sort_asc {
+                keys.reverse();
+            }
+            keys
+        };
+        let mut properties: HashMap<&str, &DatabaseGroupProperty> =
+            HashMap::with_capacity(group_properties.len());
+        for property in group_properties {
+            properties.entry(property.key.as_str()).or_insert(property);
+        }
+        let mut buckets = Vec::new();
+        for key in ordered_keys {
+            let gp = properties.get(key.as_str()).copied();
+            if gp.is_some_and(|p| p.hide) {
+                continue;
+            }
+            let mut group_rows = bucket_rows.remove(&key).unwrap_or_default();
+            if hide_empty && group_rows.is_empty() {
+                continue;
+            }
+            if let Some(gp) = gp
+                && group_rows.len() > 1
+                && !gp.manually_card_sort.is_empty()
+            {
+                let mut ranks: HashMap<&str, usize> =
+                    HashMap::with_capacity(gp.manually_card_sort.len());
+                for (rank, id) in gp.manually_card_sort.iter().enumerate() {
+                    ranks.entry(id.as_str()).or_insert(rank);
+                }
+                group_rows.sort_by_cached_key(|r| {
+                    ranks.get(r.row_id.as_str()).copied().unwrap_or(usize::MAX)
+                });
+            }
+            let (label, color) = key_meta
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| (key.clone(), None));
+            let seed_value = if key == UNGROUPS_KEY {
+                None
+            } else {
+                match col_type {
+                    "select" => Some(DatabaseCellSpec::Text(key.clone())),
+                    "multi-select" => Some(DatabaseCellSpec::MultiSelect(vec![key.clone()])),
+                    "checkbox" => Some(DatabaseCellSpec::Bool(key == "true")),
+                    _ if is_number => key
+                        .strip_prefix("g:")
+                        .and_then(|s| s.parse::<i64>().ok())
+                        .map(|b| DatabaseCellSpec::Number((b.saturating_mul(10)) as f64)),
+                    "rich-text" => {
+                        (!label.is_empty()).then(|| DatabaseCellSpec::RichText(label.clone()))
+                    }
+                    _ => (!label.is_empty()).then(|| DatabaseCellSpec::Text(label.clone())),
+                }
+            };
+            buckets.push(DatabaseGroupBucket {
+                key,
+                label,
+                color,
+                seed_value,
+                rows: group_rows,
+            });
+        }
+        buckets
+    }
+
+    #[test]
+    fn five_hundred_rows_across_column_types_match_baseline_reference() {
+        let rows: Vec<DatabaseRow> = (0..500).map(|i| make_row(&format!("row-{i}"))).collect();
+        let mut cells = BTreeMap::new();
+        for i in 0..500 {
+            let row_id = format!("row-{i}");
+            if i % 7 != 0 {
+                cells.insert(
+                    (row_id.clone(), "c-sel".into()),
+                    DatabaseCellValue::Text(format!("opt-{}", i % 5)),
+                );
+            }
+            let ms_val = match i % 5 {
+                0 => DatabaseCellValue::MultiSelect(vec![]),
+                1 => DatabaseCellValue::MultiSelect(vec!["tag-1".into(), "tag-2".into()]),
+                2 => DatabaseCellValue::Json(json!([null, 42])),
+                3 => DatabaseCellValue::Json(json!(["tag-2", null, "tag-3"])),
+                _ => DatabaseCellValue::Text("tag-4".into()),
+            };
+            cells.insert((row_id.clone(), "c-ms".into()), ms_val);
+            if i % 6 != 0 {
+                cells.insert(
+                    (row_id.clone(), "c-txt".into()),
+                    DatabaseCellValue::Text(format!("Group {}", i % 12)),
+                );
+            }
+            if i % 4 != 0 {
+                cells.insert(
+                    (row_id.clone(), "c-num".into()),
+                    DatabaseCellValue::Number(((i % 15) * 10) as f64),
+                );
+            }
+            if i % 3 != 0 {
+                cells.insert(
+                    (row_id.clone(), "c-chk".into()),
+                    DatabaseCellValue::Bool(i % 2 == 0),
+                );
+            }
+        }
+        let data = DatabaseData {
+            title: RichText::default(),
+            columns: vec![
+                DatabaseColumn {
+                    id: "c-sel".into(),
+                    column_type: "select".into(),
+                    name: "Status".into(),
+                    data: json!({"options": [
+                        {"id": "opt-0", "value": "Zero", "color": "gray"},
+                        {"id": "opt-1", "value": "One", "color": "blue"},
+                        {"id": "opt-2", "value": "Two", "color": "green"}
+                    ]}),
+                },
+                DatabaseColumn {
+                    id: "c-ms".into(),
+                    column_type: "multi-select".into(),
+                    name: "Tags".into(),
+                    data: json!({"options": [
+                        {"id": "tag-1", "value": "T1", "color": "blue"},
+                        {"id": "tag-2", "value": "T2", "color": "green"}
+                    ]}),
+                },
+                DatabaseColumn {
+                    id: "c-txt".into(),
+                    column_type: "rich-text".into(),
+                    name: "Text".into(),
+                    data: json!({}),
+                },
+                DatabaseColumn {
+                    id: "c-num".into(),
+                    column_type: "number".into(),
+                    name: "Score".into(),
+                    data: json!({}),
+                },
+                DatabaseColumn {
+                    id: "c-chk".into(),
+                    column_type: "checkbox".into(),
+                    name: "Done".into(),
+                    data: json!({}),
+                },
+            ],
+            views: vec![],
+            cells,
+            rows: rows.clone(),
+        };
+        let props = vec![DatabaseGroupProperty {
+            key: "opt-2".into(),
+            hide: false,
+            manually_card_sort: vec!["row-12".into(), "row-2".into()],
+        }];
+        let titles = BTreeMap::new();
+        for (col_id, col_type) in [
+            ("c-sel", "select"),
+            ("c-ms", "multi-select"),
+            ("c-txt", "rich-text"),
+            ("c-num", "number"),
+            ("c-chk", "checkbox"),
+        ] {
+            let gb = DatabaseGroupBy {
+                kind: "groupBy".into(),
+                column_id: col_id.into(),
+                name: col_type.into(),
+                hide_empty: None,
+                sort: None,
+            };
+            let actual =
+                group_database_rows_with_titles(&rows, &gb, &props, &data, 0, &|_| 0, &titles);
+            let expected =
+                reference_group_database_rows(&rows, &gb, &props, &data, 0, &|_| 0, &titles);
+            assert_eq!(actual, expected, "mismatch for {col_id} ({col_type})");
+        }
     }
 }
