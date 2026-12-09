@@ -3,15 +3,13 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    ops::Deref,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 use affine_store::{
     directory::{DocId, WorkspaceDirectory},
     workspace_db::{
-        DocCustomPropertyInfoRow, DocPropertiesRow, FavoriteRow, FolderRow, UserdataTableName,
-        WorkspaceDb, WorkspaceDbTableName,
+        DocPropertiesRow, FavoriteRow, FolderRow, UserdataTableName, WorkspaceDbTableName,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -19,7 +17,10 @@ use serde::{Deserialize, Serialize};
 use crate::{ClientError, ClientResult};
 
 mod filter;
+mod properties;
 pub use filter::*;
+pub use properties::*;
+use properties::{PropertySnapshot, WorkspacePropertyKind};
 
 /// High-level workspace identity and sync flavour.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -214,219 +215,6 @@ pub struct FilterScope {
     /// The custom properties of the workspace. A store reads them only when a collection
     /// filters by a custom property. Custom property filters are errors without them.
     pub properties: Option<Arc<PropertySource>>,
-}
-
-/// Workspace custom properties that remain, by property ID.
-pub type PropertyColumns = BTreeMap<String, PropertyColumn>;
-
-/// The type of a workspace custom property.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PropertyKind {
-    Text,
-    Number,
-    Checkbox,
-    Date,
-    /// A type that collection filters do not read.
-    Other,
-}
-
-impl PropertyKind {
-    pub fn parse(kind: &str) -> Self {
-        match kind {
-            "text" => Self::Text,
-            "number" => Self::Number,
-            "checkbox" => Self::Checkbox,
-            "date" => Self::Date,
-            _ => Self::Other,
-        }
-    }
-}
-
-/// One workspace custom property and its text values.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PropertyColumn {
-    pub kind: PropertyKind,
-    /// The `custom:<id>` text value of each document that has one, by document ID.
-    pub values: BTreeMap<String, String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WorkspacePropertyKind {
-    Tags,
-    Mode,
-    Journal,
-    Template,
-    CreatedAt,
-    UpdatedAt,
-    CreatedBy,
-    EdgelessTheme,
-    PageWidth,
-}
-
-impl WorkspacePropertyKind {
-    fn parse(kind: &str) -> Option<Self> {
-        Some(match kind {
-            "tags" => Self::Tags,
-            "docPrimaryMode" => Self::Mode,
-            "journal" => Self::Journal,
-            "template" => Self::Template,
-            "createdAt" => Self::CreatedAt,
-            "updatedAt" => Self::UpdatedAt,
-            "createdBy" => Self::CreatedBy,
-            "edgelessTheme" => Self::EdgelessTheme,
-            "pageWidth" => Self::PageWidth,
-            _ => return None,
-        })
-    }
-}
-
-#[derive(Debug, Default)]
-struct PropertySnapshot {
-    columns: Arc<PropertyColumns>,
-    kinds: BTreeMap<String, WorkspacePropertyKind>,
-    template_docs: BTreeSet<String>,
-    creators: BTreeMap<String, String>,
-    edgeless_themes: BTreeMap<String, String>,
-}
-
-pub struct PropertyReadGuard<'a>(RwLockReadGuard<'a, Arc<PropertySnapshot>>);
-
-impl Deref for PropertyReadGuard<'_> {
-    type Target = Arc<PropertyColumns>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0.columns
-    }
-}
-
-/// The current custom properties of a workspace. A store replaces them when the property
-/// tables change, and each filter reads the current properties.
-#[derive(Debug, Default)]
-pub struct PropertySource(RwLock<Arc<PropertySnapshot>>);
-
-impl PropertySource {
-    pub fn new(columns: PropertyColumns) -> Self {
-        Self(RwLock::new(Arc::new(PropertySnapshot {
-            columns: Arc::new(columns),
-            ..PropertySnapshot::default()
-        })))
-    }
-
-    fn snapshot(&self) -> RwLockReadGuard<'_, Arc<PropertySnapshot>> {
-        self.0.read().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    pub fn read(&self) -> PropertyReadGuard<'_> {
-        PropertyReadGuard(self.snapshot())
-    }
-
-    pub fn replace(&self, columns: PropertyColumns) {
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(PropertySnapshot {
-            columns: Arc::new(columns),
-            ..PropertySnapshot::default()
-        });
-    }
-
-    /// Resolve property IDs to the document fields used by the workspace property types.
-    pub fn replace_workspace(&self, db: &WorkspaceDb) {
-        let definitions = crate::WorkspaceSession::custom_property_definitions(db);
-        let mut snapshot = PropertySnapshot {
-            columns: Arc::new(read_property_columns(db)),
-            ..PropertySnapshot::default()
-        };
-        for (id, _, _) in crate::WorkspaceSession::BUILTIN_PROPERTIES {
-            if definitions.iter().all(|row| row.id != id)
-                && let Some(kind) = WorkspacePropertyKind::parse(id)
-            {
-                snapshot.kinds.insert(id.to_owned(), kind);
-            }
-        }
-        for row in definitions
-            .into_iter()
-            .filter(|row| row.is_deleted != Some(true))
-        {
-            if let Some(kind) = WorkspacePropertyKind::parse(&row.property_type) {
-                snapshot.kinds.insert(row.id, kind);
-            }
-        }
-        if let Some(table) = db.db_table(WorkspaceDbTableName::DocProperties) {
-            let mut templates = Vec::new();
-            table.for_each_row_field(|doc, field, read_text| match field {
-                "isTemplate" => templates.push(doc.to_owned()),
-                "createdBy" => {
-                    if let Some(id) = read_text() {
-                        snapshot.creators.insert(doc.to_owned(), id);
-                    }
-                }
-                "edgelessColorTheme" => {
-                    if let Some(theme) = read_text() {
-                        snapshot.edgeless_themes.insert(doc.to_owned(), theme);
-                    }
-                }
-                _ => {}
-            });
-            snapshot
-                .template_docs
-                .extend(templates.into_iter().filter(|doc| {
-                    table
-                        .get_raw_row(doc)
-                        .and_then(|row| row.get("isTemplate").and_then(serde_json::Value::as_bool))
-                        == Some(true)
-                }));
-        }
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(snapshot);
-    }
-}
-
-impl PartialEq for PropertySource {
-    fn eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self, other)
-    }
-}
-
-impl Eq for PropertySource {}
-
-/// The revisions of the property definition and document property tables of a workspace.
-pub fn property_table_revisions(db: &WorkspaceDb) -> (Option<u64>, Option<u64>) {
-    let revision = |table| db.db_table(table).map(|table| table.revision());
-    (
-        revision(WorkspaceDbTableName::DocCustomPropertyInfo),
-        revision(WorkspaceDbTableName::DocProperties),
-    )
-}
-
-/// Read the custom properties of a workspace and the text value of each document, in one
-/// pass over each table.
-pub fn read_property_columns(db: &WorkspaceDb) -> PropertyColumns {
-    let mut columns: PropertyColumns = db
-        .db_table(WorkspaceDbTableName::DocCustomPropertyInfo)
-        .and_then(|table| table.list_rows::<DocCustomPropertyInfoRow>().ok())
-        .into_iter()
-        .flatten()
-        .filter(|row| row.is_deleted != Some(true))
-        .map(|row| {
-            let column = PropertyColumn {
-                kind: PropertyKind::parse(&row.property_type),
-                values: BTreeMap::new(),
-            };
-            (row.id, column)
-        })
-        .collect();
-    let Some(table) = db
-        .db_table(WorkspaceDbTableName::DocProperties)
-        .filter(|_| !columns.is_empty())
-    else {
-        return columns;
-    };
-    table.for_each_row_field(|doc, field, read_text| {
-        if let Some(id) = field.strip_prefix("custom:")
-            && let Some(column) = columns.get_mut(id)
-            && let Some(value) = read_text()
-        {
-            column.values.insert(doc.to_owned(), value);
-        }
-    });
-    columns
 }
 
 /// User-defined collection grouping documents by explicit IDs and filter rules.

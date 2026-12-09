@@ -371,7 +371,6 @@ fn doc_meta_hash(store: &DesktopDocStore, doc_id: &str) -> u64 {
         .ok()
         .and_then(|id| store.directory.get_doc(&id).ok().flatten())
         .map(|doc| doc.create_date_ms);
-    let is_template = store.doc_is_template(doc_id);
     let mut hasher = DefaultHasher::new();
     entry.meta.tags.hash(&mut hasher);
     entry.meta.journal_date.hash(&mut hasher);
@@ -379,9 +378,7 @@ fn doc_meta_hash(store: &DesktopDocStore, doc_id: &str) -> u64 {
     entry.meta.page_width.map(|w| w.as_wire()).hash(&mut hasher);
     entry.meta.updated_at_ms.hash(&mut hasher);
     create_date_ms.hash(&mut hasher);
-    is_template.hash(&mut hasher);
-    store.doc_created_by(doc_id).hash(&mut hasher);
-    store.doc_edgeless_color_theme(doc_id).hash(&mut hasher);
+    store.hash_doc_properties_meta(doc_id, &mut hasher);
     hasher.finish()
 }
 
@@ -1089,5 +1086,81 @@ mod tests {
                 })
                 .expect("unsettled check");
         });
+    }
+
+    #[test]
+    fn doc_properties_meta_hash_borrows_one_row_and_matches_per_field_reads() {
+        use affine_store::workspace_db::WorkspaceDbTableName;
+        use serde_json::json;
+
+        const DOC: &str = "doc-meta";
+        let table = WorkspaceDbTableName::DocProperties;
+        let finish = |hash: &dyn Fn(&mut DefaultHasher)| {
+            let mut hasher = DefaultHasher::new();
+            hash(&mut hasher);
+            hasher.finish()
+        };
+        let merged = |store: &DesktopDocStore, doc: &str| {
+            finish(&|hasher| store.hash_doc_properties_meta(doc, hasher))
+        };
+        let per_field = |store: &DesktopDocStore, doc: &str| {
+            finish(&|hasher| {
+                store.doc_is_template(doc).hash(hasher);
+                store.doc_created_by(doc).hash(hasher);
+                store.doc_edgeless_color_theme(doc).hash(hasher);
+            })
+        };
+        let empty = finish(&|hasher| (false, None::<&str>, None::<&str>).hash(hasher));
+
+        let mut store = DesktopDocStore::seed_showcase("2026-12-02");
+        let db = store.directory.db_mut();
+        for doc in [DOC, "doc-empty"] {
+            db.upsert_db_row(table, &json!({ "id": doc })).unwrap();
+        }
+        db.upsert_db_row(
+            table,
+            &json!({"id": "doc-odd", "isTemplate": "true", "createdBy": 5, "edgelessColorTheme": null}),
+        )
+        .unwrap();
+        for doc in ["doc-missing", "doc-empty", "doc-odd"] {
+            assert_eq!(merged(&store, doc), empty, "{doc}");
+            assert_eq!(per_field(&store, doc), empty, "{doc}");
+        }
+
+        let mut previous = merged(&store, DOC);
+        assert_eq!(previous, per_field(&store, DOC));
+        for (field, value) in [
+            ("isTemplate", json!(true)),
+            ("createdBy", json!("u-alice")),
+            ("edgelessColorTheme", json!("dark")),
+            ("createdBy", json!("u-bob")),
+            ("edgelessColorTheme", json!("light")),
+            ("isTemplate", json!(false)),
+        ] {
+            store
+                .directory
+                .db_mut()
+                .patch_db_row_fields(table, DOC, &[(field, Some(value.clone()))])
+                .unwrap();
+            let hash = merged(&store, DOC);
+            assert_eq!(hash, per_field(&store, DOC), "{field} = {value}");
+            assert_ne!(hash, previous, "{field} = {value} must change the hash");
+            previous = hash;
+        }
+
+        let row = json!({"isTemplate": true, "createdBy": "u-alice", "edgelessColorTheme": "dark"});
+        let (is_template, created_by, theme) = DesktopDocStore::doc_properties_meta(Some(&row));
+        assert!(is_template);
+        for (read, field) in [(created_by, "createdBy"), (theme, "edgelessColorTheme")] {
+            let stored = row[field].as_str().unwrap();
+            assert!(
+                std::ptr::eq(read.unwrap(), stored),
+                "{field} must borrow the row"
+            );
+        }
+        assert_eq!(
+            DesktopDocStore::doc_properties_meta(None),
+            (false, None, None)
+        );
     }
 }

@@ -8,8 +8,8 @@ use std::{
 use affine_client::{
     WorkspaceSession,
     domain::{
-        CivilDate, CollectionRule, FilterParams, FilterRule, FilterScope, PropertyColumn,
-        PropertyColumns, PropertyKind, PropertySource,
+        CivilDate, CollectionRule, DocPropertyFacts, FilterParams, FilterRule, FilterScope,
+        PropertyColumn, PropertyColumns, PropertyKind, PropertySource,
     },
 };
 use affine_store::workspace_db::{DocCustomPropertyInfoRow, WorkspaceDb, WorkspaceDbTableName};
@@ -28,23 +28,26 @@ pub(super) struct ProjectedProperties {
 }
 
 struct ScannedProperties {
+    /// Every definition row, deleted ones included.
     definitions: Vec<DocCustomPropertyInfoRow>,
     columns: PropertyColumns,
     edgeless: HashSet<String>,
     journals: BTreeMap<String, String>,
     page_widths: BTreeMap<String, String>,
+    facts: Option<DocPropertyFacts>,
 }
 
-/// Read active custom property definitions once, then scan `DocProperties` once via
+/// Read custom property definitions once, then scan `DocProperties` once via
 /// `for_each_row_field` without materializing `DocPropertiesRow` JSON maps.
 ///
 /// The `DocProperties` scan always runs even when `columns` is empty so workspaces without custom
-/// properties still project `primaryMode`, `journal`, and `pageWidth`.
-fn scan_workspace_properties(db: &WorkspaceDb) -> ScannedProperties {
-    let mut definitions = WorkspaceSession::custom_property_definitions(db);
-    definitions.retain(|row| row.is_deleted != Some(true));
+/// properties still project `primaryMode`, `journal`, and `pageWidth`. With `collect_facts`, the
+/// same scan also collects the fields that the built-in property filters read.
+fn scan_workspace_properties(db: &WorkspaceDb, collect_facts: bool) -> ScannedProperties {
+    let definitions = WorkspaceSession::custom_property_definitions(db);
     let mut columns: PropertyColumns = definitions
         .iter()
+        .filter(|row| row.is_deleted != Some(true))
         .map(|row| {
             (
                 row.id.clone(),
@@ -59,6 +62,7 @@ fn scan_workspace_properties(db: &WorkspaceDb) -> ScannedProperties {
     let mut edgeless = HashSet::new();
     let mut journals = BTreeMap::new();
     let mut page_widths = BTreeMap::new();
+    let mut facts = collect_facts.then(DocPropertyFacts::default);
     if let Some(table) = db.db_table(WorkspaceDbTableName::DocProperties) {
         let has_columns = !columns.is_empty();
         table.for_each_row_field(|doc, field, read_text| match field {
@@ -81,15 +85,21 @@ fn scan_workspace_properties(db: &WorkspaceDb) -> ScannedProperties {
                     page_widths.insert(doc.to_owned(), width);
                 }
             }
-            _ if has_columns => {
-                if let Some(id) = field.strip_prefix("custom:")
+            _ => {
+                if facts
+                    .as_mut()
+                    .is_some_and(|facts| facts.visit(doc, field, read_text))
+                {
+                    return;
+                }
+                if has_columns
+                    && let Some(id) = field.strip_prefix("custom:")
                     && let Some(column) = columns.get_mut(id)
                     && let Some(value) = read_text()
                 {
                     column.values.insert(doc.to_owned(), value);
                 }
             }
-            _ => {}
         });
     }
 
@@ -99,6 +109,7 @@ fn scan_workspace_properties(db: &WorkspaceDb) -> ScannedProperties {
         edgeless,
         journals,
         page_widths,
+        facts,
     }
 }
 
@@ -108,14 +119,6 @@ pub(super) fn project_properties_and_collections(
     today: Option<CivilDate>,
     tags: &[(String, String)],
 ) -> ProjectedProperties {
-    let ScannedProperties {
-        definitions,
-        mut columns,
-        edgeless,
-        journals,
-        page_widths,
-    } = scan_workspace_properties(db);
-
     let saved = db
         .root()
         .navigation_collections()
@@ -126,7 +129,20 @@ pub(super) fn project_properties_and_collections(
         .iter()
         .flat_map(|collection| &collection.filters)
         .any(|filter| filter.kind == "property");
+    let ScannedProperties {
+        definitions,
+        mut columns,
+        edgeless,
+        journals,
+        page_widths,
+        facts,
+    } = scan_workspace_properties(db, needs_property_source);
 
+    let properties = facts.map(|facts| {
+        let source = PropertySource::default();
+        source.replace_workspace_with_scanned(db, &definitions, columns.clone(), facts);
+        Arc::new(source)
+    });
     let doc_properties = definitions
         .into_iter()
         .filter_map(|row| {
@@ -140,11 +156,6 @@ pub(super) fn project_properties_and_collections(
             })
         })
         .collect();
-    let properties = needs_property_source.then(|| {
-        let source = PropertySource::default();
-        source.replace_workspace(db);
-        Arc::new(source)
-    });
 
     let scope = Arc::new(FilterScope {
         today,
@@ -248,6 +259,185 @@ mod tests {
                 })
             })
             .collect()
+    }
+
+    /// A saved property filter as `(key, method, value)`.
+    type PropertyFilter = (&'static str, &'static str, Option<&'static str>);
+
+    const FACT_DOCS: [&str; 4] = ["d1", "d2", "d3", "d-missing"];
+
+    fn doc_facts(id: &str) -> DocFacts<'_> {
+        DocFacts {
+            id,
+            title: "",
+            tags: &[],
+            mode: "page",
+            page_width: None,
+            favorite: false,
+            journal: false,
+            trashed: false,
+            created: None,
+            updated: None,
+        }
+    }
+
+    /// A workspace with custom and built-in property values on three documents and one saved
+    /// collection per `(key, method, value)` filter. With `tombstone`, the built-in `createdBy`
+    /// property is deleted.
+    fn workspace_with_property_filters(tombstone: bool, filters: &[PropertyFilter]) -> WorkspaceDb {
+        let mut db = WorkspaceDb::new("ws-facts", "u1", 3);
+        db.initialize_meta().unwrap();
+        let info = WorkspaceDbTableName::DocCustomPropertyInfo;
+        let mut definitions = vec![
+            serde_json::json!({"id": "p_text", "name": "Status", "type": "text", "index": "a1"}),
+            serde_json::json!({"id": "p_gone", "type": "text", "isDeleted": true, "index": "a2"}),
+            serde_json::json!({"id": "second-template", "type": "template", "index": "a3"}),
+        ];
+        if tombstone {
+            definitions.push(serde_json::json!({
+                "id": "createdBy", "type": "createdBy", "isDeleted": true, "index": "a0000006",
+            }));
+        }
+        for row in definitions {
+            db.upsert_db_row(info, &row).unwrap();
+        }
+        for row in [
+            serde_json::json!({
+                "id": "d1", "isTemplate": true, "createdBy": "u-alice",
+                "edgelessColorTheme": "dark", "custom:p_text": "ready", "custom:p_gone": "old",
+            }),
+            serde_json::json!({
+                "id": "d2", "isTemplate": false, "createdBy": "u-bob", "custom:p_text": "draft",
+            }),
+            serde_json::json!({"id": "d3", "isTemplate": "true", "edgelessColorTheme": "light"}),
+        ] {
+            db.upsert_db_row(WorkspaceDbTableName::DocProperties, &row)
+                .unwrap();
+        }
+        for (index, (key, method, value)) in filters.iter().enumerate() {
+            db.edit_navigation(
+                &NavigationEdit::CreateCollection(WorkspaceCollection {
+                    id: format!("col-{index}"),
+                    name: (*key).into(),
+                    allow_list: Vec::new(),
+                    filters: vec![CollectionFilter {
+                        kind: "property".into(),
+                        key: (*key).into(),
+                        method: (*method).into(),
+                        value: value.map(str::to_owned),
+                    }],
+                }),
+                100,
+            )
+            .unwrap();
+        }
+        db
+    }
+
+    fn projected_filter(projection: &ProjectedProperties, index: usize) -> &FilterRule {
+        match &projection.collection_rules[&format!("col-{index}")][0] {
+            CollectionRule::Filter(filter) => filter,
+            rule => panic!("expected a property filter, got {rule:?}"),
+        }
+    }
+
+    #[test]
+    fn single_pass_property_source_matches_rescan_and_keeps_deleted_built_in_tombstone() {
+        const FILTERS: [PropertyFilter; 7] = [
+            ("p_text", "is", Some("ready")),
+            ("p_gone", "is", Some("old")),
+            ("template", "is", Some("true")),
+            ("second-template", "is", Some("false")),
+            ("createdBy", "include", Some("u-alice")),
+            ("edgelessTheme", "is", Some("system")),
+            ("edgelessTheme", "is-not", Some("dark")),
+        ];
+        for tombstone in [true, false] {
+            let db = workspace_with_property_filters(tombstone, &FILTERS);
+            let projection = project_properties_and_collections(&db, None, &[]);
+            let rescanned = PropertySource::default();
+            rescanned.replace_workspace(&db);
+            let rescanned_scope = Arc::new(FilterScope {
+                tags: Some(Default::default()),
+                properties: Some(Arc::new(rescanned)),
+                ..FilterScope::default()
+            });
+            for (index, (key, method, value)) in FILTERS.into_iter().enumerate() {
+                let single_pass = projected_filter(&projection, index);
+                let source = single_pass
+                    .scope()
+                    .properties
+                    .as_ref()
+                    .expect("property source");
+                assert_eq!(source.read().as_ref(), &read_property_columns(&db));
+                let rescan = FilterRule::new(
+                    FilterParams {
+                        kind: "property".into(),
+                        key: key.into(),
+                        method: method.into(),
+                        value: value.map(str::to_owned),
+                    },
+                    Arc::clone(&rescanned_scope),
+                );
+                for doc in FACT_DOCS {
+                    assert_eq!(
+                        single_pass.matches(&doc_facts(doc)),
+                        rescan.matches(&doc_facts(doc)),
+                        "tombstone {tombstone}, filter {key} {method} {value:?}, doc {doc}"
+                    );
+                }
+            }
+            let created_by = projected_filter(&projection, 4).matches(&doc_facts("d1"));
+            assert_eq!(created_by, if tombstone { None } else { Some(true) });
+            assert_eq!(
+                projected_filter(&projection, 1).matches(&doc_facts("d1")),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn single_pass_property_filters_match_custom_template_creator_and_edgeless_theme_fields() {
+        type Expected = [Option<bool>; 4];
+        const CASES: [(PropertyFilter, Expected); 7] = [
+            (
+                ("p_text", "is", Some("ready")),
+                [Some(true), Some(false), Some(false), Some(false)],
+            ),
+            (
+                ("p_text", "is-not", Some("ready")),
+                [Some(false), Some(true), Some(true), Some(true)],
+            ),
+            (
+                ("template", "is", Some("true")),
+                [Some(true), Some(false), Some(false), Some(false)],
+            ),
+            (
+                ("second-template", "is", Some("false")),
+                [Some(false), Some(true), Some(true), Some(true)],
+            ),
+            (
+                ("createdBy", "include", Some("u-bob,u-carol")),
+                [Some(false), Some(true), Some(false), Some(false)],
+            ),
+            (
+                ("edgelessTheme", "is", Some("light")),
+                [Some(false), Some(false), Some(true), Some(false)],
+            ),
+            (
+                ("edgelessTheme", "is", Some("system")),
+                [Some(false), Some(true), Some(false), Some(true)],
+            ),
+        ];
+        let filters = CASES.map(|(filter, _)| filter);
+        let db = workspace_with_property_filters(false, &filters);
+        let projection = project_properties_and_collections(&db, None, &[]);
+        assert_eq!(projection.doc_properties, legacy_doc_properties(&db));
+        for (index, ((key, method, value), expected)) in CASES.into_iter().enumerate() {
+            let filter = projected_filter(&projection, index);
+            let actual = FACT_DOCS.map(|doc| filter.matches(&doc_facts(doc)));
+            assert_eq!(actual, expected, "filter {key} {method} {value:?}");
+        }
     }
 
     #[test]
@@ -493,7 +683,7 @@ mod tests {
         }
         db.soft_delete_db_row(props, "d3").unwrap();
 
-        let scanned = scan_workspace_properties(&db);
+        let scanned = scan_workspace_properties(&db, false);
         assert_eq!(scanned.columns, read_property_columns(&db));
         assert_eq!(scanned.columns["p_select"].kind, PropertyKind::Other);
         assert_eq!(scanned.columns["p_multi"].kind, PropertyKind::Other);
