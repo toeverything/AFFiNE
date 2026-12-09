@@ -705,6 +705,7 @@ mod tests {
         session_checks: Cell<usize>,
         session_answers: RefCell<std::collections::VecDeque<Result<String, RemoteError>>>,
         session_held: RefCell<(bool, Option<Waker>)>,
+        catalog_reads: Cell<usize>,
         signed_out: RefCell<std::collections::BTreeSet<AccountScope>>,
         effects: RefCell<Vec<AuthEffect>>,
         /// The record that another tab stores while the session check is out.
@@ -816,6 +817,7 @@ mod tests {
             &'a mut self,
             _: &'a AccountScope,
         ) -> RemoteFuture<'a, Vec<RemoteWorkspace>> {
+            self.0.catalog_reads.set(self.0.catalog_reads.get() + 1);
             Box::pin(async { Ok(Vec::new()) })
         }
         fn create_workspace<'a>(
@@ -1594,6 +1596,41 @@ mod tests {
         let record = harness.fake.credentials.borrow().clone().expect("record");
         assert_eq!((record.session_epoch, record.generation), (7, 5));
         assert_eq!(harness.fake.effects.borrow().len(), 2);
+    }
+
+    #[test]
+    fn a_web_session_check_that_comes_during_an_expired_answer_sends_one_more_request_and_heals() {
+        let harness = Harness::web(Some(cookie_record("lin", false)), Some("lin"), false);
+        assert_eq!(harness.fake.session_checks.get(), 1);
+        harness.shell(|view, cx| view.start_web_cloud_clock(|| 0, cx));
+        harness.fake.session_held.borrow_mut().0 = true;
+        (harness.fake.session_answers.borrow_mut())
+            .extend([Err(RemoteError::SessionExpired), Ok("lin".into())]);
+        harness.shell(|view, cx| view.web_cloud_online(cx));
+        harness.platform.run_until_parked();
+        assert_eq!(harness.fake.session_checks.get(), 2);
+        // Another tab signs in again while the request is out, and the request answers `401`.
+        harness.shell(|view, cx| view.web_cloud_online(cx));
+        harness.release_session_check();
+        harness.shell(|view, _| {
+            assert_eq!(view.cloud.access(&scope()), AccountAccess::ReauthRequired);
+            assert!(view.cloud.retry_web_catalog && !view.cloud.busy);
+        });
+        let reads = harness.fake.catalog_reads.get();
+        // The next tick sends the check that came during the request. Its answer heals the
+        // session, and the shell reads the catalog. No check waits after it.
+        for _ in 0..2 {
+            (harness.platform).advance_clock(std::time::Duration::from_millis(250));
+            harness.platform.run_until_parked();
+        }
+        assert_eq!(harness.fake.session_checks.get(), 3);
+        assert_eq!(harness.fake.catalog_reads.get(), reads + 1);
+        harness.shell(|view, _| {
+            assert_eq!(view.cloud.access(&scope()), AccountAccess::Active);
+            assert!(!view.cloud.retry_web_catalog && !view.cloud.busy);
+        });
+        let record = harness.fake.credentials.borrow().clone().expect("record");
+        assert!(!record.session_expired);
     }
 
     #[test]

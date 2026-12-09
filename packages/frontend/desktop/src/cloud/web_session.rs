@@ -2,8 +2,8 @@
 //!
 //! The start, the return of the network, the return of the page after an hour, and a `401` of
 //! a replica all ask for a check. A request that comes while an account operation runs waits
-//! for it, and an answer of that operation serves it. Only an answer without the user expires
-//! the session, and a check that heals it resumes sync.
+//! for it, and an answer of that operation that found a live session serves it. Only an answer
+//! without the user expires the session, and a check that heals it resumes sync.
 
 use affine_client::{
     auth::{AccountAccess, AuthEffect, AuthError},
@@ -66,7 +66,6 @@ impl DesktopCloud {
                         | RemoteError::Protocol(_)
                 );
             }
-            // The server answered for another account.
             Err(error) => {
                 self.notice.get_or_insert_with(|| error.to_string());
                 return true;
@@ -168,11 +167,21 @@ impl DesktopShellView {
         true
     }
 
-    /// An answer of the session endpoint serves every check that waited for its operation.
+    /// An answer of the session endpoint serves every check that waited for its operation when
+    /// it found a live session. An answer without a live session keeps them. A check that came
+    /// while the request was out can follow a sign-in of another tab. The request did not see
+    /// that sign-in, so the next tick sends one more request. No check waits for that request
+    /// when it starts, so the checks never loop.
     pub(super) fn take_web_session_answer(&mut self, cloud: &mut DesktopCloud) {
-        if std::mem::take(&mut cloud.web_session_answered) {
+        if !std::mem::take(&mut cloud.web_session_answered) {
+            return;
+        }
+        self.cloud.web_session_checked_ms = Some(self.cloud_now_ms());
+        let coordinator = &cloud.coordinator;
+        if (coordinator.visible_accounts().iter())
+            .any(|scope| coordinator.access(scope) == AccountAccess::Active)
+        {
             self.cloud.retry_web_catalog = false;
-            self.cloud.web_session_checked_ms = Some(self.cloud_now_ms());
         }
     }
 }
