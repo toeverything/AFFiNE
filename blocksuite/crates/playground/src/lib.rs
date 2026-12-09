@@ -193,7 +193,7 @@ pub struct PlaygroundView {
     pub(crate) page_titles: BTreeMap<String, String>,
     pub(crate) full_width_pages: BTreeSet<String>,
     pub(crate) default_doc_directory: directory::InMemoryDocDirectory,
-    pub(crate) cached_page_revisions: HashMap<String, u64>,
+    pub(crate) page_dir_sync: PageDirectorySyncCache,
     pub(crate) custom_doc_directory: Option<Box<dyn directory::WorkspaceDocDirectory>>,
     pub(crate) preflight_renamed_title: Option<(String, String)>,
     pub(crate) pending_sync_since_sv: BTreeMap<String, Vec<u8>>,
@@ -400,7 +400,7 @@ impl PlaygroundView {
             page_titles: BTreeMap::new(),
             full_width_pages: BTreeSet::new(),
             default_doc_directory,
-            cached_page_revisions: HashMap::new(),
+            page_dir_sync: PageDirectorySyncCache::default(),
             custom_doc_directory: None,
             preflight_renamed_title: None,
             pending_sync_since_sv: BTreeMap::new(),
@@ -534,13 +534,17 @@ impl PlaygroundView {
     pub(crate) fn doc_directory_mut(&mut self) -> &mut dyn directory::WorkspaceDocDirectory {
         match self.custom_doc_directory.as_deref_mut() {
             Some(custom) => custom,
-            None => &mut self.default_doc_directory,
+            None => {
+                self.page_dir_sync.dirty = true;
+                &mut self.default_doc_directory
+            }
         }
     }
 
     /// Replaces the host [`directory::WorkspaceDocDirectory`] adapter used by this view.
     pub fn set_doc_directory(&mut self, dir: Box<dyn directory::WorkspaceDocDirectory>) {
         self.custom_doc_directory = Some(dir);
+        self.page_dir_sync.clear();
     }
 
     /// Queries linked documents through the active [`directory::WorkspaceDocDirectory`] adapter.
@@ -701,6 +705,67 @@ impl PlaygroundView {
         self.resolve_remote_selection(cx);
         cx.notify();
         result
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct PageDirectorySyncCache {
+    pub(crate) entries: HashMap<String, CachedPageSync>,
+    pub(crate) sync_gen: u64,
+    pub(crate) last_mode: Option<PlaygroundMode>,
+    pub(crate) dirty: bool,
+}
+
+pub(crate) struct CachedPageSync {
+    pub(crate) page_rev: Option<u64>,
+    pub(crate) title: String,
+    pub(crate) updated_at_ms: i64,
+    pub(crate) has_snapshot: bool,
+    pub(crate) sync_gen: u64,
+}
+
+impl PageDirectorySyncCache {
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+        self.sync_gen = 0;
+        self.last_mode = None;
+        self.dirty = false;
+    }
+
+    pub(crate) fn finish_sync(&mut self, next_gen: u64, mode: PlaygroundMode) {
+        self.last_mode = Some(mode);
+        self.dirty = false;
+        self.entries.retain(|_, e| e.sync_gen == next_gen);
+    }
+
+    pub(crate) fn upsert(
+        &mut self,
+        id: &str,
+        page_rev: Option<u64>,
+        title: &str,
+        updated_at_ms: i64,
+        has_snapshot: bool,
+        sync_gen: u64,
+    ) {
+        if let Some(entry) = self.entries.get_mut(id) {
+            entry.page_rev = page_rev;
+            entry.title.clear();
+            entry.title.push_str(title);
+            entry.updated_at_ms = updated_at_ms;
+            entry.has_snapshot = has_snapshot;
+            entry.sync_gen = sync_gen;
+        } else {
+            self.entries.insert(
+                id.to_owned(),
+                CachedPageSync {
+                    page_rev,
+                    title: title.to_owned(),
+                    updated_at_ms,
+                    has_snapshot,
+                    sync_gen,
+                },
+            );
+        }
     }
 }
 

@@ -157,13 +157,18 @@ impl PlaygroundView {
         self.dirty_text = None;
         let pages = self.state.workspace.list_pages().ok();
         if let Some(ref pages) = pages {
-            let titles: BTreeMap<String, String> = pages
-                .iter()
-                .map(|page| (page.id.clone(), page.title.clone()))
-                .collect();
-            if titles != self.page_titles {
-                self.page_titles = titles;
-                self.env_rev += 1;
+            if !self
+                .page_dir_sync
+                .titles_unchanged(pages, &self.page_titles)
+            {
+                let titles: BTreeMap<String, String> = pages
+                    .iter()
+                    .map(|page| (page.id.clone(), page.title.clone()))
+                    .collect();
+                if titles != self.page_titles {
+                    self.page_titles = titles;
+                    self.env_rev += 1;
+                }
             }
             let keep_current = self
                 .page_id
@@ -208,52 +213,59 @@ impl PlaygroundView {
             && self.custom_doc_directory.is_none()
         {
             use blocksuite_editor::WorkspaceDocDirectory as _;
-            let mode = match self.mode {
-                PlaygroundMode::Page => directory::EditorDocMode::Page,
-                PlaygroundMode::Edgeless => directory::EditorDocMode::Edgeless,
-            };
-            let docs = pages.iter().map(|page| directory::EditorDocSummary {
-                id: directory::EditorDocId::new(&page.id),
-                title: page.title.clone(),
-                mode,
-                updated_at_ms: page
-                    .updated_date
-                    .filter(|&d| d > 0)
-                    .unwrap_or(page.create_date),
-            });
-            self.default_doc_directory.retain_and_upsert_docs(docs);
-            self.cached_page_revisions
-                .retain(|id, _| pages.iter().any(|p| p.id == *id));
+            let (next_gen, was_dirty, needs_dir_upsert) =
+                self.page_dir_sync.prepare_sync(&pages, self.mode);
+            if needs_dir_upsert {
+                let mode = match self.mode {
+                    PlaygroundMode::Page => directory::EditorDocMode::Page,
+                    PlaygroundMode::Edgeless => directory::EditorDocMode::Edgeless,
+                };
+                let docs = pages.iter().map(|page| directory::EditorDocSummary {
+                    id: directory::EditorDocId::new(&page.id),
+                    title: page.title.clone(),
+                    mode,
+                    updated_at_ms: page
+                        .updated_date
+                        .filter(|&d| d > 0)
+                        .unwrap_or(page.create_date),
+                });
+                self.default_doc_directory.retain_and_upsert_docs(docs);
+            }
+            self.page_dir_sync.finish_sync(next_gen, self.mode);
 
             for page in &pages {
-                let doc_id = directory::EditorDocId::new(&page.id);
-                let page_updated_ms = page
+                let updated_ms = page
                     .updated_date
                     .filter(|&d| d > 0)
                     .unwrap_or(page.create_date);
                 let is_active = self.page_id.as_deref() == Some(page.id.as_str());
-                let cached_preview = self.default_doc_directory.doc_preview(&doc_id);
-                let has_snapshot = self.default_doc_directory.doc_snapshot(&doc_id).is_some();
                 let current_rev = (!is_active)
                     .then(|| self.state.workspace.page(&page.id).map(|s| s.revision()))
                     .flatten();
-                // Avoid re-decoding non-active workspace pages on every local keystroke while
-                // immediately invalidating whenever any local or remote update (including pure
-                // Yjs deletes that leave the state vector unchanged) bumps `page.revision()`
-                // or changes the workspace title or updated timestamp.
                 if !is_active
-                    && has_snapshot
-                    && cached_preview.as_ref().is_some_and(|p| {
-                        p.title == page.title && p.updated_at_ms == page_updated_ms
-                    })
+                    && !was_dirty
                     && current_rev.is_some()
-                    && self.cached_page_revisions.get(&page.id).copied() == current_rev
+                    && self.page_dir_sync.entries.get(&page.id).is_some_and(|e| {
+                        e.has_snapshot
+                            && e.title == page.title
+                            && e.updated_at_ms == updated_ms
+                            && e.page_rev == current_rev
+                    })
                 {
                     continue;
                 }
+                let doc_id = directory::EditorDocId::new(&page.id);
+                let cached_preview = self.default_doc_directory.doc_preview(&doc_id);
                 if is_active {
-                    self.cached_page_revisions.remove(&page.id);
                     self.default_doc_directory.clear_doc_snapshot(&page.id);
+                    self.page_dir_sync.upsert(
+                        &page.id,
+                        None,
+                        &page.title,
+                        updated_ms,
+                        false,
+                        next_gen,
+                    );
                     if let Some(snap) = self.snapshot.as_deref() {
                         let snippet = extract_page_snippet(snap);
                         let next_rev =
@@ -263,7 +275,7 @@ impl PlaygroundView {
                             directory::EditorDocPreview {
                                 title: page.title.clone(),
                                 snippet,
-                                updated_at_ms: page_updated_ms,
+                                updated_at_ms: updated_ms,
                                 revision: next_rev,
                             },
                         );
@@ -276,15 +288,12 @@ impl PlaygroundView {
                     .page(&page.id)
                     .and_then(|s| s.read_page_snapshot().ok())
                 {
-                    if let Some(rev) = current_rev {
-                        self.cached_page_revisions.insert(page.id.clone(), rev);
-                    }
                     let snippet = extract_page_snippet(&snap);
                     let next_rev = match cached_preview {
                         Some(prev)
                             if prev.title == page.title
                                 && prev.snippet == snippet
-                                && prev.updated_at_ms == page_updated_ms
+                                && prev.updated_at_ms == updated_ms
                                 && self.default_doc_directory.doc_snapshot(&doc_id).as_deref()
                                     == Some(&snap) =>
                         {
@@ -301,12 +310,29 @@ impl PlaygroundView {
                         directory::EditorDocPreview {
                             title: page.title.clone(),
                             snippet,
-                            updated_at_ms: page_updated_ms,
+                            updated_at_ms: updated_ms,
                             revision: next_rev,
                         },
                     );
                     self.default_doc_directory
                         .upsert_snapshot(doc_id, std::sync::Arc::new(snap));
+                    self.page_dir_sync.upsert(
+                        &page.id,
+                        current_rev,
+                        &page.title,
+                        updated_ms,
+                        true,
+                        next_gen,
+                    );
+                } else {
+                    self.page_dir_sync.upsert(
+                        &page.id,
+                        None,
+                        &page.title,
+                        updated_ms,
+                        false,
+                        next_gen,
+                    );
                 }
             }
         }
@@ -340,8 +366,12 @@ impl PlaygroundView {
         }
         // Fetches of blobs the page no longer references stop. An ordinary document
         // update never restarts a fetch that is already tracked.
-        self.blob_fetches
-            .retain(|source_id, _| referenced.contains(source_id));
+        if referenced.is_empty() {
+            self.blob_fetches.clear();
+        } else if !self.blob_fetches.is_empty() {
+            self.blob_fetches
+                .retain(|source_id, _| referenced.contains(source_id));
+        }
         self.images.reconcile(&referenced);
         for source_id in referenced {
             if let Some(bytes) = self.state.blobs.get(&source_id) {
@@ -1094,6 +1124,123 @@ mod tests {
                 view.clear_composition(w, cx);
                 assert!(view.preedit_snapshot_cache.borrow().is_none());
                 assert!(view.preedit_snapshot_rc().is_none());
+            })
+            .unwrap();
+        });
+    }
+
+    #[test]
+    fn refresh_document_directory_sync_handles_mode_page_switch_dirty_and_duplicate_ids() {
+        use blocksuite_editor::WorkspaceDocDirectory as _;
+        let mut state = DocState::new("dir-sync", 31).unwrap();
+        for (id, title) in [("page-a", "Alpha"), ("page-b", "Beta"), ("page-c", "Gamma")] {
+            state.workspace.create_page(id, title, 100).unwrap();
+            let page = state.workspace.ensure_page(id).unwrap();
+            page.add_block(
+                "root",
+                BlockSpec::Page {
+                    title: title.into(),
+                },
+                None,
+                None,
+                1,
+            )
+            .unwrap();
+            page.add_block(
+                "note",
+                BlockSpec::Note { xywh: None },
+                Some("root"),
+                None,
+                2,
+            )
+            .unwrap();
+            page.add_block(
+                "p1",
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: format!("body {id}"),
+                },
+                Some("note"),
+                None,
+                3,
+            )
+            .unwrap();
+        }
+
+        let platform = ui::HeadlessPlatform::new(1280, 800, 1.0);
+        let app = ui::Application::with_platform(platform).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).unwrap();
+        });
+        let win = app
+            .update(|cx| {
+                cx.open_window(ui::WindowOptions::default(), |_, cx| {
+                    cx.new(PlaygroundView::new)
+                })
+            })
+            .unwrap();
+
+        app.update(|cx| {
+            win.update(cx, |view, _w, cx| {
+                view.set_document(state, cx);
+                let id_a = directory::EditorDocId::new("page-a");
+                let id_b = directory::EditorDocId::new("page-b");
+                assert_eq!(view.page_id.as_deref(), Some("page-a"));
+                assert!(view.default_doc_directory.doc_snapshot(&id_a).is_none());
+                assert!(view.default_doc_directory.doc_snapshot(&id_b).is_some());
+
+                // P0-2: Switching active page without editing must republish the prior active page.
+                view.page_id = Some("page-b".into());
+                view.refresh_document();
+                assert!(view.default_doc_directory.doc_snapshot(&id_a).is_some());
+                assert!(view.default_doc_directory.doc_snapshot(&id_b).is_none());
+
+                view.page_id = Some("page-a".into());
+                view.refresh_document();
+                assert!(view.default_doc_directory.doc_snapshot(&id_a).is_none());
+                assert!(view.default_doc_directory.doc_snapshot(&id_b).is_some());
+
+                // P0-1: Mode switch updates last_mode and triggers directory upsert.
+                view.mode = PlaygroundMode::Edgeless;
+                view.refresh_document();
+                assert_eq!(view.page_dir_sync.last_mode, Some(PlaygroundMode::Edgeless));
+
+                // P0-3: doc_directory_mut() marks page_dir_sync dirty so external mutations resync.
+                let _ = view.doc_directory_mut();
+                assert!(view.page_dir_sync.dirty);
+                view.default_doc_directory.clear_doc_snapshot("page-b");
+                view.refresh_document();
+                assert!(!view.page_dir_sync.dirty);
+                assert!(view.default_doc_directory.doc_snapshot(&id_b).is_some());
+
+                // P0-4: Duplicate page.id + deleted page with equal total length must not fool fast path.
+                let env_before = view.env_rev;
+                let pages_target =
+                    y_octo::TypeTarget::Path(y_octo::TypePath::root("meta").key("pages"));
+                let root = view.state.workspace.root_mut();
+                root.array_remove(&pages_target, 2, 1).unwrap();
+                root.array_push(
+                    &pages_target,
+                    vec![y_octo::SessionValue::Map(vec![
+                        (
+                            "id".to_string(),
+                            y_octo::SessionValue::Any(Any::String("page-a".into())),
+                        ),
+                        (
+                            "title".to_string(),
+                            y_octo::SessionValue::Any(Any::String("Alpha".into())),
+                        ),
+                        (
+                            "createDate".to_string(),
+                            y_octo::SessionValue::Any(Any::Float64(100.0.into())),
+                        ),
+                    ])],
+                )
+                .unwrap();
+                view.refresh_document();
+                assert!(view.env_rev > env_before);
+                assert_eq!(view.page_titles.len(), 2);
+                assert!(!view.page_titles.contains_key("page-c"));
+                assert!(!view.page_dir_sync.entries.contains_key("page-c"));
             })
             .unwrap();
         });

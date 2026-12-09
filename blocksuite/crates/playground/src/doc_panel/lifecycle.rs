@@ -51,7 +51,7 @@ impl PlaygroundView {
         self.doc_panel_tab = None;
         self.doc_panel_scroll_y = 0.0;
         self.preflight_renamed_title = None;
-        self.cached_page_revisions.clear();
+        self.page_dir_sync.clear();
         self.pending_sync_since_sv.clear();
         self.images.clear();
         for (_, page) in self.pdf_previews.drain() {
@@ -246,6 +246,69 @@ impl crate::PlaygroundOptions {
             anyhow::bail!("--relay requires --room <room>");
         }
         Ok(options)
+    }
+}
+
+impl crate::PageDirectorySyncCache {
+    pub(crate) fn titles_unchanged(
+        &mut self,
+        pages: &[blocksuite_playground_doc::session::PageMeta],
+        page_titles: &std::collections::BTreeMap<String, String>,
+    ) -> bool {
+        if pages.len() != page_titles.len() || self.entries.is_empty() {
+            return pages.is_empty() && page_titles.is_empty();
+        }
+        self.sync_gen += 1;
+        let check_gen = self.sync_gen;
+        let mut unique_same = 0usize;
+        for page in pages {
+            let Some(entry) = self.entries.get_mut(&page.id) else {
+                break;
+            };
+            if entry.sync_gen == check_gen
+                || page_titles.get(&page.id).map(String::as_str) != Some(page.title.as_str())
+            {
+                break;
+            }
+            entry.sync_gen = check_gen;
+            unique_same += 1;
+        }
+        unique_same == page_titles.len() && pages.len() == unique_same
+    }
+
+    pub(crate) fn prepare_sync(
+        &mut self,
+        pages: &[blocksuite_playground_doc::session::PageMeta],
+        mode: crate::PlaygroundMode,
+    ) -> (u64, bool, bool) {
+        self.sync_gen += 1;
+        let next_gen = self.sync_gen;
+        let was_dirty = self.dirty;
+        let mut needs_upsert = was_dirty || self.last_mode != Some(mode);
+        let mut unique_seen = 0usize;
+        for page in pages {
+            let updated_ms = page
+                .updated_date
+                .filter(|&d| d > 0)
+                .unwrap_or(page.create_date);
+            if let Some(entry) = self.entries.get_mut(&page.id) {
+                if entry.sync_gen != next_gen {
+                    entry.sync_gen = next_gen;
+                    unique_seen += 1;
+                } else {
+                    needs_upsert = true;
+                }
+                if entry.title != page.title || entry.updated_at_ms != updated_ms {
+                    needs_upsert = true;
+                }
+            } else {
+                needs_upsert = true;
+            }
+        }
+        if unique_seen != self.entries.len() {
+            needs_upsert = true;
+        }
+        (next_gen, was_dirty, needs_upsert)
     }
 }
 
