@@ -112,7 +112,7 @@ impl SqliteWorkspaceStore {
                     .is_some_and(|local| local.timestamp <= *clock)
             {
                 session.doc_sync.mark_push_clean_after_load(doc_id);
-                session.doc_sync.entry_mut(doc_id).server_has_state = false;
+                session.doc_sync.clear_server_has_state(doc_id);
             }
             // Keep the row clocks for later receipts while an old segment still needs proof.
             if session

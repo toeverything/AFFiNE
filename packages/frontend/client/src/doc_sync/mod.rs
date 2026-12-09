@@ -4,6 +4,7 @@
 //! Compiles on both native targets and `wasm32-unknown-unknown` with zero system wall-clock calls.
 
 pub(crate) mod driver;
+mod flush_queue;
 mod invalidation;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod receipts;
@@ -128,6 +129,10 @@ impl DocSyncEntry {
         self.needs_reconcile_push
             || (self.abandoned_push_seq.is_some() && self.reconcile_barrier_seq.is_none())
     }
+
+    fn advance_remote_ts(&mut self, timestamp: i64) {
+        self.remote_ts = Some(self.remote_ts.map_or(timestamp, |prev| prev.max(timestamp)));
+    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -141,6 +146,9 @@ struct InvalidationRepairState {
 #[derive(Clone, Debug, Default)]
 pub struct DocSyncCoordinator {
     entries: BTreeMap<String, DocSyncEntry>,
+    acked_delete_candidates: BTreeSet<String>,
+    server_held_candidates: BTreeSet<String>,
+    pending_push_candidates: BTreeSet<String>,
     invalidation: InvalidationRepairState,
 }
 
@@ -157,7 +165,7 @@ impl DocSyncCoordinator {
         self.entries.len()
     }
 
-    pub fn entry_mut(&mut self, doc_id: &str) -> &mut DocSyncEntry {
+    fn entry_mut(&mut self, doc_id: &str) -> &mut DocSyncEntry {
         self.entries.entry(doc_id.to_string()).or_default()
     }
 
@@ -215,49 +223,6 @@ impl DocSyncCoordinator {
         })
     }
 
-    pub fn pending_push_doc_ids(&self) -> Vec<String> {
-        self.entries
-            .iter()
-            .filter(|(_, e)| {
-                e.needs_push && !matches!(e.phase, DocSyncPhase::PendingRemoteDelete { .. })
-            })
-            .map(|(id, _)| id.clone())
-            .collect()
-    }
-
-    /// Count updates outside the peer queue and deletes without a server acknowledgement.
-    #[cfg(feature = "cloud-sync")]
-    pub(crate) fn pending_unqueued_operation_count(&self) -> usize {
-        self.entries
-            .values()
-            .filter(|entry| match entry.phase {
-                DocSyncPhase::PendingRemoteDelete { acked, .. } => !acked,
-                _ => entry.needs_push && entry.in_flight_pushes.is_empty(),
-            })
-            .count()
-    }
-
-    /// Restore pending remote deletes from storage.
-    pub fn seed_persisted_delete_tombstones(&mut self, doc_ids: impl IntoIterator<Item = String>) {
-        for id in doc_ids {
-            self.mark_permanently_deleted(&id);
-        }
-    }
-
-    /// Seed acknowledged SQLite delete tombstones to block stale writes.
-    pub fn seed_acked_local_delete_tombstones(&mut self, doc_ids: Vec<String>) {
-        for id in doc_ids {
-            if !self.is_permanently_deleted(&id) {
-                self.mark_permanently_deleted(&id);
-                self.entry_mut(&id).phase = DocSyncPhase::PendingRemoteDelete {
-                    in_flight: false,
-                    acked: true,
-                    tombstone_cleared: true,
-                };
-            }
-        }
-    }
-
     /// Schedule reconciliation for SQLite rows newer than the pushed clock.
     pub fn seed_unpushed_docs(&mut self, doc_ids: impl IntoIterator<Item = String>) {
         for id in doc_ids {
@@ -271,6 +236,8 @@ impl DocSyncCoordinator {
             entry.needs_reconcile_push = true;
             entry.reconcile_barrier_seq = None;
             entry.server_has_state = false;
+            self.sync_pending_push_candidate(&id);
+            self.server_held_candidates.remove(&id);
         }
     }
 
@@ -327,16 +294,19 @@ impl DocSyncCoordinator {
         if entry.in_flight_pushes.len() > entry.out_of_order_acks.len() {
             entry.needs_push = true;
             entry.server_has_state = false;
+            self.sync_pending_push_candidate(doc_id);
+            self.server_held_candidates.remove(doc_id);
         }
     }
 
-    fn queue_push(&mut self, doc_id: &str) -> u64 {
+    pub(super) fn queue_push(&mut self, doc_id: &str) -> u64 {
         let entry = self.entry_mut(doc_id);
         let seq = entry.last_assigned_seq.saturating_add(1);
         entry.last_assigned_seq = seq;
         entry.in_flight_pushes.push_back(seq);
         entry.last_push_seq = Some(seq);
         entry.server_has_state = false;
+        self.server_held_candidates.remove(doc_id);
         seq
     }
 
@@ -347,6 +317,7 @@ impl DocSyncCoordinator {
             entry.phase = DocSyncPhase::Idle;
         }
         entry.needs_push = true;
+        self.sync_pending_push_candidate(doc_id);
         self.queue_push(doc_id)
     }
 
@@ -392,11 +363,7 @@ impl DocSyncCoordinator {
 
     pub fn record_remote_timestamp(&mut self, doc_id: &str, timestamp: i64) {
         if let Some(entry) = self.entries.get_mut(doc_id) {
-            entry.remote_ts = Some(
-                entry
-                    .remote_ts
-                    .map_or(timestamp, |prev| prev.max(timestamp)),
-            );
+            entry.advance_remote_ts(timestamp);
         }
     }
 
@@ -432,6 +399,7 @@ impl DocSyncCoordinator {
         if entry.phase == DocSyncPhase::Synced {
             entry.phase = DocSyncPhase::Idle;
         }
+        self.server_held_candidates.remove(doc_id);
     }
 
     /// Transition `doc_id` on a peer load response, returning any staged broadcast deltas
@@ -440,21 +408,19 @@ impl DocSyncCoordinator {
         let entry = self.entry_mut(doc_id);
         entry.load_in_flight = false;
         entry.remote_baseline_known = true;
-        entry.remote_ts = Some(
-            entry
-                .remote_ts
-                .map_or(timestamp, |prev| prev.max(timestamp)),
-        );
+        entry.advance_remote_ts(timestamp);
         entry.needs_push |= entry.abandoned_push_seq.is_some();
         let prev_phase = std::mem::replace(&mut entry.phase, DocSyncPhase::Synced);
-        match prev_phase {
+        let staged = match prev_phase {
             DocSyncPhase::LoadingRemote { staged_deltas } => staged_deltas,
             DocSyncPhase::PendingRemoteDelete { .. } => {
                 entry.phase = prev_phase;
                 Vec::new()
             }
             _ => Vec::new(),
-        }
+        };
+        self.sync_pending_push_candidate(doc_id);
+        staged
     }
 
     /// Return to idle when a remote load did not provide the missing baseline.
@@ -493,6 +459,7 @@ impl DocSyncCoordinator {
         if should_create {
             entry.needs_push = true;
             entry.remote_baseline_known = true;
+            self.sync_pending_push_candidate(doc_id);
         }
         should_create
     }
@@ -515,16 +482,12 @@ impl DocSyncCoordinator {
             return;
         }
         if let Some(timestamp) = timestamp {
-            entry.remote_ts = Some(
-                entry
-                    .remote_ts
-                    .map_or(timestamp, |prev| prev.max(timestamp)),
-            );
+            entry.advance_remote_ts(timestamp);
         }
         entry.remote_baseline_known = true;
         entry.out_of_order_acks.insert(seq);
         entry.advance_acked_prefix();
-        Self::settle_acknowledged_pushes(entry);
+        self.settle_acknowledged_pushes(doc_id);
     }
 
     /// Insert a late push whose SQLite row this session wrote.
@@ -546,250 +509,6 @@ impl DocSyncCoordinator {
             entry.in_flight_pushes.insert(index, seq);
         }
         entry.last_assigned_seq = entry.last_assigned_seq.max(seq);
-    }
-
-    fn settle_acknowledged_pushes(entry: &mut DocSyncEntry) {
-        if matches!(entry.phase, DocSyncPhase::PendingRemoteDelete { .. })
-            || entry.needs_reconcile_push
-        {
-            return;
-        }
-        if let Some(barrier) = entry.reconcile_barrier_seq {
-            if entry.acked_push_seq.is_none_or(|acked| acked < barrier)
-                && !entry.out_of_order_acks.contains(&barrier)
-            {
-                return;
-            }
-            entry.reconcile_barrier_seq = None;
-            entry.confirm_abandoned_pushes();
-        }
-        if entry.abandoned_push_seq.is_none() && entry.in_flight_pushes.is_empty() {
-            entry.needs_push = false;
-            entry.server_has_state = true;
-        }
-    }
-
-    /// Wait for the receipt of a reconciliation diff or full document create.
-    pub fn record_reconcile_push_dispatched(&mut self, doc_id: &str) {
-        let seq = self.queue_push(doc_id);
-        let entry = self.entry_mut(doc_id);
-        entry.needs_reconcile_push = false;
-        entry.reconcile_barrier_seq = Some(seq);
-    }
-
-    /// Clear a reconciliation attempt that gave no content proof.
-    pub fn clear_reconcile_push(&mut self, doc_id: &str) {
-        if let Some(entry) = self.entries.get_mut(doc_id) {
-            entry.needs_reconcile_push = false;
-            entry.reconcile_barrier_seq = None;
-        }
-    }
-
-    /// Record whole-document proof after a remote update to a clean document.
-    pub fn mark_synced_with_remote_if_clean(&mut self, doc_id: &str) {
-        let entry = self.entry_mut(doc_id);
-        if !entry.needs_push
-            && !entry.needs_reconcile()
-            && entry.reconcile_barrier_seq.is_none()
-            && entry.in_flight_pushes.is_empty()
-            && !matches!(entry.phase, DocSyncPhase::PendingRemoteDelete { .. })
-        {
-            entry.server_has_state = true;
-        }
-    }
-
-    /// A load with an empty local diff proves the abandoned writes reached the server.
-    pub fn mark_push_clean_after_load(&mut self, doc_id: &str) {
-        let entry = self.entry_mut(doc_id);
-        if matches!(entry.phase, DocSyncPhase::PendingRemoteDelete { .. }) {
-            return;
-        }
-        entry.needs_reconcile_push = false;
-        entry.reconcile_barrier_seq = None;
-        entry.confirm_abandoned_pushes();
-        Self::settle_acknowledged_pushes(entry);
-    }
-
-    /// True when `doc_id` has no local change that the server or the next flush still has to
-    /// record.
-    pub fn is_settled(&self, doc_id: &str) -> bool {
-        self.entries.get(doc_id).is_none_or(|e| {
-            !e.needs_push
-                && !e.needs_reconcile()
-                && e.reconcile_barrier_seq.is_none()
-                && e.in_flight_pushes.is_empty()
-                && !e.server_has_state
-        })
-    }
-
-    pub fn mark_permanently_deleted(&mut self, doc_id: &str) {
-        let entry = self.entry_mut(doc_id);
-        entry.phase = DocSyncPhase::PendingRemoteDelete {
-            in_flight: false,
-            acked: false,
-            tombstone_cleared: false,
-        };
-        entry.load_in_flight = false;
-        entry.needs_push = false;
-        entry.needs_reconcile_push = false;
-        entry.reconcile_barrier_seq = None;
-        entry.stale_reload_needed = false;
-        entry.abandon_in_flight_pushes();
-        entry.server_has_state = false;
-    }
-
-    /// Stop syncing a document whose permission was revoked.
-    pub fn on_doc_permission_revoked(&mut self, doc_id: &str) {
-        if let Some(entry) = self.entries.get_mut(doc_id) {
-            entry.load_in_flight = false;
-            entry.stale_reload_needed = false;
-            entry.abandon_in_flight_pushes();
-            entry.server_has_state = false;
-            entry.needs_push = false;
-            entry.needs_reconcile_push = false;
-            entry.reconcile_barrier_seq = None;
-            match &mut entry.phase {
-                DocSyncPhase::PendingRemoteDelete { in_flight, .. } => *in_flight = false,
-                _ => entry.phase = DocSyncPhase::Idle,
-            }
-        }
-    }
-
-    pub fn mark_delete_in_flight(&mut self, doc_id: &str) {
-        if let Some(entry) = self.entries.get_mut(doc_id)
-            && let DocSyncPhase::PendingRemoteDelete { in_flight, .. } = &mut entry.phase
-        {
-            *in_flight = true;
-        }
-    }
-
-    pub fn mark_delete_acked(&mut self, doc_id: &str) {
-        if let Some(entry) = self.entries.get_mut(doc_id)
-            && let DocSyncPhase::PendingRemoteDelete {
-                in_flight, acked, ..
-            } = &mut entry.phase
-        {
-            *in_flight = false;
-            *acked = true;
-        }
-    }
-
-    pub fn mark_delete_failed(&mut self, doc_id: &str) {
-        if let Some(entry) = self.entries.get_mut(doc_id)
-            && let DocSyncPhase::PendingRemoteDelete { in_flight, .. } = &mut entry.phase
-        {
-            *in_flight = false;
-        }
-    }
-
-    pub fn pending_delete_doc_ids_to_dispatch(&self) -> Vec<String> {
-        self.entries
-            .iter()
-            .filter_map(|(id, e)| match e.phase {
-                DocSyncPhase::PendingRemoteDelete {
-                    in_flight: false,
-                    acked: false,
-                    ..
-                } => Some(id.clone()),
-                _ => None,
-            })
-            .collect()
-    }
-
-    pub fn loading_doc_ids_to_dispatch(&self) -> Vec<String> {
-        self.entries
-            .iter()
-            .filter_map(|(id, e)| {
-                if matches!(e.phase, DocSyncPhase::LoadingRemote { .. }) && !e.load_in_flight {
-                    Some(id.clone())
-                } else {
-                    None
-                }
-            })
-            .collect()
-    }
-
-    pub fn drain_acked_deletes_for_flush(&mut self) -> Vec<String> {
-        let mut out = Vec::new();
-        for (id, entry) in &mut self.entries {
-            if let DocSyncPhase::PendingRemoteDelete {
-                acked: true,
-                tombstone_cleared,
-                ..
-            } = &mut entry.phase
-                && !*tombstone_cleared
-            {
-                *tombstone_cleared = true;
-                out.push(id.clone());
-            }
-        }
-        out
-    }
-
-    pub fn restore_acked_deletes_after_failed_flush(&mut self, doc_ids: Vec<String>) {
-        for id in doc_ids {
-            if let Some(entry) = self.entries.get_mut(&id)
-                && let DocSyncPhase::PendingRemoteDelete {
-                    acked: true,
-                    tombstone_cleared,
-                    ..
-                } = &mut entry.phase
-            {
-                *tombstone_cleared = false;
-            }
-        }
-    }
-
-    /// Take the documents whose whole in-memory state the server holds and that have no local
-    /// change in flight, for the next flush to advance `peer_clocks.pushed_clock`.
-    pub fn drain_server_held_docs(&mut self) -> Vec<String> {
-        let mut out = Vec::new();
-        for (id, entry) in &mut self.entries {
-            if entry.server_has_state
-                && !entry.needs_push
-                && !entry.needs_reconcile()
-                && entry.reconcile_barrier_seq.is_none()
-                && entry.in_flight_pushes.is_empty()
-                && !matches!(entry.phase, DocSyncPhase::PendingRemoteDelete { .. })
-            {
-                entry.server_has_state = false;
-                out.push(id.clone());
-            }
-        }
-        out
-    }
-
-    pub fn restore_server_held_docs(&mut self, doc_ids: Vec<String>) {
-        for id in doc_ids {
-            if let Some(entry) = self.entries.get_mut(&id)
-                && entry.in_flight_pushes.is_empty()
-                && !matches!(entry.phase, DocSyncPhase::PendingRemoteDelete { .. })
-            {
-                entry.server_has_state = true;
-            }
-        }
-    }
-
-    /// Reset load flags on disconnect. The peer retains pushes for replay.
-    pub fn on_disconnected(&mut self) {
-        self.invalidation.in_flight = false;
-        self.invalidation.scheduled_at_ms = None;
-        for entry in self.entries.values_mut() {
-            entry.load_in_flight = false;
-            entry.stale_reload_needed = false;
-            match &mut entry.phase {
-                DocSyncPhase::Synced => {
-                    entry.phase = DocSyncPhase::Idle;
-                }
-                DocSyncPhase::LoadingRemote { staged_deltas } => {
-                    staged_deltas.clear();
-                }
-                DocSyncPhase::PendingRemoteDelete { in_flight, .. } => {
-                    *in_flight = false;
-                }
-                _ => {}
-            }
-        }
     }
 }
 
