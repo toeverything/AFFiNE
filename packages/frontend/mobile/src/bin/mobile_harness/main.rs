@@ -16,6 +16,7 @@ mod export_gallery;
 mod page_chrome_gallery;
 mod scale;
 mod shell_gallery;
+mod shot;
 
 use std::{
     cell::RefCell,
@@ -458,7 +459,7 @@ fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let Some(cmd) = args.next() else {
         bail!(
-            "usage: mobile-harness <audit-matrix [--jobs <n>] [--only <pattern>] [--snapshots <dir>] | fps-replay | gallery [--out <dir>] [--fast-png] | shell-gallery [--out <dir>] [--jobs <n>] [--only <pattern>] [--fast-png] | collab-gallery [--out <dir>] [--only <pattern>] [--fast-png] | page-chrome-gallery [--out <dir>] [--only <pattern>] [--fast-png] | export-gallery [--out <dir>] | scale-probe [--json <path>] [--png <dir>]>"
+            "usage: mobile-harness <audit-matrix [--jobs <n>] [--only <pattern>] [--snapshots <dir>] | fps-replay | gallery [--out <dir>] [--fast-png] | shell-gallery [--out <dir>] [--jobs <n>] [--only <pattern>] [--fast-png] | collab-gallery [--out <dir>] [--only <pattern>] [--fast-png] | page-chrome-gallery [--out <dir>] [--only <pattern>] [--fast-png] | export-gallery [--out <dir>] | scale-probe [--json <path>] [--png <dir>] | shot --script <batch.json> [--out-dir <dir>] | compare <left.png> <right.png> --out <out.png> [...]>"
         );
     };
     match cmd.as_str() {
@@ -514,6 +515,8 @@ fn main() -> Result<()> {
             };
             scale::run_scale_probe(value("--json"), value("--png"))
         }
+        "shot" => shot::run_shot(&args.collect::<Vec<_>>()),
+        "compare" => ui_harness::run_compare_cli(&args.collect::<Vec<_>>()),
         other => bail!("unknown subcommand `{other}`"),
     }
 }
