@@ -300,7 +300,9 @@ fn decode_leaf_block(
     let is_surface = raw.flavour == "affine:surface";
     let mut props = BTreeMap::new();
     for (key, value) in &raw.entries {
-        if key.starts_with("prop:") && !(is_surface && key == "prop:elements") {
+        if key.starts_with("prop:")
+            && !super::rich_blocks::skip_prop_export(&raw.flavour, key, value)
+        {
             props.insert(key.clone(), page.export_y_value(value)?);
         }
     }
@@ -308,7 +310,7 @@ fn decode_leaf_block(
         decode_surface_prop_elements(page, block_id, raw.entries.get("prop:elements"), &mut props)?
     } else {
         (
-            snapshot_reader(page).read_content(block_id, &raw, &props, &[])?,
+            snapshot_reader(page).decode_leaf_content(block_id, &raw, &mut props)?,
             None,
         )
     };
@@ -470,19 +472,41 @@ fn decode_surface_element(
     let mut map = serde_json::Map::with_capacity(entries.len());
     let (mut text_field, mut title_field) = (None, None);
     for (k, v) in entries {
-        let json = page.export_y_value(&v)?;
         match k.as_str() {
-            "text" => text_field = Some(v),
-            "title" => title_field = Some(v),
-            _ => {}
+            "text" => {
+                text_field = Some(v);
+                map.insert(k, JsonValue::Null);
+            }
+            "title" => {
+                title_field = Some(v);
+                map.insert(k, JsonValue::Null);
+            }
+            _ => {
+                map.insert(k, page.export_y_value(&v)?);
+            }
         }
-        map.insert(k, json);
     }
-    let field = match map.get("type").and_then(JsonValue::as_str) {
-        Some("group") => title_field,
-        _ => text_field,
+    let is_group = map.get("type").and_then(JsonValue::as_str) == Some("group");
+    let (primary_key, primary, secondary_key, secondary) = if is_group {
+        ("title", title_field, "text", text_field)
+    } else {
+        ("text", text_field, "title", title_field)
     };
-    let text = reader.rich_text(field.as_ref())?;
+    if let Some(v) = secondary {
+        map.insert(secondary_key.to_owned(), page.export_y_value(&v)?);
+    }
+    let text = match primary {
+        Some(SessionReadValue::Text(text_id)) => {
+            let (rich, json) = reader.read_y_text_with_json(&text_id)?;
+            map.insert(primary_key.to_owned(), json);
+            rich
+        }
+        Some(v) => {
+            map.insert(primary_key.to_owned(), page.export_y_value(&v)?);
+            reader.rich_text(Some(&v))?
+        }
+        None => RichText::default(),
+    };
     let el_json = JsonValue::Object(map);
     let el = SurfaceElement::from_properties(id.to_owned(), el_json.clone(), text);
     Ok((el_json, el))
@@ -1490,6 +1514,306 @@ mod tests {
             );
         }
         assert_cold_cache_parity(&page, "group title Y.Text splice")?;
+        Ok(())
+    }
+
+    #[test]
+    fn single_pass_cold_load_and_editable_text_match_reference() -> DocResult {
+        use crate::read::DatabaseCellValue;
+        use std::collections::BTreeMap;
+        use y_octo::{TextDeltaOp, TextInsert};
+
+        let plain_text_val = |s: &str| {
+            SessionValue::Text(vec![TextDeltaOp::Insert {
+                insert: TextInsert::Text(s.into()),
+                format: None,
+            }])
+        };
+
+        let mut page = seed_rich_page(99)?;
+
+        // 1. Paragraph with empty Content::String("") + Embed + formatted text (uncoalesced splits).
+        let p_id = "p-embed";
+        let p_text_target = TypeTarget::Path(TypePath::root("blocks").key(p_id).key("prop:text"));
+        page.add_block(
+            p_id,
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: String::new(),
+            },
+            Some("note"),
+            None,
+            1000,
+        )?;
+        // Build uncoalesced splits: "" + embed + "a" + "b" (same attrs) -> read_editable_text keeps raw splits.
+        let mut bold = BTreeMap::new();
+        bold.insert("bold".into(), Any::True);
+        page.apply_text_delta(
+            p_id,
+            "prop:text",
+            &[
+                TextDeltaOp::Insert {
+                    insert: TextInsert::Text(String::new()),
+                    format: None,
+                },
+                TextDeltaOp::Insert {
+                    insert: TextInsert::Embed(vec![Any::String("chip".into()), Any::Integer(7)]),
+                    format: None,
+                },
+                TextDeltaOp::Insert {
+                    insert: TextInsert::Text("a".into()),
+                    format: Some(bold.clone()),
+                },
+                TextDeltaOp::Insert {
+                    insert: TextInsert::Text("b".into()),
+                    format: Some(bold),
+                },
+            ],
+            1005,
+        )?;
+        let (editable_rich, editable_json) = page.read_editable_text(p_id)?;
+        let ref_editable_json = page.export_y_value(
+            &page
+                .inner()
+                .get_map_value(
+                    &TypeTarget::Path(TypePath::root("blocks").key(p_id)),
+                    "prop:text",
+                )?
+                .unwrap(),
+        )?;
+        assert_eq!(editable_json, ref_editable_json);
+        assert_eq!(
+            editable_rich.plain,
+            page.inner().read_text_string(&p_text_target)?
+        );
+        assert_eq!(
+            editable_rich.delta,
+            page.inner().read_text_delta(&p_text_target)?
+        );
+
+        // 2. Pseudo-text Any::String on paragraph prop:text and frame prop:title.
+        page.add_block(
+            "p-pseudo",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: String::new(),
+            },
+            Some("note"),
+            None,
+            1010,
+        )?;
+        page.inner_mut().map_set(
+            &TypeTarget::Path(TypePath::root("blocks").key("p-pseudo")),
+            "prop:text".into(),
+            SessionValue::Any(Any::String("pseudo-text".into())),
+        )?;
+        page.add_block(
+            "frame-pseudo",
+            BlockSpec::Frame {
+                title: String::new(),
+                xywh: Some("[0,0,100,100]".into()),
+                presentation_index: None,
+            },
+            Some("surface"),
+            None,
+            1020,
+        )?;
+        page.inner_mut().map_set(
+            &TypeTarget::Path(TypePath::root("blocks").key("frame-pseudo")),
+            "prop:title".into(),
+            SessionValue::Any(Any::String("pseudo-title".into())),
+        )?;
+
+        // 3. Surface shape + connector with inlineCode: true, plus redundant "title" on shape and "text" on group.
+        let mut inline_code = BTreeMap::new();
+        inline_code.insert("inlineCode".into(), Any::True);
+        page.set_surface_element_field(
+            "surface",
+            "s1",
+            "text",
+            SessionValue::Text(vec![TextDeltaOp::Insert {
+                insert: TextInsert::Text("code".into()),
+                format: Some(inline_code),
+            }]),
+            1025,
+        )?;
+        page.set_surface_element_field(
+            "surface",
+            "s1",
+            "title",
+            SessionValue::Any(Any::String("extra-title".into())),
+            1030,
+        )?;
+        page.add_surface_element(
+            "surface",
+            "g-extra",
+            "z9",
+            SurfaceElementSpec::Group {
+                seed: 3,
+                title: "Group Title".into(),
+                children: vec!["s1".into()],
+            },
+            1040,
+        )?;
+        page.set_surface_element_field(
+            "surface",
+            "g-extra",
+            "text",
+            SessionValue::Any(Any::String("extra-group-text".into())),
+            1050,
+        )?;
+
+        // 4. Nested affine:table with non-colon key & extra cell metadata + flat affine:table with bad_no_colon key.
+        page.add_block(
+            "tbl-nested",
+            BlockSpec::Table { rows: vec![] },
+            Some("note"),
+            None,
+            1060,
+        )?;
+        let tbl_nested_target = TypeTarget::Path(TypePath::root("blocks").key("tbl-nested"));
+        let cell_map = vec![
+            ("bg".into(), SessionValue::Any(Any::String("#fff".into()))),
+            ("text".into(), plain_text_val("cell-val")),
+        ];
+        page.inner_mut().map_set(
+            &tbl_nested_target,
+            "prop:cells".into(),
+            SessionValue::Map(vec![
+                ("bad_no_colon".into(), SessionValue::Any(Any::Integer(42))),
+                ("r1:c1".into(), SessionValue::Map(cell_map)),
+            ]),
+        )?;
+
+        page.add_block(
+            "tbl-flat",
+            BlockSpec::Table { rows: vec![] },
+            Some("note"),
+            None,
+            1070,
+        )?;
+        let tbl_flat_target = TypeTarget::Path(TypePath::root("blocks").key("tbl-flat"));
+        page.inner_mut().map_set(
+            &tbl_flat_target,
+            "prop:cells.r1:c1.text".into(),
+            plain_text_val("flat-cell"),
+        )?;
+        page.inner_mut().map_set(
+            &tbl_flat_target,
+            "prop:cells.bad_no_colon.text".into(),
+            plain_text_val("bad-flat"),
+        )?;
+
+        // 5. Database with corrupted outer row, extra cell keys, missing "value", and duplicate MultiSelect.
+        let db_cells = TypeTarget::Path(TypePath::root("blocks").key("db").key("prop:cells"));
+        page.inner_mut().map_set(
+            &db_cells,
+            "corrupt-row".into(),
+            SessionValue::Any(Any::String("broken".into())),
+        )?;
+        let extra_cell = vec![
+            (
+                "columnId".into(),
+                SessionValue::Any(Any::String("c-extra".into())),
+            ),
+            ("customKey".into(), SessionValue::Any(Any::Integer(99))),
+        ];
+        let no_val_row = vec![("c-extra".into(), SessionValue::Map(extra_cell))];
+        page.inner_mut().map_set(
+            &db_cells,
+            "row-missing-val".into(),
+            SessionValue::Map(no_val_row),
+        )?;
+
+        let dup_cell = vec![
+            (
+                "columnId".into(),
+                SessionValue::Any(Any::String("c-multi".into())),
+            ),
+            (
+                "value".into(),
+                SessionValue::Array(vec![
+                    SessionValue::Any(Any::String("a".into())),
+                    SessionValue::Any(Any::String("a".into())),
+                    SessionValue::Any(Any::String("b".into())),
+                ]),
+            ),
+        ];
+        let dup_row = vec![("c-multi".into(), SessionValue::Map(dup_cell))];
+        page.inner_mut().map_set(
+            &db_cells,
+            "row-dup-multi".into(),
+            SessionValue::Map(dup_row),
+        )?;
+
+        // Cold-load parity against uncached SnapshotReader::build across the entire snapshot!
+        let mut cold = PageDocSession::new(page.guid(), page.client_id() + 200)?;
+        cold.apply_remote_update_v1(&page.encode_update_v1()?)?;
+        let snap = assert_matches_uncached(&cold, "single-pass cold load")?;
+
+        // Verify P0-2: props["prop:elements"] was NOT mutated with "code": true on shape s1.
+        let surface_node = snap
+            .root
+            .as_ref()
+            .and_then(|r| r.children.iter().find(|c| c.id == "surface"))
+            .expect("surface node");
+        let s1_json_text = &surface_node.props["prop:elements"]["value"]["s1"]["text"];
+        let has_injected_code = s1_json_text
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|op| op.get("attributes").and_then(|a| a.get("code")).is_some());
+        assert!(
+            !has_injected_code,
+            "props must not receive injected code:true"
+        );
+        assert_eq!(
+            surface_node.props["prop:elements"]["value"]["s1"]["title"],
+            json!("extra-title")
+        );
+        assert_eq!(
+            surface_node.props["prop:elements"]["value"]["g-extra"]["text"],
+            json!("extra-group-text")
+        );
+
+        // Verify P0-3: nested table did not synthesize flat keys; flat table kept bad_no_colon.
+        let note = snap
+            .root
+            .as_ref()
+            .and_then(|r| r.children.iter().find(|c| c.id == "note"))
+            .expect("note");
+        let tbl_nested = note.children.iter().find(|c| c.id == "tbl-nested").unwrap();
+        assert!(!tbl_nested.props.contains_key("prop:cells.r1:c1.text"));
+        assert_eq!(tbl_nested.props["prop:cells"]["bad_no_colon"], json!(42));
+        let tbl_flat = note.children.iter().find(|c| c.id == "tbl-flat").unwrap();
+        assert!(tbl_flat.props.contains_key("prop:cells.bad_no_colon.text"));
+
+        // Verify P0-4: database keeps corrupt row, extra keys, missing value -> Null, and un-deduped JSON MultiSelect.
+        let db_node = note.children.iter().find(|c| c.id == "db").unwrap();
+        assert_eq!(db_node.props["prop:cells"]["corrupt-row"], json!("broken"));
+        assert_eq!(
+            db_node.props["prop:cells"]["row-missing-val"]["c-extra"]["customKey"],
+            json!(99)
+        );
+        assert_eq!(
+            db_node.props["prop:cells"]["row-dup-multi"]["c-multi"]["value"],
+            json!(["a", "a", "b"])
+        );
+        if let BlockContent::Database(db) = &db_node.content {
+            assert_eq!(
+                db.cell("row-missing-val", "c-extra"),
+                Some(&DatabaseCellValue::Null)
+            );
+            assert_eq!(
+                db.cell("row-dup-multi", "c-multi"),
+                Some(&DatabaseCellValue::MultiSelect(vec![
+                    "a".into(),
+                    "b".into()
+                ]))
+            );
+        } else {
+            panic!("expected Database content");
+        }
         Ok(())
     }
 }

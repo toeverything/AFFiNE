@@ -71,17 +71,19 @@ impl PageDocSession {
     /// Read only the edited Y.Text for incremental layout, together with its snapshot property.
     pub fn read_editable_text(&self, id: &str) -> DocResult<(crate::read::RichText, JsonValue)> {
         let target = self.editable_text_target(id)?;
-        let TypeTarget::Identity(identity) = &target else {
-            unreachable!()
-        };
-        let value = self.export_y_value(&SessionReadValue::Text(identity.clone()))?;
-        Ok((
-            crate::read::RichText {
-                plain: self.session.read_text_string(&target)?,
-                delta: self.session.read_text_delta(&target)?,
-            },
-            value,
-        ))
+        let delta = self.session.read_text_delta(&target)?;
+        let value = Self::export_delta_ops_to_json(&delta, false);
+        let mut plain = String::new();
+        for op in &delta {
+            if let TextDeltaOp::Insert {
+                insert: TextInsert::Text(text),
+                ..
+            } = op
+            {
+                plain.push_str(text);
+            }
+        }
+        Ok((crate::read::RichText { plain, delta }, value))
     }
 
     pub(super) fn editable_text_key_and_target(
@@ -378,13 +380,21 @@ impl PageDocSession {
     /// `mark_embeds`, each embed op also carries [`Self::EMBED_OP_KEY`], so that a reader can
     /// tell a string payload from text. Yjs ignores the key.
     fn export_text_delta(&self, target: &TypeTarget, mark_embeds: bool) -> DocResult<JsonValue> {
-        let mut ops: Vec<JsonValue> = Vec::new();
+        Ok(Self::export_delta_ops_to_json(
+            &self.session.read_text_delta(target)?,
+            mark_embeds,
+        ))
+    }
+
+    /// Convert raw `y_octo` text delta ops into Yjs `toDelta()` JSON without re-reading the CRDT.
+    pub(crate) fn export_delta_ops_to_json(ops: &[TextDeltaOp], mark_embeds: bool) -> JsonValue {
+        let mut out: Vec<JsonValue> = Vec::new();
         let mut last_is_text = false;
-        for op in self.session.read_text_delta(target)? {
+        for op in ops {
             let TextDeltaOp::Insert { insert, format } = op else {
                 continue;
             };
-            let attributes = format.filter(|a| !a.is_empty()).map(|attrs| {
+            let attributes = format.as_ref().filter(|a| !a.is_empty()).map(|attrs| {
                 JsonValue::Object(
                     attrs
                         .iter()
@@ -406,18 +416,18 @@ impl PageDocSession {
             match insert {
                 TextInsert::Text(text) => {
                     if last_is_text
-                        && let Some(JsonValue::Object(prev)) = ops.last_mut()
+                        && let Some(JsonValue::Object(prev)) = out.last_mut()
                         && prev.get("attributes") == attributes.as_ref()
                         && let Some(JsonValue::String(prev_text)) = prev.get_mut("insert")
                     {
-                        prev_text.push_str(&text);
+                        prev_text.push_str(text);
                         continue;
                     }
-                    ops.push(make_op(JsonValue::String(text), false));
+                    out.push(make_op(JsonValue::String(text.clone()), false));
                     last_is_text = true;
                 }
                 TextInsert::Embed(values) => {
-                    ops.extend(
+                    out.extend(
                         values
                             .iter()
                             .map(|value| make_op(any_to_normalized_json(value), true)),
@@ -426,7 +436,7 @@ impl PageDocSession {
                 }
             }
         }
-        Ok(JsonValue::Array(ops))
+        JsonValue::Array(out)
     }
 }
 

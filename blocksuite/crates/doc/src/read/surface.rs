@@ -230,14 +230,103 @@ pub enum SurfaceElementKind {
     },
 }
 
-fn coordinates<const N: usize>(value: &JsonValue) -> Option<[f64; N]> {
-    if let Some(s) = value.as_str() {
-        return serde_json::from_str::<Vec<f64>>(s).ok()?.try_into().ok();
+fn skip_json_ws(bytes: &[u8], pos: &mut usize) {
+    while matches!(bytes.get(*pos), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+        *pos += 1;
     }
-    serde_json::from_value::<Vec<f64>>(value.clone())
-        .ok()?
-        .try_into()
+}
+
+fn parse_json_number(bytes: &[u8], s: &str, pos: &mut usize) -> Option<f64> {
+    let start = *pos;
+    if bytes.get(*pos) == Some(&b'-') {
+        *pos += 1;
+    }
+    match bytes.get(*pos) {
+        Some(b'0') => {
+            *pos += 1;
+            if matches!(bytes.get(*pos), Some(b'0'..=b'9')) {
+                return None;
+            }
+        }
+        Some(b'1'..=b'9') => {
+            *pos += 1;
+            while matches!(bytes.get(*pos), Some(b'0'..=b'9')) {
+                *pos += 1;
+            }
+        }
+        _ => return None,
+    }
+    if bytes.get(*pos) == Some(&b'.') {
+        *pos += 1;
+        if !matches!(bytes.get(*pos), Some(b'0'..=b'9')) {
+            return None;
+        }
+        while matches!(bytes.get(*pos), Some(b'0'..=b'9')) {
+            *pos += 1;
+        }
+    }
+    if matches!(bytes.get(*pos), Some(b'e' | b'E')) {
+        *pos += 1;
+        if matches!(bytes.get(*pos), Some(b'+' | b'-')) {
+            *pos += 1;
+        }
+        if !matches!(bytes.get(*pos), Some(b'0'..=b'9')) {
+            return None;
+        }
+        while matches!(bytes.get(*pos), Some(b'0'..=b'9')) {
+            *pos += 1;
+        }
+    }
+    s.get(start..*pos)?
+        .parse::<f64>()
         .ok()
+        .filter(|n| n.is_finite())
+}
+
+fn parse_json_f64_array<const N: usize>(s: &str) -> Option<[f64; N]> {
+    let bytes = s.as_bytes();
+    let mut pos = 0;
+    skip_json_ws(bytes, &mut pos);
+    if bytes.get(pos) != Some(&b'[') {
+        return None;
+    }
+    pos += 1;
+    skip_json_ws(bytes, &mut pos);
+    let mut out = [0.0_f64; N];
+    if N == 0 {
+        if bytes.get(pos) != Some(&b']') {
+            return None;
+        }
+        pos += 1;
+        skip_json_ws(bytes, &mut pos);
+        return (pos == bytes.len()).then_some(out);
+    }
+    for (idx, slot) in out.iter_mut().enumerate() {
+        skip_json_ws(bytes, &mut pos);
+        *slot = parse_json_number(bytes, s, &mut pos)?;
+        skip_json_ws(bytes, &mut pos);
+        let expected = if idx + 1 < N { b',' } else { b']' };
+        if bytes.get(pos) != Some(&expected) {
+            return None;
+        }
+        pos += 1;
+    }
+    skip_json_ws(bytes, &mut pos);
+    (pos == bytes.len()).then_some(out)
+}
+
+fn coordinates<const N: usize>(value: &JsonValue) -> Option<[f64; N]> {
+    match value {
+        JsonValue::String(s) => parse_json_f64_array(s),
+        JsonValue::Array(arr) if arr.len() == N => {
+            let mut out = [0.0_f64; N];
+            for (slot, item) in out.iter_mut().zip(arr.iter()) {
+                *slot = item.as_f64()?;
+            }
+            Some(out)
+        }
+        _ => None,
+    }
 }
 
 fn field_string(v: &JsonValue, key: &str, default: &str) -> String {
@@ -520,6 +609,64 @@ impl SurfaceElement {
                 JsonValue::Object(map) => map.into_iter().collect(),
                 _ => BTreeMap::new(),
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::coordinates;
+    use serde_json::{Value as JsonValue, json};
+
+    #[test]
+    fn coordinates_matches_serde_json_on_valid_and_invalid_inputs() {
+        let str_cases = [
+            "[1, 2, 3, 4]",
+            " [ -10.5 , 0 , 1e-5 , 2.5E+3 ] ",
+            "[-0, 0.0, 1e0, 42]",
+            "[+1, 2, 3, 4]",
+            "[01, 2, 3, 4]",
+            "[-01, 2, 3, 4]",
+            "[.5, 2, 3, 4]",
+            "[1., 2, 3, 4]",
+            "[1e, 2, 3, 4]",
+            "[1e+, 2, 3, 4]",
+            "[NaN, 2, 3, 4]",
+            "[inf, 2, 3, 4]",
+            "[-inf, 2, 3, 4]",
+            "[Infinity, 2, 3, 4]",
+            "[1, 2, 3, 4,]",
+            "[1, 2, 3]",
+            "[1, 2, 3, 4, 5]",
+            "[1, 2, 3, 4] extra",
+            "[1e400, 2, 3, 4]",
+            "not-json",
+        ];
+        for raw in str_cases {
+            let expected: Option<[f64; 4]> = serde_json::from_str::<Vec<f64>>(raw)
+                .ok()
+                .and_then(|v| v.try_into().ok());
+            assert_eq!(
+                coordinates::<4>(&JsonValue::String(raw.into())),
+                expected,
+                "raw={raw:?}"
+            );
+        }
+
+        let val_cases = [
+            json!([1, 2.5]),
+            json!([1]),
+            json!([1, 2, 3]),
+            json!([1, "2"]),
+            json!([1, null]),
+            json!({}),
+            json!(null),
+        ];
+        for val in val_cases {
+            let expected: Option<[f64; 2]> = serde_json::from_value::<Vec<f64>>(val.clone())
+                .ok()
+                .and_then(|v| v.try_into().ok());
+            assert_eq!(coordinates::<2>(&val), expected, "val={val:?}");
         }
     }
 }

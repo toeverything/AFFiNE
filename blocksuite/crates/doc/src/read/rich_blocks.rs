@@ -1,11 +1,42 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value as JsonValue;
-use y_octo::{Any, SessionReadValue, TypeTarget};
+use y_octo::{Any, SessionReadValue, TypeIdentity, TypeTarget};
 
 use crate::DocResult;
 
-use super::{RichText, SnapshotReader, number, string};
+use super::{
+    BlockContent, RawBlock, RichText, SnapshotReader, boolean, number, parse_list_type,
+    parse_paragraph_type, string, text_align,
+};
+
+fn is_flat_table_cell_text_key(key: &str) -> bool {
+    key.strip_prefix("prop:cells.")
+        .and_then(|rest| rest.strip_suffix(".text"))
+        .and_then(|cell_key| cell_key.split_once(':'))
+        .is_some()
+}
+
+pub(super) fn skip_prop_export(flavour: &str, key: &str, value: &SessionReadValue) -> bool {
+    match flavour {
+        "affine:surface" => key == "prop:elements",
+        "affine:paragraph" | "affine:list" | "affine:code" | "affine:callout" => {
+            key == "prop:text" && matches!(value, SessionReadValue::Text(_))
+        }
+        "affine:page" | "affine:frame" => {
+            key == "prop:title" && matches!(value, SessionReadValue::Text(_))
+        }
+        "affine:database" => {
+            (key == "prop:title" && matches!(value, SessionReadValue::Text(_)))
+                || (key == "prop:cells" && matches!(value, SessionReadValue::Map(_)))
+        }
+        "affine:table" => {
+            (key == "prop:cells" && matches!(value, SessionReadValue::Map(_)))
+                || (is_flat_table_cell_text_key(key) && matches!(value, SessionReadValue::Text(_)))
+        }
+        _ => false,
+    }
+}
 
 /// Shared flat-vs-nested storage detection for `affine:table` so readers (`read_table`) and
 /// writers (`table_cell.rs`) always agree even on hybrid tables with extra flat metadata keys
@@ -91,6 +122,112 @@ impl TableData {
 }
 
 impl SnapshotReader<'_> {
+    pub(super) fn read_y_text_with_json(
+        &self,
+        id: &TypeIdentity,
+    ) -> DocResult<(RichText, JsonValue)> {
+        let raw = self
+            .page
+            .inner()
+            .read_text_delta(&TypeTarget::Identity(id.clone()))?;
+        let json = crate::session::PageDocSession::export_delta_ops_to_json(&raw, false);
+        Ok((super::coalesce_delta(raw), json))
+    }
+
+    pub(super) fn decode_leaf_content(
+        &self,
+        block_id: &str,
+        raw: &RawBlock,
+        props: &mut BTreeMap<String, JsonValue>,
+    ) -> DocResult<BlockContent> {
+        let entries = &raw.entries;
+        match raw.flavour.as_str() {
+            "affine:page" => {
+                if let Some(SessionReadValue::Text(id)) = entries.get("prop:title") {
+                    let (title, json) = self.read_y_text_with_json(id)?;
+                    props.insert("prop:title".to_owned(), json);
+                    return Ok(BlockContent::Page { title });
+                }
+            }
+            "affine:frame" => {
+                if let Some(SessionReadValue::Text(id)) = entries.get("prop:title") {
+                    let (title, json) = self.read_y_text_with_json(id)?;
+                    props.insert("prop:title".to_owned(), json);
+                    return Ok(BlockContent::Frame {
+                        title,
+                        xywh: string(entries.get("prop:xywh")).unwrap_or_default(),
+                    });
+                }
+            }
+            "affine:paragraph" => {
+                if let Some(SessionReadValue::Text(id)) = entries.get("prop:text") {
+                    let (text, json) = self.read_y_text_with_json(id)?;
+                    props.insert("prop:text".to_owned(), json);
+                    return Ok(BlockContent::Paragraph {
+                        kind: parse_paragraph_type(string(entries.get("prop:type")).as_deref()),
+                        text,
+                        collapsed: boolean(entries.get("prop:collapsed")),
+                        text_align: text_align(entries.get("prop:textAlign")),
+                    });
+                }
+            }
+            "affine:list" => {
+                if let Some(SessionReadValue::Text(id)) = entries.get("prop:text") {
+                    let (text, json) = self.read_y_text_with_json(id)?;
+                    props.insert("prop:text".to_owned(), json);
+                    return Ok(BlockContent::List {
+                        kind: parse_list_type(string(entries.get("prop:type")).as_deref()),
+                        checked: boolean(entries.get("prop:checked")),
+                        collapsed: boolean(entries.get("prop:collapsed")),
+                        text,
+                        order: number(entries.get("prop:order")).map(|v| v as i64),
+                        numbered_index: None,
+                        text_align: text_align(entries.get("prop:textAlign")),
+                    });
+                }
+            }
+            "affine:code" => {
+                if let Some(SessionReadValue::Text(id)) = entries.get("prop:text") {
+                    let (rich, json) = self.read_y_text_with_json(id)?;
+                    props.insert("prop:text".to_owned(), json);
+                    return Ok(BlockContent::Code {
+                        language: string(entries.get("prop:language")).unwrap_or_default(),
+                        wrap: boolean(entries.get("prop:wrap")),
+                        text: rich.plain,
+                        caption: string(entries.get("prop:caption")).unwrap_or_default(),
+                    });
+                }
+            }
+            "affine:callout" => {
+                if let Some(SessionReadValue::Text(id)) = entries.get("prop:text") {
+                    let (text, json) = self.read_y_text_with_json(id)?;
+                    props.insert("prop:text".to_owned(), json);
+                    return Ok(BlockContent::Callout {
+                        icon: self.callout_icon(entries, props),
+                        text,
+                        background_color: Self::callout_background(props),
+                    });
+                }
+            }
+            "affine:table" => {
+                return Ok(BlockContent::Table(self.read_table_with_props(
+                    block_id,
+                    entries,
+                    Some(props),
+                )?));
+            }
+            "affine:database" => {
+                return Ok(BlockContent::Database(self.read_database_with_props(
+                    raw,
+                    props,
+                    &[],
+                )?));
+            }
+            _ => {}
+        }
+        self.read_content(block_id, raw, props, &[])
+    }
+
     pub(super) fn callout_icon(
         &self,
         entries: &BTreeMap<String, SessionReadValue>,
@@ -142,6 +279,15 @@ impl SnapshotReader<'_> {
         &self,
         block_id: &str,
         entries: &BTreeMap<String, SessionReadValue>,
+    ) -> DocResult<TableData> {
+        self.read_table_with_props(block_id, entries, None)
+    }
+
+    fn read_table_with_props(
+        &self,
+        block_id: &str,
+        entries: &BTreeMap<String, SessionReadValue>,
+        mut props: Option<&mut BTreeMap<String, JsonValue>>,
     ) -> DocResult<TableData> {
         let session = self.page.inner();
         let mut flat_rows: BTreeMap<String, TableRow> = BTreeMap::new();
@@ -213,7 +359,15 @@ impl SnapshotReader<'_> {
                 && let Some((row_id, col_id)) = cell_key.split_once(':')
             {
                 if field == "text" {
-                    let text = self.rich_text(Some(value))?;
+                    let text = if let Some(props_map) = props.as_deref_mut()
+                        && let SessionReadValue::Text(text_id) = value
+                    {
+                        let (rich, json) = self.read_y_text_with_json(text_id)?;
+                        props_map.insert(key.clone(), json);
+                        rich
+                    } else {
+                        self.rich_text(Some(value))?
+                    };
                     cells.insert((row_id.to_string(), col_id.to_string()), TableCell { text });
                 } else {
                     non_text_flat_cells.push((row_id, col_id));
@@ -311,23 +465,73 @@ impl SnapshotReader<'_> {
         if cells.is_empty()
             && let Some(SessionReadValue::Map(cells_id)) = entries.get("prop:cells")
         {
+            let mut cells_json = props.as_ref().map(|_| serde_json::Map::new());
             for (key, value) in session.read_map(&TypeTarget::Identity(cells_id.clone()))? {
                 let Some((row_id, col_id)) = key.split_once(':') else {
+                    if let Some(map) = cells_json.as_mut() {
+                        map.insert(key, self.page.export_y_value(&value)?);
+                    }
                     continue;
                 };
+                let (row_id, col_id) = (row_id.to_string(), col_id.to_string());
                 let text = match value {
                     SessionReadValue::Map(cell_map) => {
-                        let target = TypeTarget::Identity(cell_map);
-                        let field = session.get_map_value(&target, "text")?;
-                        self.rich_text(field.as_ref())?
+                        if let Some(map) = cells_json.as_mut() {
+                            let cell_entries = session.read_map(&TypeTarget::Identity(cell_map))?;
+                            let mut cell_json = serde_json::Map::with_capacity(cell_entries.len());
+                            let mut cell_text = RichText::default();
+                            for (ck, cv) in cell_entries {
+                                if ck == "text" {
+                                    match cv {
+                                        SessionReadValue::Text(text_id) => {
+                                            let (rich, json) =
+                                                self.read_y_text_with_json(&text_id)?;
+                                            cell_json.insert(ck, json);
+                                            cell_text = rich;
+                                        }
+                                        other => {
+                                            cell_json.insert(ck, self.page.export_y_value(&other)?);
+                                            cell_text = self.rich_text(Some(&other))?;
+                                        }
+                                    }
+                                } else {
+                                    cell_json.insert(ck, self.page.export_y_value(&cv)?);
+                                }
+                            }
+                            map.insert(key, JsonValue::Object(cell_json));
+                            cell_text
+                        } else {
+                            let target = TypeTarget::Identity(cell_map);
+                            let field = session.get_map_value(&target, "text")?;
+                            self.rich_text(field.as_ref())?
+                        }
                     }
                     SessionReadValue::Any(Any::String(s)) => {
+                        if let Some(map) = cells_json.as_mut() {
+                            map.insert(key, JsonValue::String(s.clone()));
+                        }
                         self.rich_text(Some(&SessionReadValue::Any(Any::String(s))))?
                     }
-                    _ => RichText::default(),
+                    other => {
+                        if let Some(map) = cells_json.as_mut() {
+                            map.insert(key, self.page.export_y_value(&other)?);
+                        }
+                        RichText::default()
+                    }
                 };
-                cells.insert((row_id.to_string(), col_id.to_string()), TableCell { text });
+                cells.insert((row_id, col_id), TableCell { text });
             }
+            if let (Some(props_map), Some(map)) = (props.as_deref_mut(), cells_json) {
+                props_map.insert("prop:cells".to_owned(), JsonValue::Object(map));
+            }
+        } else if shadowed_cells
+            && let Some(props_map) = props
+            && let Some(raw_cells) = entries.get("prop:cells")
+        {
+            props_map.insert(
+                "prop:cells".to_owned(),
+                self.page.export_y_value(raw_cells)?,
+            );
         }
 
         if !shadowed_rows && !shadowed_cols && !shadowed_cells {
