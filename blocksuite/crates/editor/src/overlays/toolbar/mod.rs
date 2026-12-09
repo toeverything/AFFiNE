@@ -129,6 +129,7 @@ impl Overlays {
     /// Open the formatting toolbar (if needed) and focus its inline link field.
     pub fn open_link_field(&mut self, selection: &SelectionFormat, now_ms: f64) {
         self.close_slash(now_ms);
+        self.hovered_tooltip = None;
         let init_url = selection.marks.link.clone().unwrap_or_default();
         let expected_prev = (!init_url.is_empty()).then(|| init_url.clone());
         let init_text = selection.selected_text.as_ref().map(|s| s.to_string());
@@ -224,6 +225,10 @@ impl Overlays {
     }
 
     pub(super) fn format(&mut self, action: FormatAction, effects: &mut OverlayEffects) {
+        if self.open_toolbar().is_none() {
+            return;
+        }
+        self.hovered_tooltip = None;
         let Some(toolbar) = self.open_toolbar_mut() else {
             return;
         };
@@ -250,7 +255,6 @@ impl Overlays {
             FormatAction::CreateTable if toolbar.selection.can_create_table => {
                 toolbar.submenu = None;
                 toolbar.submenu_rect = None;
-                self.hovered_tooltip = None;
                 effects.edits.push(DocEdit::CreateTableFromSelection);
             }
             FormatAction::CreateTable => {}

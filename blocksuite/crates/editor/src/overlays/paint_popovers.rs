@@ -106,21 +106,73 @@ impl Overlays {
         cx: &mut Context<V>,
     ) -> Vec<AnyElement> {
         let mut elements = Vec::new();
-        elements.extend(self.render_toolbar(scene, palette, now_ms, window, cx));
+        let toolbar_els = self.render_toolbar(scene, palette, now_ms, window, cx);
+        let toolbar_shown = !toolbar_els.is_empty();
+        elements.extend(toolbar_els);
         elements.extend(self.render_touch_code_toolbar(scene, palette, cx));
-        elements.extend(self.render_image_toolbar(scene, palette, cx));
-        elements.extend(self.render_attachment_toolbar(scene, palette, cx));
-        elements.extend(self.render_bookmark_toolbar(scene, palette, cx));
-        elements.extend(self.render_embed_toolbar(scene, palette, cx));
-        elements.extend(self.render_callout_toolbar(scene, palette, cx));
+        let image_els = self.render_image_toolbar(scene, palette, cx);
+        let image_shown = !image_els.is_empty();
+        elements.extend(image_els);
+        let attachment_els = self.render_attachment_toolbar(scene, palette, cx);
+        let attachment_shown = !attachment_els.is_empty();
+        elements.extend(attachment_els);
+        let bookmark_els = self.render_bookmark_toolbar(scene, palette, cx);
+        let bookmark_shown = !bookmark_els.is_empty();
+        elements.extend(bookmark_els);
+        let embed_els = self.render_embed_toolbar(scene, palette, cx);
+        let embed_shown = !embed_els.is_empty();
+        elements.extend(embed_els);
+        let callout_els = self.render_callout_toolbar(scene, palette, cx);
+        let callout_shown = !callout_els.is_empty();
+        elements.extend(callout_els);
         elements.extend(self.render_code_lang_picker(scene, palette, now_ms, window, cx));
         elements.extend(self.render_code_more_menu(scene, palette, now_ms, window, cx));
         elements.extend(self.render_slash(scene, palette, now_ms, cx));
         elements.extend(self.render_linked_doc(scene, palette, now_ms, cx));
-        elements.extend(self.render_link_popup(scene, palette, now_ms, cx));
+        let link_popup_els = self.render_link_popup(scene, palette, now_ms, cx);
+        let link_popup_shown = !link_popup_els.is_empty();
+        elements.extend(link_popup_els);
         elements.extend(self.render_equation(scene, palette, now_ms, window, cx));
         elements.extend(self.render_bookmark(scene, palette, now_ms, window, cx));
         elements.extend(self.render_keyboard_toolbar(scene, palette, cx));
+        let is_desktop =
+            !scene.is_touch && scene.form_factor == crate::block_flow::FormFactor::Desktop;
+        let active_toolbar_rects = [
+            self.open_toolbar()
+                .filter(|tb| {
+                    toolbar_shown
+                        && tb.submenu.is_none()
+                        && !(self.keyboard_toolbar.visible
+                            || scene.suppress_floating_format_buttons
+                            || (tb.link.is_some() && tb.standalone_link_block_id.is_some()))
+                })
+                .and_then(|tb| tb.rect),
+            image_shown.then_some(self.image_toolbar_rect).flatten(),
+            attachment_shown
+                .then_some(self.attachment_toolbar_rect)
+                .flatten(),
+            bookmark_shown
+                .then_some(self.bookmark_toolbar_rect)
+                .flatten(),
+            embed_shown.then_some(self.embed_toolbar_rect).flatten(),
+            callout_shown.then_some(self.callout_toolbar_rect).flatten(),
+            link_popup_shown
+                .then(|| self.link_popup().and_then(|popup| popup.rect))
+                .flatten(),
+        ];
+        let keep_tooltip = is_desktop
+            && self.block_submenu.is_none()
+            && self.toolbar_submenu().is_none()
+            && self.hovered_tooltip.as_ref().is_some_and(|tip| {
+                let (cx, cy) = tip.center();
+                active_toolbar_rects
+                    .into_iter()
+                    .flatten()
+                    .any(|rect| rect.contains(cx, cy))
+            });
+        if !keep_tooltip {
+            self.hovered_tooltip = None;
+        }
         if let Some(tip) = self.hovered_tooltip.as_ref() {
             elements.push(render_toolbar_tooltip(
                 tip,

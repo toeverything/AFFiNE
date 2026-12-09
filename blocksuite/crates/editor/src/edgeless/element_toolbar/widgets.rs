@@ -11,7 +11,7 @@ use crate::{
     overlays::{
         TOOLBAR_CHROME_BTN, TOOLBAR_CHROME_BTN_RADIUS, TOOLBAR_CHROME_GAP, TOOLBAR_CHROME_HEIGHT,
         TOOLBAR_CHROME_ICON, TOOLBAR_CHROME_PX, TOOLBAR_CHROME_RADIUS, TOOLBAR_SEP_SLOT,
-        chrome_border_color, text_align_icon,
+        chrome_border_color, text_align_icon, toolbar_tooltip_colors,
     },
     theme::{IconPaint, Palette, PlaygroundTheme, TYPOGRAPHY},
 };
@@ -53,8 +53,7 @@ pub(super) fn attach_tooltip(
     palette: &Palette,
 ) -> ui::Stateful<ui::Div> {
     let tip: SharedString = label.into();
-    let bg = palette.text_primary;
-    let fg = palette.panel;
+    let (bg, fg) = toolbar_tooltip_colors(palette);
     el.interactivity().tooltip(move |_window, cx| {
         cx.new(|_| ToolbarTooltipView {
             label: tip.clone(),

@@ -4,6 +4,8 @@
 use blocksuite_playground_doc::read::MindmapStyle;
 use ui::{AnyElement, Context, Div, Hsla, MouseButton, div, prelude::*, px, rgb};
 
+use crate::overlays::toolbar_tooltip_colors;
+
 use super::{
     BAR_INNER_INSET, BAR_PAD, BAR_RADIUS, BTN_GAP, BTN_RADIUS, EDGELESS_VIEWPORT_ID, EdgelessTool,
     EdgelessToolbarHost, Palette,
@@ -136,12 +138,13 @@ struct StyleTooltip {
 
 impl ui::Render for StyleTooltip {
     fn render(&mut self, _: &mut ui::Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (bg, fg) = toolbar_tooltip_colors(&self.palette);
         div()
             .px(px(8.0))
             .py(px(4.0))
             .rounded(px(4.0))
-            .bg(self.palette.text_primary)
-            .text_color(self.palette.panel)
+            .bg(bg)
+            .text_color(fg)
             .text_size(px(12.0))
             .child(self.label)
     }

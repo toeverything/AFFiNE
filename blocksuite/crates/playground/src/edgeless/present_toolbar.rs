@@ -1,4 +1,5 @@
 use blocksuite_editor::{
+    overlays::toolbar_tooltip_colors,
     scroll::{ScrollAxis, wheel_delta},
     theme::IconPaint,
 };
@@ -407,12 +408,13 @@ struct PresentationTooltip(&'static str, Palette);
 
 impl ui::Render for PresentationTooltip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (bg, fg) = toolbar_tooltip_colors(&self.1);
         div()
             .px(px(8.0))
             .py(px(4.0))
             .rounded(px(4.0))
-            .bg(self.1.text_primary)
-            .text_color(self.1.panel)
+            .bg(bg)
+            .text_color(fg)
             .text_size(px(12.0))
             .child(self.0)
     }

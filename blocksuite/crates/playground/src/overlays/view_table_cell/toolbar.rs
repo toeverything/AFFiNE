@@ -13,7 +13,7 @@ use crate::{
     block_flow::{FlowLayout, FlowRect, PageViewport},
     overlays::{
         TOOLBAR_CHROME_BORDER, TableAddDrag, TableAddDragKind, TableAxisMenu, TableColResizeDrag,
-        TableScreenBox, chrome_border_color, chrome_panel_bg,
+        TableScreenBox, chrome_border_color, chrome_panel_bg, toolbar_tooltip_colors,
     },
     theme::{Palette, TYPOGRAPHY},
 };
@@ -363,14 +363,7 @@ impl PlaygroundView {
                 TableAddDragKind::Column => format!("{:+} col", drag.preview_cols),
                 TableAddDragKind::Both => format!("{}×{}", drag.preview_rows, drag.preview_cols),
             };
-            let tip_bg = palette
-                .theme
-                .css_var("--affine-tooltip")
-                .unwrap_or(palette.text_primary);
-            let tip_fg = palette
-                .theme
-                .css_var("--affine-pure-white")
-                .unwrap_or(palette.panel);
+            let (tip_bg, tip_fg) = toolbar_tooltip_colors(palette);
             layer = layer.child(
                 div()
                     .id("tbl-add-drag-tip")
@@ -557,5 +550,434 @@ impl PlaygroundView {
         layer =
             layer.children(self.table_axis_drag_elements(block, TablePaintFrame::Page(v), palette));
         Some(layer.into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use blocksuite_playground_doc::schema::{BlockSpec, ParagraphType};
+
+    use crate::{
+        HOME_PAGE_ID, HostAction, HostActions, PlaygroundOptions, PlaygroundTheme,
+        editor_session::{DocPoint, DocumentSelection},
+        overlays::{
+            OverlayEvent,
+            tests::{Session, element, open_with_options},
+            toolbar_tooltip_colors,
+        },
+        room_client::DocState,
+    };
+
+    use super::super::controls_tests::{cell_point, open_table};
+
+    fn srgb_luminance(rgb: [u8; 3]) -> f64 {
+        let lin = |c: u8| {
+            let s = f64::from(c) / 255.0;
+            if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2])
+    }
+
+    fn wcag_contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
+        let la = srgb_luminance(a);
+        let lb = srgb_luminance(b);
+        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    }
+
+    fn hsla_rgb8(color: ui::Hsla) -> [u8; 3] {
+        let rgb: ui::Rgba = color.into();
+        [
+            (rgb.r * 255.0).round().clamp(0.0, 255.0) as u8,
+            (rgb.g * 255.0).round().clamp(0.0, 255.0) as u8,
+            (rgb.b * 255.0).round().clamp(0.0, 255.0) as u8,
+        ]
+    }
+
+    fn capture_rgba(session: &Session) -> image::RgbaImage {
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |_, window, _| {
+                    window.render_to_image().expect("render headless image")
+                })
+                .expect("update window")
+        })
+    }
+
+    fn assert_tooltip_pixels_readable(
+        img: &image::RgbaImage,
+        bounds: ui::SnapshotRect,
+        theme: PlaygroundTheme,
+        min_legible_pixels: usize,
+        label: &str,
+    ) {
+        let (expected_bg, _) = toolbar_tooltip_colors(&theme.palette());
+        let expected_bg_rgb = hsla_rgb8(expected_bg);
+        let x0 = (bounds.x.floor().max(0.0) as u32).min(img.width());
+        let y0 = (bounds.y.floor().max(0.0) as u32).min(img.height());
+        let x1 = ((bounds.x + bounds.width).ceil().max(0.0) as u32).min(img.width());
+        let y1 = ((bounds.y + bounds.height).ceil().max(0.0) as u32).min(img.height());
+        let corner = img.get_pixel(x0 + 2, y0 + 2).0;
+        let bg_rgb = [corner[0], corner[1], corner[2]];
+        for c in 0..3 {
+            assert!(
+                bg_rgb[c].abs_diff(expected_bg_rgb[c]) <= 4,
+                "{label} ({theme:?}): bg pixel {bg_rgb:?} != expected {expected_bg_rgb:?}"
+            );
+        }
+        let mut max_contrast = 0.0_f64;
+        let mut legible_pixels = 0usize;
+        for y in (y0 + 2)..y1.saturating_sub(2) {
+            for x in (x0 + 2)..x1.saturating_sub(2) {
+                let p = img.get_pixel(x, y).0;
+                let ratio = wcag_contrast([p[0], p[1], p[2]], bg_rgb);
+                max_contrast = max_contrast.max(ratio);
+                if ratio >= 4.5 {
+                    legible_pixels += 1;
+                }
+            }
+        }
+        assert!(
+            max_contrast >= 4.5 && legible_pixels >= min_legible_pixels,
+            "{label} ({theme:?}): bg={bg_rgb:?}, max_contrast={max_contrast:.2}, legible_pixels={legible_pixels}"
+        );
+    }
+
+    fn open_doc(options: PlaygroundOptions, build: impl FnOnce(&mut DocState)) -> Session {
+        let session = open_with_options(1280, 800, options);
+        let mut state = DocState::new("tooltip-tests", 71).unwrap();
+        state
+            .workspace
+            .create_page(HOME_PAGE_ID, "Page", 1)
+            .unwrap();
+        {
+            let page = state.workspace.page_mut(HOME_PAGE_ID).unwrap();
+            page.add_block(
+                "root",
+                BlockSpec::Page {
+                    title: "Page".into(),
+                },
+                None,
+                None,
+                1,
+            )
+            .unwrap();
+            page.add_block("n", BlockSpec::Note { xywh: None }, Some("root"), None, 2)
+                .unwrap();
+        }
+        build(&mut state);
+        session.view(|view, cx| view.set_document(state, cx));
+        let _ = session.settle();
+        session
+    }
+
+    #[test]
+    fn table_add_drag_tip_meets_wcag_contrast_in_light_and_dark_themes() {
+        for theme in [PlaygroundTheme::Light, PlaygroundTheme::Dark] {
+            let session = open_table(
+                1280,
+                800,
+                PlaygroundOptions {
+                    theme,
+                    ..PlaygroundOptions::default()
+                },
+            );
+            let (hx, hy) = cell_point(&session, 3, 12.0, 12.0);
+            session.pointer(hx, hy, false);
+            let hovered = session.settle();
+            let bar = element(&hovered, "overlay.table_hover.add_row").bounds;
+            let (bx, by) = (bar.x + bar.width * 0.5, bar.y + bar.height * 0.5);
+            session.press(bx, by, 1);
+            session.pointer(bx, by + 80.0, true);
+            let dragging = session.frame();
+            let tip = element(&dragging, "overlay.table_hover.drag_tip");
+            assert_eq!(tip.text.as_deref(), Some("+2 row"));
+            let img = capture_rgba(&session);
+            assert_tooltip_pixels_readable(&img, tip.bounds, theme, 12, "tbl-add-drag-tip");
+            session.release(bx, by + 80.0);
+        }
+    }
+
+    #[test]
+    fn clicking_toolbar_buttons_and_hiding_toolbars_dismisses_ghost_tooltips() {
+        let host_calls = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+        let host_calls_sink = host_calls.clone();
+        let session = open_doc(
+            PlaygroundOptions {
+                theme: PlaygroundTheme::Dark,
+                ..PlaygroundOptions::default()
+            },
+            |state| {
+                let page = state.workspace.page_mut(HOME_PAGE_ID).unwrap();
+                page.add_block(
+                    "p1",
+                    BlockSpec::Paragraph {
+                        paragraph_type: ParagraphType::Text,
+                        text: "Alpha Beta Gamma".into(),
+                    },
+                    Some("n"),
+                    None,
+                    3,
+                )
+                .unwrap();
+                page.add_block(
+                    "c1",
+                    BlockSpec::Callout {
+                        icon: "\u{1F4A1}".into(),
+                        background_color: Some("grey".into()),
+                    },
+                    Some("n"),
+                    None,
+                    4,
+                )
+                .unwrap();
+                page.add_block(
+                    "b1",
+                    BlockSpec::Bookmark {
+                        url: "https://affine.pro".into(),
+                        title: Some("AFFiNE".into()),
+                        description: None,
+                    },
+                    Some("n"),
+                    None,
+                    5,
+                )
+                .unwrap();
+            },
+        );
+        session.view(|view, cx| {
+            view.set_host_actions(
+                HostActions {
+                    format_toolbar: vec![HostAction {
+                        id: "contrib.summon",
+                        label: "Summon",
+                        description: "Summon panel",
+                        group: "Host",
+                        icon: "TextIcon",
+                        keywords: &[],
+                    }],
+                    ..HostActions::default()
+                },
+                Some(Rc::new(move |ev, _| {
+                    host_calls_sink.borrow_mut().push(ev.id);
+                })),
+            );
+            cx.notify();
+        });
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |view, window, cx| {
+                    view.change_selection(
+                        DocumentSelection {
+                            anchor: DocPoint::new("p1", 0),
+                            focus: DocPoint::new("p1", 5),
+                        },
+                        window,
+                        cx,
+                    );
+                })
+                .unwrap()
+        });
+        let toolbar_frame = session.settle();
+        assert!(
+            toolbar_frame
+                .elements
+                .contains_key("overlay.format_toolbar")
+        );
+
+        // Clicking both host contrib buttons and built-in buttons clears the tooltip without
+        // moving the pointer away, and dark-mode toolbar tooltips meet WCAG contrast.
+        for (button_id, expected_label) in [
+            ("overlay.format_toolbar.contrib.summon", "Summon"),
+            ("overlay.format_toolbar.bold", "Bold"),
+            ("overlay.format_toolbar.underline", "Underline"),
+        ] {
+            let b = element(&toolbar_frame, button_id).bounds;
+            session.pointer(b.x + b.width * 0.5, b.y + b.height * 0.5, false);
+            let hovered = session.frame();
+            let tip = element(&hovered, "overlay.toolbar_tooltip");
+            assert_eq!(tip.text.as_deref(), Some(expected_label), "{button_id}");
+            if button_id == "overlay.format_toolbar.underline" {
+                let img = capture_rgba(&session);
+                assert_tooltip_pixels_readable(
+                    &img,
+                    tip.bounds,
+                    PlaygroundTheme::Dark,
+                    20,
+                    "format_toolbar.underline",
+                );
+            }
+            session.click(&hovered, button_id);
+            let after_click = session.settle();
+            assert!(
+                !after_click.elements.contains_key("overlay.toolbar_tooltip"),
+                "clicking {button_id} must immediately dismiss its tooltip"
+            );
+        }
+        assert_eq!(*host_calls.borrow(), vec!["contrib.summon"]);
+
+        // Closing the formatting toolbar while hovering a button drops the tooltip immediately,
+        // even before the 150 ms fade finishes.
+        let bold_bounds = element(&toolbar_frame, "overlay.format_toolbar.bold").bounds;
+        session.pointer(
+            bold_bounds.x + bold_bounds.width * 0.5,
+            bold_bounds.y + bold_bounds.height * 0.5,
+            false,
+        );
+        assert!(
+            session
+                .frame()
+                .elements
+                .contains_key("overlay.toolbar_tooltip")
+        );
+        session.overlay(OverlayEvent::SetSelection(None));
+        assert!(
+            !session
+                .frame()
+                .elements
+                .contains_key("overlay.toolbar_tooltip"),
+            "fading FormatToolbar must not leave a ghost tooltip"
+        );
+        assert!(
+            !session
+                .settle()
+                .elements
+                .contains_key("overlay.toolbar_tooltip")
+        );
+
+        // Deselecting block toolbars (Callout and Bookmark) without moving the pointer clears
+        // any active tooltip immediately.
+        for (block_id, button_id, expected_label) in [
+            ("c1", "overlay.callout_toolbar.color", "Background Color"),
+            ("b1", "overlay.bookmark_toolbar.caption", "Caption"),
+        ] {
+            session.overlay(OverlayEvent::SelectBlock(block_id.into()));
+            let selected = session.settle();
+            let b = element(&selected, button_id).bounds;
+            session.pointer(b.x + b.width * 0.5, b.y + b.height * 0.5, false);
+            let hovered = session.frame();
+            assert_eq!(
+                element(&hovered, "overlay.toolbar_tooltip").text.as_deref(),
+                Some(expected_label),
+                "{block_id}:{button_id}"
+            );
+            session.overlay(OverlayEvent::SetSelection(None));
+            assert!(
+                !session
+                    .frame()
+                    .elements
+                    .contains_key("overlay.toolbar_tooltip"),
+                "hiding {block_id} toolbar must not leave a ghost tooltip"
+            );
+        }
+    }
+
+    #[test]
+    fn image_toolbar_click_and_touch_switch_dismiss_ghost_tooltips() {
+        let host_calls = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+        let host_calls_sink = host_calls.clone();
+        let session = open_doc(
+            PlaygroundOptions {
+                theme: PlaygroundTheme::Dark,
+                ..PlaygroundOptions::default()
+            },
+            |state| {
+                let page = state.workspace.page_mut(HOME_PAGE_ID).unwrap();
+                page.add_block(
+                    "img1",
+                    BlockSpec::Image {
+                        source_id: "blob-img".into(),
+                        caption: "Diagram".into(),
+                        width: 240.0,
+                        height: 160.0,
+                        xywh: None,
+                    },
+                    Some("n"),
+                    None,
+                    3,
+                )
+                .unwrap();
+            },
+        );
+        session.view(|view, cx| {
+            view.set_host_actions(
+                HostActions {
+                    image_block_toolbar: vec![HostAction {
+                        id: "contrib.inspect",
+                        label: "Inspect",
+                        description: "Inspect image",
+                        group: "Host",
+                        icon: "TextIcon",
+                        keywords: &[],
+                    }],
+                    ..HostActions::default()
+                },
+                Some(Rc::new(move |ev, _| {
+                    host_calls_sink.borrow_mut().push(ev.id);
+                })),
+            );
+            cx.notify();
+        });
+        session.overlay(OverlayEvent::SelectBlock("img1".into()));
+        let selected = session.settle();
+        assert!(selected.elements.contains_key("overlay.image_toolbar"));
+
+        // Clicking both host contrib and built-in image toolbar chips dismisses the tooltip.
+        for (button_id, expected_label) in [
+            ("overlay.image_toolbar.contrib.inspect", "Inspect"),
+            ("overlay.image_toolbar.align_center", "Align Center"),
+        ] {
+            let b = element(&selected, button_id).bounds;
+            session.pointer(b.x + b.width * 0.5, b.y + b.height * 0.5, false);
+            let hovered = session.frame();
+            assert_eq!(
+                element(&hovered, "overlay.toolbar_tooltip").text.as_deref(),
+                Some(expected_label),
+                "{button_id}"
+            );
+            session.click(&hovered, button_id);
+            let after_click = session.settle();
+            assert!(
+                !after_click.elements.contains_key("overlay.toolbar_tooltip"),
+                "clicking {button_id} must immediately dismiss its tooltip"
+            );
+        }
+        assert_eq!(*host_calls.borrow(), vec!["contrib.inspect"]);
+
+        // Switching to a non-desktop touch form factor clears any hovered tooltip on render.
+        let align_bounds = element(&selected, "overlay.image_toolbar.align_right").bounds;
+        session.pointer(
+            align_bounds.x + align_bounds.width * 0.5,
+            align_bounds.y + align_bounds.height * 0.5,
+            false,
+        );
+        assert!(
+            session
+                .frame()
+                .elements
+                .contains_key("overlay.toolbar_tooltip")
+        );
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |view, window, cx| {
+                    view.set_form_factor(crate::FormFactor::Phone, window, cx);
+                })
+                .unwrap()
+        });
+        assert!(
+            !session
+                .frame()
+                .elements
+                .contains_key("overlay.toolbar_tooltip"),
+            "switching to Phone form factor must clear any active desktop tooltip"
+        );
     }
 }

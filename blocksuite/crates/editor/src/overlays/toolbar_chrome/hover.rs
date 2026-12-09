@@ -346,7 +346,7 @@ impl Overlays {
     ) -> bool {
         let mut changed = false;
         let is_desktop = !scene.is_touch && scene.form_factor == FormFactor::Desktop;
-        if !is_desktop || scene.page_readonly {
+        if !is_desktop {
             return false;
         }
         if self
@@ -356,6 +356,9 @@ impl Overlays {
         {
             self.hovered_tooltip = None;
             changed = true;
+        }
+        if scene.page_readonly {
+            return changed;
         }
         let on_img_bar = self.image_toolbar_rect.is_some_and(|r| r.contains(x, y))
             || self.image_submenu_rect.is_some_and(|r| r.contains(x, y));
@@ -684,5 +687,31 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn sync_hover_affordances_clears_tooltip_on_readonly_leave() {
+        use crate::overlays::ToolbarTooltip;
+
+        with_table_scene(100.0, 100.0, 0.0, |scene| {
+            let mut readonly_scene = scene.clone();
+            readonly_scene.page_readonly = true;
+
+            let mut overlays = Overlays::default();
+            overlays.hovered_tooltip = Some(ToolbarTooltip {
+                label: "Copy link",
+                anchor_screen: FlowRect::new(200.0, 200.0, 24.0, 24.0),
+            });
+            assert!(
+                !overlays.sync_hover_affordances(&readonly_scene, 210.0, 210.0, 100.0),
+                "moving inside the anchor keeps the tooltip on readonly pages"
+            );
+            assert!(overlays.hovered_tooltip.is_some());
+            assert!(
+                overlays.sync_hover_affordances(&readonly_scene, 40.0, 40.0, 100.0),
+                "moving outside the anchor clears the tooltip on readonly pages"
+            );
+            assert_eq!(overlays.hovered_tooltip, None);
+        });
     }
 }

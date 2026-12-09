@@ -473,7 +473,10 @@ impl Overlays {
                     OverlayEvent::SetToolbarTooltip(Some(tip))
                 }))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(emit(cx, move |_: &ClickEvent| event.clone()))
+                .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+                    view.dispatch_overlay(OverlayEvent::SetToolbarTooltip(None), window, cx);
+                    view.dispatch_overlay(event.clone(), window, cx);
+                }))
                 .snapshot(
                     ui::snap_id!("overlay.image_toolbar.{id_suffix}"),
                     Some("overlay.image_toolbar"),

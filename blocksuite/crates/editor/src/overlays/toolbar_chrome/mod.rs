@@ -155,6 +155,15 @@ pub struct ToolbarTooltip {
     pub anchor_screen: FlowRect,
 }
 
+impl ToolbarTooltip {
+    pub(crate) fn center(&self) -> (f32, f32) {
+        (
+            self.anchor_screen.x + self.anchor_screen.w * 0.5,
+            self.anchor_screen.y + self.anchor_screen.h * 0.5,
+        )
+    }
+}
+
 /// Active dropdown submenu on a block or inline toolbar (`ToolbarChrome` single-open invariant).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BlockToolbarSubmenu {
@@ -216,6 +225,21 @@ pub fn chrome_error_fg(palette: &Palette) -> Hsla {
 /// Link preview color (`--affine-link-color`).
 pub fn chrome_link_color(palette: &Palette) -> Hsla {
     palette.link
+}
+
+/// Tooltip background and foreground colors matching BlockSuite `0.27.5` `tooltip.ts`.
+pub fn toolbar_tooltip_colors(palette: &Palette) -> (Hsla, Hsla) {
+    let bg = palette
+        .theme
+        .css_var("--affine-v2-tooltips-background")
+        .or_else(|| palette.theme.css_var("--affine-tooltip"))
+        .unwrap_or(palette.text_primary);
+    let fg = palette
+        .theme
+        .css_var("--affine-v2-tooltips-foreground")
+        .or_else(|| palette.theme.css_var("--affine-white"))
+        .unwrap_or(palette.panel);
+    (bg, fg)
 }
 
 /// Build the shared desktop floating toolbar container (`h = 36`, `px = 6`, `gap = 8`, `radius = 8`,
@@ -410,7 +434,10 @@ pub fn toolbar_icon_button<V: OverlayHost>(
                 OverlayEvent::SetToolbarTooltip(Some(tip))
             }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(emit(cx, move |_: &ClickEvent| on_click_event.clone()));
+            .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+                view.dispatch_overlay(OverlayEvent::SetToolbarTooltip(None), window, cx);
+                view.dispatch_overlay(on_click_event.clone(), window, cx);
+            }));
     }
     btn.into_any_element()
 }
@@ -475,37 +502,39 @@ pub fn dismiss_submenu_outside<V: OverlayHost>(
 }
 
 impl Overlays {
-    /// Close the open toolbar submenu and its tooltip. Returns whether a submenu was open.
+    /// Close the open toolbar submenu and its tooltip. Returns whether either was open.
     pub fn close_block_submenu(&mut self) -> bool {
-        self.hovered_tooltip = None;
-        self.block_submenu.take().is_some()
+        let cleared_tooltip = self.hovered_tooltip.take().is_some();
+        let closed_submenu = self.block_submenu.take().is_some();
+        closed_submenu || cleared_tooltip
     }
 
     /// Close the open toolbar submenu once the toolbar that owns it is no longer shown.
     pub(super) fn retain_block_submenu(&mut self, scene: &OverlayScene<'_>) {
         use BlockToolbarSubmenu as S;
-        let shown = match &self.block_submenu {
-            None => return,
-            Some(S::ImageMore(id)) => {
-                scene.selected_image_block == Some(id.as_str())
-                    || self.image_hover.active_target() == Some(id)
+        if let Some(sub) = &self.block_submenu {
+            let shown = match sub {
+                S::ImageMore(id) => {
+                    scene.selected_image_block == Some(id.as_str())
+                        || self.image_hover.active_target() == Some(id)
+                }
+                S::AttachmentView(id) | S::AttachmentMore(id) => {
+                    scene.selected_attachment_block == Some(id.as_str())
+                }
+                S::BookmarkView(id) | S::BookmarkStyle(id) | S::BookmarkMore(id) => {
+                    scene.selected_bookmark_block == Some(id.as_str())
+                }
+                S::CalloutColor(id) | S::CalloutMore(id) => {
+                    scene.selected_callout_block == Some(id.as_str())
+                }
+                S::EmbedView(id) | S::EmbedStyle(id) | S::EmbedMore(id) => {
+                    scene.selected_embed_block == Some(id.as_str())
+                }
+                S::LinkPopupView | S::LinkPopupMore => self.link_popup.is_some(),
+            };
+            if !shown {
+                self.close_block_submenu();
             }
-            Some(S::AttachmentView(id) | S::AttachmentMore(id)) => {
-                scene.selected_attachment_block == Some(id.as_str())
-            }
-            Some(S::BookmarkView(id) | S::BookmarkStyle(id) | S::BookmarkMore(id)) => {
-                scene.selected_bookmark_block == Some(id.as_str())
-            }
-            Some(S::CalloutColor(id) | S::CalloutMore(id)) => {
-                scene.selected_callout_block == Some(id.as_str())
-            }
-            Some(S::EmbedView(id) | S::EmbedStyle(id) | S::EmbedMore(id)) => {
-                scene.selected_embed_block == Some(id.as_str())
-            }
-            Some(S::LinkPopupView | S::LinkPopupMore) => self.link_popup.is_some(),
-        };
-        if !shown {
-            self.close_block_submenu();
         }
     }
 }
@@ -581,14 +610,7 @@ pub fn render_toolbar_tooltip(
         TOOLTIP_OFFSET,
         POPOVER_EDGE_MARGIN,
     );
-    let bg = palette
-        .theme
-        .css_var("--affine-tooltip")
-        .unwrap_or(palette.text_primary);
-    let fg = palette
-        .theme
-        .css_var("--affine-pure-white")
-        .unwrap_or(palette.panel);
+    let (bg, fg) = toolbar_tooltip_colors(palette);
     place(placed.rect)
         .id("toolbar-tooltip")
         .px(px(8.0))
@@ -754,5 +776,242 @@ mod tests {
         ] {
             assert_eq!(hostname_preview(input), expected, "input={input}");
         }
+    }
+
+    fn srgb_luminance(rgb: [u8; 3]) -> f64 {
+        let lin = |c: u8| {
+            let s = f64::from(c) / 255.0;
+            if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2])
+    }
+
+    fn wcag_contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
+        let la = srgb_luminance(a);
+        let lb = srgb_luminance(b);
+        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    }
+
+    fn hsla_rgb8(color: Hsla) -> [u8; 3] {
+        let rgb: ui::Rgba = color.into();
+        [
+            (rgb.r * 255.0).round().clamp(0.0, 255.0) as u8,
+            (rgb.g * 255.0).round().clamp(0.0, 255.0) as u8,
+            (rgb.b * 255.0).round().clamp(0.0, 255.0) as u8,
+        ]
+    }
+
+    #[test]
+    fn toolbar_tooltip_meets_wcag_contrast_in_light_and_dark_themes() {
+        use crate::theme::{PlaygroundTheme, register_bundled_fonts};
+
+        struct TooltipView {
+            theme: PlaygroundTheme,
+        }
+
+        impl Render for TooltipView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let palette = self.theme.palette();
+                let tip = ToolbarTooltip {
+                    label: "Underline",
+                    anchor_screen: FlowRect::new(120.0, 64.0, 24.0, 24.0),
+                };
+                div()
+                    .relative()
+                    .size_full()
+                    .bg(palette.panel)
+                    .child(render_toolbar_tooltip(
+                        &tip,
+                        FlowRect::new(0.0, 0.0, 320.0, 120.0),
+                        &palette,
+                    ))
+            }
+        }
+
+        for (theme, expected_bg, expected_fg) in [
+            (PlaygroundTheme::Light, [0, 0, 0], [255, 255, 255]),
+            (PlaygroundTheme::Dark, [65, 65, 65], [255, 255, 255]),
+        ] {
+            let palette = theme.palette();
+            let (bg, fg) = toolbar_tooltip_colors(&palette);
+            let bg_rgb = hsla_rgb8(bg);
+            let fg_rgb = hsla_rgb8(fg);
+            for c in 0..3 {
+                assert!(
+                    bg_rgb[c].abs_diff(expected_bg[c]) <= 1,
+                    "{theme:?} bg channel {c}: got {bg_rgb:?}, expected {expected_bg:?}"
+                );
+                assert!(
+                    fg_rgb[c].abs_diff(expected_fg[c]) <= 1,
+                    "{theme:?} fg channel {c}: got {fg_rgb:?}, expected {expected_fg:?}"
+                );
+            }
+            assert!(
+                wcag_contrast(fg_rgb, bg_rgb) >= 4.5,
+                "{theme:?} token contrast must be >= 4.5"
+            );
+
+            let platform = HeadlessPlatform::new(320, 120, 1.0);
+            let app = Application::with_platform(platform.clone()).run_embedded(|cx| {
+                register_bundled_fonts(cx).expect("register bundled fonts");
+            });
+            let win = app
+                .update(|cx| {
+                    cx.open_window(WindowOptions::default(), |_, cx| {
+                        cx.new(|_| TooltipView { theme })
+                    })
+                })
+                .expect("open window");
+            let headless = platform.windows().into_iter().next().expect("window");
+            headless.request_frame();
+            let (frame, img) = app.update(|cx| {
+                win.update(cx, |_, window, _| {
+                    (
+                        window.frame_snapshot().clone(),
+                        window.render_to_image().expect("render tooltip image"),
+                    )
+                })
+                .expect("read tooltip frame")
+            });
+            let bounds = frame
+                .elements
+                .get("overlay.toolbar_tooltip")
+                .expect("tooltip element")
+                .bounds;
+            let x0 = (bounds.x.floor().max(0.0) as u32).min(img.width());
+            let y0 = (bounds.y.floor().max(0.0) as u32).min(img.height());
+            let x1 = ((bounds.x + bounds.width).ceil().max(0.0) as u32).min(img.width());
+            let y1 = ((bounds.y + bounds.height).ceil().max(0.0) as u32).min(img.height());
+            let sampled = img.get_pixel(x0 + 2, y0 + 2).0;
+            let sampled_bg = [sampled[0], sampled[1], sampled[2]];
+            for c in 0..3 {
+                assert!(
+                    sampled_bg[c].abs_diff(expected_bg[c]) <= 3,
+                    "{theme:?} rendered tooltip bg {sampled_bg:?} != {expected_bg:?}"
+                );
+            }
+            let mut max_contrast = 0.0_f64;
+            let mut legible_pixels = 0usize;
+            for y in (y0 + 2)..y1.saturating_sub(2) {
+                for x in (x0 + 2)..x1.saturating_sub(2) {
+                    let p = img.get_pixel(x, y).0;
+                    let ratio = wcag_contrast([p[0], p[1], p[2]], sampled_bg);
+                    max_contrast = max_contrast.max(ratio);
+                    if ratio >= 4.5 {
+                        legible_pixels += 1;
+                    }
+                }
+            }
+            assert!(
+                max_contrast >= 4.5 && legible_pixels >= 20,
+                "{theme:?} rendered tooltip text unreadable: bg={sampled_bg:?}, max_contrast={max_contrast:.2}, legible_pixels={legible_pixels}"
+            );
+        }
+    }
+
+    #[test]
+    fn toolbar_icon_button_click_clears_tooltip_before_action() {
+        use crate::theme::PlaygroundTheme;
+
+        struct ButtonHost {
+            events: Vec<OverlayEvent>,
+        }
+
+        impl OverlayHost for ButtonHost {
+            fn block_url(&self, _: &str, _: &str) -> String {
+                String::new()
+            }
+
+            fn code_toolbar_target_is_current(&self, _: u64, _: &str, _: &str) -> bool {
+                false
+            }
+
+            fn code_menu_target_is_current(&self, _: u64, _: &str, _: &str, _: u64) -> bool {
+                false
+            }
+
+            fn callout_picker_target_is_current(&self, _: (u64, u64), _: &str, _: &str) -> bool {
+                false
+            }
+
+            fn code_menu_source(&self, _: u64, _: &str, _: &str) -> Option<(&str, &str)> {
+                None
+            }
+
+            fn dispatch_overlay(
+                &mut self,
+                event: OverlayEvent,
+                _: &mut Window,
+                _: &mut Context<Self>,
+            ) {
+                self.events.push(event);
+            }
+        }
+
+        impl Render for ButtonHost {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let palette = PlaygroundTheme::Dark.palette();
+                let anchor = FlowRect::new(40.0, 40.0, 24.0, 24.0);
+                div()
+                    .relative()
+                    .size_full()
+                    .child(place(anchor).child(toolbar_icon_button(
+                        "host-btn",
+                        ui::snap_id!("overlay.format_toolbar.contrib.summon"),
+                        "root",
+                        "Summon",
+                        anchor,
+                        false,
+                        true,
+                        div().w(px(16.0)).h(px(16.0)).into_any_element(),
+                        OverlayEvent::HostAction(0),
+                        &palette,
+                        cx,
+                    )))
+            }
+        }
+
+        let platform = HeadlessPlatform::new(200, 120, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let win = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| {
+                    cx.new(|_| ButtonHost { events: Vec::new() })
+                })
+            })
+            .expect("open window");
+        let headless = platform.windows().into_iter().next().expect("window");
+        headless.request_frame();
+
+        headless.dispatch_input(ui::PlatformInput::MouseMove(MouseMoveEvent {
+            position: ui::point(px(52.0), px(52.0)),
+            pressed_button: None,
+            modifiers: Default::default(),
+        }));
+        headless.simulate_click(ui::point(px(52.0), px(52.0)));
+
+        let events = app.update(|cx| {
+            win.update(cx, |host, _, _| host.events.clone())
+                .expect("read host events")
+        });
+        assert!(
+            matches!(
+                events.first(),
+                Some(OverlayEvent::SetToolbarTooltip(Some(_)))
+            ),
+            "hover sets tooltip: {events:?}"
+        );
+        assert_eq!(
+            &events[events.len().saturating_sub(2)..],
+            &[
+                OverlayEvent::SetToolbarTooltip(None),
+                OverlayEvent::HostAction(0),
+            ],
+            "click clears tooltip before dispatching action: {events:?}"
+        );
     }
 }
