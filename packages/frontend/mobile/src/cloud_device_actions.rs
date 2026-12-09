@@ -364,171 +364,150 @@ impl MobileShellView {
             let outcome = match checkout.as_mut().and_then(|h| h.session_and_vault()) {
                 None => RevokeOutcome::Err("Server port is not connected.".to_string()),
                 Some((port, vault)) => {
-                    if let Some(pending_epoch) = auth.pending_revoke_all_cleanup_epoch(&scope) {
-                        match auth
-                            .retry_revoke_all_local_cleanup(vault, &scope, pending_epoch)
+                    let initial = if all_devices {
+                        auth.revoke_all_sessions(vault, port, &scope, pending_count, choice)
                             .await
-                        {
-                            Ok(Some(progress)) => RevokeOutcome::Progress(progress),
-                            Ok(None) => RevokeOutcome::Err(format_revoke_auth_error(
-                                &affine_client::AuthError::InvalidStep,
-                                now_ms as i64,
-                                locale,
-                                all_devices,
-                            )),
-                            Err(err) => RevokeOutcome::Err(format_revoke_auth_error(
-                                &err,
-                                now_ms as i64,
-                                locale,
-                                all_devices,
-                            )),
-                        }
                     } else {
-                        let initial = if all_devices {
-                            auth.revoke_all_sessions(vault, port, &scope, pending_count, choice)
-                                .await
-                        } else {
-                            auth.revoke_current_session(vault, port, &scope, pending_count, choice)
-                                .await
-                        };
-                        match initial {
-                            Err(err) => RevokeOutcome::Err(format_revoke_auth_error(
-                                &err,
-                                now_ms as i64,
-                                locale,
-                                all_devices,
-                            )),
-                            Ok(SignOutProgress::SavingLocalCopy { effects }) => {
-                                let should_save = effects.iter().any(|e| {
-                                    matches!(e, AuthEffect::SaveLocalCopy { scope: s } if *s == scope)
-                                });
-                                let snapshot = view.update(cx, |shell, _| {
-                                    let fp = scope_edit_fingerprint(&shell.state, &scope);
-                                    if !should_save {
-                                        return (Vec::new(), fp, true);
+                        auth.revoke_current_session(vault, port, &scope, pending_count, choice)
+                            .await
+                    };
+                    match initial {
+                        Err(err) => RevokeOutcome::Err(format_revoke_auth_error(
+                            &err,
+                            now_ms as i64,
+                            locale,
+                            all_devices,
+                        )),
+                        Ok(SignOutProgress::SavingLocalCopy { effects }) => {
+                            let should_save = effects.iter().any(|e| {
+                                matches!(e, AuthEffect::SaveLocalCopy { scope: s } if *s == scope)
+                            });
+                            let snapshot = view.update(cx, |shell, _| {
+                                let fp = scope_edit_fingerprint(&shell.state, &scope);
+                                if !should_save {
+                                    return (Vec::new(), fp, true);
+                                }
+                                if let Some((cached_scope, cached_fp, cached_copies)) =
+                                    &shell.state.cloud.saved_local_copy_cache
+                                    && cached_scope == &scope
+                                    && cached_fp == &fp
+                                {
+                                    return (cached_copies.clone(), fp, true);
+                                }
+                                (shell.state.build_local_copies_for_scope(&scope), fp, false)
+                            });
+                            let (copies, pre_fp, already_persisted) = match snapshot {
+                                Ok(triple) => triple,
+                                Err(_) => {
+                                    auth.cancel_pending_sign_out(&scope);
+                                    drop(checkout);
+                                    let _ = view.update(cx, |shell, cx| {
+                                        shell.state.cloud.return_auth(auth);
+                                        shell.state.cloud.finish_cloud_request(req_gen);
+                                        shell.state.cloud.sign_out_error = Some(
+                                            "Failed to collect local workspace copy before sign-out."
+                                                .to_string(),
+                                        );
+                                        cx.notify();
+                                    });
+                                    return;
+                                }
+                            };
+                            let persist_res = if should_save && !already_persisted {
+                                match checkout.as_mut() {
+                                    Some(host) => host.persist_local_copy(&scope, &copies).await,
+                                    None => {
+                                        Err("Local copy host is not connected.".to_string())
                                     }
-                                    if let Some((cached_scope, cached_fp, cached_copies)) =
-                                        &shell.state.cloud.saved_local_copy_cache
-                                        && cached_scope == &scope
-                                        && cached_fp == &fp
-                                    {
-                                        return (cached_copies.clone(), fp, true);
-                                    }
-                                    (shell.state.build_local_copies_for_scope(&scope), fp, false)
-                                });
-                                let (copies, pre_fp, already_persisted) = match snapshot {
-                                    Ok(triple) => triple,
-                                    Err(_) => {
-                                        auth.cancel_pending_sign_out(&scope);
-                                        drop(checkout);
-                                        let _ = view.update(cx, |shell, cx| {
-                                            shell.state.cloud.return_auth(auth);
-                                            shell.state.cloud.finish_cloud_request(req_gen);
-                                            shell.state.cloud.sign_out_error = Some(
-                                                "Failed to collect local workspace copy before sign-out."
-                                                    .to_string(),
-                                            );
-                                            cx.notify();
-                                        });
-                                        return;
-                                    }
-                                };
-                                let persist_res = if should_save && !already_persisted {
-                                    match checkout.as_mut() {
-                                        Some(host) => host.persist_local_copy(&scope, &copies).await,
-                                        None => {
-                                            Err("Local copy host is not connected.".to_string())
-                                        }
-                                    }
-                                } else {
-                                    Ok(())
-                                };
-                                match persist_res {
-                                    Err(msg) => {
-                                        auth.cancel_pending_sign_out(&scope);
-                                        RevokeOutcome::Err(msg)
-                                    }
-                                    Ok(()) => {
-                                        let new_pending = view
-                                            .update(cx, |shell, _| {
-                                                if should_save && !already_persisted {
-                                                    shell.state.cloud.saved_local_copy_cache =
-                                                        Some((
-                                                            scope.clone(),
-                                                            pre_fp.clone(),
-                                                            copies.clone(),
-                                                        ));
-                                                }
-                                                let post_fp =
-                                                    scope_edit_fingerprint(&shell.state, &scope);
-                                                if post_fp != pre_fp {
-                                                    shell
-                                                        .state
-                                                        .pending_updates_for_scope(&scope)
-                                                        .max(1)
-                                                } else {
-                                                    0
-                                                }
-                                            })
-                                            .unwrap_or(1);
-                                        match checkout.as_mut().and_then(|h| h.session_and_vault()) {
-                                            None => {
-                                                auth.cancel_pending_sign_out(&scope);
-                                                RevokeOutcome::Err(
-                                                    "Server port is not connected.".to_string(),
-                                                )
+                                }
+                            } else {
+                                Ok(())
+                            };
+                            match persist_res {
+                                Err(msg) => {
+                                    auth.cancel_pending_sign_out(&scope);
+                                    RevokeOutcome::Err(msg)
+                                }
+                                Ok(()) => {
+                                    let new_pending = view
+                                        .update(cx, |shell, _| {
+                                            if should_save && !already_persisted {
+                                                shell.state.cloud.saved_local_copy_cache =
+                                                    Some((
+                                                        scope.clone(),
+                                                        pre_fp.clone(),
+                                                        copies.clone(),
+                                                    ));
                                             }
-                                            Some((port, vault)) => {
-                                                let completed = if all_devices {
-                                                    auth.complete_local_copy_revoke_all_sessions(
-                                                        vault,
-                                                        port,
-                                                        &scope,
-                                                        new_pending,
-                                                    )
-                                                    .await
-                                                } else {
-                                                    auth.complete_local_copy_revoke_current_session(
-                                                        vault,
-                                                        port,
-                                                        &scope,
-                                                        new_pending,
-                                                    )
-                                                    .await
-                                                };
-                                                match completed {
-                                                    Ok(
-                                                        progress @ SignOutProgress::SignedOut {
-                                                            ..
-                                                        },
-                                                    ) => RevokeOutcome::LocalCopiesSavedThenSignedOut(
-                                                        copies, progress,
-                                                    ),
-                                                    Ok(progress) => {
-                                                        RevokeOutcome::Progress(progress)
-                                                    }
-                                                    Err(err) => RevokeOutcome::Err(
-                                                        format_revoke_auth_error(
-                                                            &err,
-                                                            now_ms as i64,
-                                                            locale,
-                                                            all_devices,
-                                                        ),
-                                                    ),
+                                            let post_fp =
+                                                scope_edit_fingerprint(&shell.state, &scope);
+                                            if post_fp != pre_fp {
+                                                shell
+                                                    .state
+                                                    .pending_updates_for_scope(&scope)
+                                                    .max(1)
+                                            } else {
+                                                0
+                                            }
+                                        })
+                                        .unwrap_or(1);
+                                    match checkout.as_mut().and_then(|h| h.session_and_vault()) {
+                                        None => {
+                                            auth.cancel_pending_sign_out(&scope);
+                                            RevokeOutcome::Err(
+                                                "Server port is not connected.".to_string(),
+                                            )
+                                        }
+                                        Some((port, vault)) => {
+                                            let completed = if all_devices {
+                                                auth.complete_local_copy_revoke_all_sessions(
+                                                    vault,
+                                                    port,
+                                                    &scope,
+                                                    new_pending,
+                                                )
+                                                .await
+                                            } else {
+                                                auth.complete_local_copy_revoke_current_session(
+                                                    vault,
+                                                    port,
+                                                    &scope,
+                                                    new_pending,
+                                                )
+                                                .await
+                                            };
+                                            match completed {
+                                                Ok(
+                                                    progress @ SignOutProgress::SignedOut {
+                                                        ..
+                                                    },
+                                                ) => RevokeOutcome::LocalCopiesSavedThenSignedOut(
+                                                    copies, progress,
+                                                ),
+                                                Ok(progress) => {
+                                                    RevokeOutcome::Progress(progress)
                                                 }
+                                                Err(err) => RevokeOutcome::Err(
+                                                    format_revoke_auth_error(
+                                                        &err,
+                                                        now_ms as i64,
+                                                        locale,
+                                                        all_devices,
+                                                    ),
+                                                ),
                                             }
                                         }
                                     }
                                 }
                             }
-                            Ok(progress) => RevokeOutcome::Progress(progress),
                         }
+                        Ok(progress) => RevokeOutcome::Progress(progress),
                     }
                 }
             };
             drop(checkout);
             let _ = view.update(cx, |shell, cx| {
-                let cleanup_pending = auth.has_pending_revoke_all_cleanup(&scope);
+                let cleanup_pending = auth.pending_local_cleanup(&scope).is_some();
                 let needs_reauth = auth.access(&scope) == AccountAccess::ReauthRequired;
                 shell.state.cloud.return_auth(auth);
                 let is_current = shell.state.cloud.finish_cloud_request(req_gen);

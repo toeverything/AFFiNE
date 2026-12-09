@@ -101,8 +101,9 @@ pub struct AccountCredentials {
     pub session: SessionInfo,
     pub credential: StoredCredential,
     pub pending_refresh: Option<PendingRefreshRecord>,
-    /// The server rejected a refresh of this session. Only a new sign-in clears it, so no
-    /// later caller can take the dead credential for a live one.
+    /// The server rejected a refresh of this session, so no later caller can take the dead
+    /// credential for a live one. A new sign-in clears it. For a cookie credential, an answer of
+    /// the session endpoint for the same user also clears it.
     pub session_expired: bool,
 }
 
@@ -126,4 +127,20 @@ pub trait CredentialVault {
         scope: &'a AccountScope,
         expected_generation: u64,
     ) -> VaultFuture<'a, ()>;
+
+    /// Whether the person signed `scope` out on purpose. A browser that still holds the cookie
+    /// of such an account never signs it in again. Only a new sign-in clears the mark. A vault
+    /// without cookie sessions keeps no mark.
+    fn signed_out<'a>(&'a mut self, _scope: &'a AccountScope) -> VaultFuture<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
+    /// Store or clear the sign-out mark of `scope`.
+    fn set_signed_out<'a>(
+        &'a mut self,
+        _scope: &'a AccountScope,
+        _signed_out: bool,
+    ) -> VaultFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
 }

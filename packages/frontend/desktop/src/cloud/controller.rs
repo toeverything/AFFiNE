@@ -26,7 +26,7 @@ use super::{
 
 /// Host work that applies account changes to storage and the running transports.
 pub trait DesktopCloudHost {
-    #[cfg(target_arch = "wasm32")]
+    /// The account that the browser cookie of the page names. Only Web Desktop has one.
     fn web_cookie_scope(&self) -> Option<AccountScope> {
         None
     }
@@ -131,6 +131,8 @@ pub struct DesktopCloud {
     pub(super) committed_workspace: Option<affine_client::enable_cloud::SwitchCommit>,
     pub(super) billing: Option<Box<dyn affine_client::remote::BillingPort>>,
     pub(super) license: Option<Box<dyn affine_client::remote::LicensePort>>,
+    /// The session endpoint answered during the current account operation.
+    pub(super) web_session_answered: bool,
 }
 
 impl DesktopCloud {
@@ -156,6 +158,7 @@ impl DesktopCloud {
             notice: None,
             billing: None,
             license: None,
+            web_session_answered: false,
         }
     }
 
@@ -178,6 +181,7 @@ impl DesktopCloud {
 
     pub(crate) fn publish(&self, state: &mut DesktopCloudState) {
         state.native = self.registry.can_add_self_hosted();
+        state.cookie_sessions = self.registry.platform() == PlatformKind::Web;
         state.servers = self.registry.list().to_vec();
         state.has_billing_port = self.billing.is_some();
         state.has_license_port = self.license.is_some();
@@ -218,12 +222,22 @@ impl DesktopCloud {
                 })
             })
             .collect();
+        // A cookie names one account of the page: an account that syncs takes over from one
+        // whose session ended.
+        let active =
+            |scope: &&AccountScope| self.coordinator.access(scope) == AccountAccess::Active;
+        let replaced = |scope: &AccountScope| {
+            state.cookie_sessions && !active(&scope) && visible.iter().any(|v| active(&v))
+        };
         if state
             .active_scope
             .as_ref()
-            .is_none_or(|scope| !visible.contains(scope))
+            .is_none_or(|scope| !visible.contains(scope) || replaced(scope))
         {
-            state.active_scope = visible.into_iter().next();
+            state.active_scope = (visible.iter())
+                .find(|scope| state.cookie_sessions && active(scope))
+                .or(visible.first())
+                .cloned();
         }
         state.migration_phase = self.migration.as_ref().map(|move_| move_.phase().clone());
         state.migration_candidates = self
@@ -238,6 +252,7 @@ impl DesktopCloud {
 
     pub async fn restore(&mut self, now_ms: i64) -> anyhow::Result<()> {
         let effects = self.coordinator.restore(self.vault.as_mut()).await?;
+        let effects = self.web_restore_effects(effects).await;
         for effect in effects {
             let scope = match &effect {
                 AuthEffect::ResumeSync { scope, .. }
@@ -260,35 +275,8 @@ impl DesktopCloud {
     }
 
     pub(super) async fn reload_catalogs(&mut self, now_ms: i64) {
-        #[cfg(target_arch = "wasm32")]
-        if let Some(scope) = self.host.web_cookie_scope()
-            && self.coordinator.access(&scope) == AccountAccess::SignedOut
-        {
-            use affine_client::remote::{RefreshAttempt, RefreshCredential};
-            if let Ok(services) = services_mut(&mut self.services)
-                && let Ok(grant) = services
-                    .refresh(
-                        &scope,
-                        RefreshAttempt {
-                            refresh_attempt_id: String::new(),
-                            credential: RefreshCredential::Cookie,
-                        },
-                    )
-                    .await
-            {
-                match self
-                    .coordinator
-                    .complete_sign_in(self.vault.as_mut(), grant)
-                    .await
-                {
-                    Ok(effects) => {
-                        if let Err(error) = self.apply_effects(effects, now_ms).await {
-                            self.notice = Some(error.to_string());
-                        }
-                    }
-                    Err(error) => self.notice = Some(error.to_string()),
-                }
-            }
+        if !self.revalidate_web_session(now_ms).await {
+            return;
         }
         for scope in self.coordinator.visible_accounts() {
             if self.coordinator.access(&scope) != AccountAccess::Active {

@@ -6028,11 +6028,11 @@ fn account_devices_revoke_all_guards_unsynced_changes_and_preserves_login_on_tra
 }
 
 #[test]
-fn mobile_r2_wait_until_synced_session_expired_current_revoke_and_cleanup_retry() {
+fn mobile_wait_until_synced_session_expired_current_revoke_and_cleanup_retry() {
     use affine_mobile::state::PendingSignOutKind;
 
     #[derive(Default)]
-    struct R2State {
+    struct FailingCleanupState {
         sessions: Vec<SessionInfo>,
         vault: MemoryVault,
         sign_out_calls: usize,
@@ -6041,8 +6041,8 @@ fn mobile_r2_wait_until_synced_session_expired_current_revoke_and_cleanup_retry(
         revoke_all_err: Option<RemoteError>,
         fail_vault_remove: bool,
     }
-    struct R2Port(Arc<Mutex<R2State>>);
-    impl SessionPort for R2Port {
+    struct ScriptedRevokePort(Arc<Mutex<FailingCleanupState>>);
+    impl SessionPort for ScriptedRevokePort {
         fn preflight<'a>(
             &'a mut self,
             _: &'a CanonicalOrigin,
@@ -6106,8 +6106,8 @@ fn mobile_r2_wait_until_synced_session_expired_current_revoke_and_cleanup_retry(
             Box::pin(ready(Ok(self.0.lock().unwrap().sessions.clone())))
         }
     }
-    struct R2Vault(Arc<Mutex<R2State>>);
-    impl CredentialVault for R2Vault {
+    struct FailingCleanupVault(Arc<Mutex<FailingCleanupState>>);
+    impl CredentialVault for FailingCleanupVault {
         fn accounts(&mut self) -> VaultFuture<'_, Vec<AccountScope>> {
             Box::pin(ready(Ok(self
                 .0
@@ -6157,15 +6157,15 @@ fn mobile_r2_wait_until_synced_session_expired_current_revoke_and_cleanup_retry(
             Box::pin(ready(Ok(())))
         }
     }
-    struct SessionOnlyHost(R2Port);
+    struct SessionOnlyHost(ScriptedRevokePort);
     impl MobileCloudHost for SessionOnlyHost {
         fn session_port(&mut self) -> Option<&mut dyn SessionPort> {
             Some(&mut self.0)
         }
     }
     struct FullHost {
-        port: R2Port,
-        vault: R2Vault,
+        port: ScriptedRevokePort,
+        vault: FailingCleanupVault,
     }
     impl MobileCloudHost for FullHost {
         fn session_port(&mut self) -> Option<&mut dyn SessionPort> {
@@ -6201,13 +6201,13 @@ fn mobile_r2_wait_until_synced_session_expired_current_revoke_and_cleanup_retry(
             ..Default::default()
         },
     ];
-    let shared = Arc::new(Mutex::new(R2State {
+    let shared = Arc::new(Mutex::new(FailingCleanupState {
         sessions: sessions.clone(),
         ..Default::default()
     }));
     let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     block_on(state.complete_sign_in_grant(
-        &mut R2Vault(Arc::clone(&shared)),
+        &mut FailingCleanupVault(Arc::clone(&shared)),
         SessionGrant {
             scope: scope.clone(),
             session: sessions[0].clone(),
@@ -6265,9 +6265,9 @@ fn mobile_r2_wait_until_synced_session_expired_current_revoke_and_cleanup_retry(
                     move |_, cx| {
                         cx.new(|cx| {
                             let mut view = MobileShellView::new(state, cx);
-                            view.set_cloud_host(Box::new(SessionOnlyHost(R2Port(Arc::clone(
-                                &host_state,
-                            )))));
+                            view.set_cloud_host(Box::new(SessionOnlyHost(ScriptedRevokePort(
+                                Arc::clone(&host_state),
+                            ))));
                             view
                         })
                     },
@@ -6293,8 +6293,8 @@ fn mobile_r2_wait_until_synced_session_expired_current_revoke_and_cleanup_retry(
                     .contains_key("mobile.sheet.account.devices_sign_out_all")
             );
             v.set_cloud_host(Box::new(FullHost {
-                port: R2Port(Arc::clone(&shared)),
-                vault: R2Vault(Arc::clone(&shared)),
+                port: ScriptedRevokePort(Arc::clone(&shared)),
+                vault: FailingCleanupVault(Arc::clone(&shared)),
             }));
             cx.notify();
         })
@@ -6351,7 +6351,7 @@ fn mobile_r2_wait_until_synced_session_expired_current_revoke_and_cleanup_retry(
             // Re-authenticate to test current-device revoke remote error + vault cleanup retry.
             v.state.cloud.sign_out_error = None;
             block_on(v.state.complete_sign_in_grant(
-                &mut R2Vault(Arc::clone(&shared)),
+                &mut FailingCleanupVault(Arc::clone(&shared)),
                 SessionGrant {
                     scope: scope.clone(),
                     session: sessions[0].clone(),
@@ -6451,4 +6451,80 @@ fn mobile_r2_wait_until_synced_session_expired_current_revoke_and_cleanup_retry(
         })
     })
     .unwrap();
+
+    // 5. A confirmed device revoke whose cleanup failed never stands in for a revoke of all
+    // devices: that one asks the server, and a refusal never signs the account out. A retry of
+    // the device revoke then finishes the cleanup without a request.
+    app.update(|cx| {
+        view.update(cx, |v, _, cx| {
+            block_on(v.state.complete_sign_in_grant(
+                &mut FailingCleanupVault(Arc::clone(&shared)),
+                SessionGrant {
+                    scope: scope.clone(),
+                    session: sessions[0].clone(),
+                    credentials: SessionCredentials::Tokens {
+                        access_token: "tok3".into(),
+                        refresh_token: "ref3".into(),
+                        access_expires_at_ms: Some(1_900_000_000_000),
+                    },
+                },
+                200.0,
+            ))
+            .unwrap();
+            v.state
+                .register_signed_in_account(scope.clone(), "lin@example.com", "Cloud", 200.0);
+            v.state
+                .cloud
+                .active_sessions
+                .insert(scope.clone(), sessions.clone());
+            for ws in &mut v.state.workspace_store {
+                if ws.summary.is_cloud {
+                    ws.sync_status = WorkspaceSyncStatus::Synced;
+                }
+            }
+            v.state.open_sheet_from(
+                MobileSheet::Account,
+                Some("mobile.settings.row.account"),
+                200.0,
+            );
+            v.state.settle_animations(700.0);
+            cx.notify();
+        })
+    })
+    .unwrap();
+    platform.run_until_parked();
+    win.request_frame();
+    let (sign_outs, revoke_alls) = {
+        let mut st = shared.lock().unwrap();
+        st.sign_out_err = None;
+        st.fail_vault_remove = true;
+        (st.sign_out_calls, st.revoke_all_calls)
+    };
+    activate("mobile.sheet.account.device_sign_out.0");
+    activate("mobile.sheet.account.device_revoke_confirm");
+    assert_eq!(shared.lock().unwrap().sign_out_calls, sign_outs + 1);
+    assert!(shared.lock().unwrap().vault.records.contains_key(&scope));
+    {
+        let mut st = shared.lock().unwrap();
+        st.fail_vault_remove = false;
+        st.revoke_all_err = Some(RemoteError::SessionExpired);
+    }
+    activate("mobile.sheet.account.devices_sign_out_all");
+    activate("mobile.sheet.account.device_revoke_confirm");
+    assert_eq!(shared.lock().unwrap().revoke_all_calls, revoke_alls + 1);
+    assert!(shared.lock().unwrap().vault.records.contains_key(&scope));
+    app.update(|cx| {
+        view.update(cx, |v, _, _| {
+            assert!(v.state.cloud.accounts.contains_key(&scope));
+            assert_eq!(
+                v.state.cloud.effective_access(&scope),
+                AccountAccess::ReauthRequired
+            );
+        })
+    })
+    .unwrap();
+    activate("mobile.sheet.account.device_sign_out.0");
+    activate("mobile.sheet.account.device_revoke_confirm");
+    assert_eq!(shared.lock().unwrap().sign_out_calls, sign_outs + 1);
+    assert!(!shared.lock().unwrap().vault.records.contains_key(&scope));
 }

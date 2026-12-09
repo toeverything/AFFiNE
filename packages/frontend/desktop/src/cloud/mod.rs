@@ -33,6 +33,7 @@ pub(crate) mod view;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 pub mod web_replica;
+mod web_session;
 mod workspace_names;
 mod workspace_settings_ops;
 
@@ -118,6 +119,23 @@ pub struct DesktopCloudAccount {
     pub workspaces: Vec<RemoteWorkspace>,
 }
 
+impl DesktopCloudAccount {
+    /// The profile name, else the email, else the user ID of `scope`.
+    pub(crate) fn display_name<'a>(&'a self, scope: &'a AccountScope) -> &'a str {
+        let profile = self.profile.as_ref();
+        profile
+            .and_then(|profile| profile.name.as_deref())
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| self.email())
+            .unwrap_or(&scope.user_id)
+    }
+
+    pub(crate) fn email(&self) -> Option<&str> {
+        let email = self.profile.as_ref()?.email.as_deref()?;
+        (!email.trim().is_empty()).then_some(email)
+    }
+}
+
 #[derive(Default)]
 pub struct DesktopCloudState {
     pub(crate) notifications: notifications::Inbox,
@@ -125,6 +143,10 @@ pub struct DesktopCloudState {
     pub(crate) workspace_names: workspace_names::WorkspaceNameCache,
     pub(crate) workspace_error: Option<String>,
     pub(super) retry_web_catalog: bool,
+    /// The accounts sign in with the browser cookie of the page origin.
+    pub(super) cookie_sessions: bool,
+    /// Scheduler time of the last answer of the session endpoint.
+    pub(super) web_session_checked_ms: Option<i64>,
     #[cfg(target_arch = "wasm32")]
     pub(super) web_storage_failed: bool,
     #[cfg(target_arch = "wasm32")]
@@ -152,7 +174,7 @@ pub struct DesktopCloudState {
     /// The sign-in of each account, the same across refreshes (`AuthCoordinator::session_epoch`).
     pub(crate) session_epochs: BTreeMap<AccountScope, u64>,
     /// Epochs whose remote revoke succeeded while local vault cleanup still remains.
-    pub(crate) pending_revoke_all_cleanup: BTreeMap<AccountScope, u64>,
+    pub(crate) pending_local_cleanup: BTreeMap<AccountScope, u64>,
     /// Scopes whose sign-out dialog closed while `cloud_runtime` was checked out.
     pub(crate) pending_cancel_sign_out: std::collections::BTreeSet<AccountScope>,
     pub(crate) workspace_access: BTreeMap<(AccountScope, String), AccountAccess>,

@@ -97,6 +97,7 @@ impl DesktopShellView {
             let succeeded = result.is_ok();
             let updated = shell.update(cx, |this, cx| {
                 cloud.publish(&mut this.cloud);
+                this.take_web_session_answer(&mut cloud);
                 let notice = cloud.notice.take();
                 let current_dialog = this.cloud.dialog_revision == revision;
                 let signing_in = std::mem::take(&mut this.cloud.sign_in_pending);
@@ -464,6 +465,9 @@ impl DesktopShellView {
         error: RemoteError,
         cx: &mut Context<Self>,
     ) {
+        if error == RemoteError::SessionExpired && self.check_web_session_for_401(cx) {
+            return;
+        }
         // Evacuate and block export before waiting for host storage or transport.
         let access = match error {
             RemoteError::SessionExpired => Some(AccountAccess::ReauthRequired),

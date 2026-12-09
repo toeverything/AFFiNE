@@ -355,8 +355,8 @@ impl CloudShellState {
             if let Some(epoch) = self.auth.session_epoch(&scope) {
                 self.account_session_epochs.insert(scope.clone(), epoch);
             }
-            if let Some(epoch) = self.auth.pending_revoke_all_cleanup_epoch(&scope) {
-                self.pending_revoke_all_cleanup.insert(scope, epoch);
+            if let Some(pending) = self.auth.pending_local_cleanup(&scope) {
+                self.pending_revoke_all_cleanup.insert(scope, pending.epoch);
             }
         }
         self.account_session_epochs

@@ -3,11 +3,15 @@
 //! `AuthController` holds the credentials of one workspace session. `AuthCoordinator` owns the
 //! account lifecycle across sessions: sign-in, crash-safe refresh, sign-out, and revocation.
 
+mod cookie;
 mod coordinator;
 mod sign_in;
 mod vault;
 
-pub use coordinator::{AccountAccess, AuthCoordinator, AuthEffect, RefreshOutcome};
+pub use cookie::CookieCheck;
+pub use coordinator::{
+    AccountAccess, AuthCoordinator, AuthEffect, PendingLocalCleanup, RefreshOutcome, RevokeScope,
+};
 pub use sign_in::{CaptchaGate, RESEND_COOLDOWN_MS, SignInFlow, SignInStep};
 pub use vault::{
     AccountCredentials, CredentialVault, PendingRefreshRecord, StoredCredential, VaultError,
@@ -15,6 +19,7 @@ pub use vault::{
 };
 
 use affine_store::AccountScope;
+use coordinator::AccountState;
 use thiserror::Error;
 
 use crate::{
@@ -159,59 +164,46 @@ impl AuthCoordinator {
         }
     }
 
-    /// Epoch whose remote revoke succeeded while local vault cleanup still remains.
-    pub fn pending_revoke_all_cleanup_epoch(&self, scope: &AccountScope) -> Option<u64> {
-        self.accounts.get(scope).and_then(|account| {
-            account
-                .session_epoch
-                .filter(|epoch| account.revoke_all_local_cleanup_epoch == Some(*epoch))
-        })
+    /// The revoke of the current sign-in of `scope` that the server confirmed while the local
+    /// vault cleanup still waits.
+    pub fn pending_local_cleanup(&self, scope: &AccountScope) -> Option<PendingLocalCleanup> {
+        let account = self.accounts.get(scope)?;
+        account
+            .pending_local_cleanup
+            .filter(|pending| account.session_epoch == Some(pending.epoch))
     }
 
-    /// Whether remote revoke succeeded for `scope` while local vault cleanup still remains.
-    pub fn has_pending_revoke_all_cleanup(&self, scope: &AccountScope) -> bool {
-        self.pending_revoke_all_cleanup_epoch(scope).is_some()
-    }
-
-    /// Retry local vault cleanup for a prior remote revoke of `expected_epoch`.
-    /// Never removes a vault record belonging to a newer sign-in epoch, and preserves any
-    /// deferred `AuthEffect::DiscardUnsynced`.
-    pub async fn retry_revoke_all_local_cleanup(
+    /// Retry the local vault cleanup of a revoke that the server confirmed for `expected_epoch`.
+    /// Never touches a vault record of a newer sign-in, and keeps a deferred
+    /// `AuthEffect::DiscardUnsynced`.
+    pub async fn retry_local_cleanup(
         &mut self,
         vault: &mut dyn CredentialVault,
         scope: &AccountScope,
         expected_epoch: u64,
     ) -> Result<Option<SignOutProgress>, AuthError> {
-        let (pending, discard_unsynced) = self
-            .accounts
-            .get(scope)
-            .filter(|account| {
-                account.session_epoch == Some(expected_epoch)
-                    && account.revoke_all_local_cleanup_epoch == Some(expected_epoch)
-            })
-            .map_or((false, false), |account| {
-                (true, account.revoke_all_local_cleanup_discard)
-            });
-        if !pending {
+        let Some(pending) = self
+            .pending_local_cleanup(scope)
+            .filter(|pending| pending.epoch == expected_epoch)
+        else {
             return Ok(None);
-        }
-        match vault.load(scope).await {
-            Ok(record) if record.session_epoch == expected_epoch => {
-                remove_vault_epoch(vault, scope, record).await?;
-            }
+        };
+        // A newer sign-in in another process keeps its record and gets no sign-out mark.
+        let record = match vault.load(scope).await {
+            Ok(record) if record.session_epoch == expected_epoch => Some(record),
             Ok(_) => return Ok(None),
-            Err(VaultError::NotFound | VaultError::Revoked) => {}
+            Err(VaultError::NotFound | VaultError::Revoked) => None,
             Err(err) => return Err(err.into()),
+        };
+        vault.set_signed_out(scope, true).await?;
+        if let Some(record) = record {
+            remove_vault_epoch(vault, scope, record).await?;
         }
-        if self
-            .accounts
-            .get(scope)
-            .is_some_and(|account| account.session_epoch == Some(expected_epoch))
-        {
-            self.accounts.remove(scope);
-        }
+        // The server ended the session, so its cookie can sign nothing in again.
+        let _ = vault.set_signed_out(scope, false).await;
+        self.accounts.remove(scope);
         let mut effects = Vec::new();
-        if discard_unsynced {
+        if pending.discard_unsynced {
             effects.push(AuthEffect::DiscardUnsynced {
                 scope: scope.clone(),
             });
@@ -236,11 +228,13 @@ impl AuthCoordinator {
             .accounts
             .get_mut(scope)
             .ok_or(AuthError::UnknownAccount)?;
-        if matches!(
-            mode,
-            SignOutMode::AllDevices | SignOutMode::RevokeCurrentDevice
-        ) && account.session_epoch.is_some()
-            && account.revoke_all_local_cleanup_epoch == account.session_epoch
+        // The confirmed revoke already ended this session. A wider revoke still asks the server.
+        if mode.revoke_scope().is_some()
+            && account.session_epoch.is_some()
+            && account
+                .pending_local_cleanup
+                .map(|pending| Some(pending.epoch))
+                == Some(account.session_epoch)
         {
             return self.end_session(vault, port, scope, Vec::new(), mode).await;
         }
@@ -362,25 +356,31 @@ impl AuthCoordinator {
         mut effects: Vec<AuthEffect>,
         mode: SignOutMode,
     ) -> Result<SignOutProgress, AuthError> {
-        match mode {
-            SignOutMode::SingleDevice => match vault.load(scope).await {
+        match mode.revoke_scope() {
+            // The sign-out mark goes first, so a browser cookie that an offline sign-out leaves
+            // behind never signs the account in again.
+            None => match vault.load(scope).await {
                 Ok(record) => {
-                    let _ = port.sign_out(scope, &record.session.id).await;
+                    vault.set_signed_out(scope, true).await?;
+                    let confirmed = port.sign_out(scope, &record.session.id).await.is_ok();
                     vault.remove(scope, record.generation).await?;
+                    // The server ended the session, so its cookie can sign nothing in again.
+                    if confirmed {
+                        let _ = vault.set_signed_out(scope, false).await;
+                    }
                 }
-                Err(VaultError::NotFound | VaultError::Revoked) => {}
+                Err(VaultError::NotFound | VaultError::Revoked) => {
+                    vault.set_signed_out(scope, true).await?;
+                }
                 Err(err) => return Err(err.into()),
             },
-            SignOutMode::RevokeCurrentDevice | SignOutMode::AllDevices => {
-                let (target_epoch, already_revoked, saved_discard, cached_sid) = {
+            Some(requested) => {
+                let (target_epoch, confirmed, cached_sid) = {
                     let account = self.accounts.get(scope).ok_or(AuthError::UnknownAccount)?;
-                    let epoch = account.session_epoch;
-                    (
-                        epoch,
-                        epoch.is_some() && account.revoke_all_local_cleanup_epoch == epoch,
-                        account.revoke_all_local_cleanup_discard,
-                        account.session_id.clone(),
-                    )
+                    let confirmed = account
+                        .pending_local_cleanup
+                        .filter(|pending| account.session_epoch == Some(pending.epoch));
+                    (account.session_epoch, confirmed, account.session_id.clone())
                 };
                 let loaded = match vault.load(scope).await {
                     Ok(record) => {
@@ -393,10 +393,11 @@ impl AuthCoordinator {
                     Err(err) => return Err(err.into()),
                 };
                 let effective_epoch = loaded.as_ref().map(|r| r.session_epoch).or(target_epoch);
-                if !already_revoked {
-                    let remote_res = match mode {
-                        SignOutMode::AllDevices => port.revoke_all_sessions(scope).await,
-                        SignOutMode::RevokeCurrentDevice => {
+                // Only a confirmed revoke of the same or a wider scope skips the request.
+                if !confirmed.is_some_and(|pending| pending.scope >= requested) {
+                    let remote_res = match requested {
+                        RevokeScope::AllDevices => port.revoke_all_sessions(scope).await,
+                        RevokeScope::CurrentDevice => {
                             let sid = loaded
                                 .as_ref()
                                 .map(|r| r.session.id.as_str())
@@ -406,7 +407,6 @@ impl AuthCoordinator {
                                 _ => Err(RemoteError::SessionExpired),
                             }
                         }
-                        SignOutMode::SingleDevice => Ok(()),
                     };
                     match remote_res {
                         Ok(()) => {}
@@ -429,26 +429,35 @@ impl AuthCoordinator {
                         }
                     }
                 }
-                if let Some(record) = loaded
-                    && let Err(err) = remove_vault_epoch(vault, scope, record).await
-                {
-                    let discard = effects
+                let discard = confirmed.is_some_and(|pending| pending.discard_unsynced)
+                    || effects
                         .iter()
                         .any(|e| matches!(e, AuthEffect::DiscardUnsynced { .. }));
+                let cleanup = match vault.set_signed_out(scope, true).await {
+                    Ok(()) => match loaded {
+                        Some(record) => remove_vault_epoch(vault, scope, record).await,
+                        None => Ok(()),
+                    },
+                    Err(err) => Err(err),
+                };
+                if let Err(err) = cleanup {
                     if let Some(account) = self.accounts.get_mut(scope)
                         && account.session_epoch == effective_epoch
+                        && let Some(epoch) = effective_epoch
                     {
-                        account.access = AccountAccess::ReauthRequired;
-                        account.access_token = None;
-                        account.session_id = None;
-                        account.sign_out_after_sync = None;
-                        account.sign_out_after_local_copy = None;
-                        account.revoke_all_local_cleanup_epoch = effective_epoch;
-                        account.revoke_all_local_cleanup_discard |= discard;
+                        reset_for_cleanup(account);
+                        account.pending_local_cleanup = Some(PendingLocalCleanup {
+                            epoch,
+                            scope: confirmed
+                                .map_or(requested, |pending| pending.scope.max(requested)),
+                            discard_unsynced: discard,
+                        });
                     }
                     return Err(err.into());
                 }
-                if saved_discard
+                // The server ended the session, so its cookie can sign nothing in again.
+                let _ = vault.set_signed_out(scope, false).await;
+                if discard
                     && !effects
                         .iter()
                         .any(|e| matches!(e, AuthEffect::DiscardUnsynced { .. }))
@@ -465,6 +474,26 @@ impl AuthCoordinator {
             workspace_id: None,
         });
         Ok(SignOutProgress::SignedOut { effects })
+    }
+}
+
+/// The account keeps no live credential while the cleanup of a confirmed revoke waits.
+fn reset_for_cleanup(account: &mut AccountState) {
+    account.access = AccountAccess::ReauthRequired;
+    account.access_token = None;
+    account.session_id = None;
+    account.sign_out_after_sync = None;
+    account.sign_out_after_local_copy = None;
+}
+
+impl SignOutMode {
+    /// The server sessions that the mode must end before the local sign-out.
+    fn revoke_scope(self) -> Option<RevokeScope> {
+        match self {
+            Self::SingleDevice => None,
+            Self::RevokeCurrentDevice => Some(RevokeScope::CurrentDevice),
+            Self::AllDevices => Some(RevokeScope::AllDevices),
+        }
     }
 }
 

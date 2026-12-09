@@ -19,7 +19,9 @@ import {
   DESKTOP_START_LOCK,
   flushDesktopOnHide,
   openDesktopStore,
+  SESSION_CHECK_INTERVAL_MS,
   startDesktop,
+  watchSessionChecks,
 } from '../desktop/start.js';
 import { verifyZeroThirdPartyJs } from '../scripts/verify-zero-third-party-js.mjs';
 import {
@@ -3173,4 +3175,73 @@ void test('createDesktopCloud caches workspace names per account and returns a v
   assert.equal(typeof replica.close, 'function');
   assert.ok(channelConstructed >= 1);
   replica.close();
+});
+
+void test('the desktop asks for a session check when the network or an idle page comes back', () => {
+  /** @type {Map<string, () => void>} */
+  const windowListeners = new Map();
+  /** @type {Map<string, () => void>} */
+  const documentListeners = new Map();
+  let time = 1_000;
+  let checks = 0;
+  const env = {
+    navigator: { onLine: true },
+    document: {
+      visibilityState: 'visible',
+      addEventListener: (type, listener) =>
+        documentListeners.set(type, listener),
+    },
+    addEventListener: (type, listener) => windowListeners.set(type, listener),
+  };
+  watchSessionChecks(
+    env,
+    () => checks++,
+    () => time
+  );
+  const show = () => {
+    env.document.visibilityState = 'hidden';
+    documentListeners.get('visibilitychange')?.();
+    env.document.visibilityState = 'visible';
+    documentListeners.get('visibilitychange')?.();
+  };
+  for (const [step, run, expected] of [
+    ['visible within the hour after the start', () => show(), 0],
+    ['online', () => windowListeners.get('online')?.(), 1],
+    [
+      'visible within the hour after the check',
+      () => {
+        time += SESSION_CHECK_INTERVAL_MS - 1;
+        show();
+      },
+      1,
+    ],
+    [
+      'visible one hour after the check',
+      () => {
+        time += 1;
+        show();
+      },
+      2,
+    ],
+    [
+      'visible while offline',
+      () => {
+        time += SESSION_CHECK_INTERVAL_MS;
+        env.navigator.onLine = false;
+        show();
+      },
+      2,
+    ],
+    [
+      'online again',
+      () => {
+        env.navigator.onLine = true;
+        windowListeners.get('online')?.();
+      },
+      3,
+    ],
+  ]) {
+    run();
+    assert.equal(checks, expected, step);
+  }
 });

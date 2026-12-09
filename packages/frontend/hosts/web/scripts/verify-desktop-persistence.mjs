@@ -1179,19 +1179,44 @@ async function checkDesktopCloud(page, url, fixture) {
       assert.equal(request.csrf, 'desktop-csrf', request.operation);
     }
   }
+  // The session endpoint decides an expiry, and no catalog request follows its 401.
   const beforeExpiry = fixture.requests.length;
   fixture.expired = true;
   await page.evaluate("window.dispatchEvent(new Event('online'))");
   const expired = await waitFor('an expired Web Desktop cloud session', () =>
     fixture.requests
       .slice(beforeExpiry)
-      .find(request => request.operation === 'accountProfile')
+      .find(request => request.operation === 'session')
   );
   assert.equal(expired.status, 401);
   for (const request of fixture.requests.slice(beforeExpiry)) {
+    assert.ok(
+      !['accountProfile', 'listWorkspaces'].includes(request.operation),
+      request.operation
+    );
     assert.equal(request.status, 401, request.operation);
   }
+  // The same cookie session answers again: the check heals the account and reads its catalog.
   fixture.expired = false;
+  const beforeHeal = fixture.requests.length;
+  await page.evaluate("window.dispatchEvent(new Event('online'))");
+  await waitFor('a healed Web Desktop cloud session', () =>
+    ['accountProfile', 'listWorkspaces'].every(operation =>
+      fixture.requests
+        .slice(beforeHeal)
+        .some(request => request.operation === operation)
+    )
+  );
+  const healed = fixture.requests.slice(beforeHeal);
+  const healOrder = healed.map(request => request.operation);
+  assert.ok(
+    healOrder.indexOf('session') >= 0 &&
+      healOrder.indexOf('session') < healOrder.indexOf('accountProfile'),
+    healOrder.join(', ')
+  );
+  for (const request of healed) {
+    assert.equal(request.status, 200, request.operation);
+  }
 
   const outcomes = await page.evaluate(`(async () => {
     const { createDesktopCloud } = await import('/desktop/cloud.js');

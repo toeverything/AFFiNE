@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     future::Future,
     pin::pin,
     task::{Context, Poll, Waker},
@@ -69,6 +69,7 @@ pub struct MemoryVault {
     pub records: BTreeMap<AccountScope, AccountCredentials>,
     pub locked: bool,
     pub writes: usize,
+    pub signed_out: BTreeSet<AccountScope>,
 }
 
 impl MemoryVault {
@@ -125,6 +126,26 @@ impl CredentialVault for MemoryVault {
             }
             self.records.remove(scope);
             Ok(())
+        });
+        Box::pin(async move { result })
+    }
+
+    fn signed_out<'a>(&'a mut self, scope: &'a AccountScope) -> VaultFuture<'a, bool> {
+        let result = self.check().map(|()| self.signed_out.contains(scope));
+        Box::pin(async move { result })
+    }
+
+    fn set_signed_out<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        signed_out: bool,
+    ) -> VaultFuture<'a, ()> {
+        let result = self.check().map(|()| {
+            if signed_out {
+                self.signed_out.insert(scope.clone());
+            } else {
+                self.signed_out.remove(scope);
+            }
         });
         Box::pin(async move { result })
     }

@@ -63,12 +63,12 @@ impl DesktopCloud {
         scope: &AccountScope,
         now_ms: i64,
     ) -> anyhow::Result<bool> {
-        let Some(pending_epoch) = self.coordinator.pending_revoke_all_cleanup_epoch(scope) else {
+        let Some(pending) = self.coordinator.pending_local_cleanup(scope) else {
             return Ok(false);
         };
         if let Some(SignOutProgress::SignedOut { effects }) = self
             .coordinator
-            .retry_revoke_all_local_cleanup(self.vault.as_mut(), scope, pending_epoch)
+            .retry_local_cleanup(self.vault.as_mut(), scope, pending.epoch)
             .await?
         {
             self.stop_migration(scope, true).await;
@@ -91,15 +91,6 @@ impl DesktopCloud {
             && self.coordinator.session_epoch(scope) != Some(expected)
         {
             return Err(AuthError::InvalidStep.to_string());
-        }
-        if self.coordinator.has_pending_revoke_all_cleanup(scope) {
-            return match self.finish_pending_revoke_cleanup(scope, now_ms).await {
-                Ok(true) => Ok(SignOutProgress::SignedOut {
-                    effects: Vec::new(),
-                }),
-                Ok(false) => Err(AuthError::InvalidStep.to_string()),
-                Err(err) => Err(err.to_string()),
-            };
         }
         let before = self
             .host
@@ -212,7 +203,7 @@ impl DesktopCloud {
         now_ms: i64,
     ) -> String {
         let stop_sync = matches!(err, AuthError::Remote(RemoteError::SessionExpired))
-            || self.coordinator.has_pending_revoke_all_cleanup(scope);
+            || self.coordinator.pending_local_cleanup(scope).is_some();
         if stop_sync {
             let _ = self
                 .host
@@ -256,7 +247,7 @@ impl DesktopShellView {
         {
             return;
         }
-        let cleanup_pending = self.cloud.pending_revoke_all_cleanup.contains_key(&scope);
+        let cleanup_pending = self.cloud.pending_local_cleanup.contains_key(&scope);
         if !self.cloud_available()
             || (self.cloud.access(&scope) != AccountAccess::Active && !cleanup_pending)
             || (self.cloud.account_security.get(&scope))
@@ -452,7 +443,7 @@ impl DesktopShellView {
                     Ok(_) => {}
                     Err(message) => {
                         let access = this.cloud.access(&cb_scope);
-                        let cleanup = this.cloud.pending_revoke_all_cleanup.contains_key(&cb_scope);
+                        let cleanup = this.cloud.pending_local_cleanup.contains_key(&cb_scope);
                         if this.cloud.dialog.is_some()
                             || access == AccountAccess::ReauthRequired
                             || cleanup

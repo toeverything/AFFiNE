@@ -88,13 +88,13 @@ impl DesktopCloud {
                     .map(|id| (scope.clone(), id.to_owned()))
             })
             .collect();
-        state.pending_revoke_all_cleanup = state
+        state.pending_local_cleanup = state
             .access
             .keys()
             .filter_map(|scope| {
                 self.coordinator
-                    .pending_revoke_all_cleanup_epoch(scope)
-                    .map(|epoch| (scope.clone(), epoch))
+                    .pending_local_cleanup(scope)
+                    .map(|pending| (scope.clone(), pending.epoch))
             })
             .collect();
         state
@@ -644,10 +644,10 @@ mod tests {
         host::PlatformKind,
         remote::{
             AccountMail, AccountPort, AccountProfile, CaptchaProof, CatalogPort, LoginExchange,
-            LoginPreflight, OAuthStart, RefreshAttempt, RemoteFuture, RemoteWorkspace, ServerProbe,
-            ServerProbePort, SessionGrant, SessionPort, UserSettings, UserSettingsPatch,
-            UserSettingsPort, WorkspaceQuota, WorkspaceSettingsPort, WorkspaceSharing,
-            WorkspaceSharingPatch,
+            LoginPreflight, OAuthStart, RefreshAttempt, RefreshCredential, RemoteFuture,
+            RemoteWorkspace, ServerProbe, ServerProbePort, SessionCredentials, SessionGrant,
+            SessionPort, UserSettings, UserSettingsPatch, UserSettingsPort, WorkspaceQuota,
+            WorkspaceSettingsPort, WorkspaceSharing, WorkspaceSharingPatch,
         },
     };
     use affine_store::CanonicalOrigin;
@@ -699,6 +699,16 @@ mod tests {
         write_snapshot: RefCell<crate::cloud::PendingWriteSnapshot>,
         on_save_local_copy_snapshot: RefCell<Option<crate::cloud::PendingWriteSnapshot>>,
         probes: Cell<usize>,
+        /// The account that the browser cookie names.
+        cookie: RefCell<Option<AccountScope>>,
+        /// Requests to the session endpoint and their answers (the user, else the error).
+        session_checks: Cell<usize>,
+        session_answers: RefCell<std::collections::VecDeque<Result<String, RemoteError>>>,
+        session_held: RefCell<(bool, Option<Waker>)>,
+        signed_out: RefCell<std::collections::BTreeSet<AccountScope>>,
+        effects: RefCell<Vec<AuthEffect>>,
+        /// The record that another tab stores while the session check is out.
+        sign_in_during_check: RefCell<Option<AccountCredentials>>,
     }
 
     #[derive(Clone)]
@@ -751,10 +761,38 @@ mod tests {
         }
         fn refresh<'a>(
             &'a mut self,
-            _: &'a AccountScope,
-            _: RefreshAttempt,
+            scope: &'a AccountScope,
+            attempt: RefreshAttempt,
         ) -> RemoteFuture<'a, SessionGrant> {
-            read_only()
+            if !matches!(attempt.credential, RefreshCredential::Cookie) {
+                return read_only();
+            }
+            let fake = self.0.clone();
+            fake.session_checks.set(fake.session_checks.get() + 1);
+            Box::pin(async move {
+                poll_fn(|cx| {
+                    let mut held = fake.session_held.borrow_mut();
+                    if held.0 {
+                        held.1 = Some(cx.waker().clone());
+                        return Poll::Pending;
+                    }
+                    Poll::Ready(())
+                })
+                .await;
+                if let Some(record) = fake.sign_in_during_check.borrow_mut().take() {
+                    *fake.credentials.borrow_mut() = Some(record);
+                }
+                let answer = fake.session_answers.borrow_mut().pop_front();
+                let user = answer.unwrap_or_else(|| Ok(scope.user_id.clone()))?;
+                Ok(SessionGrant {
+                    scope: AccountScope {
+                        origin: scope.origin.clone(),
+                        user_id: user,
+                    },
+                    session: session(""),
+                    credentials: SessionCredentials::Cookie,
+                })
+            })
         }
         fn sign_out<'a>(&'a mut self, _: &'a AccountScope, id: &'a str) -> RemoteFuture<'a, ()> {
             self.0.sign_outs.borrow_mut().push(id.to_owned());
@@ -929,16 +967,23 @@ mod tests {
                 .collect();
             Box::pin(async move { Ok(accounts) })
         }
-        fn load<'a>(&'a mut self, _: &'a AccountScope) -> VaultFuture<'a, AccountCredentials> {
-            let record = self.0.credentials.borrow().clone();
+        fn load<'a>(&'a mut self, scope: &'a AccountScope) -> VaultFuture<'a, AccountCredentials> {
+            let record = (self.0.credentials.borrow().clone()).filter(|r| &r.scope == scope);
             Box::pin(async move { record.ok_or(VaultError::NotFound) })
         }
         fn compare_and_swap(
             &mut self,
-            _: Option<u64>,
+            expected: Option<u64>,
             record: AccountCredentials,
         ) -> VaultFuture<'_, ()> {
-            *self.0.credentials.borrow_mut() = Some(record);
+            let mut stored = self.0.credentials.borrow_mut();
+            let current = (stored.as_ref())
+                .filter(|current| current.scope == record.scope)
+                .map(|current| current.generation);
+            if current != expected {
+                return Box::pin(async move { Err(VaultError::GenerationConflict { current }) });
+            }
+            *stored = Some(record);
             Box::pin(async { Ok(()) })
         }
         fn remove<'a>(&'a mut self, _: &'a AccountScope, _: u64) -> VaultFuture<'a, ()> {
@@ -948,14 +993,35 @@ mod tests {
             *self.0.credentials.borrow_mut() = None;
             Box::pin(async { Ok(()) })
         }
+        fn signed_out<'a>(&'a mut self, scope: &'a AccountScope) -> VaultFuture<'a, bool> {
+            let marked = self.0.signed_out.borrow().contains(scope);
+            Box::pin(async move { Ok(marked) })
+        }
+        fn set_signed_out<'a>(
+            &'a mut self,
+            scope: &'a AccountScope,
+            signed_out: bool,
+        ) -> VaultFuture<'a, ()> {
+            let mut marks = self.0.signed_out.borrow_mut();
+            if signed_out {
+                marks.insert(scope.clone());
+            } else {
+                marks.remove(scope);
+            }
+            Box::pin(async { Ok(()) })
+        }
     }
 
     impl DesktopCloudHost for Ports {
+        fn web_cookie_scope(&self) -> Option<AccountScope> {
+            self.0.cookie.borrow().clone()
+        }
         fn apply_account_effect<'a>(
             &'a mut self,
             effect: AuthEffect,
             _: i64,
         ) -> SourceFuture<'a, ()> {
+            self.0.effects.borrow_mut().push(effect.clone());
             if matches!(effect, AuthEffect::SaveLocalCopy { .. })
                 && let Some(next) = self.0.on_save_local_copy_snapshot.borrow_mut().take()
             {
@@ -1058,6 +1124,56 @@ mod tests {
                 assert!(view.cloud.background_read && view.cloud_runtime.is_none());
             });
             harness
+        }
+
+        /// A Web Desktop shell whose vault holds `record` and whose browser cookie names
+        /// `cookie`. The first session check waits while `held` is `true`.
+        fn web(record: Option<AccountCredentials>, cookie: Option<&str>, held: bool) -> Self {
+            let fake = Fake::default();
+            *fake.credentials.borrow_mut() = record;
+            *fake.cookie.borrow_mut() = cookie.map(|user| AccountScope {
+                origin: origin(),
+                user_id: user.into(),
+            });
+            fake.session_held.borrow_mut().0 = held;
+            Self::web_with(Rc::new(fake))
+        }
+
+        fn web_with(fake: Rc<Fake>) -> Self {
+            let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-09");
+            let (platform, app, handle, window) = open_test_shell(state, 1280, 800);
+            let harness = Self {
+                fake: fake.clone(),
+                platform,
+                app,
+                handle,
+                _window: window,
+            };
+            harness.shell(|view, cx| {
+                let ports = Ports(fake);
+                view.attach_cloud(
+                    DesktopCloud::new(
+                        PlatformKind::Web,
+                        origin(),
+                        Box::new(ports.clone()),
+                        Box::new(ports.clone()),
+                        Box::new(ports),
+                    ),
+                    cx,
+                );
+            });
+            harness.platform.run_until_parked();
+            harness
+        }
+
+        fn release_session_check(&self) {
+            let waker = {
+                let mut held = self.fake.session_held.borrow_mut();
+                held.0 = false;
+                held.1.take()
+            };
+            waker.expect("held session check").wake();
+            self.platform.run_until_parked();
         }
 
         fn shell<T>(
@@ -1263,7 +1379,7 @@ mod tests {
         assert!(harness.fake.credentials.borrow().is_some());
         harness.shell(|view, _| {
             assert_eq!(view.cloud.access(&scope()), AccountAccess::ReauthRequired);
-            assert!(!view.cloud.pending_revoke_all_cleanup.contains_key(&scope()));
+            assert!(!view.cloud.pending_local_cleanup.contains_key(&scope()));
             assert!(!view.cloud.web_sign_out_committed);
             let msg = view.cloud.error.as_deref().unwrap_or("");
             assert!(
@@ -1328,7 +1444,7 @@ mod tests {
         assert!(harness.fake.credentials.borrow().is_some());
         harness.shell(|view, _| {
             assert_eq!(view.cloud.access(&scope()), AccountAccess::ReauthRequired);
-            assert!(view.cloud.pending_revoke_all_cleanup.contains_key(&scope()));
+            assert!(view.cloud.pending_local_cleanup.contains_key(&scope()));
             assert!(view.cloud.error.is_some());
             assert!(
                 view.cloud.account_security[&scope()]
@@ -1337,7 +1453,7 @@ mod tests {
             );
         });
 
-        // Retrying triggers retry_revoke_all_local_cleanup with 0 extra remote RPCs.
+        // Retrying triggers retry_local_cleanup with 0 extra remote RPCs.
         harness.fake.fail_vault_remove.set(false);
         harness.shell(|view, cx| {
             let epoch = view.cloud.session_epochs.get(&scope()).copied();
@@ -1348,7 +1464,7 @@ mod tests {
         assert!(harness.fake.credentials.borrow().is_none());
         harness.shell(|view, _| {
             assert_eq!(view.cloud.access(&scope()), AccountAccess::SignedOut);
-            assert!(!view.cloud.pending_revoke_all_cleanup.contains_key(&scope()));
+            assert!(!view.cloud.pending_local_cleanup.contains_key(&scope()));
         });
     }
 
@@ -1420,6 +1536,271 @@ mod tests {
         harness.end_read();
         harness.shell(|view, _| {
             assert!(view.cloud.pending_cancel_sign_out.is_empty());
+        });
+    }
+
+    fn cookie_record(user: &str, session_expired: bool) -> AccountCredentials {
+        AccountCredentials {
+            scope: AccountScope {
+                origin: origin(),
+                user_id: user.into(),
+            },
+            generation: 4,
+            session_epoch: 7,
+            session: session(""),
+            credential: StoredCredential::Cookie,
+            session_expired,
+            pending_refresh: None,
+        }
+    }
+
+    #[test]
+    fn web_session_checks_during_the_start_share_one_request_and_heal_the_expired_record() {
+        let harness = Harness::web(Some(cookie_record("lin", true)), Some("lin"), true);
+        harness.shell(|view, cx| {
+            assert!(view.cloud.busy && view.cloud_runtime.is_none());
+            // The network and the page come back, and a replica answers 401, while the check of
+            // the start is still out.
+            view.web_cloud_online(cx);
+            view.web_cloud_online(cx);
+            view.cloud_remote_error(scope(), Some("ws".into()), RemoteError::SessionExpired, cx);
+            // The 401 waits for the check instead of ending the session.
+            assert!(view.cloud.retry_web_catalog && view.cloud.pending_errors.is_empty());
+            assert_ne!(view.cloud.access(&scope()), AccountAccess::ReauthRequired);
+        });
+        harness.release_session_check();
+        assert_eq!(harness.fake.session_checks.get(), 1);
+        harness.shell(|view, _| {
+            assert_eq!(view.cloud.access(&scope()), AccountAccess::Active);
+            assert!(!view.cloud.retry_web_catalog && !view.cloud.busy);
+            assert!(view.cloud.pending_errors.is_empty());
+        });
+        let record = harness.fake.credentials.borrow().clone().expect("record");
+        assert!(!record.session_expired);
+        assert_eq!((record.session_epoch, record.generation), (7, 5));
+        assert_eq!(
+            harness.fake.effects.borrow().as_slice(),
+            [AuthEffect::ResumeSync {
+                scope: scope(),
+                access_token: None,
+            }]
+        );
+
+        // A live session stays as it is: no write and no new sign-in. The answer resumes the
+        // replicas that a 401 paused.
+        harness.shell(|view, cx| view.web_cloud_online(cx));
+        harness.platform.run_until_parked();
+        assert_eq!(harness.fake.session_checks.get(), 2);
+        let record = harness.fake.credentials.borrow().clone().expect("record");
+        assert_eq!((record.session_epoch, record.generation), (7, 5));
+        assert_eq!(harness.fake.effects.borrow().len(), 2);
+    }
+
+    #[test]
+    fn web_session_401_within_a_minute_of_an_answer_ends_the_session_without_a_new_check() {
+        let harness = Harness::web(Some(cookie_record("lin", false)), Some("lin"), false);
+        assert_eq!(harness.fake.session_checks.get(), 1);
+        harness.shell(|view, cx| {
+            assert_eq!(view.cloud.access(&scope()), AccountAccess::Active);
+            view.cloud_remote_error(scope(), None, RemoteError::SessionExpired, cx);
+        });
+        harness.platform.run_until_parked();
+        assert_eq!(harness.fake.session_checks.get(), 1);
+        harness.shell(|view, _| {
+            assert_eq!(view.cloud.access(&scope()), AccountAccess::ReauthRequired);
+        });
+
+        // Network failures, rate limits, and server errors keep the account as it is.
+        for answer in [
+            RemoteError::TransientNetwork,
+            RemoteError::RateLimited {
+                retry_after_ms: None,
+            },
+            RemoteError::Protocol("503".into()),
+        ] {
+            let harness = Harness::web(Some(cookie_record("lin", false)), Some("lin"), false);
+            harness
+                .fake
+                .session_answers
+                .borrow_mut()
+                .push_back(Err(answer.clone()));
+            harness.shell(|view, cx| view.web_cloud_online(cx));
+            harness.platform.run_until_parked();
+            harness.shell(|view, _| {
+                assert_eq!(
+                    view.cloud.access(&scope()),
+                    AccountAccess::Active,
+                    "{answer:?}"
+                );
+            });
+            assert!(
+                harness
+                    .fake
+                    .effects
+                    .borrow()
+                    .iter()
+                    .all(|effect| { !matches!(effect, AuthEffect::StopSync { .. }) })
+            );
+        }
+    }
+
+    #[test]
+    fn an_offline_sign_out_never_comes_back_through_the_cookie() {
+        let harness = Harness::web(Some(cookie_record("lin", false)), Some("lin"), false);
+        *harness.fake.sign_out_error.borrow_mut() = Some(RemoteError::TransientNetwork);
+        harness.shell(|view, cx| view.sign_out_cloud(scope(), None, cx));
+        harness.platform.run_until_parked();
+        let checks = harness.fake.session_checks.get();
+        harness.shell(|view, cx| {
+            assert_eq!(view.cloud.access(&scope()), AccountAccess::SignedOut);
+            view.web_cloud_online(cx);
+        });
+        harness.platform.run_until_parked();
+        harness.shell(|view, _| {
+            assert_eq!(view.cloud.access(&scope()), AccountAccess::SignedOut);
+        });
+        assert_eq!(harness.fake.session_checks.get(), checks);
+        assert!(harness.fake.signed_out.borrow().contains(&scope()));
+
+        // A cold start with the cookie still in the browser stays signed out.
+        let fake = Fake::default();
+        *fake.cookie.borrow_mut() = Some(scope());
+        fake.signed_out.borrow_mut().insert(scope());
+        let restarted = Harness::web_with(Rc::new(fake));
+        restarted.shell(|view, cx| view.web_cloud_online(cx));
+        restarted.platform.run_until_parked();
+        assert_eq!(restarted.fake.session_checks.get(), 0);
+        restarted.shell(|view, _| {
+            assert_eq!(view.cloud.access(&scope()), AccountAccess::SignedOut);
+        });
+    }
+
+    fn user(id: &str) -> AccountScope {
+        AccountScope {
+            origin: origin(),
+            user_id: id.into(),
+        }
+    }
+
+    fn resumed(fake: &Fake, scope: &AccountScope) -> usize {
+        let effects = fake.effects.borrow();
+        let resume = |effect: &&AuthEffect| matches!(effect, AuthEffect::ResumeSync { scope: s, .. } if s == scope);
+        effects.iter().filter(resume).count()
+    }
+
+    #[test]
+    fn a_cookie_of_another_account_never_starts_the_old_account_and_shows_the_new_one() {
+        let (alice, bob) = (user("alice"), user("bob"));
+        // At the start the cookie already names bob: alice never syncs.
+        let harness = Harness::web(Some(cookie_record("alice", false)), Some("bob"), false);
+        assert_eq!(harness.fake.session_checks.get(), 1);
+        assert_eq!(
+            (resumed(&harness.fake, &alice), resumed(&harness.fake, &bob)),
+            (0, 1)
+        );
+        harness.shell(|view, _| {
+            assert_eq!(view.cloud.access(&alice), AccountAccess::ReauthRequired);
+            assert_eq!(view.cloud.access(&bob), AccountAccess::Active);
+            assert_eq!(view.cloud.active_scope, Some(bob.clone()));
+        });
+
+        // Another tab switches the cookie to bob while alice syncs.
+        let harness = Harness::web(Some(cookie_record("alice", false)), Some("alice"), false);
+        harness.shell(|view, _| assert_eq!(view.cloud.active_scope, Some(alice.clone())));
+        *harness.fake.cookie.borrow_mut() = Some(bob.clone());
+        harness.shell(|view, cx| view.web_cloud_online(cx));
+        harness.platform.run_until_parked();
+        harness.shell(|view, _| {
+            assert_eq!(view.cloud.access(&alice), AccountAccess::ReauthRequired);
+            assert_eq!(view.cloud.access(&bob), AccountAccess::Active);
+            assert_eq!(view.cloud.active_scope, Some(bob.clone()));
+        });
+        let effects = harness.fake.effects.borrow().clone();
+        let stop = effects.iter().position(
+            |effect| matches!(effect, AuthEffect::StopSync { scope: s, .. } if *s == alice),
+        );
+        let resume = effects.iter().position(
+            |effect| matches!(effect, AuthEffect::ResumeSync { scope: s, .. } if *s == bob),
+        );
+        assert!(stop.expect("stop of alice") < resume.expect("resume of bob"));
+        // A late 401 of the old account never changes the new one.
+        harness.shell(|view, cx| {
+            view.cloud_remote_error(alice.clone(), None, RemoteError::SessionExpired, cx);
+        });
+        harness.platform.run_until_parked();
+        harness.shell(|view, _| assert_eq!(view.cloud.access(&bob), AccountAccess::Active));
+    }
+
+    #[test]
+    fn a_401_of_a_live_session_resumes_sync_once_and_then_ends_the_session() {
+        let harness = Harness::web(Some(cookie_record("lin", false)), Some("lin"), false);
+        let resumes = resumed(&harness.fake, &scope());
+        // A minute after the check of the start, a refused replica asks the session endpoint.
+        harness
+            .platform
+            .advance_clock(std::time::Duration::from_secs(61));
+        harness.shell(|view, cx| {
+            view.cloud_remote_error(scope(), Some("ws".into()), RemoteError::SessionExpired, cx);
+        });
+        harness.platform.run_until_parked();
+        assert_eq!(harness.fake.session_checks.get(), 2);
+        assert_eq!(resumed(&harness.fake, &scope()), resumes + 1);
+        harness.shell(|view, _| {
+            assert_eq!(view.cloud.access(&scope()), AccountAccess::Active);
+        });
+        // The replica is refused again right after: the session ends without another check.
+        harness.shell(|view, cx| {
+            view.cloud_remote_error(scope(), Some("ws".into()), RemoteError::SessionExpired, cx);
+        });
+        harness.platform.run_until_parked();
+        assert_eq!(harness.fake.session_checks.get(), 2);
+        harness.shell(|view, _| {
+            assert_eq!(view.cloud.access(&scope()), AccountAccess::ReauthRequired);
+        });
+    }
+
+    #[test]
+    fn a_sign_out_in_another_tab_stops_this_tab_at_its_next_check() {
+        let harness = Harness::web(Some(cookie_record("lin", false)), Some("lin"), false);
+        // The other tab signed out offline: the record is gone and the mark is set.
+        *harness.fake.credentials.borrow_mut() = None;
+        harness.fake.signed_out.borrow_mut().insert(scope());
+        harness.shell(|view, cx| view.web_cloud_online(cx));
+        harness.platform.run_until_parked();
+        assert_eq!(harness.fake.session_checks.get(), 1);
+        harness.shell(|view, _| {
+            assert_eq!(view.cloud.access(&scope()), AccountAccess::SignedOut);
+        });
+        assert!(harness.fake.effects.borrow().iter().any(|effect| {
+            matches!(effect, AuthEffect::StopSync { scope: s, .. } if *s == scope())
+        }));
+    }
+
+    #[test]
+    fn a_late_answer_for_another_account_never_expires_a_new_sign_in_of_another_tab() {
+        let harness = Harness::web(Some(cookie_record("lin", false)), Some("lin"), false);
+        let stops = |fake: &Fake| {
+            let effects = fake.effects.borrow();
+            let stop = |effect: &&AuthEffect| matches!(effect, AuthEffect::StopSync { scope: s, .. } if *s == scope());
+            effects.iter().filter(stop).count()
+        };
+        let before = stops(&harness.fake);
+        // The check of lin is out when another tab signs lin in again, and then it answers for
+        // the account that the cookie held when the request left.
+        let fresh = AccountCredentials {
+            generation: 1,
+            session_epoch: 8,
+            session: session("s-new"),
+            ..cookie_record("lin", false)
+        };
+        *harness.fake.sign_in_during_check.borrow_mut() = Some(fresh.clone());
+        (harness.fake.session_answers.borrow_mut()).push_back(Ok("bob".into()));
+        harness.shell(|view, cx| view.web_cloud_online(cx));
+        harness.platform.run_until_parked();
+        assert_eq!(harness.fake.credentials.borrow().as_ref(), Some(&fresh));
+        assert_eq!(stops(&harness.fake), before);
+        harness.shell(|view, _| {
+            assert_eq!(view.cloud.access(&scope()), AccountAccess::Active);
         });
     }
 }

@@ -91,14 +91,30 @@ pub(super) struct AccountState {
     pub(super) session_epoch: Option<u64>,
     pub(super) sign_out_after_sync: Option<SignOutMode>,
     pub(super) sign_out_after_local_copy: Option<SignOutMode>,
-    /// Epoch whose remote revoke succeeded while local vault cleanup is still pending.
-    pub(super) revoke_all_local_cleanup_epoch: Option<u64>,
-    /// Whether the pending local vault cleanup must still emit `AuthEffect::DiscardUnsynced`.
-    pub(super) revoke_all_local_cleanup_discard: bool,
+    /// A revoke that the server confirmed while the local vault cleanup still waits.
+    pub(super) pending_local_cleanup: Option<PendingLocalCleanup>,
+}
+
+/// The sessions that a revoke ends on the server. The order is `CurrentDevice < AllDevices`:
+/// a confirmed revoke covers every scope that is not greater than its own.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum RevokeScope {
+    CurrentDevice,
+    AllDevices,
+}
+
+/// A revoke that the server confirmed for the sign-in `epoch` while the local vault cleanup
+/// still waits. A retry of the same or a narrower scope sends no request again.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PendingLocalCleanup {
+    pub epoch: u64,
+    pub scope: RevokeScope,
+    /// The cleanup must still emit [`AuthEffect::DiscardUnsynced`].
+    pub discard_unsynced: bool,
 }
 
 impl AccountState {
-    fn new(
+    pub(super) fn new(
         access: AccountAccess,
         generation: Option<u64>,
         access_token: Option<String>,
@@ -113,8 +129,7 @@ impl AccountState {
             session_epoch,
             sign_out_after_sync: None,
             sign_out_after_local_copy: None,
-            revoke_all_local_cleanup_epoch: None,
-            revoke_all_local_cleanup_discard: false,
+            pending_local_cleanup: None,
         }
     }
 }
@@ -123,7 +138,7 @@ impl AccountState {
 #[derive(Debug, Default)]
 pub struct AuthCoordinator {
     pub(super) accounts: BTreeMap<AccountScope, AccountState>,
-    sealed: BTreeSet<(AccountScope, Option<String>)>,
+    pub(super) sealed: BTreeSet<(AccountScope, Option<String>)>,
 }
 
 impl AuthCoordinator {
@@ -168,6 +183,10 @@ impl AuthCoordinator {
     ) -> Result<Vec<AuthEffect>, AuthError> {
         let mut effects = Vec::new();
         for scope in vault.accounts().await? {
+            // A record that a failed cleanup left behind after a sign-out stays signed out.
+            if matches!(vault.signed_out(&scope).await, Ok(true)) {
+                continue;
+            }
             let state = match vault.load(&scope).await {
                 Ok(record) if record.session_expired => AccountState::new(
                     AccountAccess::ReauthRequired,
@@ -209,16 +228,31 @@ impl AuthCoordinator {
         vault: &mut dyn CredentialVault,
         grant: SessionGrant,
     ) -> Result<Vec<AuthEffect>, AuthError> {
+        let current = match vault.load(&grant.scope).await {
+            Ok(record) => Some(record),
+            Err(VaultError::NotFound | VaultError::Revoked) => None,
+            Err(err) => return Err(err.into()),
+        };
+        self.store_sign_in(vault, grant, current.as_ref()).await
+    }
+
+    /// Store `grant` over `current`, the record that the caller read last. A record that
+    /// another process wrote since then fails with [`VaultError::GenerationConflict`].
+    pub(super) async fn store_sign_in(
+        &mut self,
+        vault: &mut dyn CredentialVault,
+        grant: SessionGrant,
+        current: Option<&AccountCredentials>,
+    ) -> Result<Vec<AuthEffect>, AuthError> {
         let scope = grant.scope.clone();
-        let (expected, session_epoch) = match vault.load(&scope).await {
-            Ok(record) => (
+        let (expected, session_epoch) = match current {
+            Some(record) => (
                 Some(record.generation),
                 record.session_epoch.saturating_add(1),
             ),
             // A random first epoch keeps a sign-in after a removed record from reusing the
             // epoch, and with it an attempt, of the session before.
-            Err(VaultError::NotFound | VaultError::Revoked) => (None, new_session_epoch()?),
-            Err(err) => return Err(err.into()),
+            None => (None, new_session_epoch()?),
         };
         let generation = expected.map_or(1, |g| g.saturating_add(1));
         let credential = grant.credentials.into();
@@ -234,6 +268,8 @@ impl AuthCoordinator {
         let access_token = record.credential.access_token().map(str::to_string);
         let session_id = Some(record.session.id.clone());
         vault.compare_and_swap(expected, record).await?;
+        // The stored sign-in wins: a mark that cannot be cleared only skips later cookie checks.
+        let _ = vault.set_signed_out(&scope, false).await;
         self.accounts.insert(
             scope.clone(),
             AccountState::new(
@@ -1249,7 +1285,7 @@ mod tests {
         assert_eq!(auth.access(&alice), AccountAccess::ReauthRequired);
         assert_eq!(auth.access_token(&alice), None);
         assert!(vault.records.contains_key(&alice));
-        assert!(!auth.has_pending_revoke_all_cleanup(&alice));
+        assert_eq!(auth.pending_local_cleanup(&alice), None);
     }
 
     #[test]
@@ -1321,43 +1357,9 @@ mod tests {
 
     #[test]
     fn revoke_all_vault_cleanup_failure_seals_old_epoch_and_never_clears_new_sign_in() {
-        struct FailRemoveOnceVault {
-            inner: MemoryVault,
-            fail_remove: bool,
-        }
-        impl CredentialVault for FailRemoveOnceVault {
-            fn accounts(&mut self) -> VaultFuture<'_, Vec<AccountScope>> {
-                self.inner.accounts()
-            }
-            fn load<'a>(
-                &'a mut self,
-                scope: &'a AccountScope,
-            ) -> VaultFuture<'a, AccountCredentials> {
-                self.inner.load(scope)
-            }
-            fn compare_and_swap(
-                &mut self,
-                expected_generation: Option<u64>,
-                next: AccountCredentials,
-            ) -> VaultFuture<'_, ()> {
-                self.inner.compare_and_swap(expected_generation, next)
-            }
-            fn remove<'a>(
-                &'a mut self,
-                scope: &'a AccountScope,
-                expected_generation: u64,
-            ) -> VaultFuture<'a, ()> {
-                if self.fail_remove {
-                    self.fail_remove = false;
-                    return Box::pin(async { Err(VaultError::TemporarilyUnavailable) });
-                }
-                self.inner.remove(scope, expected_generation)
-            }
-        }
-
         let alice = scope("alice");
         let mut auth = AuthCoordinator::new();
-        let mut vault = FailRemoveOnceVault {
+        let mut vault = FailingCleanupVault {
             inner: MemoryVault::default(),
             fail_remove: true,
         };
@@ -1382,15 +1384,15 @@ mod tests {
         assert_eq!(port.revoke_all_calls, 1);
         assert_eq!(auth.access(&alice), AccountAccess::ReauthRequired);
         assert_eq!(auth.access_token(&alice), None);
-        assert!(auth.has_pending_revoke_all_cleanup(&alice));
         assert_eq!(
-            auth.pending_revoke_all_cleanup_epoch(&alice),
+            auth.pending_local_cleanup(&alice)
+                .map(|pending| pending.epoch),
             Some(old_epoch)
         );
 
         // Retrying local cleanup for old_epoch removes old vault record with zero extra RPCs
         // and still emits DiscardUnsynced + StopSync.
-        let retried = block_on(auth.retry_revoke_all_local_cleanup(&mut vault, &alice, old_epoch));
+        let retried = block_on(auth.retry_local_cleanup(&mut vault, &alice, old_epoch));
         assert_eq!(
             retried,
             Ok(Some(SignOutProgress::SignedOut {
@@ -1410,7 +1412,7 @@ mod tests {
 
         // Re-entrant revoke_all_sessions retry also preserves DiscardUnsynced with 0 extra RPCs.
         let mut auth_re = AuthCoordinator::new();
-        let mut vault_re = FailRemoveOnceVault {
+        let mut vault_re = FailingCleanupVault {
             inner: MemoryVault::default(),
             fail_remove: true,
         };
@@ -1448,7 +1450,7 @@ mod tests {
 
         // Case B: a new sign-in happens before late retry of old_epoch -> new login stays intact.
         let mut auth = AuthCoordinator::new();
-        let mut vault = FailRemoveOnceVault {
+        let mut vault = FailingCleanupVault {
             inner: MemoryVault::default(),
             fail_remove: true,
         };
@@ -1463,11 +1465,518 @@ mod tests {
         block_on(auth.complete_sign_in(&mut vault, grant("alice", "s-2", "a-2", "r-2"))).unwrap();
         let new_epoch = auth.session_epoch(&alice).unwrap();
         assert_ne!(old_epoch, new_epoch);
-        let stale_retry =
-            block_on(auth.retry_revoke_all_local_cleanup(&mut vault, &alice, old_epoch));
+        let stale_retry = block_on(auth.retry_local_cleanup(&mut vault, &alice, old_epoch));
         assert_eq!(stale_retry, Ok(None));
         assert_eq!(auth.access(&alice), AccountAccess::Active);
         assert_eq!(auth.access_token(&alice), Some("a-2"));
         assert_eq!(vault.inner.records[&alice].session.id, "s-2");
+    }
+
+    /// A vault whose next record removal fails while `fail_remove` is set.
+    struct FailingCleanupVault {
+        inner: MemoryVault,
+        fail_remove: bool,
+    }
+
+    impl CredentialVault for FailingCleanupVault {
+        fn accounts(&mut self) -> VaultFuture<'_, Vec<AccountScope>> {
+            self.inner.accounts()
+        }
+        fn load<'a>(&'a mut self, scope: &'a AccountScope) -> VaultFuture<'a, AccountCredentials> {
+            self.inner.load(scope)
+        }
+        fn compare_and_swap(
+            &mut self,
+            expected_generation: Option<u64>,
+            next: AccountCredentials,
+        ) -> VaultFuture<'_, ()> {
+            self.inner.compare_and_swap(expected_generation, next)
+        }
+        fn remove<'a>(
+            &'a mut self,
+            scope: &'a AccountScope,
+            expected_generation: u64,
+        ) -> VaultFuture<'a, ()> {
+            if self.fail_remove {
+                self.fail_remove = false;
+                return Box::pin(async { Err(VaultError::TemporarilyUnavailable) });
+            }
+            self.inner.remove(scope, expected_generation)
+        }
+        fn signed_out<'a>(&'a mut self, scope: &'a AccountScope) -> VaultFuture<'a, bool> {
+            self.inner.signed_out(scope)
+        }
+        fn set_signed_out<'a>(
+            &'a mut self,
+            scope: &'a AccountScope,
+            signed_out: bool,
+        ) -> VaultFuture<'a, ()> {
+            self.inner.set_signed_out(scope, signed_out)
+        }
+    }
+
+    #[test]
+    fn a_confirmed_device_revoke_never_stands_in_for_a_revoke_of_all_devices() {
+        let alice = scope("alice");
+        let failed_device_revoke = || {
+            let mut auth = AuthCoordinator::new();
+            let mut vault = FailingCleanupVault {
+                inner: MemoryVault::default(),
+                fail_remove: true,
+            };
+            block_on(auth.complete_sign_in(&mut vault, grant("alice", "s-1", "a-1", "r-1")))
+                .unwrap();
+            let mut port = ScriptedSessionPort::default();
+            let failed =
+                block_on(auth.revoke_current_session(&mut vault, &mut port, &alice, 0, None));
+            assert_eq!(
+                failed,
+                Err(AuthError::Vault(VaultError::TemporarilyUnavailable))
+            );
+            let pending = auth.pending_local_cleanup(&alice).unwrap();
+            assert_eq!(pending.scope, RevokeScope::CurrentDevice);
+            assert_eq!(port.sign_outs, vec!["s-1".to_string()]);
+            (auth, vault, port)
+        };
+
+        // The same scope finishes the cleanup without a request.
+        let (mut auth, mut vault, mut port) = failed_device_revoke();
+        let retried = block_on(auth.revoke_current_session(&mut vault, &mut port, &alice, 0, None));
+        assert!(matches!(retried, Ok(SignOutProgress::SignedOut { .. })));
+        assert_eq!(port.sign_outs.len(), 1);
+        assert_eq!(port.revoke_all_calls, 0);
+        assert!(!vault.inner.records.contains_key(&alice));
+
+        // A revoke of all devices asks the server. Without its confirmation the other devices
+        // may still be signed in, so the call never reports a sign-out.
+        let (mut auth, mut vault, mut port) = failed_device_revoke();
+        port.revoke_all_results
+            .push_back(Err(RemoteError::SessionExpired));
+        let all = block_on(auth.revoke_all_sessions(&mut vault, &mut port, &alice, 0, None));
+        assert_eq!(all, Err(AuthError::Remote(RemoteError::SessionExpired)));
+        assert_eq!(port.revoke_all_calls, 1);
+        assert_eq!(auth.access(&alice), AccountAccess::ReauthRequired);
+        assert!(vault.inner.records.contains_key(&alice));
+        assert_eq!(
+            auth.pending_local_cleanup(&alice)
+                .map(|pending| pending.scope),
+            Some(RevokeScope::CurrentDevice)
+        );
+
+        // A confirmed revoke of all devices widens the scope, and a later device revoke sends
+        // nothing.
+        let (mut auth, mut vault, mut port) = failed_device_revoke();
+        vault.fail_remove = true;
+        port.revoke_all_results.push_back(Ok(()));
+        let all = block_on(auth.revoke_all_sessions(&mut vault, &mut port, &alice, 0, None));
+        assert_eq!(
+            all,
+            Err(AuthError::Vault(VaultError::TemporarilyUnavailable))
+        );
+        assert_eq!(
+            auth.pending_local_cleanup(&alice)
+                .map(|pending| pending.scope),
+            Some(RevokeScope::AllDevices)
+        );
+        let device = block_on(auth.revoke_current_session(&mut vault, &mut port, &alice, 0, None));
+        assert!(matches!(device, Ok(SignOutProgress::SignedOut { .. })));
+        assert_eq!((port.sign_outs.len(), port.revoke_all_calls), (1, 1));
+        // The server ended every session, so the mark goes with the record.
+        assert!(!vault.inner.signed_out.contains(&alice));
+    }
+
+    fn cookie_grant(user: &str) -> SessionGrant {
+        SessionGrant {
+            credentials: crate::remote::SessionCredentials::Cookie,
+            ..grant(user, "", "", "")
+        }
+    }
+
+    fn cookie_signed_in(users: &[&str]) -> (AuthCoordinator, MemoryVault) {
+        let mut auth = AuthCoordinator::new();
+        let mut vault = MemoryVault::default();
+        for user in users {
+            block_on(auth.complete_sign_in(&mut vault, cookie_grant(user))).unwrap();
+        }
+        (auth, vault)
+    }
+
+    fn check(
+        auth: &mut AuthCoordinator,
+        vault: &mut dyn CredentialVault,
+        answer: Option<Result<SessionGrant, RemoteError>>,
+        user: &str,
+    ) -> (Result<Vec<AuthEffect>, AuthError>, usize) {
+        let mut port = ScriptedSessionPort::default();
+        port.refresh_results.extend(answer);
+        let result = block_on(auth.revalidate_cookie_session(vault, &mut port, &scope(user)));
+        let sent = port.refresh_calls.len();
+        if let Ok(check) = &result {
+            // Only a request that the server answered counts as an answer.
+            assert!(!check.answered || sent == 1, "{user}");
+        }
+        (result.map(|check| check.effects), sent)
+    }
+
+    #[test]
+    fn a_cookie_check_keeps_a_live_session_and_heals_an_expired_one_across_restarts() {
+        let alice = scope("alice");
+        let (mut auth, mut vault) = cookie_signed_in(&["alice"]);
+        let (generation, epoch, writes) = (
+            auth.generation(&alice),
+            auth.session_epoch(&alice),
+            vault.writes,
+        );
+        // The page came back after an hour, then the network came back.
+        for _trigger in ["visible", "online"] {
+            let (result, sent) = check(
+                &mut auth,
+                &mut vault,
+                Some(Ok(cookie_grant("alice"))),
+                "alice",
+            );
+            assert_eq!((result, sent), (Ok(Vec::new()), 1));
+            assert_eq!(auth.generation(&alice), generation);
+            assert_eq!(auth.session_epoch(&alice), epoch);
+            assert_eq!(vault.writes, writes);
+        }
+
+        // A stored expiry restores as re-authentication and heals with the same sign-in.
+        vault.records.get_mut(&alice).unwrap().session_expired = true;
+        let mut restarted = AuthCoordinator::new();
+        assert!(block_on(restarted.restore(&mut vault)).unwrap().is_empty());
+        assert_eq!(restarted.access(&alice), AccountAccess::ReauthRequired);
+        let (result, sent) = check(
+            &mut restarted,
+            &mut vault,
+            Some(Ok(cookie_grant("alice"))),
+            "alice",
+        );
+        let resume = AuthEffect::ResumeSync {
+            scope: alice.clone(),
+            access_token: None,
+        };
+        assert_eq!((result, sent), (Ok(vec![resume.clone()]), 1));
+        assert_eq!(restarted.access(&alice), AccountAccess::Active);
+        assert!(!vault.records[&alice].session_expired);
+        assert_eq!(vault.records[&alice].session_epoch, epoch.unwrap());
+        let mut again = AuthCoordinator::new();
+        assert_eq!(block_on(again.restore(&mut vault)).unwrap(), vec![resume]);
+        assert_eq!(again.access(&alice), AccountAccess::Active);
+    }
+
+    #[test]
+    fn only_an_answer_without_the_user_expires_a_cookie_session() {
+        let alice = scope("alice");
+        let stop = AuthEffect::StopSync {
+            scope: alice.clone(),
+            workspace_id: None,
+        };
+        for (answer, result, access) in [
+            (
+                RemoteError::TransientNetwork,
+                Err(AuthError::Remote(RemoteError::TransientNetwork)),
+                AccountAccess::Active,
+            ),
+            (
+                RemoteError::RateLimited {
+                    retry_after_ms: None,
+                },
+                Err(AuthError::Remote(RemoteError::RateLimited {
+                    retry_after_ms: None,
+                })),
+                AccountAccess::Active,
+            ),
+            (
+                RemoteError::Protocol("502".into()),
+                Err(AuthError::Remote(RemoteError::Protocol("502".into()))),
+                AccountAccess::Active,
+            ),
+            (
+                RemoteError::SessionExpired,
+                Ok(vec![stop.clone()]),
+                AccountAccess::ReauthRequired,
+            ),
+        ] {
+            let (mut auth, mut vault) = cookie_signed_in(&["alice"]);
+            let epoch = auth.session_epoch(&alice);
+            let (got, _) = check(&mut auth, &mut vault, Some(Err(answer.clone())), "alice");
+            assert_eq!(got, result, "{answer:?}");
+            assert_eq!(auth.access(&alice), access, "{answer:?}");
+            let record = &vault.records[&alice];
+            assert_eq!(record.session_expired, access != AccountAccess::Active);
+            assert_eq!(auth.session_epoch(&alice), epoch, "{answer:?}");
+        }
+
+        // Without a record the first check of an anonymous page stays signed out.
+        let mut auth = AuthCoordinator::new();
+        let mut vault = MemoryVault::default();
+        let (got, sent) = check(
+            &mut auth,
+            &mut vault,
+            Some(Err(RemoteError::SessionExpired)),
+            "alice",
+        );
+        assert_eq!((got, sent), (Ok(Vec::new()), 1));
+        assert_eq!(auth.access(&alice), AccountAccess::SignedOut);
+        assert!(vault.records.is_empty());
+    }
+
+    /// A vault where another tab signs the account out while the session check is out.
+    struct SignOutDuringCheck {
+        inner: MemoryVault,
+        checks: usize,
+    }
+
+    impl CredentialVault for SignOutDuringCheck {
+        fn accounts(&mut self) -> VaultFuture<'_, Vec<AccountScope>> {
+            self.inner.accounts()
+        }
+        fn load<'a>(&'a mut self, scope: &'a AccountScope) -> VaultFuture<'a, AccountCredentials> {
+            self.inner.load(scope)
+        }
+        fn compare_and_swap(
+            &mut self,
+            expected_generation: Option<u64>,
+            next: AccountCredentials,
+        ) -> VaultFuture<'_, ()> {
+            self.inner.compare_and_swap(expected_generation, next)
+        }
+        fn remove<'a>(
+            &'a mut self,
+            scope: &'a AccountScope,
+            generation: u64,
+        ) -> VaultFuture<'a, ()> {
+            self.inner.remove(scope, generation)
+        }
+        fn signed_out<'a>(&'a mut self, scope: &'a AccountScope) -> VaultFuture<'a, bool> {
+            self.checks += 1;
+            if self.checks == 2 {
+                self.inner.signed_out.insert(scope.clone());
+                self.inner.records.remove(scope);
+            }
+            self.inner.signed_out(scope)
+        }
+    }
+
+    #[test]
+    fn a_signed_out_account_never_comes_back_through_its_cookie() {
+        let alice = scope("alice");
+        // Offline: the server never heard the sign-out, so the browser keeps a live cookie.
+        let (mut auth, mut vault) = cookie_signed_in(&["alice"]);
+        let mut port = ScriptedSessionPort {
+            sign_out_error: Some(RemoteError::TransientNetwork),
+            ..Default::default()
+        };
+        let done = block_on(auth.sign_out(&mut vault, &mut port, &alice, 0, None));
+        assert!(matches!(done, Ok(SignOutProgress::SignedOut { .. })));
+        assert!(vault.signed_out.contains(&alice));
+        for _trigger in ["restart", "online", "visible"] {
+            let mut restarted = AuthCoordinator::new();
+            assert!(block_on(restarted.restore(&mut vault)).unwrap().is_empty());
+            let (got, sent) = check(
+                &mut restarted,
+                &mut vault,
+                Some(Ok(cookie_grant("alice"))),
+                "alice",
+            );
+            assert_eq!((got, sent), (Ok(Vec::new()), 0));
+            assert_eq!(restarted.access(&alice), AccountAccess::SignedOut);
+            assert!(vault.records.is_empty());
+        }
+
+        // A sign-out in another tab while the check is out drops its late answer, and the
+        // surviving tab stops sync and leaves the account at once.
+        let (mut auth, inner) = cookie_signed_in(&["alice"]);
+        let mut vault = SignOutDuringCheck { inner, checks: 0 };
+        let (got, sent) = check(
+            &mut auth,
+            &mut vault,
+            Some(Ok(cookie_grant("alice"))),
+            "alice",
+        );
+        let stop = AuthEffect::StopSync {
+            scope: alice.clone(),
+            workspace_id: None,
+        };
+        assert_eq!((got, sent), (Ok(vec![stop]), 1));
+        assert!(vault.inner.records.is_empty());
+        assert_eq!(auth.access(&alice), AccountAccess::SignedOut);
+
+        // A record that a failed cleanup left behind restores as signed out.
+        let (_, mut vault) = cookie_signed_in(&["alice"]);
+        vault.signed_out.insert(alice.clone());
+        let mut restarted = AuthCoordinator::new();
+        assert!(block_on(restarted.restore(&mut vault)).unwrap().is_empty());
+        assert_eq!(restarted.access(&alice), AccountAccess::SignedOut);
+
+        // A sign-out that the server confirmed drops the mark with the record, so a later
+        // sign-in on another page of the origin comes back here.
+        let (mut auth, mut vault) = cookie_signed_in(&["alice"]);
+        let mut port = ScriptedSessionPort::default();
+        block_on(auth.sign_out(&mut vault, &mut port, &alice, 0, None)).unwrap();
+        assert!(vault.records.is_empty() && vault.signed_out.is_empty());
+
+        // Only a new sign-in clears the mark.
+        let mut auth = AuthCoordinator::new();
+        let mut vault = MemoryVault::default();
+        vault.signed_out.insert(alice.clone());
+        block_on(auth.complete_sign_in(&mut vault, cookie_grant("alice"))).unwrap();
+        assert!(vault.signed_out.is_empty());
+        let (got, sent) = check(
+            &mut auth,
+            &mut vault,
+            Some(Ok(cookie_grant("alice"))),
+            "alice",
+        );
+        assert_eq!((got, sent), (Ok(Vec::new()), 1));
+    }
+
+    #[test]
+    fn a_cookie_check_answers_only_for_its_own_account() {
+        let (alice, bob) = (scope("alice"), scope("bob"));
+        let (mut auth, mut vault) = cookie_signed_in(&["alice", "bob"]);
+        let bob_before = (auth.generation(&bob), auth.session_epoch(&bob));
+        // A late answer for A, after the browser switched to B, never touches B.
+        for answer in [Err(RemoteError::SessionExpired), Ok(cookie_grant("alice"))] {
+            check(&mut auth, &mut vault, Some(answer), "alice")
+                .0
+                .unwrap();
+            assert_eq!(auth.access(&bob), AccountAccess::Active);
+            assert_eq!(
+                (auth.generation(&bob), auth.session_epoch(&bob)),
+                bob_before
+            );
+        }
+        assert_eq!(auth.access(&alice), AccountAccess::Active);
+        // An answer for B to a check of A tells that A has no session in this browser.
+        let (got, _) = check(
+            &mut auth,
+            &mut vault,
+            Some(Ok(cookie_grant("bob"))),
+            "alice",
+        );
+        let stop = AuthEffect::StopSync {
+            scope: alice.clone(),
+            workspace_id: None,
+        };
+        assert_eq!(got, Ok(vec![stop]));
+        assert!(vault.records[&alice].session_expired);
+        assert_eq!(auth.access(&bob), AccountAccess::Active);
+
+        // A sealed account sends no check and stays sealed.
+        auth.on_permission_revoked(&alice, None);
+        let (got, sent) = check(
+            &mut auth,
+            &mut vault,
+            Some(Ok(cookie_grant("alice"))),
+            "alice",
+        );
+        assert_eq!((got, sent), (Ok(Vec::new()), 0));
+        assert_eq!(auth.access(&alice), AccountAccess::Sealed);
+
+        // A token credential never takes the cookie path.
+        let (mut auth, mut vault) = signed_in("carol");
+        let (got, sent) = check(
+            &mut auth,
+            &mut vault,
+            Some(Ok(cookie_grant("carol"))),
+            "carol",
+        );
+        assert_eq!((got, sent), (Ok(Vec::new()), 0));
+
+        // A new sign-in in another process during the check drops a late expiry.
+        let (mut auth, inner) = cookie_signed_in(&["alice"]);
+        let mut vault = RacingVault {
+            inner,
+            race: Some(Box::new(|vault: &mut MemoryVault| {
+                block_on(AuthCoordinator::new().complete_sign_in(vault, cookie_grant("alice")))
+                    .unwrap();
+            })),
+            after_race: BTreeMap::new(),
+        };
+        let (got, _) = check(
+            &mut auth,
+            &mut vault,
+            Some(Err(RemoteError::SessionExpired)),
+            "alice",
+        );
+        assert_eq!(got, Ok(Vec::new()));
+        assert!(!vault.inner.records[&alice].session_expired);
+        assert_eq!(auth.access(&alice), AccountAccess::Active);
+    }
+
+    #[test]
+    fn a_late_cookie_answer_never_replaces_a_sign_in_of_another_tab() {
+        let alice = scope("alice");
+        let mut auth = AuthCoordinator::new();
+        let mut vault = RacingVault {
+            inner: MemoryVault::default(),
+            race: Some(Box::new(|vault: &mut MemoryVault| {
+                let grant = SessionGrant {
+                    credentials: crate::remote::SessionCredentials::Cookie,
+                    ..grant("alice", "s-other", "", "")
+                };
+                block_on(AuthCoordinator::new().complete_sign_in(vault, grant)).unwrap();
+            })),
+            after_race: BTreeMap::new(),
+        };
+        // The check of the start found no record, and the other tab signs in before the answer.
+        let (got, sent) = check(
+            &mut auth,
+            &mut vault,
+            Some(Ok(cookie_grant("alice"))),
+            "alice",
+        );
+        assert_eq!((got, sent), (Ok(Vec::new()), 1));
+        let record = &vault.inner.records[&alice];
+        assert_eq!(record, &vault.after_race[&alice]);
+        assert_eq!(record.session.id, "s-other");
+        assert_eq!(auth.access(&alice), AccountAccess::SignedOut);
+    }
+
+    #[test]
+    fn a_late_cleanup_retry_leaves_a_new_sign_in_unmarked() {
+        let alice = scope("alice");
+        let mut auth = AuthCoordinator::new();
+        let mut vault = FailingCleanupVault {
+            inner: MemoryVault::default(),
+            fail_remove: true,
+        };
+        block_on(auth.complete_sign_in(&mut vault, grant("alice", "s-1", "a-1", "r-1"))).unwrap();
+        let old_epoch = auth.session_epoch(&alice).unwrap();
+        let mut port = ScriptedSessionPort::default();
+        port.revoke_all_results.push_back(Ok(()));
+        assert!(
+            block_on(auth.revoke_all_sessions(&mut vault, &mut port, &alice, 0, None)).is_err()
+        );
+        // Another process signs in again before this one retries its cleanup.
+        block_on(
+            AuthCoordinator::new()
+                .complete_sign_in(&mut vault.inner, grant("alice", "s-2", "a-2", "r-2")),
+        )
+        .unwrap();
+        let retried = block_on(auth.retry_local_cleanup(&mut vault, &alice, old_epoch));
+        assert_eq!(retried, Ok(None));
+        assert!(!vault.inner.signed_out.contains(&alice));
+        assert_eq!(vault.inner.records[&alice].session.id, "s-2");
+    }
+
+    #[test]
+    fn a_cookie_of_another_account_expires_the_stored_record() {
+        let alice = scope("alice");
+        let (mut auth, mut vault) = cookie_signed_in(&["alice"]);
+        let epoch = vault.records[&alice].session_epoch;
+        let effects = block_on(auth.expire_cookie_session(&mut vault, &alice)).unwrap();
+        let stop = AuthEffect::StopSync {
+            scope: alice.clone(),
+            workspace_id: None,
+        };
+        assert_eq!(effects, vec![stop]);
+        assert!(vault.records[&alice].session_expired);
+        assert_eq!(vault.records[&alice].session_epoch, epoch);
+        let mut restarted = AuthCoordinator::new();
+        assert!(block_on(restarted.restore(&mut vault)).unwrap().is_empty());
+        assert_eq!(restarted.access(&alice), AccountAccess::ReauthRequired);
     }
 }

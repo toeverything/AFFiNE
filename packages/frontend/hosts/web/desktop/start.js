@@ -1008,7 +1008,10 @@ export async function startDesktop(
         publicUrl,
         origin ?? '',
         publicUrl ? () => leavePublicView(env, wasm) : undefined,
-        callback => env.addEventListener?.('online', callback),
+        callback =>
+          publicUrl
+            ? env.addEventListener?.('online', callback)
+            : watchSessionChecks(env, callback),
         publicUrl ? undefined : transport('same-origin'),
         publicUrl || !origin || typeof env.fetch !== 'function'
           ? undefined
@@ -1081,6 +1084,40 @@ function leavePublicView(env, wasm) {
     }
   }
   env.location.replace(new URL('/desktop/', href).href);
+}
+
+/** Time after which a page that comes back asks the server for its session again. */
+export const SESSION_CHECK_INTERVAL_MS = 60 * 60 * 1000;
+
+/**
+ * Asks for a check of the cookie session when the network comes back, and when the page
+ * becomes visible at least `SESSION_CHECK_INTERVAL_MS` after the last check. The start of the
+ * shell is the first check. A page that is offline asks for nothing.
+ *
+ * @param {{
+ *   addEventListener?: (type: string, listener: () => void) => void,
+ *   document?: { visibilityState?: string, addEventListener?: (type: string, listener: () => void) => void },
+ *   navigator?: { onLine?: boolean },
+ * }} env
+ * @param {() => void} check
+ * @param {() => number} [now]
+ */
+export function watchSessionChecks(env, check, now = Date.now) {
+  let checkedAt = now();
+  const run = () => {
+    if (env.navigator?.onLine === false) return;
+    checkedAt = now();
+    check();
+  };
+  env.addEventListener?.('online', run);
+  env.document?.addEventListener?.('visibilitychange', () => {
+    if (
+      env.document?.visibilityState === 'visible' &&
+      now() - checkedAt >= SESSION_CHECK_INTERVAL_MS
+    ) {
+      run();
+    }
+  });
 }
 
 /** Removes a closed split from the current URL without adding a history entry. */

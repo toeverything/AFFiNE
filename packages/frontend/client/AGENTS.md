@@ -26,10 +26,16 @@ This crate belongs to the client Cargo workspace rooted at `packages/frontend/Ca
   `VaultError::TemporarilyUnavailable` never signs an account out.
 - `AuthCoordinator` refreshes in three durable steps: store the attempt, send it, and swap in the result by generation.
   After a crash or a lost response, a retry sends the same attempt ID with the same old credential.
-  A refresh that the server rejected marks the record `session_expired`. Only a new sign-in clears it.
+  A refresh that the server rejected marks the record `session_expired`. A new sign-in clears it.
+  A cookie credential has one more way out: `revalidate_cookie_session` asks the session endpoint (`GET /api/auth/session`), and an answer for the same `user_id` (the same `AccountScope`) clears the mark of that record with a compare-and-swap. The token credentials of the native hosts keep the first rule.
+  A seal (a deleted account or a revoked permission) lives in the memory of the process until `restore_access` lifts it. A sealed account sends no session check, and no answer lifts the seal.
+  A check of a live session keeps the record, its generation, and `session_epoch`. An answer without the user, or for another user, marks the cookie record that the check read before its request expired. Network failures, rate limits, and server errors keep the account and its local data. `CookieCheck::answered` tells whether the server answered.
+  A browser cookie without a record signs its account in only while the vault still holds no record, so a late answer never replaces the sign-in of another tab. `expire_cookie_session` expires the record of an account that the browser cookie no longer names.
+  A sign-out stores the sign-out mark of its account (`CredentialVault::set_signed_out`) before the request, and a revoke stores it after the server confirmed. A marked account sends no session check, leaves the process at its next check, and does not restore at launch, so a cookie that an offline sign-out left behind never signs it in again. A new sign-in clears the mark, and so does a sign-out or a revoke that the server confirmed and the vault completed.
+  A revoke that the server confirmed while the vault cleanup failed keeps its scope (`PendingLocalCleanup`, `RevokeScope`, where `CurrentDevice < AllDevices`). A retry of the same or a narrower scope sends no request again. A wider revoke asks the server again. `retry_local_cleanup` leaves the record and the mark of a newer sign-in alone.
   A refresh attempt ID is a lowercase version 4 UUID.
   `AuthCoordinator::session_epoch` names the sign-in of an account: a refresh keeps it, and each sign-in changes it.
-- An expired session keeps the workspace writable. Its pending updates resume after the same account signs in again.
+- An expired session keeps the workspace writable. Its pending updates resume after the same account signs in again, or after a cookie session check heals it.
   A sign-out with unsynced changes returns `SignOutGuard::UnsyncedChanges` and waits for one of three choices.
   Saving a local copy keeps the session. The host calls `complete_local_copy_sign_out` once it stored the copy.
   A revoked permission stops sync and seals the data under its own account scope.

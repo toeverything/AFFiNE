@@ -1,4 +1,5 @@
-//! Store cookie session metadata in the browser vault.
+//! Store cookie session metadata in the browser vault, and the sign-out marks of the accounts in
+//! `localStorage`.
 
 use affine_client::{
     auth::{
@@ -42,6 +43,9 @@ pub(crate) struct CookieVault {
     pub vault: WebVault,
     pub origin: CanonicalOrigin,
     pub revision: Option<(AccountScope, u64, JsValue)>,
+    /// The sign-out marks that `localStorage` refused to store (a private window, a full
+    /// quota). They hold for this page only.
+    pub signed_out: std::collections::BTreeSet<AccountScope>,
 }
 
 fn malformed() -> VaultError {
@@ -186,6 +190,24 @@ async fn wait(promise: Result<Promise, JsValue>) -> VaultResult<JsValue> {
         })
 }
 
+/// Call `method` of the page `localStorage` with `args`.
+fn local_storage(method: &str, args: &[JsValue]) -> VaultResult<JsValue> {
+    let unavailable = |_| VaultError::TemporarilyUnavailable;
+    let storage = Reflect::get(&js_sys::global(), &"localStorage".into()).map_err(unavailable)?;
+    let function: js_sys::Function = Reflect::get(&storage, &method.into())
+        .map_err(unavailable)?
+        .dyn_into()
+        .map_err(unavailable)?;
+    function
+        .apply(&storage, &args.iter().collect::<Array>())
+        .map_err(unavailable)
+}
+
+/// The `localStorage` key of the sign-out mark of `scope`. All tabs of the origin share it.
+fn signed_out_key(scope: &AccountScope) -> JsValue {
+    format!("affine:signed-out:{}:{}", scope.origin, scope.user_id).into()
+}
+
 impl CookieVault {
     fn revision_for(&self, scope: &AccountScope, generation: Option<u64>) -> JsValue {
         self.revision
@@ -261,5 +283,32 @@ impl CredentialVault for CookieVault {
             self.revision = None;
             Ok(())
         })
+    }
+
+    fn signed_out<'a>(&'a mut self, scope: &'a AccountScope) -> VaultFuture<'a, bool> {
+        let unsaved = self.signed_out.contains(scope);
+        let marked = local_storage("getItem", &[signed_out_key(scope)])
+            .map_or(unsaved, |value| unsaved || !value.is_null());
+        Box::pin(async move { Ok(marked) })
+    }
+
+    fn set_signed_out<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        signed_out: bool,
+    ) -> VaultFuture<'a, ()> {
+        let key = signed_out_key(scope);
+        let saved = if signed_out {
+            local_storage("setItem", &[key, "1".into()]).is_ok()
+        } else {
+            let _ = local_storage("removeItem", &[key]);
+            false
+        };
+        if signed_out && !saved {
+            self.signed_out.insert(scope.clone());
+        } else {
+            self.signed_out.remove(scope);
+        }
+        Box::pin(async { Ok(()) })
     }
 }

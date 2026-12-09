@@ -306,9 +306,11 @@ impl DesktopCloudHost for WebHost {
             match effect {
                 AuthEffect::ResumeSync { scope, .. } => {
                     for ((account, _), replica) in self.replicas.borrow_mut().iter_mut() {
-                        if &scope == account && !replica.active {
-                            let mut session =
-                                replica.session.lock().map_err(Replica::lock_error)?;
+                        if &scope != account {
+                            continue;
+                        }
+                        let mut session = replica.session.lock().map_err(Replica::lock_error)?;
+                        if crate::resumes_replica(replica.active, &session.sync_status()) {
                             replica.active = true;
                             replica.events.set_enabled(true);
                             let _ = replica.socket.resume(&mut session, now);
@@ -555,12 +557,8 @@ impl DesktopCloudHost for WebHost {
             if replica.active && cookie.as_deref() != Some(scope.user_id.as_str()) {
                 replica.active = false;
                 replica.events.set_enabled(false);
-                let error = if cookie.is_some() {
-                    RemoteError::PermissionRevoked
-                } else {
-                    RemoteError::SessionExpired
-                };
-                errors.push((scope.clone(), None, error));
+                // The cookie names another account, or none: the session endpoint decides.
+                errors.push((scope.clone(), None, RemoteError::SessionExpired));
             }
             let docs = visible
                 .filter(|(account, workspace, _)| *account == scope && *workspace == id)

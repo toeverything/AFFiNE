@@ -8,6 +8,13 @@ fn public_address(url: &str, origin: &str) -> Option<PublicDocAddress> {
     PublicDocAddress::from_share_url(url).filter(|address| address.origin.as_str() == origin)
 }
 
+/// Whether a resume of its account restarts a replica: one that stopped, or one whose
+/// connection the server refused for its credential.
+#[cfg(any(target_arch = "wasm32", test))]
+fn resumes_replica(active: bool, status: &affine_client::WorkspaceSyncStatus) -> bool {
+    !active || matches!(status, affine_client::WorkspaceSyncStatus::AuthRequired)
+}
+
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
 pub fn is_web_desktop_public_url(url: &str, origin: &str) -> bool {
     public_address(url, origin).is_some()
@@ -226,6 +233,7 @@ mod mount {
                         vault: browser.vault(),
                         origin: origin.clone(),
                         revision: None,
+                        signed_out: Default::default(),
                     };
                     if let Ok(cloud) = DesktopCloud::for_release(
                         PlatformKind::Web,
@@ -362,7 +370,27 @@ mod mount {
 
 #[cfg(test)]
 mod tests {
-    use super::is_web_desktop_public_url;
+    use affine_client::WorkspaceSyncStatus;
+
+    use super::{is_web_desktop_public_url, resumes_replica};
+
+    #[test]
+    fn a_resume_restarts_stopped_and_refused_replicas_only() {
+        for (active, status, resumes) in [
+            // The cookie named no account, so the replica stopped.
+            (false, WorkspaceSyncStatus::Synced, true),
+            // The server refused the connection and the replica waits for a credential.
+            (true, WorkspaceSyncStatus::AuthRequired, true),
+            (true, WorkspaceSyncStatus::Synced, false),
+            (true, WorkspaceSyncStatus::PermissionRevoked, false),
+        ] {
+            assert_eq!(
+                resumes_replica(active, &status),
+                resumes,
+                "{active} {status:?}"
+            );
+        }
+    }
 
     #[test]
     fn matches_only_same_origin_share_urls() {

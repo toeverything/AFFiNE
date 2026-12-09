@@ -265,8 +265,8 @@ impl MobileShellView {
             let outcome = match checkout.as_mut().and_then(|h| h.session_and_vault()) {
                 None => SignOutOutcome::Err("Server port is not connected.".to_string()),
                 Some((port, vault)) => {
-                    let res = if let Some(epoch) = auth.pending_revoke_all_cleanup_epoch(&scope) {
-                        auth.retry_revoke_all_local_cleanup(vault, &scope, epoch)
+                    let res = if let Some(pending) = auth.pending_local_cleanup(&scope) {
+                        auth.retry_local_cleanup(vault, &scope, pending.epoch)
                             .await
                             .and_then(|opt| opt.ok_or(affine_client::AuthError::InvalidStep))
                     } else {

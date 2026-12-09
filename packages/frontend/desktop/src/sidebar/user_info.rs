@@ -50,42 +50,22 @@ fn unknown_user_avatar(palette: DesktopPalette) -> ui::Div {
         )
 }
 
+/// The account of the avatar and whether its session expired.
 fn active_cloud_account(
     cloud: &DesktopCloudState,
-) -> Option<(&AccountScope, &DesktopCloudAccount)> {
+) -> Option<(&AccountScope, &DesktopCloudAccount, bool)> {
+    static NO_PROFILE: DesktopCloudAccount = DesktopCloudAccount {
+        profile: None,
+        workspaces: Vec::new(),
+    };
     let scope = cloud.active_scope.as_ref()?;
-    if cloud.access(scope) != AccountAccess::Active {
-        return None;
-    }
-    let account = cloud.accounts.get(scope)?;
-    Some((scope, account))
-}
-
-fn account_display_name<'a>(scope: &'a AccountScope, account: &'a DesktopCloudAccount) -> &'a str {
-    account
-        .profile
-        .as_ref()
-        .and_then(|profile| {
-            profile
-                .name
-                .as_deref()
-                .filter(|name| !name.trim().is_empty())
-                .or_else(|| {
-                    profile
-                        .email
-                        .as_deref()
-                        .filter(|email| !email.trim().is_empty())
-                })
-        })
-        .unwrap_or(&scope.user_id)
-}
-
-fn account_email(account: &DesktopCloudAccount) -> Option<&str> {
-    account
-        .profile
-        .as_ref()
-        .and_then(|profile| profile.email.as_deref())
-        .filter(|email| !email.trim().is_empty())
+    let expired = match cloud.access(scope) {
+        AccountAccess::Active => false,
+        AccountAccess::ReauthRequired => true,
+        _ => return None,
+    };
+    let account = cloud.accounts.get(scope).unwrap_or(&NO_PROFILE);
+    Some((scope, account, expired))
 }
 
 fn avatar_initial(label: &str) -> String {
@@ -138,32 +118,48 @@ pub(super) fn user_info_button(
     let menu_open = matches!(sidebar.popup, Some(Popup::UserMenu));
     let trigger_bounds = menu_open.then(PopupTriggerBounds::default);
     let active = active_cloud_account(cloud);
+    let expired = active.is_some_and(|(_, _, expired)| expired);
     let avatar = match active {
-        Some((scope, account)) => {
-            let name = account_display_name(scope, account);
+        Some((scope, account, _)) => {
+            let name = account.display_name(scope);
             user_avatar_circle(avatar_initial(name), 20.0, palette).into_any_element()
         }
         None => unknown_user_avatar(palette).into_any_element(),
     };
-    let signed_in_menu = active.filter(|_| menu_open).map(|(scope, account)| {
-        let name = account_display_name(scope, account).to_owned();
-        let email = account_email(account).map(ToOwned::to_owned);
-        let quota = cloud
-            .account_security
-            .get(scope)
-            .and_then(|account| account.quota.as_ref());
-        user_info_menu(
-            scope.clone(),
-            name,
-            email,
-            quota,
-            language,
-            palette,
-            trigger_bounds.clone(),
-            cx,
-        )
+    let signed_in_menu = active
+        .filter(|_| menu_open && !expired)
+        .map(|(scope, account, _)| {
+            let name = account.display_name(scope).to_owned();
+            let email = account.email().map(ToOwned::to_owned);
+            let quota = cloud
+                .account_security
+                .get(scope)
+                .and_then(|account| account.quota.as_ref());
+            user_info_menu(
+                scope.clone(),
+                name,
+                email,
+                quota,
+                language,
+                palette,
+                trigger_bounds.clone(),
+                cx,
+            )
+        });
+    // An expired session keeps the account and signs in again with its email.
+    let scope = active.map(|(scope, account, expired)| {
+        let email = account.email().unwrap_or_default().to_owned();
+        (scope.clone(), expired.then_some(email))
     });
-    let scope = active.map(|(scope, _)| scope.clone());
+    let expired_badge = div()
+        .absolute()
+        .right(px(3.0))
+        .bottom(px(3.0))
+        .size(px(8.0))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(palette.bg_sidebar)
+        .bg(palette.danger);
 
     div()
         .id("sidebar-user-info")
@@ -181,10 +177,17 @@ pub(super) fn user_info_button(
             el.relative().child(trigger_hit_area(bounds))
         })
         .child(avatar)
+        .when(expired, |el| {
+            let notice = crate::i18n::collab_surfaces(language).session_expired_notice;
+            el.relative().child(expired_badge).snapshot_text(notice)
+        })
         .when_some(signed_in_menu, |el, menu| el.child(dropdown(menu)))
         .on_click(cx.listener(move |this, _, window, cx| {
             this.cloud.notifications.close();
-            if let Some(scope) = &scope {
+            if let Some((scope, Some(email))) = &scope {
+                close_drawer(&mut this.state.sidebar, window);
+                this.open_cloud_sign_in(None, Some(scope.clone()), email.clone(), cx);
+            } else if let Some((scope, None)) = &scope {
                 let open = !matches!(this.state.sidebar.popup, Some(Popup::UserMenu));
                 this.state.sidebar.dismiss_popups();
                 this.state.sidebar.popup = open.then_some(Popup::UserMenu);
@@ -529,7 +532,15 @@ pub(super) fn workspace_list(
                 .find(|entry| entry.base_url == scope.origin.as_str())
                 .filter(|entry| !entry.is_self_hosted)
                 .map_or_else(|| scope.origin.to_string(), |_| "AFFiNE Cloud".to_owned());
-            let subtitle = account_email(account).map(|email| email.to_owned().into());
+            let subtitle = if cloud.access(scope) == AccountAccess::ReauthRequired {
+                Some(
+                    crate::i18n::collab_surfaces(language)
+                        .session_expired_notice
+                        .into(),
+                )
+            } else {
+                account.email().map(|email| email.to_owned().into())
+            };
             list = list.child(server_header(
                 ui_tokens::icons::LOGO_1.svg.as_bytes(),
                 heading,
@@ -544,7 +555,7 @@ pub(super) fn workspace_list(
             .count()
             > 1
         {
-            let label = account_email(account).unwrap_or(&scope.user_id);
+            let label = account.email().unwrap_or(&scope.user_id);
             list = list.child(
                 div()
                     .px(px(8.0))
@@ -868,6 +879,78 @@ mod tests {
                                 .elements
                                 .contains_key("desktop.settings.account.title")
                         );
+                    })
+                    .unwrap();
+            });
+        }
+    }
+
+    #[test]
+    fn an_expired_session_keeps_the_account_and_signs_in_again_with_its_email() {
+        for (tag, theme) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+            let platform = HeadlessPlatform::new(1280, 800, 1.0);
+            let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+            let scope = AccountScope {
+                origin: CanonicalOrigin::parse("https://example.com").unwrap(),
+                user_id: "lin".into(),
+            };
+            let shell = app.update(|cx| {
+                register_desktop_fonts(cx).unwrap();
+                let scope = scope.clone();
+                cx.open_window(WindowOptions::default(), |_, cx| {
+                    cx.new(|cx| {
+                        let state = DesktopAppState::seed_showcase(theme, "2026-12-09");
+                        let mut view = DesktopShellView::new(state, cx);
+                        view.cloud.active_scope = Some(scope.clone());
+                        (view.cloud.access).insert(scope.clone(), AccountAccess::ReauthRequired);
+                        view.cloud.accounts.entry(scope).or_default().profile =
+                            Some(AccountProfile {
+                                id: "lin".into(),
+                                name: Some("Lin".into()),
+                                email: Some("lin@example.com".into()),
+                                avatar_url: None,
+                            });
+                        view
+                    })
+                })
+                .unwrap()
+            });
+            let window = platform.windows().remove(0);
+            window.request_frame();
+            let notice = crate::i18n::collab_surfaces("en").session_expired_notice;
+            let position = app.update(|cx| {
+                shell
+                    .update(cx, |_, window, _| {
+                        let frame = window.frame_snapshot();
+                        let button = &frame.elements["sidebar-user-info"];
+                        assert_eq!(button.text.as_deref(), Some(notice), "{tag}");
+                        if let Some(dir) = std::env::var_os("AFFINE_DESKTOP_SETTINGS_EVIDENCE") {
+                            let path = std::path::Path::new(&dir);
+                            let image = window.render_to_image().unwrap();
+                            image
+                                .save(path.join(format!("expired-avatar-{tag}.png")))
+                                .unwrap();
+                        }
+                        let bounds = button.bounds;
+                        point(px(bounds.x + bounds.width / 2.0), px(bounds.center_y()))
+                    })
+                    .unwrap()
+            });
+            window.simulate_click(position);
+            window.request_frame();
+            app.update(|cx| {
+                shell
+                    .update(cx, |view, _, _| {
+                        let Some(crate::cloud::CloudDialog::SignIn {
+                            email,
+                            required_scope,
+                            ..
+                        }) = &view.cloud.dialog
+                        else {
+                            panic!("no sign-in dialog ({tag})");
+                        };
+                        assert_eq!(email, "lin@example.com");
+                        assert_eq!(required_scope.as_ref(), Some(&scope));
                     })
                     .unwrap();
             });
