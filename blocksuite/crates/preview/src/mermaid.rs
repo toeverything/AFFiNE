@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use merman::model::OperationControl;
 use merman::model::runtime::RuntimePolicy;
@@ -12,9 +12,14 @@ use merman::{RenderRequest, Renderer, SvgEnvironment, SvgRequest};
 
 use crate::PreviewDate;
 use crate::error::PreviewError;
-use crate::font_pool::FontPool;
+use crate::font_pool::{FontPool, face_non_ascii_ranges, ranges_contain};
 #[cfg(feature = "svg-text")]
 use crate::svg_raster::{RasterOptions, RgbaImageBuffer, SvgRasterizer};
+
+const MAX_GLYPH_CACHE_ENTRIES: usize = 16_384;
+const MAX_ORDER_CACHE_ENTRIES: usize = 64;
+
+type OrderCacheEntry = (Option<Box<str>>, bool, bool, Arc<[usize]>);
 
 /// Built-in high-contrast Mermaid palette aligned with AFFiNE Light and Dark tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -189,55 +194,25 @@ struct CachedFontFace {
     variation_wght: Option<f32>,
     upem: f64,
     ascii_advances: [Option<u16>; 128],
+    covered_non_ascii: Arc<OnceLock<Arc<[(u32, u32)]>>>,
     glyph_cache: Mutex<HashMap<char, Option<u16>>>,
 }
 
 impl CachedFontFace {
-    #[allow(clippy::too_many_arguments)]
-    fn from_face(
-        blob: &Arc<[u8]>,
-        face_index: u32,
-        face: &mut ttf_parser::Face<'_>,
-        family_lower: String,
-        is_monospace: bool,
-        weight: u16,
-        italic: bool,
-        variation_wght: Option<f32>,
-        upem: f64,
-    ) -> Self {
-        if let Some(w) = variation_wght {
-            let _ = face.set_variation(ttf_parser::Tag::from_bytes(b"wght"), w);
-        }
-        let mut ascii_advances = [None; 128];
-        for (code, slot) in ascii_advances.iter_mut().enumerate() {
-            if let Some(ch) = char::from_u32(code as u32) {
-                *slot = face
-                    .glyph_index(ch)
-                    .and_then(|gid| face.glyph_hor_advance(gid));
-            }
-        }
-        Self {
-            blob: Arc::clone(blob),
-            face_index,
-            family_lower,
-            is_monospace,
-            weight,
-            italic,
-            variation_wght,
-            upem,
-            ascii_advances,
-            glyph_cache: Mutex::new(HashMap::new()),
-        }
-    }
-
     fn lookup_advance(&self, ch: char) -> Option<u16> {
-        if (ch as u32) < 128 {
-            return self.ascii_advances[ch as usize];
+        let cp = ch as u32;
+        if cp < 128 {
+            return self.ascii_advances[cp as usize];
         }
-        let mut cache = self
-            .glyph_cache
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let ranges = self.covered_non_ascii.get_or_init(|| {
+            ttf_parser::Face::parse(&self.blob, self.face_index)
+                .map(|face| face_non_ascii_ranges(&face))
+                .unwrap_or_else(|_| Arc::from([]))
+        });
+        if !ranges_contain(ranges, cp) {
+            return None;
+        }
+        let mut cache = self.glyph_cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(&cached) = cache.get(&ch) {
             return cached;
         }
@@ -249,7 +224,9 @@ impl CachedFontFace {
                 }
                 face.glyph_index(ch).and_then(|g| face.glyph_hor_advance(g))
             });
-        cache.insert(ch, computed);
+        if cache.len() < MAX_GLYPH_CACHE_ENTRIES {
+            cache.insert(ch, computed);
+        }
         computed
     }
 }
@@ -259,13 +236,14 @@ impl CachedFontFace {
 /// Plugged into `DeterministicTextMeasurer::default().with_width_callback(...)`
 /// so Merman retains full line-wrapping, `<br/>`, line-height, and literal `<T, E>`
 /// handling while sizing every candidate string with true registered glyph advances.
-struct FontPoolWidthMeasurer {
+pub(crate) struct FontPoolWidthMeasurer {
     faces: Vec<CachedFontFace>,
+    order_cache: Mutex<Vec<OrderCacheEntry>>,
     fallback: DeterministicTextMeasurer,
 }
 
 impl FontPoolWidthMeasurer {
-    fn new(font_pool: &FontPool) -> Self {
+    pub(crate) fn new(font_pool: &FontPool) -> Self {
         let mut faces = Vec::new();
         let wght_tag = ttf_parser::Tag::from_bytes(b"wght");
         for blob in font_pool.font_blobs() {
@@ -279,51 +257,67 @@ impl FontPoolWidthMeasurer {
                     let family_lower = extract_face_family(&face).to_ascii_lowercase();
                     let is_monospace = face.is_monospaced() || family_lower.contains("mono");
                     let italic = face.is_italic() || face.is_oblique();
+                    let covered_non_ascii = Arc::new(OnceLock::new());
                     let has_wght_axis = face.is_variable()
                         && face.variation_axes().into_iter().any(|a| a.tag == wght_tag);
-                    if has_wght_axis {
-                        // Variable fonts (e.g. Inter-VariableFont_slnt,wght.ttf) store thin/default
-                        // advances in `hmtx`; instantiate both regular (400) and bold (700) via HVAR.
-                        for weight in [400_u16, 700_u16] {
-                            faces.push(CachedFontFace::from_face(
-                                blob,
-                                face_index,
-                                &mut face,
-                                family_lower.clone(),
-                                is_monospace,
-                                weight,
-                                italic,
-                                Some(f32::from(weight)),
-                                upem,
-                            ));
-                        }
+                    let weights: &[Option<u16>] = if has_wght_axis {
+                        // Variable fonts store default advances in `hmtx`.
+                        // Instantiate regular (400) and bold (700) via HVAR.
+                        &[Some(400), Some(700)]
                     } else {
-                        let weight = face.weight().to_number();
-                        faces.push(CachedFontFace::from_face(
-                            blob,
+                        &[None]
+                    };
+                    for &var_w in weights {
+                        let (weight, variation_wght) = match var_w {
+                            Some(w) => (w, Some(f32::from(w))),
+                            None => (face.weight().to_number(), None),
+                        };
+                        if let Some(w) = variation_wght {
+                            let _ = face.set_variation(wght_tag, w);
+                        }
+                        let mut ascii_advances = [None; 128];
+                        for (code, slot) in ascii_advances.iter_mut().enumerate() {
+                            if let Some(ch) = char::from_u32(code as u32) {
+                                *slot = face
+                                    .glyph_index(ch)
+                                    .and_then(|gid| face.glyph_hor_advance(gid));
+                            }
+                        }
+                        faces.push(CachedFontFace {
+                            blob: Arc::clone(blob),
                             face_index,
-                            &mut face,
-                            family_lower,
+                            family_lower: family_lower.clone(),
                             is_monospace,
                             weight,
                             italic,
-                            None,
+                            variation_wght,
                             upem,
-                        ));
+                            ascii_advances,
+                            covered_non_ascii: Arc::clone(&covered_non_ascii),
+                            glyph_cache: Mutex::new(HashMap::new()),
+                        });
                     }
                 }
             }
         }
         Self {
             faces,
+            order_cache: Mutex::new(Vec::new()),
             fallback: DeterministicTextMeasurer::default(),
         }
     }
 
-    fn ordered_face_indices(&self, style: &TextStyle) -> Vec<usize> {
-        let requested: Vec<String> = style
-            .font_family
-            .as_deref()
+    fn ordered_face_indices(&self, style: &TextStyle, want_bold: bool) -> Arc<[usize]> {
+        let family = style.font_family.as_deref();
+        let want_italic = is_italic_style(style.font_style.as_deref());
+        let mut cache = self.order_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = cache
+            .iter()
+            .find(|e| e.0.as_deref() == family && e.1 == want_bold && e.2 == want_italic)
+        {
+            return Arc::clone(&entry.3);
+        }
+        let requested: Vec<String> = family
             .unwrap_or("")
             .split(',')
             .map(|part| {
@@ -333,9 +327,6 @@ impl FontPoolWidthMeasurer {
             })
             .filter(|s| !s.is_empty())
             .collect();
-        let want_bold = is_bold_weight(style.font_weight.as_deref());
-        let want_italic = is_italic_style(style.font_style.as_deref());
-
         let mut indices: Vec<usize> = (0..self.faces.len()).collect();
         indices.sort_by_key(|&idx| {
             let face = &self.faces[idx];
@@ -348,7 +339,16 @@ impl FontPoolWidthMeasurer {
             let italic_mismatch = usize::from(face.italic != want_italic);
             (family_rank, italic_mismatch, weight_diff, idx)
         });
-        indices
+        let order: Arc<[usize]> = Arc::from(indices);
+        if cache.len() < MAX_ORDER_CACHE_ENTRIES {
+            cache.push((
+                family.map(Box::from),
+                want_bold,
+                want_italic,
+                Arc::clone(&order),
+            ));
+        }
+        order
     }
 
     fn measure_candidate_width(&self, text: &str, style: &TextStyle) -> f64 {
@@ -359,8 +359,8 @@ impl FontPoolWidthMeasurer {
         {
             return 0.0;
         }
-        let order = self.ordered_face_indices(style);
         let want_bold = is_bold_weight(style.font_weight.as_deref());
+        let order = self.ordered_face_indices(style, want_bold);
         let mut width = 0.0_f64;
         let mut has_visible_char = false;
 
@@ -370,7 +370,7 @@ impl FontPoolWidthMeasurer {
             }
             has_visible_char = true;
             let mut measured = None;
-            for &face_idx in &order {
+            for &face_idx in order.iter() {
                 let face = &self.faces[face_idx];
                 if let Some(adv) = face.lookup_advance(ch) {
                     let bold_scale = if want_bold && face.weight < 600 {
@@ -664,7 +664,7 @@ impl MermaidRenderer {
 
         let mut environment = SvgEnvironment::deterministic();
         if let Some(pool) = font_pool {
-            let width_measurer = Arc::new(FontPoolWidthMeasurer::new(pool));
+            let width_measurer = pool.cached_mermaid_measurer();
             let measurer: Arc<dyn TextMeasurer + Send + Sync> =
                 DeterministicTextMeasurer::default().with_width_callback(move |text, style| {
                     width_measurer.measure_candidate_width(text, style)
@@ -1375,6 +1375,190 @@ mod tests {
         assert!(
             dagre_edges.iter().any(|d| !is_orthogonal_elk_edge(d)),
             "Dagre baseline must contain curved or non-orthogonal edge paths"
+        );
+    }
+
+    fn sha256_bytes(input: &[u8]) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(input);
+        hasher.finalize().into()
+    }
+
+    fn build_rich_mermaid_font_pool() -> crate::font_pool::FontPool {
+        let mut pool = crate::font_pool::FontPool::new();
+        let fonts_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../packages/ui/tokens/fonts");
+        for rel in [
+            "inter/Inter-VariableFont_slnt,wght.ttf",
+            "ibm-plex-mono/IBMPlexMono-Regular.ttf",
+            "ibm-plex-mono/IBMPlexMono-Bold.ttf",
+            "ibm-plex-mono/IBMPlexMono-Italic.ttf",
+            "ibm-plex-mono/IBMPlexMono-BoldItalic.ttf",
+        ] {
+            let bytes = std::fs::read(fonts_root.join(rel))
+                .unwrap_or_else(|e| panic!("tracked font {rel} must exist: {e}"));
+            pool.register_font_bytes(bytes)
+                .unwrap_or_else(|e| panic!("tracked font {rel} must register: {e}"));
+        }
+        for font_bytes in typst_assets::fonts() {
+            let _ = pool.register_font_bytes(font_bytes.to_vec());
+        }
+        pool.register_font_bytes(crate::test_support::build_test_cjk_ttf())
+            .expect("synthesized CJK test font must register");
+        pool
+    }
+
+    #[test]
+    fn cached_measurer_matches_fresh_measurer_sha256_across_cjk_latin_and_variable_weight() {
+        let shared_pool = build_rich_mermaid_font_pool();
+        let renderer = MermaidRenderer::new();
+        let opts = MermaidOptions {
+            today: PreviewDate::new(2026, 1, 3),
+            timezone_offset_minutes: 480,
+            diagram_id: Some("cache-parity".to_string()),
+            viewbox_padding: 8.0,
+            theme: Some(MermaidTheme::Light),
+        };
+
+        let diagrams = [
+            "flowchart TD\n  A[<b>Start Pipeline</b>] --> B{<i>Valid Input?</i>}\n  B -->|Yes — Résumé| C[Done 100%]\n  B -->|No| D[Retry]",
+            "flowchart LR\n  A[开始流程 — Alpha] --> B[<b>数据处理</b>]\n  B -->|返回预览| C[<i>结束渲染</i>]",
+            "sequenceDiagram\n  participant 用户\n  participant Host\n  用户->>Host: 发送请求 — Request\n  Host-->>用户: 返回预览 — Reply",
+            "classDiagram\n  class FontPool {\n    +register_font_bytes() usize\n    +has_glyph(ch) bool\n  }\n  class MermaidRenderer {\n    +render_svg_with_fonts() String\n  }\n  MermaidRenderer --> FontPool",
+            "gantt\n  title 发布计划 — Release\n  dateFormat YYYY-MM-DD\n  section 预览核\n  光栅底座 :done, a1, 2026-01-01, 2d\n  公式渲染 :active, a2, after a1, 3d",
+            "pie title 占比分布 — Share\n  \"流程图表\" : 45\n  \"数学公式\" : 35\n  \"文档预览\" : 20",
+        ];
+
+        // Render two full passes on the same FontPool so cached measurer, order_cache, and
+        // glyph_cache are exercised across repeated diagrams and compare SHA-256 against a
+        // fresh uncached pool per diagram.
+        for pass in 0..2 {
+            for (idx, src) in diagrams.iter().enumerate() {
+                let cached_svg = renderer
+                    .render_svg_with_fonts(src, &opts, &shared_pool)
+                    .unwrap_or_else(|e| panic!("pass {pass} diagram {idx} failed: {e}"));
+                let fresh_pool = build_rich_mermaid_font_pool();
+                let fresh_svg = renderer
+                    .render_svg_with_fonts(src, &opts, &fresh_pool)
+                    .unwrap_or_else(|e| panic!("fresh diagram {idx} failed: {e}"));
+                assert_eq!(
+                    sha256_bytes(cached_svg.as_bytes()),
+                    sha256_bytes(fresh_svg.as_bytes()),
+                    "pass {pass} diagram {idx} SVG SHA-256 drifted from fresh measurer"
+                );
+            }
+        }
+
+        // Verify variable-weight faces share covered_non_ascii Arc and keep distinct HVAR advances
+        // for non-ASCII glyphs.
+        let measurer = shared_pool.cached_mermaid_measurer();
+        let inter_faces: Vec<&CachedFontFace> = measurer
+            .faces
+            .iter()
+            .filter(|f| f.family_lower == "inter" && f.variation_wght.is_some())
+            .collect();
+        assert_eq!(
+            inter_faces.len(),
+            2,
+            "Inter variable font must yield 400 and 700 faces"
+        );
+        assert!(
+            Arc::ptr_eq(
+                &inter_faces[0].covered_non_ascii,
+                &inter_faces[1].covered_non_ascii
+            ),
+            "variable weight instances must share one covered_non_ascii Arc"
+        );
+        let regular_adv = inter_faces[0]
+            .lookup_advance('é')
+            .expect("Inter covers U+00E9");
+        let bold_adv = inter_faces[1]
+            .lookup_advance('é')
+            .expect("Inter bold covers U+00E9");
+        assert_ne!(
+            regular_adv, bold_adv,
+            "HVAR variation_wght must change non-ASCII glyph advance between 400 and 700"
+        );
+
+        // Verify order_cache respects its hard capacity cap while returning exact results.
+        for i in 0..(MAX_ORDER_CACHE_ENTRIES + 12) {
+            let style = TextStyle {
+                font_family: Some(format!("CustomFamily{i}, Inter, sans-serif")),
+                font_size: 16.0,
+                font_weight: Some(if i % 2 == 0 { "700" } else { "400" }.to_string()),
+                font_style: Some(if i % 3 == 0 { "italic" } else { "normal" }.to_string()),
+            };
+            let w = measurer.measure_candidate_width("开始流程 Hello", &style);
+            assert!(w > 0.0);
+        }
+        let order_len = measurer
+            .order_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len();
+        assert_eq!(order_len, MAX_ORDER_CACHE_ENTRIES);
+    }
+
+    #[test]
+    fn cloned_font_pool_invalidates_mermaid_measurer_only_on_successful_registration() {
+        let mut pool_a = crate::font_pool::FontPool::new();
+        for font_bytes in typst_assets::fonts() {
+            let _ = pool_a.register_font_bytes(font_bytes.to_vec());
+        }
+        let renderer = MermaidRenderer::new();
+        let opts = MermaidOptions::default();
+        let cjk_src = "flowchart LR\n  A[开始流程数据处理结束渲染用户系统发送请求返回预览] --> B[发布计划光栅底座公式占比分布图表数学文档]";
+
+        let measurer_a_before = pool_a.cached_mermaid_measurer();
+        let svg_a_before = renderer
+            .render_svg_with_fonts(cjk_src, &opts, &pool_a)
+            .expect("initial render on pool_a must succeed");
+        let mut pool_b = pool_a.clone();
+        assert!(Arc::ptr_eq(
+            &measurer_a_before,
+            &pool_b.cached_mermaid_measurer()
+        ));
+
+        // Invalid bytes must leave both pools unchanged.
+        assert!(pool_b.register_font_bytes(b"bad-font".to_vec()).is_err());
+        assert!(Arc::ptr_eq(
+            &measurer_a_before,
+            &pool_b.cached_mermaid_measurer()
+        ));
+        let svg_b_after_err = renderer
+            .render_svg_with_fonts(cjk_src, &opts, &pool_b)
+            .expect("render after failed register must succeed");
+        assert_eq!(
+            sha256_bytes(svg_a_before.as_bytes()),
+            sha256_bytes(svg_b_after_err.as_bytes())
+        );
+
+        // Registering the CJK font on pool_b invalidates only pool_b.
+        pool_b
+            .register_font_bytes(crate::test_support::build_test_cjk_ttf())
+            .expect("CJK font must register on pool_b");
+        let measurer_a_after = pool_a.cached_mermaid_measurer();
+        let measurer_b_after = pool_b.cached_mermaid_measurer();
+        assert!(Arc::ptr_eq(&measurer_a_before, &measurer_a_after));
+        assert!(!Arc::ptr_eq(&measurer_a_before, &measurer_b_after));
+        assert!(measurer_b_after.faces.len() > measurer_a_after.faces.len());
+        let svg_a_after = renderer
+            .render_svg_with_fonts(cjk_src, &opts, &pool_a)
+            .expect("pool_a render after pool_b mutation must succeed");
+        let svg_b_after = renderer
+            .render_svg_with_fonts(cjk_src, &opts, &pool_b)
+            .expect("pool_b render with CJK font must succeed");
+
+        assert_eq!(
+            sha256_bytes(svg_a_before.as_bytes()),
+            sha256_bytes(svg_a_after.as_bytes()),
+            "pool_a output must remain isolated from pool_b font registration"
+        );
+        assert_ne!(
+            sha256_bytes(svg_a_before.as_bytes()),
+            sha256_bytes(svg_b_after.as_bytes()),
+            "pool_b must rebuild its measurer and use the newly registered CJK font"
         );
     }
 }

@@ -1,4 +1,6 @@
 use std::sync::Arc;
+#[cfg(feature = "mermaid")]
+use std::sync::OnceLock;
 
 #[cfg(feature = "svg-text")]
 use usvg::fontdb::{Database, Source};
@@ -22,6 +24,8 @@ pub struct FontPool {
     math: Option<String>,
     #[cfg(feature = "svg-text")]
     db: Arc<Database>,
+    #[cfg(feature = "mermaid")]
+    mermaid_measurer: Arc<OnceLock<Arc<crate::mermaid::FontPoolWidthMeasurer>>>,
 }
 
 impl std::fmt::Debug for FontPool {
@@ -95,6 +99,10 @@ impl FontPool {
 
         self.face_count += added;
         self.blobs.push(arc_bytes);
+        #[cfg(feature = "mermaid")]
+        {
+            self.mermaid_measurer = Arc::new(OnceLock::new());
+        }
         merge_codepoint_ranges(&mut self.covered_ranges, new_codepoints);
         for family in discovered_families {
             if !self.families.contains(&family) {
@@ -179,22 +187,20 @@ impl FontPool {
         self.face_count == 0
     }
 
+    /// Returns the cached Mermaid width measurer for this font pool.
+    #[cfg(feature = "mermaid")]
+    pub(crate) fn cached_mermaid_measurer(&self) -> Arc<crate::mermaid::FontPoolWidthMeasurer> {
+        Arc::clone(
+            self.mermaid_measurer
+                .get_or_init(|| Arc::new(crate::mermaid::FontPoolWidthMeasurer::new(self))),
+        )
+    }
+
     /// Returns true when at least one registered font face contains a glyph for `ch`.
     ///
     /// Uses the precomputed sorted scalar-range table built during registration (`O(log R)`).
     pub fn has_glyph(&self, ch: char) -> bool {
-        let cp = ch as u32;
-        self.covered_ranges
-            .binary_search_by(|&(start, end)| {
-                if cp < start {
-                    std::cmp::Ordering::Greater
-                } else if cp > end {
-                    std::cmp::Ordering::Less
-                } else {
-                    std::cmp::Ordering::Equal
-                }
-            })
-            .is_ok()
+        ranges_contain(&self.covered_ranges, ch as u32)
     }
 
     #[cfg(feature = "svg-text")]
@@ -245,6 +251,72 @@ fn face_has_renderable_glyph_table(face: &ttf_parser::Face<'_>) -> bool {
         || t.cbdt.is_some()
 }
 
+pub(crate) fn ranges_contain(ranges: &[(u32, u32)], cp: u32) -> bool {
+    ranges
+        .binary_search_by(|&(start, end)| {
+            if cp < start {
+                std::cmp::Ordering::Greater
+            } else if cp > end {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+        .is_ok()
+}
+
+#[cfg(feature = "mermaid")]
+pub(crate) fn face_non_ascii_ranges(face: &ttf_parser::Face<'_>) -> Arc<[(u32, u32)]> {
+    let Some(cmap) = face.tables().cmap else {
+        return Arc::from([]);
+    };
+    let mut ranges: Vec<(u32, u32)> = Vec::new();
+    for subtable in cmap.subtables {
+        if !subtable.is_unicode() {
+            continue;
+        }
+        let mut run: Option<(u32, u32)> = None;
+        subtable.codepoints(|cp| {
+            if cp >= 128 && char::from_u32(cp).is_some() && subtable.glyph_index(cp).is_some() {
+                match &mut run {
+                    Some((_, end)) if cp == end.saturating_add(1) => *end = cp,
+                    Some(prev) => {
+                        ranges.push(*prev);
+                        *prev = (cp, cp);
+                    }
+                    None => run = Some((cp, cp)),
+                }
+            }
+        });
+        if let Some(last) = run {
+            ranges.push(last);
+        }
+    }
+    if face.glyph_index('\u{FFFF}').is_some() {
+        ranges.push((0xFFFF, 0xFFFF));
+    }
+    coalesce_ranges(&mut ranges);
+    Arc::from(ranges)
+}
+
+fn coalesce_ranges(ranges: &mut Vec<(u32, u32)>) {
+    if ranges.len() <= 1 {
+        return;
+    }
+    ranges.sort_unstable_by_key(|&(s, _)| s);
+    let mut write = 0usize;
+    for read in 1..ranges.len() {
+        let (s, e) = ranges[read];
+        if s <= ranges[write].1.saturating_add(1) {
+            ranges[write].1 = ranges[write].1.max(e);
+        } else {
+            write += 1;
+            ranges[write] = (s, e);
+        }
+    }
+    ranges.truncate(write + 1);
+}
+
 fn collect_face_codepoints(face: &ttf_parser::Face<'_>, out: &mut Vec<u32>) {
     let Some(cmap) = face.tables().cmap else {
         return;
@@ -270,32 +342,22 @@ fn merge_codepoint_ranges(ranges: &mut Vec<(u32, u32)>, mut points: Vec<u32>) {
     points.sort_unstable();
     points.dedup();
 
-    let mut all_ranges = Vec::with_capacity(ranges.len() + points.len());
-    all_ranges.extend_from_slice(ranges);
-
+    let was_empty = ranges.is_empty();
     let mut start = points[0];
     let mut end = points[0];
     for &cp in &points[1..] {
         if cp == end.saturating_add(1) {
             end = cp;
         } else {
-            all_ranges.push((start, end));
+            ranges.push((start, end));
             start = cp;
             end = cp;
         }
     }
-    all_ranges.push((start, end));
+    ranges.push((start, end));
 
-    all_ranges.sort_unstable_by_key(|&(s, _)| s);
-    ranges.clear();
-    for (s, e) in all_ranges {
-        if let Some(last) = ranges.last_mut()
-            && s <= last.1.saturating_add(1)
-        {
-            last.1 = last.1.max(e);
-        } else {
-            ranges.push((s, e));
-        }
+    if !was_empty {
+        coalesce_ranges(ranges);
     }
 }
 
@@ -361,5 +423,141 @@ mod tests {
             });
             assert!(sans.is_some());
         }
+    }
+
+    #[test]
+    fn ranges_contain_and_merge_handle_empty_overlaps_and_boundaries() {
+        assert!(!ranges_contain(&[], 0));
+        assert!(!ranges_contain(&[], 0x4E2D));
+
+        let mut ranges = Vec::new();
+        merge_codepoint_ranges(&mut ranges, Vec::new());
+        assert!(ranges.is_empty());
+
+        merge_codepoint_ranges(&mut ranges, vec![300, 128, 129, 129, 500, 502]);
+        assert_eq!(ranges, vec![(128, 129), (300, 300), (500, 500), (502, 502)]);
+
+        // Merge overlapping, adjacent, and u32::MAX boundary codepoints.
+        merge_codepoint_ranges(&mut ranges, vec![130, 131, 501, 299, 301, u32::MAX]);
+        assert_eq!(
+            ranges,
+            vec![(128, 131), (299, 301), (500, 502), (u32::MAX, u32::MAX)]
+        );
+
+        for (cp, expected) in [
+            (0, false),
+            (127, false),
+            (128, true),
+            (130, true),
+            (131, true),
+            (132, false),
+            (298, false),
+            (299, true),
+            (301, true),
+            (302, false),
+            (499, false),
+            (500, true),
+            (502, true),
+            (503, false),
+            (u32::MAX - 1, false),
+            (u32::MAX, true),
+        ] {
+            assert_eq!(
+                ranges_contain(&ranges, cp),
+                expected,
+                "unexpected containment result for codepoint {cp:#x}"
+            );
+        }
+    }
+
+    #[cfg(feature = "mermaid")]
+    #[test]
+    fn face_non_ascii_ranges_matches_unicode_cmap_glyph_index_exactly() {
+        let inter_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../packages/ui/tokens/fonts/inter/Inter-VariableFont_slnt,wght.ttf");
+        let inter_bytes = std::fs::read(&inter_path).expect("tracked Inter font must exist");
+        let cjk_bytes = crate::test_support::build_test_cjk_ttf();
+
+        for (name, bytes) in [
+            ("inter_variable", inter_bytes.as_slice()),
+            ("synth_cjk", cjk_bytes.as_slice()),
+        ] {
+            let face = ttf_parser::Face::parse(bytes, 0).expect("valid font face");
+            let ranges = face_non_ascii_ranges(&face);
+            assert!(!ranges.is_empty(), "{name} must have non-ASCII coverage");
+            assert!(
+                ranges.iter().all(|&(s, e)| s >= 128 && s <= e),
+                "{name} ranges must exclude ASCII and stay ordered"
+            );
+            for w in ranges.windows(2) {
+                assert!(
+                    w[0].1 + 1 < w[1].0,
+                    "{name} ranges must be strictly sorted and merged: {w:?}"
+                );
+            }
+            for cp in 0x0080_u32..=0xFFFF_u32 {
+                if let Some(ch) = char::from_u32(cp) {
+                    assert_eq!(
+                        ranges_contain(&ranges, cp),
+                        face.glyph_index(ch).is_some(),
+                        "{name} mismatch at U+{cp:04X}"
+                    );
+                }
+            }
+            for cp in [0x10000_u32, 0x1F600, 0x20000, 0x10FFFF] {
+                let ch = char::from_u32(cp).expect("valid scalar");
+                assert_eq!(
+                    ranges_contain(&ranges, cp),
+                    face.glyph_index(ch).is_some(),
+                    "{name} SMP mismatch at U+{cp:04X}"
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "mermaid")]
+    #[test]
+    fn mermaid_measurer_cache_isolates_clones_and_preserves_state_on_invalid_register() {
+        let mut fonts = typst_assets::fonts();
+        let first_font = fonts.next().expect("first bundled font");
+        let second_font = crate::test_support::build_test_cjk_ttf();
+
+        let mut pool_a = FontPool::new();
+        pool_a
+            .register_font_bytes(first_font.to_vec())
+            .expect("first font must register");
+        let measurer_a = pool_a.cached_mermaid_measurer();
+
+        let mut pool_b = pool_a.clone();
+        assert!(
+            Arc::ptr_eq(&measurer_a, &pool_b.cached_mermaid_measurer()),
+            "cloning FontPool must share the warm cached measurer"
+        );
+
+        let err = pool_b
+            .register_font_bytes(b"corrupt-font-bytes".to_vec())
+            .unwrap_err();
+        assert!(matches!(err, PreviewError::InvalidFont(_)));
+        assert!(
+            Arc::ptr_eq(&measurer_a, &pool_b.cached_mermaid_measurer()),
+            "failed registration must not invalidate the cached measurer"
+        );
+        assert!(
+            Arc::ptr_eq(&measurer_a, &pool_a.cached_mermaid_measurer()),
+            "failed registration on clone must not affect the original pool"
+        );
+
+        pool_b
+            .register_font_bytes(second_font)
+            .expect("second font must register");
+        let measurer_b = pool_b.cached_mermaid_measurer();
+        assert!(
+            !Arc::ptr_eq(&measurer_a, &measurer_b),
+            "successful registration must allocate a fresh measurer for the mutated pool"
+        );
+        assert!(
+            Arc::ptr_eq(&measurer_a, &pool_a.cached_mermaid_measurer()),
+            "successful registration on clone must keep the original clone isolated"
+        );
     }
 }
