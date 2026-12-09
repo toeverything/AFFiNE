@@ -468,6 +468,20 @@ pub(super) fn insert_home_a11y_nodes(
         44.0,
         44.0,
     );
+    for (idx, (id, label)) in state.contrib_home_header_a11y.iter().enumerate() {
+        let slot = (idx as f32) + 2.0;
+        add(
+            id,
+            label,
+            AccessibilityRole::Button,
+            None,
+            false,
+            (width - 54.0 - slot * 48.0).max(0.0),
+            6.0,
+            44.0,
+            44.0,
+        );
+    }
     {
         let d = strings.discussion;
         let name = match inbox.available().then(|| inbox.badge()).flatten() {

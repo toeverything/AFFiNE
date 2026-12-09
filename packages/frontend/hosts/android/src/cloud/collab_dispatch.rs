@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use affine_client::{
     auth::{AccountAccess, SignInStep},
     remote::{
-        PublicDocAddress, PublicDocBlob, PublicDocBundle, PublicDocHead, PublicDocReader,
-        RemoteError, RemoteFuture,
+        OpaqueEventHub, PublicDocAddress, PublicDocBlob, PublicDocBundle, PublicDocHead,
+        PublicDocReader, RemoteError, RemoteFuture,
     },
 };
 
@@ -83,6 +83,13 @@ pub(super) struct CloudDispatch {
 
 pub(super) fn current_epoch_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
+}
+
+/// Process-wide custom Socket.IO event hub shared by the Android shell and its cloud document peers.
+pub fn active_opaque_events() -> OpaqueEventHub {
+    static HUB: OnceLock<OpaqueEventHub> = OnceLock::new();
+    HUB.get_or_init(|| OpaqueEventHub::new(affine_compat_v027::sync::is_reserved_event))
+        .clone()
 }
 
 impl CloudDispatch {

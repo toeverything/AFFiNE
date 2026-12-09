@@ -8,6 +8,7 @@ use ui_kit::LogicalStyled;
 use ui_tokens::icons;
 
 use crate::{
+    contributions::{DocScope, HeaderAction, HeaderActionSurface, KeyboardToolbarAction},
     state::{MobileAppState, MobileBackCoordinator, MobileSheet},
     strings::MobileStrings,
 };
@@ -59,6 +60,10 @@ fn collaborator_color(hex: &str, client_id: u64, idx: usize, fallback: Hsla) -> 
 pub(super) fn render_page(
     state: &mut MobileAppState,
     doc_id: &str,
+    header_actions: &[HeaderAction],
+    keyboard_toolbar_actions: &[KeyboardToolbarAction],
+    scope: Option<&DocScope>,
+    keyboard_bottom_inset: f32,
     (viewport_w, viewport_h): (f32, f32),
     chrome: PageChrome,
     editor_entity: Option<ui::Entity<playground::PlaygroundView>>,
@@ -275,6 +280,44 @@ pub(super) fn render_page(
                                 .text_color(palette.icon_primary),
                         ),
                 );
+            }
+            if !in_trash
+                && !header_actions.is_empty()
+                && let Some(scope) = scope
+            {
+                for action in header_actions {
+                    if action.surface != HeaderActionSurface::Page || !action.shows(scope, cx) {
+                        continue;
+                    }
+                    let action_id = action.id;
+                    let action_doc = doc_id.to_string();
+                    trailing = trailing.child(
+                        div()
+                            .id(action_id)
+                            .snapshot(action_id, Some("mobile.shell.root"))
+                            .relative()
+                            .w(px(44.0))
+                            .h(px(44.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.run_header_action(
+                                    HeaderActionSurface::Page,
+                                    action_id,
+                                    &action_doc,
+                                    cx,
+                                );
+                            }))
+                            .child(a11y_bounds_probe(action_id, a11y_bounds.clone()))
+                            .child(
+                                svg()
+                                    .data(action.icon.svg.as_bytes())
+                                    .size(px(24.0))
+                                    .text_color(palette.icon_primary),
+                            ),
+                    );
+                }
             }
             if !in_trash {
                 trailing = trailing.child(
@@ -540,6 +583,59 @@ pub(super) fn render_page(
                 .size_full(),
             )
             .child(editor.cached(StyleRefinement::default().size_full()));
+    }
+    if !in_trash
+        && !state.page_readonly(doc_id)
+        && state.page_session.keyboard_toolbar_visible
+        && !keyboard_toolbar_actions.is_empty()
+        && let Some(scope) = scope
+    {
+        let mut bar = row_dir(dir)
+            .id("mobile.keyboard_toolbar.contrib")
+            .snapshot("mobile.keyboard_toolbar.contrib", Some("mobile.shell.root"))
+            .absolute()
+            .bottom(px(keyboard_bottom_inset
+                + playground::overlays::KEYBOARD_TOOLBAR_HEIGHT
+                + 4.0))
+            .inset_e(px(8.0), dir)
+            .occlude()
+            .rounded(px(12.0))
+            .bg(palette.bg_elevated)
+            .border_1()
+            .border_color(palette.border)
+            .gap(px(2.0));
+        let mut count = 0usize;
+        for action in keyboard_toolbar_actions {
+            if !action.shows(scope, cx) {
+                continue;
+            }
+            let action_id = action.id;
+            let action_doc = doc_id.to_string();
+            bar = bar.child(
+                div()
+                    .id(action_id)
+                    .snapshot(action_id, Some("mobile.keyboard_toolbar.contrib"))
+                    .relative()
+                    .size(px(44.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.run_keyboard_toolbar_action(action_id, &action_doc, cx);
+                    }))
+                    .child(a11y_bounds_probe(action_id, a11y_bounds.clone()))
+                    .child(
+                        svg()
+                            .data(action.icon.svg.as_bytes())
+                            .size(px(22.0))
+                            .text_color(palette.icon_primary),
+                    ),
+            );
+            count += 1;
+        }
+        if count > 0 {
+            editor_host = editor_host.child(bar);
+        }
     }
 
     page_col

@@ -1,0 +1,586 @@
+//! What an app root adds to the mobile shell: `DocActions` rows, Home/Page header actions,
+//! `KeyboardToolbar` actions, contributed bottom sheets, and narrow handles for shell state,
+//! preferences, navigation, document directory, page editing, and cloud transport ports.
+//!
+//! The four tabs of the bottom tab bar stay unchanged. A public build registers no
+//! contributions, leaving rendering and per-frame allocations unchanged.
+
+mod doc_directory;
+mod editor_handle;
+mod navigation;
+mod preferences_store;
+mod sheet_slot;
+#[cfg(test)]
+mod tests;
+
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::PathBuf;
+
+use affine_client::{
+    AccountAccess,
+    remote::{ByteStreamPort, OpaqueEventHub},
+};
+use affine_store::AccountScope;
+use ui::{App, AppContext as _, Context, Entity, WeakEntity};
+use ui_tokens::{IconDef, ThemeMode};
+
+use doc_directory::LiveDirectory;
+pub use doc_directory::{DocDirectoryEntry, ShellDocDirectory};
+pub(crate) use editor_handle::LiveEditorState;
+pub use editor_handle::{EditorError, MobileEditorHandle, MobileEditors};
+pub use navigation::ShellNavigation;
+pub use playground::{EditRejected, EditorSelection, PageEdit};
+pub use preferences_store::ShellPreferencesStore;
+use sheet_slot::ActiveContributedSheet;
+pub use sheet_slot::{ContributedSheet, SheetHandle};
+
+use crate::{
+    MobileShellView,
+    state::{DocAction, MobileSheet, workspace_account_scope},
+    strings::MobileLocale,
+};
+
+/// The start of every contributed ID, so that it never names a built-in element.
+pub const CONTRIBUTED_ID_PREFIX: &str = "contrib.";
+
+/// Maker of a [`ByteStreamPort`] attached by the native mobile host.
+pub type StreamPorts = Rc<dyn Fn() -> Box<dyn ByteStreamPort>>;
+
+/// The document or workspace scope that a contributed action or sheet works on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocScope {
+    /// The signed-in account of a cloud workspace, or `None` for a local workspace.
+    pub account: Option<AccountScope>,
+    /// The server ID of a cloud workspace, or the ID of a local workspace.
+    pub workspace_id: String,
+    pub doc_id: String,
+}
+
+/// A row of the `DocActions` sheet of a page. It runs after the sheet closes.
+#[derive(Clone)]
+pub struct ContextAction {
+    /// Starts with [`CONTRIBUTED_ID_PREFIX`]. It is also the ID of the row in the accessibility
+    /// tree.
+    pub id: &'static str,
+    pub label: &'static str,
+    pub icon: IconDef,
+    pub run: Rc<dyn Fn(&DocScope, &mut App)>,
+}
+
+/// Which mobile header trailing bar hosts a [`HeaderAction`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeaderActionSurface {
+    /// Trailing action bar of the Home header.
+    Home,
+    /// Trailing action bar of a non-trashed document Page header.
+    Page,
+}
+
+/// A trailing icon button contributed to the Home header or the document Page header.
+#[derive(Clone)]
+pub struct HeaderAction {
+    /// Starts with [`CONTRIBUTED_ID_PREFIX`] and is unique among header actions on its surface.
+    pub id: &'static str,
+    pub label: &'static str,
+    /// Optional localized label. `None` uses `label` in every language.
+    pub label_in: Option<fn(MobileLocale) -> &'static str>,
+    pub icon: IconDef,
+    pub surface: HeaderActionSurface,
+    /// Whether the button shows for the active scope. `None` shows it for every scope.
+    pub visible: Option<Rc<dyn Fn(&DocScope, &App) -> bool>>,
+    /// Runs when the user taps the button.
+    pub run: Rc<dyn Fn(&DocScope, &mut App)>,
+}
+
+impl HeaderAction {
+    pub fn label(&self, locale: MobileLocale) -> &'static str {
+        self.label_in.map_or(self.label, |f| f(locale))
+    }
+
+    pub(crate) fn shows(&self, scope: &DocScope, cx: &App) -> bool {
+        self.visible
+            .as_ref()
+            .is_none_or(|visible| visible(scope, cx))
+    }
+}
+
+/// An icon button contributed above the editing `KeyboardToolbar` (`>= 44 pt` touch target).
+#[derive(Clone)]
+pub struct KeyboardToolbarAction {
+    /// Starts with [`CONTRIBUTED_ID_PREFIX`] and is unique among keyboard toolbar actions.
+    pub id: &'static str,
+    pub label: &'static str,
+    /// Optional localized label. `None` uses `label` in every language.
+    pub label_in: Option<fn(MobileLocale) -> &'static str>,
+    pub icon: IconDef,
+    /// Whether the button shows for the active page scope. `None` shows it for every writable page.
+    pub visible: Option<Rc<dyn Fn(&DocScope, &App) -> bool>>,
+    /// Runs when the user taps the button.
+    pub run: Rc<dyn Fn(&DocScope, &mut App)>,
+}
+
+impl KeyboardToolbarAction {
+    pub fn label(&self, locale: MobileLocale) -> &'static str {
+        self.label_in.map_or(self.label, |f| f(locale))
+    }
+
+    pub(crate) fn shows(&self, scope: &DocScope, cx: &App) -> bool {
+        self.visible
+            .as_ref()
+            .is_none_or(|visible| visible(scope, cx))
+    }
+}
+
+/// The resolved theme of the shell. A contributed view that reads it while it renders renders
+/// again when the theme changes, without rebuilding the view.
+#[derive(Clone)]
+pub struct ShellTheme(Entity<ThemeMode>);
+
+impl ShellTheme {
+    pub fn get(&self, cx: &App) -> ThemeMode {
+        *self.0.read(cx)
+    }
+}
+
+/// The display language of the shell. A contributed view that reads it while it renders renders
+/// again when the language changes, without rebuilding the view.
+#[derive(Clone)]
+pub struct ShellLocale(Entity<MobileLocale>);
+
+impl ShellLocale {
+    pub fn get(&self, cx: &App) -> MobileLocale {
+        *self.0.read(cx)
+    }
+}
+
+/// The registration surface that [`ShellConfigure`] gets for the shell. It has no access to the
+/// shell view.
+pub struct WindowContributions<'a> {
+    shell: &'a mut MobileShellView,
+}
+
+impl WindowContributions<'_> {
+    /// Add a row to the `DocActions` sheet. An action with the same ID replaces it. An action
+    /// whose ID does not start with [`CONTRIBUTED_ID_PREFIX`] is not added.
+    pub fn add_context_action(&mut self, action: ContextAction) {
+        if !action.id.starts_with(CONTRIBUTED_ID_PREFIX) {
+            return;
+        }
+        let row = DocAction::Contributed {
+            id: action.id,
+            label: action.label,
+            icon: action.icon,
+        };
+        let shell = &mut *self.shell;
+        shell
+            .contributions
+            .context_actions
+            .retain(|known| known.id != action.id);
+        shell.contributions.context_actions.push(action);
+        let rows = &mut shell.state.context_actions;
+        rows.retain(|known| known.a11y_id() != row.a11y_id());
+        rows.push(row);
+    }
+
+    /// Add a trailing action button to the Home or document Page header. An action with the
+    /// same ID replaces it. An action whose ID does not start with [`CONTRIBUTED_ID_PREFIX`] is
+    /// ignored.
+    pub fn add_header_action(&mut self, action: HeaderAction) {
+        if !action.id.starts_with(CONTRIBUTED_ID_PREFIX) {
+            return;
+        }
+        let actions = &mut self.shell.contributions.header_actions;
+        actions.retain(|known| known.id != action.id);
+        actions.push(action);
+    }
+
+    /// Add an action button to the editing `KeyboardToolbar` slot (`>= 44 pt` touch target). An
+    /// action with the same ID replaces it. An action whose ID does not start with
+    /// [`CONTRIBUTED_ID_PREFIX`] is ignored.
+    pub fn add_keyboard_toolbar_action(&mut self, action: KeyboardToolbarAction) {
+        if !action.id.starts_with(CONTRIBUTED_ID_PREFIX) {
+            return;
+        }
+        let actions = &mut self.shell.contributions.keyboard_toolbar_actions;
+        actions.retain(|known| known.id != action.id);
+        actions.push(action);
+    }
+
+    /// Register a contributed bottom sheet. A sheet with the same ID replaces it. A sheet whose
+    /// ID does not start with [`CONTRIBUTED_ID_PREFIX`] is ignored.
+    pub fn register_bottom_sheet(&mut self, sheet: ContributedSheet) {
+        if !sheet.id.starts_with(CONTRIBUTED_ID_PREFIX) {
+            return;
+        }
+        let sheets = &mut self.shell.contributions.sheets;
+        sheets.retain(|known| known.id != sheet.id);
+        sheets.push(sheet);
+    }
+
+    /// Handle for opening, closing, and coordinating contributed bottom sheets with the back stack.
+    pub fn sheets(&self) -> SheetHandle {
+        let contributions = &self.shell.contributions;
+        SheetHandle::new(contributions.shell.clone(), contributions.live.clone())
+    }
+
+    /// The maker of streamed-response ports of the signed-in accounts, or `None` when the host
+    /// attached none.
+    pub fn stream_ports(&self) -> Option<StreamPorts> {
+        self.shell.contributions.stream_ports.clone()
+    }
+
+    /// The custom event hub of the workspace connections of the signed-in accounts, or `None`
+    /// when the host attached none.
+    pub fn opaque_events(&self) -> Option<OpaqueEventHub> {
+        self.shell.contributions.opaque_events.clone()
+    }
+
+    /// The reactive resolved theme of this shell, for contributed views.
+    pub fn theme(&self) -> ShellTheme {
+        self.shell.contributions.theme.clone()
+    }
+
+    /// The reactive display language of this shell, for contributed views.
+    pub fn locale(&self) -> ShellLocale {
+        self.shell.contributions.locale.clone()
+    }
+
+    /// Read-only document directory handle for the active workspace.
+    pub fn doc_directory(&self) -> ShellDocDirectory {
+        let contributions = &self.shell.contributions;
+        contributions.directory_used.set(true);
+        ShellDocDirectory::new(
+            contributions.shell.clone(),
+            contributions.live.clone(),
+            contributions.live_directory.clone(),
+        )
+    }
+
+    /// Restricted navigation handle targeting the mobile shell.
+    pub fn navigation(&self) -> ShellNavigation {
+        let contributions = &self.shell.contributions;
+        ShellNavigation::new(contributions.shell.clone(), contributions.live.clone())
+    }
+
+    /// Restricted page editor handle for the embedded mobile editor.
+    pub fn editors(&self) -> MobileEditors {
+        let contributions = &self.shell.contributions;
+        contributions.editors_used.set(true);
+        MobileEditors::new(contributions.shell.clone(), contributions.live.clone())
+    }
+
+    /// Host-neutral namespaced key-value preference store backed by the host's preference file
+    /// once mounted, or isolated process memory in tests and Wasm builds.
+    pub fn preferences_kv(&self) -> ShellPreferencesStore {
+        self.shell.contributions.preferences.clone()
+    }
+}
+
+/// Extra composition that an app root runs on the mobile shell after the host attaches its
+/// platform services.
+pub type ShellConfigure = fn(&mut WindowContributions<'_>);
+
+pub(crate) struct Contributions {
+    pub(crate) context_actions: Vec<ContextAction>,
+    pub(crate) header_actions: Vec<HeaderAction>,
+    pub(crate) keyboard_toolbar_actions: Vec<KeyboardToolbarAction>,
+    sheets: Vec<ContributedSheet>,
+    active_sheet: Option<ActiveContributedSheet>,
+    stream_ports: Option<StreamPorts>,
+    opaque_events: Option<OpaqueEventHub>,
+    theme: ShellTheme,
+    locale: ShellLocale,
+    preferences: ShellPreferencesStore,
+    live: Rc<RefCell<LiveEditorState>>,
+    live_directory: Rc<RefCell<LiveDirectory>>,
+    directory_used: Cell<bool>,
+    editors_used: Cell<bool>,
+    shell: WeakEntity<MobileShellView>,
+}
+
+impl Contributions {
+    pub(crate) fn new(
+        theme: ThemeMode,
+        locale: MobileLocale,
+        shell: WeakEntity<MobileShellView>,
+        cx: &mut App,
+    ) -> Self {
+        Self {
+            context_actions: Vec::new(),
+            header_actions: Vec::new(),
+            keyboard_toolbar_actions: Vec::new(),
+            sheets: Vec::new(),
+            active_sheet: None,
+            stream_ports: None,
+            opaque_events: None,
+            theme: ShellTheme(cx.new(|_| theme)),
+            locale: ShellLocale(cx.new(|_| locale)),
+            preferences: ShellPreferencesStore::in_memory(),
+            live: Default::default(),
+            live_directory: Default::default(),
+            directory_used: Cell::new(false),
+            editors_used: Cell::new(false),
+            shell,
+        }
+    }
+
+    /// Whether no contribution UI slot, active sheet, directory handle, or editor handle is active.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.context_actions.is_empty()
+            && self.header_actions.is_empty()
+            && self.keyboard_toolbar_actions.is_empty()
+            && self.sheets.is_empty()
+            && self.active_sheet.is_none()
+            && !self.directory_used.get()
+            && !self.editors_used.get()
+    }
+
+    pub(crate) fn sheet(&self, id: &str) -> Option<&ContributedSheet> {
+        self.sheets.iter().find(|sheet| sheet.id == id)
+    }
+
+    pub(crate) fn set_shell_inputs(&self, theme: ThemeMode, locale: MobileLocale, cx: &mut App) {
+        if self.theme.get(cx) != theme {
+            self.theme.0.update(cx, |shown, cx| {
+                *shown = theme;
+                cx.notify();
+            });
+        }
+        if self.locale.get(cx) != locale {
+            self.locale.0.update(cx, |shown, cx| {
+                *shown = locale;
+                cx.notify();
+            });
+        }
+    }
+}
+
+impl MobileShellView {
+    /// Run `configure` on this shell.
+    pub fn configure(&mut self, configure: ShellConfigure) {
+        configure(&mut WindowContributions { shell: self });
+    }
+
+    /// Attach the host's streamed-response port maker.
+    pub fn set_stream_ports(&mut self, ports: StreamPorts) {
+        self.contributions.stream_ports = Some(ports);
+    }
+
+    /// Attach the host's custom Socket.IO event hub.
+    pub fn set_opaque_events(&mut self, hub: OpaqueEventHub) {
+        self.contributions.opaque_events = Some(hub);
+    }
+
+    /// Bind the native host's preference file path for [`WindowContributions::preferences_kv`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_prefs_path(&mut self, path: PathBuf) {
+        self.contributions.preferences.bind_path(path);
+    }
+
+    /// The scope of `doc_id` in the active workspace.
+    pub(crate) fn doc_scope(&self, doc_id: &str) -> DocScope {
+        DocScope {
+            account: workspace_account_scope(self.state.active_workspace()),
+            workspace_id: self.state.active_workspace_id().to_owned(),
+            doc_id: doc_id.to_owned(),
+        }
+    }
+
+    pub(super) fn workspace_is_accessible(&self, scope: &DocScope) -> bool {
+        match &scope.account {
+            None => self
+                .state
+                .workspace_store
+                .iter()
+                .any(|ws| ws.summary.id == scope.workspace_id && !ws.summary.is_cloud),
+            Some(account) => {
+                !matches!(
+                    self.state.cloud.effective_access(account),
+                    AccountAccess::Sealed | AccountAccess::SignedOut
+                ) && !self
+                    .state
+                    .cloud
+                    .is_workspace_sealed(account, &scope.workspace_id)
+            }
+        }
+    }
+
+    /// Sync reactive shell inputs (`ShellTheme`, `ShellLocale`), contributed sheet lifecycle,
+    /// accessibility metadata, and cached directory handles before rendering. Does zero extra
+    /// per-frame allocations when no contributions are registered.
+    pub(crate) fn sync_contributions(&mut self, cx: &mut Context<Self>) {
+        let theme = self.state.resolved_theme();
+        let locale = self.state.locale();
+        self.contributions.set_shell_inputs(theme, locale, cx);
+        if self.contributions.is_empty() {
+            return;
+        }
+        self.sync_contributed_sheet(cx);
+        self.sync_live_directory();
+        self.sync_contributed_a11y(locale, cx);
+    }
+
+    fn sync_contributed_a11y(&mut self, locale: MobileLocale, cx: &App) {
+        self.state.contrib_home_header_a11y.clear();
+        self.state.contrib_page_header_a11y.clear();
+        self.state.contrib_keyboard_toolbar_a11y.clear();
+        if !self.contributions.header_actions.is_empty() {
+            match &self.state.route {
+                crate::MobileRoute::Home => {
+                    let scope = self.doc_scope("");
+                    for action in &self.contributions.header_actions {
+                        if action.surface == HeaderActionSurface::Home && action.shows(&scope, cx) {
+                            self.state
+                                .contrib_home_header_a11y
+                                .push((action.id, action.label(locale)));
+                        }
+                    }
+                }
+                crate::MobileRoute::Page(doc_id) => {
+                    let scope = self.doc_scope(doc_id);
+                    for action in &self.contributions.header_actions {
+                        if action.surface == HeaderActionSurface::Page && action.shows(&scope, cx) {
+                            self.state
+                                .contrib_page_header_a11y
+                                .push((action.id, action.label(locale)));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !self.contributions.keyboard_toolbar_actions.is_empty()
+            && let crate::MobileRoute::Page(doc_id) = &self.state.route
+        {
+            let scope = self.doc_scope(doc_id);
+            for action in &self.contributions.keyboard_toolbar_actions {
+                if action.shows(&scope, cx) {
+                    self.state
+                        .contrib_keyboard_toolbar_a11y
+                        .push((action.id, action.label(locale)));
+                }
+            }
+        }
+    }
+
+    /// Close the sheet and run the contributed action `id` on the page `doc_id`.
+    pub(crate) fn run_context_action(
+        &mut self,
+        id: &str,
+        doc_id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(action) = self
+            .contributions
+            .context_actions
+            .iter()
+            .find(|action| action.id == id)
+        else {
+            return false;
+        };
+        let run = action.run.clone();
+        let scope = self.doc_scope(doc_id);
+        let now = self.now_ms(cx);
+        self.state.close_sheet(now);
+        cx.defer(move |cx| run(&scope, cx));
+        true
+    }
+
+    /// Run a contributed header action `id` on `surface`.
+    pub(crate) fn run_header_action(
+        &mut self,
+        surface: HeaderActionSurface,
+        id: &str,
+        doc_id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(action) = self
+            .contributions
+            .header_actions
+            .iter()
+            .find(|action| action.surface == surface && action.id == id)
+        else {
+            return false;
+        };
+        let scope = self.doc_scope(doc_id);
+        if !action.shows(&scope, cx) {
+            return false;
+        }
+        let run = action.run.clone();
+        cx.defer(move |cx| run(&scope, cx));
+        true
+    }
+
+    /// Run a contributed `KeyboardToolbar` action `id` on `doc_id`.
+    pub(crate) fn run_keyboard_toolbar_action(
+        &mut self,
+        id: &str,
+        doc_id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(action) = self
+            .contributions
+            .keyboard_toolbar_actions
+            .iter()
+            .find(|action| action.id == id)
+        else {
+            return false;
+        };
+        let scope = self.doc_scope(doc_id);
+        if !action.shows(&scope, cx) {
+            return false;
+        }
+        let run = action.run.clone();
+        cx.defer(move |cx| run(&scope, cx));
+        true
+    }
+
+    /// Accessibility activation of contributed `DocActions`, header, or `KeyboardToolbar` actions.
+    pub(crate) fn perform_context_a11y_action(
+        &mut self,
+        node_id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !node_id.starts_with(CONTRIBUTED_ID_PREFIX) {
+            return false;
+        }
+        if self.state.active_sheet == MobileSheet::DocActions {
+            let Some(doc_id) = self.state.page_doc_id().map(str::to_owned) else {
+                return false;
+            };
+            let listed = self.state.doc_actions(&doc_id).iter().any(|action| {
+                matches!(action, DocAction::Contributed { .. }) && action.a11y_id() == node_id
+            });
+            return listed && self.run_context_action(node_id, &doc_id, cx);
+        }
+        if self.state.active_sheet != MobileSheet::None {
+            return false;
+        }
+        match self.state.route.clone() {
+            crate::MobileRoute::Home => {
+                self.run_header_action(HeaderActionSurface::Home, node_id, "", cx)
+            }
+            crate::MobileRoute::Page(doc_id) => {
+                let in_trash = self.state.doc_by_id(&doc_id).is_some_and(|d| d.trashed);
+                if in_trash {
+                    return false;
+                }
+                if self.run_header_action(HeaderActionSurface::Page, node_id, &doc_id, cx) {
+                    return true;
+                }
+                if !self.state.page_readonly(&doc_id)
+                    && self.state.page_session.keyboard_toolbar_visible
+                {
+                    return self.run_keyboard_toolbar_action(node_id, &doc_id, cx);
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+}

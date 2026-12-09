@@ -17,7 +17,10 @@ mod cloud_source;
 mod collab_actions;
 pub mod contributions;
 pub use contributions::{
-    CONTRIBUTED_ID_PREFIX, ContextAction, DocScope, ShellConfigure, WindowContributions,
+    CONTRIBUTED_ID_PREFIX, ContextAction, ContributedSheet, DocDirectoryEntry, DocScope,
+    EditorError, HeaderAction, HeaderActionSurface, KeyboardToolbarAction, MobileEditorHandle,
+    MobileEditors, SheetHandle, ShellConfigure, ShellDocDirectory, ShellLocale, ShellNavigation,
+    ShellPreferencesStore, ShellTheme, StreamPorts, WindowContributions,
 };
 #[cfg(not(target_family = "wasm"))]
 mod connected_workspace;

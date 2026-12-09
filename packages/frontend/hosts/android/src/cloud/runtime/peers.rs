@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use affine_client::{
     auth::{AccountAccess, AuthEffect, ConnectionAuth},
-    remote::{DocumentPeer, PeerInput, PeerTransportAction, PushUpdate, RemoteResult},
+    remote::{
+        DocumentPeer, OpaqueLinkGuard, PeerInput, PeerTransportAction, PushUpdate, RemoteResult,
+    },
 };
 use affine_compat_v027::peer::LegacyDocumentPeer;
 use affine_mobile::host_sync_bridge::{CloudBinder, CloudBinding, CloudTarget, NoSocket};
@@ -17,7 +19,10 @@ use affine_store::{
 };
 use serde_json::json;
 
-use super::{CloudDispatch, PeerKey, Worker, WorkerMsg, WsFrame, current_dispatch, events};
+use super::{
+    CloudDispatch, PeerKey, Worker, WorkerMsg, WsFrame, active_opaque_events, current_dispatch,
+    events,
+};
 
 impl Worker {
     pub(super) fn connect_workspace(
@@ -69,7 +74,9 @@ impl Worker {
             .get(key)
             .is_some_and(|current| Arc::ptr_eq(current, slot))
         {
-            self.peers.remove(key);
+            if let Some(removed) = self.peers.remove(key) {
+                close_opaque_link(&removed);
+            }
             self.sockets.close(key);
             self.emit_peer_count();
         }
@@ -152,7 +159,8 @@ impl Worker {
                     .auth
                     .on_permission_revoked(&key.scope, Some(&key.workspace_id));
                 self.apply(effects);
-                if self.peers.remove(key).is_some() {
+                if let Some(removed) = self.peers.remove(key) {
+                    close_opaque_link(&removed);
                     self.sockets.close(key);
                     self.emit_peer_count();
                 }
@@ -169,6 +177,8 @@ pub(crate) struct PeerSlot {
     peer: LegacyDocumentPeer,
     /// Events for the workspace session that holds the slot.
     inbox: Vec<PeerSyncEvent>,
+    /// Dropping this guard closes the custom event link immediately on release, seal, or sign-out.
+    opaque_guard: Option<OpaqueLinkGuard>,
 }
 
 /// A peer that the worker and one workspace session of the shell share.
@@ -178,18 +188,26 @@ pub(super) fn lock(slot: &SharedPeer) -> MutexGuard<'_, PeerSlot> {
     slot.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
+pub(super) fn close_opaque_link(slot: &SharedPeer) {
+    lock(slot).opaque_guard = None;
+}
+
 pub(super) fn peer_of<'a>(held: &'a mut MutexGuard<'_, PeerSlot>) -> &'a mut LegacyDocumentPeer {
     &mut held.peer
 }
 
 fn new_slot(key: &PeerKey) -> SharedPeer {
+    let link = active_opaque_events().link(&key.scope, &key.workspace_id);
+    let opaque_guard = Some(link.guard());
     Arc::new(Mutex::new(PeerSlot {
         peer: LegacyDocumentPeer::new(
             key.scope.clone(),
             SpaceKind::Workspace(key.workspace_id.clone()),
             IdConverter::new(key.workspace_id.clone()),
-        ),
+        )
+        .with_opaque_events(link),
         inbox: Vec::new(),
+        opaque_guard,
     }))
 }
 

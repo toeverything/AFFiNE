@@ -80,6 +80,8 @@ impl IosEditorRuntime {
                     shell.set_native_auth_dispatch(super::cloud::dispatch_shell_auth);
                     shell.set_cloud_host(super::cloud::active_mobile_cloud_host());
                     shell.set_public_reader(super::cloud::active_public_doc_reader());
+                    shell.set_stream_ports(std::rc::Rc::new(super::cloud::active_byte_stream_port));
+                    shell.set_opaque_events(super::cloud::active_opaque_events());
                     if let Some(configure) = configure {
                         shell.configure(configure);
                     }
@@ -362,6 +364,7 @@ impl IosEditorRuntime {
             let now = cx.background_executor().now();
             shell
                 .update(cx, |s, _, cx| {
+                    s.set_prefs_path(base_dir.join("mobile-preferences.json"));
                     let mounted = sync.mount(s, &entries, now_ms, cx).is_ok();
                     cx.notify();
                     mounted

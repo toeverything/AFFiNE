@@ -23,6 +23,8 @@ use super::{
 pub(super) fn render_active_sheet(
     state: &mut MobileAppState,
     sheet_kind: MobileSheet,
+    contributed_title: Option<&'static str>,
+    contributed_view: Option<ui::AnyView>,
     viewport_h: f32,
     safe_bottom: f32,
     now_ms: f64,
@@ -661,12 +663,18 @@ pub(super) fn render_active_sheet(
                 cx,
             ));
         }
+        MobileSheet::Contributed => {
+            if let Some(view) = contributed_view {
+                content = content.child(view);
+            }
+        }
         MobileSheet::None => {}
     }
 
     super::sheet_motion::render_sheet_frame(
         state,
         sheet_kind,
+        contributed_title,
         viewport_h,
         if sheet_kind == MobileSheet::Export {
             safe_bottom

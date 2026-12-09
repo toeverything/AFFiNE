@@ -11,7 +11,7 @@ use crate::{MobileShellView, state::MobileAppState};
 impl MobileShellView {
     /// Whether the open sheet has a field or the `Search` query can take input.
     pub fn has_text_field(&mut self) -> bool {
-        self.state.active_text_field().is_some()
+        self.state.active_text_field().is_some() || self.contributed_sheet_takes_text()
     }
 }
 

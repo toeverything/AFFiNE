@@ -39,8 +39,8 @@ use super::{
     callback::{AuthCallback, parse_auth_callback},
     collab::AndroidCloudMobileHost,
     collab_dispatch::{
-        CloudDispatch, WorkerMsg, access_name, current_dispatch, register_active_cloud,
-        runtime_public_doc_reader, step_name,
+        CloudDispatch, WorkerMsg, access_name, active_opaque_events, current_dispatch,
+        register_active_cloud, runtime_public_doc_reader, step_name,
     },
     events,
     host_calls::{HostCallKind, HostCalls},
@@ -381,7 +381,8 @@ impl Worker {
                     scope,
                     workspace_id,
                 };
-                if self.peers.remove(&key).is_some() {
+                if let Some(slot) = self.peers.remove(&key) {
+                    peers::close_opaque_link(&slot);
                     self.sockets.close(&key);
                     self.emit_peer_count();
                 }
@@ -493,7 +494,9 @@ impl Worker {
                     .cloned()
                     .collect();
                 for key in &keys {
-                    self.peers.remove(key);
+                    if let Some(slot) = self.peers.remove(key) {
+                        peers::close_opaque_link(&slot);
+                    }
                     self.sockets.close(key);
                 }
                 if !keys.is_empty() {

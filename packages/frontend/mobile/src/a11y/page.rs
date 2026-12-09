@@ -120,6 +120,29 @@ pub(super) fn insert_page_a11y_nodes(
     }
 
     if header && !in_trash {
+        for (idx, (id, label)) in state.contrib_page_header_a11y.iter().enumerate() {
+            let slot = (idx as f32) + 1.0 + f32::from(shows_share) + f32::from(toggles_readonly);
+            let node_id = (*id).to_string();
+            nodes.insert(
+                node_id.clone(),
+                AccessibilityNode {
+                    id: node_id.clone(),
+                    role: AccessibilityRole::Button,
+                    name: (*label).to_string(),
+                    value: None,
+                    state: AccessibilityState::default(),
+                    focused: false,
+                    bounds: AccessibilityBounds {
+                        x: end_slot(slot),
+                        y: safe_top + 4.0,
+                        width: 44.0,
+                        height: 44.0,
+                    },
+                    children: Vec::new(),
+                },
+            );
+            main_children.push(node_id);
+        }
         let more_id = "mobile.page.more_btn".to_string();
         nodes.insert(
             more_id.clone(),
@@ -143,6 +166,42 @@ pub(super) fn insert_page_a11y_nodes(
             },
         );
         main_children.push(more_id);
+    }
+
+    if !in_trash
+        && !state.page_readonly(doc_id)
+        && state.page_session.keyboard_toolbar_visible
+        && !state.contrib_keyboard_toolbar_a11y.is_empty()
+    {
+        let bottom_inset = safe.keyboard.max(safe.bottom);
+        let bar_y = (viewport_height
+            - bottom_inset
+            - playground::overlays::KEYBOARD_TOOLBAR_HEIGHT
+            - 4.0
+            - 44.0)
+            .max(safe_top);
+        for (idx, (id, label)) in state.contrib_keyboard_toolbar_a11y.iter().enumerate() {
+            let node_id = (*id).to_string();
+            nodes.insert(
+                node_id.clone(),
+                AccessibilityNode {
+                    id: node_id.clone(),
+                    role: AccessibilityRole::Button,
+                    name: (*label).to_string(),
+                    value: None,
+                    state: AccessibilityState::default(),
+                    focused: false,
+                    bounds: AccessibilityBounds {
+                        x: end_slot(idx as f32),
+                        y: bar_y,
+                        width: 44.0,
+                        height: 44.0,
+                    },
+                    children: Vec::new(),
+                },
+            );
+            main_children.push(node_id);
+        }
     }
 
     if header && !in_trash {

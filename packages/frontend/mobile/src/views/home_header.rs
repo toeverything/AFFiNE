@@ -9,6 +9,7 @@ use ui_kit::LogicalStyled;
 use ui_tokens::icons;
 
 use crate::{
+    contributions::{DocScope, HeaderAction, HeaderActionSurface},
     home_model::{HEADER_H, HomeGeometry, TOP_H},
     state::{MobileAppState, MobileSheet, home_copy},
 };
@@ -18,8 +19,11 @@ use super::{
     workspace_avatar::workspace_avatar,
 };
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn floating_header(
     state: &MobileAppState,
+    header_actions: &[HeaderAction],
+    scope: Option<&DocScope>,
     dense: bool,
     palette: MobilePalette,
     dir: Direction,
@@ -86,7 +90,7 @@ pub(super) fn floating_header(
         this.open_notifications_action(cx);
         cx.notify();
     }));
-    row_dir(dir)
+    let mut header = row_dir(dir)
         .id("mobile.home.header")
         .snapshot("mobile.home.header", Some("mobile.shell.root"))
         .relative()
@@ -102,9 +106,39 @@ pub(super) fn floating_header(
                 .border_b(px(0.5))
                 .border_color(palette.mobile_border)
         })
-        .child(workspace)
-        .child(bell)
-        .child(settings)
+        .child(workspace);
+    if !header_actions.is_empty()
+        && let Some(scope) = scope
+    {
+        for action in header_actions {
+            if action.surface != HeaderActionSurface::Home || !action.shows(scope, cx) {
+                continue;
+            }
+            let action_id = action.id;
+            header = header.child(
+                div()
+                    .id(action_id)
+                    .snapshot(action_id, Some("mobile.home.header"))
+                    .relative()
+                    .size(px(44.0))
+                    .flex_shrink(0.0)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.run_header_action(HeaderActionSurface::Home, action_id, "", cx);
+                    }))
+                    .child(a11y_bounds_probe(action_id, bounds.clone()))
+                    .child(
+                        svg()
+                            .data(action.icon.svg.as_bytes())
+                            .size(px(24.0))
+                            .text_color(palette.icon_primary),
+                    ),
+            );
+        }
+    }
+    header.child(bell).child(settings)
 }
 
 #[allow(clippy::too_many_arguments)]

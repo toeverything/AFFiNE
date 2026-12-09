@@ -18,6 +18,7 @@ use crate::{
 pub(super) fn render_sheet_frame(
     state: &mut MobileAppState,
     sheet_kind: MobileSheet,
+    title_override: Option<&'static str>,
     viewport_h: f32,
     bottom_inset: f32,
     progress: f32,
@@ -32,7 +33,7 @@ pub(super) fn render_sheet_frame(
 ) -> ui::AnyElement {
     let p = progress.clamp(0.0, 1.0);
     let compact = viewport_h < 460.0;
-    let title = sheet_kind.title(strings);
+    let title = title_override.unwrap_or_else(|| sheet_kind.title(strings));
     let scrim_bg = Hsla {
         a: palette.scrim.a * p,
         ..palette.scrim

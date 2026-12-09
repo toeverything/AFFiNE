@@ -418,6 +418,16 @@ pub(super) fn insert_sheet_a11y_nodes(
                 &mut cols,
             );
         }
+        MobileSheet::Contributed => {
+            if let Some(title) = state.contrib_sheet_title.filter(|t| !t.is_empty()) {
+                intro_nodes.push((
+                    "mobile.sheet.contributed_title".to_string(),
+                    AccessibilityRole::Heading,
+                    title.to_string(),
+                    24.0,
+                ));
+            }
+        }
         MobileSheet::None => {}
     }
 
@@ -619,7 +629,11 @@ pub(super) fn insert_sheet_a11y_nodes(
     }
 
     let sheet_id = "app.sheet.dialog".to_string();
-    let sheet_name = state.active_sheet.title(strings);
+    let sheet_name = if state.active_sheet == MobileSheet::Contributed {
+        state.contrib_sheet_title.unwrap_or("")
+    } else {
+        state.active_sheet.title(strings)
+    };
     nodes.insert(
         sheet_id.clone(),
         AccessibilityNode {

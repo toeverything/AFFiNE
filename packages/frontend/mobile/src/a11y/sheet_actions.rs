@@ -578,6 +578,7 @@ pub(super) fn perform_sheet_a11y_action(
         | MobileSheet::History
         | MobileSheet::Comments
         | MobileSheet::Notifications
+        | MobileSheet::Contributed
         | MobileSheet::None => false,
     }
 }

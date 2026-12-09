@@ -160,7 +160,7 @@ pub struct MobileShellView {
     pub(crate) native_auth: crate::native_auth::NativeAuth,
     pub(crate) public_view: Option<crate::public_reader::PublicDocViewer>,
     pub(crate) public_generation: u64,
-    pub(crate) context_actions: Vec<crate::ContextAction>,
+    pub(crate) contributions: crate::contributions::Contributions,
     a11y_bounds: A11yBoundsMap,
     search_filter_cache: search::SearchFilterCache,
 }
@@ -184,6 +184,12 @@ impl MobileShellView {
         cx: &mut Context<Self>,
     ) -> Self {
         let published_a11y_tree = shell_a11y::initial_a11y_tree(&mut state);
+        let contributions = crate::contributions::Contributions::new(
+            state.resolved_theme(),
+            state.locale(),
+            cx.weak_entity(),
+            cx,
+        );
         Self {
             state,
             history_revert: HistoryRevertSession::default(),
@@ -212,7 +218,7 @@ impl MobileShellView {
             native_auth: crate::native_auth::NativeAuth::default(),
             public_view: None,
             public_generation: 0,
-            context_actions: Vec::new(),
+            contributions,
             a11y_bounds: shell_a11y::new_a11y_bounds(),
             search_filter_cache: search::SearchFilterCache::default(),
         }
@@ -237,6 +243,10 @@ impl MobileShellView {
 
     pub fn clock_ms(&mut self, cx: &Context<Self>) -> f64 {
         self.now_ms(cx)
+    }
+
+    pub(crate) fn page_editor_entity(&self) -> Option<&ui::Entity<playground::PlaygroundView>> {
+        self.page_editor.entity()
     }
 
     /// Draw again when the page editor changes what decides its keyboard toolbar, which the tab
@@ -341,6 +351,7 @@ impl Render for MobileShellView {
         self.state.settle_animations(now_ms);
         self.page_editor.drain_events(&mut self.state, now_ms);
         self.sync_discussion(cx);
+        self.sync_contributions(cx);
 
         let locale = self.state.locale();
         let dir = locale.direction();
@@ -366,9 +377,14 @@ impl Render for MobileShellView {
             }
             _ => None,
         };
+        if !self.contributions.is_empty() {
+            self.sync_live_editor();
+        }
         // An overlay sheet over the page takes the focus from the editor, so its keyboard goes
         // down.
-        if (editor_entity.is_some() || self.state.active_sheet.takes_text())
+        if (editor_entity.is_some()
+            || self.state.active_sheet.takes_text()
+            || self.contributed_sheet_takes_text())
             && self.state.active_sheet != MobileSheet::None
             && !self.search_focus.is_focused(window)
         {
@@ -390,10 +406,15 @@ impl Render for MobileShellView {
         } else {
             0.0
         };
+        let _rendering_contributions = self.rendering_contributions();
+        let home_scope =
+            (!self.contributions.header_actions.is_empty()).then(|| self.doc_scope(""));
         let mut editor_owns_bottom = false;
         let body: ui::AnyElement = match self.state.route.clone() {
             MobileRoute::Home => home_tree::render_home(
                 &mut self.state,
+                &self.contributions.header_actions,
+                home_scope.as_ref(),
                 content_w,
                 avail_h - tab_h,
                 palette,
@@ -450,9 +471,16 @@ impl Render for MobileShellView {
             MobileRoute::Page(doc_id) => {
                 editor_owns_bottom =
                     editor_entity.is_some() && self.state.page_view_mode(&doc_id) == DocMode::Page;
+                let page_scope = (!self.contributions.header_actions.is_empty()
+                    || !self.contributions.keyboard_toolbar_actions.is_empty())
+                .then(|| self.doc_scope(&doc_id));
                 page::render_page(
                     &mut self.state,
                     &doc_id,
+                    &self.contributions.header_actions,
+                    &self.contributions.keyboard_toolbar_actions,
+                    page_scope.as_ref(),
+                    keyboard.max(safe_metrics.bottom),
                     (content_w, avail_h),
                     chrome,
                     editor_entity,
@@ -549,9 +577,16 @@ impl Render for MobileShellView {
         if sheet_kind != MobileSheet::None
             && (self.state.active_sheet != MobileSheet::None || sheet_snap.is_open)
         {
+            let contributed_title =
+                (sheet_kind == MobileSheet::Contributed).then(|| self.contributed_sheet_title());
+            let contributed_view = (sheet_kind == MobileSheet::Contributed)
+                .then(|| self.contributed_sheet_view())
+                .flatten();
             root = root.child(sheet::render_active_sheet(
                 &mut self.state,
                 sheet_kind,
+                contributed_title,
+                contributed_view,
                 viewport_h,
                 safe_metrics.bottom,
                 now_ms,

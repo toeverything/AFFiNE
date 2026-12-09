@@ -167,6 +167,7 @@ pub enum MobileSheet {
     Comments,
     Notifications,
     JournalActivity,
+    Contributed,
 }
 
 impl MobileSheet {
@@ -195,7 +196,7 @@ impl MobileSheet {
             Self::Comments => strings.discussion.comments_title,
             Self::Notifications => strings.discussion.notifications_title,
             Self::JournalActivity => strings.today_activity,
-            Self::None => "",
+            Self::Contributed | Self::None => "",
         }
     }
 
@@ -244,6 +245,11 @@ impl MobileBackCoordinator {
         if state.cancel_discussion_confirm() {
             return BackOutcome::CancelledConfirmation;
         }
+        if state.active_sheet == MobileSheet::Contributed && state.contrib_sub_overlay_active {
+            state.contrib_sub_overlay_active = false;
+            state.contrib_sub_overlay_cancelled = true;
+            return BackOutcome::CancelledConfirmation;
+        }
         if state.active_sheet != MobileSheet::None {
             let closed = state.active_sheet;
             state.close_sheet(now_ms);
@@ -271,6 +277,18 @@ pub struct MobileAppState {
     pub active_sheet: MobileSheet,
     /// Retains the sheet kind while its closing transition finishes so content never flashes empty.
     pub closing_sheet: Option<MobileSheet>,
+    /// Whether an open contributed bottom sheet currently has a sub-picker that intercepts back.
+    pub(crate) contrib_sub_overlay_active: bool,
+    /// Set by `MobileBackCoordinator` when back cancels a contributed sub-picker; drained on sync.
+    pub(crate) contrib_sub_overlay_cancelled: bool,
+    /// Localized title of the open contributed bottom sheet for accessibility tree publication.
+    pub(crate) contrib_sheet_title: Option<&'static str>,
+    /// Visible contributed Home header `(id, label)` actions for accessibility tree publication.
+    pub(crate) contrib_home_header_a11y: Vec<(&'static str, &'static str)>,
+    /// Visible contributed Page header `(id, label)` actions for accessibility tree publication.
+    pub(crate) contrib_page_header_a11y: Vec<(&'static str, &'static str)>,
+    /// Visible contributed `KeyboardToolbar` `(id, label)` actions for accessibility tree publication.
+    pub(crate) contrib_keyboard_toolbar_a11y: Vec<(&'static str, &'static str)>,
     /// Scoped `(workspace_id, doc_id)` awaiting confirmation in `MobileSheet::ConfirmDeleteDoc`
     /// or `MobileSheet::ConfirmTrashDoc`.
     pub pending_delete_target: Option<(String, String)>,
@@ -524,6 +542,7 @@ impl MobileAppState {
             }
             self.pending_delete_target = None;
             self.cloud.pending_device_revoke = None;
+            self.contrib_sub_overlay_active = false;
             self.focused_a11y_id = self.sheet_trigger_a11y_id.take();
             self.sheet_motion.close(now_ms);
         }

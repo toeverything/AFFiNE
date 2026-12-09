@@ -9,6 +9,7 @@ use ui_kit::LogicalStyled;
 use ui_tokens::icons;
 
 use crate::{
+    contributions::{DocScope, HeaderAction},
     home_model::{
         DENSE_AT, HEADER_H, HomeGeometry, HomeRow, HomeRowAction, HomeSection, ROW_H, TOP_H,
         activate_home_row, clamp_scroll, home_model, recent_max_scroll,
@@ -26,6 +27,8 @@ use super::{
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_home(
     state: &mut MobileAppState,
+    header_actions: &[HeaderAction],
+    scope: Option<&DocScope>,
     width: f32,
     available_height: f32,
     palette: MobilePalette,
@@ -95,7 +98,16 @@ pub(super) fn render_home(
         .min_h(px(0.0))
         .flex()
         .flex_col()
-        .child(floating_header(state, dense, palette, dir, bounds, cx))
+        .child(floating_header(
+            state,
+            header_actions,
+            scope,
+            dense,
+            palette,
+            dir,
+            bounds,
+            cx,
+        ))
         .child(
             div()
                 .id("mobile.home.scroll")
