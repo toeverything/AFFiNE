@@ -1,14 +1,31 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value as JsonValue;
-use y_octo::{Any, SessionReadValue, TypeTarget};
+use y_octo::{Any, SessionReadValue, TypeIdentity, TypeTarget};
 
 use crate::{DocResult, session::PageDocSession};
 
 use super::database_views::parse_views;
 use super::{
-    BlockContent, BlockNode, DatabaseView, RawBlock, RichText, SnapshotReader, any_as_f64,
+    BlockContent, BlockNode, DatabaseView, MAX_BLOCK_DEPTH, RawBlock, RichText, SnapshotReadMode,
+    SnapshotReader, any_as_f64,
 };
+
+pub(super) fn read_child_ids(page: &PageDocSession, target: &TypeTarget) -> DocResult<Vec<String>> {
+    let Some(SessionReadValue::Array(arr)) = page.inner().get_map_value(target, "sys:children")?
+    else {
+        return Ok(Vec::new());
+    };
+    Ok(page
+        .inner()
+        .read_array(&TypeTarget::Identity(arr))?
+        .into_iter()
+        .filter_map(|v| match v {
+            SessionReadValue::Any(Any::String(s)) => Some(s),
+            _ => None,
+        })
+        .collect())
+}
 
 /// One option entry inside a `select` or `multi-select` database column's `data.options`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -263,11 +280,13 @@ impl SnapshotReader<'_> {
     ) -> DocResult<DatabaseData> {
         let entries = &block.entries;
         let title = self.rich_text(entries.get("prop:title"))?;
-
         let columns = parse_columns(props.get("prop:columns"));
         let views = parse_views(props.get("prop:views"));
-        let cells = self.read_database_cells(entries.get("prop:cells"), props.get("prop:cells"))?;
-
+        let cells = self.read_database_cells(
+            entries.get("prop:cells"),
+            props.get("prop:cells"),
+            SnapshotReadMode::Full,
+        )?;
         let rows = children
             .iter()
             .map(|child| {
@@ -297,7 +316,6 @@ impl SnapshotReader<'_> {
                 }
             })
             .collect();
-
         Ok(DatabaseData {
             title,
             columns,
@@ -307,32 +325,80 @@ impl SnapshotReader<'_> {
         })
     }
 
+    pub(super) fn read_database_searchable(
+        &mut self,
+        blocks: &[(String, TypeIdentity)],
+        target: &TypeTarget,
+        depth: usize,
+    ) -> DocResult<DatabaseData> {
+        let (s, m) = (self.page.inner(), SnapshotReadMode::Searchable);
+        let mut rows = Vec::new();
+        if depth < MAX_BLOCK_DEPTH {
+            for cid in read_child_ids(self.page, target)? {
+                let Ok(idx) = blocks.binary_search_by(|(k, _)| k.as_str().cmp(&cid)) else {
+                    continue;
+                };
+                if !self.visited.insert(cid.clone()) {
+                    continue;
+                }
+                let ct = TypeTarget::Identity(blocks[idx].1.clone());
+                if depth + 1 < MAX_BLOCK_DEPTH {
+                    for gid in read_child_ids(self.page, &ct)? {
+                        self.visit_searchable(blocks, &gid, depth + 2, false)?;
+                    }
+                }
+                let f = super::string(s.get_map_value(&ct, "sys:flavour")?.as_ref());
+                let title = match f.as_deref() {
+                    Some("affine:paragraph" | "affine:list") => {
+                        self.rich_text_with_mode(s.get_map_value(&ct, "prop:text")?.as_ref(), m)?
+                    }
+                    _ => RichText::default(),
+                };
+                rows.push(DatabaseRow {
+                    row_id: cid,
+                    title,
+                    created_at: None,
+                });
+            }
+        }
+        let title = self.rich_text_with_mode(s.get_map_value(target, "prop:title")?.as_ref(), m)?;
+        let cols = s
+            .get_map_value(target, "prop:columns")?
+            .map(|v| self.page.export_y_value(&v))
+            .transpose()?;
+        let cells =
+            self.read_database_cells(s.get_map_value(target, "prop:cells")?.as_ref(), None, m)?;
+        Ok(DatabaseData {
+            title,
+            columns: parse_columns(cols.as_ref()),
+            rows,
+            cells,
+            views: Vec::new(),
+        })
+    }
+
     fn read_database_cells(
         &self,
         raw_value: Option<&SessionReadValue>,
         normalized: Option<&JsonValue>,
+        mode: SnapshotReadMode,
     ) -> DocResult<BTreeMap<(String, String), DatabaseCellValue>> {
         let mut cells = BTreeMap::new();
         let session = self.page.inner();
-
-        if let Some(SessionReadValue::Map(cells_map_id)) = raw_value {
-            for (row_id, row_val) in
-                session.read_map(&TypeTarget::Identity(cells_map_id.clone()))?
-            {
+        if let Some(SessionReadValue::Map(id)) = raw_value {
+            for (row_id, row_val) in session.read_map(&TypeTarget::Identity(id.clone()))? {
                 match row_val {
-                    SessionReadValue::Map(row_map_id) => {
-                        for (col_key, cell_val) in
-                            session.read_map(&TypeTarget::Identity(row_map_id))?
-                        {
-                            let value = self.decode_database_cell_entry(cell_val)?;
-                            cells.insert((row_id.clone(), col_key), value);
+                    SessionReadValue::Map(rm) => {
+                        for (k, v) in session.read_map(&TypeTarget::Identity(rm))? {
+                            let val = self.decode_database_cell_entry(v, mode)?;
+                            cells.insert((row_id.clone(), k), val);
                         }
                     }
-                    SessionReadValue::Any(Any::Object(row_obj)) => {
-                        for (col_key, cell_any) in *row_obj {
-                            let value =
-                                self.decode_database_cell_entry(SessionReadValue::Any(cell_any))?;
-                            cells.insert((row_id.clone(), col_key), value);
+                    SessionReadValue::Any(Any::Object(obj)) => {
+                        for (k, v) in *obj {
+                            let val =
+                                self.decode_database_cell_entry(SessionReadValue::Any(v), mode)?;
+                            cells.insert((row_id.clone(), k), val);
                         }
                     }
                     _ => {}
@@ -340,18 +406,20 @@ impl SnapshotReader<'_> {
             }
             return Ok(cells);
         }
-
-        if let Some(JsonValue::Object(rows)) = normalized {
+        let exp = normalized
+            .is_none()
+            .then_some(raw_value)
+            .flatten()
+            .map(|r| self.page.export_y_value(r))
+            .transpose()?;
+        if let Some(JsonValue::Object(rows)) = normalized.or(exp.as_ref()) {
             for (row_id, row_val) in rows {
-                let Some(cols) = row_val.as_object() else {
-                    continue;
-                };
-                for (col_key, cell_val) in cols {
-                    let val = cell_val
-                        .get("value")
-                        .map(decode_json_cell_value)
-                        .unwrap_or(DatabaseCellValue::Null);
-                    cells.insert((row_id.clone(), col_key.clone()), val);
+                for (k, v) in row_val.as_object().into_iter().flatten() {
+                    let val = v.get("value").map(|v| decode_json_cell_value(v, mode));
+                    cells.insert(
+                        (row_id.clone(), k.clone()),
+                        val.unwrap_or(DatabaseCellValue::Null),
+                    );
                 }
             }
         }
@@ -361,59 +429,60 @@ impl SnapshotReader<'_> {
     fn decode_database_cell_entry(
         &self,
         cell_val: SessionReadValue,
+        mode: SnapshotReadMode,
     ) -> DocResult<DatabaseCellValue> {
-        let session = self.page.inner();
         match cell_val {
-            SessionReadValue::Map(cell_map_id) => {
-                let target = TypeTarget::Identity(cell_map_id);
-                match session.get_map_value(&target, "value")? {
-                    Some(v) => self.decode_cell_value(&v),
-                    None => Ok(DatabaseCellValue::Null),
-                }
+            SessionReadValue::Map(id) => {
+                let v = self
+                    .page
+                    .inner()
+                    .get_map_value(&TypeTarget::Identity(id), "value")?;
+                v.map_or(Ok(DatabaseCellValue::Null), |v| {
+                    self.decode_cell_value(&v, mode)
+                })
             }
-            SessionReadValue::Any(Any::Object(cell_obj)) => Ok(cell_obj
+            SessionReadValue::Any(Any::Object(obj)) => Ok(obj
                 .get("value")
-                .map(decode_any_cell_value)
+                .map(|v| decode_any_cell_value(v, mode))
                 .unwrap_or(DatabaseCellValue::Null)),
-            other => self.decode_cell_value(&other),
+            other => self.decode_cell_value(&other, mode),
         }
     }
 
     pub(super) fn decode_cell_value(
         &self,
         value: &SessionReadValue,
+        mode: SnapshotReadMode,
     ) -> DocResult<DatabaseCellValue> {
         match value {
-            SessionReadValue::Text(_) => {
-                Ok(DatabaseCellValue::RichText(self.rich_text(Some(value))?))
-            }
-            SessionReadValue::Any(any) => Ok(decode_any_cell_value(any)),
+            SessionReadValue::Text(_) => Ok(DatabaseCellValue::RichText(
+                self.rich_text_with_mode(Some(value), mode)?,
+            )),
+            SessionReadValue::Any(any) => Ok(decode_any_cell_value(any, mode)),
             SessionReadValue::Array(arr_id) => {
                 let items = self
                     .page
                     .inner()
                     .read_array(&TypeTarget::Identity(arr_id.clone()))?;
-                let mut strings = Vec::with_capacity(items.len());
-                let mut all_strings = true;
-                for item in &items {
-                    if let SessionReadValue::Any(Any::String(s)) = item {
-                        strings.push(s.clone());
-                    } else {
-                        all_strings = false;
-                        break;
-                    }
-                }
-                if all_strings {
-                    Ok(DatabaseCellValue::MultiSelect(dedup_strings(strings)))
-                } else {
-                    let exported = self.page.export_y_value(value)?;
-                    Ok(decode_json_cell_value(&exported))
+                let strings: Option<Vec<_>> = items
+                    .iter()
+                    .map(|i| match i {
+                        SessionReadValue::Any(Any::String(s)) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                match strings {
+                    Some(s) => Ok(DatabaseCellValue::MultiSelect(dedup_strings(s))),
+                    None => Ok(decode_json_cell_value(
+                        &self.page.export_y_value(value)?,
+                        mode,
+                    )),
                 }
             }
-            _ => {
-                let exported = self.page.export_y_value(value)?;
-                Ok(decode_json_cell_value(&exported))
-            }
+            _ => Ok(decode_json_cell_value(
+                &self.page.export_y_value(value)?,
+                mode,
+            )),
         }
     }
 }
@@ -428,9 +497,13 @@ fn dedup_strings(items: impl IntoIterator<Item = String>) -> Vec<String> {
     out
 }
 
-fn decode_any_cell_value(any: &Any) -> DatabaseCellValue {
+fn decode_any_cell_value(any: &Any, mode: SnapshotReadMode) -> DatabaseCellValue {
     if let Some(ops) = crate::session::parse_legacy_delta_any(any) {
-        return DatabaseCellValue::RichText(super::coalesce_delta(ops));
+        let mut rich = super::coalesce_delta(ops);
+        if mode == SnapshotReadMode::Searchable {
+            rich.delta.clear();
+        }
+        return DatabaseCellValue::RichText(rich);
     }
     match any {
         Any::Null | Any::Undefined => DatabaseCellValue::Null,
@@ -451,7 +524,7 @@ fn decode_any_cell_value(any: &Any) -> DatabaseCellValue {
     }
 }
 
-fn decode_json_cell_value(value: &JsonValue) -> DatabaseCellValue {
+fn decode_json_cell_value(value: &JsonValue, mode: SnapshotReadMode) -> DatabaseCellValue {
     match value {
         JsonValue::Null => DatabaseCellValue::Null,
         JsonValue::Bool(b) => DatabaseCellValue::Bool(*b),
@@ -462,7 +535,7 @@ fn decode_json_cell_value(value: &JsonValue) -> DatabaseCellValue {
         JsonValue::String(s) => DatabaseCellValue::Text(s.clone()),
         JsonValue::Array(_) | JsonValue::Object(_) => serde_json::from_value::<Any>(value.clone())
             .ok()
-            .map(|any| decode_any_cell_value(&any))
+            .map(|any| decode_any_cell_value(&any, mode))
             .unwrap_or_else(|| DatabaseCellValue::Json(value.clone())),
     }
 }
@@ -480,16 +553,16 @@ fn parse_columns(value: Option<&JsonValue>) -> Vec<DatabaseColumn> {
                 .get("type")
                 .and_then(JsonValue::as_str)
                 .unwrap_or("rich-text")
-                .to_string();
+                .into();
             let name = obj
                 .get("name")
                 .and_then(JsonValue::as_str)
                 .unwrap_or_default()
-                .to_string();
+                .into();
             let data = obj
                 .get("data")
                 .cloned()
-                .unwrap_or_else(|| JsonValue::Object(serde_json::Map::new()));
+                .unwrap_or_else(|| JsonValue::Object(Default::default()));
             Some(DatabaseColumn {
                 id,
                 column_type,
@@ -518,7 +591,7 @@ impl PageDocSession {
             raw: BTreeMap::new(),
             visited: BTreeSet::new(),
         };
-        reader.decode_cell_value(value)
+        reader.decode_cell_value(value, SnapshotReadMode::Full)
     }
 }
 

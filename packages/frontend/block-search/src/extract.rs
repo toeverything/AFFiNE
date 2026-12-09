@@ -1,7 +1,7 @@
 //! The searchable text of a page.
 
 use blocksuite_playground_doc::{
-    read::{BlockContent, BlockNode, DatabaseCellValue, DatabaseData},
+    read::{BlockContent, BlockNode, DatabaseCellValue, DatabaseData, PageSnapshot},
     session::PageDocSession,
 };
 
@@ -13,8 +13,12 @@ use blocksuite_playground_doc::{
 /// database text holds the title of each row.
 pub fn searchable_blocks(page: &PageDocSession) -> Result<Vec<(String, String)>, String> {
     let snapshot = page
-        .read_page_snapshot()
+        .read_searchable_page_snapshot()
         .map_err(|error| error.to_string())?;
+    Ok(extract_searchable_blocks(&snapshot))
+}
+
+fn extract_searchable_blocks(snapshot: &PageSnapshot) -> Vec<(String, String)> {
     let mut blocks = Vec::new();
     let mut stack: Vec<&BlockNode> = snapshot.root.iter().collect();
     while let Some(block) = stack.pop() {
@@ -34,7 +38,7 @@ pub fn searchable_blocks(page: &PageDocSession) -> Result<Vec<(String, String)>,
             blocks.push((block.id.clone(), text));
         }
     }
-    Ok(blocks)
+    blocks
 }
 
 /// The text that a user sees in `content`: each field that is not blank, on a line of its own.
@@ -85,14 +89,9 @@ fn block_text(content: &BlockContent) -> String {
         }
         BlockContent::Latex { latex } => push_line(&mut text, latex),
         BlockContent::Table(table) => {
-            let mut key = (String::new(), String::new());
             for row in &table.rows {
-                key.0.clear();
-                key.0.push_str(&row.row_id);
                 for column in &table.columns {
-                    key.1.clear();
-                    key.1.push_str(&column.column_id);
-                    if let Some(cell) = table.cells.get(&key) {
+                    if let Some(cell) = table.cell(&row.row_id, &column.column_id) {
                         push_line(&mut text, &cell.text.plain);
                     }
                 }
@@ -112,15 +111,10 @@ fn push_database(text: &mut String, data: &DatabaseData) {
     for column in &data.columns {
         push_line(text, &column.name);
     }
-    let mut key = (String::new(), String::new());
     for row in &data.rows {
-        key.0.clear();
-        key.0.push_str(&row.row_id);
         push_line(text, &row.title.plain);
         for column in &data.columns {
-            key.1.clear();
-            key.1.push_str(&column.id);
-            let Some(value) = data.cells.get(&key) else {
+            let Some(value) = data.cell(&row.row_id, &column.id) else {
                 continue;
             };
             match column.column_type.as_str() {
@@ -171,7 +165,10 @@ fn push_line(text: &mut String, line: &str) {
 mod tests {
     use blocksuite_playground_doc::{
         read::ExternalEmbedKind,
-        schema::{BlockSpec, DatabaseCellSpec, DatabaseColumnSpec, DatabaseSpec, ParagraphType},
+        schema::{
+            BlockSpec, ConnectorEndpointSpec, DatabaseCellSpec, DatabaseColumnSpec, DatabaseSpec,
+            DatabaseViewSpec, ListType, MindmapNodeSpec, ParagraphType, SurfaceElementSpec,
+        },
     };
     use serde_json::json;
 
@@ -520,6 +517,579 @@ mod tests {
             assert_eq!(
                 hits.first().map(|hit| hit.block_id.as_str()),
                 Some("database")
+            );
+        }
+    }
+
+    #[test]
+    fn searchable_blocks_matches_full_snapshot_across_all_flavours_and_disposable_v1() {
+        let options = |pairs: &[(&str, &str)]| {
+            let items: Vec<_> = pairs
+                .iter()
+                .map(|(id, value)| {
+                    json!({ "id": id, "value": value, "color": "var(--affine-tag-blue)" })
+                })
+                .collect();
+            json!({ "options": items })
+        };
+        let mut page = PageDocSession::new("doc:full-parity", 1).unwrap();
+        let mut now = 1u64;
+        let add = |page: &mut PageDocSession,
+                   now: &mut u64,
+                   id: &str,
+                   spec: BlockSpec,
+                   parent: Option<&str>| {
+            *now += 1;
+            page.add_block(id, spec, parent, None, *now).unwrap();
+        };
+
+        add(
+            &mut page,
+            &mut now,
+            "page",
+            BlockSpec::Page {
+                title: "Full Parity Document".into(),
+            },
+            None,
+        );
+        add(
+            &mut page,
+            &mut now,
+            "surface",
+            BlockSpec::Surface,
+            Some("page"),
+        );
+        for (idx, (id, spec)) in [
+            (
+                "shape-1",
+                SurfaceElementSpec::Shape {
+                    shape_type: "rect".into(),
+                    xywh: "[0,0,120,60]".into(),
+                    seed: 1,
+                    filled: true,
+                    text: Some("shape secret".into()),
+                },
+            ),
+            (
+                "text-1",
+                SurfaceElementSpec::Text {
+                    seed: 2,
+                    xywh: "[10,10,80,24]".into(),
+                    text: "canvas text secret".into(),
+                },
+            ),
+            (
+                "conn-1",
+                SurfaceElementSpec::Connector {
+                    source: ConnectorEndpointSpec::element("shape-1", None),
+                    target: ConnectorEndpointSpec::point(200.0, 50.0),
+                    mode: 1,
+                    seed: 3,
+                    text: Some("connector secret".into()),
+                    label_xywh: None,
+                },
+            ),
+            (
+                "brush-1",
+                SurfaceElementSpec::Brush {
+                    seed: 4,
+                    xywh: "[0,0,40,40]".into(),
+                    points: vec![vec![0.0, 0.0], vec![10.0, 10.0]],
+                },
+            ),
+            (
+                "hl-1",
+                SurfaceElementSpec::Highlighter {
+                    seed: 5,
+                    xywh: "[0,0,40,40]".into(),
+                    points: vec![vec![1.0, 1.0]],
+                },
+            ),
+            (
+                "group-1",
+                SurfaceElementSpec::Group {
+                    seed: 6,
+                    title: "group secret".into(),
+                    children: vec!["shape-1".into()],
+                },
+            ),
+            (
+                "mindmap-1",
+                SurfaceElementSpec::Mindmap {
+                    seed: 7,
+                    style: 1,
+                    layout_type: 0,
+                    children: vec![(
+                        "shape-1".into(),
+                        MindmapNodeSpec {
+                            index: "a0".into(),
+                            parent: None,
+                            collapsed: false,
+                        },
+                    )],
+                },
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            now += 1;
+            page.add_surface_element("surface", id, &format!("a{idx}"), spec, now)
+                .unwrap();
+        }
+        add(
+            &mut page,
+            &mut now,
+            "frame-1",
+            BlockSpec::Frame {
+                title: "frame title secret".into(),
+                xywh: Some("[0,0,400,300]".into()),
+                presentation_index: None,
+            },
+            Some("surface"),
+        );
+        add(
+            &mut page,
+            &mut now,
+            "etext-1",
+            BlockSpec::EdgelessText { xywh: None },
+            Some("surface"),
+        );
+        add(
+            &mut page,
+            &mut now,
+            "etext-child",
+            paragraph("edgeless text secret"),
+            Some("etext-1"),
+        );
+        now += 1;
+        page.add_edgeless_note(
+            "page",
+            "edgeless-note",
+            "edgeless-note-para",
+            "a9",
+            [0.0; 4],
+            "edgeless note secret",
+            now,
+        )
+        .unwrap();
+
+        add(
+            &mut page,
+            &mut now,
+            "note",
+            BlockSpec::Note {
+                xywh: Some("[0,0,800,600]".into()),
+            },
+            Some("page"),
+        );
+        add(
+            &mut page,
+            &mut now,
+            "h1",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::H1,
+                text: "Heading One".into(),
+            },
+            Some("note"),
+        );
+        add(
+            &mut page,
+            &mut now,
+            "p-nested",
+            paragraph("Nested under heading"),
+            Some("h1"),
+        );
+        add(
+            &mut page,
+            &mut now,
+            "quote",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Quote,
+                text: "Quoted remark".into(),
+            },
+            Some("note"),
+        );
+        add(
+            &mut page,
+            &mut now,
+            "list-bullet",
+            BlockSpec::List {
+                list_type: ListType::Bulleted,
+                text: "Bullet entry".into(),
+                checked: false,
+                order: None,
+            },
+            Some("note"),
+        );
+        add(
+            &mut page,
+            &mut now,
+            "list-num",
+            BlockSpec::List {
+                list_type: ListType::Numbered,
+                text: "Numbered entry".into(),
+                checked: false,
+                order: Some(3),
+            },
+            Some("note"),
+        );
+        add(
+            &mut page,
+            &mut now,
+            "list-todo",
+            BlockSpec::List {
+                list_type: ListType::Todo,
+                text: "Todo entry".into(),
+                checked: true,
+                order: None,
+            },
+            Some("note"),
+        );
+        add(
+            &mut page,
+            &mut now,
+            "list-toggle",
+            BlockSpec::List {
+                list_type: ListType::Toggle,
+                text: "Toggle parent".into(),
+                checked: false,
+                order: None,
+            },
+            Some("note"),
+        );
+        add(
+            &mut page,
+            &mut now,
+            "toggle-child",
+            paragraph("Inside toggle"),
+            Some("list-toggle"),
+        );
+        add(&mut page, &mut now, "div", BlockSpec::Divider, Some("note"));
+        add(
+            &mut page,
+            &mut now,
+            "callout",
+            BlockSpec::Callout {
+                icon: "\u{1F525}".into(),
+                background_color: Some("var(--affine-tag-red)".into()),
+            },
+            Some("note"),
+        );
+        add(
+            &mut page,
+            &mut now,
+            "callout-para",
+            paragraph("Inside callout body"),
+            Some("callout"),
+        );
+        add(
+            &mut page,
+            &mut now,
+            "code",
+            BlockSpec::Code {
+                text: "let x = 42;".into(),
+                language: Some("rust".into()),
+                caption: "rust snippet".into(),
+            },
+            Some("note"),
+        );
+        add(
+            &mut page,
+            &mut now,
+            "bookmark",
+            BlockSpec::Bookmark {
+                url: "https://example.com/docs".into(),
+                title: Some("Example Docs".into()),
+                description: Some("Reference guide".into()),
+            },
+            Some("note"),
+        );
+        add(
+            &mut page,
+            &mut now,
+            "attachment",
+            BlockSpec::Attachment {
+                name: "spec.pdf".into(),
+                size: 1024,
+                mime_type: "application/pdf".into(),
+                source_id: "blob-1".into(),
+                caption: "architecture pdf".into(),
+                embed: true,
+            },
+            Some("note"),
+        );
+        add(
+            &mut page,
+            &mut now,
+            "image",
+            BlockSpec::Image {
+                source_id: "blob-2".into(),
+                caption: "diagram figure".into(),
+                width: 320.0,
+                height: 240.0,
+                xywh: None,
+            },
+            Some("note"),
+        );
+        add(
+            &mut page,
+            &mut now,
+            "latex",
+            BlockSpec::Latex {
+                latex: r"\sum_{i=1}^n i".into(),
+            },
+            Some("note"),
+        );
+        add(
+            &mut page,
+            &mut now,
+            "linked",
+            BlockSpec::EmbedLinkedDoc {
+                page_id: "doc-2".into(),
+                style: "horizontal".into(),
+                caption: "linked note".into(),
+            },
+            Some("note"),
+        );
+        add(
+            &mut page,
+            &mut now,
+            "synced",
+            BlockSpec::EmbedSyncedDoc {
+                page_id: "doc-3".into(),
+                caption: "synced note".into(),
+            },
+            Some("note"),
+        );
+        add(
+            &mut page,
+            &mut now,
+            "sref",
+            BlockSpec::SurfaceRef {
+                reference: "frame-1".into(),
+                ref_flavour: "affine:frame".into(),
+                caption: "ref caption".into(),
+            },
+            Some("note"),
+        );
+        add(
+            &mut page,
+            &mut now,
+            "ext-embed",
+            BlockSpec::ExternalEmbed {
+                kind: ExternalEmbedKind::Youtube,
+                url: "https://youtube.com/watch?v=1".into(),
+                title: Some("Demo Video".into()),
+                description: Some("Walkthrough".into()),
+                html: Some("<iframe></iframe>".into()),
+                caption: "watch demo".into(),
+            },
+            Some("note"),
+        );
+
+        // Table with moved axes, deleted row/col, and sparse empty cell.
+        add(
+            &mut page,
+            &mut now,
+            "tbl",
+            BlockSpec::Table {
+                rows: vec![
+                    vec!["a0".into(), "".into(), "drop-c".into()],
+                    vec!["b0".into(), "b1".into(), "drop-c2".into()],
+                    vec!["drop-r".into(), "drop-r2".into(), "drop-rc".into()],
+                ],
+            },
+            Some("note"),
+        );
+        let tbl_before = page.read_table_block("tbl").unwrap().unwrap();
+        let drop_row = tbl_before.rows[2].row_id.clone();
+        let drop_col = tbl_before.columns[2].column_id.clone();
+        let move_row = tbl_before.rows[1].row_id.clone();
+        now += 1;
+        page.move_table_axis("tbl", true, &move_row, true, now)
+            .unwrap();
+        now += 1;
+        page.delete_table_row("tbl", &drop_row, now).unwrap();
+        now += 1;
+        page.delete_table_column("tbl", &drop_col, now).unwrap();
+
+        // Database with paragraph, list, and non-text (code) rows, multiple views, duplicate multi-select.
+        let db = DatabaseSpec {
+            title: "Roadmap DB".into(),
+            columns: vec![
+                column("title", "title", "Item", json!({})),
+                column(
+                    "status",
+                    "select",
+                    "Stage",
+                    options(&[("s1", "Draft"), ("s2", "Shipped")]),
+                ),
+                column(
+                    "tags",
+                    "multi-select",
+                    "Labels",
+                    options(&[("t1", "core"), ("t2", "perf")]),
+                ),
+                column("notes", "rich-text", "Summary", json!({})),
+                column("points", "number", "Points", json!({})),
+                column("done", "checkbox", "Done", json!({})),
+                column("due", "date", "Due", json!({})),
+            ],
+            views: vec![
+                DatabaseViewSpec {
+                    id: "v1".into(),
+                    name: "Grid".into(),
+                    mode: "table".into(),
+                    raw: json!({"columns": [{"id": "title", "width": 200}]}),
+                },
+                DatabaseViewSpec {
+                    id: "v2".into(),
+                    name: "Board".into(),
+                    mode: "kanban".into(),
+                    raw: json!({"groupBy": {"type": "groupBy", "columnId": "status", "name": "select"}}),
+                },
+            ],
+            cells: [
+                (
+                    "db-p",
+                    vec![
+                        ("status", DatabaseCellSpec::Text("s2".into())),
+                        (
+                            "tags",
+                            DatabaseCellSpec::MultiSelect(vec![
+                                "t2".into(),
+                                "t1".into(),
+                                "t2".into(),
+                            ]),
+                        ),
+                        ("notes", DatabaseCellSpec::RichText("paragraph cell".into())),
+                        ("points", DatabaseCellSpec::Number(9.5)),
+                        ("done", DatabaseCellSpec::Bool(true)),
+                        ("due", DatabaseCellSpec::Integer(1_733_700_000_000)),
+                    ],
+                ),
+                (
+                    "db-l",
+                    vec![
+                        ("status", DatabaseCellSpec::Text("s1".into())),
+                        ("notes", DatabaseCellSpec::Text("list cell".into())),
+                    ],
+                ),
+                (
+                    "db-code",
+                    vec![("notes", DatabaseCellSpec::RichText("code row cell".into()))],
+                ),
+            ]
+            .into_iter()
+            .map(|(row, entries)| {
+                (
+                    row.to_owned(),
+                    entries
+                        .into_iter()
+                        .map(|(k, v)| (k.to_owned(), v))
+                        .collect(),
+                )
+            })
+            .collect(),
+        };
+        add(
+            &mut page,
+            &mut now,
+            "db",
+            BlockSpec::Database(db),
+            Some("note"),
+        );
+        add(
+            &mut page,
+            &mut now,
+            "db-p",
+            paragraph("Paragraph row"),
+            Some("db"),
+        );
+        add(
+            &mut page,
+            &mut now,
+            "db-l",
+            BlockSpec::List {
+                list_type: ListType::Bulleted,
+                text: "List row".into(),
+                checked: false,
+                order: None,
+            },
+            Some("db"),
+        );
+        add(
+            &mut page,
+            &mut now,
+            "db-code",
+            BlockSpec::Code {
+                text: "non-text row code".into(),
+                language: None,
+                caption: String::new(),
+            },
+            Some("db"),
+        );
+
+        // Detached block (unreachable from page root).
+        add(
+            &mut page,
+            &mut now,
+            "detached-1",
+            paragraph("detached secret"),
+            None,
+        );
+
+        let full_blocks = extract_searchable_blocks(&page.read_page_snapshot().unwrap());
+        let fast_blocks = searchable_blocks(&page).unwrap();
+        assert_eq!(fast_blocks, full_blocks);
+
+        // Disposable V1 round-trip session also matches full snapshot byte-for-byte.
+        let v1 = page.encode_update_v1().unwrap();
+        let mut disposable = PageDocSession::new("doc:full-parity", 2).unwrap();
+        disposable.apply_remote_update_v1(&v1).unwrap();
+        let disposable_fast = searchable_blocks(&disposable).unwrap();
+        let disposable_full = extract_searchable_blocks(&disposable.read_page_snapshot().unwrap());
+        assert_eq!(disposable_fast, disposable_full);
+        assert_eq!(disposable_fast, full_blocks);
+
+        // Sanity-check key inclusions and exclusions.
+        let joined: String = disposable_fast
+            .iter()
+            .map(|(_, t)| t.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        for expected in [
+            "Heading One",
+            "Nested under heading",
+            "Inside callout body",
+            "b0\nb1\na0",
+            "Paragraph row",
+            "List row",
+            "code row cell",
+            "perf\ncore",
+            "Shipped",
+        ] {
+            assert!(
+                joined.contains(expected),
+                "missing expected text: {expected}"
+            );
+        }
+        for secret in [
+            "shape secret",
+            "canvas text secret",
+            "connector secret",
+            "group secret",
+            "frame title secret",
+            "edgeless text secret",
+            "edgeless note secret",
+            "detached secret",
+            "drop-r",
+            "drop-c",
+        ] {
+            assert!(
+                !joined.contains(secret),
+                "unexpected secret leaked: {secret}"
             );
         }
     }

@@ -6,12 +6,13 @@
 //! normalized JSON of every `prop:*` entry, so no property is dropped on the way.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 
 use serde_json::Value as JsonValue;
-use y_octo::{Any, SessionReadValue, TextDeltaOp, TextInsert, TypeTarget};
+use y_octo::{Any, SessionReadValue, TextDeltaOp, TextInsert, TypeIdentity, TypeTarget};
 
 use crate::{
     DocResult,
@@ -368,6 +369,54 @@ pub(super) struct RawBlock {
     pub(super) entries: BTreeMap<String, SessionReadValue>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SnapshotReadMode {
+    Full,
+    Searchable,
+}
+
+#[derive(Clone, Copy)]
+enum BlockEntries<'a> {
+    Loaded(&'a RawBlock),
+    Live(&'a TypeTarget),
+}
+
+impl PageDocSession {
+    /// Read Page-visible block fields for search indexing, bypassing [`SnapshotReadCache`].
+    pub fn read_searchable_page_snapshot(&self) -> DocResult<PageSnapshot> {
+        let mut blocks: Vec<_> = self
+            .inner()
+            .read_map(self.blocks_target())?
+            .into_iter()
+            .filter_map(|(id, v)| match v {
+                SessionReadValue::Map(ident) => Some((id, ident)),
+                _ => None,
+            })
+            .collect();
+        blocks.sort_by(|(a, _), (b, _)| a.cmp(b));
+        let mut root = None;
+        for (id, ident) in &blocks {
+            let t = TypeTarget::Identity(ident.clone());
+            let f = self.inner().get_map_value(&t, "sys:flavour")?;
+            if matches!(f, Some(SessionReadValue::Any(Any::String(s))) if s == "affine:page") {
+                let mut r = SnapshotReader {
+                    page: self,
+                    raw: BTreeMap::new(),
+                    visited: BTreeSet::new(),
+                };
+                root = r.visit_searchable(&blocks, id, 0, true)?;
+                break;
+            }
+        }
+        Ok(PageSnapshot {
+            doc_id: self.guid().to_string(),
+            root,
+            detached: Vec::new(),
+            surface_ref_registration: Arc::default(),
+        })
+    }
+}
+
 pub(super) struct SnapshotReader<'a> {
     pub(super) page: &'a PageDocSession,
     pub(super) raw: BTreeMap<String, RawBlock>,
@@ -375,6 +424,67 @@ pub(super) struct SnapshotReader<'a> {
 }
 
 impl SnapshotReader<'_> {
+    pub(super) fn visit_searchable(
+        &mut self,
+        blocks: &[(String, TypeIdentity)],
+        id: &str,
+        depth: usize,
+        mut keep: bool,
+    ) -> DocResult<Option<BlockNode>> {
+        let Ok(idx) = blocks.binary_search_by(|(k, _)| k.as_str().cmp(id)) else {
+            return Ok(None);
+        };
+        if depth > MAX_BLOCK_DEPTH || !self.visited.insert(id.to_owned()) {
+            return Ok(None);
+        }
+        let t = TypeTarget::Identity(blocks[idx].1.clone());
+        let (mut flavour, mut content, mut walk) = (String::new(), BlockContent::Divider, true);
+        if keep {
+            flavour = string(self.page.inner().get_map_value(&t, "sys:flavour")?.as_ref())
+                .unwrap_or_default();
+            match flavour.as_str() {
+                "affine:surface" | "affine:frame" | "affine:edgeless-text" => keep = false,
+                "affine:database" => {
+                    content =
+                        BlockContent::Database(self.read_database_searchable(blocks, &t, depth)?);
+                    walk = false;
+                }
+                _ => {
+                    content = self.read_content_mode::<false>(
+                        id,
+                        &flavour,
+                        BlockEntries::Live(&t),
+                        &BTreeMap::new(),
+                        &[],
+                    )?;
+                    keep = !matches!(
+                        content,
+                        BlockContent::Unknown(_)
+                            | BlockContent::Note { hidden: true, .. }
+                            | BlockContent::Note {
+                                display_mode: NoteDisplayMode::EdgelessOnly,
+                                ..
+                            }
+                    );
+                }
+            }
+        }
+        let mut children = Vec::new();
+        if walk && depth < MAX_BLOCK_DEPTH {
+            for cid in database::read_child_ids(self.page, &t)? {
+                children.extend(self.visit_searchable(blocks, &cid, depth + 1, keep)?);
+            }
+        }
+        Ok(keep.then(|| BlockNode {
+            id: id.to_string(),
+            flavour,
+            version: None,
+            content,
+            props: BTreeMap::new(),
+            children,
+        }))
+    }
+
     pub(super) fn read_content(
         &self,
         id: &str,
@@ -382,153 +492,220 @@ impl SnapshotReader<'_> {
         props: &BTreeMap<String, JsonValue>,
         children: &[BlockNode],
     ) -> DocResult<BlockContent> {
-        let entries = &block.entries;
-        Ok(match block.flavour.as_str() {
+        self.read_content_mode::<true>(
+            id,
+            &block.flavour,
+            BlockEntries::Loaded(block),
+            props,
+            children,
+        )
+    }
+
+    fn read_content_mode<const FULL: bool>(
+        &self,
+        id: &str,
+        flavour: &str,
+        entries: BlockEntries<'_>,
+        props: &BTreeMap<String, JsonValue>,
+        children: &[BlockNode],
+    ) -> DocResult<BlockContent> {
+        let loaded = match entries {
+            BlockEntries::Loaded(b) if FULL => Some(b),
+            _ => None,
+        };
+        let get = |k| {
+            Ok::<_, crate::DocError>(match entries {
+                BlockEntries::Loaded(b) => b.entries.get(k).map(Cow::Borrowed),
+                BlockEntries::Live(t) => self.page.inner().get_map_value(t, k)?.map(Cow::Owned),
+            })
+        };
+        let opt = |k| FULL.then(|| get(k)).transpose().map(Option::flatten);
+        let req_s = |k| Ok::<_, crate::DocError>(string(get(k)?.as_deref()));
+        let opt_s = |k| Ok::<_, crate::DocError>(string(opt(k)?.as_deref()));
+        let mode = if FULL {
+            SnapshotReadMode::Full
+        } else {
+            SnapshotReadMode::Searchable
+        };
+        let rich = |k| self.rich_text_with_mode(get(k)?.as_deref(), mode);
+        Ok(match flavour {
             "affine:page" => BlockContent::Page {
-                title: self.rich_text(entries.get("prop:title"))?,
+                title: rich("prop:title")?,
             },
             "affine:surface" => {
-                let elements = self.surface_elements(
-                    id,
-                    entries.get("prop:elements"),
-                    props.get("prop:elements"),
-                )?;
+                let elements = loaded
+                    .map(|b| {
+                        self.surface_elements(
+                            id,
+                            b.entries.get("prop:elements"),
+                            props.get("prop:elements"),
+                        )
+                    })
+                    .transpose()?
+                    .unwrap_or_default();
                 BlockContent::Surface {
                     element_count: elements.len(),
                     elements,
                 }
             }
             "affine:note" => BlockContent::Note {
-                display_mode: NoteDisplayMode::parse(
-                    string(entries.get("prop:displayMode")).as_deref(),
-                ),
-                xywh: string(entries.get("prop:xywh")).unwrap_or_default(),
-                background: match entries.get("prop:background") {
-                    Some(value) => self.page.export_y_value(value)?,
-                    None => JsonValue::Null,
-                },
-                hidden: boolean(entries.get("prop:hidden")),
+                display_mode: NoteDisplayMode::parse(req_s("prop:displayMode")?.as_deref()),
+                xywh: opt_s("prop:xywh")?.unwrap_or_default(),
+                background: opt("prop:background")?
+                    .map(|v| self.page.export_y_value(&v))
+                    .transpose()?
+                    .unwrap_or(JsonValue::Null),
+                hidden: boolean(get("prop:hidden")?.as_deref()),
             },
             "affine:paragraph" => BlockContent::Paragraph {
-                kind: parse_paragraph_type(string(entries.get("prop:type")).as_deref()),
-                text: self.rich_text(entries.get("prop:text"))?,
-                collapsed: boolean(entries.get("prop:collapsed")),
-                text_align: text_align(entries.get("prop:textAlign")),
+                kind: parse_paragraph_type(opt_s("prop:type")?.as_deref()),
+                text: rich("prop:text")?,
+                collapsed: boolean(opt("prop:collapsed")?.as_deref()),
+                text_align: text_align(opt("prop:textAlign")?.as_deref()),
             },
             "affine:list" => BlockContent::List {
-                kind: parse_list_type(string(entries.get("prop:type")).as_deref()),
-                checked: boolean(entries.get("prop:checked")),
-                collapsed: boolean(entries.get("prop:collapsed")),
-                text: self.rich_text(entries.get("prop:text"))?,
-                order: number(entries.get("prop:order")).map(|v| v as i64),
+                kind: parse_list_type(opt_s("prop:type")?.as_deref()),
+                checked: boolean(opt("prop:checked")?.as_deref()),
+                collapsed: boolean(opt("prop:collapsed")?.as_deref()),
+                text: rich("prop:text")?,
+                order: number(opt("prop:order")?.as_deref()).map(|v| v as i64),
                 numbered_index: None,
-                text_align: text_align(entries.get("prop:textAlign")),
+                text_align: text_align(opt("prop:textAlign")?.as_deref()),
             },
             "affine:divider" => BlockContent::Divider,
             "affine:code" => BlockContent::Code {
-                language: string(entries.get("prop:language")).unwrap_or_default(),
-                wrap: boolean(entries.get("prop:wrap")),
-                text: self.rich_text(entries.get("prop:text"))?.plain,
-                caption: string(entries.get("prop:caption")).unwrap_or_default(),
+                language: opt_s("prop:language")?.unwrap_or_default(),
+                wrap: boolean(opt("prop:wrap")?.as_deref()),
+                text: rich("prop:text")?.plain,
+                caption: req_s("prop:caption")?.unwrap_or_default(),
             },
             "affine:image" => BlockContent::Image {
-                source_id: string(entries.get("prop:sourceId")).unwrap_or_default(),
-                width: number(entries.get("prop:width")).filter(|v| *v > 0.0),
-                height: number(entries.get("prop:height")).filter(|v| *v > 0.0),
-                caption: string(entries.get("prop:caption")).unwrap_or_default(),
-                text_align: text_align(entries.get("prop:textAlign")),
+                source_id: opt_s("prop:sourceId")?.unwrap_or_default(),
+                width: number(opt("prop:width")?.as_deref()).filter(|v| *v > 0.0),
+                height: number(opt("prop:height")?.as_deref()).filter(|v| *v > 0.0),
+                caption: req_s("prop:caption")?.unwrap_or_default(),
+                text_align: text_align(opt("prop:textAlign")?.as_deref()),
             },
             "affine:bookmark" => BlockContent::Bookmark {
-                url: string(entries.get("prop:url")).unwrap_or_default(),
-                title: string(entries.get("prop:title")),
-                description: string(entries.get("prop:description")),
-                caption: string(entries.get("prop:caption")).unwrap_or_default(),
+                url: req_s("prop:url")?.unwrap_or_default(),
+                title: req_s("prop:title")?,
+                description: req_s("prop:description")?,
+                caption: req_s("prop:caption")?.unwrap_or_default(),
             },
             "affine:frame" => BlockContent::Frame {
-                title: self.rich_text(entries.get("prop:title"))?,
-                xywh: string(entries.get("prop:xywh")).unwrap_or_default(),
+                title: rich("prop:title")?,
+                xywh: req_s("prop:xywh")?.unwrap_or_default(),
             },
             "affine:edgeless-text" => BlockContent::EdgelessText {
-                xywh: string(entries.get("prop:xywh")).unwrap_or_default(),
+                xywh: req_s("prop:xywh")?.unwrap_or_default(),
             },
             "affine:latex" => BlockContent::Latex {
-                latex: string(entries.get("prop:latex")).unwrap_or_default(),
+                latex: req_s("prop:latex")?.unwrap_or_default(),
             },
             "affine:callout" => BlockContent::Callout {
-                icon: self.callout_icon(entries, props),
-                text: self.rich_text(entries.get("prop:text"))?,
-                background_color: Self::callout_background(props),
+                icon: loaded
+                    .map(|b| self.callout_icon(&b.entries, props))
+                    .unwrap_or_default(),
+                text: rich("prop:text")?,
+                background_color: FULL.then(|| Self::callout_background(props)).flatten(),
             },
-            "affine:table" => BlockContent::Table(self.read_table(id, entries)?),
+            "affine:table" => BlockContent::Table(match entries {
+                BlockEntries::Loaded(b) => self.read_table(id, &b.entries)?,
+                BlockEntries::Live(t) => {
+                    self.read_table(id, &self.page.inner().read_map(t)?.into_iter().collect())?
+                }
+            }),
             "affine:attachment" => BlockContent::Attachment {
-                name: string(entries.get("prop:name")).unwrap_or_default(),
-                size: number(entries.get("prop:size")).map_or(0, |v| v as i64),
-                mime_type: string(entries.get("prop:type")).unwrap_or_default(),
-                source_id: string(entries.get("prop:sourceId")).unwrap_or_default(),
-                caption: string(entries.get("prop:caption")).unwrap_or_default(),
-                embed: boolean(entries.get("prop:embed")),
+                name: req_s("prop:name")?.unwrap_or_default(),
+                size: number(opt("prop:size")?.as_deref()).map_or(0, |v| v as i64),
+                mime_type: opt_s("prop:type")?.unwrap_or_default(),
+                source_id: opt_s("prop:sourceId")?.unwrap_or_default(),
+                caption: req_s("prop:caption")?.unwrap_or_default(),
+                embed: boolean(opt("prop:embed")?.as_deref()),
             },
             "affine:embed-linked-doc" => BlockContent::EmbedLinkedDoc {
-                page_id: string(entries.get("prop:pageId")).unwrap_or_default(),
-                style: string(entries.get("prop:style"))
-                    .unwrap_or_else(|| "horizontal".to_string()),
-                caption: string(entries.get("prop:caption")).unwrap_or_default(),
+                page_id: opt_s("prop:pageId")?.unwrap_or_default(),
+                style: opt_s("prop:style")?.unwrap_or_else(|| "horizontal".into()),
+                caption: req_s("prop:caption")?.unwrap_or_default(),
             },
             "affine:embed-synced-doc" => BlockContent::EmbedSyncedDoc {
-                page_id: string(entries.get("prop:pageId")).unwrap_or_default(),
-                caption: string(entries.get("prop:caption")).unwrap_or_default(),
+                page_id: opt_s("prop:pageId")?.unwrap_or_default(),
+                caption: req_s("prop:caption")?.unwrap_or_default(),
             },
             "affine:surface-ref" => BlockContent::SurfaceRef {
-                reference: string(entries.get("prop:reference")).unwrap_or_default(),
-                ref_flavour: string(entries.get("prop:refFlavour"))
-                    .unwrap_or_else(|| "affine:frame".to_string()),
-                caption: string(entries.get("prop:caption")).unwrap_or_default(),
+                reference: opt_s("prop:reference")?.unwrap_or_default(),
+                ref_flavour: opt_s("prop:refFlavour")?.unwrap_or_else(|| "affine:frame".into()),
+                caption: req_s("prop:caption")?.unwrap_or_default(),
             },
-            "affine:database" => {
-                BlockContent::Database(self.read_database(block, props, children)?)
-            }
-            flavour => match ExternalEmbedKind::from_flavour(flavour) {
+            "affine:database" => BlockContent::Database(
+                loaded
+                    .map(|b| self.read_database(b, props, children))
+                    .transpose()?
+                    .unwrap_or_default(),
+            ),
+            other => match ExternalEmbedKind::from_flavour(other) {
                 Some(kind) => BlockContent::ExternalEmbed {
                     kind,
-                    url: string(entries.get("prop:url")).unwrap_or_default(),
-                    title: string(entries.get("prop:title")),
-                    description: string(entries.get("prop:description")),
-                    html: string(entries.get("prop:html")),
-                    caption: string(entries.get("prop:caption")).unwrap_or_default(),
+                    url: req_s("prop:url")?.unwrap_or_default(),
+                    title: req_s("prop:title")?,
+                    description: req_s("prop:description")?,
+                    html: opt_s("prop:html")?,
+                    caption: req_s("prop:caption")?.unwrap_or_default(),
                 },
                 None => BlockContent::Unknown(UnknownBlock {
                     id: id.to_string(),
-                    flavour: block.flavour.clone(),
-                    version: block.version,
-                    children: block.children.clone(),
-                    prop_keys: entries
-                        .keys()
-                        .filter(|key| key.starts_with("prop:"))
-                        .cloned()
-                        .collect(),
+                    flavour: flavour.to_string(),
+                    version: loaded.and_then(|b| b.version),
+                    children: loaded.map(|b| b.children.clone()).unwrap_or_default(),
+                    prop_keys: loaded
+                        .map(|b| {
+                            b.entries
+                                .keys()
+                                .filter(|k| k.starts_with("prop:"))
+                                .cloned()
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                 }),
             },
         })
     }
 
     pub(super) fn rich_text(&self, value: Option<&SessionReadValue>) -> DocResult<RichText> {
-        match value {
-            Some(SessionReadValue::Text(identity)) => {
-                let raw = self
-                    .page
-                    .inner()
-                    .read_text_delta(&TypeTarget::Identity(identity.clone()))?;
-                Ok(coalesce_delta(raw))
+        self.rich_text_with_mode(value, SnapshotReadMode::Full)
+    }
+
+    pub(super) fn rich_text_with_mode(
+        &self,
+        value: Option<&SessionReadValue>,
+        mode: SnapshotReadMode,
+    ) -> DocResult<RichText> {
+        let (s, full) = (self.page.inner(), mode == SnapshotReadMode::Full);
+        Ok(match value {
+            Some(SessionReadValue::Text(id)) => {
+                let t = TypeTarget::Identity(id.clone());
+                if full {
+                    coalesce_delta(s.read_text_delta(&t)?)
+                } else {
+                    RichText {
+                        plain: s.read_text_string(&t)?,
+                        delta: Vec::new(),
+                    }
+                }
             }
-            Some(SessionReadValue::Any(Any::String(s))) if !s.is_empty() => Ok(RichText {
-                plain: s.clone(),
-                delta: vec![TextDeltaOp::Insert {
-                    insert: TextInsert::Text(s.clone()),
-                    format: None,
-                }],
-            }),
-            _ => Ok(RichText::default()),
-        }
+            Some(SessionReadValue::Any(Any::String(text))) if !text.is_empty() => RichText {
+                plain: text.clone(),
+                delta: full
+                    .then(|| {
+                        vec![TextDeltaOp::Insert {
+                            insert: TextInsert::Text(text.clone()),
+                            format: None,
+                        }]
+                    })
+                    .unwrap_or_default(),
+            },
+            _ => RichText::default(),
+        })
     }
 }
 
@@ -962,6 +1139,296 @@ mod surface_tests {
         peer_b.apply_remote_update_v1(&u_redo)?;
         assert_eq!(read_shape_text(&peer_a).plain, "X Hello!");
         assert_eq!(read_shape_text(&peer_b).plain, "X Hello!");
+        Ok(())
+    }
+
+    #[test]
+    fn searchable_snapshot_bypasses_cache_and_matches_full_on_dags_cycles_hidden_notes_and_legacy_db()
+    -> DocResult<()> {
+        use crate::schema::{DatabaseColumnSpec, DatabaseSpec};
+        use y_octo::TextAttributes;
+
+        let mut page = PageDocSession::new("p-search-dag", 1)?;
+        page.add_block(
+            "page-1",
+            BlockSpec::Page {
+                title: "DAG & Cycle Test".into(),
+            },
+            None,
+            None,
+            1,
+        )?;
+        page.add_block("surface", BlockSpec::Surface, Some("page-1"), None, 2)?;
+        page.add_block(
+            "hidden-note",
+            BlockSpec::Note { xywh: None },
+            Some("page-1"),
+            None,
+            3,
+        )?;
+        page.set_block_prop(
+            "hidden-note",
+            "prop:hidden",
+            SessionValue::Any(Any::True),
+            4,
+        )?;
+        page.add_block(
+            "hidden-para",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "secret hidden note text".into(),
+            },
+            Some("hidden-note"),
+            None,
+            5,
+        )?;
+        page.add_edgeless_note(
+            "page-1",
+            "edgeless-note",
+            "edgeless-para",
+            "a1",
+            [0.0; 4],
+            "secret edgeless text",
+            6,
+        )?;
+        page.add_raw_block(
+            "unknown-1",
+            "vendor:custom",
+            1,
+            vec![],
+            Some("page-1"),
+            None,
+            7,
+        )?;
+        page.add_block(
+            "note-1",
+            BlockSpec::Note { xywh: None },
+            Some("page-1"),
+            None,
+            8,
+        )?;
+
+        // Formatted paragraph with inline marks and an embed.
+        page.add_block(
+            "p-rich",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::H1,
+                text: String::new(),
+            },
+            Some("note-1"),
+            None,
+            9,
+        )?;
+        let mut bold = TextAttributes::new();
+        bold.insert("bold".into(), Any::True);
+        page.apply_text_delta(
+            "p-rich",
+            "prop:text",
+            &[
+                TextDeltaOp::Insert {
+                    insert: TextInsert::Text("Hello ".into()),
+                    format: Some(bold),
+                },
+                TextDeltaOp::Insert {
+                    insert: TextInsert::Embed(vec![Any::String("embed-ignored".into())]),
+                    format: None,
+                },
+                TextDeltaOp::Insert {
+                    insert: TextInsert::Text("World".into()),
+                    format: None,
+                },
+            ],
+            10,
+        )?;
+
+        // Shared child DAG blocks that appear first under excluded subtrees, then under note-1.
+        for (id, parent) in [
+            ("shared-surf", "surface"),
+            ("shared-hidden", "hidden-note"),
+            ("shared-edgeless", "edgeless-note"),
+            ("shared-unknown", "unknown-1"),
+        ] {
+            page.add_block(
+                id,
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: format!("leaked {id}"),
+                },
+                Some(parent),
+                None,
+                11,
+            )?;
+            let target =
+                TypeTarget::Path(TypePath::root("blocks").key("note-1").key("sys:children"));
+            page.inner_mut()
+                .array_push(&target, vec![SessionValue::Any(Any::String(id.into()))])?;
+        }
+
+        // Database with shared grandchild and duplicate row sibling, plus legacy Any::Object cells.
+        page.add_block(
+            "db-1",
+            BlockSpec::Database(DatabaseSpec {
+                title: "Legacy DB".into(),
+                columns: vec![
+                    DatabaseColumnSpec {
+                        id: "title".into(),
+                        column_type: "title".into(),
+                        name: "Name".into(),
+                        data: serde_json::json!({}),
+                    },
+                    DatabaseColumnSpec {
+                        id: "c_rt".into(),
+                        column_type: "rich-text".into(),
+                        name: "Detail".into(),
+                        data: serde_json::json!({}),
+                    },
+                ],
+                views: Vec::new(),
+                cells: BTreeMap::new(),
+            }),
+            Some("note-1"),
+            None,
+            12,
+        )?;
+        page.add_block(
+            "db-r1",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "Row One".into(),
+            },
+            Some("db-1"),
+            None,
+            13,
+        )?;
+        page.add_block(
+            "db-r2",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "Row Two".into(),
+            },
+            Some("db-r1"),
+            None,
+            14,
+        )?;
+        // Reference db-r2 both as db-1 child (after db-r1) and under note-1: visited by db-r1 first.
+        for parent in ["db-1", "note-1"] {
+            let target = TypeTarget::Path(TypePath::root("blocks").key(parent).key("sys:children"));
+            page.inner_mut().array_push(
+                &target,
+                vec![SessionValue::Any(Any::String("db-r2".into()))],
+            )?;
+        }
+        // Overwrite prop:cells with legacy Any::Object containing a legacy delta cell.
+        let legacy_cells: Any = serde_json::from_value(serde_json::json!({
+            "db-r1": {
+                "c_rt": { "value": [{ "insert": "legacy " }, { "insert": "cell", "attributes": { "bold": true } }] }
+            }
+        }))
+        .unwrap();
+        page.set_block_prop("db-1", "prop:cells", SessionValue::Any(legacy_cells), 15)?;
+
+        // Cycle under note-1: cyc-a -> cyc-b -> cyc-a.
+        page.add_block(
+            "cyc-a",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "Cycle A".into(),
+            },
+            Some("note-1"),
+            None,
+            16,
+        )?;
+        page.add_block(
+            "cyc-b",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "Cycle B".into(),
+            },
+            Some("cyc-a"),
+            None,
+            17,
+        )?;
+        let cyc_target =
+            TypeTarget::Path(TypePath::root("blocks").key("cyc-b").key("sys:children"));
+        page.inner_mut().array_push(
+            &cyc_target,
+            vec![SessionValue::Any(Any::String("cyc-a".into()))],
+        )?;
+
+        // Re-hydrate into a fresh disposable session and assert cache bypass.
+        let mut disposable = PageDocSession::new("p-search-dag", 2)?;
+        disposable.apply_remote_update_v1(&page.encode_update_v1()?)?;
+        let searchable = disposable.read_searchable_page_snapshot()?;
+        assert!(
+            !disposable.snapshot_cache_mut().is_initialized(),
+            "read_searchable_page_snapshot must bypass SnapshotReadCache"
+        );
+        assert!(searchable.detached.is_empty());
+        assert_eq!(searchable.title(), "DAG & Cycle Test");
+
+        // Compare every Page-visible block ID and text against full uncached snapshot.
+        let full = disposable.read_page_snapshot_uncached()?;
+        let collect_visible = |snap: &PageSnapshot| -> Vec<(String, String)> {
+            let mut out = Vec::new();
+            let mut stack: Vec<&BlockNode> = snap.root.iter().collect();
+            while let Some(node) = stack.pop() {
+                if node.is_edgeless_only()
+                    || matches!(node.content, BlockContent::Note { hidden: true, .. })
+                {
+                    continue;
+                }
+                if !matches!(
+                    node.content,
+                    BlockContent::Database(_) | BlockContent::Unknown(_)
+                ) {
+                    stack.extend(node.children.iter().rev());
+                }
+                match &node.content {
+                    BlockContent::Paragraph { text, .. } | BlockContent::List { text, .. } => {
+                        out.push((node.id.clone(), text.plain.clone()));
+                    }
+                    BlockContent::Database(db) => {
+                        let rows: Vec<_> = db
+                            .rows
+                            .iter()
+                            .map(|r| {
+                                let cell = db
+                                    .cell(&r.row_id, "c_rt")
+                                    .and_then(DatabaseCellValue::as_str)
+                                    .unwrap_or("");
+                                format!("{}:{}:{}", r.row_id, r.title.plain, cell)
+                            })
+                            .collect();
+                        out.push((
+                            node.id.clone(),
+                            format!("{}|{}", db.title.plain, rows.join(",")),
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            out
+        };
+
+        let expected = collect_visible(&full);
+        let actual = collect_visible(&searchable);
+        assert_eq!(actual, expected);
+        assert_eq!(
+            actual,
+            vec![
+                ("p-rich".into(), "Hello World".into()),
+                ("db-1".into(), "Legacy DB|db-r1:Row One:legacy cell".into()),
+                ("cyc-a".into(), "Cycle A".into()),
+                ("cyc-b".into(), "Cycle B".into()),
+            ]
+        );
+        // Confirm Searchable mode skips delta allocation on RichText.
+        let p_rich = searchable.block("p-rich").expect("p-rich");
+        let BlockContent::Paragraph { text, .. } = &p_rich.content else {
+            panic!("expected paragraph");
+        };
+        assert!(text.delta.is_empty());
+        assert!(p_rich.props.is_empty());
         Ok(())
     }
 }
