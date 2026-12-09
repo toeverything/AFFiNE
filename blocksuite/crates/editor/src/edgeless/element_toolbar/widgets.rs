@@ -9,9 +9,9 @@ use ui::{
 
 use crate::{
     overlays::{
-        TOOLBAR_CHROME_BTN, TOOLBAR_CHROME_BTN_RADIUS, TOOLBAR_CHROME_GAP, TOOLBAR_CHROME_HEIGHT,
-        TOOLBAR_CHROME_ICON, TOOLBAR_CHROME_PX, TOOLBAR_CHROME_RADIUS, TOOLBAR_SEP_SLOT,
-        chrome_border_color, text_align_icon, toolbar_tooltip_colors,
+        HostAction, TOOLBAR_CHROME_BTN, TOOLBAR_CHROME_BTN_RADIUS, TOOLBAR_CHROME_GAP,
+        TOOLBAR_CHROME_HEIGHT, TOOLBAR_CHROME_ICON, TOOLBAR_CHROME_PX, TOOLBAR_CHROME_RADIUS,
+        TOOLBAR_SEP_SLOT, chrome_border_color, text_align_icon, toolbar_tooltip_colors,
     },
     theme::{IconPaint, Palette, PlaygroundTheme, TYPOGRAPHY},
 };
@@ -267,6 +267,43 @@ pub(super) fn icon_action_btn<V: EdgelessElementToolbarHost>(
             .w(px(ICON_SIZE))
             .h(px(ICON_SIZE)),
         );
+    btn.when(show_tooltips, |btn| attach_tooltip(btn, label, palette))
+}
+
+/// Contributed host action button on the Edgeless element toolbar, supporting optional accent
+/// tinting, inline SVG icon, and text label beside the icon.
+pub(super) fn host_action_btn<V: EdgelessElementToolbarHost>(
+    action: &HostAction,
+    width: f32,
+    show_tooltips: bool,
+    palette: &Palette,
+    cx: &mut Context<V>,
+) -> ui::Stateful<ui::Div> {
+    let hover_bg = palette.hover;
+    let action_id = action.id;
+    let label = action.label;
+    let btn = div()
+        .id(action_id)
+        .flex_none()
+        .w(px(width))
+        .h(px(BTN_SIZE))
+        .rounded(px(BTN_RADIUS))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            this.edgeless_element_action(EdgelessElementAction::HostAction(action_id), window, cx);
+        }))
+        .snapshot(
+            ui::snap_id!("chrome.edgeless_element_toolbar.{}", action_id),
+            Some("chrome.edgeless_element_toolbar"),
+        )
+        .snapshot_text(label)
+        .child(action.render_toolbar_content(ICON_SIZE, TYPOGRAPHY.font_xs_px, palette));
     btn.when(show_tooltips, |btn| attach_tooltip(btn, label, palette))
 }
 

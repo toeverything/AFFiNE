@@ -102,6 +102,7 @@ fn configure(slots: &mut WindowContributions<'_>) {
             group: "Probe",
             icon: icons::INFORMATION.name,
             keywords: &[],
+            ..HostAction::default()
         },
         format_toolbar: true,
         slash_menu: true,
@@ -527,6 +528,7 @@ fn configure_visibility_and_sidebar(slots: &mut WindowContributions<'_>) {
             group: "Probe",
             icon: icons::INFORMATION.name,
             keywords: &[],
+            ..HostAction::default()
         },
         format_toolbar: true,
         slash_menu: true,

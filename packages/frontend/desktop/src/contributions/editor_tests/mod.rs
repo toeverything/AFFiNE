@@ -246,6 +246,7 @@ fn configure_actions(slots: &mut WindowContributions<'_>) {
         group: "Notes",
         icon: icons::INFORMATION.name,
         keywords: &["note"],
+        ..HostAction::default()
     };
     slots.add_editor_action(EditorAction {
         action,
@@ -534,6 +535,7 @@ fn run_editor_action_guards_readonly_modal_and_reentrancy() {
                 group: "N",
                 icon: icons::INFORMATION.name,
                 keywords: &[],
+                ..HostAction::default()
             },
             format_toolbar: true,
             slash_menu: false,
@@ -675,6 +677,7 @@ fn anchored_panel_before_dismiss_blocks_or_allows_outside_click_dismissal() {
                 group: "Notes",
                 icon: icons::INFORMATION.name,
                 keywords: &["note"],
+                ..HostAction::default()
             },
             format_toolbar: false,
             slash_menu: false,

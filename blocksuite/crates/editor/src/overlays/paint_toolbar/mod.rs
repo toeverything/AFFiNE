@@ -131,7 +131,11 @@ impl Overlays {
         };
         if !host_actions.is_empty() {
             let count = host_actions.len();
-            add_group(count as f32 * btn + (count - 1) as f32 * inner_gap);
+            let host_w: f32 = host_actions
+                .iter()
+                .map(|action| action.toolbar_button_width(btn, TOOLBAR_CHROME_ICON, 12.0))
+                .sum();
+            add_group(host_w + (count - 1) as f32 * inner_gap);
         }
         if text_actions {
             if !cell_text {
@@ -310,20 +314,21 @@ impl Overlays {
             if !host_actions.is_empty() {
                 let mut g_host = Vec::with_capacity(host_actions.len());
                 for (index, action) in host_actions.iter().enumerate() {
+                    let btn_w = action.toolbar_button_width(btn, TOOLBAR_CHROME_ICON, 12.0);
                     g_host.push(toolbar_icon_button(
                         action.id,
                         ui::snap_id!("overlay.format_toolbar.{}", action.id),
                         "overlay.format_toolbar",
                         action.label,
-                        FlowRect::new(cursor_x, btn_y, btn, btn),
+                        FlowRect::new(cursor_x, btn_y, btn_w, btn),
                         false,
                         interactive,
-                        icon(action.icon, TOOLBAR_CHROME_ICON, palette.icon).into_any_element(),
+                        action.render_toolbar_content(TOOLBAR_CHROME_ICON, 12.0, palette),
                         OverlayEvent::HostAction(index),
                         palette,
                         cx,
                     ));
-                    cursor_x += btn + inner_gap;
+                    cursor_x += btn_w + inner_gap;
                 }
                 cursor_x += group_gap + sep_w + group_gap - inner_gap;
                 groups.push(g_host);

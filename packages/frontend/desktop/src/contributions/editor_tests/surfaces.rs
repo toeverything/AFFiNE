@@ -176,6 +176,7 @@ fn edgeless_code_and_image_toolbar_host_actions_trigger_anchored_panel_and_leave
                 group: "Tools",
                 icon: icons::INFORMATION.name,
                 keywords: &[],
+                ..HostAction::default()
             },
             format_toolbar: false,
             slash_menu: false,
@@ -374,4 +375,179 @@ fn edgeless_code_and_image_toolbar_host_actions_trigger_anchored_panel_and_leave
     });
     ui.frame();
     assert!(!ui.panel_shown());
+}
+
+#[test]
+fn host_action_style_fields_expand_labeled_toolbar_buttons_across_surfaces() {
+    const INLINE_SVG: &str = ui_tokens::icons::PEN.svg;
+    const PLAIN_ID: &str = "contrib.plain_btn";
+    const STYLED_ID: &str = "contrib.styled_btn";
+
+    let ui = Ui::new();
+    ui.view(|view, _, cx| {
+        view.edit_page(cx, |page| {
+            let snap = page.read_page_snapshot()?;
+            let root_id = snap.root.as_ref().expect("page root").id.clone();
+            page.add_block(
+                "note-style",
+                BlockSpec::Note {
+                    xywh: Some("[800,120,260,120]".into()),
+                },
+                Some(&root_id),
+                None,
+                90,
+            )?;
+            page.add_block(
+                "code-style",
+                BlockSpec::Code {
+                    language: Some("rust".into()),
+                    text: "let x = 1;".into(),
+                    caption: String::new(),
+                },
+                Some("note-arch"),
+                Some(0),
+                100,
+            )?;
+            page.add_block(
+                "img-style",
+                BlockSpec::Image {
+                    source_id: "img-style-blob".into(),
+                    width: 240.0,
+                    height: 140.0,
+                    caption: String::new(),
+                    xywh: None,
+                },
+                Some("note-arch"),
+                Some(1),
+                110,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    });
+    ui.frame();
+
+    let plain = HostAction {
+        id: PLAIN_ID,
+        label: "Plain",
+        description: "Plain icon action.",
+        group: "Tools",
+        icon: icons::INFORMATION.name,
+        keywords: &[],
+        ..HostAction::default()
+    };
+    let styled = HostAction {
+        id: STYLED_ID,
+        label: "Inspect Selection",
+        description: "Styled accent label action.",
+        group: "Tools",
+        icon: icons::INFORMATION.name,
+        keywords: &[],
+        show_label: true,
+        accent: true,
+        icon_svg: Some(INLINE_SVG),
+    };
+    let make = |action: HostAction| EditorAction {
+        action,
+        format_toolbar: true,
+        slash_menu: false,
+        empty_paragraph: false,
+        edgeless_selection: true,
+        code_block_toolbar: true,
+        image_block_toolbar: true,
+        visible: None,
+        run: Rc::new(|_, _| None),
+    };
+    ui.shell(|shell, _, cx| {
+        let mut slots = WindowContributions { shell };
+        slots.add_editor_action(make(plain));
+        slots.add_editor_action(make(styled));
+        cx.notify();
+    });
+    ui.frame();
+
+    // 1. FormatToolbar: styled labeled button is wider than the 24 px icon-only button.
+    ui.select("p-1", 0, 5);
+    let (fmt_plain_w, fmt_styled_w) = ui.shell(|_, window, _| {
+        let els = &window.frame_snapshot().elements;
+        (
+            els["overlay.format_toolbar.contrib.plain_btn"].bounds.width,
+            els["overlay.format_toolbar.contrib.styled_btn"]
+                .bounds
+                .width,
+        )
+    });
+    assert_eq!(fmt_plain_w, 24.0);
+    assert!(fmt_styled_w > fmt_plain_w);
+
+    // 2. CodeBlockToolbar: hover the code block and verify styled button is wider.
+    ui.select("p-1", 0, 0);
+    let code_center = ui.shell(|_, window, _| {
+        let b = window.frame_snapshot().elements["page.block.code-style"].bounds;
+        (b.x + b.width * 0.5, b.y + b.height * 0.5)
+    });
+    ui.window
+        .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+            position: point(px(code_center.0), px(code_center.1)),
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        }));
+    ui.platform.run_until_parked();
+    ui.platform.advance_clock(Duration::from_millis(120));
+    ui.frame();
+    let (code_plain_w, code_styled_w) = ui.shell(|_, window, _| {
+        let els = &window.frame_snapshot().elements;
+        (
+            els["page.block.code-style.toolbar.contrib.plain_btn"]
+                .bounds
+                .width,
+            els["page.block.code-style.toolbar.contrib.styled_btn"]
+                .bounds
+                .width,
+        )
+    });
+    assert!(code_styled_w > code_plain_w);
+
+    // 3. ImageBlockToolbar: select the image block and verify widths.
+    ui.view(|view, window, cx| {
+        view.dispatch_overlay(OverlayEvent::SelectBlock("img-style".into()), window, cx);
+    });
+    ui.frame();
+    let (img_plain_w, img_styled_w) = ui.shell(|_, window, _| {
+        let els = &window.frame_snapshot().elements;
+        (
+            els["overlay.image_toolbar.contrib.plain_btn"].bounds.width,
+            els["overlay.image_toolbar.contrib.styled_btn"].bounds.width,
+        )
+    });
+    assert_eq!(img_plain_w, 24.0);
+    assert!(img_styled_w > img_plain_w);
+
+    // 4. EdgelessSelection: switch to Edgeless, select the note, and verify widths.
+    ui.shell(|shell, _, cx| {
+        shell
+            .state
+            .split
+            .active_mut()
+            .set_mode(DocViewMode::Edgeless);
+        cx.notify();
+    });
+    ui.frame();
+    ui.view(|view, _, cx| {
+        view.reveal_linked_edgeless_selection(vec!["note-style".into()], Vec::new(), cx);
+    });
+    ui.frame();
+    let (edge_plain_w, edge_styled_w) = ui.shell(|_, window, _| {
+        let els = &window.frame_snapshot().elements;
+        (
+            els["chrome.edgeless_element_toolbar.contrib.plain_btn"]
+                .bounds
+                .width,
+            els["chrome.edgeless_element_toolbar.contrib.styled_btn"]
+                .bounds
+                .width,
+        )
+    });
+    assert_eq!(edge_plain_w, 24.0);
+    assert!(edge_styled_w > edge_plain_w);
 }

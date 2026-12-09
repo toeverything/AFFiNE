@@ -12,7 +12,7 @@ use crate::{
         canvas::{NOTE_ORDER_BADGE_GAP, NOTE_ORDER_BADGE_SIZE},
     },
     overlays::{PlacedPopover, PopoverSide},
-    theme::{Palette, PlaygroundTheme},
+    theme::{Palette, PlaygroundTheme, TYPOGRAPHY},
 };
 
 use super::{
@@ -28,8 +28,8 @@ use super::{
     summarize_element_toolbar,
     widgets::{
         BAR_GAP, BAR_HEIGHT, BAR_PAD_X, BAR_RADIUS, BTN_SIZE, ICON_SIZE, SEP_W, custom_icon_btn,
-        icon_action_btn, isolate_floating_chrome, more_vertical_glyph, text_action_btn, token_icon,
-        toolbar_chrome_tokens, toolbar_separator,
+        host_action_btn, icon_action_btn, isolate_floating_chrome, more_vertical_glyph,
+        text_action_btn, token_icon, toolbar_chrome_tokens, toolbar_separator,
     },
 };
 
@@ -411,19 +411,10 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
 
     if !host_actions.is_empty() {
         for action in host_actions {
+            let btn_w = action.toolbar_button_width(BTN_SIZE, ICON_SIZE, TYPOGRAPHY.font_xs_px);
             row.push(
-                BTN_SIZE,
-                icon_action_btn(
-                    action.id,
-                    ui::snap_id!("chrome.edgeless_element_toolbar.{}", action.id),
-                    action.label,
-                    action.icon,
-                    false,
-                    show_tooltips,
-                    palette,
-                    EdgelessElementAction::HostAction(action.id),
-                    cx,
-                ),
+                btn_w,
+                host_action_btn(action, btn_w, show_tooltips, palette, cx),
             );
         }
         if summary.can_release_from_group

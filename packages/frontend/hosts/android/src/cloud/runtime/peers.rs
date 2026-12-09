@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use affine_client::{
     auth::{AccountAccess, AuthEffect, ConnectionAuth},
     remote::{
-        DocumentPeer, OpaqueLinkGuard, PeerInput, PeerTransportAction, PushUpdate, RemoteResult,
+        DocumentPeer, OpaqueEventLink, OpaqueLinkGuard, PeerInput, PeerTransportAction, PushUpdate,
+        RemoteResult,
     },
 };
 use affine_compat_v027::peer::LegacyDocumentPeer;
@@ -46,13 +47,16 @@ impl Worker {
 
     /// Connect `slot` as the peer of `key` with the access token of its account.
     pub(super) fn attach_peer(&mut self, key: PeerKey, slot: SharedPeer, now_ms: i64) {
-        if self.auth.workspace_access(&key.scope, &key.workspace_id) == AccountAccess::Sealed {
+        let access = self.auth.workspace_access(&key.scope, &key.workspace_id);
+        if access == AccountAccess::Sealed {
+            set_opaque_link_enabled(&slot, false);
             self.apply(vec![AuthEffect::Seal {
                 scope: key.scope,
                 workspace_id: Some(key.workspace_id),
             }]);
             return;
         }
+        set_opaque_link_enabled(&slot, access == AccountAccess::Active);
         let token = self.auth.access_token(&key.scope).map(str::to_owned);
         let auth = ConnectionAuth::Native(token.as_deref());
         // A second connect of the same workspace of the same account replaces its socket.
@@ -152,6 +156,7 @@ impl Worker {
         match event {
             PeerSyncEvent::AuthRequired { .. } => {
                 self.auth.on_session_expired(&key.scope);
+                self.set_scope_opaque_links_enabled(&key.scope, None, false);
                 self.emit_account(&key.scope);
             }
             PeerSyncEvent::PermissionRevoked { address: None } => {
@@ -169,6 +174,19 @@ impl Worker {
             _ => {}
         }
         true
+    }
+
+    pub(super) fn set_scope_opaque_links_enabled(
+        &self,
+        scope: &AccountScope,
+        workspace_id: Option<&str>,
+        enabled: bool,
+    ) {
+        for (key, slot) in &self.peers {
+            if key.scope == *scope && workspace_id.is_none_or(|id| key.workspace_id == id) {
+                set_opaque_link_enabled(slot, enabled);
+            }
+        }
     }
 }
 
@@ -192,12 +210,22 @@ pub(super) fn close_opaque_link(slot: &SharedPeer) {
     lock(slot).opaque_guard = None;
 }
 
+pub(super) fn set_opaque_link_enabled(slot: &SharedPeer, enabled: bool) {
+    if let Some(guard) = lock(slot).opaque_guard.as_ref() {
+        guard.set_enabled(enabled);
+    }
+}
+
 pub(super) fn peer_of<'a>(held: &'a mut MutexGuard<'_, PeerSlot>) -> &'a mut LegacyDocumentPeer {
     &mut held.peer
 }
 
 fn new_slot(key: &PeerKey) -> SharedPeer {
     let link = active_opaque_events().link(&key.scope, &key.workspace_id);
+    new_slot_with_link(key, link)
+}
+
+pub(super) fn new_slot_with_link(key: &PeerKey, link: OpaqueEventLink) -> SharedPeer {
     let opaque_guard = Some(link.guard());
     Arc::new(Mutex::new(PeerSlot {
         peer: LegacyDocumentPeer::new(

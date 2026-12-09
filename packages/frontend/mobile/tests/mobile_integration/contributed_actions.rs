@@ -25,6 +25,7 @@ fn action(id: &'static str) -> ContextAction {
         id,
         label: "Sample action",
         icon: icons::INFORMATION,
+        visible: None,
         run: Rc::new(|scope, _| RAN.with(|ran| ran.borrow_mut().push(scope.clone()))),
     }
 }

@@ -606,6 +606,7 @@ mod tests {
                     group: "Host",
                     icon: "TextIcon",
                     keywords: &["tie", "first"],
+                    ..HostAction::default()
                 },
                 HostAction {
                     id: "host_beta",
@@ -614,6 +615,7 @@ mod tests {
                     group: "Host",
                     icon: "TextIcon",
                     keywords: &["tie", "second"],
+                    ..HostAction::default()
                 },
             ],
         };

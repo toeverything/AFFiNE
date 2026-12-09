@@ -25,15 +25,15 @@ use crate::{
     ThemePreference, seed_showcase_state,
 };
 
-struct MobileTestHost {
-    app: ui::ApplicationHandle,
+pub(super) struct MobileTestHost {
+    pub(super) app: ui::ApplicationHandle,
     platform: Rc<HeadlessPlatform>,
     headless: HeadlessWindow,
     window: WindowHandle<MobileShellView>,
 }
 
 impl MobileTestHost {
-    fn open(configure: Option<ShellConfigure>, insets: Option<WindowInsets>) -> Self {
+    pub(super) fn open(configure: Option<ShellConfigure>, insets: Option<WindowInsets>) -> Self {
         let state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-09");
         let platform = HeadlessPlatform::new(390, 844, 2.0);
         let handle: Rc<RefCell<Option<WindowHandle<MobileShellView>>>> = Rc::default();
@@ -77,14 +77,14 @@ impl MobileTestHost {
         host
     }
 
-    fn pump(&self) {
+    pub(super) fn pump(&self) {
         self.headless.request_frame();
         self.platform.run_until_parked();
         self.headless.request_frame();
         self.platform.run_until_parked();
     }
 
-    fn update<R>(
+    pub(super) fn update<R>(
         &self,
         f: impl FnOnce(&mut MobileShellView, &mut Window, &mut Context<MobileShellView>) -> R,
     ) -> R {
@@ -650,4 +650,93 @@ fn stream_ports_and_opaque_events_assembly() {
     });
     assert!(has_stream);
     assert!(has_opaque);
+}
+
+#[test]
+fn context_action_visible_hides_and_blocks_activation_until_shown() {
+    let host = MobileTestHost::open(None, None);
+    let shown = Rc::new(Cell::new(false));
+    let runs = Rc::new(Cell::new(0usize));
+    let shown_vis = shown.clone();
+    let runs_cb = runs.clone();
+
+    let doc_id = host.update(|shell, _, cx| {
+        let doc_id = shell.state.active_workspace().docs[0].id.clone();
+        shell
+            .state
+            .open_doc(&doc_id, Origin::Direct(DirectKind::Home));
+        shell
+            .state
+            .open_sheet_from(MobileSheet::DocActions, Some("mobile.page.more_btn"), 0.0);
+        let expected_doc = doc_id.clone();
+        let mut slots = WindowContributions { shell };
+        slots.add_context_action(ContextAction {
+            id: "contrib.gated",
+            label: "Gated action",
+            icon: icons::INFORMATION,
+            visible: Some(Rc::new(move |scope, _| {
+                shown_vis.get() && scope.doc_id == expected_doc
+            })),
+            run: Rc::new(move |_, _| runs_cb.set(runs_cb.get() + 1)),
+        });
+        cx.notify();
+        doc_id
+    });
+    host.pump();
+
+    // Hidden: omitted from DocActions, snapshot, and a11y tree; activation is refused.
+    host.update(|shell, window, cx| {
+        assert!(
+            !shell
+                .state
+                .doc_actions(&doc_id)
+                .iter()
+                .any(|row| row.a11y_id() == "contrib.gated")
+        );
+        assert!(
+            !window
+                .frame_snapshot()
+                .elements
+                .contains_key("contrib.gated")
+        );
+        assert!(
+            !shell
+                .published_a11y_tree()
+                .nodes
+                .contains_key("contrib.gated")
+        );
+        assert!(!shell.perform_a11y_action("contrib.gated", crate::MobileA11yAction::Activate, cx));
+        assert_eq!(shell.state.active_sheet, MobileSheet::DocActions);
+    });
+    host.pump();
+    assert_eq!(runs.get(), 0);
+
+    // Visible: listed in DocActions, present in snapshot & a11y tree, and activates cleanly.
+    shown.set(true);
+    host.update(|_, _, cx| cx.notify());
+    host.pump();
+    host.update(|shell, window, cx| {
+        assert!(
+            shell
+                .state
+                .doc_actions(&doc_id)
+                .iter()
+                .any(|row| row.a11y_id() == "contrib.gated")
+        );
+        assert!(
+            window
+                .frame_snapshot()
+                .elements
+                .contains_key("contrib.gated")
+        );
+        assert!(
+            shell
+                .published_a11y_tree()
+                .nodes
+                .contains_key("contrib.gated")
+        );
+        assert!(shell.perform_a11y_action("contrib.gated", crate::MobileA11yAction::Activate, cx));
+    });
+    host.pump();
+    assert_eq!(runs.get(), 1);
 }

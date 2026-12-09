@@ -23,6 +23,7 @@ fn editor_action_visibility_filters_surfaces_between_local_and_cloud_workspaces(
                 group: "Notes",
                 icon: icons::INFORMATION.name,
                 keywords: &["note"],
+                ..HostAction::default()
             },
             format_toolbar: true,
             slash_menu: true,
@@ -171,6 +172,7 @@ fn panel_handle_open_sidebar_tab_expands_and_switches_right_sidebar() {
                 group: "Notes",
                 icon: icons::INFORMATION.name,
                 keywords: &["note"],
+                ..HostAction::default()
             },
             format_toolbar: false,
             slash_menu: false,
@@ -279,6 +281,7 @@ fn panel_handle_open_sidebar_tab_guards_visibility_close_navigation_split_pane_a
                 group: "Notes",
                 icon: icons::INFORMATION.name,
                 keywords: &["note"],
+                ..HostAction::default()
             },
             format_toolbar: false,
             slash_menu: false,

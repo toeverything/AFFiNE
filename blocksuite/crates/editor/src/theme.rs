@@ -430,6 +430,15 @@ impl IconPaint {
         }
     }
 
+    /// Construct a zero-allocation icon paint from an inline monochrome SVG document.
+    pub fn inline_svg(key: &'static str, svg: &'static str) -> Self {
+        Self {
+            key: SharedString::new_static(key),
+            svg: SharedString::new_static(svg),
+            turn: 0.0,
+        }
+    }
+
     /// Return the pre-built monochrome SVG document, or `""` for a missing icon.
     pub fn svg_str(&self) -> &str {
         self.svg.as_ref()

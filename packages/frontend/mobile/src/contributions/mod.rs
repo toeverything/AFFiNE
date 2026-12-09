@@ -30,7 +30,7 @@ use ui::{App, AppContext as _, Context, Entity, WeakEntity};
 use ui_tokens::{IconDef, ThemeMode};
 
 use doc_directory::LiveDirectory;
-pub use doc_directory::{DocDirectoryEntry, ShellDocDirectory};
+pub use doc_directory::{DocDirectoryEntry, DocSyncStatus, ShellDocDirectory};
 pub(crate) use editor_handle::LiveEditorState;
 pub use editor_handle::{EditorError, MobileEditorHandle, MobileEditors};
 pub use navigation::ShellNavigation;
@@ -69,7 +69,17 @@ pub struct ContextAction {
     pub id: &'static str,
     pub label: &'static str,
     pub icon: IconDef,
+    /// Whether the row shows for the active document scope. `None` shows it for every document.
+    pub visible: Option<Rc<dyn Fn(&DocScope, &App) -> bool>>,
     pub run: Rc<dyn Fn(&DocScope, &mut App)>,
+}
+
+impl ContextAction {
+    pub(crate) fn shows(&self, scope: &DocScope, cx: &App) -> bool {
+        self.visible
+            .as_ref()
+            .is_none_or(|visible| visible(scope, cx))
+    }
 }
 
 /// Which mobile header trailing bar hosts a [`HeaderAction`].
@@ -171,6 +181,7 @@ impl WindowContributions<'_> {
         if !action.id.starts_with(CONTRIBUTED_ID_PREFIX) {
             return;
         }
+        let always_visible = action.visible.is_none();
         let row = DocAction::Contributed {
             id: action.id,
             label: action.label,
@@ -184,7 +195,9 @@ impl WindowContributions<'_> {
         shell.contributions.context_actions.push(action);
         let rows = &mut shell.state.context_actions;
         rows.retain(|known| known.a11y_id() != row.a11y_id());
-        rows.push(row);
+        if always_visible {
+            rows.push(row);
+        }
     }
 
     /// Add a trailing action button to the Home or document Page header. An action with the
@@ -429,6 +442,20 @@ impl MobileShellView {
         self.state.contrib_home_header_a11y.clear();
         self.state.contrib_page_header_a11y.clear();
         self.state.contrib_keyboard_toolbar_a11y.clear();
+        if !self.contributions.context_actions.is_empty() {
+            let doc_id = self.state.page_doc_id().unwrap_or("");
+            let scope = self.doc_scope(doc_id);
+            self.state.context_actions.clear();
+            for action in &self.contributions.context_actions {
+                if action.shows(&scope, cx) {
+                    self.state.context_actions.push(DocAction::Contributed {
+                        id: action.id,
+                        label: action.label,
+                        icon: action.icon,
+                    });
+                }
+            }
+        }
         if !self.contributions.header_actions.is_empty() {
             match &self.state.route {
                 crate::MobileRoute::Home => {
@@ -483,8 +510,11 @@ impl MobileShellView {
         else {
             return false;
         };
-        let run = action.run.clone();
         let scope = self.doc_scope(doc_id);
+        if !action.shows(&scope, cx) {
+            return false;
+        }
+        let run = action.run.clone();
         let now = self.now_ms(cx);
         self.state.close_sheet(now);
         cx.defer(move |cx| run(&scope, cx));

@@ -534,6 +534,9 @@ impl Worker {
                     }
                     for (key, slot) in &self.peers {
                         if key.scope == scope {
+                            let enabled = self.auth.workspace_access(&key.scope, &key.workspace_id)
+                                != AccountAccess::Sealed;
+                            peers::set_opaque_link_enabled(slot, enabled);
                             let auth = ConnectionAuth::Native(access_token.as_deref());
                             let mut held = peers::lock(slot);
                             let peer = peers::peer_of(&mut held);
@@ -551,6 +554,7 @@ impl Worker {
                     scope,
                     workspace_id,
                 } => {
+                    self.set_scope_opaque_links_enabled(&scope, workspace_id.as_deref(), false);
                     // A workspace reports its own access, so a sealed workspace of an active
                     // account never reads as active.
                     let access = match workspace_id.as_deref() {
@@ -607,6 +611,7 @@ impl Worker {
             Err(err) => {
                 if matches!(err, AuthError::Remote(RemoteError::SessionExpired)) {
                     self.auth.on_session_expired(scope);
+                    self.set_scope_opaque_links_enabled(scope, None, false);
                 }
                 self.emit_account(scope);
                 return Err(err);
@@ -2041,5 +2046,62 @@ mod tests {
             vec![HostCallKind::WsClose { connection: socket }]
         );
         runtime.close();
+    }
+
+    #[test]
+    fn opaque_link_guard_toggles_with_sync_fence_seal_and_resume() {
+        let _guard = crate::cloud::active_cloud_test_guard();
+        let host = Arc::new(HostCalls::default());
+        let mut worker = Worker::new(
+            host,
+            CloudConfig {
+                installation_id: INSTALLATION.into(),
+                device_name: Some("Test iPhone".into()),
+            },
+        );
+        let scope = AccountScope {
+            origin: CanonicalOrigin::parse("https://app.affine.pro").unwrap(),
+            user_id: "u-opaque".into(),
+        };
+        let key = PeerKey {
+            scope: scope.clone(),
+            workspace_id: "ws-opaque".into(),
+        };
+        let hub = active_opaque_events();
+        let link = hub.link(&scope, &key.workspace_id);
+        link.set_ready(7);
+        let slot = peers::new_slot_with_link(&key, link);
+        worker.peers.insert(key.clone(), slot);
+        assert_eq!(hub.ready_connection(&scope, &key.workspace_id), Some(7));
+
+        // StopSync disables the opaque link without closing it.
+        worker.apply(vec![AuthEffect::StopSync {
+            scope: scope.clone(),
+            workspace_id: Some(key.workspace_id.clone()),
+        }]);
+        assert_eq!(hub.ready_connection(&scope, &key.workspace_id), None);
+
+        // ResumeSync re-enables the opaque link for non-sealed workspaces.
+        worker.apply(vec![AuthEffect::ResumeSync {
+            scope: scope.clone(),
+            access_token: Some("tok-1".into()),
+        }]);
+        assert_eq!(hub.ready_connection(&scope, &key.workspace_id), Some(7));
+
+        // Seal disables the opaque link.
+        worker.apply(vec![AuthEffect::Seal {
+            scope: scope.clone(),
+            workspace_id: Some(key.workspace_id.clone()),
+        }]);
+        assert_eq!(hub.ready_connection(&scope, &key.workspace_id), None);
+
+        // Re-enable, then AuthRequired disables the opaque link.
+        worker.apply(vec![AuthEffect::ResumeSync {
+            scope: scope.clone(),
+            access_token: Some("tok-2".into()),
+        }]);
+        assert_eq!(hub.ready_connection(&scope, &key.workspace_id), Some(7));
+        worker.on_peer_event(&key, &PeerSyncEvent::AuthRequired { address: None });
+        assert_eq!(hub.ready_connection(&scope, &key.workspace_id), None);
     }
 }

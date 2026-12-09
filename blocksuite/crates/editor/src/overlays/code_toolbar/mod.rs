@@ -402,15 +402,15 @@ impl Overlays {
                 let mut btn = div()
                     .id(action.id)
                     .flex_none()
-                    .w(px(CODE_ICON_BTN))
                     .h(px(CODE_ICON_BTN))
+                    .when(!action.shows_label(), |d| d.w(px(CODE_ICON_BTN)))
                     .rounded(px(4.0))
                     .bg(btn_bg)
                     .shadow(shadow_1.clone().into())
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icon(action.icon, 16.0, palette.icon));
+                    .child(action.render_toolbar_content(16.0, 12.0, palette));
                 if interactive {
                     btn = btn
                         .cursor_pointer()

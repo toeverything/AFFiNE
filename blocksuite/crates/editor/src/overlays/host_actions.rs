@@ -2,10 +2,12 @@
 //! show them and report a click as [`OverlayEffects::host_action`]; the host decides what an
 //! action does.
 
+use ui::prelude::*;
+
 use super::{slash::surface_ref_key, *};
 
 /// One action that a host adds to an editor surface.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HostAction {
     /// Unique among the actions of the host and unlike every built-in ID. The last segment of
     /// the snapshot ID of its toolbar button (`overlay.format_toolbar.<id>`) and Slash row
@@ -20,12 +22,97 @@ pub struct HostAction {
     pub icon: &'static str,
     /// Lowercase Slash search words, besides the label.
     pub keywords: &'static [&'static str],
+    /// Show `label` beside the icon on toolbar buttons.
+    pub show_label: bool,
+    /// Tint the toolbar button icon and label with the theme brand color.
+    pub accent: bool,
+    /// Inline monochrome SVG document rendered instead of `icon` when present.
+    pub icon_svg: Option<&'static str>,
 }
 
 impl HostAction {
     /// The key of the action in [`SlashCommand::Host`].
     pub fn key(&self) -> u64 {
         surface_ref_key(self.id)
+    }
+
+    /// Resolve the icon paint, preferring a non-empty inline SVG over the named token icon.
+    pub(crate) fn icon_paint(&self) -> crate::theme::IconPaint {
+        match self.icon_svg {
+            Some(svg) if !svg.is_empty() => crate::theme::IconPaint::inline_svg(self.id, svg),
+            _ => crate::theme::IconPaint::named(self.icon),
+        }
+    }
+
+    /// Whether toolbar buttons for this action render a text label beside the icon.
+    pub(crate) fn shows_label(&self) -> bool {
+        self.show_label && !self.label.is_empty()
+    }
+
+    /// Compute the horizontal slot width for this action on a toolbar.
+    ///
+    /// Returns `icon_btn_w` unchanged when `show_label` is false or `label` is empty.
+    pub(crate) fn toolbar_button_width(
+        &self,
+        icon_btn_w: f32,
+        icon_size: f32,
+        font_size: f32,
+    ) -> f32 {
+        if !self.shows_label() {
+            return icon_btn_w;
+        }
+        const PAD_X: f32 = 6.0;
+        const GAP: f32 = 4.0;
+        let label_w = (self.label.chars().count() as f32 * font_size * 0.62).ceil();
+        (2.0 * PAD_X + icon_size + GAP + label_w).max(icon_btn_w)
+    }
+
+    /// Render the toolbar button inner content (icon only, or icon + label) with accent tinting.
+    pub(crate) fn render_toolbar_content(
+        &self,
+        icon_size: f32,
+        font_size: f32,
+        palette: &crate::theme::Palette,
+    ) -> ui::AnyElement {
+        let icon_color = if self.accent {
+            palette.brand
+        } else {
+            palette.icon
+        };
+        let paint = self.icon_paint();
+        let glyph = ui::canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                paint.paint(bounds, icon_color, window, cx);
+            },
+        )
+        .flex_none()
+        .w(ui::px(icon_size))
+        .h(ui::px(icon_size));
+        if !self.shows_label() {
+            return glyph.into_any_element();
+        }
+        let label_color = if self.accent {
+            palette.brand
+        } else {
+            palette.text_primary
+        };
+        ui::div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(ui::px(4.0))
+            .px(ui::px(6.0))
+            .child(glyph)
+            .child(
+                ui::div()
+                    .text_size(ui::px(font_size))
+                    .font_weight(ui::FontWeight::MEDIUM)
+                    .text_color(label_color)
+                    .whitespace_nowrap()
+                    .child(self.label),
+            )
+            .into_any_element()
     }
 
     pub(super) fn matches(&self, needle: &str, fuzzy: impl Fn(&str, &str) -> bool) -> bool {
@@ -162,6 +249,7 @@ mod tests {
             group: "Host",
             icon: "TextIcon",
             keywords: &["conjure"],
+            ..HostAction::default()
         };
         let context = SlashContext {
             host_actions: vec![action],
@@ -185,6 +273,55 @@ mod tests {
         assert_eq!(
             (entries[0].id(), entries[0].group()),
             ("contrib.summon", "Host")
+        );
+    }
+
+    #[test]
+    fn host_action_style_defaults_inline_svg_and_label_width() {
+        let default_action = HostAction {
+            id: "contrib.plain",
+            label: "Plain",
+            icon: "TextIcon",
+            ..HostAction::default()
+        };
+        assert!(!default_action.show_label);
+        assert!(!default_action.accent);
+        assert!(default_action.icon_svg.is_none());
+        assert!(!default_action.shows_label());
+        assert_eq!(default_action.toolbar_button_width(24.0, 20.0, 12.0), 24.0);
+        assert_eq!(
+            default_action.icon_paint().svg_str(),
+            crate::theme::IconPaint::named("TextIcon").svg_str()
+        );
+
+        let inline_svg = "<svg viewBox=\"0 0 16 16\"><circle cx=\"8\" cy=\"8\" r=\"6\"/></svg>";
+        let styled = HostAction {
+            id: "contrib.styled",
+            label: "Inspect",
+            icon: "TextIcon",
+            show_label: true,
+            accent: true,
+            icon_svg: Some(inline_svg),
+            ..HostAction::default()
+        };
+        assert!(styled.shows_label());
+        assert!(styled.toolbar_button_width(24.0, 20.0, 12.0) > 24.0);
+        assert_eq!(styled.icon_paint().svg_str(), inline_svg);
+
+        // Empty inline SVG falls back to the named token icon; empty label keeps icon width.
+        let empty_svg = HostAction {
+            id: "contrib.fallback",
+            label: "",
+            icon: "TextIcon",
+            show_label: true,
+            icon_svg: Some(""),
+            ..HostAction::default()
+        };
+        assert!(!empty_svg.shows_label());
+        assert_eq!(empty_svg.toolbar_button_width(24.0, 16.0, 12.0), 24.0);
+        assert_eq!(
+            empty_svg.icon_paint().svg_str(),
+            crate::theme::IconPaint::named("TextIcon").svg_str()
         );
     }
 }
