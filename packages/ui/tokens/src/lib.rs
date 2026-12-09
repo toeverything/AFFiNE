@@ -1,4 +1,4 @@
-//! Generated design tokens, monochrome icon definitions, and bundled repository fonts.
+//! Generated design tokens, icons, and bundled repository fonts.
 //!
 //! `tokens.rs` and `icons.rs` stay at the crate root so `extract-tokens.mjs --check`
 //! and standalone `rustc --edition 2024 --test` gates keep working without changes.
@@ -14,6 +14,9 @@ pub mod tokens {
 pub mod icons {
     include!("../icons.rs");
 }
+
+#[path = "../file_icons.rs"]
+pub mod file_icons;
 
 #[allow(dead_code)]
 pub mod brand_icons {
