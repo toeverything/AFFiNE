@@ -139,17 +139,21 @@ impl FlowPass<'_> {
             display.unwrap_or_default(),
         );
 
-        let snippet = alias("prop:description")
-            .map(str::to_owned)
-            .or_else(|| preview.as_ref().map(|p| p.snippet.trim().to_string()))
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                self.input
-                    .doc_directory
-                    .and_then(|dir| dir.doc_snapshot(&doc_id))
-                    .map(|snap| extract_snapshot_snippet(&snap))
+        let snippet = (card_style != Some("list"))
+            .then(|| {
+                alias("prop:description")
+                    .map(str::to_owned)
+                    .or_else(|| preview.as_ref().map(|p| p.snippet.trim().to_string()))
                     .filter(|s| !s.is_empty())
-            });
+                    .or_else(|| {
+                        self.input
+                            .doc_directory
+                            .and_then(|dir| dir.doc_snapshot(&doc_id))
+                            .map(|snap| extract_snapshot_snippet(&snap))
+                            .filter(|s| !s.is_empty())
+                    })
+            })
+            .flatten();
         let date_label = preview.as_ref().and_then(|p| {
             format_updated_local_datetime(
                 p.updated_at_ms,
@@ -251,10 +255,7 @@ impl FlowPass<'_> {
             },
         ];
 
-        if !compact
-            && !cube
-            && let Some(snippet) = snippet.as_deref()
-        {
+        if !cube && let Some(snippet) = snippet.as_deref() {
             let y = title_y + 26.0;
             let bottom = date_label.as_ref().map_or(card_h - pad, |_| footer_y);
             let line_limit = if vertical { 320.0 } else { 40.0 };
@@ -810,7 +811,7 @@ mod tests {
     }
 
     #[test]
-    fn embed_linked_doc_with_multiline_title_and_snippet_lays_out_without_panic() {
+    fn page_linked_doc_switches_between_horizontal_preview_and_compact_list() {
         let mut dir = crate::directory::InMemoryDocDirectory::with_namespace("test");
         let target_id = EditorDocId::from("doc:multiline");
         dir.upsert_preview(
@@ -847,7 +848,7 @@ mod tests {
             },
             children: vec![embed],
         };
-        let snap = PageSnapshot {
+        let mut snap = PageSnapshot {
             doc_id: "doc:host".into(),
             surface_ref_registration: Default::default(),
             root: Some(BlockNode {
@@ -873,26 +874,58 @@ mod tests {
                 let mut flow = super::super::BlockFlow::new();
                 let titles = std::collections::BTreeMap::new();
                 let images = std::collections::HashMap::new();
-                let input = super::super::FlowInput {
-                    typography: Default::default(),
-                    snapshot: &snap,
-                    width: 600.0,
-                    theme: crate::theme::PlaygroundTheme::Light,
-                    page_titles: &titles,
-                    images: &images,
-                    pdf_previews: None,
-                    doc_directory: Some(&dir),
-                    equation_draft: None,
-                    env_rev: 1,
-                    direction: ui::Direction::Ltr,
-                    form_factor: crate::capabilities::FormFactor::Desktop,
-                    default_code_line_numbers: None,
-                    utc_offset_minutes: 0,
-                    utc_offset_at: None,
-                };
-                let layout = flow.layout(&input, window);
-                let blk = layout.block("embed-1").expect("embed block");
-                assert!(blk.body.height >= 52.0);
+                for (style, height, expected_alignment) in [
+                    ("horizontal", 86.0, InlineAlign::Left),
+                    ("list", 46.0, InlineAlign::Right),
+                    ("horizontal", 86.0, InlineAlign::Left),
+                ] {
+                    let embed = &mut snap.root.as_mut().unwrap().children[0].children[0];
+                    let BlockContent::EmbedLinkedDoc { style: current, .. } = &mut embed.content
+                    else {
+                        unreachable!();
+                    };
+                    *current = style.into();
+                    embed.props.insert("prop:style".into(), style.into());
+                    let input = super::super::FlowInput {
+                        typography: Default::default(),
+                        snapshot: &snap,
+                        width: 600.0,
+                        theme: crate::theme::PlaygroundTheme::Light,
+                        page_titles: &titles,
+                        images: &images,
+                        pdf_previews: None,
+                        doc_directory: Some(&dir),
+                        equation_draft: None,
+                        env_rev: 1,
+                        direction: ui::Direction::Ltr,
+                        form_factor: crate::capabilities::FormFactor::Desktop,
+                        default_code_line_numbers: None,
+                        utc_offset_minutes: 0,
+                        utc_offset_at: None,
+                    };
+                    let layout = flow.layout(&input, window);
+                    let blk = layout.block("embed-1").expect("embed block");
+                    assert_eq!(blk.body.height, height, "{style}");
+                    let text: Vec<_> = blk
+                        .body
+                        .prims
+                        .iter()
+                        .filter_map(|prim| match prim {
+                            Prim::Text { x, layout, .. } => Some((*x, layout)),
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(text.len(), if style == "list" { 2 } else { 3 });
+                    assert!(text[0].1.pieces[0].shaped.text.starts_with("Service"));
+                    let (date_x, date) = text.last().unwrap();
+                    assert!(date.pieces[0].shaped.text.starts_with("Updated"));
+                    assert_eq!(date.align, expected_alignment);
+                    if style == "list" {
+                        assert!(*date_x > text[0].0);
+                    } else {
+                        assert!(text[1].1.pieces[0].shaped.text.starts_with("First"));
+                    }
+                }
             });
         });
     }

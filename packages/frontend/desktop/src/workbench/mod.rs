@@ -129,7 +129,9 @@ impl DesktopShellView {
         }
         preferences::restore_sidebar(state.prefs_path.as_deref(), &mut state.sidebar);
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(path) = &state.prefs_path {
+        if !cx.has_global::<blocksuite_editor::overlays::RecentIcons>()
+            && let Some(path) = &state.prefs_path
+        {
             Self::bind_recent_icon_file(cx, path.with_file_name("icon-recents"));
         }
         let saved_sidebar = preferences::SidebarPrefs::of(&state.sidebar, None);
@@ -740,6 +742,42 @@ mod tests {
     };
     use ui_tokens::ThemeMode;
 
+    #[test]
+    fn native_recents_keep_the_host_path_across_shell_mounts_and_restart() {
+        use blocksuite_editor::overlays::{RecentIconKind, RecentIcons};
+
+        let root = std::env::temp_dir().join(format!("affine-host-recents-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let host_path = root.join("data/icon-recents");
+        let prefs_path = root.join("prefs/preferences.json");
+        let open = || {
+            let platform = HeadlessPlatform::new(800, 600, 1.0);
+            let app = Application::with_platform(platform).run_embedded(|_| {});
+            app.update(|cx| {
+                DesktopShellView::bind_recent_icon_file(cx, host_path.clone());
+                for _ in 0..2 {
+                    let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-04");
+                    state.bind_prefs_path(prefs_path.clone());
+                    cx.new(|cx| DesktopShellView::new(state, cx));
+                }
+            });
+            app
+        };
+        open().update(|cx| RecentIcons::remember(cx, RecentIconKind::Icon, "FolderPanel"));
+        assert_eq!(
+            std::fs::read_to_string(&host_path).unwrap(),
+            "FolderPanel\n\n"
+        );
+        assert!(!prefs_path.with_file_name("icon-recents").exists());
+        open().update(|cx| {
+            assert_eq!(
+                RecentIcons::entries(cx, RecentIconKind::Icon),
+                ["FolderPanel"]
+            );
+        });
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     struct HeaderTest {
         app: ApplicationHandle,
         shell: WindowHandle<DesktopShellView>,
@@ -1164,6 +1202,7 @@ mod tests {
         ];
 
         for (route, controls) in routes {
+            let mut overlap_hits = 0;
             for width in [390, 850, 1200, 1500] {
                 let open = || {
                     let ui = HeaderTest::web(width, 800, true);
@@ -1229,6 +1268,7 @@ mod tests {
                     if left >= right || top >= bottom {
                         continue;
                     }
+                    overlap_hits += 1;
                     let point = point(px((left + right) / 2.0), px((top + bottom) / 2.0));
                     let ui = open();
                     ui.window.simulate_click(point);
@@ -1269,6 +1309,7 @@ mod tests {
                     });
                 }
             }
+            assert!(overlap_hits > 0, "{route:?} has no overlapping controls");
         }
     }
 

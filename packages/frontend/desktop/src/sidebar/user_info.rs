@@ -271,7 +271,7 @@ fn user_info_menu(
         .child(
             menu_action_row(
                 "sidebar-user-sign-out",
-                ui_tokens::icons::EXPORT.svg.as_bytes(),
+                ui_tokens::icons::SIGN_OUT.svg.as_bytes(),
                 copy.sign_out,
                 palette.text_secondary,
                 palette.text_primary,

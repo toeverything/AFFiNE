@@ -423,7 +423,7 @@ impl FlowPass<'_> {
             } => self.embed_linked_doc_body(
                 node,
                 page_id,
-                has_canvas_frame().then_some(style.as_str()),
+                (has_canvas_frame() || style == "list").then_some(style.as_str()),
                 caption,
                 width,
             ),

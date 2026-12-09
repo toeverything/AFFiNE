@@ -22,6 +22,8 @@ const CORE_ICONS = [
   ['ARROW_LEFT_BIG', 'ArrowLeftBigIcon'],
   ['HIGHLIGHT_DUOTONE', 'HighLightDuotoneIcon'],
   ['TEXT_COLOR', 'TextColorIcon'],
+  ['SIGN_OUT', 'SignOutIcon'],
+  ['PAYMENT', 'PaymentIcon'],
   ['TEXT_BACKGROUND', 'TextBackgroundDuotoneIcon'],
   ['YOUTUBE_DUOTONE', 'YoutubeDuotoneIcon'],
   ['GITHUB_DUOTONE', 'GithubDuotoneIcon'],
@@ -1035,7 +1037,9 @@ function parseSvgAttributes(tagText) {
 function buildMonochromeIconSvg(viewBox, paths, compact) {
   let svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}"${compact ? '' : ' fill="none"'}>`;
   for (const p of paths) {
-    svg += `<path d="${p.d}"`;
+    svg += p.rect
+      ? '<rect' + p.rect.map(([name, value]) => ` ${name}="${value}"`).join('')
+      : `<path d="${p.d}"`;
     const attr = (name, value) => {
       if (value) {
         svg += ` ${name}="${value}"`;
@@ -1120,19 +1124,28 @@ function generateIconsRs(nodeModulesDir) {
     ...CORE_ICONS,
     ...panel.map(({ name }) => [null, `${name}Icon`]),
   ];
+  const keyboardSource = fs.readFileSync(
+    path.resolve(__dirname, '../../../blocksuite/affine/widgets/keyboard-toolbar/src/icons.ts'),
+    'utf8'
+  );
+  const settingsSource = fs.readFileSync(
+    path.resolve(__dirname, '../../frontend/core/src/desktop/dialogs/setting/general-setting/icons.tsx'),
+    'utf8'
+  );
+  const localSources = new Map([
+    ['TextColorIcon', keyboardSource],
+    ['TextBackgroundDuotoneIcon', keyboardSource],
+    ['PaymentIcon', settingsSource],
+  ]);
   const extracted = [];
   for (const [rustConstName, exportName] of definitions) {
     const localName = exportToLocal.get(exportName);
-    if (!localName) {
-      throw new Error(
-        `Icon export not found in @blocksuite/icons: ${exportName}`
-      );
-    }
-    const svgTemplate = localToSvg.get(localName);
+    const source = localSources.get(exportName);
+    const svgTemplate = source
+      ? source.split(`export const ${exportName} =`)[1]?.match(/<svg\b[\s\S]*?<\/svg>/)?.[0]
+      : localToSvg.get(localName);
     if (!svgTemplate) {
-      throw new Error(
-        `Icon template not found for ${exportName} (${localName})`
-      );
+      throw new Error(`Icon template not found for ${exportName}`);
     }
     const svgTagMatch = svgTemplate.match(/<svg\b([^>]*)>/);
     const svgAttrs = svgTagMatch ? parseSvgAttributes(svgTagMatch[1]) : {};
@@ -1140,16 +1153,24 @@ function generateIconsRs(nodeModulesDir) {
     const inheritedFill = svgAttrs.fill ?? 'currentColor';
 
     const paths = [];
-    for (const pm of svgTemplate.matchAll(/<path\b([^>]*)\/?>/g)) {
-      const attrs = parseSvgAttributes(pm[1]);
-      if (!attrs.d) continue;
+    for (const pm of svgTemplate.matchAll(source ? /<(path|rect)\b([^>]*)>/g : /<(path)\b([^>]*)>/g)) {
+      const attrs = parseSvgAttributes(pm[2]);
+      const rect = pm[1] === 'rect'
+        ? ['x', 'y', 'width', 'height', 'rx', 'ry']
+            .filter(name => attrs[name] !== undefined)
+            .map(name => [name, attrs[name]])
+        : null;
+      if (!attrs.d && !rect) continue;
       const strokeWidthNum =
         attrs['stroke-width'] !== undefined ? Number(attrs['stroke-width']) : 0;
       paths.push({
         d: attrs.d,
-        fill_rule: attrs['fill-rule'] ?? 'nonzero',
-        clip_rule: attrs['clip-rule'] ?? 'nonzero',
-        fill: attrs.fill ?? inheritedFill,
+        rect,
+        fill_rule: attrs['fill-rule'] ?? attrs.fillRule ?? 'nonzero',
+        clip_rule: attrs['clip-rule'] ?? attrs.clipRule ?? 'nonzero',
+        fill: source && (rect || attrs.fill?.startsWith('${'))
+          ? 'currentColor'
+          : attrs.fill ?? inheritedFill,
         opacity: attrs.opacity ?? '',
         fill_opacity: attrs['fill-opacity'] ?? '',
         stroke: attrs.stroke ?? '',
@@ -1161,6 +1182,11 @@ function generateIconsRs(nodeModulesDir) {
 
     if (paths.length === 0) {
       throw new Error(`No <path d=...> elements found in icon ${exportName}`);
+    }
+
+    if (exportName === 'TextColorIcon') {
+      // The renderer applies the swatch color to the first layer.
+      paths.unshift(paths.pop());
     }
 
     extracted.push({
@@ -1194,18 +1220,16 @@ function generateIconsRs(nodeModulesDir) {
   });
 
   const layeredIcons = core.filter(({ exportName }) =>
-    ['FigmaDuotoneIcon', 'HighLightDuotoneIcon', 'LoomLogoIcon', 'LoomLogoDuotoneIcon', 'TextBackgroundDuotoneIcon', 'YoutubeDuotoneIcon'].includes(exportName)
+    ['FigmaDuotoneIcon', 'HighLightDuotoneIcon', 'LoomLogoIcon', 'LoomLogoDuotoneIcon', 'TextBackgroundDuotoneIcon', 'TextColorIcon', 'YoutubeDuotoneIcon'].includes(exportName)
   );
   const layerEntries = layeredIcons.map(({ exportName, viewBox, paths }) => {
     const layers = paths.map((p, index) => {
       const fill = exportName === 'LoomLogoIcon'
         ? '#625df5'
-        : p.fill === 'red' ? '#ff0000' : p.fill;
+        : p.fill === 'red' ? '#ff0000' : p.fill === 'black' ? '#000000' : p.fill;
       const hex = fill.match(/^#([a-fA-F0-9]{3}|[a-fA-F0-9]{6})$/)?.[1];
       const rgb = hex?.length === 3 ? [...hex].map(c => c + c).join('') : hex;
-      const usesThemeInk =
-        (exportName === 'TextBackgroundDuotoneIcon' && index !== 0) ||
-        (exportName === 'HighLightDuotoneIcon' && index === 1);
+      const usesThemeInk = exportName === 'HighLightDuotoneIcon' && index === 1;
       const paint = rgb && !usesThemeInk ? `Some(0x${rgb.toLowerCase()}u32)` : 'None';
       const svg = buildMonochromeIconSvg(viewBox, [{ ...p, fill: p.fill === 'none' ? 'none' : '#000' }], true);
       return `        (${rustStr(`${exportName}.layer.${index}`)}, ${rustStr(svg)}, ${paint}),`;
@@ -1289,11 +1313,14 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_duotones_use_theme_ink_for_the_outline_letter_and_pen() {
+    fn keyboard_duotones_use_the_first_layer_for_the_accent() {
+        let foreground = icon_layers("TextColorIcon").unwrap();
         let background = icon_layers("TextBackgroundDuotoneIcon").unwrap();
-        for index in [1, 2] {
-            assert_eq!(background[index].2, None);
-        }
+        assert!(foreground[0].1.contains("<rect"));
+        assert!(background[0].1.contains("<path"));
+        assert_eq!(foreground[1].2, None);
+        assert_eq!(background[1].2, Some(0));
+        assert_eq!(background[2].2, None);
         assert_eq!(icon_layers("HighLightDuotoneIcon").unwrap()[1].2, None);
     }
 

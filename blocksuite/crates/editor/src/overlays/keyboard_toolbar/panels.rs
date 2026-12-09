@@ -233,19 +233,7 @@ fn panel_tile<V: OverlayHost>(
     cx: &mut Context<V>,
 ) -> ui::Stateful<ui::Div> {
     let action = tile.action;
-    let css = |var: Option<&str>| var.and_then(|v| palette.theme.css_color(v));
-    let (ink, accent) = match action {
-        KeyboardToolbarAction::SetBgColor(color) => (
-            palette.text_primary,
-            css(color.bg_css_var().or(HighlightColor::Orange.bg_css_var())),
-        ),
-        KeyboardToolbarAction::SetTextColor(color) => (
-            css(color.fg_css_var().or(HighlightColor::Orange.fg_css_var()))
-                .unwrap_or(palette.text_primary),
-            None,
-        ),
-        _ => (palette.icon, None),
-    };
+    let (ink, accent) = tile_colors(action, palette);
     let swatch = matches!(
         action,
         KeyboardToolbarAction::SetTextColor(_) | KeyboardToolbarAction::SetBgColor(_)
@@ -306,4 +294,52 @@ fn panel_tile<V: OverlayHost>(
                 .justify_center()
                 .child(div().min_w(px(0.0)).truncate().child(tile.name)),
         )
+}
+
+fn tile_colors(action: KeyboardToolbarAction, palette: &Palette) -> (ui::Hsla, Option<ui::Hsla>) {
+    let css = |var: Option<&str>| var.and_then(|value| palette.theme.css_color(value));
+    match action {
+        KeyboardToolbarAction::SetBgColor(color) => (
+            palette.text_primary,
+            css(color.bg_css_var().or(HighlightColor::Orange.bg_css_var())),
+        ),
+        KeyboardToolbarAction::SetTextColor(color) => (
+            palette
+                .theme
+                .css_color("var(--affine-v2-icon-primary)")
+                .unwrap_or(palette.icon),
+            css(color.fg_css_var().or(HighlightColor::Orange.fg_css_var())),
+        ),
+        _ => (palette.icon, None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::PlaygroundTheme;
+
+    #[test]
+    fn highlight_swatches_keep_the_letter_neutral_and_accent_different_layers() {
+        for theme in [PlaygroundTheme::Light, PlaygroundTheme::Dark] {
+            let palette = Palette::new(theme);
+            for (selected, shown) in [
+                (HighlightColor::Default, HighlightColor::Orange),
+                (HighlightColor::Blue, HighlightColor::Blue),
+            ] {
+                let (letter, underline) =
+                    tile_colors(KeyboardToolbarAction::SetTextColor(selected), &palette);
+                let (background_letter, fill) =
+                    tile_colors(KeyboardToolbarAction::SetBgColor(selected), &palette);
+                assert_eq!(
+                    Some(letter),
+                    theme.css_color("var(--affine-v2-icon-primary)")
+                );
+                assert_eq!(background_letter, palette.text_primary);
+                assert_eq!(underline, theme.css_color(shown.fg_css_var().unwrap()));
+                assert_eq!(fill, theme.css_color(shown.bg_css_var().unwrap()));
+                assert_ne!(underline, fill);
+            }
+        }
+    }
 }

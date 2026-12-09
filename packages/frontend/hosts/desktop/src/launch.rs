@@ -203,6 +203,7 @@ impl Boot {
     /// Build the shell, make the pool write its workspaces, and open the link.
     pub fn mount(mut self, cx: &mut ui::Context<DesktopShellView>) -> (DesktopShellView, Running) {
         self.state.store.start_local_workspace_ids();
+        // Bind the app-wide history before any shell opens a picker.
         DesktopShellView::bind_recent_icon_file(
             cx,
             self.pool.store.data_dir().join("icon-recents"),
