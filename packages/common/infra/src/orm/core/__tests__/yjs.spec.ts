@@ -276,6 +276,48 @@ describe('ORM entity CRUD', () => {
     expect(tag.name).not.toBe(tag2!.name);
   });
 
+  test('should not write unchanged fields', () => {
+    let updates = 0;
+    const client = new Client(
+      new YjsDBAdapter(TEST_SCHEMA, {
+        getDoc(guid: string) {
+          const doc = new Doc({ guid });
+          doc.on('update', () => updates++);
+          return doc;
+        },
+      })
+    );
+
+    const tag = client.tags.create({
+      name: 'test',
+      color: 'red',
+    });
+    expect(updates).toBe(1);
+
+    // same values again, through both insert and update
+    client.tags.create(tag);
+    client.tags.update(tag.id, {
+      name: 'test',
+    });
+    expect(updates).toBe(1);
+
+    client.tags.update(tag.id, {
+      name: 'test2',
+    });
+    expect(updates).toBe(2);
+
+    // objects are always written, even when mutated in place
+    const info = client.userInfo.create({
+      userId: 1,
+      tags: ['a'],
+    });
+    info.tags.push('b');
+    client.userInfo.update(info.userId, {
+      tags: info.tags,
+    });
+    expect(updates).toBe(4);
+  });
+
   test('should be able to delete entity', t => {
     const { client } = t;
 
