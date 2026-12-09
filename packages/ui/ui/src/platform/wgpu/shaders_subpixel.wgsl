@@ -18,6 +18,7 @@ struct SubpixelSpriteOutput {
     @location(1) @interpolate(flat) color: vec4<f32>,
     @location(2) local_clip_distances: vec4<f32>,
     @location(3) clip_distances: vec4<f32>,
+    @location(4) @interpolate(flat) tile_bounds: vec4<f32>,
 }
 
 struct SubpixelSpriteFragmentOutput {
@@ -33,6 +34,7 @@ fn vs_subpixel_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_i
     var out = SubpixelSpriteOutput();
     out.position = to_device_position_transformed(unit_vertex, sprite.bounds, sprite.transformation);
     out.tile_position = to_tile_position(unit_vertex, sprite.tile);
+    out.tile_bounds = to_tile_bounds(sprite.tile);
     out.color = hsla_to_rgba(sprite.color);
     out.local_clip_distances = distance_from_clip_rect(unit_vertex, sprite.bounds, sprite.local_content_mask);
     out.clip_distances = distance_from_clip_rect_transformed(unit_vertex, sprite.bounds, sprite.content_mask, sprite.transformation);
@@ -41,7 +43,8 @@ fn vs_subpixel_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_i
 
 @fragment
 fn fs_subpixel_sprite(input: SubpixelSpriteOutput) -> SubpixelSpriteFragmentOutput {
-    var sample = textureSample(t_sprite, s_sprite, input.tile_position).rgb;
+    let uv = clamp(input.tile_position, input.tile_bounds.xy, input.tile_bounds.zw);
+    var sample = textureSample(t_sprite, s_sprite, uv).rgb;
     if (gamma_params.is_bgr != 0u) {
         sample = sample.bgr;
     }

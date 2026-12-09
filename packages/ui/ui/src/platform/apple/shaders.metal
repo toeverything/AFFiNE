@@ -16,6 +16,7 @@ float4 to_device_position_transformed(float2 unit_vertex, Bounds_ScaledPixels bo
 
 float2 to_tile_position(float2 unit_vertex, AtlasTile tile,
                         constant Size_DevicePixels *atlas_size);
+float4 to_tile_bounds(AtlasTile tile, constant Size_DevicePixels *atlas_size);
 float4 distance_from_clip_rect(float2 unit_vertex, Bounds_ScaledPixels bounds,
                                Bounds_ScaledPixels clip_bounds);
 float4 distance_from_clip_rect_transformed(float2 unit_vertex, Bounds_ScaledPixels bounds,
@@ -694,6 +695,7 @@ fragment float4 underline_fragment(UnderlineFragmentInput input [[stage_in]],
 struct MonochromeSpriteVertexOutput {
   float4 position [[position]];
   float2 tile_position;
+  float4 tile_bounds [[flat]];
   float4 color [[flat]];
   float4 clip_distance;
   float4 local_clip_distance;
@@ -702,6 +704,7 @@ struct MonochromeSpriteVertexOutput {
 struct MonochromeSpriteFragmentInput {
   float4 position [[position]];
   float2 tile_position;
+  float4 tile_bounds [[flat]];
   float4 color [[flat]];
   float4 clip_distance;
   float4 local_clip_distance;
@@ -728,6 +731,7 @@ vertex MonochromeSpriteVertexOutput monochrome_sprite_vertex(
   return MonochromeSpriteVertexOutput{
       device_position,
       tile_position,
+      to_tile_bounds(sprite.tile, atlas_size),
       color,
       clip_distance,
       local_clip_distance};
@@ -744,7 +748,8 @@ fragment float4 monochrome_sprite_fragment(
   constexpr sampler atlas_texture_sampler(mag_filter::linear,
                                           min_filter::linear);
   float4 sample =
-      atlas_texture.sample(atlas_texture_sampler, input.tile_position);
+      atlas_texture.sample(atlas_texture_sampler,
+                           clamp(input.tile_position, input.tile_bounds.xy, input.tile_bounds.zw));
   float4 color = input.color;
   color.a *= sample.a;
   return color;
@@ -754,6 +759,7 @@ struct PolychromeSpriteVertexOutput {
   float4 position [[position]];
   float2 local_position;
   float2 tile_position;
+  float4 tile_bounds [[flat]];
   uint sprite_id [[flat]];
   float clip_distance [[clip_distance]][4];
 };
@@ -762,6 +768,7 @@ struct PolychromeSpriteFragmentInput {
   float4 position [[position]];
   float2 local_position;
   float2 tile_position;
+  float4 tile_bounds [[flat]];
   uint sprite_id [[flat]];
 };
 
@@ -786,6 +793,7 @@ vertex PolychromeSpriteVertexOutput polychrome_sprite_vertex(
       device_position,
       local_position,
       tile_position,
+      to_tile_bounds(sprite.tile, atlas_size),
       sprite_id,
       {clip_distance.x, clip_distance.y, clip_distance.z, clip_distance.w}};
 }
@@ -820,7 +828,8 @@ fragment float4 polychrome_sprite_fragment(
   constexpr sampler atlas_texture_sampler(mag_filter::linear,
                                           min_filter::linear);
   float4 sample =
-      atlas_texture.sample(atlas_texture_sampler, input.tile_position);
+      atlas_texture.sample(atlas_texture_sampler,
+                           clamp(input.tile_position, input.tile_bounds.xy, input.tile_bounds.zw));
   return shade_polychrome_sprite(input, sprite, sample);
 }
 
@@ -835,7 +844,8 @@ fragment float4 polychrome_sprite_nearest_fragment(
   constexpr sampler atlas_texture_sampler(mag_filter::nearest,
                                           min_filter::nearest);
   float4 sample =
-      atlas_texture.sample(atlas_texture_sampler, input.tile_position);
+      atlas_texture.sample(atlas_texture_sampler,
+                           clamp(input.tile_position, input.tile_bounds.xy, input.tile_bounds.zw));
   return shade_polychrome_sprite(input, sprite, sample);
 }
 
@@ -1182,6 +1192,15 @@ float2 to_tile_position(float2 unit_vertex, AtlasTile tile,
   float2 tile_size = float2(tile.bounds.size.width, tile.bounds.size.height);
   return (tile_origin + unit_vertex * tile_size) /
          float2((float)atlas_size->width, (float)atlas_size->height);
+}
+
+// Texel-center bounds of a tile. Clamping the sample position into them keeps
+// linear and nearest taps inside the tile at any scale, rotation, or offset.
+float4 to_tile_bounds(AtlasTile tile, constant Size_DevicePixels *atlas_size) {
+  float2 tile_origin = float2(tile.bounds.origin.x, tile.bounds.origin.y);
+  float2 tile_size = float2(tile.bounds.size.width, tile.bounds.size.height);
+  float2 size = float2((float)atlas_size->width, (float)atlas_size->height);
+  return float4((tile_origin + 0.5) / size, (tile_origin + max(tile_size - 0.5, float2(0.5))) / size);
 }
 
 // Selects corner radius based on quadrant.
