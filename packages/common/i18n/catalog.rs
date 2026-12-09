@@ -2,7 +2,7 @@
 
 use std::fmt::Display;
 
-use ui_i18n::{Catalog, Locale, PluralSlots, Pool, check_locale_order, fill};
+use ui_i18n::{Catalog, Locale, PluralSlots, Pool, PoolError, check_locale_order, fill};
 
 const _: () = check_locale_order(&["en", "ko", "pt-BR", "zh-Hans", "zh-HK", "zh-TW", "fr", "es", "es-AR", "es-CL", "pl", "de", "ru", "ja", "it", "ca", "da", "hi", "sv-SE", "ur", "ar", "fa", "uk", "nb-NO", "kk", "tr", "hu"]);
 
@@ -3498,7 +3498,21 @@ pub fn mobile_doc_info_more_properties(locale: Locale, count: u64) -> String {
     fill(CATALOG.plural(locale, count, &SLOTS), &[("count", &count)])
 }
 
-static CATALOG: Catalog = Catalog::new(1580, [
+/// ID of the key list. A pool file must carry the same ID to load.
+pub const CATALOG_ID: u64 = 0x91c1363ff1a7e892;
+
+/// Load the pool file `bytes` as the pool of `locale` (see `ui_i18n::Catalog::install_pool`).
+pub fn install_pool(locale: Locale, bytes: &[u8]) -> Result<(), PoolError> {
+    CATALOG.install_pool(locale, bytes)
+}
+
+/// Locales of the fallback chain of `locale` whose pools the host must still load.
+pub fn missing_pools(locale: Locale) -> impl Iterator<Item = Locale> {
+    CATALOG.missing_pools(locale)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+static CATALOG: Catalog = Catalog::new(1580, CATALOG_ID, [
     Pool::new(TEXT_EN, &PRESENT_EN),
     Pool::new(TEXT_KO, &PRESENT_KO),
     Pool::new(TEXT_PT_BR, &PRESENT_PT_BR),
@@ -3526,6 +3540,38 @@ static CATALOG: Catalog = Catalog::new(1580, [
     Pool::new(TEXT_KK, &PRESENT_KK),
     Pool::new(TEXT_TR, &PRESENT_TR),
     Pool::new(TEXT_HU, &PRESENT_HU),
+]);
+
+// The Web bundles `en` only and loads the other pools at run time.
+#[cfg(target_arch = "wasm32")]
+static CATALOG: Catalog = Catalog::new(1580, CATALOG_ID, [
+    Pool::new(TEXT_EN, &PRESENT_EN),
+    Pool::remote(),
+    Pool::remote(),
+    Pool::remote(),
+    Pool::remote(),
+    Pool::remote(),
+    Pool::remote(),
+    Pool::remote(),
+    Pool::remote(),
+    Pool::remote(),
+    Pool::remote(),
+    Pool::remote(),
+    Pool::remote(),
+    Pool::remote(),
+    Pool::remote(),
+    Pool::remote(),
+    Pool::remote(),
+    Pool::remote(),
+    Pool::remote(),
+    Pool::remote(),
+    Pool::remote(),
+    Pool::remote(),
+    Pool::remote(),
+    Pool::remote(),
+    Pool::remote(),
+    Pool::remote(),
+    Pool::remote(),
 ]);
 
 // en: 1580 of 1580 texts.
@@ -5128,6 +5174,7 @@ const PRESENT_EN: [u8; 198] = [
 ];
 
 // ko: 1324 of 1580 texts.
+#[cfg(not(target_arch = "wasm32"))]
 const TEXT_KO: &str = concat!(
     "결제 정보와 청구서를 관리합니다\0",
     "결제 주기\0",
@@ -6454,6 +6501,7 @@ const TEXT_KO: &str = concat!(
     "목록\0",
     "어제\0",
 );
+#[cfg(not(target_arch = "wasm32"))]
 const PRESENT_KO: [u8; 198] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -6471,6 +6519,7 @@ const PRESENT_KO: [u8; 198] = [
 ];
 
 // pt-BR: 1326 of 1580 texts.
+#[cfg(not(target_arch = "wasm32"))]
 const TEXT_PT_BR: &str = concat!(
     "Gerencie suas informações de cobrança e suas faturas\0",
     "Período de cobrança\0",
@@ -7799,6 +7848,7 @@ const TEXT_PT_BR: &str = concat!(
     "Lista\0",
     "Ontem\0",
 );
+#[cfg(not(target_arch = "wasm32"))]
 const PRESENT_PT_BR: [u8; 198] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -7816,6 +7866,7 @@ const PRESENT_PT_BR: [u8; 198] = [
 ];
 
 // zh-Hans: 1575 of 1580 texts.
+#[cfg(not(target_arch = "wasm32"))]
 const TEXT_ZH_HANS: &str = concat!(
     "管理你的账单信息和发票\0",
     "计费周期\0",
@@ -9393,6 +9444,7 @@ const TEXT_ZH_HANS: &str = concat!(
     "列表\0",
     "昨天\0",
 );
+#[cfg(not(target_arch = "wasm32"))]
 const PRESENT_ZH_HANS: [u8; 198] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -9410,6 +9462,7 @@ const PRESENT_ZH_HANS: [u8; 198] = [
 ];
 
 // zh-HK: 1575 of 1580 texts.
+#[cfg(not(target_arch = "wasm32"))]
 const TEXT_ZH_HK: &str = concat!(
     "管理你的帳單資訊和發票\0",
     "計費週期\0",
@@ -10987,6 +11040,7 @@ const TEXT_ZH_HK: &str = concat!(
     "列表\0",
     "昨天\0",
 );
+#[cfg(not(target_arch = "wasm32"))]
 const PRESENT_ZH_HK: [u8; 198] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -11004,6 +11058,7 @@ const PRESENT_ZH_HK: [u8; 198] = [
 ];
 
 // zh-TW: 1575 of 1580 texts.
+#[cfg(not(target_arch = "wasm32"))]
 const TEXT_ZH_TW: &str = concat!(
     "管理你的帳單資訊和發票\0",
     "計費週期\0",
@@ -12581,6 +12636,7 @@ const TEXT_ZH_TW: &str = concat!(
     "列表\0",
     "昨天\0",
 );
+#[cfg(not(target_arch = "wasm32"))]
 const PRESENT_ZH_TW: [u8; 198] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -12598,6 +12654,7 @@ const PRESENT_ZH_TW: [u8; 198] = [
 ];
 
 // fr: 1580 of 1580 texts.
+#[cfg(not(target_arch = "wasm32"))]
 const TEXT_FR: &str = concat!(
     "Gérez vos informations de facturation et vos factures\0",
     "Période de facturation\0",
@@ -14180,6 +14237,7 @@ const TEXT_FR: &str = concat!(
     "Liste\0",
     "Hier\0",
 );
+#[cfg(not(target_arch = "wasm32"))]
 const PRESENT_FR: [u8; 198] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -14197,6 +14255,7 @@ const PRESENT_FR: [u8; 198] = [
 ];
 
 // es: 1326 of 1580 texts.
+#[cfg(not(target_arch = "wasm32"))]
 const TEXT_ES: &str = concat!(
     "Gestiona tu información de facturación y tus facturas\0",
     "Periodo de facturación\0",
@@ -15525,6 +15584,7 @@ const TEXT_ES: &str = concat!(
     "Lista\0",
     "Ayer\0",
 );
+#[cfg(not(target_arch = "wasm32"))]
 const PRESENT_ES: [u8; 198] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -15542,6 +15602,7 @@ const PRESENT_ES: [u8; 198] = [
 ];
 
 // es-AR: 61 of 1580 texts.
+#[cfg(not(target_arch = "wasm32"))]
 const TEXT_ES_AR: &str = concat!(
     "Continuar\0",
     "Cancelar\0",
@@ -15605,6 +15666,7 @@ const TEXT_ES_AR: &str = concat!(
     "Favoritos\0",
     "Colleciones\0",
 );
+#[cfg(not(target_arch = "wasm32"))]
 const PRESENT_ES_AR: [u8; 198] = [
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00,
     0x00, 0xa0, 0x02, 0x00, 0x00, 0x00, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00,
@@ -15622,6 +15684,7 @@ const PRESENT_ES_AR: [u8; 198] = [
 ];
 
 // es-CL: 17 of 1580 texts.
+#[cfg(not(target_arch = "wasm32"))]
 const TEXT_ES_CL: &str = concat!(
     "Borrar\0",
     "Link copiado!\0",
@@ -15641,6 +15704,7 @@ const TEXT_ES_CL: &str = concat!(
     "Crear\0",
     "Borrar\0",
 );
+#[cfg(not(target_arch = "wasm32"))]
 const PRESENT_ES_CL: [u8; 198] = [
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -15658,6 +15722,7 @@ const PRESENT_ES_CL: [u8; 198] = [
 ];
 
 // pl: 1070 of 1580 texts.
+#[cfg(not(target_arch = "wasm32"))]
 const TEXT_PL: &str = concat!(
     "Zarządzaj swoimi informacjami o rozliczeniach i fakturach\0",
     "Obecny plan\0",
@@ -16730,6 +16795,7 @@ const TEXT_PL: &str = concat!(
     "Lista\0",
     "Wczoraj\0",
 );
+#[cfg(not(target_arch = "wasm32"))]
 const PRESENT_PL: [u8; 198] = [
     0x89, 0x28, 0x28, 0x03, 0x60, 0x8a, 0x05, 0xa0, 0x80, 0x09, 0x20, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -16747,6 +16813,7 @@ const PRESENT_PL: [u8; 198] = [
 ];
 
 // de: 1580 of 1580 texts.
+#[cfg(not(target_arch = "wasm32"))]
 const TEXT_DE: &str = concat!(
     "Verwalte deine Abrechnungsdaten und Rechnungen\0",
     "Abrechnungszeitraum\0",
@@ -18329,6 +18396,7 @@ const TEXT_DE: &str = concat!(
     "Liste\0",
     "Gestern\0",
 );
+#[cfg(not(target_arch = "wasm32"))]
 const PRESENT_DE: [u8; 198] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -18346,6 +18414,7 @@ const PRESENT_DE: [u8; 198] = [
 ];
 
 // ru: 1074 of 1580 texts.
+#[cfg(not(target_arch = "wasm32"))]
 const TEXT_RU: &str = concat!(
     "Управляйте своей платёжной информацией и счетами.\0",
     "Текущий план\0",
@@ -19422,6 +19491,7 @@ const TEXT_RU: &str = concat!(
     "Список\0",
     "Вчера\0",
 );
+#[cfg(not(target_arch = "wasm32"))]
 const PRESENT_RU: [u8; 198] = [
     0x89, 0x28, 0x28, 0x03, 0x60, 0x8a, 0x05, 0xa0, 0x80, 0x09, 0x20, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -19439,6 +19509,7 @@ const PRESENT_RU: [u8; 198] = [
 ];
 
 // ja: 1575 of 1580 texts.
+#[cfg(not(target_arch = "wasm32"))]
 const TEXT_JA: &str = concat!(
     "請求情報と請求書を管理します\0",
     "請求期間\0",
@@ -21016,6 +21087,7 @@ const TEXT_JA: &str = concat!(
     "リスト\0",
     "昨日\0",
 );
+#[cfg(not(target_arch = "wasm32"))]
 const PRESENT_JA: [u8; 198] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -21033,6 +21105,7 @@ const PRESENT_JA: [u8; 198] = [
 ];
 
 // it: 1069 of 1580 texts.
+#[cfg(not(target_arch = "wasm32"))]
 const TEXT_IT: &str = concat!(
     "Gestisci le tue informazioni di fatturazione e le fatture\0",
     "Piano attuale\0",
@@ -22104,6 +22177,7 @@ const TEXT_IT: &str = concat!(
     "Lista\0",
     "Ieri\0",
 );
+#[cfg(not(target_arch = "wasm32"))]
 const PRESENT_IT: [u8; 198] = [
     0x89, 0x28, 0x28, 0x03, 0x60, 0x8a, 0x05, 0xa0, 0x80, 0x09, 0x20, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -22121,6 +22195,7 @@ const PRESENT_IT: [u8; 198] = [
 ];
 
 // ca: 1070 of 1580 texts.
+#[cfg(not(target_arch = "wasm32"))]
 const TEXT_CA: &str = concat!(
     "Gestiona la teva informació i factures de facturació\0",
     "Pla actual\0",
@@ -23193,6 +23268,7 @@ const TEXT_CA: &str = concat!(
     "Llista\0",
     "Ahir\0",
 );
+#[cfg(not(target_arch = "wasm32"))]
 const PRESENT_CA: [u8; 198] = [
     0x89, 0x28, 0x28, 0x03, 0x60, 0x8a, 0x05, 0xa0, 0x80, 0x09, 0x20, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -23210,6 +23286,7 @@ const PRESENT_CA: [u8; 198] = [
 ];
 
 // da: 731 of 1580 texts.
+#[cfg(not(target_arch = "wasm32"))]
 const TEXT_DA: &str = concat!(
     "Annuller upload\0",
     "Brug arbejdsområdet {id}\0",
@@ -23943,6 +24020,7 @@ const TEXT_DA: &str = concat!(
     "List\0",
     "I går\0",
 );
+#[cfg(not(target_arch = "wasm32"))]
 const PRESENT_DA: [u8; 198] = [
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -23960,6 +24038,7 @@ const PRESENT_DA: [u8; 198] = [
 ];
 
 // hi: 708 of 1580 texts.
+#[cfg(not(target_arch = "wasm32"))]
 const TEXT_HI: &str = concat!(
     "अपलोड रद्द करें\0",
     "कार्यस्थान {id} का उपयोग करें\0",
@@ -24670,6 +24749,7 @@ const TEXT_HI: &str = concat!(
     "List\0",
     "Yesterday\0",
 );
+#[cfg(not(target_arch = "wasm32"))]
 const PRESENT_HI: [u8; 198] = [
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -24687,6 +24767,7 @@ const PRESENT_HI: [u8; 198] = [
 ];
 
 // sv-SE: 1068 of 1580 texts.
+#[cfg(not(target_arch = "wasm32"))]
 const TEXT_SV_SE: &str = concat!(
     "Hantera din faktureringsinformation och dina fakturor\0",
     "Nuvarande plan\0",
@@ -25757,6 +25838,7 @@ const TEXT_SV_SE: &str = concat!(
     "Lista\0",
     "Igår\0",
 );
+#[cfg(not(target_arch = "wasm32"))]
 const PRESENT_SV_SE: [u8; 198] = [
     0x89, 0x28, 0x28, 0x03, 0x60, 0x8a, 0x05, 0xa0, 0x80, 0x09, 0x20, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -25774,6 +25856,7 @@ const PRESENT_SV_SE: [u8; 198] = [
 ];
 
 // ur: 1082 of 1580 texts.
+#[cfg(not(target_arch = "wasm32"))]
 const TEXT_UR: &str = concat!(
     "اپنی بلنگ کی معلومات اور رسیدوں کا نظم کریں۔\0",
     "موجودہ منصوبہ\0",
@@ -26858,6 +26941,7 @@ const TEXT_UR: &str = concat!(
     "فہرست\0",
     "کل\0",
 );
+#[cfg(not(target_arch = "wasm32"))]
 const PRESENT_UR: [u8; 198] = [
     0x89, 0x28, 0x28, 0x03, 0x60, 0x8a, 0x05, 0xa0, 0x80, 0x09, 0x20, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -26875,6 +26959,7 @@ const PRESENT_UR: [u8; 198] = [
 ];
 
 // ar: 1327 of 1580 texts.
+#[cfg(not(target_arch = "wasm32"))]
 const TEXT_AR: &str = concat!(
     "إدارة معلومات الدفع والفواتير.\0",
     "الخطة الحالية\0",
@@ -28204,6 +28289,7 @@ const TEXT_AR: &str = concat!(
     "قائمة\0",
     "أمس\0",
 );
+#[cfg(not(target_arch = "wasm32"))]
 const PRESENT_AR: [u8; 198] = [
     0x89, 0x28, 0x28, 0x03, 0x60, 0x8a, 0x05, 0xa0, 0x80, 0x09, 0x20, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -28221,6 +28307,7 @@ const PRESENT_AR: [u8; 198] = [
 ];
 
 // fa: 1064 of 1580 texts.
+#[cfg(not(target_arch = "wasm32"))]
 const TEXT_FA: &str = concat!(
     "مدیریت اطلاعات و صورتحساب‌های خود\0",
     "طرح فعلی\0",
@@ -29287,6 +29374,7 @@ const TEXT_FA: &str = concat!(
     "لیست\0",
     "دیروز\0",
 );
+#[cfg(not(target_arch = "wasm32"))]
 const PRESENT_FA: [u8; 198] = [
     0x89, 0x28, 0x28, 0x03, 0x60, 0x8a, 0x05, 0xa0, 0x80, 0x09, 0x20, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -29304,6 +29392,7 @@ const PRESENT_FA: [u8; 198] = [
 ];
 
 // uk: 1066 of 1580 texts.
+#[cfg(not(target_arch = "wasm32"))]
 const TEXT_UK: &str = concat!(
     "Керуйте своєю платіжною інформацією та рахунками\0",
     "Поточний план\0",
@@ -30372,6 +30461,7 @@ const TEXT_UK: &str = concat!(
     "Список\0",
     "Вчора\0",
 );
+#[cfg(not(target_arch = "wasm32"))]
 const PRESENT_UK: [u8; 198] = [
     0x89, 0x28, 0x28, 0x03, 0x60, 0x8a, 0x05, 0xa0, 0x80, 0x09, 0x20, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -30389,6 +30479,7 @@ const PRESENT_UK: [u8; 198] = [
 ];
 
 // nb-NO: 941 of 1580 texts.
+#[cfg(not(target_arch = "wasm32"))]
 const TEXT_NB_NO: &str = concat!(
     "Åpne\0",
     "Betalt\0",
@@ -31332,6 +31423,7 @@ const TEXT_NB_NO: &str = concat!(
     "Liste\0",
     "I går\0",
 );
+#[cfg(not(target_arch = "wasm32"))]
 const PRESENT_NB_NO: [u8; 198] = [
     0x00, 0x28, 0x20, 0x01, 0x40, 0x0a, 0x05, 0x00, 0x80, 0x09, 0x20, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -31349,6 +31441,7 @@ const PRESENT_NB_NO: [u8; 198] = [
 ];
 
 // kk: 1080 of 1580 texts.
+#[cfg(not(target_arch = "wasm32"))]
 const TEXT_KK: &str = concat!(
     "Төлем ақпараты мен шоттарды басқар.\0",
     "Ағымдағы тариф\0",
@@ -32431,6 +32524,7 @@ const TEXT_KK: &str = concat!(
     "Тізім\0",
     "Кеше\0",
 );
+#[cfg(not(target_arch = "wasm32"))]
 const PRESENT_KK: [u8; 198] = [
     0x89, 0x28, 0x28, 0x03, 0x60, 0x8a, 0x05, 0xa0, 0x80, 0x09, 0x20, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -32448,6 +32542,7 @@ const PRESENT_KK: [u8; 198] = [
 ];
 
 // tr: 1097 of 1580 texts.
+#[cfg(not(target_arch = "wasm32"))]
 const TEXT_TR: &str = concat!(
     "Fatura bilgilerinizi ve faturalarınızı yönetin\0",
     "Mevcut plan\0",
@@ -33547,6 +33642,7 @@ const TEXT_TR: &str = concat!(
     "Liste\0",
     "Dün\0",
 );
+#[cfg(not(target_arch = "wasm32"))]
 const PRESENT_TR: [u8; 198] = [
     0x89, 0x28, 0x28, 0x03, 0x60, 0xaa, 0x05, 0xa0, 0x80, 0x49, 0x20, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -33564,6 +33660,7 @@ const PRESENT_TR: [u8; 198] = [
 ];
 
 // hu: 809 of 1580 texts.
+#[cfg(not(target_arch = "wasm32"))]
 const TEXT_HU: &str = concat!(
     "Kezeld a számlázási adataidat és a számláidat\0",
     "Jelenlegi csomag\0",
@@ -34375,6 +34472,7 @@ const TEXT_HU: &str = concat!(
     "Lista\0",
     "Tegnap\0",
 );
+#[cfg(not(target_arch = "wasm32"))]
 const PRESENT_HU: [u8; 198] = [
     0x89, 0x28, 0x28, 0x03, 0x60, 0xaa, 0x05, 0xa0, 0x80, 0x49, 0x20, 0xd0, 0x14, 0xae, 0xd6, 0x4f,
     0xff, 0xae, 0x1a, 0x00, 0xc1, 0x05, 0xf0, 0xff, 0x8f, 0x26, 0x00, 0x20, 0x02, 0x80, 0xfb, 0xf5,

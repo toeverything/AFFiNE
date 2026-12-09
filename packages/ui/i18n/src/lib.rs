@@ -11,7 +11,7 @@ mod locale;
 mod plural;
 mod template;
 
-pub use catalog::{Catalog, PluralSlots, Pool};
+pub use catalog::{Catalog, PluralSlots, Pool, PoolError, encode_pool};
 pub use locale::{Locale, check_locale_order};
 pub use plural::Plural;
 pub use template::fill;

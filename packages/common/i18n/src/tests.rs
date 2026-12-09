@@ -1,4 +1,7 @@
-use super::{Key, Locale, doc_page_header_hide_properties, shell_selection_count};
+use super::{
+    Key, Locale, doc_page_header_hide_properties, install_pool, missing_pools,
+    shell_selection_count,
+};
 
 #[test]
 fn keys_read_the_locale_and_its_fallback_chain() {
@@ -41,5 +44,14 @@ fn template_and_plural_functions_fill_placeholders() {
             expected,
             "{locale:?}"
         );
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn native_builds_bundle_every_pool() {
+    for locale in Locale::ALL {
+        assert_eq!(missing_pools(locale).count(), 0, "{locale:?}");
+        assert_eq!(install_pool(locale, b"not a pool"), Ok(()), "{locale:?}");
     }
 }

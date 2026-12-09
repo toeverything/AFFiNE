@@ -4,7 +4,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { LOCALES, TIER1, placeholders, readCatalog, renderCatalog } from './generate-i18n.mjs';
+import {
+  LOCALES,
+  TIER1,
+  catalogId,
+  encodePool,
+  placeholders,
+  readCatalog,
+  renderCatalog,
+} from './generate-i18n.mjs';
 
 const EN = {
   'shell.trash.title': 'Trash',
@@ -98,7 +106,10 @@ void test('renderCatalog makes keys, template functions, plural slots, and pools
     'pub fn shell_items_count(locale: Locale, count: u64) -> String {',
     '    const SLOTS: PluralSlots = PluralSlots::new([None, Some(1), None, Some(0), None], 2);',
     '    fill(CATALOG.plural(locale, count, &SLOTS), &[("count", &count)])',
-    'static CATALOG: Catalog = Catalog::new(6, [',
+    'pub fn install_pool(locale: Locale, bytes: &[u8]) -> Result<(), PoolError> {',
+    'static CATALOG: Catalog = Catalog::new(6, CATALOG_ID, [',
+    '#[cfg(target_arch = "wasm32")]',
+    '    Pool::remote(),',
     '// ru: 1 of 6 texts.',
     '    "{count} предмета\\0",',
     'const PRESENT_RU: [u8; 1] = [',
@@ -108,4 +119,13 @@ void test('renderCatalog makes keys, template functions, plural slots, and pools
     assert.ok(source.split('\n').includes(line), line);
   }
   assert.equal(renderCatalog(catalog, 'locales'), source, 'output is stable');
+});
+
+// `packages/ui/i18n/src/catalog/tests.rs` pins the same bytes for `encode_pool`.
+void test('catalogId and encodePool write the pool file format', () => {
+  assert.equal(catalogId(['shell.trash.title']).toString(16), 'a275961185447e5');
+  assert.equal(
+    encodePool(0x5eedn, { bits: new Uint8Array([1]), texts: ['Bonjour'] }).toString('hex'),
+    '55495031ed5e0000000000000100000001426f6e6a6f757200'
+  );
 });
