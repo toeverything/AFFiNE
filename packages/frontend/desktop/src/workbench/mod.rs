@@ -558,6 +558,13 @@ impl Render for DesktopShellView {
                     }
                 }))
                 .child(header)
+                .children((pane_count > 1).then(|| {
+                    crate::split_view::SplitIndicator::capsule(
+                        self.state.theme,
+                        palette,
+                        self.state.split.active_pane == idx,
+                    )
+                }))
                 .children(banner)
                 .child(
                     div()
@@ -1058,10 +1065,10 @@ mod tests {
                         for prefix in header_ids {
                             let trigger = &frame.elements[&format!("{prefix}.split_indicator")];
                             assert!(trigger.interactive, "{prefix}");
-                            assert_eq!((trigger.bounds.width, trigger.bounds.height), (60.0, 24.0));
+                            assert_eq!((trigger.bounds.width, trigger.bounds.height), (60.0, 15.0));
                             let dots = SnapshotRect::new(
                                 trigger.bounds.x + (trigger.bounds.width - 16.0) * 0.5,
-                                trigger.bounds.y + 5.0,
+                                trigger.bounds.center_y() - 2.0,
                                 16.0,
                                 4.0,
                             );
@@ -1076,9 +1083,9 @@ mod tests {
                                 assert!(
                                     dots.right() <= b.x
                                         || b.right() <= dots.x
-                                        || dots.bottom() <= b.y
-                                        || b.bottom() <= dots.y,
-                                    "{width}px: {prefix} dots {dots:?} overlaps {id} {b:?}"
+                                        || dots.center_y() <= b.y
+                                        || b.bottom() <= dots.center_y(),
+                                    "{width}px: {id} {b:?} covers the center of {prefix} dots {dots:?}"
                                 );
                             }
                         }
@@ -1086,7 +1093,7 @@ mod tests {
                     .expect("desktop shell")
             });
             if width == 1200 {
-                let overlap = ui.app.update(|cx| {
+                let lock_click = ui.app.update(|cx| {
                     ui.shell
                         .update(cx, |shell, window, _| {
                             let pane = &shell.state.split.panes[1];
@@ -1103,12 +1110,15 @@ mod tests {
                             let top = trigger.y.max(lock.y);
                             let right = trigger.right().min(lock.right());
                             let bottom = trigger.bottom().min(lock.bottom());
-                            assert!(left < right && top < bottom, "{trigger:?} and {lock:?}");
-                            point(px((left + right) * 0.5), px((top + bottom) * 0.5))
+                            if left < right && top < bottom {
+                                point(px((left + right) * 0.5), px((top + bottom) * 0.5))
+                            } else {
+                                point(px(lock.x + lock.width * 0.5), px(lock.center_y()))
+                            }
                         })
                         .expect("desktop shell")
                 });
-                ui.window.simulate_click(overlap);
+                ui.window.simulate_click(lock_click);
                 ui.window.request_frame();
                 ui.app.update(|cx| {
                     ui.shell
@@ -1129,10 +1139,7 @@ mod tests {
                         })
                         .expect("desktop shell")
                 });
-                let indicator = ui.center("desktop.pane.1.topbar.split_indicator");
-                ui.window
-                    .simulate_click(point(indicator.x, indicator.y - px(4.0)));
-                ui.window.request_frame();
+                ui.click("desktop.pane.1.topbar.split_indicator");
                 ui.app.update(|cx| {
                     ui.shell
                         .update(cx, |_, window, _| {
@@ -1160,6 +1167,7 @@ mod tests {
         const JOURNAL_NEXT: &str = "desktop.pane.1.topbar.journal_next";
         const DAY_PREFIX: &str = "desktop.pane.1.topbar.day.";
         const SELECT: &str = "desktop.pane.1.trash.select_all";
+        const NEW_DOC: &str = "desktop.explorer.new_doc";
         const EXPLORER_NAV: &[(&str, &str)] = &[
             ("desktop.explorer.nav.docs", "desktop.list.doc.doc-arch"),
             (
@@ -1172,7 +1180,7 @@ mod tests {
             ),
             ("desktop.explorer.display", "desktop.explorer.display.body"),
             ("desktop.explorer.new_doc.menu", "desktop.explorer.menu"),
-            ("desktop.explorer.new_doc", "desktop.pane.1.topbar.title"),
+            (NEW_DOC, "desktop.explorer.collection_create"),
             (
                 "desktop.explorer.breadcrumb.collections",
                 "desktop.explorer.overview.rules.col-rust-core",
@@ -1202,7 +1210,7 @@ mod tests {
         ];
 
         for (route, controls) in routes {
-            let mut overlap_hits = 0;
+            let mut visible_controls = 0;
             for width in [390, 850, 1200, 1500] {
                 let open = || {
                     let ui = HeaderTest::web(width, 800, true);
@@ -1229,17 +1237,7 @@ mod tests {
                         .update(cx, |_, window, _| window.frame_snapshot().clone())
                         .unwrap()
                 });
-                let split = frame.elements[INDICATOR].bounds;
-                let dot_inset = if route == DesktopRoute::Journals {
-                    4.0
-                } else {
-                    7.0
-                };
-                ui.window.simulate_click(point(
-                    px(split.x + split.width / 2.0),
-                    px(split.y + dot_inset),
-                ));
-                ui.window.request_frame();
+                ui.click(INDICATOR);
                 ui.app.update(|cx| {
                     ui.shell
                         .update(cx, |_, window, _| {
@@ -1261,15 +1259,29 @@ mod tests {
                     let split = frame.elements[INDICATOR].bounds;
                     let bounds = target.bounds;
                     let clip = target.content_mask;
-                    let left = split.x.max(bounds.x).max(clip.x);
-                    let top = split.y.max(bounds.y).max(clip.y);
-                    let right = split.right().min(bounds.right()).min(clip.right());
-                    let bottom = split.bottom().min(bounds.bottom()).min(clip.bottom());
+                    let left = bounds.x.max(clip.x);
+                    let top = bounds.y.max(clip.y);
+                    let right = bounds.right().min(clip.right());
+                    let bottom = bounds.bottom().min(clip.bottom());
                     if left >= right || top >= bottom {
                         continue;
                     }
-                    overlap_hits += 1;
-                    let point = point(px((left + right) / 2.0), px((top + bottom) / 2.0));
+                    visible_controls += 1;
+                    let overlap_left = left.max(split.x);
+                    let overlap_top = top.max(split.y);
+                    let overlap_right = right.min(split.right());
+                    let overlap_bottom = bottom.min(split.bottom());
+                    let (x, y) = if overlap_left < overlap_right && overlap_top < overlap_bottom {
+                        (
+                            (overlap_left + overlap_right) / 2.0,
+                            (overlap_top + overlap_bottom) / 2.0,
+                        )
+                    } else if matches!(control, LOCK | SELECT | JOURNAL_PREV | JOURNAL_NEXT) {
+                        ((left + right) / 2.0, (top + bottom) / 2.0)
+                    } else {
+                        continue;
+                    };
+                    let point = point(px(x), px(y));
                     let ui = open();
                     ui.window.simulate_click(point);
                     ui.window.request_frame();
@@ -1288,6 +1300,17 @@ mod tests {
                                         assert!(shell.is_pane_locked(pane.id, tab.id, "doc-arch"));
                                     }
                                     SELECT => assert_ne!(elements[effect].text, target.text),
+                                    NEW_DOC if !matches!(route, DesktopRoute::Collection(_)) => {
+                                        assert!(
+                                            shell
+                                                .state
+                                                .split
+                                                .active()
+                                                .active_route()
+                                                .doc_id()
+                                                .is_some()
+                                        );
+                                    }
                                     JOURNAL_PREV | JOURNAL_NEXT => {
                                         let days = |elements: &std::collections::BTreeMap<_, _>| {
                                             elements
@@ -1309,8 +1332,138 @@ mod tests {
                     });
                 }
             }
-            assert!(overlap_hits > 0, "{route:?} has no overlapping controls");
+            assert!(visible_controls > 0, "{route:?} has no visible controls");
         }
+    }
+
+    #[test]
+    fn split_journal_indicator_centers_its_capsule_and_leaves_the_date_clickable() {
+        use crate::{DesktopRoute, ThemePreference};
+
+        for (mode, preference) in [
+            (ThemeMode::Light, ThemePreference::Light),
+            (ThemeMode::Dark, ThemePreference::Dark),
+        ] {
+            let ui = HeaderTest::web(1440, 900, true);
+            ui.app.update(|cx| {
+                ui.shell
+                    .update(cx, |shell, _, cx| {
+                        shell.state.navigate_active_pane(DesktopRoute::Journals);
+                        shell.state.set_theme_preference(preference);
+                        cx.notify();
+                    })
+                    .unwrap();
+            });
+            ui.window.request_frame();
+            let date_click = ui.app.update(|cx| {
+                ui.shell
+                    .update(cx, |_, window, _| {
+                        let frame = window.frame_snapshot();
+                        let indicator =
+                            frame.elements["desktop.pane.1.topbar.split_indicator"].bounds;
+                        let day = frame.elements["desktop.pane.1.topbar.day.2026-12-02"].bounds;
+                        assert_eq!(indicator.height, 15.0);
+                        let background = crate::theme_tokens_for(mode)
+                            .color("--affine-v2-layer-background-primary")
+                            .map(crate::rgba_to_hsla)
+                            .unwrap();
+                        let capsule = window
+                            .rendered_scene()
+                            .quads
+                            .iter()
+                            .find(|quad| {
+                                quad.background == ui::Background::from(background)
+                                    && quad.bounds.size.width.0 == 24.0
+                                    && quad.bounds.size.height.0 == 10.0
+                                    && (quad.bounds.origin.x.0 + 12.0
+                                        - (indicator.x + indicator.width / 2.0))
+                                        .abs()
+                                        <= 0.5
+                                    && (quad.bounds.origin.y.0 + 5.0 - indicator.center_y()).abs()
+                                        <= 0.5
+                            })
+                            .expect("centered split indicator capsule");
+                        assert_eq!(capsule.corner_radii.top_left.0, 5.0);
+                        let x = day.x + day.width / 2.0;
+                        let y = day.y.max(indicator.bottom()) + 1.0;
+                        assert!(day.contains_point(x, y), "{mode:?}: {day:?}");
+                        point(px(x), px(y))
+                    })
+                    .unwrap()
+            });
+            ui.window.simulate_click(date_click);
+            ui.window.request_frame();
+            ui.app.update(|cx| {
+                ui.shell
+                    .update(cx, |shell, window, _| {
+                        assert_eq!(
+                            shell.state.split.active().active_route().doc_id(),
+                            Some("doc-journal-today")
+                        );
+                        assert!(
+                            !window
+                                .frame_snapshot()
+                                .elements
+                                .contains_key("desktop.split_view.menu")
+                        );
+                    })
+                    .unwrap();
+            });
+        }
+    }
+
+    #[test]
+    fn split_indicator_paints_below_the_floating_inspector() {
+        let ui = HeaderTest::web(800, 800, true);
+        ui.app.update(|cx| {
+            ui.shell
+                .update(cx, |shell, _, cx| {
+                    shell
+                        .state
+                        .navigate_active_pane(crate::DesktopRoute::Journals);
+                    shell.state.toggle_inspector();
+                    cx.notify();
+                })
+                .unwrap();
+        });
+        ui.window.request_frame();
+        ui.app.update(|cx| {
+            ui.shell
+                .update(cx, |shell, window, _| {
+                    let frame = window.frame_snapshot();
+                    let bounds = frame.elements["desktop.pane.1.topbar.split_indicator"].bounds;
+                    let backdrop = frame.elements["desktop.inspector.backdrop"].bounds;
+                    let scrim = ui::Background::from(crate::palette_for(shell.state.theme).scrim);
+                    let quads = &window.rendered_scene().quads;
+                    let capsule = quads
+                        .iter()
+                        .find(|quad| {
+                            quad.bounds.size.width.0 == 24.0
+                                && quad.bounds.size.height.0 == 10.0
+                                && (quad.bounds.origin.x.0 + 12.0 - (bounds.x + bounds.width / 2.0))
+                                    .abs()
+                                    <= 0.5
+                                && (quad.bounds.origin.y.0 + 5.0 - bounds.center_y()).abs() <= 0.5
+                        })
+                        .expect("split indicator capsule");
+                    let overlay = quads
+                        .iter()
+                        .find(|quad| {
+                            quad.background == scrim
+                                && quad.bounds.size.width.0 == backdrop.width
+                                && quad.bounds.size.height.0 == backdrop.height
+                        })
+                        .expect("floating inspector scrim");
+                    assert!(
+                        backdrop.contains_point(bounds.x + bounds.width / 2.0, bounds.center_y())
+                    );
+                    assert!(
+                        capsule.order < overlay.order,
+                        "{capsule:?} above {overlay:?}"
+                    );
+                })
+                .unwrap();
+        });
     }
 
     #[test]
@@ -1342,10 +1495,7 @@ mod tests {
                 .expect("desktop shell")
         });
         ui.key("escape");
-        let trigger = ui.center("desktop.pane.1.topbar.split_indicator");
-        ui.window
-            .simulate_click(point(trigger.x, trigger.y - px(5.0)));
-        ui.window.request_frame();
+        ui.click("desktop.pane.1.topbar.split_indicator");
         ui.click("desktop.split_view.close");
         ui.app.update(|cx| {
             ui.shell

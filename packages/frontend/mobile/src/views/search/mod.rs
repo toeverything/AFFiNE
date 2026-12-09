@@ -22,6 +22,7 @@ use crate::{
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe,
+    doc_card::{doc_tags_row, workspace_tags},
     field_text::{FieldText, LineText, field_text},
     row_dir, utf16_to_byte,
 };

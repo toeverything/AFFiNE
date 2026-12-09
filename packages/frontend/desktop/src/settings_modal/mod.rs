@@ -730,7 +730,7 @@ mod tests {
     }
 
     #[test]
-    fn workspace_navigation_uses_the_official_icons() {
+    fn settings_navigation_uses_the_official_icons() {
         use ui_tokens::icons;
         for (page, icon) in [
             (Page::Appearance, &icons::APPEARANCE),
@@ -741,6 +741,9 @@ mod tests {
             (Page::Properties, &icons::PROPERTY),
             (Page::Members, &icons::COLLABORATION),
             (Page::Storage, &icons::SAVE),
+            (Page::Billing, &icons::PAYMENT),
+            (Page::WorkspaceBilling, &icons::PAYMENT),
+            (Page::License, &icons::PAYMENT),
         ] {
             assert_eq!(
                 (page.icon().name, page.icon().svg),

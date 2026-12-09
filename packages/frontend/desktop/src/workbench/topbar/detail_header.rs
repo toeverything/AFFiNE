@@ -41,7 +41,6 @@ pub(in crate::workbench) fn render_detail_header(
     let doc_entry = route.doc_id().and_then(|id| shell.state.store.get_doc(id));
     let journal =
         doc_entry.is_some_and(|entry| entry.meta.journal_date.is_some() && !entry.meta.trashed);
-    let compact_indicator = journal || route == &DesktopRoute::Journals;
     let narrow = width < 500.0;
     let hide_share = split_visible || width < 500.0;
     let compact_journal = journal && width < if split_visible { 460.0 } else { 420.0 };
@@ -101,7 +100,6 @@ pub(in crate::workbench) fn render_detail_header(
             width,
             folded: first && last,
             top: bottom - HEADER_HEIGHT,
-            compact: compact_indicator,
         })
     });
     let mut header = div()

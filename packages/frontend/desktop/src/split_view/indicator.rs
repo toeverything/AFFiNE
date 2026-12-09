@@ -7,7 +7,7 @@ use ui_tokens::icons;
 
 use super::PaneId;
 use crate::{
-    DesktopFlexExt as _, DesktopPalette,
+    DesktopPalette,
     i18n::shell_menu,
     motion::anchored_overlay::{AnchoredOverlay, TriggerBounds},
     sidebar::popover::{measure_trigger, menu_panel},
@@ -16,6 +16,7 @@ use crate::{
 };
 
 const MENU_WIDTH: f32 = 192.0;
+const DOTS_BACKGROUND: &str = "--affine-v2-layer-background-primary";
 
 pub(crate) struct SplitIndicator {
     pub(crate) shell: Entity<DesktopShellView>,
@@ -27,7 +28,6 @@ pub(crate) struct SplitIndicator {
     pub(crate) width: f32,
     pub(crate) folded: bool,
     pub(crate) top: f32,
-    pub(crate) compact: bool,
 }
 
 #[derive(Default)]
@@ -64,7 +64,6 @@ impl RenderOnce for SplitIndicator {
         let count = layout.panes.len();
         let widths = layout.pane_fractions();
         let copy = shell_menu(&shell.state.display_language).desktop;
-        let active = layout.active_pane == index;
         let palette = self.palette;
         let theme = shell.state.theme;
         let menu =
@@ -77,13 +76,8 @@ impl RenderOnce for SplitIndicator {
             .snapshot_text(copy.split_hint)
             .relative()
             .w(px(60.0))
-            .h(px(24.0))
-            .pt(px(if self.compact { 1.0 } else { 2.0 }))
-            .flex()
-            .items_start()
-            .justify_center()
+            .h(px(15.0))
             .cursor(ui::CursorStyle::OpenHand)
-            .child(dots(palette, active, self.compact))
             .child(measure_trigger(marker_bounds.clone()))
             .on_click({
                 let state = state.clone();
@@ -112,7 +106,8 @@ impl RenderOnce for SplitIndicator {
                 top: self.top,
                 total,
                 widths,
-                palette,
+                dots_color: palette.accent,
+                dots_background: dots_background(theme, palette),
             };
             marker
                 .interactivity()
@@ -181,10 +176,7 @@ impl RenderOnce for SplitIndicator {
             }
             let escape = menu.clone();
             AnchoredOverlay::at_point(
-                point(
-                    bounds.center().x - px(MENU_WIDTH / 2.0),
-                    bounds.top() + px(if self.compact { 12.0 } else { 19.0 }),
-                ),
+                point(bounds.center().x - px(MENU_WIDTH / 2.0), bounds.bottom()),
                 menu_panel(panel, focus, move |window, app| {
                     escape.update(app, |menu, cx| menu.close(window, cx));
                 }),
@@ -198,31 +190,52 @@ impl RenderOnce for SplitIndicator {
                 }
             })
         });
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .right(px(0.0))
-            .flex()
-            .justify_center()
-            .child(marker)
-            .children(panel)
+        centered().child(marker).children(panel)
     }
 }
 
-fn dots(palette: DesktopPalette, active: bool, compact: bool) -> ui::Div {
-    let color = if active {
-        palette.accent
-    } else {
-        palette.text_muted
-    };
+impl SplitIndicator {
+    pub(crate) fn capsule(
+        theme: ui_tokens::ThemeMode,
+        palette: DesktopPalette,
+        active: bool,
+    ) -> ui::Div {
+        let color = if active {
+            palette.accent
+        } else {
+            palette.text_muted
+        };
+        centered()
+            .h(px(15.0))
+            .items_center()
+            .child(dots(color, dots_background(theme, palette)))
+    }
+}
+
+fn centered() -> ui::Div {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right(px(0.0))
+        .flex()
+        .justify_center()
+}
+
+fn dots_background(theme: ui_tokens::ThemeMode, palette: DesktopPalette) -> ui::Hsla {
+    crate::theme_tokens_for(theme)
+        .color(DOTS_BACKGROUND)
+        .map_or(palette.bg_canvas, crate::rgba_to_hsla)
+}
+
+fn dots(color: ui::Hsla, background: ui::Hsla) -> ui::Div {
     div()
         .flex()
         .items_center()
         .px(px(4.0))
-        .py(px(if compact { 1.0 } else { 3.0 }))
+        .py(px(3.0))
         .rounded(px(8.0))
-        .bg(palette.bg_canvas)
+        .bg(background)
         .gap(px(2.0))
         .children((0..3).map(|_| div().size(px(4.0)).rounded(px(2.0)).bg(color)))
 }
@@ -279,13 +292,15 @@ struct PaneDrag {
     top: f32,
     total: f32,
     widths: [f32; 3],
-    palette: DesktopPalette,
+    dots_color: ui::Hsla,
+    dots_background: ui::Hsla,
 }
 
 impl Render for PaneDrag {
     fn render(&mut self, _: &mut Window, _: &mut ui::Context<Self>) -> impl IntoElement {
         let drag = self.clone();
-        div().child(dots(self.palette, true, false)).child(
+        let indicator = dots(self.dots_color, self.dots_background);
+        div().child(indicator).child(
             canvas(
                 |_, _, _| (),
                 move |_, (), window, _| {

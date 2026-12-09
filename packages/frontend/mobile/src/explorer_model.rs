@@ -43,7 +43,6 @@ pub(crate) struct ExplorerRow {
     pub label_shared: SharedString,
     pub card_menu_id: SharedString,
     pub updated_label: Option<SharedString>,
-    pub tags_summary: SharedString,
     pub body_preview: SharedString,
     pub depth: usize,
     pub count: usize,
@@ -158,27 +157,6 @@ pub(crate) fn explorer_model(state: &mut MobileAppState) -> Arc<ExplorerModel> {
     )
 }
 
-fn doc_tags_summary(doc: &crate::state::MobileDocRecord, ws: &WorkspaceData) -> SharedString {
-    if doc.tags.is_empty() || ws.tags.is_empty() {
-        return SharedString::default();
-    }
-    let mut out = String::new();
-    let mut count = 0;
-    for id in &doc.tags {
-        if let Some((_, name)) = ws.tags.iter().find(|(tag, _)| tag == id) {
-            if count > 0 {
-                out.push_str(", ");
-            }
-            out.push_str(name);
-            count += 1;
-            if count == 2 {
-                break;
-            }
-        }
-    }
-    SharedString::from(out)
-}
-
 fn doc_row(
     ws: &WorkspaceData,
     doc: &crate::state::MobileDocRecord,
@@ -193,21 +171,15 @@ fn doc_row(
     let label = doc.display_title(locale);
     let element_id = SharedString::from(id.as_str());
     let label_shared = SharedString::from(label.as_str());
-    let (card_menu_id, updated_label, tags_summary, body_preview) = if is_card {
+    let (card_menu_id, updated_label, body_preview) = if is_card {
         (
             SharedString::from(format!("mobile.explorer.card_menu.{id}")),
             crate::state::stored_doc_time(doc.updated_at_ms)
                 .map(|time| SharedString::from(crate::views::format_utc_ms(time))),
-            doc_tags_summary(doc, ws),
             SharedString::from(doc.body_preview.as_str()),
         )
     } else {
-        (
-            SharedString::default(),
-            None,
-            SharedString::default(),
-            SharedString::default(),
-        )
+        (SharedString::default(), None, SharedString::default())
     };
     ExplorerRow {
         id,
@@ -216,7 +188,6 @@ fn doc_row(
         label_shared,
         card_menu_id,
         updated_label,
-        tags_summary,
         body_preview,
         depth: 0,
         count: 0,
@@ -235,7 +206,6 @@ fn folder_row(id: &str, name: &str, depth: usize) -> ExplorerRow {
         label_shared,
         card_menu_id: SharedString::default(),
         updated_label: None,
-        tags_summary: SharedString::default(),
         body_preview: SharedString::default(),
         depth,
         count: 0,
@@ -350,7 +320,6 @@ fn build_model(
                         label_shared,
                         card_menu_id: SharedString::default(),
                         updated_label: None,
-                        tags_summary: SharedString::default(),
                         body_preview: SharedString::default(),
                         depth: 0,
                         count: collection_docs(col).len(),
@@ -396,7 +365,6 @@ fn build_model(
                         label_shared,
                         card_menu_id: SharedString::default(),
                         updated_label: None,
-                        tags_summary: SharedString::default(),
                         body_preview: SharedString::default(),
                         depth: 0,
                         count: docs
@@ -488,7 +456,12 @@ fn build_model(
             };
             let col = usize::from(bottoms[1] < bottoms[0]);
             let preview_lines = doc.body_preview.chars().count().div_ceil(24).clamp(1, 4);
-            let height = 108.0 + preview_lines as f32 * 18.0;
+            let has_tags = doc
+                .tags
+                .iter()
+                .any(|id| ws.tags.iter().any(|(tag, _)| tag == id));
+            // The tag pills need more room than the timestamp and preview text.
+            let height = 108.0 + preview_lines as f32 * 18.0 + if has_tags { 4.0 } else { 0.0 };
             model.cards[col].push(CardPlacement {
                 index,
                 top: bottoms[col],

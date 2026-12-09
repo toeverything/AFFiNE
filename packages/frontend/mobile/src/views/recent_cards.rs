@@ -60,8 +60,7 @@ pub(super) fn recent_cards(
         strip = strip.child(
             doc_card(
                 doc,
-                &state.active_workspace().scope.workspace_id,
-                state.resolved_theme(),
+                state.active_workspace(),
                 visible,
                 state.can_write_doc(state.active_workspace_id(), &doc.id),
                 palette,

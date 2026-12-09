@@ -44,6 +44,10 @@ pub struct WorkStats {
 struct SearchKey {
     query: String,
     docs_rev: u64,
+    tags: Vec<(String, String)>,
+    // The search engine borrows one slice of tag names for each document. The
+    // projection stays warm across query changes.
+    tag_names: Vec<Vec<String>>,
 }
 
 struct BreadcrumbKey {
@@ -161,37 +165,78 @@ impl DerivedCache {
 }
 
 impl MobileAppState {
-    /// Ordered search hits of the active workspace for `search_query`, shared by the Search view
-    /// and the accessibility tree until the query or a document changes.
+    /// Ordered search hits of the active workspace, shared by the view and accessibility tree.
     pub fn search_hits(&self) -> Arc<Vec<SearchHit>> {
         let ws = self.active_workspace();
         let docs_rev = ws.docs_revision();
-        cached(
-            &ws.derived.search,
-            &ws.derived.search_builds,
-            |key| key.docs_rev == docs_rev && key.query == self.search_query,
-            || {
-                let docs = ws
-                    .docs()
-                    .iter()
-                    .filter(|d| !d.trashed)
-                    .map(|d| SearchDocumentRef {
-                        id: &d.id,
-                        title: &d.title,
-                        tags: &d.tags,
-                        body_preview: &d.body_preview,
-                        updated_at_ms: d.updated_at_ms,
-                    });
-                let hits =
-                    self.search_engine
-                        .search_refs(docs, &self.search_query, SEARCH_HIT_LIMIT);
-                let key = SearchKey {
-                    query: self.search_query.clone(),
-                    docs_rev,
-                };
-                (key, hits)
-            },
-        )
+        let mut slot = ws.derived.search.lock().unwrap_or_else(|e| e.into_inner());
+        let current = slot
+            .as_ref()
+            .is_some_and(|(key, _)| key.docs_rev == docs_rev && key.tags == ws.tags);
+        if current
+            && let Some((key, hits)) = slot.as_ref()
+            && key.query == self.search_query
+        {
+            return Arc::clone(hits);
+        }
+
+        let names: BTreeMap<_, _> = ws.tags.iter().map(|(id, name)| (id, name)).collect();
+        let mut key = if current {
+            slot.take().map(|(key, _)| key)
+        } else {
+            None
+        }
+        .unwrap_or_else(|| SearchKey {
+            query: String::new(),
+            docs_rev,
+            tags: ws.tags.clone(),
+            tag_names: ws
+                .docs()
+                .iter()
+                .map(|doc| {
+                    doc.tags
+                        .iter()
+                        .filter_map(|id| names.get(id).map(|name| (*name).clone()))
+                        .collect()
+                })
+                .collect(),
+        });
+
+        let docs = ws
+            .docs()
+            .iter()
+            .zip(&key.tag_names)
+            .filter(|(doc, _)| !doc.trashed)
+            .map(|(doc, tags)| SearchDocumentRef {
+                id: &doc.id,
+                title: &doc.title,
+                tags,
+                body_preview: &doc.body_preview,
+                updated_at_ms: doc.updated_at_ms,
+            });
+        let mut hits = self
+            .search_engine
+            .search_refs(docs, &self.search_query, SEARCH_HIT_LIMIT);
+        for hit in &mut hits {
+            if !hit.matched_tags.is_empty() {
+                hit.matched_tags = ws
+                    .doc(&hit.doc_id)
+                    .into_iter()
+                    .flat_map(|doc| &doc.tags)
+                    .filter(|id| {
+                        names
+                            .get(id)
+                            .is_some_and(|name| hit.matched_tags.contains(name))
+                    })
+                    .cloned()
+                    .collect();
+            }
+        }
+        key.query.clone_from(&self.search_query);
+        let hits = Arc::new(hits);
+        *slot = Some((key, Arc::clone(&hits)));
+        ws.derived.search_builds.fetch_add(1, Ordering::Relaxed);
+        hits
     }
 
     pub(crate) fn search_route_hits(&self) -> Arc<Vec<SearchHit>> {
@@ -284,6 +329,7 @@ mod tests {
     fn search_hits_borrow_live_docs_and_rebuild_once_per_query_change() {
         let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
         let ws = state.active_workspace_mut();
+        ws.tags.push(("SPEC".into(), "SPEC".into()));
         ws.docs_mut().extend((0..64).map(|i| MobileDocRecord {
             id: format!("doc-spec-{i:02}"),
             title: format!("Spec Document #{i:02}"),
@@ -327,6 +373,39 @@ mod tests {
             assert!(std::sync::Arc::ptr_eq(&hits, &state.search_hits()));
             assert_eq!(builds(&state) - start, step as u64 + 1, "query={query:?}");
         }
+    }
+
+    #[test]
+    fn search_matches_renamed_tag_labels_and_excludes_orphan_ids() {
+        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let ws = state.active_workspace_mut();
+        let doc = ws.doc_mut("doc-sync").unwrap();
+        doc.title = "Archive".into();
+        doc.body_preview.clear();
+        doc.tags.push("relabelled-orphan".into());
+
+        state.search_query = "Relabelled".into();
+        assert!(state.search_hits().is_empty());
+
+        let ws = state.active_workspace_mut();
+        let (_, name) = ws.tags.iter_mut().find(|(id, _)| id == "sync").unwrap();
+        *name = "Relabelled".into();
+        let hits = state.search_hits();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].doc_id, "doc-sync");
+        assert_eq!(hits[0].matched_tags, ["sync"]);
+
+        state
+            .active_workspace_mut()
+            .tags
+            .retain(|(id, _)| id != "sync");
+        assert!(state.search_hits().is_empty());
+        state.search_query = "Archive".into();
+        let hits = state.search_hits();
+        assert!(
+            hits.iter()
+                .any(|hit| hit.doc_id == "doc-sync" && hit.matched_tags.is_empty())
+        );
     }
 
     #[test]

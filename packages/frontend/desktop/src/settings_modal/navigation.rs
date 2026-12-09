@@ -136,18 +136,12 @@ impl SettingsModal {
             .flex_shrink(0.0)
             .text_size(px(if compact { 13.0 } else { 14.0 }))
             .gap(px(10.0));
-            let icon = match tab {
-                Page::Billing | Page::WorkspaceBilling | Page::License => {
-                    &ui_tokens::icons::PAYMENT
-                }
-                _ => tab.icon(),
-            };
             (if compact {
                 row
             } else {
                 row.child(
                     svg()
-                        .data(icon.svg.as_bytes())
+                        .data(tab.icon().svg.as_bytes())
                         .size(px(16.0))
                         .flex_shrink(0.0)
                         .text_color(icon_color),

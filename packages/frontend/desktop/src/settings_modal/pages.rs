@@ -138,7 +138,7 @@ impl Page {
             Self::Properties => &icons::PROPERTY,
             Self::Members => &icons::COLLABORATION,
             Self::Storage => &icons::SAVE,
-            Self::Billing | Self::WorkspaceBilling | Self::License => &icons::FILE,
+            Self::Billing | Self::WorkspaceBilling | Self::License => &icons::PAYMENT,
             Self::About => &icons::INFORMATION,
         }
     }

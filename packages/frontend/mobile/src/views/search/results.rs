@@ -19,8 +19,9 @@ use super::{
     a11y_bounds_probe,
     blocks::{BLOCK_ROW_H, render_block_list},
     cache::NavSearchItem,
+    doc_tags_row,
     highlight::{render_highlighted_line, snippet_window_utf16},
-    row_dir,
+    row_dir, workspace_tags,
 };
 
 #[derive(Clone, Copy)]
@@ -245,12 +246,13 @@ fn render_doc_hit_list(
             HomeDocIcon::Edgeless => icons::EDGELESS,
             HomeDocIcon::Today => icons::TODAY,
         };
+        let tags = workspace_tags(state.active_workspace(), &hit.matched_tags);
         let row_h = doc_hit_row_height(hit);
         let mut row = div()
             .id(hit_id.clone())
             .relative()
             .w_full()
-            .min_h(px(64.0))
+            .h(px(row_h))
             .flex_shrink(0.0)
             .p(px(12.0))
             .flex()
@@ -284,6 +286,7 @@ fn render_doc_hit_list(
         let title_row =
             row_dir(dir)
                 .w_full()
+                .line_height(px(19.0))
                 .gap(px(8.0))
                 .overflow_hidden()
                 .child(
@@ -305,31 +308,18 @@ fn render_doc_hit_list(
                         dir,
                     ),
                 ));
-        row = row.child(title_row).child(render_highlighted_line(
-            &snippet_text,
-            &snippet_spans,
-            12.0,
-            palette.text_secondary,
-            palette.accent,
-            palette.accent_soft,
-            dir,
-        ));
-        if !hit.matched_tags.is_empty() {
-            let mut tags_row = row_dir(dir).w_full().gap(px(6.0)).overflow_hidden();
-            for tag in hit.matched_tags.iter().take(4) {
-                tags_row = tags_row.child(
-                    div()
-                        .px(px(6.0))
-                        .py(px(2.0))
-                        .rounded(px(6.0))
-                        .bg(palette.accent_soft)
-                        .text_size(px(11.0))
-                        .text_color(palette.accent)
-                        .child(format!("#{tag}")),
-                );
-            }
-            row = row.child(tags_row);
-        }
+        row = row
+            .child(title_row)
+            .child(div().line_height(px(16.0)).child(render_highlighted_line(
+                &snippet_text,
+                &snippet_spans,
+                12.0,
+                palette.text_secondary,
+                palette.accent,
+                palette.accent_soft,
+                dir,
+            )));
+        row = row.children(doc_tags_row(tags, palette, dir));
         list = list.child(row);
     }
     list

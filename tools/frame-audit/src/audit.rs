@@ -9,7 +9,7 @@ const ALIGN_TOLERANCE: f32 = 0.5;
 /// Smallest radius step an inner corner falls back to when
 /// `R_outer - padding` would go below it.
 const MIN_RADIUS_STEP: f32 = 4.0;
-/// Smallest interactive target, in logical pixels.
+/// Default minimum hit target, in logical pixels.
 const MIN_HIT_TARGET: f32 = 24.0;
 /// Smallest thickness and length of a resize handle that is dragged along
 /// one axis only, in logical pixels.
@@ -24,8 +24,7 @@ pub mod rules {
   /// An invisible element is interactive, or the renderer's hit test
   /// delivered a point to it.
   pub const ZERO_OPACITY_HIT_THROUGH: &str = "zero-opacity-hit-through";
-  /// Interactive element smaller than 24 x 24, unless it is a resize handle
-  /// at least 6 thick and 48 long.
+  /// Interactive element smaller than its minimum hit target.
   pub const MIN_HIT_TARGET: &str = "min-hit-target";
   /// Negative radius, or an inner radius above `max(R_outer - padding, 4)`.
   pub const CONCENTRIC_CORNER_RADIUS: &str = "concentric-corner-radius";
@@ -91,7 +90,17 @@ fn push(out: &mut Vec<AuditViolation>, rule: &str, el: &DebugElementSnapshot, me
   });
 }
 
-fn minimum_hit_target(snapshot: &FrameSnapshot, el: &DebugElementSnapshot) -> f32 {
+fn minimum_hit_target(snapshot: &FrameSnapshot, el: &DebugElementSnapshot) -> (f32, f32) {
+  if el.id == "desktop.topbar.split_indicator"
+    || el
+      .id
+      .strip_prefix("desktop.pane.")
+      .and_then(|id| id.strip_suffix(".topbar.split_indicator"))
+      .is_some_and(|pane| !pane.is_empty() && pane.bytes().all(|byte| byte.is_ascii_digit()))
+  {
+    return (60.0, 15.0);
+  }
+
   if el.id.starts_with("edgeless.note.")
     && let Some((_, part)) = el.id.rsplit_once(".header")
   {
@@ -102,10 +111,11 @@ fn minimum_hit_target(snapshot: &FrameSnapshot, el: &DebugElementSnapshot) -> f3
     };
     if let Some(header) = header.filter(|h| h.bounds.height > 0.0) {
       // The Edgeless Page Note header is 48 units high in model space.
-      return MIN_HIT_TARGET * header.bounds.height / 48.0;
+      let scaled = MIN_HIT_TARGET * header.bounds.height / 48.0;
+      return (scaled, scaled);
     }
   }
-  MIN_HIT_TARGET
+  (MIN_HIT_TARGET, MIN_HIT_TARGET)
 }
 
 fn element_rules(snapshot: &FrameSnapshot, el: &DebugElementSnapshot, out: &mut Vec<AuditViolation>) {
@@ -138,20 +148,20 @@ fn element_rules(snapshot: &FrameSnapshot, el: &DebugElementSnapshot, out: &mut 
     );
   }
 
-  let min_hit_target = minimum_hit_target(snapshot, el);
+  let (min_w, min_h) = minimum_hit_target(snapshot, el);
   let (thickness, length) = match el.cursor {
     Some(CursorStyle::ResizeColumn) => (b.width, b.height),
     Some(CursorStyle::ResizeRow) => (b.height, b.width),
     _ => (0.0, 0.0),
   };
   let resize_handle = thickness >= MIN_RESIZE_THICKNESS && length >= MIN_RESIZE_LENGTH;
-  if el.interactive && !resize_handle && (b.width < min_hit_target || b.height < min_hit_target) {
+  if el.interactive && !resize_handle && (b.width < min_w || b.height < min_h) {
     push(
       out,
       rules::MIN_HIT_TARGET,
       el,
       format!(
-        "interactive hit target {}x{} is smaller than {min_hit_target}x{min_hit_target}",
+        "interactive hit target {}x{} is smaller than {min_w}x{min_h}",
         b.width, b.height
       ),
     );

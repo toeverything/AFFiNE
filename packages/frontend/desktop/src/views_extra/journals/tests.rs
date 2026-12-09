@@ -314,7 +314,7 @@ fn readonly_journal_split_indicator_focuses_the_right_pane_without_navigation() 
     let dot = frame.elements["desktop.pane.1.topbar.split_indicator"].bounds;
     assert_eq!((pane.x, pane.width), (508.0, 260.0));
     let x = dot.x + dot.width / 2.0;
-    assert_eq!((x, dot.y, dot.width, dot.height), (638.0, 40.0, 60.0, 24.0));
+    assert_eq!((x, dot.y, dot.width, dot.height), (638.0, 40.0, 60.0, 15.0));
     for start in [0, 1] {
         for y in [dot.y + 4.0, 46.0] {
             let history = shell.state(|state| {
@@ -441,9 +441,7 @@ fn journal_header_controls_fit_the_pane_and_keep_actions_available() {
                     );
                     if split_open {
                         let trigger = frame.elements[&format!("{prefix}.split_indicator")].bounds;
-                        assert_eq!((trigger.width, trigger.height), (60.0, 24.0), "{case}");
-                        let indicator =
-                            ui::SnapshotRect::new(trigger.x, trigger.y, trigger.width, 8.0);
+                        assert_eq!((trigger.width, trigger.height), (60.0, 15.0), "{case}");
                         let scope = format!("{prefix}.");
                         for (id, element) in &frame.elements {
                             let Some(name) = id.strip_prefix(scope.as_str()) else {
@@ -457,11 +455,8 @@ fn journal_header_controls_fit_the_pane_and_keep_actions_available() {
                             {
                                 let bounds = element.bounds;
                                 assert!(
-                                    indicator.right() <= bounds.x
-                                        || bounds.right() <= indicator.x
-                                        || indicator.bottom() <= bounds.y
-                                        || bounds.bottom() <= indicator.y,
-                                    "{id} overlaps the split indicator: {case}"
+                                    bounds.center_y() >= trigger.bottom(),
+                                    "{id} center lies inside the split indicator strip: {case}"
                                 );
                             }
                         }

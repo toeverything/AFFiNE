@@ -17,7 +17,10 @@ use crate::{
 };
 
 use super::{
-    MobileFlexExt, MobileShellView, a11y_bounds_probe, explorer_rows::ExplorerEnv, row_dir,
+    MobileFlexExt, MobileShellView, a11y_bounds_probe,
+    doc_card::{doc_tags_row, workspace_tags},
+    explorer_rows::ExplorerEnv,
+    row_dir,
 };
 
 pub(crate) const TABS: [&str; 3] = [
@@ -144,6 +147,11 @@ fn render_card(
     let RowAction::Doc(doc_id) = &row.action else {
         return None;
     };
+    let workspace = state.active_workspace();
+    let tag_ids = workspace
+        .doc(doc_id)
+        .map_or(&[][..], |doc| doc.tags.as_slice());
+    let tags = workspace_tags(workspace, tag_ids);
     let doc_id = doc_id.clone();
     let writable = state.can_write_doc(state.active_workspace_id(), &doc_id);
     let actions_id = &row.card_menu_id;
@@ -240,14 +248,7 @@ fn render_card(
                     .align_start_for(env.dir)
                     .child(label)
             }))
-            .children((!row.tags_summary.is_empty()).then(|| {
-                div()
-                    .truncate()
-                    .text_size(px(11.0))
-                    .text_color(palette.accent)
-                    .align_start_for(env.dir)
-                    .child(row.tags_summary.clone())
-            }))
+            .children(doc_tags_row(tags, palette, env.dir))
             .children(menu)
             .on_click(cx.listener(move |this, _, _, cx| {
                 let now = this.now_ms(cx);

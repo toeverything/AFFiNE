@@ -394,6 +394,39 @@ fn cases() -> Vec<Case> {
 }
 
 #[test]
+fn desktop_split_indicator_uses_its_drag_handle_dimensions() {
+  const FIRST: &str = "desktop.topbar.split_indicator";
+  const PANE: &str = "desktop.pane.1.topbar.split_indicator";
+  for (id, width, height, minimum) in [
+    (FIRST, 60.0, 15.0, None),
+    (PANE, 60.0, 15.0, None),
+    (FIRST, 59.0, 15.0, Some("60x15")),
+    (PANE, 60.0, 14.0, Some("60x15")),
+    ("desktop.pane.1.topbar.close", 60.0, 15.0, Some("24x24")),
+    ("desktop.dnd.split_indicator", 60.0, 15.0, Some("24x24")),
+    ("desktop.pane.foo.topbar.split_indicator", 60.0, 15.0, Some("24x24")),
+    ("desktop.pane..topbar.split_indicator", 60.0, 15.0, Some("24x24")),
+  ] {
+    let snapshot = frame(vec![el(id, 0.0, 0.0, width, height).with_interactive(true)], &[]);
+    let violations = audit_frame_snapshot(&snapshot);
+    if let Some(minimum) = minimum {
+      assert_eq!(
+        violations,
+        [AuditViolation {
+          rule: rules::MIN_HIT_TARGET.into(),
+          element_id: id.into(),
+          callsite: snapshot.elements[id].callsite.clone(),
+          message: format!("interactive hit target {width}x{height} is smaller than {minimum}"),
+        }],
+        "{id}",
+      );
+    } else {
+      assert!(violations.is_empty(), "{id}: {violations:?}");
+    }
+  }
+}
+
+#[test]
 fn audit_cases_match_expected_violations_and_fail_every_rule() {
   let mut failed_rules = std::collections::BTreeSet::new();
   for (name, frame, expected) in cases() {
