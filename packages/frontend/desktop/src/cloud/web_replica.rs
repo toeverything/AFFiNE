@@ -4,7 +4,9 @@ use std::{
 };
 
 use affine_client::{ClientError, ClientResult, DocSyncPhase, HostKind, WorkspaceSession};
-use affine_store::workspace_db::{TableDocId, WORKSPACE_DB_TABLE_NAMES, WorkspaceDb};
+use affine_store::workspace_db::{
+    TableDocId, USERDATA_TABLE_NAMES, WORKSPACE_DB_TABLE_NAMES, WorkspaceDb,
+};
 use blocksuite_playground_doc::{
     crdt_v1::merge_crdt_updates_v1, session::PageDocSession, try_random_client_id,
 };
@@ -12,7 +14,9 @@ use blocksuite_playground_doc::{
 use super::{AccountScope, DesktopCloudWorkspace};
 use crate::{
     StoredDocs,
-    doc_store::{WorkspaceBucket, load_workspace},
+    doc_store::{
+        LoadedWorkspaceMetadata, WorkspaceBucket, load_workspace, load_workspace_metadata,
+    },
 };
 
 fn store_error(error: impl std::fmt::Display) -> ClientError {
@@ -70,7 +74,7 @@ pub fn web_cloud_workspace(
     })
 }
 
-pub fn web_cloud_bucket(session: &WorkspaceSession) -> ClientResult<WorkspaceBucket> {
+fn clone_shell_db(session: &WorkspaceSession) -> ClientResult<WorkspaceDb> {
     let directory = session.directory().lock_directory();
     let db = directory.db();
     let root = db.root().encode_update_v1().map_err(store_error)?;
@@ -81,14 +85,33 @@ pub fn web_cloud_bucket(session: &WorkspaceSession) -> ClientResult<WorkspaceBuc
             tables.push((table, doc.encode_update_v1().map_err(store_error)?));
         }
     }
+    let mut userdata = Vec::new();
+    for &table in USERDATA_TABLE_NAMES {
+        if let Some(doc) = db.userdata_table(table) {
+            userdata.push((table, doc.encode_update_v1().map_err(store_error)?));
+        }
+    }
+    let space_id = db.space_id().to_owned();
+    let user_id = db.user_id().to_owned();
+    drop(directory);
     let table_frames: Vec<_> = tables
         .iter()
         .map(|(table, bytes)| (*table, bytes.as_slice()))
         .collect();
-    let shell_db =
-        WorkspaceDb::from_root_update_v1(db.space_id(), db.user_id(), client, &root, &table_frames)
+    let mut shell_db =
+        WorkspaceDb::from_root_update_v1(&space_id, &user_id, client, &root, &table_frames)
             .map_err(store_error)?;
-    let loaded = load_workspace(shell_db, client).map_err(store_error)?;
+    for (table, bytes) in userdata {
+        shell_db
+            .load_userdata_table(table, &bytes)
+            .map_err(store_error)?;
+    }
+    Ok(shell_db)
+}
+
+pub fn web_cloud_bucket(session: &WorkspaceSession) -> ClientResult<WorkspaceBucket> {
+    let shell_db = clone_shell_db(session)?;
+    let loaded = load_workspace(shell_db, session.client_id()).map_err(store_error)?;
     Ok(WorkspaceBucket {
         directory: loaded.directory,
         docs: loaded.docs,
@@ -98,6 +121,11 @@ pub fn web_cloud_bucket(session: &WorkspaceSession) -> ClientResult<WorkspaceBuc
         tag_colors: Default::default(),
         link_graph: Default::default(),
     })
+}
+
+pub(crate) fn web_cloud_metadata(session: &WorkspaceSession) -> Option<LoadedWorkspaceMetadata> {
+    let shell_db = clone_shell_db(session).ok()?;
+    load_workspace_metadata(shell_db).ok()
 }
 
 pub struct WebSignOutCopy {
@@ -654,5 +682,178 @@ mod tests {
                 if cold { "cold" } else { "hot" }
             );
         }
+    }
+
+    #[test]
+    fn web_cloud_bucket_metadata_and_sign_out_copy_preserve_userdata_and_legacy_fallback() {
+        use affine_store::workspace_db::{
+            DocIntegrationRefRow, DocPropertiesRow, FavoriteKind, FavoritePosition, FavoriteRef,
+            LOCAL_USER_ID, PageIdSource, SettingsRow, UserdataTableName, WorkspaceDbTableName,
+        };
+
+        const USER_ID: &str = "account-user-42";
+        const DOC_ID: &str = "doc-fav";
+
+        let mut db = WorkspaceDb::new(SPACE, USER_ID, 11);
+        db.initialize_meta().unwrap();
+        db.create_page(PageIdSource::Explicit(DOC_ID), "Favorite Doc", 100)
+            .unwrap();
+        db.place_favorite(
+            &FavoriteRef::new(FavoriteKind::Doc, DOC_ID),
+            FavoritePosition::First,
+        )
+        .unwrap();
+        db.upsert_userdata_row(
+            UserdataTableName::Settings,
+            &SettingsRow {
+                key: "editor:template-docs".into(),
+                value: serde_json::json!({ "enablePageTemplate": true, "pageTemplateId": DOC_ID }),
+            },
+        )
+        .unwrap();
+        db.upsert_userdata_row(
+            UserdataTableName::DocIntegrationRef,
+            &DocIntegrationRefRow {
+                id: "ref-1".into(),
+                integration_type: "readwise".into(),
+                integration_id: "int-7".into(),
+                ref_meta: serde_json::json!({ "highlightId": 9 }),
+            },
+        )
+        .unwrap();
+        let mut session =
+            WorkspaceSession::from_workspace_db(db, 11, HostKind::Web, ORIGIN, ORIGIN, 100)
+                .unwrap();
+        let mut page = PageDocSession::new(DOC_ID, 11).unwrap();
+        page.add_block(
+            "root",
+            blocksuite_playground_doc::schema::BlockSpec::Page {
+                title: "Favorite Doc".into(),
+            },
+            None,
+            None,
+            1,
+        )
+        .unwrap();
+        session.register_loaded_doc(DOC_ID, page);
+
+        let bucket = web_cloud_bucket(&session).unwrap();
+        assert_eq!(bucket.directory.db().user_id(), USER_ID);
+        assert_ne!(bucket.directory.db().user_id(), LOCAL_USER_ID);
+        assert!(bucket.docs[DOC_ID].meta.is_favorite);
+        for &table in USERDATA_TABLE_NAMES {
+            assert!(
+                bucket.directory.db().userdata_table(table).is_some(),
+                "bucket missing userdata table {table:?}"
+            );
+        }
+        assert_eq!(
+            bucket
+                .directory
+                .db()
+                .userdata_table(UserdataTableName::Settings)
+                .unwrap()
+                .get_row::<SettingsRow>("editor:template-docs")
+                .unwrap()
+                .unwrap()
+                .value,
+            serde_json::json!({ "enablePageTemplate": true, "pageTemplateId": DOC_ID })
+        );
+        assert_eq!(
+            bucket
+                .directory
+                .db()
+                .userdata_table(UserdataTableName::DocIntegrationRef)
+                .unwrap()
+                .get_row::<DocIntegrationRefRow>("ref-1")
+                .unwrap()
+                .unwrap()
+                .integration_id,
+            "int-7"
+        );
+
+        let metadata = web_cloud_metadata(&session).unwrap();
+        assert_eq!(metadata.directory.db().user_id(), USER_ID);
+        assert!(metadata.docs[DOC_ID].is_favorite);
+        for &table in USERDATA_TABLE_NAMES {
+            assert!(
+                metadata.directory.db().userdata_table(table).is_some(),
+                "metadata missing userdata table {table:?}"
+            );
+        }
+
+        let copy = web_sign_out_copy(&session, Vec::new()).unwrap();
+        assert!(copy.bucket.docs[DOC_ID].meta.is_favorite);
+        for &table in USERDATA_TABLE_NAMES {
+            let local_doc_id = table.local_doc_id(LOCAL_USER_ID);
+            assert!(
+                copy.docs.iter().any(|(id, _)| id == &local_doc_id),
+                "sign-out copy missing {local_doc_id}"
+            );
+            assert!(
+                copy.bucket.directory.db().userdata_table(table).is_some(),
+                "sign-out bucket missing {table:?}"
+            );
+        }
+        assert_eq!(
+            copy.bucket
+                .directory
+                .db()
+                .userdata_table(UserdataTableName::Settings)
+                .unwrap()
+                .get_row::<SettingsRow>("editor:template-docs")
+                .unwrap()
+                .unwrap()
+                .value,
+            serde_json::json!({ "enablePageTemplate": true, "pageTemplateId": DOC_ID })
+        );
+        assert_eq!(
+            copy.bucket
+                .directory
+                .db()
+                .userdata_table(UserdataTableName::DocIntegrationRef)
+                .unwrap()
+                .get_row::<DocIntegrationRefRow>("ref-1")
+                .unwrap()
+                .unwrap()
+                .integration_id,
+            "int-7"
+        );
+
+        // When no userdata favorite table exists, legacy DocProperties.favorite still projects.
+        let mut legacy_db = WorkspaceDb::new(SPACE, USER_ID, 12);
+        legacy_db.initialize_meta().unwrap();
+        legacy_db
+            .create_page(PageIdSource::Explicit(DOC_ID), "Legacy Fav", 101)
+            .unwrap();
+        legacy_db
+            .upsert_db_row(
+                WorkspaceDbTableName::DocProperties,
+                &DocPropertiesRow {
+                    id: DOC_ID.into(),
+                    primary_mode: None,
+                    edgeless_color_theme: None,
+                    journal: None,
+                    page_width: None,
+                    is_template: None,
+                    integration_type: None,
+                    created_by: None,
+                    updated_by: None,
+                    custom_fields: BTreeMap::from([(
+                        "favorite".into(),
+                        serde_json::Value::Bool(true),
+                    )]),
+                },
+            )
+            .unwrap();
+        let legacy_session =
+            WorkspaceSession::from_workspace_db(legacy_db, 12, HostKind::Web, ORIGIN, ORIGIN, 101)
+                .unwrap();
+        assert!(web_cloud_metadata(&legacy_session).unwrap().docs[DOC_ID].is_favorite);
+        assert!(
+            web_cloud_bucket(&legacy_session).unwrap().docs[DOC_ID]
+                .meta
+                .is_favorite
+        );
     }
 }

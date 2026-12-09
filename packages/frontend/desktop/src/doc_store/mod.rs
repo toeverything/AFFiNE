@@ -38,7 +38,10 @@ pub(crate) use explorer_prefs::{
     DisplayPreference, ExplorerGroupBy, ExplorerOrder, ExplorerPrefsStore,
     ExplorerPropertySnapshot, ExplorerRouteScope, ExplorerViewMode, RouteExplorerState,
 };
-pub(crate) use load::{LoadedWorkspace, load_workspace};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use load::LoadedWorkspace;
+pub(crate) use load::load_workspace;
+pub(crate) use load::{LoadedWorkspaceMetadata, load_workspace_metadata, unhydrated_doc_entry};
 pub(crate) use properties::SYSTEM_PROPERTIES;
 pub use properties::TemplateDocSettings;
 pub(crate) use properties::{CustomPropertyRowsCache, CustomRows};

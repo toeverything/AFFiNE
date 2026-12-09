@@ -1,15 +1,16 @@
 //! Drive the host replicas of cloud workspaces on the UI scheduler clock and project the bound
 //! replica into the shell.
 
-#[cfg(not(target_arch = "wasm32"))]
-use std::collections::BTreeMap;
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
-use affine_store::workspace_db::WORKSPACE_DB_TABLE_NAMES;
+use affine_store::workspace_db::{USERDATA_TABLE_NAMES, WORKSPACE_DB_TABLE_NAMES};
 use ui::Context;
 
-use super::web_replica::web_cloud_bucket;
-use crate::DesktopShellView;
+use super::web_replica::web_cloud_metadata;
+use crate::{
+    DesktopShellView,
+    doc_store::{LoadedWorkspaceMetadata, unhydrated_doc_entry},
+};
 
 /// The replica revisions that the native shell projected for the bound workspace.
 #[cfg(not(target_arch = "wasm32"))]
@@ -159,6 +160,11 @@ impl DesktopShellView {
             let tables = WORKSPACE_DB_TABLE_NAMES
                 .iter()
                 .map(|&table| db.db_table(table).map(|t| t.revision()))
+                .chain(
+                    USERDATA_TABLE_NAMES
+                        .iter()
+                        .map(|&table| db.userdata_table(table).map(|t| t.revision())),
+                )
                 .collect();
             (db.root().revision(), tables)
         };
@@ -166,34 +172,64 @@ impl DesktopShellView {
         let mut changed = false;
         let mut root_updated = false;
         if root_mark.as_ref() != Some(&revision)
-            && let Ok(mut bucket) = web_cloud_bucket(&session)
+            && let Some(LoadedWorkspaceMetadata {
+                directory,
+                docs: metas,
+                folder_rows,
+            }) = web_cloud_metadata(&session)
         {
-            for (id, new) in &mut bucket.docs {
-                if let Some(old) = store.docs.remove(id) {
-                    let metadata = new.meta.clone();
-                    *new = old;
-                    new.meta.title = metadata.title;
-                    new.meta.trashed = metadata.trashed;
-                    new.meta.tags = metadata.tags;
-                    new.meta.updated_at_ms = metadata.updated_at_ms;
+            let client_id = session.client_id();
+            let mut existing_metas = Vec::with_capacity(metas.len());
+            let mut next_docs = BTreeMap::new();
+            let mut built = true;
+            for (id, meta) in metas {
+                if store.docs.contains_key(&id) {
+                    existing_metas.push((id, meta));
+                } else if let Ok(entry) = unhydrated_doc_entry(meta, client_id) {
+                    next_docs.insert(id, entry);
+                } else {
+                    built = false;
+                    break;
                 }
             }
-            store.directory = bucket.directory;
-            store.docs = bucket.docs;
-            store.folder_rows = bucket.folder_rows;
-            store.load_navigation();
-            store.sync_active_workspace_name_from_root();
-            store.touch_meta();
-            *root_mark = Some(revision);
-            changed = true;
-            root_updated = true;
+            if built {
+                let mut moved_to_or_from_trash = Vec::new();
+                for (id, mut meta) in existing_metas {
+                    if let Some(mut old) = store.docs.remove(&id) {
+                        let was_trashed = old.meta.trashed;
+                        meta.summary = std::mem::take(&mut old.meta.summary);
+                        meta.outgoing_refs = std::mem::take(&mut old.meta.outgoing_refs);
+                        old.meta = meta;
+                        if was_trashed != old.meta.trashed {
+                            moved_to_or_from_trash.push(id.clone());
+                        }
+                        next_docs.insert(id, old);
+                    }
+                }
+                for id in store.docs.keys() {
+                    store.link_graph.remove_doc(id);
+                    doc_marks.remove(id);
+                }
+                store.directory = directory;
+                store.docs = next_docs;
+                store.folder_rows = folder_rows;
+                for id in moved_to_or_from_trash {
+                    store.index_doc_links(&id);
+                }
+                store.load_navigation();
+                store.sync_active_workspace_name_from_root();
+                store.folders_changed();
+                *root_mark = Some(revision);
+                changed = true;
+                root_updated = true;
+            }
         }
         for id in visible {
             let Some(revision) = session.doc_revision(id) else {
                 continue;
             };
             if doc_marks.get(id) != Some(&revision)
-                && store.hydrate_doc(id, session.doc_update_v1(id)).is_ok()
+                && store.hydrate_doc(id, session.doc_update_v1(id)) == Ok(true)
             {
                 doc_marks.insert(id.clone(), revision);
                 changed = true;
@@ -204,5 +240,596 @@ impl DesktopShellView {
             changed |= self.sync_active_cloud_workspace_name();
         }
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use affine_client::{HostKind, WorkspaceSession, auth::AccountAccess};
+    use affine_store::{
+        CanonicalOrigin,
+        directory::DocMode,
+        workspace_db::{
+            DocIntegrationRefRow, DocPropertiesRow, FavoriteKind, FavoritePosition, FavoriteRef,
+            LOCAL_USER_ID, PageIdSource, SettingsRow, UserdataTableName, WorkspaceDb,
+            WorkspaceDbTableName,
+        },
+    };
+    use blocksuite_playground_doc::{
+        client_id_from_seed,
+        read::BlockContent,
+        schema::{BlockSpec, ParagraphType},
+        session::PageDocSession,
+    };
+    use ui::{AppContext as _, Application, HeadlessPlatform};
+    use y_octo::{Any, TextAttributes, TextDeltaOp, TextInsert};
+
+    use super::*;
+    use crate::{
+        DesktopAppState, DesktopDocStore, DesktopWorkspace, ThemeMode, WorkspaceKind,
+        cloud::{
+            AccountScope, CloudBinding,
+            web_replica::{web_cloud_bucket, web_sign_out_copy},
+        },
+        doc_store::{DocHydrationState, PageWidth, TemplateDocSettings},
+    };
+
+    const ORIGIN: &str = "https://example.test";
+    const USER_ID: &str = "cloud-user-99";
+    const SPACE: &str = "ws-cloud-proj";
+    const NOW_MS: i64 = 1_764_700_000_000;
+
+    fn build_page_session(
+        doc_id: &str,
+        title: &str,
+        body: &str,
+        ref_target: Option<&str>,
+        seed: u64,
+    ) -> PageDocSession {
+        let mut page = PageDocSession::new(doc_id, client_id_from_seed(seed)).unwrap();
+        page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: title.to_owned(),
+            },
+            None,
+            None,
+            1,
+        )
+        .unwrap();
+        page.add_block("surface", BlockSpec::Surface, Some("root"), None, 2)
+            .unwrap();
+        page.add_block(
+            "note",
+            BlockSpec::Note {
+                xywh: Some("[0,0,800,400]".into()),
+            },
+            Some("root"),
+            None,
+            3,
+        )
+        .unwrap();
+        page.add_block(
+            "p1",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: body.to_owned(),
+            },
+            Some("note"),
+            None,
+            4,
+        )
+        .unwrap();
+        if let Some(target) = ref_target {
+            let ref_op = TextDeltaOp::Insert {
+                insert: TextInsert::Text(" ".into()),
+                format: Some(TextAttributes::from([(
+                    "reference".into(),
+                    Any::Object(Box::new(
+                        [
+                            ("type".to_owned(), Any::String("LinkedPage".into())),
+                            ("pageId".to_owned(), Any::String(target.into())),
+                        ]
+                        .into_iter()
+                        .collect(),
+                    )),
+                )])),
+            };
+            page.apply_text_delta(
+                "p1",
+                "prop:text",
+                &[
+                    TextDeltaOp::Retain {
+                        retain: body.chars().count() as u64,
+                        format: None,
+                    },
+                    ref_op,
+                ],
+                5,
+            )
+            .unwrap();
+        }
+        page
+    }
+
+    fn paragraph_texts(entry: &crate::doc_store::LiveDocEntry) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(root) = &entry.snapshot.root {
+            for node in root.walk() {
+                if let BlockContent::Paragraph { text, .. } = &node.content {
+                    out.push(text.plain.clone());
+                }
+            }
+        }
+        out
+    }
+
+    fn with_cloud_shell(
+        session: WorkspaceSession,
+        run: impl FnOnce(&mut DesktopShellView, &Arc<Mutex<WorkspaceSession>>),
+    ) {
+        let bucket = web_cloud_bucket(&session).unwrap();
+        let mut store = DesktopDocStore::showcase_shell(bucket.directory);
+        store.workspaces = vec![DesktopWorkspace {
+            id: SPACE.into(),
+            name: "Cloud Space".into(),
+            kind: WorkspaceKind::Cloud,
+        }];
+        store.docs = bucket.docs;
+        store.folder_rows = bucket.folder_rows;
+        store.reindex_all();
+        let state =
+            DesktopAppState::from_doc_store_in_memory(store, ThemeMode::Light, "2026-12-09");
+        let scope = AccountScope {
+            origin: CanonicalOrigin::parse(ORIGIN).unwrap(),
+            user_id: USER_ID.into(),
+        };
+        let session = Arc::new(Mutex::new(session));
+        let app = Application::with_platform(HeadlessPlatform::new(1, 1, 1.0)).run_embedded(|_| {});
+        app.update(|cx| {
+            let view = cx.new(|cx| DesktopShellView::new(state, cx));
+            view.update(cx, |shell, _| {
+                shell.cloud.active_scope = Some(scope.clone());
+                shell
+                    .cloud
+                    .access
+                    .insert(scope.clone(), AccountAccess::Active);
+                shell
+                    .cloud
+                    .mounted_keys
+                    .insert((scope.clone(), SPACE.into()), SPACE.into());
+                shell.cloud.binding = Some(CloudBinding {
+                    scope,
+                    remote_id: SPACE.into(),
+                    shell_id: SPACE.into(),
+                    session: session.clone(),
+                    editor_updates: Default::default(),
+                    doc_id: None,
+                    collaborators: Vec::new(),
+                    #[cfg(target_arch = "wasm32")]
+                    web_root_revision: None,
+                    #[cfg(target_arch = "wasm32")]
+                    web_doc_revisions: Default::default(),
+                });
+                run(shell, &session);
+            });
+        });
+    }
+
+    #[test]
+    fn userdata_only_remote_updates_reproject_and_survive_sign_out_copy() {
+        let mut db = WorkspaceDb::new(SPACE, USER_ID, client_id_from_seed(101));
+        db.initialize_meta().unwrap();
+        db.create_page(PageIdSource::Explicit("doc-1"), "Alpha", NOW_MS)
+            .unwrap();
+        let mut session = WorkspaceSession::from_workspace_db(
+            db,
+            client_id_from_seed(101),
+            HostKind::Web,
+            ORIGIN,
+            ORIGIN,
+            NOW_MS,
+        )
+        .unwrap();
+        session.register_loaded_doc(
+            "doc-1",
+            build_page_session("doc-1", "Alpha", "Alpha body", None, 103),
+        );
+
+        with_cloud_shell(session, |shell, session| {
+            assert!(shell.project_web_cloud(&[]));
+            assert!(!shell.project_web_cloud(&[]));
+            assert!(!shell.state.store.docs["doc-1"].meta.is_favorite);
+            assert!(!shell.state.store.template_settings().enable_page_template);
+
+            // Simulate remote peer writing only the 3 userdata$ tables without touching root or db$*.
+            let mut remote = WorkspaceDb::new(SPACE, USER_ID, client_id_from_seed(102));
+            let fav_bytes = remote
+                .place_favorite(
+                    &FavoriteRef::new(FavoriteKind::Doc, "doc-1"),
+                    FavoritePosition::First,
+                )
+                .unwrap()
+                .unwrap();
+            let template_settings = TemplateDocSettings {
+                enable_page_template: true,
+                page_template_id: Some("doc-1".into()),
+                journal_template_id: None,
+            };
+            remote
+                .upsert_userdata_row(
+                    UserdataTableName::Settings,
+                    &SettingsRow {
+                        key: "templateDoc".into(),
+                        value: serde_json::to_value(&template_settings).unwrap(),
+                    },
+                )
+                .unwrap();
+            remote
+                .upsert_userdata_row(
+                    UserdataTableName::Settings,
+                    &SettingsRow {
+                        key: "editor:template-docs".into(),
+                        value: serde_json::json!({ "enablePageTemplate": true }),
+                    },
+                )
+                .unwrap();
+            let settings_bytes = remote
+                .userdata_table(UserdataTableName::Settings)
+                .unwrap()
+                .encode_update_v1()
+                .unwrap();
+            let integration_bytes = remote
+                .upsert_userdata_row(
+                    UserdataTableName::DocIntegrationRef,
+                    &DocIntegrationRefRow {
+                        id: "int-ref-1".into(),
+                        integration_type: "readwise".into(),
+                        integration_id: "rw-88".into(),
+                        ref_meta: serde_json::json!({ "bookId": 7 }),
+                    },
+                )
+                .unwrap();
+
+            {
+                let guard = session.lock().unwrap();
+                let mut dir = guard.directory().lock_directory();
+                let db = dir.db_mut();
+                db.load_userdata_table(UserdataTableName::Favorite, &fav_bytes)
+                    .unwrap();
+                db.load_userdata_table(UserdataTableName::Settings, &settings_bytes)
+                    .unwrap();
+                db.load_userdata_table(UserdataTableName::DocIntegrationRef, &integration_bytes)
+                    .unwrap();
+            }
+
+            assert!(shell.project_web_cloud(&[]));
+            assert!(!shell.project_web_cloud(&[]));
+
+            let store = &shell.state.store;
+            assert_eq!(store.directory.db().user_id(), USER_ID);
+            assert!(store.docs["doc-1"].meta.is_favorite);
+            assert_eq!(
+                store
+                    .favorite_docs()
+                    .iter()
+                    .map(|doc| doc.id.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["doc-1"]
+            );
+            assert_eq!(store.template_settings(), template_settings);
+            assert_eq!(
+                store
+                    .directory
+                    .db()
+                    .userdata_table(UserdataTableName::Settings)
+                    .unwrap()
+                    .get_row::<SettingsRow>("editor:template-docs")
+                    .unwrap()
+                    .unwrap()
+                    .value,
+                serde_json::json!({ "enablePageTemplate": true })
+            );
+            assert_eq!(
+                store
+                    .directory
+                    .db()
+                    .userdata_table(UserdataTableName::DocIntegrationRef)
+                    .unwrap()
+                    .get_row::<DocIntegrationRefRow>("int-ref-1")
+                    .unwrap()
+                    .unwrap()
+                    .integration_id,
+                "rw-88"
+            );
+
+            // Sign-out local copy preserves all 3 userdata$ tables.
+            let copy = web_sign_out_copy(&session.lock().unwrap(), Vec::new()).unwrap();
+            for &table in USERDATA_TABLE_NAMES {
+                let local_doc_id = table.local_doc_id(LOCAL_USER_ID);
+                assert!(
+                    copy.docs.iter().any(|(id, _)| id == &local_doc_id),
+                    "sign-out copy missing {local_doc_id}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn hydrated_doc_preserves_body_and_updates_all_properties_and_favorite() {
+        let mut db = WorkspaceDb::new(SPACE, USER_ID, client_id_from_seed(201));
+        db.initialize_meta().unwrap();
+        db.create_page(PageIdSource::Explicit("doc-1"), "Spec", NOW_MS)
+            .unwrap();
+        let mut session = WorkspaceSession::from_workspace_db(
+            db,
+            client_id_from_seed(201),
+            HostKind::Web,
+            ORIGIN,
+            ORIGIN,
+            NOW_MS,
+        )
+        .unwrap();
+        session.register_loaded_doc(
+            "doc-1",
+            build_page_session("doc-1", "Spec", "Hydrated paragraph body", None, 202),
+        );
+
+        with_cloud_shell(session, |shell, session| {
+            assert!(shell.project_web_cloud(&["doc-1".into()]));
+            let original_client_id = shell.state.store.docs["doc-1"].session.client_id();
+            assert_eq!(
+                shell.state.store.docs["doc-1"].hydration,
+                DocHydrationState::Hydrated
+            );
+            assert_eq!(
+                paragraph_texts(&shell.state.store.docs["doc-1"]),
+                vec!["Hydrated paragraph body"]
+            );
+            assert_eq!(
+                shell.state.store.docs["doc-1"].meta.summary,
+                "Hydrated paragraph body"
+            );
+
+            let mut remote = WorkspaceDb::new(SPACE, USER_ID, client_id_from_seed(203));
+            let props_bytes = remote
+                .upsert_db_row(
+                    WorkspaceDbTableName::DocProperties,
+                    &DocPropertiesRow {
+                        id: "doc-1".into(),
+                        primary_mode: Some("edgeless".into()),
+                        edgeless_color_theme: None,
+                        journal: Some("2026-12-09".into()),
+                        page_width: Some("fullWidth".into()),
+                        is_template: None,
+                        integration_type: None,
+                        created_by: None,
+                        updated_by: None,
+                        custom_fields: BTreeMap::new(),
+                    },
+                )
+                .unwrap();
+            let fav_bytes = remote
+                .place_favorite(
+                    &FavoriteRef::new(FavoriteKind::Doc, "doc-1"),
+                    FavoritePosition::First,
+                )
+                .unwrap()
+                .unwrap();
+            {
+                let guard = session.lock().unwrap();
+                let mut dir = guard.directory().lock_directory();
+                let db = dir.db_mut();
+                db.load_db_table(WorkspaceDbTableName::DocProperties, &props_bytes)
+                    .unwrap();
+                db.load_userdata_table(UserdataTableName::Favorite, &fav_bytes)
+                    .unwrap();
+            }
+
+            assert!(shell.project_web_cloud(&["doc-1".into()]));
+            let entry = &shell.state.store.docs["doc-1"];
+            assert_eq!(entry.session.client_id(), original_client_id);
+            assert_eq!(entry.hydration, DocHydrationState::Hydrated);
+            assert_eq!(paragraph_texts(entry), vec!["Hydrated paragraph body"]);
+            assert_eq!(entry.meta.summary, "Hydrated paragraph body");
+            assert_eq!(entry.meta.default_mode, DocMode::Edgeless);
+            assert_eq!(entry.meta.page_width, Some(PageWidth::Full));
+            assert_eq!(entry.meta.journal_date.as_deref(), Some("2026-12-09"));
+            assert!(entry.meta.is_favorite);
+        });
+    }
+
+    #[test]
+    fn remote_delete_and_trash_toggle_update_link_graph_and_doc_marks() {
+        let mut db = WorkspaceDb::new(SPACE, USER_ID, client_id_from_seed(301));
+        db.initialize_meta().unwrap();
+        for (id, title) in [
+            ("doc-target", "Target"),
+            ("doc-deleted", "Deleted Source"),
+            ("doc-trashed", "Trashed Source"),
+        ] {
+            db.create_page(PageIdSource::Explicit(id), title, NOW_MS)
+                .unwrap();
+        }
+        let mut session = WorkspaceSession::from_workspace_db(
+            db,
+            client_id_from_seed(301),
+            HostKind::Web,
+            ORIGIN,
+            ORIGIN,
+            NOW_MS,
+        )
+        .unwrap();
+        session.register_loaded_doc(
+            "doc-target",
+            build_page_session("doc-target", "Target", "Target body", None, 302),
+        );
+        session.register_loaded_doc(
+            "doc-deleted",
+            build_page_session(
+                "doc-deleted",
+                "Deleted Source",
+                "Links to target",
+                Some("doc-target"),
+                303,
+            ),
+        );
+        session.register_loaded_doc(
+            "doc-trashed",
+            build_page_session(
+                "doc-trashed",
+                "Trashed Source",
+                "Also links",
+                Some("doc-target"),
+                304,
+            ),
+        );
+
+        with_cloud_shell(session, |shell, session| {
+            let visible = vec![
+                "doc-target".into(),
+                "doc-deleted".into(),
+                "doc-trashed".into(),
+            ];
+            assert!(shell.project_web_cloud(&visible));
+            assert_eq!(shell.state.store.backlinks_for("doc-target").len(), 2);
+            assert!(shell.cloud.projected.docs.contains_key("doc-deleted"));
+            assert!(shell.cloud.projected.docs.contains_key("doc-trashed"));
+
+            // Remote permanently deletes doc-deleted and trashes doc-trashed.
+            {
+                let guard = session.lock().unwrap();
+                let mut dir = guard.directory().lock_directory();
+                let db = dir.db_mut();
+                db.delete_page("doc-deleted").unwrap();
+                db.trash_page("doc-trashed", NOW_MS + 10).unwrap();
+            }
+            assert!(shell.project_web_cloud(&visible));
+            assert!(!shell.state.store.docs.contains_key("doc-deleted"));
+            assert!(shell.state.store.docs["doc-trashed"].meta.trashed);
+            assert!(!shell.cloud.projected.docs.contains_key("doc-deleted"));
+            assert!(shell.state.store.backlinks_for("doc-target").is_empty());
+
+            // Remote restores doc-trashed from trash.
+            {
+                let guard = session.lock().unwrap();
+                let mut dir = guard.directory().lock_directory();
+                dir.db_mut().restore_page("doc-trashed").unwrap();
+            }
+            assert!(shell.project_web_cloud(&[]));
+            assert!(!shell.state.store.docs["doc-trashed"].meta.trashed);
+            let backlinks = shell.state.store.backlinks_for("doc-target");
+            assert_eq!(backlinks.len(), 1);
+            assert_eq!(backlinks[0].id, "doc-trashed");
+        });
+    }
+
+    #[test]
+    fn steady_state_500_doc_reprojection_reuses_all_existing_page_sessions() {
+        const DOC_COUNT: usize = 500;
+        let mut db = WorkspaceDb::new(SPACE, USER_ID, client_id_from_seed(401));
+        db.initialize_meta().unwrap();
+        for i in 0..DOC_COUNT {
+            let id = format!("doc-{i:03}");
+            let title = format!("Page {i:03}");
+            db.create_page(PageIdSource::Explicit(&id), &title, NOW_MS + i as i64)
+                .unwrap();
+        }
+        let mut session = WorkspaceSession::from_workspace_db(
+            db,
+            client_id_from_seed(401),
+            HostKind::Web,
+            ORIGIN,
+            ORIGIN,
+            NOW_MS,
+        )
+        .unwrap();
+        session.register_loaded_doc(
+            "doc-000",
+            build_page_session("doc-000", "Page 000", "Kept steady body", None, 402),
+        );
+
+        with_cloud_shell(session, |shell, session| {
+            assert!(shell.project_web_cloud(&["doc-000".into()]));
+            assert_eq!(shell.state.store.docs.len(), DOC_COUNT);
+            let session_client_id = session.lock().unwrap().client_id();
+            for (idx, (id, entry)) in shell.state.store.docs.iter_mut().enumerate() {
+                if id != "doc-000" {
+                    let unique_cid = client_id_from_seed(10_000 + idx as u64);
+                    assert_ne!(unique_cid, session_client_id);
+                    entry.session = PageDocSession::new(id, unique_cid).unwrap();
+                }
+            }
+            let original_client_ids: BTreeMap<String, u64> = shell
+                .state
+                .store
+                .docs
+                .iter()
+                .map(|(id, entry)| (id.clone(), entry.session.client_id()))
+                .collect();
+
+            // Mutate metadata on one document and verify zero existing sessions are rebuilt.
+            {
+                let guard = session.lock().unwrap();
+                let mut dir = guard.directory().lock_directory();
+                let db = dir.db_mut();
+                db.rename_page("doc-000", "Renamed Page 000").unwrap();
+                db.place_favorite(
+                    &FavoriteRef::new(FavoriteKind::Doc, "doc-250"),
+                    FavoritePosition::First,
+                )
+                .unwrap();
+            }
+            assert!(shell.project_web_cloud(&[]));
+            assert!(!shell.project_web_cloud(&[]));
+            assert_eq!(shell.state.store.docs.len(), DOC_COUNT);
+            assert_eq!(
+                shell.state.store.docs["doc-000"].meta.title,
+                "Renamed Page 000"
+            );
+            assert_eq!(
+                shell.state.store.docs["doc-000"].hydration,
+                DocHydrationState::Hydrated
+            );
+            assert_eq!(
+                paragraph_texts(&shell.state.store.docs["doc-000"]),
+                vec!["Kept steady body"]
+            );
+            assert!(shell.state.store.docs["doc-250"].meta.is_favorite);
+            for (id, expected_client_id) in &original_client_ids {
+                assert_eq!(
+                    shell.state.store.docs[id].session.client_id(),
+                    *expected_client_id,
+                    "existing PageDocSession for {id} was rebuilt"
+                );
+            }
+
+            // Adding one remote document allocates only that new entry while reusing all 500 others.
+            {
+                let guard = session.lock().unwrap();
+                let mut dir = guard.directory().lock_directory();
+                dir.db_mut()
+                    .create_page(
+                        PageIdSource::Explicit("doc-500"),
+                        "Added Page 500",
+                        NOW_MS + 999,
+                    )
+                    .unwrap();
+            }
+            assert!(shell.project_web_cloud(&[]));
+            assert_eq!(shell.state.store.docs.len(), DOC_COUNT + 1);
+            assert_eq!(
+                shell.state.store.docs["doc-500"].meta.title,
+                "Added Page 500"
+            );
+            for (id, expected_client_id) in &original_client_ids {
+                assert_eq!(
+                    shell.state.store.docs[id].session.client_id(),
+                    *expected_client_id
+                );
+            }
+        });
     }
 }
