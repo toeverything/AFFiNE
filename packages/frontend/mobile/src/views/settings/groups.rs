@@ -10,7 +10,10 @@ use ui_kit::{LogicalStyled, bidi_isolate};
 use ui_tokens::{IconDef, icons};
 
 use crate::{
-    state::{MobileAppState, SettingRowInteraction, SettingsGroupId},
+    state::{
+        EDITOR_VERSION_ROW_ID, MobileAppState, SettingRowInteraction, SettingsGroupId,
+        SettingsOthersLink,
+    },
     strings::{MobileLocale, MobileStrings, auth_settings::AuthSettingsStrings},
 };
 
@@ -190,10 +193,19 @@ pub(super) fn render_general_group(
         ))
         .child(render_group_row(
             state,
+            SettingsGroupId::FontStyle,
+            icons::TEXT,
+            true,
+            row0_y + 44.0,
+            gctx,
+            cx,
+        ))
+        .child(render_group_row(
+            state,
             SettingsGroupId::Language,
             icons::PUBLISH,
             true,
-            row0_y + 44.0,
+            row0_y + 88.0,
             gctx,
             cx,
         ));
@@ -446,19 +458,19 @@ pub(super) fn render_editor_group(
     section_shell(gctx.auth_strings.section_editor, gctx, card)
 }
 
-pub(super) fn render_about_group(
-    state: &MobileAppState,
-    gctx: &GroupRenderCtx<'_>,
+fn static_info_row(
+    id: &str,
+    icon: IconDef,
+    title: &str,
+    trailing: ui::AnyElement,
+    top_border: bool,
     y_top: f32,
-) -> ui::Div {
+    gctx: &GroupRenderCtx<'_>,
+) -> ui::Stateful<ui::Div> {
     let palette = gctx.palette;
     let dir = gctx.dir;
-    let row0_y = y_top + 26.0;
-    let about_id = SettingsGroupId::About.a11y_id();
-    let version = state.setting_value(SettingsGroupId::About);
-
-    let mut version_row = row_dir(dir)
-        .id(about_id.clone())
+    let mut row = row_dir(dir)
+        .id(id.to_string())
         .relative()
         .w_full()
         .h(px(44.0))
@@ -468,17 +480,14 @@ pub(super) fn render_about_group(
         .justify_between()
         .gap(px(10.0))
         .overflow_hidden()
-        .child(a11y_bounds_probe(
-            about_id.clone(),
-            gctx.a11y_bounds.clone(),
-        ))
+        .child(a11y_bounds_probe(id.to_string(), gctx.a11y_bounds.clone()))
         .child(
             row_dir(dir)
                 .min_w(px(0.0))
                 .gap(px(10.0))
                 .child(
                     svg()
-                        .data(icons::LOGO_1.svg.as_bytes())
+                        .data(icon.svg.as_bytes())
                         .w(px(18.0))
                         .h(px(18.0))
                         .flex_shrink(0.0)
@@ -490,21 +499,96 @@ pub(super) fn render_about_group(
                         .truncate()
                         .text_size(px(14.0))
                         .text_color(palette.text_primary)
-                        .child(gctx.auth_strings.about_version_title),
+                        .child(title.to_string()),
                 ),
         )
-        .child(
-            div()
-                .text_size(px(13.0))
-                .text_color(palette.text_secondary)
-                .child(version),
-        );
-    if gctx.row_in_viewport(row0_y, 44.0) {
-        version_row = version_row.snapshot(about_id, Some("mobile.shell.root"));
+        .child(trailing);
+    if top_border {
+        row = row.border_t(px(1.0)).border_color(palette.border);
     }
+    if gctx.row_in_viewport(y_top, 44.0) {
+        row = row.snapshot(ui::snap_id!("{id}"), Some("mobile.shell.root"));
+    }
+    row
+}
 
-    let card = group_card(palette).child(version_row);
+pub(super) fn render_about_group(
+    state: &MobileAppState,
+    gctx: &GroupRenderCtx<'_>,
+    y_top: f32,
+) -> ui::Div {
+    let palette = gctx.palette;
+    let row0_y = y_top + 26.0;
+    let about_id = SettingsGroupId::About.a11y_id();
+    let version = state.setting_value(SettingsGroupId::About);
+    let version_row = static_info_row(
+        &about_id,
+        icons::LOGO_1,
+        gctx.auth_strings.about_version_title,
+        div()
+            .text_size(px(13.0))
+            .text_color(palette.text_secondary)
+            .child(version)
+            .into_any_element(),
+        false,
+        row0_y,
+        gctx,
+    );
+    let editor_row = static_info_row(
+        EDITOR_VERSION_ROW_ID,
+        icons::EDIT,
+        gctx.auth_strings.about_editor_version_title,
+        div()
+            .text_size(px(13.0))
+            .text_color(palette.text_secondary)
+            .child(state.settings.editor_version)
+            .into_any_element(),
+        true,
+        row0_y + 44.0,
+        gctx,
+    );
+    let card = group_card(palette).child(version_row).child(editor_row);
     section_shell(gctx.auth_strings.section_about, gctx, card)
+}
+
+pub(super) fn render_others_group(
+    gctx: &GroupRenderCtx<'_>,
+    y_top: f32,
+    cx: &mut Context<MobileShellView>,
+) -> ui::Div {
+    let palette = gctx.palette;
+    let row0_y = y_top + 26.0;
+    let mut card = group_card(palette);
+    for (idx, link) in SettingsOthersLink::ALL.into_iter().enumerate() {
+        let icon = match link {
+            SettingsOthersLink::Discord => icons::COLLABORATION,
+            SettingsOthersLink::GitHub => icons::GITHUB,
+            SettingsOthersLink::Website => icons::OPEN_IN_NEW,
+            SettingsOthersLink::Privacy => icons::LOCK,
+            SettingsOthersLink::Terms => icons::FILE,
+        };
+        let trailing = svg()
+            .data(icons::ARROW_RIGHT_SMALL.svg.as_bytes())
+            .mirror_in_rtl(true)
+            .w(px(15.0))
+            .h(px(15.0))
+            .text_color(palette.text_subtle)
+            .into_any_element();
+        let row = static_info_row(
+            link.a11y_id(),
+            icon,
+            link.label(gctx.auth_strings),
+            trailing,
+            idx > 0,
+            row0_y + (idx as f32) * 44.0,
+            gctx,
+        )
+        .on_click(cx.listener(move |_, _, _, cx| {
+            cx.open_url(link.url());
+        }));
+        card = card.child(row);
+    }
+    section_shell(gctx.auth_strings.section_others, gctx, card)
 }
 
 pub(super) fn render_sign_out_card(

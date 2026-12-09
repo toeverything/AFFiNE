@@ -1105,18 +1105,15 @@ fn share_sheet_publishes_switches_mode_and_revokes_only_in_cloud_workspaces() {
     let shell = Shell::new(state, Some(&ports));
     shell.tap("mobile.sheet.doc_action.share");
     assert_eq!(shell.read(|v| v.state.active_sheet), MobileSheet::Share);
-    shell.tap("mobile.sheet.share.mode.edgeless");
-    shell.tap("mobile.sheet.share.publish_toggle");
-    shell.tap("mobile.sheet.share.mode.page");
     shell.tap("mobile.sheet.share.copy_link");
-    shell.tap("mobile.sheet.share.publish_toggle");
+    shell.tap("mobile.sheet.share.access_trigger");
+    shell.tap("mobile.sheet.share.access.read_only");
+    shell.tap("mobile.sheet.share.copy_link");
+    shell.tap("mobile.sheet.share.access_trigger");
+    shell.tap("mobile.sheet.share.access.no_access");
     assert_eq!(
         ports.0.lock().unwrap().calls,
-        [
-            format!("publish {DOC} Edgeless"),
-            format!("publish {DOC} Page"),
-            format!("unpublish {DOC}"),
-        ]
+        [format!("publish {DOC} Page"), format!("unpublish {DOC}"),]
     );
     assert!(!shell.read(|v| {
         v.state
@@ -1143,6 +1140,74 @@ fn share_sheet_publishes_switches_mode_and_revokes_only_in_cloud_workspaces() {
             .iter()
             .any(|id| id.ends_with(".share") || id.ends_with(".history"))
     );
+}
+
+#[test]
+fn share_copy_link_tracks_page_vs_edgeless_mode_and_preserves_segment_encoding() {
+    let ws_id = "workspace a";
+    let doc_id = "文/%?#";
+    let ports = Ports(Arc::new(Mutex::new(Server {
+        share: Some(DocShareState {
+            doc_id: doc_id.into(),
+            public: false,
+            mode: PublicDocViewMode::Page,
+            can_publish: true,
+            can_unpublish: true,
+        }),
+        ..Default::default()
+    })));
+    let mut state = cloud_state(0);
+    {
+        let ws = state.active_workspace_mut();
+        ws.summary.id = ws_id.into();
+        ws.scope.workspace_id = ws_id.into();
+        ws.docs_mut().push(affine_mobile::MobileDocRecord {
+            id: doc_id.into(),
+            title: "Encoded Plan".into(),
+            body_preview: String::new(),
+            tags: Vec::new(),
+            updated_at_ms: 1_764_310_000_000,
+            is_favorite: false,
+            trashed: false,
+            journal_date: None,
+            primary_mode: affine_mobile::state::DocMode::Page,
+            clock: 1,
+            outgoing_edges: Vec::new(),
+            blocks: Vec::new(),
+        });
+    }
+    state.open_document(doc_id, 0.0);
+    state.open_sheet(MobileSheet::DocActions, 0.0);
+    state.settle_animations(1_000.0);
+
+    let shell = Shell::new(state, Some(&ports));
+    let clipboard = || {
+        shell
+            .app
+            .update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+            .expect("clipboard text")
+    };
+    let expected_page = format!(
+        "{}/workspace/workspace%20a/%E6%96%87%2F%25%3F%23",
+        shell.read(|v| v.state.active_workspace().scope.server_endpoint.clone())
+    );
+    let expected_edgeless = format!("{expected_page}?mode=edgeless");
+
+    shell.tap("mobile.sheet.doc_action.share");
+    shell.tap("mobile.sheet.share.copy_link");
+    assert_eq!(clipboard(), expected_page);
+
+    shell.update(|v, cx| {
+        v.state
+            .set_page_view_mode(doc_id, affine_mobile::state::DocMode::Edgeless, 10.0);
+        cx.notify();
+    });
+    shell.settle();
+    shell.tap("mobile.page.more_btn");
+    shell.tap("mobile.sheet.doc_action.share");
+    shell.tap("mobile.sheet.share.copy_link");
+    assert_eq!(clipboard(), expected_edgeless);
+    assert!(ports.0.lock().unwrap().calls.is_empty());
 }
 
 fn published_bundle() -> PublicDocBundle {
@@ -1865,24 +1930,15 @@ fn share_controls_without_permission_send_nothing() {
         open_page(&mut state);
         let shell = Shell::new(state, Some(&ports));
         shell.tap("mobile.sheet.doc_action.share");
-        for id in [
-            "mobile.sheet.share.publish_toggle",
-            "mobile.sheet.share.mode.edgeless",
-        ] {
-            shell.tap(id);
-            shell.update(|v, cx| v.perform_a11y_action(id, MobileA11yAction::Activate, cx));
-        }
+        let trigger = "mobile.sheet.share.access_trigger";
+        shell.tap(trigger);
+        shell.update(|v, cx| v.perform_a11y_action(trigger, MobileA11yAction::Activate, cx));
         assert!(ports.0.lock().unwrap().calls.is_empty(), "{public}");
         let disabled = shell.read(|v| {
             let tree = v.published_a11y_tree();
-            [
-                "mobile.sheet.share.publish_toggle",
-                "mobile.sheet.share.mode.page",
-                "mobile.sheet.share.mode.edgeless",
-            ]
-            .map(|id| tree.node(id).is_some_and(|n| n.state.disabled))
+            tree.node(trigger).is_some_and(|n| n.state.disabled)
         });
-        assert_eq!(disabled, [true; 3], "{public}");
+        assert!(disabled, "{public}");
     }
 }
 

@@ -6,6 +6,7 @@ use ui_tokens::{DARK_THEME, LIGHT_THEME, Rgba, ThemeMode};
 /// Resolved theme color palette for the mobile shell.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct MobilePalette {
+    pub mode: ThemeMode,
     pub bg_canvas: Hsla,
     pub bg_surface: Hsla,
     pub bg_elevated: Hsla,
@@ -73,6 +74,7 @@ pub(crate) fn palette_for(mode: ThemeMode) -> MobilePalette {
     let tab_default = color("--affine-v2-tab-fontColor-default", tokens.text_primary);
     let tab_indicator = color("--affine-v2-tab-divider-indicator", tokens.link);
     MobilePalette {
+        mode,
         bg_canvas,
         bg_surface,
         bg_elevated: bg_surface,
@@ -93,6 +95,86 @@ pub(crate) fn palette_for(mode: ThemeMode) -> MobilePalette {
         danger,
         danger_soft: danger.opacity(soft_alpha),
         scrim,
+    }
+}
+
+impl MobilePalette {
+    /// Resolve a workspace tag color string (`#RRGGBB`, `#RGB`, or `var(--...)`) into the
+    /// vivid palette-line color used by the mobile tag dot indicator.
+    pub(crate) fn tag_dot_color(&self, raw: Option<&str>) -> Hsla {
+        let tokens = match self.mode {
+            ThemeMode::Light => &LIGHT_THEME,
+            ThemeMode::Dark => &DARK_THEME,
+        };
+        let trimmed = raw.unwrap_or_default().trim();
+        if let Some(hex) = trimmed.strip_prefix('#') {
+            if let Some(rgba) = parse_hex_rgba(hex) {
+                return rgba_to_hsla(rgba);
+            }
+        }
+        let css_var = trimmed
+            .strip_prefix("var(")
+            .and_then(|s| s.strip_suffix(')'))
+            .map_or(trimmed, str::trim);
+        let mapped = match css_var {
+            "--affine-tag-red" | "--affine-v2-chip-label-red" | "--affine-chip-label-red" => {
+                "--affine-palette-line-red"
+            }
+            "--affine-tag-teal" | "--affine-v2-chip-label-teal" | "--affine-chip-label-teal" => {
+                "--affine-palette-line-teal"
+            }
+            "--affine-tag-blue" | "--affine-v2-chip-label-blue" | "--affine-chip-label-blue" => {
+                "--affine-palette-line-blue"
+            }
+            "--affine-tag-yellow"
+            | "--affine-v2-chip-label-yellow"
+            | "--affine-chip-label-yellow" => "--affine-palette-line-yellow",
+            "--affine-tag-pink"
+            | "--affine-v2-chip-label-magenta"
+            | "--affine-chip-label-magenta" => "--affine-palette-line-magenta",
+            "--affine-tag-white" | "--affine-v2-chip-label-white" | "--affine-chip-label-white" => {
+                "--affine-palette-line-white"
+            }
+            "--affine-tag-gray" | "--affine-v2-chip-label-grey" | "--affine-chip-label-grey" => {
+                "--affine-palette-line-grey"
+            }
+            "--affine-tag-orange"
+            | "--affine-v2-chip-label-orange"
+            | "--affine-chip-label-orange" => "--affine-palette-line-orange",
+            "--affine-tag-purple"
+            | "--affine-v2-chip-label-purple"
+            | "--affine-chip-label-purple" => "--affine-palette-line-purple",
+            "--affine-tag-green" | "--affine-v2-chip-label-green" | "--affine-chip-label-green" => {
+                "--affine-palette-line-green"
+            }
+            other => other,
+        };
+        let fallback = tokens
+            .color("--affine-palette-line-blue")
+            .unwrap_or(Rgba::new(79, 144, 255, 255));
+        rgba_to_hsla(tokens.color(mapped).unwrap_or(fallback))
+    }
+}
+
+fn parse_hex_rgba(hex: &str) -> Option<Rgba> {
+    match hex.len() {
+        3 => {
+            let mut b = hex
+                .as_bytes()
+                .iter()
+                .map(|ch| u8::from_str_radix(std::str::from_utf8(&[*ch, *ch]).ok()?, 16).ok());
+            Some(Rgba::new(b.next()??, b.next()??, b.next()??, 255))
+        }
+        6 => {
+            let rgb = u32::from_str_radix(hex, 16).ok()?;
+            Some(Rgba::new(
+                ((rgb >> 16) & 0xff) as u8,
+                ((rgb >> 8) & 0xff) as u8,
+                (rgb & 0xff) as u8,
+                255,
+            ))
+        }
+        _ => None,
     }
 }
 
@@ -145,5 +227,15 @@ mod tests {
             bits(rgba_to_hsla(Rgba::new(255, 255, 255, 255)))
         );
         assert_eq!(bits(ui::white()), bits(hsla(0.0, 0.0, 1.0, 1.0)));
+
+        let light = palette_for(ThemeMode::Light);
+        assert_eq!(
+            bits(light.tag_dot_color(Some("var(--affine-tag-red)"))),
+            bits(rgba_to_hsla(Rgba::new(237, 63, 63, 255)))
+        );
+        assert_eq!(
+            bits(light.tag_dot_color(Some("#1e96eb"))),
+            bits(rgba_to_hsla(Rgba::new(0x1e, 0x96, 0xeb, 255)))
+        );
     }
 }

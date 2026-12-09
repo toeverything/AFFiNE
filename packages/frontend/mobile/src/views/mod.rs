@@ -372,6 +372,14 @@ impl MobileShellView {
             return handled;
         }
         if action == MobileA11yAction::Activate
+            && self.state.route == crate::state::MobileRoute::Settings
+            && self.state.active_sheet == crate::state::MobileSheet::None
+            && let Some(link) = crate::state::SettingsOthersLink::from_a11y_id(node_id)
+        {
+            cx.open_url(link.url());
+            return true;
+        }
+        if action == MobileA11yAction::Activate
             && node_id == "mobile.sheet.sign_in.change_email_btn"
         {
             self.cancel_native_auth();

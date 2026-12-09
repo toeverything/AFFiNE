@@ -4,9 +4,10 @@
 use affine_client::EnableCloudPhase;
 use ui::{
     Context, Direction, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div,
-    px,
+    px, svg,
 };
 use ui_kit::LogicalStyled;
+use ui_tokens::icons;
 
 use crate::{
     state::{MobileAppState, enable_cloud_phase_step},
@@ -138,6 +139,7 @@ pub(super) fn render_enable_cloud_content(
                 .ps(px(12.0), dir)
                 .pe(px(12.0), dir)
                 .justify_between()
+                .gap(px(8.0))
                 .child(a11y_bounds_probe(cid, a11y_bounds.clone()))
                 .child(
                     div()
@@ -149,12 +151,14 @@ pub(super) fn render_enable_cloud_content(
                         .align_start_for(dir)
                         .child(label),
                 )
-                .child(
-                    div()
-                        .text_size(px(13.0))
+                .children(selected.then(|| {
+                    svg()
+                        .data(icons::DONE.svg.as_bytes())
+                        .w(px(16.0))
+                        .h(px(16.0))
+                        .flex_shrink(0.0)
                         .text_color(palette.accent)
-                        .child(if selected { "✓" } else { "" }),
-                );
+                }));
             if idx > 0 {
                 row = row.border_t(px(1.0)).border_color(palette.border);
             }

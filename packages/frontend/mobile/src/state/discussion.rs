@@ -184,6 +184,7 @@ pub struct NotificationInbox {
     pub busy: bool,
     pub loaded: bool,
     pub marked_all: bool,
+    pub menu_open: bool,
     pub message: Option<CollabMessage>,
     /// The host has a notification port. Without one the shell shows no bell and polls
     /// nothing.
@@ -386,6 +387,8 @@ impl MobileAppState {
             comments.confirm_delete = None;
             comments.sync_tick = None;
             comments.message = None;
+        } else if sheet == MobileSheet::Notifications {
+            self.discussion.inbox.menu_open = false;
         }
     }
 

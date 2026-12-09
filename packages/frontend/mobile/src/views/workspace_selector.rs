@@ -586,12 +586,14 @@ fn render_workspace_group_box(
                             .text_color(palette.text_secondary)
                             .child(sync_label),
                     )
-                    .child(
-                        div()
-                            .text_size(px(13.0))
+                    .children(selected.then(|| {
+                        svg()
+                            .data(icons::DONE.svg.as_bytes())
+                            .w(px(16.0))
+                            .h(px(16.0))
+                            .flex_shrink(0.0)
                             .text_color(palette.accent)
-                            .child(if selected { "✓" } else { "" }),
-                    ),
+                    })),
             );
         if accepts_input {
             row = row.on_click(cx.listener(move |this, _, _, cx| {

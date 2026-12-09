@@ -570,9 +570,13 @@ impl EmbeddedPageEditor {
         let directory_only = display_changed && entity.read(cx).doc_rev() == self.last_doc_rev;
 
         self.syncing.set(true);
+        let editor_font_style = state.settings.editor_font_style;
         let (doc_rev, next_sv) = entity.update(cx, |pv, cx| {
             pv.set_theme(pg_theme, cx);
             pv.set_mode_immediate(mode, cx);
+            if pv.editor_font_style() != editor_font_style {
+                pv.set_editor_font_style(editor_font_style, cx);
+            }
             // A phone editor starts with Database edits gated, so the first sync applies the
             // gates too. Each gate change leaves the editor in one consistent state.
             if self.applied_gates != Some(gates) {
@@ -917,6 +921,64 @@ mod tests {
                     .expect("read directory");
                 assert_eq!(actual, expected, "{name}: after step {at}");
             }
+        }
+    }
+
+    #[test]
+    fn settings_font_style_syncs_playground_editor_typography() {
+        use playground::EditorFontStyle::{Mono, Sans, Serif};
+
+        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        state.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
+        let platform = HeadlessPlatform::new(390, 844, 1.0);
+        let handle: Rc<RefCell<Option<WindowHandle<MobileShellView>>>> =
+            Rc::new(RefCell::new(None));
+        let handle_out = handle.clone();
+        let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {
+            crate::register_mobile_fonts(cx).expect("register mobile fonts");
+            let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(390.0), px(844.0)));
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..WindowOptions::default()
+            };
+            let win = cx
+                .open_window(options, move |_, cx| {
+                    cx.new(|cx| MobileShellView::new(state, cx))
+                })
+                .expect("open headless window");
+            *handle_out.borrow_mut() = Some(win);
+        });
+        let window = handle.borrow_mut().take().expect("window handle");
+        let headless = platform
+            .windows()
+            .into_iter()
+            .next()
+            .expect("headless window");
+        headless.request_frame();
+
+        for expected in [Sans, Serif, Mono, Sans] {
+            headless.request_frame();
+            let actual = app
+                .update(|cx| {
+                    window.update(cx, |v, _, cx| {
+                        v.page_editor
+                            .entity()
+                            .expect("mounted editor")
+                            .read(cx)
+                            .editor_font_style()
+                    })
+                })
+                .expect("read editor font style");
+            assert_eq!(actual, expected);
+            app.update(|cx| {
+                window.update(cx, |v, _, cx| {
+                    v.state
+                        .activate_setting(crate::state::SettingsGroupId::FontStyle, 10.0);
+                    cx.notify();
+                })
+            })
+            .expect("cycle font style");
+            platform.run_until_parked();
         }
     }
 }

@@ -242,6 +242,12 @@ fn build_primary_workspace(locale: MobileLocale, today_date: &str) -> WorkspaceD
             ("rust".into(), "Rust".into()),
             ("sync".into(), "Sync".into()),
         ],
+        tag_colors: [
+            ("rust".into(), "var(--affine-palette-line-red)".into()),
+            ("sync".into(), "var(--affine-palette-line-blue)".into()),
+        ]
+        .into_iter()
+        .collect(),
         link_graph,
         workspace_index_seeded: true,
         history,
@@ -367,6 +373,12 @@ fn build_personal_workspace(locale: MobileLocale) -> WorkspaceData {
             doc_ids: vec!["doc-personal-1".into(), "doc-personal-2".into()],
         }],
         tags: vec![("personal".into(), "Personal".into())],
+        tag_colors: [(
+            "personal".into(),
+            "var(--affine-palette-line-purple)".into(),
+        )]
+        .into_iter()
+        .collect(),
         link_graph,
         workspace_index_seeded: true,
         history,

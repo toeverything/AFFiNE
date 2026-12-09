@@ -9,7 +9,7 @@ use affine_client::remote::{
 };
 use affine_mobile::{
     MobileShellView,
-    state::{CommentComposer, MobileSheet},
+    state::{CommentComposer, DocMode, MobileSheet, MobileTab},
 };
 use anyhow::{Context as _, Result};
 use ui::Context;
@@ -237,9 +237,73 @@ fn comments_sheet(view: &mut MobileShellView, _: &mut Context<MobileShellView>) 
     Ok(())
 }
 
-pub(super) const SHOTS: [(&str, ViewSetup); 5] = [
+fn home_navigation_tree(
+    view: &mut MobileShellView,
+    _: &mut Context<MobileShellView>,
+) -> Result<()> {
+    let ws = view.state.active_workspace_mut();
+    if let Some(doc) = ws.doc_mut("doc-arch") {
+        doc.primary_mode = DocMode::Edgeless;
+    }
+    ws.folder_rows.push(affine_store::workspace_db::FolderRow {
+        id: "l-journal-eng".into(),
+        parent_id: Some("f-eng".into()),
+        data: "doc-journal".into(),
+        folder_type: "doc".into(),
+        index: "a2".into(),
+    });
+    ws.folder_revision += 1;
+    view.state.switch_tab(MobileTab::Home, 0.0);
+    view.state.home_scroll_y = 380.0;
+    view.state.settle_animations(500.0);
+    Ok(())
+}
+
+fn settings_general_top(
+    view: &mut MobileShellView,
+    _: &mut Context<MobileShellView>,
+) -> Result<()> {
+    view.state.open_settings();
+    view.state.settings_scroll_y = 0.0;
+    Ok(())
+}
+
+fn settings_about_others(
+    view: &mut MobileShellView,
+    _: &mut Context<MobileShellView>,
+) -> Result<()> {
+    view.state.open_settings();
+    view.state.settings_scroll_y = 500.0;
+    Ok(())
+}
+
+fn notifications_sheet_menu(
+    view: &mut MobileShellView,
+    cx: &mut Context<MobileShellView>,
+) -> Result<()> {
+    notifications_sheet(view, cx)?;
+    view.state.discussion.inbox.menu_open = true;
+    Ok(())
+}
+
+fn doc_actions_sheet(view: &mut MobileShellView, _: &mut Context<MobileShellView>) -> Result<()> {
+    view.state.open_doc(
+        "doc-journal",
+        affine_client::Origin::Direct(affine_client::DirectKind::Home),
+    );
+    view.state.open_sheet(MobileSheet::DocActions, 0.0);
+    view.state.settle_animations(500.0);
+    Ok(())
+}
+
+pub(super) const SHOTS: [(&str, ViewSetup); 10] = [
     ("home-notification-badge", home_badge),
+    ("home-navigation-tree", home_navigation_tree),
+    ("settings-general-top", settings_general_top),
+    ("settings-about-others", settings_about_others),
+    ("doc-actions-sheet", doc_actions_sheet),
     ("notifications-sheet", notifications_sheet),
+    ("notifications-sheet-menu", notifications_sheet_menu),
     ("notifications-unavailable", notifications_unavailable),
     ("notifications-empty", notifications_empty),
     ("comments-sheet-reply-delete", comments_sheet),

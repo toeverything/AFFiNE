@@ -25,7 +25,7 @@ use self::{
     account_card::render_account_card,
     groups::{
         GroupRenderCtx, render_about_group, render_editor_group, render_general_group,
-        render_sign_out_card, render_workspace_group,
+        render_others_group, render_sign_out_card, render_workspace_group,
     },
 };
 
@@ -108,15 +108,16 @@ pub(in crate::views) fn render_settings(
     let gap = if landscape { 10.0 } else { 12.0 };
     let ws_rows = if is_cloud_ws { 3 } else { 2 };
     let account_h = 68.0;
-    let general_h = 26.0 + 2.0 * 44.0 + 2.0;
+    let general_h = 26.0 + 3.0 * 44.0 + 2.0;
     let workspace_h = 26.0 + 54.0 + (ws_rows as f32) * 44.0 + 2.0;
     let editor_h = 26.0 + 2.0 * 44.0 + 2.0;
-    let about_h = 26.0 + 44.0 + 2.0;
+    let about_h = 26.0 + 2.0 * 44.0 + 2.0;
+    let others_h = 26.0 + 5.0 * 44.0 + 2.0;
     let sign_out_h = if is_signed_in { 46.0 + gap } else { 0.0 };
 
     let content_h = if landscape {
         let left_h = account_h + gap + general_h + gap + editor_h;
-        let right_h = workspace_h + gap + about_h + sign_out_h;
+        let right_h = workspace_h + gap + about_h + gap + others_h + sign_out_h;
         pad * 2.0 + left_h.max(right_h) + 8.0
     } else {
         pad * 2.0
@@ -125,8 +126,9 @@ pub(in crate::views) fn render_settings(
             + workspace_h
             + editor_h
             + about_h
+            + others_h
             + sign_out_h
-            + gap * 4.0
+            + gap * 5.0
             + 8.0
     };
     let max_scroll = (content_h - avail_h).max(0.0);
@@ -156,6 +158,8 @@ pub(in crate::views) fn render_settings(
         let workspace = render_workspace_group(state, &gctx, right_y0, cx);
         let right_y1 = right_y0 + workspace_h + gap;
         let about = render_about_group(state, &gctx, right_y1);
+        let right_y2 = right_y1 + about_h + gap;
+        let others = render_others_group(&gctx, right_y2, cx);
 
         let left_col = div()
             .flex_1()
@@ -174,10 +178,11 @@ pub(in crate::views) fn render_settings(
             .flex_col()
             .gap(px(gap))
             .child(workspace)
-            .child(about);
+            .child(about)
+            .child(others);
         if is_signed_in {
-            let right_y2 = right_y1 + about_h + gap;
-            right_col = right_col.child(render_sign_out_card(state, &gctx, right_y2, cx));
+            let right_y3 = right_y2 + others_h + gap;
+            right_col = right_col.child(render_sign_out_card(state, &gctx, right_y3, cx));
         }
 
         row_dir(dir)
@@ -198,6 +203,8 @@ pub(in crate::views) fn render_settings(
         let editor = render_editor_group(state, &gctx, y3, cx);
         let y4 = y3 + editor_h + gap;
         let about = render_about_group(state, &gctx, y4);
+        let y5 = y4 + about_h + gap;
+        let others = render_others_group(&gctx, y5, cx);
 
         let mut col = div()
             .w_full()
@@ -208,10 +215,11 @@ pub(in crate::views) fn render_settings(
             .child(general)
             .child(workspace)
             .child(editor)
-            .child(about);
+            .child(about)
+            .child(others);
         if is_signed_in {
-            let y5 = y4 + about_h + gap;
-            col = col.child(render_sign_out_card(state, &gctx, y5, cx));
+            let y6 = y5 + others_h + gap;
+            col = col.child(render_sign_out_card(state, &gctx, y6, cx));
         }
         col.into_any_element()
     };

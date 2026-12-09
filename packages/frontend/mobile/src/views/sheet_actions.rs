@@ -91,7 +91,10 @@ pub(super) fn render_doc_actions_content(
         .flex()
         .flex_col()
         .overflow_hidden();
-    for (idx, action) in state.doc_actions(&doc_id).into_iter().enumerate() {
+    let actions = state.doc_actions(&doc_id);
+    let action_count = actions.len();
+    let mut group_start = true;
+    for (idx, action) in actions.into_iter().enumerate() {
         let id = action.a11y_id();
         let icon = match action {
             DocAction::JournalActivity => icons::HISTORY,
@@ -126,7 +129,7 @@ pub(super) fn render_doc_actions_content(
             dir,
             a11y_bounds,
         );
-        if idx > 0 {
+        if !group_start {
             row = row.border_t(px(1.0)).border_color(palette.border);
         }
         if accepts_input {
@@ -189,6 +192,25 @@ pub(super) fn render_doc_actions_content(
             }));
         }
         actions_box = actions_box.child(row);
+        let needs_separator = idx + 1 < action_count
+            && matches!(
+                action,
+                DocAction::JournalActivity | DocAction::Favorite { .. }
+            );
+        if needs_separator {
+            actions_box = actions_box.child(
+                div()
+                    .w_full()
+                    .h(px(8.0))
+                    .bg(palette.bg_pill)
+                    .border_t(px(1.0))
+                    .border_b(px(1.0))
+                    .border_color(palette.border),
+            );
+            group_start = true;
+        } else {
+            group_start = false;
+        }
     }
 
     div()

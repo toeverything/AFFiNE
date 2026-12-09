@@ -90,6 +90,7 @@ pub struct MobileDocProperty {
 /// The tags, collections, page widths, and properties that a store projects into a workspace.
 pub(crate) struct NavigationTargets {
     pub(crate) tags: Vec<(String, String)>,
+    pub(crate) tag_colors: BTreeMap<String, String>,
     pub(crate) collections: Vec<MobileCollection>,
     pub(crate) collection_rules: BTreeMap<String, Vec<CollectionRule>>,
     pub(crate) page_widths: BTreeMap<String, String>,
@@ -145,6 +146,7 @@ pub struct WorkspaceData {
     pub(crate) doc_page_widths: BTreeMap<String, String>,
     pub(crate) collection_rules: BTreeMap<String, Vec<CollectionRule>>,
     pub tags: Vec<(String, String)>,
+    pub tag_colors: BTreeMap<String, String>,
     /// Properties in the order of their `index`, shown in `Doc Info`.
     pub doc_properties: Vec<MobileDocProperty>,
     pub(crate) favorite_records: Option<Vec<FavoriteRecord>>,
@@ -193,6 +195,7 @@ impl WorkspaceData {
             collection_rules: BTreeMap::new(),
             doc_page_widths: BTreeMap::new(),
             tags: Vec::new(),
+            tag_colors: BTreeMap::new(),
             doc_properties: Vec::new(),
             favorite_records: None,
             navigation_revision: 0,
@@ -223,12 +226,14 @@ impl WorkspaceData {
 
     pub(crate) fn set_navigation_targets(&mut self, targets: NavigationTargets) {
         if self.tags != targets.tags
+            || self.tag_colors != targets.tag_colors
             || self.collections != targets.collections
             || self.collection_rules != targets.collection_rules
             || self.doc_page_widths != targets.page_widths
             || self.doc_properties != targets.doc_properties
         {
             self.tags = targets.tags;
+            self.tag_colors = targets.tag_colors;
             self.collections = targets.collections;
             self.collection_rules = targets.collection_rules;
             self.doc_page_widths = targets.page_widths;

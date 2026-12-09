@@ -310,6 +310,7 @@ impl MobileShellView {
 
     /// Open the `Notifications` sheet and read its first page again.
     pub(crate) fn open_notifications_action(&mut self, cx: &mut Context<Self>) -> bool {
+        self.state.discussion.inbox.menu_open = false;
         let now_ms = self.now_ms(cx);
         self.state.open_sheet_from(
             MobileSheet::Notifications,
@@ -478,10 +479,19 @@ impl MobileShellView {
         let Some(rest) = node_id.strip_prefix("mobile.sheet.notifications.") else {
             return false;
         };
+        if rest == "more" {
+            let inbox = &mut self.state.discussion.inbox;
+            if inbox.busy || (inbox.unread() == 0 && !inbox.may_have_more_unread()) {
+                return false;
+            }
+            inbox.menu_open = !inbox.menu_open;
+            return true;
+        }
         let inbox = &self.state.discussion.inbox;
         let nth = |idx: &str| inbox.entries.get(idx.parse::<usize>().ok()?);
         let action = match rest {
             "read_all" if inbox.unread() > 0 || inbox.may_have_more_unread() => {
+                self.state.discussion.inbox.menu_open = false;
                 InboxAction::ReadAll
             }
             "load_more" if inbox.has_more() || inbox.message.is_some() => InboxAction::List,

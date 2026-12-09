@@ -4,7 +4,8 @@
 use affine_client::domain::PropertyKind;
 use ui::prelude::FluentBuilder;
 use ui::{
-    Context, Direction, IntoElement, ParentElement, StatefulInteractiveElement, Styled, px, svg,
+    Context, Direction, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, px,
+    svg,
 };
 use ui_tokens::{IconDef, icons};
 
@@ -15,7 +16,7 @@ use crate::{
 
 use super::{
     A11yBoundsMap, MobilePalette, MobileShellView,
-    doc_info_sheet::{group_box, heading, info_row},
+    doc_info_sheet::{doc_info_tag_id, group_box, heading, info_row},
 };
 
 /// Gap between the sections of `Doc Info`.
@@ -63,13 +64,14 @@ pub(crate) fn property_value(value: &str, strings: &MobileStrings) -> String {
     }
 }
 
-/// The heading and rows of the section, or nothing when the workspace has no shown property.
-/// `top` is the content offset of the heading on entry and of the row after the section on
-/// return.
+/// The heading and rows of `Properties`, merging tags and workspace properties into one section.
+/// `top` is the content offset of the heading on entry and of the bottom of the card on return.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_doc_properties(
     state: &MobileAppState,
+    ws_id: &str,
     doc_id: &str,
+    doc_tags: &[String],
     (writable, accepts_input): (bool, bool),
     visible: &dyn Fn(f32) -> bool,
     top: &mut f32,
@@ -78,12 +80,9 @@ pub(super) fn render_doc_properties(
     strings: &'static MobileStrings,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
-) -> Option<[ui::AnyElement; 2]> {
+) -> [ui::AnyElement; 2] {
     const ROW_H: f32 = MobileAppState::BACKLINK_ROW_HEIGHT;
     let (rows, hidden) = state.doc_info_properties(doc_id);
-    if rows.is_empty() && hidden == 0 {
-        return None;
-    }
     let shown = state
         .page_session
         .doc_info
@@ -91,8 +90,48 @@ pub(super) fn render_doc_properties(
         .is_some_and(|info| info.properties_expanded);
     *top += HEADING_H + GAP + BORDER;
     let mut group = group_box(palette);
-    let has_rows = !rows.is_empty();
-    for (index, (property, value)) in rows.into_iter().enumerate() {
+    let mut has_any_row = false;
+
+    for (tag_id, name) in &state.active_workspace().tags {
+        let selected = doc_tags.contains(tag_id);
+        let mut row = info_row(
+            doc_info_tag_id(tag_id),
+            (icons::TAG, name, String::new()),
+            false,
+            palette,
+            dir,
+            visible(*top),
+            Some(a11y_bounds),
+        )
+        .when(selected, |row| {
+            row.child(
+                svg()
+                    .data(icons::DONE.svg.as_bytes())
+                    .w(px(18.0))
+                    .h(px(18.0))
+                    .flex_shrink(0.0)
+                    .text_color(palette.accent),
+            )
+        });
+        if has_any_row {
+            row = row.border_t(px(BORDER)).border_color(palette.border);
+        }
+        if writable && accepts_input {
+            let (ws_id, doc_id, tag_id) = (ws_id.to_string(), doc_id.to_string(), tag_id.clone());
+            row = row.on_click(cx.listener(move |this, _, _, cx| {
+                let t = this.now_ms(cx);
+                if this.state.can_write_doc(&ws_id, &doc_id) {
+                    this.toggle_doc_tag_action(&ws_id, &doc_id, &tag_id, t);
+                }
+                cx.notify();
+            }));
+        }
+        group = group.child(row);
+        has_any_row = true;
+        *top += ROW_H;
+    }
+
+    for (property, value) in rows {
         let id = format!("{DOC_INFO_PROPERTY_PREFIX}{}", property.id);
         let checkbox = property.kind == PropertyKind::Checkbox;
         let shown_value = if checkbox {
@@ -132,7 +171,7 @@ pub(super) fn render_doc_properties(
                     }),
             )
         });
-        if index > 0 {
+        if has_any_row {
             row = row.border_t(px(BORDER)).border_color(palette.border);
         }
         if checkbox && writable && accepts_input {
@@ -148,6 +187,7 @@ pub(super) fn render_doc_properties(
             }));
         }
         group = group.child(row);
+        has_any_row = true;
         *top += ROW_H;
     }
     if hidden > 0 {
@@ -169,7 +209,7 @@ pub(super) fn render_doc_properties(
             visible(*top),
             Some(a11y_bounds),
         );
-        if has_rows {
+        if has_any_row {
             row = row.border_t(px(BORDER)).border_color(palette.border);
         }
         if accepts_input {
@@ -179,11 +219,26 @@ pub(super) fn render_doc_properties(
             }));
         }
         group = group.child(row);
+        has_any_row = true;
         *top += ROW_H;
     }
-    *top += BORDER + GAP;
-    Some([
+    if !has_any_row {
+        group = group.child(
+            div()
+                .w_full()
+                .h(px(ROW_H))
+                .flex()
+                .items_center()
+                .px(px(14.0))
+                .text_size(px(13.0))
+                .text_color(palette.text_secondary)
+                .child(strings.empty_list_label),
+        );
+        *top += ROW_H;
+    }
+    *top += BORDER;
+    [
         heading(strings.workspace_properties, palette, dir).into_any_element(),
         group.into_any_element(),
-    ])
+    ]
 }

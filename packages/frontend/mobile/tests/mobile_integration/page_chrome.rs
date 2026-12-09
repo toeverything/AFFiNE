@@ -349,19 +349,18 @@ fn doc_info_lists_links_once_in_collapsible_rows_and_toggles_a_checkbox_property
         MobileRoute::Page("doc-journal".into())
     );
 
-    // A document without links shows both rows with `0`, without a chevron to expand.
+    // A document without links hides both empty Backlinks and Outgoing links cards.
     let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-06");
     state.open_document("doc-trash", 0.0);
     state.open_sheet(MobileSheet::DocInfo, 0.0);
     state.settle_animations(500.0);
     let tree = Shell::launch(390, 844, state).tree();
-    for (id, label) in [
-        ("mobile.sheet.doc_info.backlinks", "Backlinks: 0"),
-        ("mobile.sheet.doc_info.outgoing_links", "Outgoing links: 0"),
-    ] {
-        assert_eq!(tree.nodes[id].name, label);
-        assert_eq!(tree.nodes[id].role, AccessibilityRole::Region);
-    }
+    assert!(!tree.nodes.contains_key("mobile.sheet.doc_info.backlinks"));
+    assert!(
+        !tree
+            .nodes
+            .contains_key("mobile.sheet.doc_info.outgoing_links")
+    );
 }
 
 #[test]

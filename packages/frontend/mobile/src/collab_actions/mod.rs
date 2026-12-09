@@ -399,16 +399,26 @@ impl MobileShellView {
         }
     }
 
-    /// Copy the public link of the document of `Share`.
+    /// Copy the link of the document of `Share`, appending `?mode=edgeless` in Edgeless view.
     pub(crate) fn copy_public_link_action(&mut self, cx: &mut Context<Self>) {
         let strings = self.state.locale().strings();
-        let Some(panel) = &mut self.state.collab.share else {
+        let Some((doc_id, base_url)) = self
+            .state
+            .collab
+            .share
+            .as_ref()
+            .and_then(|panel| Some((panel.doc_id.clone(), panel.address().to_share_url()?)))
+        else {
             return;
         };
-        if let Some(url) = panel.address().to_share_url() {
+        let url = match self.state.page_view_mode(&doc_id) {
+            crate::state::DocMode::Edgeless => format!("{base_url}?mode=edgeless"),
+            crate::state::DocMode::Page => base_url,
+        };
+        if let Some(panel) = &mut self.state.collab.share {
             panel.message = Some(CollabMessage::info(strings.collab.link_copied));
-            self.copy_to_clipboard(url, cx);
         }
+        self.copy_to_clipboard(url, cx);
     }
 
     /// Accessibility activation of the collaboration controls, which start host requests.
@@ -461,27 +471,61 @@ impl MobileShellView {
                 self.open_members_action(Some("mobile.sheet.ws.members_btn"), cx);
                 true
             }
-            (MobileSheet::Share, "mobile.sheet.share.publish_toggle") => {
-                let public = self
-                    .state
-                    .collab
-                    .share
-                    .as_ref()
-                    .and_then(|p| p.share.as_ref())
-                    .map(|s| (s.public, s.mode));
-                match public {
-                    Some((true, _)) => self.set_publication_action(None, cx),
-                    Some((false, mode)) => self.set_publication_action(Some(mode), cx),
-                    None => return false,
+            (MobileSheet::Share, "mobile.sheet.share.access_trigger") => {
+                let busy = self.state.collab.is_busy();
+                let Some(panel) = &mut self.state.collab.share else {
+                    return false;
+                };
+                let Some(share) = &panel.share else {
+                    return false;
+                };
+                let can_toggle = if share.public {
+                    share.can_unpublish
+                } else {
+                    share.can_publish
+                };
+                if busy || !can_toggle {
+                    return false;
+                }
+                panel.access_menu_open = !panel.access_menu_open;
+                true
+            }
+            (MobileSheet::Share, "mobile.sheet.share.access.no_access") => {
+                let busy = self.state.collab.is_busy();
+                let Some(panel) = &mut self.state.collab.share else {
+                    return false;
+                };
+                panel.access_menu_open = false;
+                if busy {
+                    return false;
+                }
+                if panel.share.as_ref().is_some_and(|s| s.public) {
+                    self.set_publication_action(None, cx);
                 }
                 true
             }
-            (MobileSheet::Share, "mobile.sheet.share.mode.page") => {
-                self.set_publish_mode_action(PublicDocViewMode::Page, cx);
-                true
-            }
-            (MobileSheet::Share, "mobile.sheet.share.mode.edgeless") => {
-                self.set_publish_mode_action(PublicDocViewMode::Edgeless, cx);
+            (MobileSheet::Share, "mobile.sheet.share.access.read_only") => {
+                let busy = self.state.collab.is_busy();
+                let (doc_id, should_publish) = {
+                    let Some(panel) = &mut self.state.collab.share else {
+                        return false;
+                    };
+                    panel.access_menu_open = false;
+                    if busy {
+                        return false;
+                    }
+                    (
+                        panel.doc_id.clone(),
+                        panel.share.as_ref().is_some_and(|s| !s.public),
+                    )
+                };
+                if should_publish {
+                    let mode = match self.state.page_view_mode(&doc_id) {
+                        crate::state::DocMode::Edgeless => PublicDocViewMode::Edgeless,
+                        crate::state::DocMode::Page => PublicDocViewMode::Page,
+                    };
+                    self.set_publication_action(Some(mode), cx);
+                }
                 true
             }
             (MobileSheet::Share, "mobile.sheet.share.copy_link") => {

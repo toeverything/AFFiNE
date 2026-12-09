@@ -205,36 +205,40 @@ pub(super) fn doc_info_rows(state: &MobileAppState, viewport_h: f32) -> ScrollRo
         .map(|doc| doc.tags.as_slice())
         .unwrap_or_default();
     let tags = &state.active_workspace().tags;
+    let (properties, hidden) = state.doc_info_properties(doc_id);
     for (tag_id, name) in tags {
         let checked = doc_tags.contains(tag_id);
         rows.switch(doc_info_tag_id(tag_id), name.clone(), checked, !writable);
     }
-    if tags.is_empty() {
+    for (property, value) in &properties {
+        let id = format!("{DOC_INFO_PROPERTY_PREFIX}{}", property.id);
+        let name = property_name(property, strings);
+        if property.kind == PropertyKind::Checkbox {
+            rows.switch(id, name, *value == "true", !writable);
+        } else {
+            rows.region(id, format!("{name}: {}", property_value(value, strings)));
+        }
+    }
+    if hidden > 0 {
+        let shown = info.is_some_and(|info| info.properties_expanded);
+        let label = strings.property_toggle_label(state.locale(), hidden, shown);
+        rows.button(DOC_INFO_PROPERTIES_TOGGLE.to_string(), label, false, false);
+    }
+    if tags.is_empty() && properties.is_empty() && hidden == 0 {
         rows.skip(ROW_H);
     }
-    rows.skip(BORDER + GAP);
+    rows.skip(BORDER);
 
-    let (properties, hidden) = state.doc_info_properties(doc_id);
-    if !properties.is_empty() || hidden > 0 {
-        rows.skip(HEADING_H + GAP + BORDER);
-        for (property, value) in properties {
-            let id = format!("{DOC_INFO_PROPERTY_PREFIX}{}", property.id);
-            let name = property_name(property, strings);
-            if property.kind == PropertyKind::Checkbox {
-                rows.switch(id, name, value == "true", !writable);
-            } else {
-                rows.region(id, format!("{name}: {}", property_value(value, strings)));
-            }
-        }
-        if hidden > 0 {
-            let shown = info.is_some_and(|info| info.properties_expanded);
-            let label = strings.property_toggle_label(state.locale(), hidden, shown);
-            rows.button(DOC_INFO_PROPERTIES_TOGGLE.to_string(), label, false, false);
-        }
-        rows.skip(BORDER + GAP);
+    let targets = state.outgoing_link_targets(doc_id);
+    let has_backlinks = info.is_some_and(|info| !info.backlinks.items.is_empty());
+    let has_outgoing = !targets.is_empty();
+    if has_backlinks || has_outgoing {
+        rows.skip(GAP);
     }
 
-    if let Some(info) = info {
+    if let Some(info) = info
+        && !info.backlinks.items.is_empty()
+    {
         let backlinks = &info.backlinks.items;
         rows.skip(BORDER);
         rows.links_header(
@@ -262,27 +266,31 @@ pub(super) fn doc_info_rows(state: &MobileAppState, viewport_h: f32) -> ScrollRo
         if info.backlinks.completeness != BacklinkCompleteness::Ready {
             rows.skip(ROW_H);
         }
-        rows.skip(BORDER + GAP);
+        rows.skip(BORDER);
+        if has_outgoing {
+            rows.skip(GAP);
+        }
     }
 
-    let targets = state.outgoing_link_targets(doc_id);
-    let expanded = info.is_some_and(|info| !info.outgoing_collapsed);
-    rows.skip(BORDER);
-    rows.links_header(
-        OUTGOING_LINKS_ID,
-        strings.outgoing_links,
-        targets.len(),
-        expanded,
-    );
-    let shown = if expanded { targets.len() } else { 0 };
-    let window = state.sheet_list_window(rows.top, shown, ROW_H, viewport_h);
-    rows.skip(window.leading_spacer);
-    for index in window.visible_range {
-        let title = targets[index].display_title(state.locale());
-        rows.button(doc_info_outgoing_id(index), title, false, false);
+    if !targets.is_empty() {
+        let expanded = info.is_some_and(|info| !info.outgoing_collapsed);
+        rows.skip(BORDER);
+        rows.links_header(
+            OUTGOING_LINKS_ID,
+            strings.outgoing_links,
+            targets.len(),
+            expanded,
+        );
+        let shown = if expanded { targets.len() } else { 0 };
+        let window = state.sheet_list_window(rows.top, shown, ROW_H, viewport_h);
+        rows.skip(window.leading_spacer);
+        for index in window.visible_range {
+            let title = targets[index].display_title(state.locale());
+            rows.button(doc_info_outgoing_id(index), title, false, false);
+        }
+        rows.skip(window.trailing_spacer);
+        rows.skip(BORDER);
     }
-    rows.skip(window.trailing_spacer);
-    rows.skip(BORDER);
     rows
 }
 

@@ -5,7 +5,9 @@ use ui_tokens::ThemeMode;
 
 use super::MobileSheet;
 
-use crate::strings::{MobileLocale, MobileStrings};
+use crate::strings::{MobileLocale, MobileStrings, auth_settings::AuthSettingsStrings};
+
+pub use playground::EditorFontStyle;
 
 /// Appearance mode preference in Settings.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
@@ -27,7 +29,7 @@ impl ThemePreference {
     }
 }
 
-/// The 10 mobile settings sections (Experimental intentionally omits `enable_editor_rtl`).
+/// Mobile settings sections (Experimental intentionally omits `enable_editor_rtl`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum SettingsGroupId {
     Account,
@@ -40,6 +42,7 @@ pub enum SettingsGroupId {
     Notifications,
     Experimental,
     About,
+    FontStyle,
 }
 
 /// Honest interaction kind for each mobile Settings row: a read-only value, a preference that
@@ -52,7 +55,7 @@ pub enum SettingRowInteraction {
 }
 
 impl SettingsGroupId {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Account,
         Self::Workspace,
         Self::Appearance,
@@ -63,12 +66,15 @@ impl SettingsGroupId {
         Self::Notifications,
         Self::Experimental,
         Self::About,
+        Self::FontStyle,
     ];
 
     pub const fn interaction(self) -> SettingRowInteraction {
         match self {
             Self::Account => SettingRowInteraction::Sheet(MobileSheet::Account),
-            Self::Appearance | Self::Language | Self::Editor => SettingRowInteraction::Cycle,
+            Self::Appearance | Self::Language | Self::Editor | Self::FontStyle => {
+                SettingRowInteraction::Cycle
+            }
             Self::Workspace => SettingRowInteraction::Sheet(MobileSheet::WorkspaceSelector),
             Self::Experimental => SettingRowInteraction::Sheet(MobileSheet::Experimental),
             Self::SyncOffline | Self::Storage | Self::Notifications | Self::About => {
@@ -98,7 +104,64 @@ impl SettingsGroupId {
             Self::Notifications => "notifications",
             Self::Experimental => "experimental",
             Self::About => "about",
+            Self::FontStyle => "font_style",
         }
+    }
+}
+
+pub const EDITOR_VERSION_ROW_ID: &str = "mobile.settings.row.editor_version";
+
+/// Community and legal links shown in `Settings -> Privacy & others`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SettingsOthersLink {
+    Discord,
+    GitHub,
+    Website,
+    Privacy,
+    Terms,
+}
+
+impl SettingsOthersLink {
+    pub const ALL: [Self; 5] = [
+        Self::Discord,
+        Self::GitHub,
+        Self::Website,
+        Self::Privacy,
+        Self::Terms,
+    ];
+
+    pub const fn a11y_id(self) -> &'static str {
+        match self {
+            Self::Discord => "mobile.settings.row.others_discord",
+            Self::GitHub => "mobile.settings.row.others_github",
+            Self::Website => "mobile.settings.row.others_website",
+            Self::Privacy => "mobile.settings.row.others_privacy",
+            Self::Terms => "mobile.settings.row.others_terms",
+        }
+    }
+
+    pub const fn url(self) -> &'static str {
+        match self {
+            Self::Discord => "https://discord.com/invite/whd5mjYqVw",
+            Self::GitHub => "https://github.com/toeverything/AFFiNE",
+            Self::Website => "https://affine.pro/",
+            Self::Privacy => "https://affine.pro/privacy",
+            Self::Terms => "https://affine.pro/terms",
+        }
+    }
+
+    pub const fn label(self, auth: &AuthSettingsStrings) -> &'static str {
+        match self {
+            Self::Discord => auth.others_discord,
+            Self::GitHub => auth.others_github,
+            Self::Website => auth.others_website,
+            Self::Privacy => auth.others_privacy,
+            Self::Terms => auth.others_terms,
+        }
+    }
+
+    pub fn from_a11y_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|link| link.a11y_id() == id)
     }
 }
 
@@ -136,16 +199,18 @@ impl ExperimentalFlag {
     }
 }
 
-/// Full 10-group mobile settings model.
+/// Full mobile settings model.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SettingsState {
     pub account_email: String,
     pub account_plan: String,
     pub theme_preference: ThemePreference,
     pub locale: MobileLocale,
+    pub editor_font_style: EditorFontStyle,
     pub editor_font_scale_pct: u16,
     pub enable_mobile_edgeless_editing: bool,
     pub app_version: &'static str,
+    pub editor_version: &'static str,
 }
 
 impl SettingsState {
@@ -171,9 +236,11 @@ impl Default for SettingsState {
             account_plan: "Free".to_string(),
             theme_preference: ThemePreference::Light,
             locale: MobileLocale::En,
+            editor_font_style: EditorFontStyle::Sans,
             editor_font_scale_pct: 100,
             enable_mobile_edgeless_editing: false,
             app_version: "0.27.5",
+            editor_version: "0.27.5",
         }
     }
 }

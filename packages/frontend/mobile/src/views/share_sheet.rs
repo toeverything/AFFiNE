@@ -4,7 +4,6 @@
 //! Aligned with AFFiNE `0.27.5` `share-menu.tsx`: mobile hides the whole-document `Export` tab
 //! and focuses on cloud enablement, web publishing, and link copying.
 
-use affine_client::remote::PublicDocViewMode;
 use ui::{
     ClipboardItem, Context, Direction, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, px, svg,
@@ -18,10 +17,7 @@ use crate::{
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe,
-    collab_widgets::{
-        ButtonKind, Segment, button, card, column, heading, message_line, note, segmented, tappable,
-    },
-    experimental_sheet::switch,
+    collab_widgets::{ButtonKind, button, card, column, heading, message_line, note, tappable},
     row_dir,
 };
 
@@ -86,136 +82,190 @@ pub(super) fn render_share_content(
     } else {
         share.can_publish
     };
-    let toggle = row_dir(dir)
-        .w_full()
-        .min_h(px(64.0))
-        .px(px(14.0))
-        .py(px(10.0))
-        .gap(px(12.0))
-        .justify_between()
+    let busy = state.collab.is_busy();
+    let trigger_icon = if share.public {
+        icons::VIEW
+    } else {
+        icons::LOCK
+    };
+    let trigger_label = if share.public {
+        c.access_read_only
+    } else {
+        c.access_no_access
+    };
+    let chevron = if panel.access_menu_open {
+        icons::ARROW_UP_SMALL
+    } else {
+        icons::ARROW_DOWN_SMALL
+    };
+    let trigger_pill = row_dir(dir)
+        .h(px(32.0))
+        .px(px(10.0))
+        .gap(px(6.0))
+        .rounded(px(8.0))
+        .bg(palette.bg_pill)
+        .child(
+            svg()
+                .data(trigger_icon.svg.as_bytes())
+                .w(px(16.0))
+                .h(px(16.0))
+                .text_color(if !can_toggle || busy {
+                    palette.text_muted
+                } else {
+                    palette.text_primary
+                }),
+        )
         .child(
             div()
-                .w(px(34.0))
-                .h(px(34.0))
-                .flex_shrink(0.0)
-                .rounded(px(10.0))
-                .bg(palette.accent_soft)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    svg()
-                        .data(icons::PUBLISH.svg.as_bytes())
-                        .w(px(18.0))
-                        .h(px(18.0))
-                        .text_color(palette.accent),
-                ),
+                .text_size(px(13.0))
+                .font_weight(ui::FontWeight::MEDIUM)
+                .text_color(if !can_toggle || busy {
+                    palette.text_muted
+                } else {
+                    palette.text_primary
+                })
+                .child(trigger_label),
         )
+        .child(
+            svg()
+                .data(chevron.svg.as_bytes())
+                .w(px(14.0))
+                .h(px(14.0))
+                .text_color(palette.text_secondary),
+        );
+    let access_row = row_dir(dir)
+        .w_full()
+        .min_h(px(52.0))
+        .px(px(14.0))
+        .py(px(8.0))
+        .gap(px(10.0))
+        .justify_between()
         .child(
             div()
                 .flex_1()
                 .min_w(px(0.0))
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(px(15.0))
-                        .font_weight(ui::FontWeight::MEDIUM)
-                        .text_color(palette.text_primary)
-                        .align_start_for(dir)
-                        .child(c.publish_heading),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(palette.text_secondary)
-                        .align_start_for(dir)
-                        .child(c.publish_body),
-                ),
+                .text_size(px(14.0))
+                .font_weight(ui::FontWeight::MEDIUM)
+                .text_color(palette.text_primary)
+                .align_start_for(dir)
+                .child(c.anyone_with_link),
         )
-        .child(switch(share.public, palette, dir));
-    body = body.child(card(palette).child(tappable(
-        toggle,
-        "mobile.sheet.share.publish_toggle".to_string(),
-        accepts_input && can_toggle && !state.collab.is_busy(),
-        a11y_bounds,
-        cx,
-    )));
-    if !can_toggle {
-        body = body.child(note(c.publish_no_permission, palette, dir));
-    }
-    let segments = [
-        (PublicDocViewMode::Page, strings.mode_page, "page"),
-        (
-            PublicDocViewMode::Edgeless,
-            strings.mode_edgeless,
-            "edgeless",
-        ),
-    ]
-    .into_iter()
-    .map(|(mode, label, key)| Segment {
-        id: format!("mobile.sheet.share.mode.{key}"),
-        label,
-        selected: share.mode == mode,
-    })
-    .collect();
-    body = body
-        .child(heading(c.publish_mode, palette, dir))
-        .child(segmented(
-            segments,
-            accepts_input && share.can_publish && !state.collab.is_busy(),
-            palette,
-            dir,
+        .child(tappable(
+            trigger_pill,
+            "mobile.sheet.share.access_trigger",
+            accepts_input && can_toggle && !busy,
             a11y_bounds,
             cx,
         ));
-    if share.public
-        && let Some(url) = panel.address().to_share_url()
-    {
-        let link_card = card(palette)
-            .p(px(12.0))
-            .gap(px(10.0))
-            .child(
-                row_dir(dir)
-                    .w_full()
-                    .gap(px(8.0))
-                    .child(
-                        svg()
-                            .data(icons::LINK.svg.as_bytes())
-                            .w(px(16.0))
-                            .h(px(16.0))
-                            .flex_shrink(0.0)
-                            .text_color(palette.accent),
-                    )
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .truncate()
-                            .text_size(px(13.0))
-                            .text_color(palette.text_primary)
-                            .align_start_for(dir)
-                            .child(a11y_bounds_probe(
-                                "mobile.sheet.share.link".to_string(),
-                                a11y_bounds.clone(),
-                            ))
-                            .child(url),
-                    ),
-            )
-            .child(button(
-                "mobile.sheet.share.copy_link".to_string(),
-                c.copy_link,
-                ButtonKind::Primary,
-                false,
-                accepts_input,
-                palette,
+    body = body
+        .child(heading(c.general_access, palette, dir))
+        .child(card(palette).child(access_row));
+    if panel.access_menu_open {
+        let mut menu = card(palette);
+        for (idx, (id, icon, label, desc, selected, enabled)) in [
+            (
+                "mobile.sheet.share.access.no_access",
+                icons::LOCK,
+                c.access_no_access,
+                c.access_no_access_desc,
+                !share.public,
+                share.can_unpublish,
+            ),
+            (
+                "mobile.sheet.share.access.read_only",
+                icons::VIEW,
+                c.access_read_only,
+                c.access_read_only_desc,
+                share.public,
+                share.can_publish,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut item = row_dir(dir)
+                .w_full()
+                .min_h(px(54.0))
+                .px(px(14.0))
+                .py(px(8.0))
+                .gap(px(10.0))
+                .child(
+                    svg()
+                        .data(icon.svg.as_bytes())
+                        .w(px(18.0))
+                        .h(px(18.0))
+                        .flex_shrink(0.0)
+                        .text_color(if enabled {
+                            palette.text_primary
+                        } else {
+                            palette.text_muted
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(ui::FontWeight::MEDIUM)
+                                .text_color(if enabled {
+                                    palette.text_primary
+                                } else {
+                                    palette.text_muted
+                                })
+                                .align_start_for(dir)
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(palette.text_secondary)
+                                .align_start_for(dir)
+                                .child(desc),
+                        ),
+                );
+            if selected {
+                item = item.child(
+                    svg()
+                        .data(icons::DONE.svg.as_bytes())
+                        .w(px(18.0))
+                        .h(px(18.0))
+                        .flex_shrink(0.0)
+                        .text_color(palette.accent),
+                );
+            }
+            if idx > 0 {
+                item = item.border_t(px(1.0)).border_color(palette.border);
+            }
+            menu = menu.child(tappable(
+                item,
+                id,
+                accepts_input && enabled && !busy,
                 a11y_bounds,
                 cx,
             ));
-        body = body.child(link_card);
+        }
+        body = body.child(menu);
     }
+    if !can_toggle {
+        body = body.child(note(c.publish_no_permission, palette, dir));
+    }
+    body = body
+        .child(div().w_full().h(px(1.0)).bg(palette.border))
+        .child(button(
+            "mobile.sheet.share.copy_link".to_string(),
+            c.copy_link,
+            ButtonKind::Primary,
+            busy,
+            accepts_input,
+            palette,
+            a11y_bounds,
+            cx,
+        ));
     if let Some(message) = &panel.message {
         body = body.child(message_line(
             "mobile.sheet.share.message",

@@ -132,7 +132,7 @@ pub struct MobileStrings {
     pub toggle_off: &'static str,
     pub weekday_short: [&'static str; 7],
     pub close_label: &'static str,
-    pub settings_groups: [&'static str; 10],
+    pub settings_groups: [&'static str; 11],
     pub theme_light: &'static str,
     pub theme_dark: &'static str,
     pub theme_system: &'static str,

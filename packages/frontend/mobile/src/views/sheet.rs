@@ -5,9 +5,10 @@
 use affine_client::{BreadcrumbAction, ContextState, LocationChoice};
 use ui::{
     Context, Direction, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
 use ui_kit::LogicalStyled;
+use ui_tokens::icons;
 
 use crate::{
     state::{MobileAppState, MobileRoute, MobileSheet},
@@ -193,19 +194,26 @@ pub(super) fn render_active_sheet(
                         .ps(px(12.0), dir)
                         .pe(px(12.0), dir)
                         .justify_between()
+                        .gap(px(8.0))
                         .child(a11y_bounds_probe(loc_id, a11y_bounds.clone()))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .truncate()
                                 .text_size(px(13.0))
                                 .text_color(palette.text_primary)
+                                .align_start_for(dir)
                                 .child(opt.label.clone()),
                         )
-                        .child(
-                            div()
-                                .text_size(px(13.0))
+                        .children(opt.selected.then(|| {
+                            svg()
+                                .data(icons::DONE.svg.as_bytes())
+                                .w(px(16.0))
+                                .h(px(16.0))
+                                .flex_shrink(0.0)
                                 .text_color(palette.accent)
-                                .child(if opt.selected { "✓" } else { "" }),
-                        );
+                        }));
                     if accepts_input {
                         row = row.on_click(cx.listener(move |this, _, _, cx| {
                             let t = this.now_ms(cx);

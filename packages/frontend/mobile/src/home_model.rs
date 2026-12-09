@@ -1,6 +1,10 @@
 //! Cached Home card metadata, navigation rows, and viewport geometry.
 
-use std::{cmp::Reverse, collections::HashMap, sync::Arc};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use affine_client::{
     DirectKind, FolderForest, FolderForestState, FolderPlacement, NavTarget, Origin,
@@ -9,7 +13,7 @@ use affine_store::workspace_db::{FavoriteKind, FolderRow};
 
 use crate::{
     explorer_model::row_window_overscan,
-    state::{MobileAppState, MobileCollection, MobileDocRecord, cached, home_copy},
+    state::{DocMode, MobileAppState, MobileCollection, MobileDocRecord, cached, home_copy},
     strings::MobileLocale,
 };
 
@@ -85,11 +89,31 @@ pub(crate) struct HomeDocRow {
     pub(crate) has_more_tags: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HomeDocIcon {
+    Page,
+    Edgeless,
+    Today,
+}
+
+impl HomeDocIcon {
+    pub(crate) fn from_doc(doc: &MobileDocRecord) -> Self {
+        if doc.journal_date.is_some() {
+            Self::Today
+        } else if doc.primary_mode == DocMode::Edgeless {
+            Self::Edgeless
+        } else {
+            Self::Page
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum HomeRowAction {
     Section(HomeSection, bool),
     Folder(String, bool),
-    OpenDoc(String, Origin),
+    OpenDoc(String, Origin, HomeDocIcon),
+    Tag(String, Option<String>),
     Navigate(NavTarget),
     None,
 }
@@ -117,6 +141,7 @@ pub(crate) struct HomeKey {
     home_rev: u64,
     navigation_revision: u64,
     tags: Vec<(String, String)>,
+    tag_colors: BTreeMap<String, String>,
     collections: Vec<MobileCollection>,
 }
 
@@ -130,6 +155,7 @@ impl HomeKey {
             && self.home_rev == state.home.revision
             && self.navigation_revision == ws.navigation_revision
             && self.tags == ws.tags
+            && self.tag_colors == ws.tag_colors
             && self.collections == ws.collections
     }
 }
@@ -163,6 +189,7 @@ pub(crate) fn home_model(state: &mut MobileAppState) -> Arc<HomeModel> {
                 home_rev: state.home.revision,
                 navigation_revision: ws.navigation_revision,
                 tags: ws.tags.clone(),
+                tag_colors: ws.tag_colors.clone(),
                 collections: ws.collections.clone(),
             };
             (key, build_model(state, &forest))
@@ -244,7 +271,7 @@ fn build_model(state: &MobileAppState, forest: &FolderForestState) -> HomeModel 
                 id: format!("mobile.home.tag.{id}"),
                 title: name.clone(),
                 depth: 0,
-                action: HomeRowAction::Navigate(NavTarget::Tag(id.clone())),
+                action: HomeRowAction::Tag(id.clone(), ws.tag_colors.get(id).cloned()),
             })),
             HomeSection::Recent => {}
         }
@@ -269,7 +296,11 @@ fn favorite_doc_row(doc: &MobileDocRecord, locale: MobileLocale) -> HomeRow {
         id: format!("mobile.home.fav.{}", doc.id),
         title: doc.display_title(locale),
         depth: 0,
-        action: HomeRowAction::OpenDoc(doc.id.clone(), Origin::Direct(DirectKind::Home)),
+        action: HomeRowAction::OpenDoc(
+            doc.id.clone(),
+            Origin::Direct(DirectKind::Home),
+            HomeDocIcon::from_doc(doc),
+        ),
     }
 }
 
@@ -323,7 +354,13 @@ fn append_favorite_rows(
                 let Some((_, name)) = ws.tags.iter().find(|(key, _)| key == id) else {
                     continue;
                 };
-                (name, NavTarget::Tag(id.clone()))
+                rows.push(HomeRow {
+                    id: format!("mobile.home.fav.{}", target.key()),
+                    title: name.clone(),
+                    depth: 0,
+                    action: HomeRowAction::Tag(id.clone(), ws.tag_colors.get(id).cloned()),
+                });
+                continue;
             }
         };
         rows.push(HomeRow {
@@ -401,6 +438,7 @@ fn append_organize_rows(rows: &mut Vec<HomeRow>, state: &MobileAppState, forest:
                     Origin::Placement {
                         link_id: placement.link_id.clone(),
                     },
+                    HomeDocIcon::from_doc(doc),
                 ),
             }),
         }
@@ -473,7 +511,11 @@ pub(crate) fn activate_home_row(state: &mut MobileAppState, action: &HomeRowActi
     match action {
         HomeRowAction::Section(section, _) => state.toggle_home_section(*section),
         HomeRowAction::Folder(id, _) => state.toggle_home_folder(id),
-        HomeRowAction::OpenDoc(id, origin) => state.open_doc(id, origin.clone()),
+        HomeRowAction::OpenDoc(id, origin, _) => state.open_doc(id, origin.clone()),
+        HomeRowAction::Tag(id, _) => state.navigate_target(
+            NavTarget::Tag(id.clone()),
+            Origin::Direct(affine_client::DirectKind::Home),
+        ),
         HomeRowAction::Navigate(target) => state.navigate_target(
             target.clone(),
             Origin::Direct(affine_client::DirectKind::Home),
@@ -643,6 +685,50 @@ mod tests {
             state.active_workspace().history.current().unwrap().target,
             NavTarget::Folder(folder)
         );
+    }
+
+    #[test]
+    fn tree_rows_distinguish_doc_modes_journals_and_tag_colors() {
+        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let ws = state.active_workspace_mut();
+        ws.docs_mut()[0].primary_mode = DocMode::Edgeless;
+        ws.docs_mut()[2].is_favorite = true;
+        ws.folder_rows.push(FolderRow {
+            id: "l-journal-eng".into(),
+            parent_id: Some("f-eng".into()),
+            data: "doc-journal".into(),
+            folder_type: "doc".into(),
+            index: "a2".into(),
+        });
+        ws.folder_revision += 1;
+        let model = home_model(&mut state);
+        let row_icon = |id: &str| {
+            model
+                .rows
+                .iter()
+                .find(|row| row.id == id)
+                .and_then(|row| match &row.action {
+                    HomeRowAction::OpenDoc(_, _, icon) => Some(*icon),
+                    _ => None,
+                })
+        };
+        assert_eq!(
+            row_icon("mobile.home.fav.doc-arch"),
+            Some(HomeDocIcon::Edgeless)
+        );
+        assert_eq!(
+            row_icon("mobile.home.fav.doc-sync"),
+            Some(HomeDocIcon::Page)
+        );
+        assert_eq!(
+            row_icon("mobile.home.placement.l-journal-eng"),
+            Some(HomeDocIcon::Today)
+        );
+        let rust_color = model.rows.iter().find_map(|row| match &row.action {
+            HomeRowAction::Tag(id, color) if id == "rust" => color.as_deref(),
+            _ => None,
+        });
+        assert_eq!(rust_color, Some("var(--affine-palette-line-red)"));
     }
 
     #[test]

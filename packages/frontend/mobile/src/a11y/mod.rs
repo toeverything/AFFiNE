@@ -252,6 +252,53 @@ pub fn build_accessibility_tree_with_layout(
             );
             main_children.push(row_id);
         }
+        let auth_strings = crate::strings::auth_settings::AuthSettingsStrings::for_locale(locale);
+        let base_y = safe_top + 66.0 + (SettingsGroupId::ALL.len() as f32) * 44.0;
+        let editor_version_id = crate::state::EDITOR_VERSION_ROW_ID.to_string();
+        nodes.insert(
+            editor_version_id.clone(),
+            AccessibilityNode {
+                id: editor_version_id.clone(),
+                role: AccessibilityRole::Region,
+                name: auth_strings.about_editor_version_title.to_string(),
+                value: Some(state.settings.editor_version.to_string()),
+                state: AccessibilityState::default(),
+                focused: false,
+                bounds: AccessibilityBounds {
+                    x: row_x,
+                    y: base_y,
+                    width: row_w,
+                    height: 44.0,
+                },
+                children: Vec::new(),
+            },
+        );
+        main_children.push(editor_version_id);
+        for (offset, link) in crate::state::SettingsOthersLink::ALL
+            .into_iter()
+            .enumerate()
+        {
+            let link_id = link.a11y_id().to_string();
+            nodes.insert(
+                link_id.clone(),
+                AccessibilityNode {
+                    id: link_id.clone(),
+                    role: AccessibilityRole::Button,
+                    name: link.label(auth_strings).to_string(),
+                    value: None,
+                    state: AccessibilityState::default(),
+                    focused: false,
+                    bounds: AccessibilityBounds {
+                        x: row_x,
+                        y: base_y + ((offset + 1) as f32) * 44.0,
+                        width: row_w,
+                        height: 44.0,
+                    },
+                    children: Vec::new(),
+                },
+            );
+            main_children.push(link_id);
+        }
     }
 
     if let MobileRoute::Page(doc_id) = state.route.clone() {

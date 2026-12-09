@@ -95,12 +95,14 @@ pub(super) fn render_server_selector(
                             .child(label),
                     ),
             )
-            .child(
-                div()
-                    .text_size(px(13.0))
+            .children(selected.then(|| {
+                svg()
+                    .data(icons::DONE.svg.as_bytes())
+                    .w(px(16.0))
+                    .h(px(16.0))
+                    .flex_shrink(0.0)
                     .text_color(palette.accent)
-                    .child(if selected { "✓" } else { "" }),
-            );
+            }));
         if idx > 0 {
             row = row.border_t(px(1.0)).border_color(palette.border);
         }

@@ -310,6 +310,7 @@ fn settings_account_card_direct_sign_in_and_grouped_sections() {
 
     assert!(app.has_element("mobile.settings.row.account"));
     assert!(app.has_element("mobile.settings.row.appearance"));
+    assert!(app.has_element("mobile.settings.row.font_style"));
     assert!(app.has_element("mobile.settings.row.language"));
     assert!(app.has_element("mobile.settings.row.workspace"));
     assert!(app.has_element("mobile.settings.row.editor"));
@@ -317,11 +318,18 @@ fn settings_account_card_direct_sign_in_and_grouped_sections() {
     assert!(app.has_element("mobile.settings.group.9"));
     assert!(!app.has_element("mobile.settings.sign_out_btn"));
 
+    // Font style cycles cleanly in place (`Sans -> Serif -> Mono`).
+    app.click_id("mobile.settings.row.font_style");
+    assert_eq!(
+        app.read(|v| v.state.settings.editor_font_style),
+        playground::EditorFontStyle::Serif
+    );
+
     // Signed-out Account card click directly opens SignInSheet without intermediate hop.
     app.click_id("mobile.settings.row.account");
     assert_eq!(app.read(|v| v.state.active_sheet), MobileSheet::SignIn);
 
-    // Signed-in state shows Account card + bottom Sign out button (once scrolled if needed).
+    // Signed-in state shows Account card, Editor version, Others links, and bottom Sign out once scrolled.
     app.update(|v, cx| {
         v.state.close_sheet(500.0);
         v.state.settle_animations(900.0);
@@ -332,9 +340,15 @@ fn settings_account_card_direct_sign_in_and_grouped_sections() {
         };
         v.state
             .register_signed_in_account(scope, "lin@example.com", "Pro", 900.0);
-        v.state.settings_scroll_y = 200.0;
+        v.state.settings_scroll_y = 500.0;
         cx.notify();
     });
+    assert!(app.has_element("mobile.settings.row.editor_version"));
+    assert!(app.has_element("mobile.settings.row.others_discord"));
+    assert!(app.has_element("mobile.settings.row.others_github"));
+    assert!(app.has_element("mobile.settings.row.others_website"));
+    assert!(app.has_element("mobile.settings.row.others_privacy"));
+    assert!(app.has_element("mobile.settings.row.others_terms"));
     assert!(app.has_element("mobile.settings.sign_out_btn"));
 }
 

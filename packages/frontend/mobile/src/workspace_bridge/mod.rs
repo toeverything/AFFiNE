@@ -409,15 +409,20 @@ impl MobileWorkspaceBridge {
             let db = dir.db();
             let pages = db.root().list_pages().unwrap_or_default();
             // The tag options of `meta.properties.tags` are the only tags a document can carry.
-            let tags: Vec<(String, String)> = db
+            let raw_tags = db
                 .root()
                 .navigation_tags()
                 .ok()
                 .flatten()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|tag| (tag.id, tag.name))
-                .collect();
+                .unwrap_or_default();
+            let mut tags = Vec::with_capacity(raw_tags.len());
+            let mut tag_colors = BTreeMap::new();
+            for tag in raw_tags {
+                if !tag.color.is_empty() {
+                    tag_colors.insert(tag.id.clone(), tag.color);
+                }
+                tags.push((tag.id, tag.name));
+            }
             let (collections, collection_rules) = collections::project(db, today, &tags);
             let prop_rows = db
                 .db_table(WorkspaceDbTableName::DocProperties)
@@ -440,6 +445,7 @@ impl MobileWorkspaceBridge {
             }
             let targets = NavigationTargets {
                 tags,
+                tag_colors,
                 collections,
                 collection_rules,
                 page_widths,

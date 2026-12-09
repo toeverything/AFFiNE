@@ -2,7 +2,7 @@
 
 use affine_client::remote::{
     AcceptInviteOutcome, InviteEntryStatus, InviteToken, MemberInviteStatus, MemberQuery,
-    MemberRowAction, MemberUserId, PublicDocViewMode, WorkspaceRole,
+    MemberRowAction, MemberUserId, WorkspaceRole,
 };
 use affine_store::CanonicalOrigin;
 use ui::Context;
@@ -603,32 +603,6 @@ impl MobileShellView {
                 panel.result = Some(InviteResult::from_error(&error))
             }
             Err(_) => panel.result = Some(InviteResult::Failed),
-        }
-    }
-
-    /// Choose the view mode of `Share`: publish again in `mode` while public.
-    pub(crate) fn set_publish_mode_action(
-        &mut self,
-        mode: PublicDocViewMode,
-        cx: &mut Context<Self>,
-    ) {
-        let busy = self.state.collab.is_busy();
-        let Some(share) = self
-            .state
-            .collab
-            .share
-            .as_mut()
-            .and_then(|p| p.share.as_mut())
-        else {
-            return;
-        };
-        if share.mode == mode || !share.can_publish || busy {
-            return;
-        }
-        if share.public {
-            self.set_publication_action(Some(mode), cx);
-        } else {
-            share.mode = mode;
         }
     }
 

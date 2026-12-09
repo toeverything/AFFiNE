@@ -763,6 +763,55 @@ fn bell_counts_unread_refreshes_silently_every_60_seconds_opens_the_target_and_a
 }
 
 #[test]
+fn notifications_sheet_lists_only_unread_and_deletes_via_menu_and_row() {
+    let ports = Ports::default();
+    ports.server().inbox_pages = VecDeque::from([vec![
+        notification("n-read", true),
+        notification("n-u1", false),
+        notification("n-u2", false),
+    ]]);
+    let shell = Shell::new(
+        cloud_state(),
+        Host {
+            ports: ports.clone(),
+            inbox: true,
+        },
+    );
+    shell.update(|v, _| v.state.close_sheet(0.0));
+    shell.settle();
+    shell.activate("mobile.home.notifications_btn");
+    assert!(!shell.has_node("mobile.sheet.notifications.entry.0"));
+    assert!(shell.has_node("mobile.sheet.notifications.entry.1"));
+    assert!(shell.has_node("mobile.sheet.notifications.entry.2"));
+    assert!(shell.has_node("mobile.sheet.notifications.more"));
+    assert!(!shell.has_node("mobile.sheet.notifications.read_all"));
+
+    // Per-row delete marks `n-u1` as read and removes it from the list.
+    shell.activate("mobile.sheet.notifications.read.1");
+    shell.settle();
+    assert!(ports.server().calls.contains(&"read n-u1".to_owned()));
+    assert!(!shell.has_node("mobile.sheet.notifications.entry.1"));
+    assert!(shell.has_node("mobile.sheet.notifications.entry.2"));
+
+    // Overflow menu exposes "Delete all notifications" and resets on sheet close.
+    shell.activate("mobile.sheet.notifications.more");
+    assert!(shell.has_node("mobile.sheet.notifications.read_all"));
+    shell.update(|v, _| {
+        v.state.close_sheet(0.0);
+        v.state.settle_animations(500.0);
+    });
+    assert!(!shell.read(|v| v.state.discussion.inbox.menu_open));
+    shell.activate("mobile.home.notifications_btn");
+    shell.activate("mobile.sheet.notifications.more");
+    assert!(shell.has_node("mobile.sheet.notifications.read_all"));
+    shell.activate("mobile.sheet.notifications.read_all");
+    shell.settle();
+    assert!(ports.server().calls.contains(&"read all".to_owned()));
+    assert!(!shell.has_node("mobile.sheet.notifications.entry.2"));
+    assert!(!shell.has_node("mobile.sheet.notifications.more"));
+}
+
+#[test]
 fn bell_badge_counts_up_to_99_and_then_shows_99_plus() {
     for (unread, badge) in [
         (0, None),

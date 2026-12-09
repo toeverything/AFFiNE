@@ -145,6 +145,7 @@ mod tests {
         let ws = state.active_workspace_mut();
         let mut targets = NavigationTargets {
             tags: ws.tags.clone(),
+            tag_colors: ws.tag_colors.clone(),
             collections: ws.collections.clone(),
             collection_rules: ws.collection_rules.clone(),
             page_widths: ws.doc_page_widths.clone(),

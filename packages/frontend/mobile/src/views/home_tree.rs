@@ -10,8 +10,8 @@ use ui_tokens::icons;
 
 use crate::{
     home_model::{
-        DENSE_AT, HEADER_H, HomeGeometry, HomeRow, HomeRowAction, HomeSection, ROW_H, TOP_H,
-        activate_home_row, clamp_scroll, home_model, recent_max_scroll,
+        DENSE_AT, HEADER_H, HomeDocIcon, HomeGeometry, HomeRow, HomeRowAction, HomeSection, ROW_H,
+        TOP_H, activate_home_row, clamp_scroll, home_model, recent_max_scroll,
     },
     state::MobileAppState,
 };
@@ -187,12 +187,20 @@ fn render_row(
                 .child(tree_icon(icons::FOLDER, palette))
                 .into_any_element(),
         ),
-        HomeRowAction::OpenDoc(_, _) => Some(tree_icon(icons::PAGE, palette)),
+        HomeRowAction::OpenDoc(_, _, doc_icon) => {
+            let icon_def = match doc_icon {
+                HomeDocIcon::Page => icons::PAGE,
+                HomeDocIcon::Edgeless => icons::EDGELESS,
+                HomeDocIcon::Today => icons::TODAY,
+            };
+            Some(tree_icon(icon_def, palette))
+        }
         HomeRowAction::Navigate(affine_client::NavTarget::Folder(_)) => {
             Some(tree_icon(icons::FOLDER, palette))
         }
+        HomeRowAction::Tag(_, color) => Some(tag_dot_icon(palette.tag_dot_color(color.as_deref()))),
         HomeRowAction::Navigate(affine_client::NavTarget::Tag(_)) => {
-            Some(tree_icon(icons::TAG, palette))
+            Some(tag_dot_icon(palette.tag_dot_color(None)))
         }
         HomeRowAction::Navigate(_) => Some(tree_icon(icons::VIEW_LAYERS, palette)),
         _ => None,
@@ -255,5 +263,16 @@ fn tree_icon(icon: icons::IconDef, palette: MobilePalette) -> ui::AnyElement {
         .size(px(16.0))
         .flex_shrink(0.0)
         .text_color(palette.icon_primary)
+        .into_any_element()
+}
+
+fn tag_dot_icon(color: ui::Hsla) -> ui::AnyElement {
+    div()
+        .size(px(16.0))
+        .flex_shrink(0.0)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(div().size(px(8.0)).rounded(px(4.0)).bg(color))
         .into_any_element()
 }

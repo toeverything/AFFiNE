@@ -68,7 +68,8 @@ pub use page_chrome::{
 };
 pub use page_session::{DocAction, PageSession, TocEntry, VIEW_MODE_SWITCH};
 pub use settings::{
-    ExperimentalFlag, SettingRowInteraction, SettingsGroupId, SettingsState, ThemePreference,
+    EDITOR_VERSION_ROW_ID, ExperimentalFlag, SettingRowInteraction, SettingsGroupId,
+    SettingsOthersLink, SettingsState, ThemePreference,
 };
 pub use text_field::FieldScroll;
 pub(crate) use text_field::{CaretMove, SEARCH_TEXT_SIZE, TextFieldMut, utf16_to_byte};
@@ -722,8 +723,13 @@ mod tests {
     #[test]
     fn settings_has_10_groups_clean_defaults_and_never_exposes_enable_editor_rtl() {
         let settings = SettingsState::default();
-        assert_eq!(SettingsGroupId::ALL.len(), 10);
+        assert_eq!(SettingsGroupId::ALL.len(), 11);
         assert_eq!(settings.app_version, "0.27.5");
+        assert_eq!(settings.editor_version, "0.27.5");
+        assert_eq!(
+            settings.editor_font_style,
+            playground::EditorFontStyle::Sans
+        );
         assert!(settings.account_email.is_empty());
         assert_eq!(settings.account_plan, "Free");
         assert!(!settings.enable_mobile_edgeless_editing);

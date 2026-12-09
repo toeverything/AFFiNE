@@ -147,11 +147,21 @@ pub(super) fn append_discussion_sheet_a11y_nodes(
             if !inbox.available() {
                 return disabled;
             }
-            rows.push(row(format!("{ROOT}.read_all"), d.mark_all_read, false));
-            if inbox.unread() == 0 && !inbox.may_have_more_unread() {
-                disabled.push(format!("{ROOT}.read_all"));
+            if inbox.unread() > 0 || inbox.may_have_more_unread() {
+                rows.push(row(
+                    format!("{ROOT}.more"),
+                    d.notifications_menu,
+                    inbox.menu_open,
+                ));
+                if inbox.menu_open {
+                    rows.push(row(
+                        format!("{ROOT}.read_all"),
+                        d.delete_all_notifications,
+                        false,
+                    ));
+                }
             }
-            for (idx, entry) in inbox.entries.iter().enumerate() {
+            for (idx, entry) in inbox.entries.iter().enumerate().filter(|(_, e)| !e.read) {
                 let title = d.kind_title(&entry.kind);
                 let subject = entry
                     .target
@@ -162,11 +172,9 @@ pub(super) fn append_discussion_sheet_a11y_nodes(
                 rows.push(row(
                     format!("{ROOT}.entry.{idx}"),
                     format!("{title} {subject}").trim().to_owned(),
-                    !entry.read,
+                    false,
                 ));
-                if !entry.read {
-                    rows.push(row(format!("{ROOT}.read.{idx}"), d.mark_read, false));
-                }
+                rows.push(row(format!("{ROOT}.read.{idx}"), d.delete, false));
             }
             if inbox.has_more() {
                 rows.push(row(

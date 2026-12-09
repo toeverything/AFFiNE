@@ -176,6 +176,7 @@ fn share_sheet(view: &mut MobileShellView, _: &mut Context<MobileShellView>) -> 
             can_publish: true,
             can_unpublish: true,
         }),
+        access_menu_open: true,
         message: Some(CollabMessage::info("Link copied")),
     });
     state.settle_animations(500.0);

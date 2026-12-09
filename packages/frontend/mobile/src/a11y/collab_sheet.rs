@@ -2,7 +2,7 @@
 //! `History`). The IDs match the controls that `MobileShellView::perform_collab_a11y_action`
 //! activates.
 
-use affine_client::{AccessibilityRole, remote::PublicDocViewMode};
+use affine_client::AccessibilityRole;
 
 use crate::{
     state::{
@@ -149,7 +149,10 @@ pub(super) fn append_collab_sheet_a11y_nodes(
             }
         }
         MobileSheet::Share => {
-            let Some(share) = state.collab.share.as_ref().and_then(|p| p.share.as_ref()) else {
+            let Some(panel) = &state.collab.share else {
+                return disabled;
+            };
+            let Some(share) = &panel.share else {
                 return disabled;
             };
             let can_toggle = if share.public {
@@ -158,30 +161,44 @@ pub(super) fn append_collab_sheet_a11y_nodes(
                 share.can_publish
             };
             if busy || !can_toggle {
-                disabled.push("mobile.sheet.share.publish_toggle".to_string());
+                disabled.push("mobile.sheet.share.access_trigger".to_string());
+            }
+            if busy || !share.can_unpublish {
+                disabled.push("mobile.sheet.share.access.no_access".to_string());
             }
             if busy || !share.can_publish {
-                disabled
-                    .extend(["page", "edgeless"].map(|m| format!("mobile.sheet.share.mode.{m}")));
+                disabled.push("mobile.sheet.share.access.read_only".to_string());
             }
-            rows.push(row(
-                "mobile.sheet.share.publish_toggle",
-                c.publish_heading,
-                share.public,
-            ));
-            rows.push(row(
-                "mobile.sheet.share.mode.page",
-                strings.mode_page,
-                share.mode == PublicDocViewMode::Page,
-            ));
-            rows.push(row(
-                "mobile.sheet.share.mode.edgeless",
-                strings.mode_edgeless,
-                share.mode == PublicDocViewMode::Edgeless,
-            ));
-            if share.public {
-                rows.push(row("mobile.sheet.share.copy_link", c.copy_link, false));
+            if busy {
+                disabled.push("mobile.sheet.share.copy_link".to_string());
             }
+            rows.push((
+                "mobile.sheet.share.access_trigger".into(),
+                format!(
+                    "{}: {}",
+                    c.anyone_with_link,
+                    if share.public {
+                        c.access_read_only
+                    } else {
+                        c.access_no_access
+                    }
+                ),
+                panel.access_menu_open,
+                44.0,
+            ));
+            if panel.access_menu_open {
+                rows.push(row(
+                    "mobile.sheet.share.access.no_access",
+                    c.access_no_access,
+                    !share.public,
+                ));
+                rows.push(row(
+                    "mobile.sheet.share.access.read_only",
+                    c.access_read_only,
+                    share.public,
+                ));
+            }
+            rows.push(row("mobile.sheet.share.copy_link", c.copy_link, false));
         }
         MobileSheet::History => {
             let Some(panel) = &state.collab.history else {

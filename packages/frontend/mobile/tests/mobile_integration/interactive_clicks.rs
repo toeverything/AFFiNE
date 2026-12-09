@@ -2276,31 +2276,34 @@ fn view_info_sheet_toggles_doc_tags_and_lists_times_and_link_counts() {
     }
     t.click_id("mobile.sheet.doc_info.tag.rust");
     assert_eq!(tags(&t), vec!["mobile"]);
-    let (names, rust_checked, errors) = t.read(|v, _| {
+    let result = t.read(|v, _| {
         let tree = v.published_a11y_tree();
         (
             [
                 "mobile.sheet.doc_info.created",
                 "mobile.sheet.doc_info.updated",
                 "mobile.sheet.doc_info.backlinks",
-                "mobile.sheet.doc_info.outgoing_links",
             ]
             .map(|id| tree.nodes[id].name.clone()),
+            tree.nodes
+                .contains_key("mobile.sheet.doc_info.outgoing_links"),
             tree.nodes["mobile.sheet.doc_info.tag.rust"].state.checked,
             validate_accessibility_tree(tree),
         )
     });
     assert_eq!(
-        names,
-        [
-            "Created: 2025-11-21 08:00".to_string(),
-            "Updated: 2025-11-25 12:00".to_string(),
-            "Backlinks: 2".to_string(),
-            "Outgoing links: 0".to_string(),
-        ]
+        result,
+        (
+            [
+                "Created: 2025-11-21 08:00".to_string(),
+                "Updated: 2025-11-25 12:00".to_string(),
+                "Backlinks: 2".to_string(),
+            ],
+            false,
+            Some(false),
+            vec![],
+        )
     );
-    assert_eq!(rust_checked, Some(false));
-    assert!(errors.is_empty(), "{errors:?}");
 }
 
 #[test]

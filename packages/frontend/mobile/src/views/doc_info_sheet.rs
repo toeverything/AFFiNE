@@ -321,59 +321,11 @@ pub(super) fn render_doc_info_content(
         content = content.child(group);
         top += BORDER + GAP;
     }
-    content = content.child(heading(strings.tags, palette, dir));
-    top += HEADING_H + GAP + BORDER;
-    let mut tags = group_box(palette);
-    for (index, (tag_id, name)) in state.active_workspace().tags.iter().enumerate() {
-        let selected = doc_tags.contains(tag_id);
-        let mut row = info_row(
-            doc_info_tag_id(tag_id),
-            (
-                icons::TAG,
-                name,
-                if selected { "✓" } else { "" }.to_string(),
-            ),
-            true,
-            palette,
-            dir,
-            visible(top),
-            Some(a11y_bounds),
-        );
-        if index > 0 {
-            row = row.border_t(px(BORDER)).border_color(palette.border);
-        }
-        if writable && accepts_input {
-            let (ws_id, doc_id, tag_id) = (ws_id.clone(), doc_id.clone(), tag_id.clone());
-            row = row.on_click(cx.listener(move |this, _, _, cx| {
-                let t = this.now_ms(cx);
-                if this.state.can_write_doc(&ws_id, &doc_id) {
-                    this.toggle_doc_tag_action(&ws_id, &doc_id, &tag_id, t);
-                }
-                cx.notify();
-            }));
-        }
-        tags = tags.child(row);
-        top += ROW_H;
-    }
-    if state.active_workspace().tags.is_empty() {
-        tags = tags.child(
-            div()
-                .w_full()
-                .h(px(ROW_H))
-                .flex()
-                .items_center()
-                .px(px(14.0))
-                .text_size(px(13.0))
-                .text_color(palette.text_secondary)
-                .child(strings.empty_list_label),
-        );
-        top += ROW_H;
-    }
-    content = content.child(tags);
-    top += BORDER + GAP;
-    if let Some(section) = super::doc_info_properties::render_doc_properties(
+    let properties = super::doc_info_properties::render_doc_properties(
         state,
+        &ws_id,
         &doc_id,
+        doc_tags,
         (writable, accepts_input),
         &visible,
         &mut top,
@@ -382,25 +334,32 @@ pub(super) fn render_doc_info_content(
         strings,
         a11y_bounds,
         cx,
-    ) {
-        content = content.children(section);
-    }
+    );
+    content = content.children(properties);
 
-    // `Backlinks` and `Outgoing links`, as the two `LinksRow`s of `0.27.5` `DocInfoSheet`.
-    if let Some(info) = info {
+    // `Backlinks` and `Outgoing links`, shown only when non-empty (matching `0.27.5` `DocInfoSheet`).
+    let targets = state.outgoing_link_targets(&doc_id);
+    let has_backlinks = info.is_some_and(|info| !info.backlinks.items.is_empty());
+    let has_outgoing = !targets.is_empty();
+    if has_backlinks || has_outgoing {
+        top += GAP;
+    }
+    if let Some(info) = info
+        && !info.backlinks.items.is_empty()
+    {
         let count = info.backlinks.items.len();
         top += BORDER;
         let mut header = links_header(
             DOC_INFO_BACKLINKS_ID,
             (icons::LINKED_PAGE, strings.backlinks_label),
             count,
-            (count > 0).then_some(!info.backlinks_collapsed),
+            Some(!info.backlinks_collapsed),
             visible(top),
             palette,
             dir,
             a11y_bounds,
         );
-        if accepts_input && count > 0 {
+        if accepts_input {
             header = header.on_click(cx.listener(|this, _, _, cx| {
                 this.state.toggle_doc_info_backlinks();
                 cx.notify();
@@ -477,68 +436,74 @@ pub(super) fn render_doc_info_content(
             top += ROW_H;
         }
         content = content.child(backlinks);
-        top += BORDER + GAP;
+        top += BORDER;
+        if has_outgoing {
+            top += GAP;
+        }
     }
 
-    let targets = state.outgoing_link_targets(&doc_id);
-    let collapsed = info.is_none_or(|info| info.outgoing_collapsed);
-    top += BORDER;
-    let mut header = links_header(
-        OUTGOING_LINKS_ID,
-        (icons::LINK, strings.outgoing_links),
-        targets.len(),
-        (!targets.is_empty()).then_some(!collapsed),
-        visible(top),
-        palette,
-        dir,
-        a11y_bounds,
-    );
-    if accepts_input && !targets.is_empty() {
-        header = header.on_click(cx.listener(|this, _, _, cx| {
-            this.state.toggle_doc_info_outgoing();
-            cx.notify();
-        }));
-    }
-    let mut outgoing = group_box(palette).child(header);
-    top += ROW_H;
-    let rows = if collapsed { 0 } else { targets.len() };
-    let window = state.sheet_list_window(top, rows, ROW_H, viewport_h);
-    outgoing = outgoing.when(window.leading_spacer > 0.0, |list| {
-        list.child(div().h(px(window.leading_spacer)).flex_shrink(0.0))
-    });
-    top += window.leading_spacer;
-    for index in window.visible_range {
-        let target = targets[index];
-        let icon = match target.primary_mode {
-            crate::state::DocMode::Edgeless => icons::LINKED_EDGELESS,
-            crate::state::DocMode::Page => icons::LINKED_PAGE,
-        };
-        let mut row = info_row(
-            doc_info_outgoing_id(index),
-            (icon, &target.display_title(state.locale()), String::new()),
-            false,
+    if !targets.is_empty() {
+        let collapsed = info.is_none_or(|info| info.outgoing_collapsed);
+        top += BORDER;
+        let mut header = links_header(
+            OUTGOING_LINKS_ID,
+            (icons::LINK, strings.outgoing_links),
+            targets.len(),
+            Some(!collapsed),
+            visible(top),
             palette,
             dir,
-            visible(top),
-            Some(a11y_bounds),
-        )
-        .ps(px(28.0), dir)
-        .border_t(px(BORDER))
-        .border_color(palette.border);
+            a11y_bounds,
+        );
         if accepts_input {
-            row = row.on_click(cx.listener(move |this, _, _, cx| {
-                let t = this.now_ms(cx);
-                this.state.activate_doc_info_outgoing(index, t);
+            header = header.on_click(cx.listener(|this, _, _, cx| {
+                this.state.toggle_doc_info_outgoing();
                 cx.notify();
             }));
         }
-        outgoing = outgoing.child(row);
+        let mut outgoing = group_box(palette).child(header);
         top += ROW_H;
+        let rows = if collapsed { 0 } else { targets.len() };
+        let window = state.sheet_list_window(top, rows, ROW_H, viewport_h);
+        outgoing = outgoing.when(window.leading_spacer > 0.0, |list| {
+            list.child(div().h(px(window.leading_spacer)).flex_shrink(0.0))
+        });
+        top += window.leading_spacer;
+        for index in window.visible_range {
+            let target = targets[index];
+            let icon = match target.primary_mode {
+                crate::state::DocMode::Edgeless => icons::LINKED_EDGELESS,
+                crate::state::DocMode::Page => icons::LINKED_PAGE,
+            };
+            let mut row = info_row(
+                doc_info_outgoing_id(index),
+                (icon, &target.display_title(state.locale()), String::new()),
+                false,
+                palette,
+                dir,
+                visible(top),
+                Some(a11y_bounds),
+            )
+            .ps(px(28.0), dir)
+            .border_t(px(BORDER))
+            .border_color(palette.border);
+            if accepts_input {
+                row = row.on_click(cx.listener(move |this, _, _, cx| {
+                    let t = this.now_ms(cx);
+                    this.state.activate_doc_info_outgoing(index, t);
+                    cx.notify();
+                }));
+            }
+            outgoing = outgoing.child(row);
+            top += ROW_H;
+        }
+        outgoing = outgoing.when(window.trailing_spacer > 0.0, |list| {
+            list.child(div().h(px(window.trailing_spacer)).flex_shrink(0.0))
+        });
+        content = content.child(outgoing);
     }
-    outgoing = outgoing.when(window.trailing_spacer > 0.0, |list| {
-        list.child(div().h(px(window.trailing_spacer)).flex_shrink(0.0))
-    });
-    content.child(outgoing).into_any_element()
+    let _ = top;
+    content.into_any_element()
 }
 
 /// Accessibility ID of the `Backlinks` row, which expands and collapses the backlinks.

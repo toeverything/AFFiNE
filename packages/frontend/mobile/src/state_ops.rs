@@ -491,6 +491,15 @@ impl MobileAppState {
                 };
                 true
             }
+            SettingsGroupId::FontStyle => {
+                use playground::EditorFontStyle::{Mono, Sans, Serif};
+                self.settings.editor_font_style = match self.settings.editor_font_style {
+                    Sans => Serif,
+                    Serif => Mono,
+                    Mono => Sans,
+                };
+                true
+            }
             SettingsGroupId::Language => {
                 self.settings.locale = match self.settings.locale {
                     MobileLocale::En | MobileLocale::RtlFallback => MobileLocale::ZhHans,
@@ -567,6 +576,16 @@ impl MobileAppState {
                 ThemePreference::System => strings.theme_system,
             }
             .to_string(),
+            SettingsGroupId::FontStyle => {
+                use playground::EditorFontStyle::{Mono, Sans, Serif};
+                let auth = crate::strings::auth_settings::AuthSettingsStrings::for_locale(locale);
+                match self.settings.editor_font_style {
+                    Sans => auth.font_style_sans,
+                    Serif => auth.font_style_serif,
+                    Mono => auth.font_style_mono,
+                }
+                .to_string()
+            }
             SettingsGroupId::Language => self.settings.locale.display_name().to_string(),
             SettingsGroupId::Editor => format!("{}%", self.settings.editor_font_scale_pct),
             SettingsGroupId::SyncOffline => strings.sync_status_label(ws.sync_status),

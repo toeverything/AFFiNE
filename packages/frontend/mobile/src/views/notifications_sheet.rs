@@ -39,37 +39,70 @@ pub(super) fn render_notifications_content(
             .child(note(empty_inbox_message(inbox, strings), palette, dir))
             .into_any_element();
     }
-    let unread = inbox.unread();
-    let mut body = column().child(
-        row_dir(dir)
-            .w_full()
-            .gap(px(8.0))
-            .px(px(4.0))
+    let unread_entries: Vec<(usize, &Notification)> = inbox
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| !entry.read)
+        .collect();
+    let has_unread = inbox.unread() > 0 || inbox.may_have_more_unread();
+    let mut body = column();
+    if has_unread {
+        let more_btn = div()
+            .size(px(32.0))
+            .rounded(px(8.0))
+            .bg(palette.bg_surface)
+            .border_1()
+            .border_color(palette.border)
+            .flex()
+            .items_center()
+            .justify_center()
             .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .truncate()
-                    .text_size(px(13.0))
-                    .text_color(palette.text_secondary)
-                    .align_start_for(dir)
-                    .child(d.unread.replace("{count}", &unread.to_string())),
-            )
-            .child(
-                button(
-                    "mobile.sheet.notifications.read_all",
-                    d.mark_all_read,
-                    ButtonKind::Secondary,
-                    inbox.busy || (unread == 0 && !inbox.may_have_more_unread()),
-                    accepts_input,
-                    palette,
-                    a11y_bounds,
-                    cx,
+                svg()
+                    .data(icons::MORE_HORIZONTAL.svg.as_bytes())
+                    .size(px(18.0))
+                    .text_color(palette.icon_primary),
+            );
+        body = body.child(row_dir(dir).w_full().justify_end().child(tappable(
+            more_btn,
+            format!("{ROOT}.more"),
+            accepts_input && !inbox.busy,
+            a11y_bounds,
+            cx,
+        )));
+        if inbox.menu_open {
+            let delete_all_row = row_dir(dir)
+                .w_full()
+                .h(px(44.0))
+                .px(px(14.0))
+                .gap(px(10.0))
+                .child(
+                    svg()
+                        .data(icons::DELETE.svg.as_bytes())
+                        .size(px(18.0))
+                        .flex_shrink(0.0)
+                        .text_color(palette.danger),
                 )
-                .w(px(150.0))
-                .h(px(36.0)),
-            ),
-    );
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_size(px(14.0))
+                        .font_weight(ui::FontWeight::MEDIUM)
+                        .text_color(palette.danger)
+                        .align_start_for(dir)
+                        .child(d.delete_all_notifications),
+                );
+            body = body.child(card(palette).child(tappable(
+                delete_all_row,
+                format!("{ROOT}.read_all"),
+                accepts_input && !inbox.busy,
+                a11y_bounds,
+                cx,
+            )));
+        }
+    }
     if let Some(message) = &inbox.message {
         body = body.child(message_line(
             "mobile.sheet.notifications.message",
@@ -79,13 +112,14 @@ pub(super) fn render_notifications_content(
             a11y_bounds,
         ));
     }
-    if inbox.entries.is_empty() {
+    if unread_entries.is_empty() {
         let text = empty_inbox_message(inbox, strings);
         body = body.child(div().w_full().py(px(16.0)).child(note(text, palette, dir)));
     } else {
         let mut list = card(palette);
-        for (idx, entry) in inbox.entries.iter().enumerate() {
+        for (display_idx, (idx, entry)) in unread_entries.into_iter().enumerate() {
             list = list.child(row(
+                display_idx,
                 idx,
                 entry,
                 accepts_input && !inbox.busy,
@@ -191,6 +225,7 @@ fn subject(entry: &Notification) -> Option<&str> {
 
 #[allow(clippy::too_many_arguments)]
 fn row(
+    display_idx: usize,
     idx: usize,
     entry: &Notification,
     accepts_input: bool,
@@ -206,11 +241,7 @@ fn row(
             .w_full()
             .truncate()
             .text_size(px(14.0))
-            .font_weight(if entry.read {
-                ui::FontWeight::NORMAL
-            } else {
-                ui::FontWeight::SEMIBOLD
-            })
+            .font_weight(ui::FontWeight::SEMIBOLD)
             .text_color(palette.text_primary)
             .align_start_for(dir)
             .child(d.kind_title(&entry.kind)),
@@ -234,58 +265,44 @@ fn row(
             .align_start_for(dir)
             .child(format_utc_ms(entry.created_at_ms)),
     );
-    let dot = div()
-        .w(px(8.0))
-        .h(px(8.0))
-        .mt(px(6.0))
+    let delete_btn = div()
+        .size(px(36.0))
         .flex_shrink(0.0)
-        .rounded(px(4.0))
-        .bg(if entry.read {
-            ui::transparent_black()
-        } else {
-            palette.accent
-        });
-    let open = row_dir(dir)
-        .flex_1()
-        .min_w(px(0.0))
-        .items_start()
-        .gap(px(10.0))
-        .child(dot)
-        .child(text);
+        .rounded(px(8.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            svg()
+                .data(icons::DELETE.svg.as_bytes())
+                .size(px(18.0))
+                .text_color(palette.text_secondary),
+        );
     let mut line = row_dir(dir)
         .w_full()
         .min_h(px(64.0))
         .px(px(12.0))
         .py(px(10.0))
         .gap(px(8.0))
+        .child(
+            tappable(
+                text,
+                format!("{ROOT}.entry.{idx}"),
+                accepts_input,
+                a11y_bounds,
+                cx,
+            )
+            .flex_1()
+            .min_w(px(0.0)),
+        )
         .child(tappable(
-            open,
-            format!("{ROOT}.entry.{idx}"),
-            accepts_input,
-            a11y_bounds,
-            cx,
-        ));
-    if !entry.read {
-        let read = div()
-            .h(px(32.0))
-            .px(px(10.0))
-            .flex_shrink(0.0)
-            .rounded(px(8.0))
-            .bg(palette.bg_pill)
-            .flex()
-            .items_center()
-            .text_size(px(12.0))
-            .text_color(palette.text_secondary)
-            .child(d.mark_read);
-        line = line.child(tappable(
-            read,
+            delete_btn,
             format!("{ROOT}.read.{idx}"),
             accepts_input,
             a11y_bounds,
             cx,
         ));
-    }
-    if idx > 0 {
+    if display_idx > 0 {
         line = line.border_t(px(1.0)).border_color(palette.border);
     }
     line

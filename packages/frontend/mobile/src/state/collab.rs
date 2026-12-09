@@ -353,6 +353,7 @@ pub struct SharePanel {
     pub doc_id: String,
     pub scope: AccountScope,
     pub share: Option<DocShareState>,
+    pub access_menu_open: bool,
     pub message: Option<CollabMessage>,
 }
 
@@ -545,6 +546,7 @@ impl MobileAppState {
             doc_id: doc_id.to_string(),
             scope,
             share: None,
+            access_menu_open: false,
             message: None,
         });
         self.open_sheet_from(MobileSheet::Share, trigger, now_ms);
