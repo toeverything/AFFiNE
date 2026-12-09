@@ -672,7 +672,12 @@ pub fn handle_authoring_hit(
         DatabaseAuthoringHitKind::CreateView { mode } => {
             super::row_ops::handle_add_view(page, flow_state, block_id, data, mode, now_ms)
         }
+        DatabaseAuthoringHitKind::RowMenuMoveToGroup { .. } => Ok(AuthoringActionResult {
+            handled: false,
+            doc_mutated: false,
+        }),
         DatabaseAuthoringHitKind::OpenRowMenu { .. }
+        | DatabaseAuthoringHitKind::RowMenuOpenMoveTo
         | DatabaseAuthoringHitKind::RowMenuInsertAbove { .. }
         | DatabaseAuthoringHitKind::RowMenuInsertBelow { .. }
         | DatabaseAuthoringHitKind::RowMenuDuplicate { .. }

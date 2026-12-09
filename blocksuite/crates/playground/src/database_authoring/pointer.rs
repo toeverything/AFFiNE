@@ -364,6 +364,37 @@ impl PlaygroundView {
             return true;
         }
 
+        if let DatabaseAuthoringHitKind::RowMenuMoveToGroup {
+            row_id,
+            origin_bucket_key,
+            target_bucket_key,
+            before_row_id,
+        } = &hit.kind
+        {
+            self.flow
+                .database_state
+                .authoring_mut(&block_id)
+                .dismiss_popovers();
+            if !self.is_database_write_readonly() {
+                let now_ms = self.now_ms(cx) as u64;
+                let (before_sv, mutated) = self.commit_grouped_database_row_move(
+                    &block_id,
+                    row_id,
+                    origin_bucket_key,
+                    target_bucket_key,
+                    before_row_id.as_deref(),
+                    now_ms,
+                );
+                if mutated {
+                    self.sync_after_database_mutation(before_sv, cx);
+                }
+            }
+            self.clear_database_hover(cx);
+            self.editor_focus.focus(window, cx);
+            cx.notify();
+            return true;
+        }
+
         let snap = self.snapshot.clone();
         let Some(db_data) = snap
             .as_deref()

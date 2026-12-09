@@ -7,8 +7,7 @@ mod link_fields;
 
 use blocksuite_playground_doc::read::TextAlign as BlockAlign;
 use ui::{
-    AnyElement, ClickEvent, Context, FontWeight, MouseButton, MouseMoveEvent, Window, div,
-    prelude::*, px,
+    AnyElement, ClickEvent, Context, MouseButton, MouseMoveEvent, Window, div, prelude::*, px,
 };
 
 use crate::{block_flow::FlowRect, theme::Palette};
@@ -123,8 +122,7 @@ impl Overlays {
         let chrome_px = if wide { TOOLBAR_CHROME_PX } else { 4.0_f32 };
         let sep_w = TOOLBAR_SEP_SLOT;
 
-        let inline_count =
-            if wide && !cell_text { 7usize } else { 6usize } + usize::from(comment_enabled);
+        let inline_count = if wide && !cell_text { 7usize } else { 6usize };
         let mut group_count = 0usize;
         let mut items_total = 0.0_f32;
         let mut add_group = |w: f32| {
@@ -146,6 +144,9 @@ impl Overlays {
         if show_convert {
             let conv_count = if can_create_table { 2usize } else { 1usize };
             add_group(conv_count as f32 * btn + (conv_count - 1) as f32 * inner_gap);
+        }
+        if comment_enabled {
+            add_group(btn);
         }
         if show_more {
             add_group(btn);
@@ -357,7 +358,7 @@ impl Overlays {
                         FormatAction::Align,
                         align_active,
                         cursor_x,
-                        align_glyph(align.unwrap_or(BlockAlign::Left), align_ink)
+                        text_align_icon(align.unwrap_or(BlockAlign::Left), align_ink)
                             .into_any_element(),
                         cx,
                     )];
@@ -370,9 +371,9 @@ impl Overlays {
                         FormatAction::Bold,
                         FormatAction::Italic,
                         FormatAction::Underline,
+                        FormatAction::InlineEquation,
                         FormatAction::Strike,
                         FormatAction::Code,
-                        FormatAction::InlineEquation,
                         FormatAction::Link,
                     ]
                 } else {
@@ -394,12 +395,10 @@ impl Overlays {
                     };
                     let ink = if active { palette.brand } else { palette.icon };
                     let glyph = match action {
-                        FormatAction::InlineEquation => div()
-                            .text_size(px(10.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ink)
-                            .child("TeX")
-                            .into_any_element(),
+                        FormatAction::InlineEquation => {
+                            icon(ui_tokens::icons::TEX.name, TOOLBAR_CHROME_ICON, ink)
+                                .into_any_element()
+                        }
                         _ => icon(
                             action.icon().unwrap_or("BoldIcon"),
                             TOOLBAR_CHROME_ICON,
@@ -417,22 +416,6 @@ impl Overlays {
                         interactive,
                         glyph,
                         OverlayEvent::Format(action),
-                        palette,
-                        cx,
-                    ));
-                }
-                if comment_enabled {
-                    let bx = cursor_x + inline_actions.len() as f32 * (btn + inner_gap);
-                    inline_row = inline_row.child(toolbar_icon_button(
-                        "comment",
-                        ui::snap_id!("overlay.format_toolbar.comment"),
-                        "overlay.format_toolbar",
-                        "Comment",
-                        FlowRect::new(bx, btn_y, btn, btn),
-                        false,
-                        interactive,
-                        icon("CommentIcon", TOOLBAR_CHROME_ICON, palette.icon).into_any_element(),
-                        OverlayEvent::CreateComment,
                         palette,
                         cx,
                     ));
@@ -501,6 +484,23 @@ impl Overlays {
                 ));
                 cursor_x += btn + group_gap + sep_w + group_gap;
                 groups.push(g_conv);
+            }
+
+            if comment_enabled {
+                groups.push(vec![toolbar_icon_button(
+                    "comment",
+                    ui::snap_id!("overlay.format_toolbar.comment"),
+                    "overlay.format_toolbar",
+                    "Comment",
+                    FlowRect::new(cursor_x, btn_y, btn, btn),
+                    false,
+                    interactive,
+                    icon("CommentIcon", TOOLBAR_CHROME_ICON, palette.icon).into_any_element(),
+                    OverlayEvent::CreateComment,
+                    palette,
+                    cx,
+                )]);
+                cursor_x += btn + group_gap + sep_w + group_gap;
             }
 
             if show_more {

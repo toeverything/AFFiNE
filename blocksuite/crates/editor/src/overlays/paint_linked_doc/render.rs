@@ -429,32 +429,33 @@ pub(super) fn render_linked_doc<V: OverlayHost>(
                                 .snapshot_text(text.as_str());
                         }
                         list = list.child(
-                            row.child(icon("PageIcon", 16.0, palette.brand)).child(
-                                div()
-                                    .w(px(title_width))
-                                    .overflow_hidden()
-                                    .flex()
-                                    .flex_col()
-                                    .justify_center()
-                                    .child(
-                                        div()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_size(px(TYPOGRAPHY.font_sm_px))
-                                            .line_height(px(18.0))
-                                            .text_color(palette.text_primary)
-                                            .child(item.label),
-                                    )
-                                    .child(
-                                        div()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_size(px(TYPOGRAPHY.font_xs_px))
-                                            .line_height(px(15.0))
-                                            .text_color(palette.text_secondary)
-                                            .child(item.date_title),
-                                    ),
-                            ),
+                            row.child(icon(ui_tokens::icons::TODAY.name, 16.0, palette.icon))
+                                .child(
+                                    div()
+                                        .w(px(title_width))
+                                        .overflow_hidden()
+                                        .flex()
+                                        .flex_col()
+                                        .justify_center()
+                                        .child(
+                                            div()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_size(px(TYPOGRAPHY.font_sm_px))
+                                                .line_height(px(18.0))
+                                                .text_color(palette.text_primary)
+                                                .child(item.label),
+                                        )
+                                        .child(
+                                            div()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_size(px(TYPOGRAPHY.font_xs_px))
+                                                .line_height(px(15.0))
+                                                .text_color(palette.text_secondary)
+                                                .child(item.date_title),
+                                        ),
+                                ),
                         );
                     }
                     LinkedDocRowKind::CreatePage => {
@@ -474,7 +475,12 @@ pub(super) fn render_linked_doc<V: OverlayHost>(
                                 .snapshot_text(create_label.as_str());
                         }
                         list = list.child(
-                            row.child(icon("PlusIcon", 16.0, palette.icon)).child(
+                            row.child(icon(
+                                ui_tokens::icons::NEW_XXX_PAGE.name,
+                                16.0,
+                                palette.icon,
+                            ))
+                            .child(
                                 div()
                                     .w(px(title_width))
                                     .overflow_hidden()
@@ -500,7 +506,12 @@ pub(super) fn render_linked_doc<V: OverlayHost>(
                                 .snapshot_text(create_label.as_str());
                         }
                         list = list.child(
-                            row.child(icon("EdgelessIcon", 16.0, palette.icon)).child(
+                            row.child(icon(
+                                ui_tokens::icons::NEW_XXX_EDGELESS.name,
+                                16.0,
+                                palette.icon,
+                            ))
+                            .child(
                                 div()
                                     .w(px(title_width))
                                     .overflow_hidden()

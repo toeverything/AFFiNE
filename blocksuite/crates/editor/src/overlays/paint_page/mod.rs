@@ -3,7 +3,6 @@ mod geometry;
 mod handle;
 mod media_controls;
 
-pub(crate) use geometry::align_glyph;
 pub use geometry::{
     SelectionGeometryWork, TextSelectionStyle, block_selection_visual_rects, block_text,
     block_text_spans, bounding_rect, find_parent, selection_geometry_work, text_selection_rects,

@@ -488,10 +488,12 @@ impl PlaygroundView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let Some((_, overlay)) = self.database_popover_overlay(layout, window) else {
+        let Some((block_id, overlay)) = self.database_popover_overlay(layout, window) else {
             return Vec::new();
         };
         let bounds = overlay.bounds;
+        let submenu_bounds = overlay.submenu_bounds;
+        let move_to_scroll_limit = overlay.move_to_scroll_limit;
         let prims = overlay.prims;
         let palette = self.theme.palette();
         let (dx, dy) = self.view_window_offset();
@@ -533,6 +535,7 @@ impl PlaygroundView {
             .flatten()
             .enumerate()
         {
+            let scroll_block = block_id.clone();
             let mut shield = div()
                 .absolute()
                 .left(px(rect.x - dx))
@@ -559,8 +562,13 @@ impl PlaygroundView {
                         }
                     }),
                 )
-                .on_scroll(cx.listener(|this, event: &ui::ScrollEvent, w, cx| {
-                    this.try_scroll_database_popover(event, w, cx);
+                .on_scroll(cx.listener(move |this, event: &ui::ScrollEvent, w, cx| {
+                    if idx == 1 && move_to_scroll_limit > 0.0 {
+                        let (_, dy) = blocksuite_editor::scroll::wheel_delta(event, rect.h);
+                        this.scroll_card_move_submenu(&scroll_block, dy, move_to_scroll_limit, cx);
+                    } else {
+                        this.try_scroll_database_popover(event, w, cx);
+                    }
                     this.refresh_database_hover(w, cx);
                     cx.stop_propagation();
                 }));
@@ -582,6 +590,7 @@ impl PlaygroundView {
                     for (prim_idx, prim) in prims.iter().enumerate() {
                         if prim_idx == 1
                             && let Some(hr) = hovered_item_rect
+                            && !submenu_bounds.is_some_and(|r| r.contains(hr.x, hr.y))
                         {
                             window.paint_quad(
                                 fill(hr.bounds(origin), hover_fill_color).corner_radii(px(4.0)),
@@ -611,6 +620,15 @@ impl PlaygroundView {
                                     ));
                                 } else if let Some(bg) = bg {
                                     window.paint_quad(fill(b, *bg).corner_radii(px(*radius)));
+                                }
+                                if Some(*rect) == submenu_bounds
+                                    && let Some(hr) = hovered_item_rect
+                                    && rect.contains(hr.x, hr.y)
+                                {
+                                    window.paint_quad(
+                                        fill(hr.bounds(origin), hover_fill_color)
+                                            .corner_radii(px(4.0)),
+                                    );
                                 }
                             }
                             DatabasePrim::Text { x, y, layout, clip } => {

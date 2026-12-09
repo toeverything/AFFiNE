@@ -1,7 +1,7 @@
 //! Pure geometry, hit-testing, and block-tree helpers for Page-layer overlays.
 
-use blocksuite_playground_doc::read::{BlockContent, BlockNode, RichText, TextAlign as BlockAlign};
-use ui::{App, Context, Div, Hsla, Window, canvas, div, point, prelude::*, px, size};
+use blocksuite_playground_doc::read::{BlockContent, BlockNode, RichText};
+use ui::{App, Context, Div, Hsla, Window, canvas, div, prelude::*, px};
 
 use crate::{
     block_flow::{FlowBlock, FlowKind, FlowLayout, FlowRect},
@@ -140,36 +140,6 @@ pub(crate) fn icon_rotated(
     .flex_none()
     .w(px(side))
     .h(px(side))
-}
-
-/// Text alignment glyph: four bars, the short ones on the side the text aligns to.
-pub(crate) fn align_glyph(align: BlockAlign, color: Hsla) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            const LONG: f32 = 14.0;
-            const SHORT: f32 = 8.0;
-            for (index, width) in [LONG, SHORT, LONG, SHORT].into_iter().enumerate() {
-                let x = 3.0
-                    + match align {
-                        BlockAlign::Left => 0.0,
-                        BlockAlign::Center => (LONG - width) / 2.0,
-                        BlockAlign::Right => LONG - width,
-                    };
-                let bar = ui::Bounds::new(
-                    point(
-                        bounds.origin.x + px(x),
-                        bounds.origin.y + px(3.5 + index as f32 * 4.0),
-                    ),
-                    size(px(width), px(1.5)),
-                );
-                window.paint_quad(ui::fill(bar, color).corner_radii(px(0.75)));
-            }
-        },
-    )
-    .flex_none()
-    .w(px(20.0))
-    .h(px(20.0))
 }
 
 /// A listener that turns an input event into an [`OverlayEvent`] for the view.

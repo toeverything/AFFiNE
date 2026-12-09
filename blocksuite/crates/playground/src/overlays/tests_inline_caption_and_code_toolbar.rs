@@ -373,16 +373,27 @@ fn code_toolbar_hover_only_more_menu_leave_delay_and_tablet_mobile_defaults() {
     session.click(&hovered, &format!("page.block.{code_id}.more"));
     session.platform.advance_clock(Duration::from_millis(160));
     let more_open = session.frame();
-    for id in [
-        "overlay.code_more_menu",
-        "overlay.code_more_menu.wrap",
-        "overlay.code_more_menu.line_number",
-        "overlay.code_more_menu.duplicate",
-        "overlay.code_more_menu.delete",
-    ] {
-        assert!(more_open.elements.contains_key(id), "missing {id}");
+    for id in ["", ".duplicate", ".delete"] {
+        assert!(
+            more_open
+                .elements
+                .contains_key(&format!("overlay.code_more_menu{id}"))
+        );
     }
-
+    let toggle_labels = |frame: &ui::FrameSnapshot| {
+        ["wrap", "line_number"].map(|id| {
+            element(frame, &format!("overlay.code_more_menu.{id}"))
+                .text
+                .clone()
+        })
+    };
+    assert_eq!(
+        toggle_labels(&more_open),
+        [
+            Some("Cancel wrap".into()),
+            Some("Cancel line number".into())
+        ]
+    );
     session.overlay(OverlayEvent::CodeMoreAction {
         block_id: code_id.into(),
         action: CodeMoreActionKind::Wrap,
@@ -400,14 +411,13 @@ fn code_toolbar_hover_only_more_menu_leave_delay_and_tablet_mobile_defaults() {
         let ln = n.props.get("prop:lineNumber").and_then(|v| v.as_bool());
         (wrap, ln)
     });
-    assert!(
-        !wrapped,
-        "Wrap action in More menu must toggle prop:wrap from true -> false"
-    );
+    assert_eq!((wrapped, line_num), (false, Some(false)));
+    session.overlay(OverlayEvent::CloseCodeMoreMenu);
+    let toolbar = session.frame();
+    session.click(&toolbar, &format!("page.block.{code_id}.more"));
     assert_eq!(
-        line_num,
-        Some(false),
-        "Line number action in More menu must toggle desktop default true -> false"
+        toggle_labels(&session.frame()),
+        [Some("Wrap".into()), Some("Line number".into())]
     );
 
     // Close More menu, move pointer off code block, verify 250ms leave delay + 100ms fade.

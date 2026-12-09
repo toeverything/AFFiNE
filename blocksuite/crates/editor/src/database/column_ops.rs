@@ -375,7 +375,7 @@ fn column_menu_rows(
         ));
         rows.push((
             "Delete",
-            "Delete column",
+            "Delete",
             DatabaseAuthoringHitKind::ColumnMenuDelete {
                 column_id: menu.column_id.clone(),
             },
@@ -525,6 +525,10 @@ pub(super) fn render_column_menu_at(
             "Delete" => IconPaint::from_def(&ui_tokens::icons::DELETE),
             _ => IconPaint::from_def(&ui_tokens::icons::SQUARE),
         };
+        let pointer = ctx.window.mouse_position();
+        let is_danger = is_danger
+            && !ctx.form_factor.is_touch_form_factor()
+            && row_rect.contains(pointer.x.into(), pointer.y.into());
         let ink = if is_danger {
             ctx.theme
                 .css_var("--affine-v2-status-error")

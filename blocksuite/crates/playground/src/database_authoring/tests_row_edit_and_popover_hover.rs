@@ -566,7 +566,9 @@ fn row_menu_and_lane_menu_anchors_follow_kanban_non_first_column_and_table_row()
                 auth.dismiss_popovers();
                 auth.row_menu = Some(blocksuite_editor::database::RowMenuState {
                     row_id: second_lane_card_row.clone(),
-                    is_kanban: true,
+                    origin_bucket_key: Some(second_lane_key.clone()),
+                    move_to_open: false,
+                    move_to_scroll_y: 0,
                 });
                 cx.notify();
             })

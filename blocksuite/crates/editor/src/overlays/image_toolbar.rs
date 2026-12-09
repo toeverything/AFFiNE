@@ -14,8 +14,8 @@ use super::{
     OverlayScene, Overlays, POPOVER_BORDER, POPOVER_EDGE_MARGIN, Placement, TOOLBAR_CHROME_BORDER,
     TOOLBAR_CHROME_BTN, TOOLBAR_CHROME_BTN_RADIUS, TOOLBAR_MENU_ICON, TOOLBAR_MENU_MIN_W,
     TOOLBAR_MENU_PADDING, TOOLBAR_MENU_ROW_H, TOOLBAR_PADDING, TOOLBAR_RADIUS, ToolbarTooltip,
-    align_glyph, block_copy_rows, chrome_icon, chrome_panel_bg, dismiss_submenu_outside, emit,
-    icon, menu_horizontal_separator, place, place_popover, toolbar_dropdown_panel,
+    block_copy_rows, chrome_icon, chrome_panel_bg, dismiss_submenu_outside, emit, icon,
+    menu_horizontal_separator, place, place_popover, text_align_icon, toolbar_dropdown_panel,
     toolbar_menu_row,
 };
 
@@ -303,8 +303,11 @@ impl Overlays {
                             id_suffix,
                             active,
                             ImageToolbarAction::Align(align),
-                            align_glyph(align, if active { palette.brand } else { palette.icon })
-                                .into_any_element(),
+                            text_align_icon(
+                                align,
+                                if active { palette.brand } else { palette.icon },
+                            )
+                            .into_any_element(),
                             cx,
                         ),
                     ));
@@ -550,7 +553,7 @@ impl Overlays {
                         block_id: block_id_owned.clone(),
                         action: ImageToolbarAction::Align(align),
                     },
-                    align_glyph(align, if active { palette.brand } else { palette.icon })
+                    text_align_icon(align, if active { palette.brand } else { palette.icon })
                         .into_any_element(),
                     cx,
                 ));

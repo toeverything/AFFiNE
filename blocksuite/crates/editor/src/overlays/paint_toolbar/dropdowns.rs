@@ -126,7 +126,7 @@ pub(super) fn render_align_dropdown<V: OverlayHost>(
             ui::snap_id!("overlay.format_toolbar.{id}"),
             "overlay.format_toolbar.align_menu",
             label,
-            align_glyph(align, palette.icon).into_any_element(),
+            text_align_icon(align, palette.icon).into_any_element(),
             selected,
             MenuActionVariant::Normal,
             interactive,
@@ -384,7 +384,7 @@ pub(super) fn render_more_dropdown<V: OverlayHost>(
         (
             "copy_markdown",
             "Copy as Markdown",
-            "CopyIcon",
+            ui_tokens::icons::EXPORT_TO_MARKDOWN.name,
             FormatMoreAction::CopyMarkdown,
         ),
         (

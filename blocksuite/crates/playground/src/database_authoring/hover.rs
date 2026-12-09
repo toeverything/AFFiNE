@@ -281,6 +281,7 @@ impl PlaygroundView {
             let (target, cursor) = match target {
                 PopoverTarget::Item(index) => {
                     let hit = &overlay.hits[index];
+                    self.update_card_move_submenu(&pop_block, &hit.kind, cx);
                     (
                         DatabaseHoverTargetKind::PopoverItem {
                             index,

@@ -29,7 +29,7 @@ fn next_stroke_style(current: StrokeStyle) -> StrokeStyle {
 fn shape_preset_icon(preset: ShapePreset) -> &'static str {
     match preset {
         ShapePreset::Rect => "SquareIcon",
-        ShapePreset::Ellipse => "ShapeIcon",
+        ShapePreset::Ellipse => ui_tokens::icons::ELLIPSE.name,
         ShapePreset::Diamond => "DiamondIcon",
         ShapePreset::Triangle => "TriangleIcon",
         ShapePreset::RoundedRect => "RoundedRectangleIcon",

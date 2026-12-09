@@ -149,7 +149,14 @@ pub enum DatabaseAuthoringHitKind {
     },
     OpenRowMenu {
         row_id: String,
-        is_kanban: bool,
+        origin_bucket_key: Option<String>,
+    },
+    RowMenuOpenMoveTo,
+    RowMenuMoveToGroup {
+        row_id: String,
+        origin_bucket_key: String,
+        target_bucket_key: String,
+        before_row_id: Option<String>,
     },
     RowMenuInsertAbove {
         row_id: String,

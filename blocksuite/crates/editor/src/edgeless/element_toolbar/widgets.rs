@@ -11,7 +11,7 @@ use crate::{
     overlays::{
         TOOLBAR_CHROME_BTN, TOOLBAR_CHROME_BTN_RADIUS, TOOLBAR_CHROME_GAP, TOOLBAR_CHROME_HEIGHT,
         TOOLBAR_CHROME_ICON, TOOLBAR_CHROME_PX, TOOLBAR_CHROME_RADIUS, TOOLBAR_SEP_SLOT,
-        align_glyph, chrome_border_color,
+        chrome_border_color, text_align_icon,
     },
     theme::{IconPaint, Palette, PlaygroundTheme, TYPOGRAPHY},
 };
@@ -537,7 +537,7 @@ pub(super) fn align_action_btn<V: EdgelessElementToolbarHost>(
         show_tooltips,
         palette,
         EdgelessElementAction::ToggleSubMenu(super::ElementSubMenu::TextAlign),
-        align_glyph(align, icon_color),
+        text_align_icon(align, icon_color),
         cx,
     )
 }

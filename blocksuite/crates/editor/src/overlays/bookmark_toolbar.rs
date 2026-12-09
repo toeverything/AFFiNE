@@ -140,7 +140,7 @@ impl Overlays {
         let max_w = (vp.w - 2.0 * POPOVER_EDGE_MARGIN).max(200.0);
         let link_group_w = 2.0 * TOOLBAR_CHROME_BTN + TOOLBAR_CHROME_GAP;
         let link_group_slot = link_group_w + TOOLBAR_SEP_SLOT + 2.0 * TOOLBAR_CHROME_GAP;
-        let desktop_raw = link_group_slot + if can_embed { 474.0_f32 } else { 426.0_f32 };
+        let desktop_raw = link_group_slot + if can_embed { 430.0_f32 } else { 382.0_f32 };
         let hover_bg = palette.hover;
 
         if touch || max_w < desktop_raw {
@@ -157,7 +157,7 @@ impl Overlays {
         }
 
         // Desktop `ToolbarChrome`:
-        // [hostname preview] │ Copy link, Edit │ Card view ▾ │ Style ▾ │ Caption │ ⋮ More
+        // [hostname preview] │ Copy link, Edit │ Card view ▾ │ Card style │ Caption │ ⋮ More
         let block_id_owned = block_id.to_string();
         let host = hostname_preview(url);
         let btn = TOOLBAR_CHROME_BTN;
@@ -165,7 +165,7 @@ impl Overlays {
         let sep_w = TOOLBAR_SEP_SLOT;
         let preview_w = (host.chars().count() as f32 * 6.8 + 16.0).clamp(60.0, 140.0);
         let view_w = 88.0_f32;
-        let style_w = 68.0_f32;
+        let style_w = btn;
 
         let view_open = matches!(
             &self.block_submenu,
@@ -303,43 +303,30 @@ impl Overlays {
             .into_any_element();
         cursor_x += view_w + group_gap + sep_w + group_gap;
 
-        let style_ink = if style_open {
-            palette.brand
-        } else {
-            palette.text_primary
-        };
-        let toggle_style = OverlayEvent::ToggleBlockSubmenu(BlockToolbarSubmenu::BookmarkStyle(
-            block_id_owned.clone(),
-        ));
-        let style_btn = div()
-            .id("bm-tb-style")
-            .relative()
-            .child(self.toolbar_bounds.measure("bm-tb-style", style_open))
-            .flex_none()
-            .w(px(style_w))
-            .h(px(btn))
-            .px(px(6.0))
-            .rounded(px(TOOLBAR_CHROME_BTN_RADIUS))
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(4.0))
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
-            .text_size(px(TYPOGRAPHY.font_xs_px))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(style_ink)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(emit(cx, move |_: &ClickEvent| toggle_style.clone()))
-            .snapshot(
-                "overlay.bookmark_toolbar.style",
-                Some("overlay.bookmark_toolbar"),
-            )
-            .snapshot_focused(style_open)
-            .snapshot_text("Style")
-            .child("Style")
-            .child(chrome_icon(ChromeIcon::ChevronDown, 12.0, style_ink))
-            .into_any_element();
+        let style_button = self.toolbar_bounds.button(
+            "bm-tb-style",
+            style_open,
+            toolbar_icon_button(
+                "bm-tb-style",
+                ui::snap_id!("overlay.bookmark_toolbar.style"),
+                "overlay.bookmark_toolbar",
+                "Card style",
+                FlowRect::new(cursor_x, btn_y, btn, btn),
+                style_open,
+                true,
+                icon(
+                    ui_tokens::icons::PALETTE.name,
+                    TOOLBAR_CHROME_ICON,
+                    palette.icon,
+                )
+                .into_any_element(),
+                OverlayEvent::ToggleBlockSubmenu(BlockToolbarSubmenu::BookmarkStyle(
+                    block_id_owned.clone(),
+                )),
+                palette,
+                cx,
+            ),
+        );
         cursor_x += style_w + group_gap + sep_w + group_gap;
 
         let cap_btn = toolbar_icon_button(
@@ -402,7 +389,7 @@ impl Overlays {
                 vec![preview_chip],
                 link_group,
                 vec![view_btn],
-                vec![style_btn],
+                vec![style_button],
                 vec![cap_btn],
                 vec![more_btn],
             ],
@@ -478,56 +465,46 @@ impl Overlays {
             }
             out.push(dismiss_submenu_outside(panel, rect, cx).into_any_element());
         } else if style_open {
-            let rows = [
-                (
-                    "horizontal",
-                    "Large horizontal style",
-                    BookmarkCardStyle::Horizontal,
-                ),
-                ("list", "Small horizontal style", BookmarkCardStyle::List),
-            ];
-            let menu_h = (2.0 * (TOOLBAR_MENU_PADDING + TOOLBAR_CHROME_BORDER)
-                + rows.len() as f32 * TOOLBAR_MENU_ROW_H)
-                .round();
-            let menu_placed = place_popover(
+            let size = CARD_STYLE_MENU_SIZE;
+            let menu_rect = place_popover(
                 self.toolbar_bounds.anchor(
                     "bookmark",
                     "bm-tb-style",
                     rect,
-                    TOOLBAR_MENU_MIN_W,
+                    size.0,
                     scene.direction,
                 ),
-                (TOOLBAR_MENU_MIN_W, menu_h),
+                size,
                 vp,
                 Placement::BelowStart,
                 4.0,
                 POPOVER_EDGE_MARGIN,
-            );
-            self.bookmark_submenu_rect = Some(menu_placed.rect);
-            let mut panel = toolbar_dropdown_panel(
+            )
+            .rect;
+            self.bookmark_submenu_rect = Some(menu_rect);
+            let panel = toolbar_dropdown_panel(
                 "bm-style-menu",
-                menu_placed.rect,
+                menu_rect,
                 1.0,
                 true,
                 ui::snap_id!("overlay.bookmark_toolbar.style_menu"),
                 "overlay.bookmark_toolbar",
                 palette,
-            );
-            for (suffix, label, style) in rows {
-                panel = panel.child(choice_row(
-                    format!("bm-style-{suffix}"),
-                    ui::snap_id!("overlay.bookmark_toolbar.style.{suffix}"),
-                    "overlay.bookmark_toolbar.style_menu",
-                    label,
-                    current_style == style,
-                    OverlayEvent::BookmarkToolbarAction {
-                        block_id: block_id_owned.clone(),
-                        action: BookmarkToolbarAction::SetStyle(style),
-                    },
-                    palette,
-                    cx,
-                ));
-            }
+            )
+            .child(card_style_options(
+                "overlay.bookmark_toolbar.style_menu",
+                [
+                    ui::snap_id!("overlay.bookmark_toolbar.style.horizontal"),
+                    ui::snap_id!("overlay.bookmark_toolbar.style.list"),
+                ],
+                current_style,
+                |style| OverlayEvent::BookmarkToolbarAction {
+                    block_id: block_id_owned.clone(),
+                    action: BookmarkToolbarAction::SetStyle(style),
+                },
+                palette,
+                cx,
+            ));
             out.push(dismiss_submenu_outside(panel, rect, cx).into_any_element());
         } else if more_open {
             let rows = block_copy_rows(scene);
@@ -606,4 +583,90 @@ impl Overlays {
         }
         out
     }
+}
+
+const CARD_STYLE_SIDE: f32 = 76.0;
+pub(super) const CARD_STYLE_MENU_SIZE: (f32, f32) = (
+    2.0 * CARD_STYLE_SIDE + 2.0 * TOOLBAR_MENU_PADDING + 2.0 * TOOLBAR_CHROME_BORDER,
+    CARD_STYLE_SIDE + 2.0 * TOOLBAR_MENU_PADDING + 2.0 * TOOLBAR_CHROME_BORDER,
+);
+
+pub(super) fn card_style_options<V: OverlayHost>(
+    parent: &'static str,
+    snapshots: [ui::SnapshotId; 2],
+    current_style: BookmarkCardStyle,
+    action: impl Fn(BookmarkCardStyle) -> OverlayEvent,
+    palette: &Palette,
+    cx: &mut Context<V>,
+) -> impl IntoElement {
+    use crate::theme::PlaygroundTheme;
+    use std::sync::{Arc, OnceLock};
+    use ui_tokens::icons;
+
+    static LIGHT_HORIZONTAL: OnceLock<Option<Arc<ui::RenderImage>>> = OnceLock::new();
+    static LIGHT_LIST: OnceLock<Option<Arc<ui::RenderImage>>> = OnceLock::new();
+    static DARK_HORIZONTAL: OnceLock<Option<Arc<ui::RenderImage>>> = OnceLock::new();
+    static DARK_LIST: OnceLock<Option<Arc<ui::RenderImage>>> = OnceLock::new();
+
+    let dark = palette.theme == PlaygroundTheme::Dark;
+    let (horizontal, list) = if dark {
+        (
+            (&DARK_HORIZONTAL, icons::EMBED_CARD_DARK_HORIZONTAL),
+            (&DARK_LIST, icons::EMBED_CARD_DARK_LIST),
+        )
+    } else {
+        (
+            (&LIGHT_HORIZONTAL, icons::EMBED_CARD_LIGHT_HORIZONTAL),
+            (&LIGHT_LIST, icons::EMBED_CARD_LIGHT_LIST),
+        )
+    };
+    let hover = palette.hover;
+    let mut row = div().flex().flex_none();
+    let choices = [
+        (
+            BookmarkCardStyle::Horizontal,
+            "Large horizontal style",
+            horizontal,
+            32.0,
+        ),
+        (
+            BookmarkCardStyle::List,
+            "Small horizontal style",
+            list,
+            14.0,
+        ),
+    ];
+    for ((style, label, (cache, svg), height), snapshot) in choices.into_iter().zip(snapshots) {
+        let image = cache.get_or_init(|| {
+            cx.svg_renderer()
+                .render_single_frame(svg.as_bytes(), 1.0)
+                .ok()
+        });
+        let selected = current_style == style;
+        let event = action(style);
+        row = row.child(
+            div()
+                .id(style.wire_value())
+                .flex_none()
+                .size(px(CARD_STYLE_SIDE))
+                .rounded(px(TOOLBAR_CHROME_BTN_RADIUS))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .when(selected, |el| el.border_1().border_color(palette.brand))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(emit(cx, move |_: &ClickEvent| event.clone()))
+                .snapshot(snapshot, Some(parent))
+                .snapshot_focused(selected)
+                .snapshot_text(label)
+                .children(
+                    image
+                        .iter()
+                        .map(|image| ui::img(image.clone()).w(px(70.0)).h(px(height))),
+                ),
+        );
+    }
+    row
 }

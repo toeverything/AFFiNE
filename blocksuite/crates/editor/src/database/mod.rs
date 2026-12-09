@@ -967,7 +967,9 @@ mod tests {
         add("row menu", &|s| {
             s.authoring.row_menu = Some(RowMenuState {
                 row_id: "r0".into(),
-                is_kanban: false,
+                origin_bucket_key: None,
+                move_to_open: false,
+                move_to_scroll_y: 0,
             })
         });
         add("lane menu", &|s| {

@@ -7,7 +7,7 @@ use blocksuite_playground_doc::read::{DatabaseCellValue, DatabaseData, DatabaseR
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineStyle},
-    theme::{FONT_SANS, TYPOGRAPHY},
+    theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
 
 use super::{
@@ -227,15 +227,11 @@ pub(super) fn render_search_panel_at(
         clear_w,
         clear_w,
     );
-    prims.push(ctx.single_line_clipped(
-        "×",
-        InlineStyle::new(FONT_SANS, TYPOGRAPHY.font_base_px, 400.0, ctx.palette.icon),
-        clear.x,
-        clear.y,
-        clear.w,
-        clear.h,
-        InlineAlign::Center,
-    ));
+    prims.push(DatabasePrim::Icon {
+        rect: FlowRect::new(clear.x + 4.0, clear.y + 4.0, 16.0, 16.0),
+        icon: IconPaint::from_def(&ui_tokens::icons::CLOSE),
+        color: ctx.palette.icon,
+    });
     hits.push(DatabaseAuthoringHit {
         rect: clear,
         kind: DatabaseAuthoringHitKind::View(DatabaseViewAction::ClearSearch),

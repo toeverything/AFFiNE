@@ -72,6 +72,9 @@ const CORE_ICONS = [
   ['COLLAPSE_TAB', 'CollapseTabIcon'],
   ['KEYBOARD', 'KeyboardIcon'],
   ['TEX', 'TeXIcon'],
+  ['NEW_XXX_PAGE', 'NewXxxPageIcon'],
+  ['NEW_XXX_EDGELESS', 'NewXxxEdgelessIcon'],
+  ['ELLIPSE', 'EllipseIcon'],
   ['MORE_HORIZONTAL', 'MoreHorizontalIcon'],
   ['INFORMATION', 'InformationIcon'],
   ['ACCOUNT', 'AccountIcon'],
@@ -1056,6 +1059,26 @@ function buildMonochromeIconSvg(viewBox, paths, compact) {
   return svg;
 }
 
+function generateCardStyleThumbnails() {
+  const source = fs.readFileSync(
+    path.resolve(__dirname, '../../../blocksuite/affine/components/src/icons/text.ts'),
+    'utf8'
+  );
+  return ['Light', 'Dark'].flatMap(theme =>
+    ['Horizontal', 'List'].map(style => {
+      const name = `EmbedCard${theme}${style}Icon`;
+      const template = source.split(`export const ${name} = html`)[1];
+      const svg = template?.match(/<svg\b[\s\S]*?<\/svg>/)?.[0];
+      if (!svg) throw new Error(`Missing card style thumbnail ${name}`);
+      const compact = svg
+        .replace(/\s+/g, ' ')
+        .replace(/> </g, '><')
+        .replace(/ (\/?>)/g, '$1');
+      return `pub const EMBED_CARD_${theme.toUpperCase()}_${style.toUpperCase()}: &str = ${rustStr(compact)};`;
+    })
+  ).join('\n');
+}
+
 function generateIconsRs(nodeModulesDir) {
   const iconsPkg = JSON.parse(
     fs.readFileSync(
@@ -1201,6 +1224,9 @@ pub struct IconDef {
 }
 
 ${constDefs}
+
+// Card style thumbnails from AFFiNE components/src/icons/text.ts.
+${generateCardStyleThumbnails()}
 
 pub const ALL_ICONS: &[IconDef] = &[
 ${tableEntries}

@@ -18,7 +18,11 @@ use crate::{
     theme::{Palette, TYPOGRAPHY},
 };
 
-use super::{link_popup::OpenTarget, *};
+use super::{
+    bookmark_toolbar::{CARD_STYLE_MENU_SIZE, card_style_options},
+    link_popup::OpenTarget,
+    *,
+};
 
 /// Actions offered by `overlay.embed_toolbar`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -220,7 +224,7 @@ impl Overlays {
             OpenTarget::Doc.button_width()
         };
         let view_w = 88.0_f32;
-        let style_w = if has_style { 68.0_f32 } else { 0.0 };
+        let style_w = if has_style { btn } else { 0.0 };
 
         let mut group_count = 0usize;
         let mut items_total = 0.0_f32;
@@ -495,45 +499,31 @@ impl Overlays {
         cursor_x += view_w + group_gap + sep_w + group_gap;
 
         if has_style {
-            let toggle_style_ev = OverlayEvent::ToggleBlockSubmenu(
-                BlockToolbarSubmenu::EmbedStyle(block_id_owned.clone()),
-            );
-            let style_ink = if style_open {
-                palette.brand
-            } else {
-                palette.text_primary
-            };
-            groups.push(vec![
-                div()
-                    .id("embed-tb-style")
-                    .relative()
-                    .child(self.toolbar_bounds.measure("embed-tb-style", style_open))
-                    .flex_none()
-                    .w(px(style_w))
-                    .h(px(btn))
-                    .px(px(6.0))
-                    .rounded(px(TOOLBAR_CHROME_BTN_RADIUS))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(4.0))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover))
-                    .text_size(px(TYPOGRAPHY.font_xs_px))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(style_ink)
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(emit(cx, move |_: &ClickEvent| toggle_style_ev.clone()))
-                    .snapshot(
-                        ui::snap_id!("overlay.embed_toolbar.style"),
-                        Some("overlay.embed_toolbar"),
+            let style_button = self.toolbar_bounds.button(
+                "embed-tb-style",
+                style_open,
+                toolbar_icon_button(
+                    "embed-tb-style",
+                    ui::snap_id!("overlay.embed_toolbar.style"),
+                    "overlay.embed_toolbar",
+                    "Card style",
+                    FlowRect::new(cursor_x, btn_y, btn, btn),
+                    style_open,
+                    true,
+                    icon(
+                        ui_tokens::icons::PALETTE.name,
+                        TOOLBAR_CHROME_ICON,
+                        palette.icon,
                     )
-                    .snapshot_focused(style_open)
-                    .snapshot_text("Style")
-                    .child("Style")
-                    .child(chrome_icon(ChromeIcon::ChevronDown, 12.0, style_ink))
                     .into_any_element(),
-            ]);
+                    OverlayEvent::ToggleBlockSubmenu(BlockToolbarSubmenu::EmbedStyle(
+                        block_id_owned.clone(),
+                    )),
+                    palette,
+                    cx,
+                ),
+            );
+            groups.push(vec![style_button]);
             cursor_x += style_w + group_gap + sep_w + group_gap;
         }
 
@@ -690,56 +680,46 @@ impl Overlays {
             }
             out.push(dismiss_submenu_outside(panel, rect, cx).into_any_element());
         } else if style_open {
-            let rows = [
-                (
-                    "horizontal",
-                    "Large horizontal style",
-                    BookmarkCardStyle::Horizontal,
-                ),
-                ("list", "Small horizontal style", BookmarkCardStyle::List),
-            ];
-            let menu_h = (2.0 * (TOOLBAR_MENU_PADDING + TOOLBAR_CHROME_BORDER)
-                + rows.len() as f32 * TOOLBAR_MENU_ROW_H)
-                .round();
-            let menu_placed = place_popover(
+            let size = CARD_STYLE_MENU_SIZE;
+            let menu_rect = place_popover(
                 self.toolbar_bounds.anchor(
                     "embed",
                     "embed-tb-style",
                     rect,
-                    TOOLBAR_MENU_MIN_W,
+                    size.0,
                     scene.direction,
                 ),
-                (TOOLBAR_MENU_MIN_W, menu_h),
+                size,
                 vp,
                 Placement::BelowStart,
                 4.0,
                 POPOVER_EDGE_MARGIN,
-            );
-            self.embed_submenu_rect = Some(menu_placed.rect);
-            let mut panel = toolbar_dropdown_panel(
+            )
+            .rect;
+            self.embed_submenu_rect = Some(menu_rect);
+            let panel = toolbar_dropdown_panel(
                 "embed-style-menu",
-                menu_placed.rect,
+                menu_rect,
                 1.0,
                 true,
                 ui::snap_id!("overlay.embed_toolbar.style_menu"),
                 "overlay.embed_toolbar",
                 palette,
-            );
-            for (suffix, label, style) in rows {
-                panel = panel.child(choice_row(
-                    format!("embed-style-{suffix}"),
-                    ui::snap_id!("overlay.embed_toolbar.style.{suffix}"),
-                    "overlay.embed_toolbar.style_menu",
-                    label,
-                    current_style == style,
-                    OverlayEvent::EmbedToolbarAction {
-                        block_id: block_id_owned.clone(),
-                        action: EmbedToolbarAction::SetStyle(style),
-                    },
-                    palette,
-                    cx,
-                ));
-            }
+            )
+            .child(card_style_options(
+                "overlay.embed_toolbar.style_menu",
+                [
+                    ui::snap_id!("overlay.embed_toolbar.style.horizontal"),
+                    ui::snap_id!("overlay.embed_toolbar.style.list"),
+                ],
+                current_style,
+                |style| OverlayEvent::EmbedToolbarAction {
+                    block_id: block_id_owned.clone(),
+                    action: EmbedToolbarAction::SetStyle(style),
+                },
+                palette,
+                cx,
+            ));
             out.push(dismiss_submenu_outside(panel, rect, cx).into_any_element());
         } else if more_open {
             out.push(self.render_embed_more_menu(scene, rect, block_id, palette, cx));

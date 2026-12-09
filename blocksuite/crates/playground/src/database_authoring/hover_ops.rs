@@ -16,6 +16,47 @@ use super::{
 };
 
 impl PlaygroundView {
+    pub(super) fn scroll_card_move_submenu(
+        &mut self,
+        block: &str,
+        dy: f32,
+        limit: f32,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(menu) = &mut self.flow.database_state.authoring_mut(block).row_menu {
+            let next = (menu.move_to_scroll_y as f32 + dy)
+                .clamp(0.0, limit)
+                .round() as u32;
+            if next != menu.move_to_scroll_y {
+                menu.move_to_scroll_y = next;
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn update_card_move_submenu(
+        &mut self,
+        block: &str,
+        hit: &DatabaseAuthoringHitKind,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(hit, DatabaseAuthoringHitKind::RowMenuMoveToGroup { .. }) {
+            return;
+        }
+        let view = self.flow.database_state.state_for(block);
+        let show_move = matches!(hit, DatabaseAuthoringHitKind::RowMenuOpenMoveTo);
+        if view
+            .authoring
+            .row_menu
+            .is_some_and(|menu| menu.move_to_open != show_move)
+            && let Some(menu) = &mut self.flow.database_state.authoring_mut(block).row_menu
+        {
+            menu.move_to_open = show_move;
+            menu.move_to_scroll_y = 0;
+            cx.notify();
+        }
+    }
+
     /// Screen-space center of the paint-only Calendar `+ New row` strip for `day_index`.
     #[cfg(test)]
     pub(super) fn calendar_day_new_row_screen_center(
@@ -93,7 +134,7 @@ impl PlaygroundView {
                             rect: menu_r,
                             kind: DatabaseAuthoringHitKind::OpenRowMenu {
                                 row_id,
-                                is_kanban: false,
+                                origin_bucket_key: None,
                             },
                             scrolls_x: scrolls,
                         };
@@ -119,7 +160,10 @@ impl PlaygroundView {
                 false
             }
             DatabaseHoverTargetKind::KanbanCard {
-                row_id, card_rect, ..
+                row_id,
+                card_rect,
+                bucket_key,
+                ..
             } => {
                 let (peek_r, menu_r) = kanban_card_ops_rects(card_rect);
                 if peek_r.contains(sx, local_y) {
@@ -132,7 +176,7 @@ impl PlaygroundView {
                         rect: menu_r,
                         kind: DatabaseAuthoringHitKind::OpenRowMenu {
                             row_id,
-                            is_kanban: true,
+                            origin_bucket_key: Some(bucket_key),
                         },
                         scrolls_x: true,
                     };

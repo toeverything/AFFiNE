@@ -16,7 +16,7 @@ use crate::{
     edgeless::toolbar::mindmap_menu::{
         MINDMAP_PREVIEW_SIZE, MINDMAP_STYLES, mindmap_style_preview,
     },
-    overlays::{PlacedPopover, Placement, align_glyph, place_popover},
+    overlays::{PlacedPopover, Placement, place_popover, text_align_icon},
     theme::{IconPaint, Palette, PlaygroundTheme, TYPOGRAPHY},
 };
 
@@ -365,7 +365,7 @@ pub(super) fn build_sub_menu_pill<V: EdgelessElementToolbarHost>(
                 (
                     "ellipse",
                     "Ellipse",
-                    StripIcon::Glyph("ShapeIcon"),
+                    StripIcon::Glyph(ui_tokens::icons::ELLIPSE.name),
                     summary.shape_preset == ShapePreset::Ellipse,
                     EdgelessElementAction::SetShapeType(ShapePreset::Ellipse),
                 ),
@@ -573,7 +573,7 @@ pub(super) fn build_sub_menu_pill<V: EdgelessElementToolbarHost>(
                         Some("chrome.edgeless_element_toolbar.sub_menu"),
                     )
                     .snapshot_text(label)
-                    .child(align_glyph(align, col));
+                    .child(text_align_icon(align, col));
                 sub = sub.child(attach_tooltip(btn, label, palette));
             }
             if !shadows.is_empty() {

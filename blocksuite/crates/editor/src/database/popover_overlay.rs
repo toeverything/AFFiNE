@@ -18,6 +18,7 @@ use super::{
     authoring::{DatabaseAuthoringHit, DatabaseAuthoringHitKind, DatabasePopoverAnchor},
     calculate, column_ops, date_picker, filter_search_and_sort_view_rows, filter_sort_bar,
     render::{DatabasePrim, DbRenderCtx},
+    row_ops::{ROW_MENU_ITEM_H, ROW_MENU_PAD, ROW_MENU_W, RowMenuState, push_menu_item},
     search, select_popover,
     view_tabs::tab_label_for,
 };
@@ -30,6 +31,7 @@ pub struct DatabasePopoverOverlay {
     /// Optional floating submenu bounds in screen space (e.g. column type submenu).
     pub submenu_bounds: Option<FlowRect>,
     submenu_hit_start: usize,
+    pub move_to_scroll_limit: f32,
     /// Paint primitives in screen space (absolute window coordinates).
     pub prims: Vec<DatabasePrim>,
     /// Interactive hit targets in screen space.
@@ -120,7 +122,8 @@ pub fn layout_database_popover_overlay(
         .and_then(|id| data.views.iter().find(|v| v.id == id))
         .or_else(|| data.views.first())?;
 
-    let ordered_rows = if auth.lane_menu.is_some() && !mobile_readonly {
+    let move_to = auth.row_menu.as_ref().filter(|menu| menu.move_to_open);
+    let ordered_rows = if !mobile_readonly && (auth.lane_menu.is_some() || move_to.is_some()) {
         filter_search_and_sort_view_rows(active_view, data, page_titles, &ui_state.search_query)
     } else {
         Vec::new()
@@ -180,6 +183,7 @@ pub fn layout_database_popover_overlay(
         .rect
     };
 
+    let mut move_to_scroll_limit = 0.0;
     let (bounds, submenu_bounds, text_input_rect) = if !mobile_readonly
         && let Some(menu) = &auth.view_menu
     {
@@ -206,7 +210,7 @@ pub fn layout_database_popover_overlay(
         );
         (placed.rect, submenu_rect, Some(input_rect))
     } else if !mobile_readonly && let Some(menu) = &auth.row_menu {
-        let size = super::row_ops::measure_row_menu_size();
+        let size = measure_row_menu_size(menu);
         let placed = place_popover(
             anchor_screen,
             size,
@@ -216,7 +220,14 @@ pub fn layout_database_popover_overlay(
             8.0,
         );
         super::row_ops::render_row_menu_at(&ctx, menu, placed.rect, &mut prims, &mut hits);
-        (placed.rect, None, None)
+        let start = hits.len();
+        let submenu = move_to.and_then(|menu| {
+            let (rect, scroll_limit) =
+                render_move_to(&ctx, menu, placed.rect, viewport, &mut prims, &mut hits)?;
+            move_to_scroll_limit = scroll_limit;
+            Some((rect, start))
+        });
+        (placed.rect, submenu, None)
     } else if !mobile_readonly && let Some(menu) = &auth.lane_menu {
         let size = super::row_ops::measure_lane_menu_size(menu, form_factor.is_touch_form_factor());
         let placed = place_popover(
@@ -316,10 +327,119 @@ pub fn layout_database_popover_overlay(
         bounds,
         submenu_bounds: submenu_bounds.map(|(rect, _)| rect),
         submenu_hit_start: submenu_bounds.map_or(hits.len(), |(_, start)| start),
+        move_to_scroll_limit,
         prims,
         hits,
         text_input_rect,
     })
+}
+
+fn measure_row_menu_size(menu: &RowMenuState) -> (f32, f32) {
+    let separators = if menu.origin_bucket_key.is_some() {
+        10.0
+    } else {
+        5.0
+    };
+    (
+        ROW_MENU_W,
+        ROW_MENU_PAD * 2.0 + 5.0 * ROW_MENU_ITEM_H + separators,
+    )
+}
+
+fn render_move_to(
+    ctx: &DbRenderCtx<'_>,
+    menu: &RowMenuState,
+    bounds: FlowRect,
+    viewport: FlowRect,
+    prims: &mut Vec<DatabasePrim>,
+    hits: &mut Vec<DatabaseAuthoringHit>,
+) -> Option<(FlowRect, f32)> {
+    let origin = menu.origin_bucket_key.as_deref()?;
+    let group_by = super::resolve_effective_group_by(ctx.view, ctx.data)?;
+    let mut groups = super::group_view_rows_with_titles(
+        ctx.rows,
+        ctx.view,
+        &group_by,
+        ctx.data,
+        ctx.now_ms,
+        ctx.offset_at_ms,
+        ctx.page_titles,
+    );
+    groups.retain(|group| group.key != origin);
+    if groups.is_empty() {
+        return None;
+    }
+    let margin = 8.0;
+    let width = 200.0_f32.min((viewport.w - 2.0 * margin).max(1.0));
+    let left = viewport.x + margin;
+    let right = viewport.right() - margin;
+    let min_y = viewport.y + margin;
+    let max_y = viewport.bottom() - margin;
+    let content_y = ROW_MENU_ITEM_H * groups.len() as f32;
+    let height = (content_y + 2.0 * ROW_MENU_PAD).min((max_y - min_y).max(1.0));
+    let anchor_y = bounds.y + ROW_MENU_ITEM_H + ROW_MENU_PAD;
+    let left_room = bounds.x - left;
+    let right_room = right - bounds.right();
+    let start_left = (ctx.direction.is_rtl() && left_room >= width)
+        || (right_room < width && left_room > right_room);
+    let x = if start_left {
+        bounds.x - width
+    } else {
+        bounds.right()
+    };
+    // Preserve access to the parent actions when neither side can fit the submenu.
+    let y = if left_room.max(right_room) < width {
+        bounds.bottom()
+    } else {
+        anchor_y
+    };
+    let rect = FlowRect::new(
+        x.clamp(left, (right - width).max(left)),
+        y.clamp(min_y, (max_y - height).max(min_y)),
+        width,
+        height,
+    );
+    let visible_count = ((height - 2.0 * ROW_MENU_PAD) / ROW_MENU_ITEM_H)
+        .floor()
+        .max(1.0) as usize;
+    let last_start = groups.len().saturating_sub(visible_count);
+    let first = ((menu.move_to_scroll_y as f32 / ROW_MENU_ITEM_H).round() as usize).min(last_start);
+    prims.push(DatabasePrim::Quad {
+        rect,
+        fill: Some(ctx.palette.panel),
+        border: Some(ctx.palette.border),
+        radius: 8.0,
+        dashed: false,
+    });
+    for (idx, group) in groups
+        .into_iter()
+        .skip(first)
+        .take(visible_count)
+        .enumerate()
+    {
+        let label = if group.key == super::group::UNGROUPS_KEY {
+            "Ungroup"
+        } else {
+            &group.label
+        };
+        push_menu_item(
+            ctx,
+            rect,
+            rect.y + ROW_MENU_PAD + ROW_MENU_ITEM_H * idx as f32,
+            label,
+            None,
+            DatabaseAuthoringHitKind::RowMenuMoveToGroup {
+                row_id: menu.row_id.clone(),
+                origin_bucket_key: origin.to_owned(),
+                target_bucket_key: group.key,
+                before_row_id: group.rows.first().map(|row| row.row_id.clone()),
+            },
+            false,
+            prims,
+            hits,
+        );
+    }
+    Some((rect, last_start as f32 * ROW_MENU_ITEM_H))
 }
 
 fn render_more_views_popover_at(

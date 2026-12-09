@@ -712,12 +712,9 @@ pub(super) fn render_kanban_card(
     }
 
     if !ctx.mobile_readonly
-        && ctx
-            .ui_state
-            .authoring
-            .row_menu
-            .as_ref()
-            .is_some_and(|m| m.is_kanban && m.row_id == row.row_id)
+        && ctx.ui_state.authoring.row_menu.as_ref().is_some_and(|m| {
+            m.origin_bucket_key.as_deref() == Some(bucket_key) && m.row_id == row.row_id
+        })
     {
         *popover_anchor = Some(DatabasePopoverAnchor {
             rect: FlowRect::new(

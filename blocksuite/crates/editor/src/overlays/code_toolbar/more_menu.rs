@@ -245,7 +245,7 @@ impl Overlays {
                 .child(make_row(
                     "wrap",
                     wrap_icon,
-                    "Wrap code",
+                    if code_wrap { "Cancel wrap" } else { "Wrap" },
                     Some(code_wrap),
                     CodeMoreActionKind::Wrap,
                     cx,
@@ -253,7 +253,11 @@ impl Overlays {
                 .child(make_row(
                     "line_number",
                     "NumberedListIcon",
-                    "Line number",
+                    if code_line_number {
+                        "Cancel line number"
+                    } else {
+                        "Line number"
+                    },
                     Some(code_line_number),
                     CodeMoreActionKind::LineNumber,
                     cx,
@@ -266,7 +270,7 @@ impl Overlays {
         root = root
             .child(make_row(
                 "copy_markdown",
-                "CopyIcon",
+                ui_tokens::icons::EXPORT_TO_MARKDOWN.name,
                 "Copy as Markdown",
                 None,
                 CodeMoreActionKind::CopyMarkdown {

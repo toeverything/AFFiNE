@@ -142,7 +142,20 @@ pub use toolbar::{
 pub use toolbar_chrome::*;
 pub use transform::OverlayScreenTransform;
 
-pub(crate) use paint_page::align_glyph;
+pub(crate) fn text_align_icon(
+    align: blocksuite_playground_doc::read::TextAlign,
+    color: ui::Hsla,
+) -> impl ui::IntoElement {
+    use blocksuite_playground_doc::read::TextAlign;
+    use ui_tokens::icons;
+
+    let def = match align {
+        TextAlign::Left => icons::TEXT_ALIGN_LEFT,
+        TextAlign::Center => icons::TEXT_ALIGN_CENTER,
+        TextAlign::Right => icons::TEXT_ALIGN_RIGHT,
+    };
+    icon(def.name, TOOLBAR_CHROME_ICON, color)
+}
 use paint_page::{caret_world_rect, emit, hover_block, icon, place, text_len};
 use toolbar::{FormatToolbar, utf16_to_byte};
 
@@ -637,7 +650,11 @@ impl BlockCopyRow {
     pub(crate) fn label(self) -> (&'static str, &'static str, &'static str) {
         match self {
             Self::Copy => ("copy", "Copy", "CopyIcon"),
-            Self::CopyAsMarkdown => ("copy_markdown", "Copy as Markdown", "CopyIcon"),
+            Self::CopyAsMarkdown => (
+                "copy_markdown",
+                "Copy as Markdown",
+                ui_tokens::icons::EXPORT_TO_MARKDOWN.name,
+            ),
             Self::CopyLinkToBlock => ("copy_link_to_block", "Copy link to block", "LinkIcon"),
             Self::Duplicate => ("duplicate", "Duplicate", "DuplicateIcon"),
         }

@@ -95,7 +95,11 @@ pub(super) fn render_rows(
             "Table",
             &icons::DATABASE_TABLE_VIEW,
         ),
-        (DatabaseViewMode::Kanban, "Kanban", &icons::GROUPING),
+        (
+            DatabaseViewMode::Kanban,
+            "Kanban",
+            &icons::DATABASE_KANBAN_VIEW,
+        ),
         (DatabaseViewMode::Calendar, "Calendar", &icons::TODAY),
     ];
     let inner = bounds.w - 12.0;

@@ -28,7 +28,9 @@ use super::{
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RowMenuState {
     pub row_id: String,
-    pub is_kanban: bool,
+    pub origin_bucket_key: Option<String>,
+    pub move_to_open: bool,
+    pub move_to_scroll_y: u32,
 }
 
 /// Active Kanban lane header `…` context menu popover state.
@@ -38,26 +40,16 @@ pub struct LaneMenuState {
     pub bucket_key: String,
 }
 
-const ROW_MENU_W: f32 = 176.0;
-const ROW_MENU_ITEM_H: f32 = 30.0;
-const ROW_MENU_PAD: f32 = 4.0;
+pub(super) const ROW_MENU_W: f32 = 176.0;
+pub(super) const ROW_MENU_ITEM_H: f32 = 30.0;
+pub(super) const ROW_MENU_PAD: f32 = 4.0;
 
-pub(super) fn measure_row_menu_size() -> (f32, f32) {
-    (ROW_MENU_W, ROW_MENU_PAD * 2.0 + 5.0 * ROW_MENU_ITEM_H + 5.0)
-}
-
-fn danger_color(ctx: &DbRenderCtx<'_>) -> ui::Hsla {
-    ctx.theme
-        .css_var("--affine-v2-status-error")
-        .unwrap_or(ctx.palette.text_primary)
-}
-
-fn push_menu_item(
+pub(super) fn push_menu_item(
     ctx: &DbRenderCtx<'_>,
     menu_rect: FlowRect,
     y: f32,
     label: &str,
-    icon: IconPaint,
+    icon: Option<IconPaint>,
     kind: DatabaseAuthoringHitKind,
     is_destructive: bool,
     prims: &mut Vec<DatabasePrim>,
@@ -69,26 +61,34 @@ fn push_menu_item(
         (menu_rect.w - ROW_MENU_PAD * 2.0).max(1.0),
         ROW_MENU_ITEM_H,
     );
-    let ink = if is_destructive {
-        danger_color(ctx)
+    let pointer = ctx.window.mouse_position();
+    let danger = is_destructive
+        && !ctx.form_factor.is_touch_form_factor()
+        && item_rect.contains(pointer.x.into(), pointer.y.into());
+    let ink = if danger {
+        ctx.theme
+            .css_var("--affine-v2-status-error")
+            .unwrap_or(ctx.palette.text_primary)
     } else {
         ctx.palette.text_primary
     };
-    let icon_color = if is_destructive {
-        ink
-    } else {
-        ctx.palette.icon
-    };
-    prims.push(DatabasePrim::Icon {
-        rect: FlowRect::new(item_rect.x + 8.0, item_rect.y + 8.0, 14.0, 14.0),
-        icon,
-        color: icon_color,
-    });
+    let inset = if icon.is_some() { 28.0 } else { 8.0 };
+    if let Some(icon) = icon {
+        prims.push(DatabasePrim::Icon {
+            rect: FlowRect::new(item_rect.x + 8.0, item_rect.y + 8.0, 14.0, 14.0),
+            icon,
+            color: if danger { ink } else { ctx.palette.icon },
+        });
+    }
     let style = InlineStyle::new(FONT_SANS, TYPOGRAPHY.font_xs_px + 1.0, 400.0, ink);
-    let (_, layout) =
-        ctx.truncate_text(label, style, (item_rect.w - 34.0).max(1.0), ROW_MENU_ITEM_H);
+    let (_, layout) = ctx.truncate_text(
+        label,
+        style,
+        (item_rect.w - inset - 8.0).max(1.0),
+        ROW_MENU_ITEM_H,
+    );
     prims.push(DatabasePrim::Text {
-        x: item_rect.x + 28.0,
+        x: item_rect.x + inset,
         y: item_rect.y,
         layout,
         clip: Some(item_rect),
@@ -114,70 +114,86 @@ pub(super) fn render_row_menu_at(
         radius: 8.0,
         dashed: false,
     });
-    let items: [(&str, IconPaint, DatabaseAuthoringHitKind, bool); 5] = [
-        (
-            "Expand Row",
-            IconPaint::from_def(&ui_tokens::icons::CENTER_PEEK),
-            DatabaseAuthoringHitKind::OpenRowPeek {
-                row_id: menu.row_id.clone(),
-            },
-            false,
-        ),
-        (
-            "Insert Before",
-            IconPaint::from_def(&ui_tokens::icons::PLUS),
-            DatabaseAuthoringHitKind::RowMenuInsertAbove {
-                row_id: menu.row_id.clone(),
-            },
-            false,
-        ),
-        (
-            "Insert After",
-            IconPaint::from_def(&ui_tokens::icons::PLUS),
-            DatabaseAuthoringHitKind::RowMenuInsertBelow {
-                row_id: menu.row_id.clone(),
-            },
-            false,
-        ),
-        (
-            "Duplicate",
-            IconPaint::from_def(&ui_tokens::icons::DUPLICATE),
-            DatabaseAuthoringHitKind::RowMenuDuplicate {
-                row_id: menu.row_id.clone(),
-            },
-            false,
-        ),
-        (
-            "Delete Row",
-            IconPaint::from_def(&ui_tokens::icons::DELETE),
-            DatabaseAuthoringHitKind::RowMenuDelete {
-                row_id: menu.row_id.clone(),
-            },
-            true,
-        ),
-    ];
+    use DatabaseAuthoringHitKind as Hit;
+    use ui_tokens::icons;
+
+    let is_kanban = menu.origin_bucket_key.is_some();
+    let row_id = || menu.row_id.clone();
+    let expand = if is_kanban {
+        "Expand Card"
+    } else {
+        "Expand Row"
+    };
+    let delete = if is_kanban {
+        "Delete Card"
+    } else {
+        "Delete Row"
+    };
+    let before = (
+        "Insert Before",
+        &icons::INSERT_ABOVE,
+        Hit::RowMenuInsertAbove { row_id: row_id() },
+    );
+    let after = (
+        "Insert After",
+        &icons::INSERT_BELOW,
+        Hit::RowMenuInsertBelow { row_id: row_id() },
+    );
+    let expand = (
+        expand,
+        &icons::EXPAND_FULL,
+        Hit::OpenRowPeek { row_id: row_id() },
+    );
+    let delete = (
+        delete,
+        &icons::DELETE,
+        Hit::RowMenuDelete { row_id: row_id() },
+    );
+    let items = if is_kanban {
+        [
+            expand,
+            ("Move To", &icons::ARROW_RIGHT_BIG, Hit::RowMenuOpenMoveTo),
+            before,
+            after,
+            delete,
+        ]
+    } else {
+        [
+            expand,
+            before,
+            after,
+            (
+                "Duplicate",
+                &icons::DUPLICATE,
+                Hit::RowMenuDuplicate { row_id: row_id() },
+            ),
+            delete,
+        ]
+    };
     let mut y = menu_rect.y + ROW_MENU_PAD;
-    for (idx, (label, icon, kind, is_destructive)) in items.into_iter().enumerate() {
-        if idx == 4 {
+    for (idx, (label, icon, kind)) in items.into_iter().enumerate() {
+        if idx == 4 || (is_kanban && idx == 2) {
             prims.push(DbRenderCtx::hairline(
-                FlowRect::new(
-                    menu_rect.x + 6.0,
-                    y + 2.0,
-                    (menu_rect.w - 12.0).max(1.0),
-                    1.0,
-                ),
+                FlowRect::new(menu_rect.x + 6.0, y + 2.0, menu_rect.w - 12.0, 1.0),
                 ctx.palette.border,
             ));
             y += 5.0;
+        }
+        if matches!(kind, Hit::RowMenuOpenMoveTo) {
+            prims.push(DatabasePrim::Icon {
+                rect: FlowRect::new(menu_rect.right() - 22.0, y + 8.0, 14.0, 14.0),
+                icon: IconPaint::from_def(&icons::ARROW_RIGHT_SMALL),
+                color: ctx.palette.icon,
+            });
         }
         push_menu_item(
             ctx,
             menu_rect,
             y,
             label,
-            icon,
+            Some(IconPaint::from_def(icon)),
             kind,
-            is_destructive,
+            idx == 4,
             prims,
             hits,
         );
@@ -229,7 +245,7 @@ pub(super) fn render_lane_menu_at(
             menu_rect,
             y,
             "Insert Card",
-            IconPaint::from_def(&ui_tokens::icons::PLUS),
+            Some(IconPaint::from_def(&ui_tokens::icons::PLUS)),
             DatabaseAuthoringHitKind::KanbanLaneMenuAddCard {
                 column_id: menu.column_id.clone(),
                 bucket_key: menu.bucket_key.clone(),
@@ -268,11 +284,11 @@ pub(super) fn render_lane_menu_at(
             menu_rect,
             y,
             label,
-            IconPaint::from_def(if delete {
+            Some(IconPaint::from_def(if delete {
                 &ui_tokens::icons::DELETE
             } else {
                 &ui_tokens::icons::GROUPING
-            }),
+            })),
             DatabaseAuthoringHitKind::KanbanLaneCards {
                 column_id: menu.column_id.clone(),
                 bucket_key: menu.bucket_key.clone(),
@@ -336,15 +352,32 @@ pub(super) fn handle_row_menu_action(
     now_ms: u64,
 ) -> DocResult<AuthoringActionResult> {
     match kind {
-        DatabaseAuthoringHitKind::OpenRowMenu { row_id, is_kanban } => {
+        DatabaseAuthoringHitKind::OpenRowMenu {
+            row_id,
+            origin_bucket_key,
+        } => {
             let auth = flow_state.authoring_mut(block_id);
-            let same = auth.row_menu.as_ref().is_some_and(|m| m.row_id == *row_id);
+            let same = auth
+                .row_menu
+                .as_ref()
+                .is_some_and(|m| m.row_id == *row_id && m.origin_bucket_key == *origin_bucket_key);
             auth.dismiss_popovers();
             if !same {
                 auth.row_menu = Some(RowMenuState {
                     row_id: row_id.clone(),
-                    is_kanban: *is_kanban,
+                    origin_bucket_key: origin_bucket_key.clone(),
+                    move_to_open: false,
+                    move_to_scroll_y: 0,
                 });
+            }
+            Ok(AuthoringActionResult {
+                handled: true,
+                doc_mutated: false,
+            })
+        }
+        DatabaseAuthoringHitKind::RowMenuOpenMoveTo => {
+            if let Some(menu) = &mut flow_state.authoring_mut(block_id).row_menu {
+                menu.move_to_open = true;
             }
             Ok(AuthoringActionResult {
                 handled: true,
@@ -720,7 +753,7 @@ pub(super) fn maybe_set_row_menu_anchor(
             .authoring
             .row_menu
             .as_ref()
-            .is_some_and(|m| m.is_kanban == is_kanban && m.row_id == row_id)
+            .is_some_and(|m| m.origin_bucket_key.is_some() == is_kanban && m.row_id == row_id)
     {
         *popover_anchor = Some(super::DatabasePopoverAnchor {
             rect: FlowRect::new(
