@@ -125,46 +125,25 @@ impl WorkspaceSession {
         if is_open {
             // Read both before the next `self` call ends the borrow of `page`.
             let page_rev = page.revision();
-            let page_snap = page.read_page_snapshot().ok();
+            let page_snap = page.read_page_snapshot_arc().ok();
             if let Some(snap) = page_snap {
                 if let Some(root) = &snap.root
                     && let BlockContent::Page { title } = &root.content
+                    && let Some(bytes) = self
+                        .directory
+                        .sync_page_title_if_present(doc_id, &title.plain)
+                        .map_err(|e| ClientError::Store(e.to_string()))?
                 {
-                    let root_update = {
-                        let mut dir = self.directory.lock_directory();
-                        let current = dir
-                            .db()
-                            .root()
-                            .get_page(doc_id)
-                            .ok()
-                            .flatten()
-                            .map(|p| p.title);
-                        if current
-                            .as_deref()
-                            .is_some_and(|t| t != title.plain.as_str())
-                        {
-                            dir.db_mut()
-                                .rename_page(doc_id, &title.plain)
-                                .map_err(|e| ClientError::Store(e.to_string()))?
-                        } else {
-                            None
-                        }
-                    };
-                    if let Some(bytes) = root_update {
-                        let root_push = self.push_local_doc_update(
-                            self.space_id.clone(),
-                            bytes,
-                            PushIntent::Update,
-                            now_ms,
-                        )?;
-                        self.drain_directory_updates_stamped(root_push);
-                    }
+                    let root_push = self.push_local_doc_update(
+                        self.space_id.clone(),
+                        bytes,
+                        PushIntent::Update,
+                        now_ms,
+                    )?;
+                    self.drain_directory_updates_stamped(root_push);
                 }
-                self.directory.upsert_doc_snapshot(
-                    &EditorDocId::new(doc_id),
-                    std::sync::Arc::new(snap),
-                    page_rev,
-                );
+                self.directory
+                    .upsert_doc_snapshot(&EditorDocId::new(doc_id), snap, page_rev);
             }
         }
         let push =
@@ -207,7 +186,7 @@ impl WorkspaceSession {
         }
         if let Some(page) = self.open_docs.get_mut(doc_id) {
             let snap = page
-                .read_page_snapshot()
+                .read_page_snapshot_arc()
                 .map_err(|e| ClientError::Store(e.to_string()))?;
             if let Some(root) = &snap.root
                 && let BlockContent::Page { title } = &root.content
@@ -241,12 +220,12 @@ impl WorkspaceSession {
                             .map_err(|e| ClientError::Store(e.to_string()))?
                     };
                     let updated_snap = page
-                        .read_page_snapshot()
+                        .read_page_snapshot_arc()
                         .map_err(|e| ClientError::Store(e.to_string()))?;
                     let page_rev = page.revision();
                     self.directory.upsert_doc_snapshot(
                         &EditorDocId::new(doc_id),
-                        std::sync::Arc::new(updated_snap),
+                        updated_snap,
                         page_rev,
                     );
                     let push = self.push_local_doc_update(

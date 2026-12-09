@@ -64,10 +64,12 @@ pub struct CreateIntentLedger {
     pub intents: BTreeMap<String, CreateIntentEntry>,
 }
 
+#[derive(Default)]
 struct CachedDocContent {
     revision: u64,
-    snippet: String,
-    snapshot: Arc<PageSnapshot>,
+    snippet: Option<String>,
+    snapshot: Option<Arc<PageSnapshot>>,
+    synced_root_title: Option<(u64, String)>,
 }
 
 type DocUpdateLoader = Arc<dyn Fn(&str) -> Option<(u64, Vec<u8>)> + Send + Sync>;
@@ -147,25 +149,68 @@ impl StoreBackedDocDirectory {
         self
     }
 
+    fn lock_page_cache(&self) -> MutexGuard<'_, BTreeMap<String, CachedDocContent>> {
+        self.page_cache.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn with_page_cache_entry(&self, doc_id: &str, f: impl FnOnce(&mut CachedDocContent)) {
+        let mut cache = self.lock_page_cache();
+        match cache.get_mut(doc_id) {
+            Some(entry) => f(entry),
+            None => {
+                let mut entry = CachedDocContent::default();
+                f(&mut entry);
+                cache.insert(doc_id.to_string(), entry);
+            }
+        }
+    }
+
     /// Register or refresh a decoded child page snapshot for `id` (zero CRDT writeback).
-    pub fn upsert_doc_snapshot(
+    pub fn upsert_doc_snapshot(&self, id: &EditorDocId, snap: Arc<PageSnapshot>, revision: u64) {
+        self.with_page_cache_entry(id.as_str(), |e| {
+            e.revision = revision;
+            e.snippet = None;
+            e.snapshot = Some(snap);
+        });
+    }
+
+    /// Sync the root title of `doc_id` when it is present in `meta.pages`.
+    /// Skips decoding `meta.pages` when `(root_rev, page_title)` matches the cached entry.
+    pub(crate) fn sync_page_title_if_present(
         &self,
-        id: &EditorDocId,
-        snapshot: Arc<PageSnapshot>,
-        revision: u64,
-    ) {
-        let snippet = extract_snapshot_snippet(&snapshot);
-        self.page_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(
-                id.as_str().to_string(),
-                CachedDocContent {
-                    revision,
-                    snippet,
-                    snapshot,
-                },
-            );
+        doc_id: &str,
+        page_title: &str,
+    ) -> Result<Option<Vec<u8>>, affine_store::StoreError> {
+        let root_rev = self.lock_directory().db().root().revision();
+        if self
+            .lock_page_cache()
+            .get(doc_id)
+            .and_then(|c| c.synced_root_title.as_ref())
+            .is_some_and(|(rev, t)| *rev == root_rev && t == page_title)
+        {
+            return Ok(None);
+        }
+        let (root_update, synced_rev) = {
+            let mut dir = self.lock_directory();
+            let Some(meta) = dir.db().root().get_page(doc_id)? else {
+                return Ok(None);
+            };
+            let update = if meta.title != page_title {
+                dir.db_mut().rename_page(doc_id, page_title)?
+            } else {
+                None
+            };
+            (update, dir.db().root().revision())
+        };
+        self.with_page_cache_entry(doc_id, |e| {
+            if e.synced_root_title
+                .as_ref()
+                .is_none_or(|(r, _)| synced_rev >= *r)
+            {
+                e.synced_root_title = Some((synced_rev, page_title.to_string()));
+            }
+        });
+        Ok(root_update)
     }
 
     /// Decode and cache a child page's binary v1 CRDT update for embedded card previews.
@@ -183,34 +228,54 @@ impl StoreBackedDocDirectory {
                 .map_err(|e| DirectoryError::Other(e.to_string()))?;
         }
         let snapshot = session
-            .read_page_snapshot()
+            .read_page_snapshot_arc()
             .map_err(|e| DirectoryError::Other(e.to_string()))?;
-        self.upsert_doc_snapshot(id, Arc::new(snapshot), revision);
+        self.upsert_doc_snapshot(id, snapshot, revision);
         Ok(())
     }
 
-    fn resolve_cached_or_loaded_content(
-        &self,
-        doc_id: &str,
-    ) -> Option<(u64, String, Arc<PageSnapshot>)> {
+    fn ensure_doc_loaded(&self, doc_id: &str) {
         if let Some(loader) = &self.doc_loader
             && let Some((rev, bytes)) = loader(doc_id)
-        {
-            let needs_decode = self
-                .page_cache
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
+            && self
+                .lock_page_cache()
                 .get(doc_id)
-                .is_none_or(|c| c.revision != rev);
-            if needs_decode {
-                let _ = self.load_doc_update_v1(&EditorDocId::new(doc_id), &bytes, rev);
-            }
+                .is_none_or(|c| c.snapshot.is_none() || c.revision != rev)
+        {
+            let _ = self.load_doc_update_v1(&EditorDocId::new(doc_id), &bytes, rev);
         }
-        self.page_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn resolve_cached_snapshot(&self, doc_id: &str) -> Option<Arc<PageSnapshot>> {
+        self.ensure_doc_loaded(doc_id);
+        self.lock_page_cache()
             .get(doc_id)
-            .map(|c| (c.revision, c.snippet.clone(), Arc::clone(&c.snapshot)))
+            .and_then(|c| c.snapshot.as_ref().map(Arc::clone))
+    }
+
+    fn store_snippet(&self, id: &str, rev: u64, snap: &Arc<PageSnapshot>, snip: String) {
+        if let Some(e) = self.lock_page_cache().get_mut(id)
+            && e.revision == rev
+            && e.snippet.is_none()
+            && e.snapshot.as_ref().is_some_and(|s| Arc::ptr_eq(s, snap))
+        {
+            e.snippet = Some(snip);
+        }
+    }
+
+    fn resolve_cached_preview(&self, doc_id: &str) -> Option<(u64, String)> {
+        self.ensure_doc_loaded(doc_id);
+        let (rev, snap) = {
+            let cache = self.lock_page_cache();
+            let entry = cache.get(doc_id)?;
+            if let Some(snippet) = &entry.snippet {
+                return Some((entry.revision, snippet.clone()));
+            }
+            (entry.revision, Arc::clone(entry.snapshot.as_ref()?))
+        };
+        let computed = extract_snapshot_snippet(&snap);
+        self.store_snippet(doc_id, rev, &snap, computed.clone());
+        Some((rev, computed))
     }
 
     pub fn shared_directory(&self) -> Arc<Mutex<WorkspaceDirectory>> {
@@ -505,8 +570,7 @@ impl WorkspaceDocDirectory for StoreBackedDocDirectory {
             .filter(|e| !e.trashed)?;
         let updated_at_ms = entry.updated_date_ms.unwrap_or(entry.create_date_ms);
         let (revision, snippet) = self
-            .resolve_cached_or_loaded_content(id.as_str())
-            .map(|(rev, snip, _)| (rev, snip))
+            .resolve_cached_preview(id.as_str())
             .unwrap_or((1, String::new()));
         Some(EditorDocPreview {
             title: entry.title,
@@ -527,8 +591,7 @@ impl WorkspaceDocDirectory for StoreBackedDocDirectory {
         if !exists {
             return None;
         }
-        self.resolve_cached_or_loaded_content(id.as_str())
-            .map(|(_, _, snap)| snap)
+        self.resolve_cached_snapshot(id.as_str())
     }
 }
 
@@ -907,5 +970,428 @@ mod tests {
         assert!(cancelled.cancelled);
         assert!(cancelled.items.is_empty());
         assert_eq!(cancelled.next_cursor, None);
+    }
+
+    fn make_page_session(doc_id: &str, client_id: u64, title: &str, body: &str) -> PageDocSession {
+        use blocksuite_playground_doc::schema::{BlockSpec, ParagraphType};
+
+        let mut page = PageDocSession::new(doc_id, client_id).unwrap();
+        page.add_block(
+            "r",
+            BlockSpec::Page {
+                title: title.into(),
+            },
+            None,
+            None,
+            1,
+        )
+        .unwrap();
+        page.add_block("n", BlockSpec::Note { xywh: None }, Some("r"), None, 2)
+            .unwrap();
+        page.add_block(
+            "p1",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: body.into(),
+            },
+            Some("n"),
+            None,
+            3,
+        )
+        .unwrap();
+        page
+    }
+
+    #[test]
+    fn upsert_preserves_synced_root_title_handles_orphans_and_invalidates_on_root_changes() {
+        let mut dir = new_store_backed_directory();
+        let created = dir
+            .create_linked_doc("Initial", EditorDocMode::Page, Some("title-sync-1"))
+            .unwrap();
+        let doc_id = created.id.as_str();
+
+        // Pre-upsert sync populates synced_root_title while leaving snapshot absent.
+        assert!(
+            dir.sync_page_title_if_present(doc_id, "Initial")
+                .unwrap()
+                .is_none()
+        );
+        let root_rev = dir.lock_directory().db().root().revision();
+        {
+            let cache = dir.lock_page_cache();
+            let entry = cache.get(doc_id).expect("cached entry");
+            assert!(entry.snapshot.is_none());
+            assert_eq!(
+                entry.synced_root_title,
+                Some((root_rev, "Initial".to_string()))
+            );
+        }
+        assert!(dir.doc_snapshot(&created.id).is_none());
+        assert_eq!(dir.doc_preview(&created.id).unwrap().snippet, "");
+
+        // Upserting a snapshot preserves synced_root_title instead of wiping it.
+        let page = make_page_session(doc_id, 2, "Initial", "Body text");
+        let snap = page.read_page_snapshot_arc().unwrap();
+        dir.upsert_doc_snapshot(&created.id, Arc::clone(&snap), 10);
+        {
+            let cache = dir.lock_page_cache();
+            let entry = cache.get(doc_id).expect("cached entry");
+            assert!(entry.snippet.is_none());
+            assert_eq!(
+                entry.synced_root_title,
+                Some((root_rev, "Initial".to_string()))
+            );
+        }
+
+        // Fast-path proof: a matching (root_rev, title) skips root decoding and rename.
+        {
+            let mut cache = dir.lock_page_cache();
+            cache.get_mut(doc_id).unwrap().synced_root_title =
+                Some((root_rev, "SyntheticHit".to_string()));
+        }
+        assert!(
+            dir.sync_page_title_if_present(doc_id, "SyntheticHit")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            dir.lock_directory()
+                .db()
+                .root()
+                .get_page(doc_id)
+                .unwrap()
+                .unwrap()
+                .title,
+            "Initial"
+        );
+
+        // Orphan open doc not in meta.pages never throws DocNotFound and never caches title.
+        assert!(
+            dir.sync_page_title_if_present("orphan-page", "Orphan")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            dir.lock_page_cache()
+                .get("orphan-page")
+                .and_then(|e| e.synced_root_title.as_ref())
+                .is_none()
+        );
+
+        // Trashing increments root revision and invalidates the cached title.
+        let store_id = DocId::new(doc_id).unwrap();
+        dir.lock_directory().trash_doc(&store_id, 2_000).unwrap();
+        assert!(
+            dir.sync_page_title_if_present(doc_id, "Trashed Title")
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            dir.lock_directory()
+                .db()
+                .root()
+                .get_page(doc_id)
+                .unwrap()
+                .unwrap()
+                .title,
+            "Trashed Title"
+        );
+        let trashed_rev = dir.lock_directory().db().root().revision();
+        assert_eq!(
+            dir.lock_page_cache().get(doc_id).unwrap().synced_root_title,
+            Some((trashed_rev, "Trashed Title".to_string()))
+        );
+
+        // Remote root update increments root revision and invalidates the cached title.
+        let root_full = dir.lock_directory().db().root().encode_update_v1().unwrap();
+        let mut peer_db =
+            WorkspaceDb::from_root_update_v1("ws-s2", "u2", 99, &root_full, &[]).unwrap();
+        let remote_rename = peer_db
+            .rename_page(doc_id, "Remote Title")
+            .unwrap()
+            .expect("remote rename");
+        dir.lock_directory()
+            .db_mut()
+            .apply_remote_root_update(&remote_rename)
+            .unwrap();
+        assert!(
+            dir.sync_page_title_if_present(doc_id, "Trashed Title")
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            dir.lock_directory()
+                .db()
+                .root()
+                .get_page(doc_id)
+                .unwrap()
+                .unwrap()
+                .title,
+            "Trashed Title"
+        );
+
+        // Deleting the page from meta.pages invalidates cache and returns Ok(None).
+        dir.lock_directory().db_mut().delete_page(doc_id).unwrap();
+        assert!(
+            dir.sync_page_title_if_present(doc_id, "After Delete")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn lazy_snippet_skips_doc_snapshot_and_rejects_stale_backfill() {
+        let mut dir = new_store_backed_directory();
+        let created = dir
+            .create_linked_doc("Lazy Spec", EditorDocMode::Page, Some("lazy-1"))
+            .unwrap();
+        let doc_id = created.id.as_str();
+
+        let page_v1 = make_page_session(doc_id, 3, "Lazy Spec", "First revision snippet");
+        let snap_v1 = page_v1.read_page_snapshot_arc().unwrap();
+        dir.upsert_doc_snapshot(&created.id, Arc::clone(&snap_v1), 1);
+
+        // doc_snapshot shares the Arc directly and never triggers snippet extraction.
+        let fetched = dir.doc_snapshot(&created.id).expect("cached snapshot");
+        assert!(Arc::ptr_eq(&fetched, &snap_v1));
+        assert!(dir.lock_page_cache().get(doc_id).unwrap().snippet.is_none());
+
+        // Simulate a concurrent revision landing before v1 snippet finishes computing.
+        let page_v2 = make_page_session(doc_id, 4, "Lazy Spec", "Second revision snippet");
+        let snap_v2 = page_v2.read_page_snapshot_arc().unwrap();
+        dir.upsert_doc_snapshot(&created.id, Arc::clone(&snap_v2), 2);
+        dir.store_snippet(doc_id, 1, &snap_v1, "First revision snippet".into());
+        assert!(dir.lock_page_cache().get(doc_id).unwrap().snippet.is_none());
+
+        // Same revision with a replaced Arc also refuses stale snippet backfill.
+        let page_v2_alt = make_page_session(doc_id, 5, "Lazy Spec", "Alternate v2 snippet");
+        let snap_v2_alt = page_v2_alt.read_page_snapshot_arc().unwrap();
+        dir.upsert_doc_snapshot(&created.id, Arc::clone(&snap_v2_alt), 2);
+        dir.store_snippet(doc_id, 2, &snap_v2, "Second revision snippet".into());
+        assert!(dir.lock_page_cache().get(doc_id).unwrap().snippet.is_none());
+
+        // First doc_preview computes and caches the latest snippet; second call reads cache.
+        let preview = dir.doc_preview(&created.id).expect("lazy preview");
+        assert_eq!(preview.revision, 2);
+        assert_eq!(preview.snippet, "Alternate v2 snippet");
+        assert_eq!(
+            dir.lock_page_cache()
+                .get(doc_id)
+                .unwrap()
+                .snippet
+                .as_deref(),
+            Some("Alternate v2 snippet")
+        );
+        let preview_again = dir.doc_preview(&created.id).expect("cached preview");
+        assert_eq!(preview_again, preview);
+
+        // Pre-populated synced_root_title placeholder (snapshot: None) still triggers doc_loader.
+        let created2 = dir
+            .create_linked_doc("Loader Doc", EditorDocMode::Page, Some("lazy-loader"))
+            .unwrap();
+        let loader_bytes = make_page_session(created2.id.as_str(), 6, "Loader Doc", "Loaded body")
+            .encode_update_v1()
+            .unwrap();
+        let dir_with_loader = StoreBackedDocDirectory::from_shared(dir.shared_directory(), 1_000)
+            .with_doc_loader(move |_| Some((0, loader_bytes.clone())));
+        assert!(
+            dir_with_loader
+                .sync_page_title_if_present(created2.id.as_str(), "Loader Doc")
+                .unwrap()
+                .is_none()
+        );
+        let loaded_snap = dir_with_loader
+            .doc_snapshot(&created2.id)
+            .expect("loader snapshot");
+        assert!(loaded_snap.block("p1").is_some());
+        assert!(
+            dir_with_loader
+                .lock_page_cache()
+                .get(created2.id.as_str())
+                .unwrap()
+                .snippet
+                .is_none()
+        );
+        assert!(
+            dir_with_loader
+                .lock_page_cache()
+                .get(created2.id.as_str())
+                .unwrap()
+                .synced_root_title
+                .is_some()
+        );
+        assert_eq!(
+            dir_with_loader.doc_preview(&created2.id).unwrap().snippet,
+            "Loaded body"
+        );
+    }
+
+    #[test]
+    fn session_hot_paths_share_snapshot_arcs_and_skip_unopened_cache() {
+        use crate::{HostKind, session::WorkspaceSession};
+
+        let mut db = WorkspaceDb::new("ws-arc", "u-1", 1);
+        db.initialize_meta().unwrap();
+        let mut session =
+            WorkspaceSession::from_local_workspace_db(db, 1, HostKind::Native, 1_000).unwrap();
+        let (doc, _) = session
+            .create_document("Arc Doc", EditorDocMode::Page, Some("arc-1"), 1_010)
+            .unwrap();
+        let doc_id = doc.id.as_str().to_string();
+
+        // create_document shares PageDocSession's cached Arc with StoreBackedDocDirectory.
+        let create_dir_snap = session.directory().doc_snapshot(&doc.id).unwrap();
+        let create_page_snap = session
+            .open_document(&doc_id)
+            .unwrap()
+            .read_page_snapshot_arc()
+            .unwrap();
+        assert!(Arc::ptr_eq(&create_dir_snap, &create_page_snap));
+        assert!(
+            session
+                .directory()
+                .lock_page_cache()
+                .get(&doc_id)
+                .unwrap()
+                .snippet
+                .is_none()
+        );
+
+        // merge_local_doc_update shares Arc, preserves synced_root_title, and skips snippet.
+        let base = session.doc_update_v1(&doc_id).unwrap();
+        let mut peer = PageDocSession::new(&doc_id, 2).unwrap();
+        peer.apply_remote_update_v1(&base).unwrap();
+        let edit1 = peer
+            .insert_text("p-1", "prop:text", 0, "hello ", 2_000)
+            .unwrap()
+            .unwrap()
+            .update;
+        let edit2 = peer
+            .insert_text("p-1", "prop:text", 6, "world", 2_001)
+            .unwrap()
+            .unwrap()
+            .update;
+        assert!(
+            session
+                .merge_local_doc_update(&doc_id, &edit1, 2_000)
+                .unwrap()
+        );
+        let root_rev = session.directory().lock_directory().db().root().revision();
+        assert_eq!(
+            session
+                .directory()
+                .lock_page_cache()
+                .get(&doc_id)
+                .unwrap()
+                .synced_root_title,
+            Some((root_rev, "Arc Doc".to_string()))
+        );
+        assert!(
+            session
+                .merge_local_doc_update(&doc_id, &edit2, 2_001)
+                .unwrap()
+        );
+        let merge_dir_snap = session.directory().doc_snapshot(&doc.id).unwrap();
+        let merge_page_snap = session
+            .open_document(&doc_id)
+            .unwrap()
+            .read_page_snapshot_arc()
+            .unwrap();
+        assert!(Arc::ptr_eq(&merge_dir_snap, &merge_page_snap));
+        assert_eq!(
+            session
+                .directory()
+                .lock_page_cache()
+                .get(&doc_id)
+                .unwrap()
+                .synced_root_title,
+            Some((root_rev, "Arc Doc".to_string()))
+        );
+        assert!(
+            session
+                .directory()
+                .lock_page_cache()
+                .get(&doc_id)
+                .unwrap()
+                .snippet
+                .is_none()
+        );
+
+        // apply_remote_update_bytes and rename_document also share Arc without cloning.
+        let remote_edit = peer
+            .insert_text("p-1", "prop:text", 11, "!", 2_002)
+            .unwrap()
+            .unwrap()
+            .update;
+        assert!(
+            session
+                .apply_remote_update_bytes(&doc_id, &remote_edit, 2_002)
+                .unwrap()
+        );
+        let remote_dir_snap = session.directory().doc_snapshot(&doc.id).unwrap();
+        let remote_page_snap = session
+            .open_document(&doc_id)
+            .unwrap()
+            .read_page_snapshot_arc()
+            .unwrap();
+        assert!(Arc::ptr_eq(&remote_dir_snap, &remote_page_snap));
+
+        assert!(
+            session
+                .rename_document(&doc_id, "Renamed Arc", 2_003)
+                .unwrap()
+        );
+        let rename_dir_snap = session.directory().doc_snapshot(&doc.id).unwrap();
+        let rename_page_snap = session
+            .open_document(&doc_id)
+            .unwrap()
+            .read_page_snapshot_arc()
+            .unwrap();
+        assert!(Arc::ptr_eq(&rename_dir_snap, &rename_page_snap));
+
+        // Orphan open doc merged locally does not fail with DocNotFound.
+        let orphan_page = make_page_session("orphan-open", 10, "Orphan Title", "Hi");
+        let orphan_base = orphan_page.encode_update_v1().unwrap();
+        session.register_loaded_doc("orphan-open", orphan_page);
+        let mut orphan_peer = PageDocSession::new("orphan-open", 11).unwrap();
+        orphan_peer.apply_remote_update_v1(&orphan_base).unwrap();
+        let orphan_edit = orphan_peer
+            .insert_text("p1", "prop:text", 2, "!", 2_004)
+            .unwrap()
+            .unwrap()
+            .update;
+        assert!(
+            session
+                .merge_local_doc_update("orphan-open", &orphan_edit, 2_004)
+                .unwrap()
+        );
+        assert!(
+            session
+                .directory()
+                .lock_page_cache()
+                .get("orphan-open")
+                .unwrap()
+                .synced_root_title
+                .is_none()
+        );
+
+        // Unopened unpushed docs never enter page_cache.
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let mut unopened = PageDocSession::new("unopened-doc", 12).unwrap();
+            unopened.apply_remote_update_v1(&base).unwrap();
+            session.seed_unpushed_subdoc_baseline("unopened-doc".to_string(), unopened);
+            assert!(
+                session
+                    .merge_local_doc_update("unopened-doc", &edit1, 2_005)
+                    .unwrap()
+            );
+            assert!(
+                !session
+                    .directory()
+                    .lock_page_cache()
+                    .contains_key("unopened-doc")
+            );
+        }
     }
 }

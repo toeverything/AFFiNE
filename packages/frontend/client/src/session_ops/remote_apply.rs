@@ -183,10 +183,10 @@ impl WorkspaceSession {
             page.apply_remote_update_v1(update_v1)
                 .map_err(|e| ClientError::Store(e.to_string()))?;
             rotate_page_client_if_required(page)?;
-            if let Ok(snap) = page.read_page_snapshot() {
+            if let Ok(snap) = page.read_page_snapshot_arc() {
                 self.directory.upsert_doc_snapshot(
                     &EditorDocId::new(doc_id),
-                    std::sync::Arc::new(snap),
+                    snap,
                     page.revision(),
                 );
             }

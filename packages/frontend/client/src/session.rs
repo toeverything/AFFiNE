@@ -410,12 +410,9 @@ impl WorkspaceSession {
         let page_update = page
             .encode_update_v1()
             .map_err(|e| ClientError::Store(e.to_string()))?;
-        if let Ok(snap) = page.read_page_snapshot() {
-            self.directory.upsert_doc_snapshot(
-                &summary.id,
-                std::sync::Arc::new(snap),
-                page.revision(),
-            );
+        if let Ok(snap) = page.read_page_snapshot_arc() {
+            self.directory
+                .upsert_doc_snapshot(&summary.id, snap, page.revision());
         }
         self.open_docs.insert(doc_id.clone(), page);
         self.active_doc_id = Some(doc_id.clone());
@@ -476,12 +473,9 @@ impl WorkspaceSession {
                 }
             }
         }
-        if let Ok(snap) = page.read_page_snapshot() {
-            self.directory.upsert_doc_snapshot(
-                &EditorDocId::new(&doc_id),
-                std::sync::Arc::new(snap),
-                page.revision(),
-            );
+        if let Ok(snap) = page.read_page_snapshot_arc() {
+            self.directory
+                .upsert_doc_snapshot(&EditorDocId::new(&doc_id), snap, page.revision());
         }
         self.open_docs.insert(doc_id, page);
     }
@@ -615,14 +609,10 @@ impl WorkspaceSession {
             &mut self.next_media_seq,
             now_ms,
         )?;
-        if let Ok(snap) = page.read_page_snapshot() {
-            self.directory.upsert_doc_snapshot(
-                &EditorDocId::new(doc_id),
-                std::sync::Arc::new(snap),
-                page.revision(),
-            );
+        if let Ok(snap) = page.read_page_snapshot_arc() {
+            self.directory
+                .upsert_doc_snapshot(&EditorDocId::new(doc_id), snap, page.revision());
         }
-
         self.blobs.insert(
             inserted.blob.key.clone(),
             (inserted.blob.clone(), Arc::new(input.bytes.clone())),
@@ -653,12 +643,9 @@ impl WorkspaceSession {
             .get_mut(doc_id)
             .ok_or_else(|| ClientError::DocNotFound(doc_id.to_string()))?;
         let commit = page.undo().map_err(|e| ClientError::Store(e.to_string()))?;
-        if let Ok(snap) = page.read_page_snapshot() {
-            self.directory.upsert_doc_snapshot(
-                &EditorDocId::new(doc_id),
-                std::sync::Arc::new(snap),
-                page.revision(),
-            );
+        if let Ok(snap) = page.read_page_snapshot_arc() {
+            self.directory
+                .upsert_doc_snapshot(&EditorDocId::new(doc_id), snap, page.revision());
         }
         if let Some(c) = commit {
             let push = self.push_local_doc_update(
