@@ -1,9 +1,10 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Mutex;
 
 use sha2::{Digest, Sha256};
 use y_octo::{
     Any, DocOptions, DocSession, SessionConfig, SessionReadValue, SessionTxOrigin,
-    SessionUndoConfig, SessionValue, TypePath, TypeTarget, YTypeKind,
+    SessionUndoConfig, SessionValue, TypeIdentity, TypePath, TypeTarget, YTypeKind,
 };
 
 use crate::error::{StoreError, StoreResult};
@@ -87,6 +88,13 @@ pub fn rotate_doc_session_client_if_required<Tag: Clone + Send + Sync + 'static>
     Ok(())
 }
 
+#[derive(Clone, Debug)]
+struct PageIndex {
+    revision: u64,
+    array_len: u64,
+    first_target_by_id: HashMap<String, TypeIdentity>,
+}
+
 /// Authoritative coordinator for the AFFiNE workspace root YDoc (`meta.pages` + `spaces[pageId]`).
 pub struct WorkspaceRootDoc {
     space_id: String,
@@ -94,6 +102,7 @@ pub struct WorkspaceRootDoc {
     baseline_sv: Vec<u8>,
     local_writeback: bool,
     revision: u64,
+    page_index: Mutex<Option<PageIndex>>,
 }
 
 impl WorkspaceRootDoc {
@@ -116,6 +125,7 @@ impl WorkspaceRootDoc {
             baseline_sv,
             local_writeback: false,
             revision: 0,
+            page_index: Mutex::new(None),
         }
     }
 
@@ -157,8 +167,11 @@ impl WorkspaceRootDoc {
 
     /// Return `true` when `meta.pages` is initialized as a `Y.Array`.
     pub fn is_meta_initialized(&self) -> bool {
-        let pages_target = TypeTarget::Path(TypePath::root("meta").key("pages"));
-        self.root.read_array(&pages_target).is_ok()
+        matches!(
+            self.root
+                .get_map_value(&TypeTarget::Path(TypePath::root("meta")), "pages"),
+            Ok(Some(SessionReadValue::Array(_)))
+        )
     }
 
     /// Initialize the shared page, tag, and collection lists for a new workspace.
@@ -277,8 +290,14 @@ impl WorkspaceRootDoc {
 
         // Check both active/soft-deleted meta.pages and spaces[page_id] in the authoritative root
         // YDoc so retries neither duplicate entries nor return an incomplete/deleted page.
-        let has_page = self.get_page(&effective_page_id)?.is_some();
-        let has_space = self.subdoc_guids()?.contains_key(&effective_page_id);
+        let has_page = self.find_page_map_target(&effective_page_id)?.is_some();
+        let has_space = matches!(
+            self.root.get_map_value(
+                &TypeTarget::Path(TypePath::root("spaces")),
+                &effective_page_id
+            ),
+            Ok(Some(SessionReadValue::Doc { .. }))
+        );
         if has_page && has_space {
             return Ok(CreatePageOutcome {
                 page_id: effective_page_id,
@@ -286,29 +305,29 @@ impl WorkspaceRootDoc {
                 update: None,
             });
         }
+        let prev_rev = self.revision;
 
-        let spaces_id = self
-            .root
-            .ensure_root("spaces", YTypeKind::Map)
-            .map_err(|err| StoreError::YOcto(err.to_string()))?;
-        let spaces_target = TypeTarget::from(spaces_id);
+        let spaces_target = TypeTarget::from(
+            self.root
+                .ensure_root("spaces", YTypeKind::Map)
+                .map_err(|err| StoreError::YOcto(err.to_string()))?,
+        );
         let pages_target = TypeTarget::Path(TypePath::root("meta").key("pages"));
-
         let page_map = (!has_page).then(|| {
             SessionValue::Map(vec![
                 (
-                    "id".to_string(),
+                    "id".into(),
                     SessionValue::Any(Any::String(effective_page_id.clone())),
                 ),
                 (
-                    "title".to_string(),
+                    "title".into(),
                     SessionValue::Any(Any::String(title.to_string())),
                 ),
                 (
-                    "createDate".to_string(),
+                    "createDate".into(),
                     SessionValue::Any(Any::Float64((create_date_ms as f64).into())),
                 ),
-                ("tags".to_string(), SessionValue::Array(Vec::new())),
+                ("tags".into(), SessionValue::Array(Vec::new())),
             ])
         });
 
@@ -330,6 +349,35 @@ impl WorkspaceRootDoc {
             }
             Ok(())
         })?;
+        if has_page {
+            self.advance_page_index_rev(prev_rev);
+        } else if let Ok(slot) = self.page_index.get_mut() {
+            *slot = slot
+                .take()
+                .filter(|i| i.revision == prev_rev)
+                .and_then(|mut idx| {
+                    let n = idx.array_len;
+                    match (
+                        self.root.read_array_at(&pages_target, n),
+                        self.root.read_array_at(&pages_target, n + 1),
+                    ) {
+                        (Ok(Some(SessionReadValue::Map(m))), Ok(None))
+                            if matches!(
+                                self.root.get_map_value(&TypeTarget::Identity(m.clone()), "id"),
+                                Ok(Some(SessionReadValue::Any(Any::String(ref id)))) if id == &effective_page_id
+                            ) =>
+                        {
+                            idx.first_target_by_id
+                                .entry(effective_page_id.clone())
+                                .or_insert(m);
+                            idx.array_len = n + 1;
+                            idx.revision = self.revision;
+                            Some(idx)
+                        }
+                        _ => None,
+                    }
+                });
+        }
 
         Ok(CreatePageOutcome {
             page_id: effective_page_id,
@@ -362,8 +410,10 @@ impl WorkspaceRootDoc {
             )
             .map_err(|err| StoreError::YOcto(err.to_string()))?;
         if commit.is_some() {
+            let prev_rev = self.revision;
             self.local_writeback = true;
             self.revision = self.revision.wrapping_add(1);
+            self.advance_page_index_rev(prev_rev);
         }
 
         Ok(commit.map(|c| c.update))
@@ -423,7 +473,8 @@ impl WorkspaceRootDoc {
             return Ok(None);
         }
 
-        self.with_tx(|root| {
+        let prev_rev = self.revision;
+        let update = self.with_tx(|root| {
             root.map_set(&target, "trash".to_string(), SessionValue::Any(Any::True))
                 .map_err(|err| StoreError::YOcto(err.to_string()))?;
             root.map_set(
@@ -433,7 +484,9 @@ impl WorkspaceRootDoc {
             )
             .map_err(|err| StoreError::YOcto(err.to_string()))?;
             Ok(())
-        })
+        })?;
+        self.advance_page_index_rev(prev_rev);
+        Ok(update)
     }
 
     /// Restore a soft-deleted page in `meta.pages`.
@@ -452,13 +505,16 @@ impl WorkspaceRootDoc {
             return Ok(None);
         }
 
-        self.with_tx(|root| {
+        let prev_rev = self.revision;
+        let update = self.with_tx(|root| {
             root.map_set(&target, "trash".to_string(), SessionValue::Any(Any::False))
                 .map_err(|err| StoreError::YOcto(err.to_string()))?;
             root.map_remove(&target, "trashDate")
                 .map_err(|err| StoreError::YOcto(err.to_string()))?;
             Ok(())
-        })
+        })?;
+        self.advance_page_index_rev(prev_rev);
+        Ok(update)
     }
 
     /// Permanently remove `page_id` from `meta.pages` and `spaces`.
@@ -503,6 +559,9 @@ impl WorkspaceRootDoc {
 
     /// Apply a remote update to the root document and report newly discovered subdoc GUIDs.
     pub fn apply_remote_update(&mut self, bytes: &[u8]) -> StoreResult<RemoteRootApply> {
+        if let Ok(slot) = self.page_index.get_mut() {
+            *slot = None;
+        }
         let before: BTreeSet<String> = self.subdoc_guids()?.into_values().collect();
         let commits = self
             .root
@@ -600,15 +659,9 @@ impl WorkspaceRootDoc {
                         create_date_ms = n;
                     }
                 }
-                "updatedDate" => {
-                    updated_date_ms = any_to_i64(&value);
-                }
-                "trash" => {
-                    trashed = matches!(value, SessionReadValue::Any(Any::True));
-                }
-                "trashDate" => {
-                    trash_date_ms = any_to_i64(&value);
-                }
+                "updatedDate" => updated_date_ms = any_to_i64(&value),
+                "trash" => trashed = matches!(value, SessionReadValue::Any(Any::True)),
+                "trashDate" => trash_date_ms = any_to_i64(&value),
                 "tags" => tags = self.read_page_tags(value)?,
                 _ => {}
             }
@@ -669,24 +722,52 @@ impl WorkspaceRootDoc {
         if page_id.is_empty() {
             return Ok(None);
         }
+        let mut guard = self
+            .page_index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard
+            .as_ref()
+            .is_none_or(|idx| idx.revision != self.revision)
+        {
+            *guard = Some(self.build_page_index()?);
+        }
+        Ok(guard
+            .as_ref()
+            .and_then(|idx| idx.first_target_by_id.get(page_id))
+            .cloned()
+            .map(TypeTarget::Identity))
+    }
+
+    fn build_page_index(&self) -> StoreResult<PageIndex> {
         let pages_target = TypeTarget::Path(TypePath::root("meta").key("pages"));
-        let Ok(items) = self.root.read_array(&pages_target) else {
-            return Ok(None);
-        };
+        let items = self.root.read_array(&pages_target).unwrap_or_default();
+        let array_len = items.len() as u64;
+        let mut first_target_by_id = HashMap::with_capacity(items.len());
         for item in items {
-            if let SessionReadValue::Map(map_id) = item {
-                let target = TypeTarget::Identity(map_id);
-                if matches!(
-                    self.root
-                        .get_map_value(&target, "id")
-                        .map_err(|err| StoreError::YOcto(err.to_string()))?,
-                    Some(SessionReadValue::Any(Any::String(ref id))) if id == page_id
-                ) {
-                    return Ok(Some(target));
-                }
+            if let SessionReadValue::Map(map_id) = item
+                && let Some(SessionReadValue::Any(Any::String(id))) = self
+                    .root
+                    .get_map_value(&TypeTarget::Identity(map_id.clone()), "id")
+                    .map_err(|err| StoreError::YOcto(err.to_string()))?
+                && !id.is_empty()
+            {
+                first_target_by_id.entry(id).or_insert(map_id);
             }
         }
-        Ok(None)
+        Ok(PageIndex {
+            revision: self.revision,
+            array_len,
+            first_target_by_id,
+        })
+    }
+
+    fn advance_page_index_rev(&mut self, prev_rev: u64) {
+        if let Ok(Some(idx)) = self.page_index.get_mut()
+            && idx.revision == prev_rev
+        {
+            idx.revision = self.revision;
+        }
     }
 }
 
@@ -1148,5 +1229,193 @@ mod tests {
         }
         assert_eq!(root.get_page("doc-1000").unwrap(), None);
         assert_eq!(root.get_page("").unwrap(), None);
+    }
+
+    #[test]
+    fn page_index_matches_unindexed_semantics_with_duplicate_ids_and_dirty_items() {
+        let mut root = WorkspaceRootDoc::new("ws-dup-idx", 1);
+        root.initialize_meta().unwrap();
+        root.create_page(PageIdSource::Explicit("seed-1"), "Seed 1", 1_000)
+            .unwrap();
+        let pages_target = TypeTarget::Path(TypePath::root("meta").key("pages"));
+        root.with_tx(|doc| {
+            doc.array_push(
+                &pages_target,
+                vec![
+                    SessionValue::Any(Any::String("not-a-map".to_string())),
+                    SessionValue::Map(vec![(
+                        "id".to_string(),
+                        SessionValue::Any(Any::String(String::new())),
+                    )]),
+                    SessionValue::Map(vec![
+                        (
+                            "id".to_string(),
+                            SessionValue::Any(Any::String("dup-id".to_string())),
+                        ),
+                        (
+                            "title".to_string(),
+                            SessionValue::Any(Any::String("First Dup".to_string())),
+                        ),
+                    ]),
+                    SessionValue::Map(vec![
+                        (
+                            "id".to_string(),
+                            SessionValue::Any(Any::String("dup-id".to_string())),
+                        ),
+                        (
+                            "title".to_string(),
+                            SessionValue::Any(Any::String("Second Dup".to_string())),
+                        ),
+                    ]),
+                ],
+            )
+            .map_err(|err| StoreError::YOcto(err.to_string()))?;
+            Ok(())
+        })
+        .unwrap();
+
+        // Warm PageIndex: array_len is 5 while first_target_by_id.len() is 2.
+        assert_eq!(root.get_page("dup-id").unwrap().unwrap().title, "First Dup");
+        let created = root
+            .create_page(PageIdSource::Explicit("new-page"), "New Page", 5_000)
+            .unwrap();
+        assert!(created.created_new);
+        assert_eq!(
+            root.get_page("new-page").unwrap().unwrap().title,
+            "New Page"
+        );
+
+        assert!(
+            root.rename_page("dup-id", "Renamed First")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            root.rename_page("new-page", "Renamed New")
+                .unwrap()
+                .is_some()
+        );
+
+        let cold =
+            WorkspaceRootDoc::from_update_v1("ws-dup-idx", 2, &root.encode_update_v1().unwrap())
+                .unwrap();
+        let listed = root.list_pages().unwrap();
+        assert_eq!(listed, cold.list_pages().unwrap());
+        for entry in &listed {
+            assert_eq!(root.get_page(&entry.id).unwrap().as_ref(), Some(entry));
+            assert_eq!(cold.get_page(&entry.id).unwrap().as_ref(), Some(entry));
+        }
+    }
+
+    #[test]
+    fn create_page_repairing_missing_space_advances_revision_without_shifting_array_len() {
+        let mut root = WorkspaceRootDoc::new("ws-repair", 1);
+        root.initialize_meta().unwrap();
+        root.create_page(PageIdSource::Explicit("doc-1"), "Doc 1", 1_000)
+            .unwrap();
+        let pages_target = TypeTarget::Path(TypePath::root("meta").key("pages"));
+        root.with_tx(|doc| {
+            doc.array_push(
+                &pages_target,
+                vec![SessionValue::Map(vec![
+                    (
+                        "id".to_string(),
+                        SessionValue::Any(Any::String("orphan-page".to_string())),
+                    ),
+                    (
+                        "title".to_string(),
+                        SessionValue::Any(Any::String("Orphan".to_string())),
+                    ),
+                ])],
+            )
+            .map_err(|err| StoreError::YOcto(err.to_string()))?;
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(
+            root.get_page("orphan-page").unwrap().unwrap().title,
+            "Orphan"
+        );
+        let repaired = root
+            .create_page(PageIdSource::Explicit("orphan-page"), "Ignored", 2_000)
+            .unwrap();
+        assert!(!repaired.created_new);
+        assert!(repaired.update.is_some());
+        assert!(root.subdoc_guids().unwrap().contains_key("orphan-page"));
+
+        let next = root
+            .create_page(PageIdSource::Explicit("doc-2"), "Doc 2", 3_000)
+            .unwrap();
+        assert!(next.created_new);
+        assert_eq!(root.get_page("doc-2").unwrap().unwrap().title, "Doc 2");
+        let cold =
+            WorkspaceRootDoc::from_update_v1("ws-repair", 2, &root.encode_update_v1().unwrap())
+                .unwrap();
+        assert_eq!(root.list_pages().unwrap(), cold.list_pages().unwrap());
+    }
+
+    #[test]
+    fn apply_remote_update_invalidates_page_index_on_remote_add_and_delete() {
+        let mut root = WorkspaceRootDoc::new("ws-remote", 1);
+        root.initialize_meta().unwrap();
+        root.create_page(PageIdSource::Explicit("doc-a"), "A", 1_000)
+            .unwrap();
+        root.create_page(PageIdSource::Explicit("doc-b"), "B", 2_000)
+            .unwrap();
+        let mut peer =
+            WorkspaceRootDoc::from_update_v1("ws-remote", 2, &root.encode_update_v1().unwrap())
+                .unwrap();
+
+        // Warm local PageIndex before applying remote changes.
+        assert_eq!(root.get_page("doc-a").unwrap().unwrap().title, "A");
+
+        let added = peer
+            .create_page(PageIdSource::Explicit("doc-c"), "C", 3_000)
+            .unwrap();
+        let deleted = peer.delete_page("doc-a").unwrap().unwrap();
+        root.apply_remote_update(added.update.as_deref().unwrap())
+            .unwrap();
+        root.apply_remote_update(&deleted).unwrap();
+
+        assert_eq!(root.get_page("doc-a").unwrap(), None);
+        assert_eq!(root.get_page("doc-b").unwrap().unwrap().title, "B");
+        assert_eq!(root.get_page("doc-c").unwrap().unwrap().title, "C");
+        assert_eq!(root.list_pages().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn steady_state_delete_rename_trash_restore_keep_page_index_consistent() {
+        let mut root = WorkspaceRootDoc::new("ws-steady", 1);
+        root.initialize_meta().unwrap();
+        for i in 1..=5 {
+            let id = format!("doc-{i}");
+            root.create_page(PageIdSource::Explicit(&id), &format!("Title {i}"), i)
+                .unwrap();
+        }
+        assert!(root.get_page("doc-1").unwrap().is_some());
+
+        assert!(root.rename_page("doc-1", "Renamed 1").unwrap().is_some());
+        assert_eq!(root.get_page("doc-1").unwrap().unwrap().title, "Renamed 1");
+
+        assert!(root.trash_page("doc-2", 9_000).unwrap().is_some());
+        assert!(root.get_page("doc-2").unwrap().unwrap().trashed);
+        assert!(root.restore_page("doc-2").unwrap().is_some());
+        assert!(!root.get_page("doc-2").unwrap().unwrap().trashed);
+
+        assert!(root.delete_page("doc-3").unwrap().is_some());
+        assert_eq!(root.get_page("doc-3").unwrap(), None);
+        assert!(matches!(
+            root.delete_page("doc-3"),
+            Err(StoreError::DocNotFound(_))
+        ));
+
+        root.create_page(PageIdSource::Explicit("doc-6"), "Title 6", 6)
+            .unwrap();
+        let listed = root.list_pages().unwrap();
+        assert_eq!(listed.len(), 5);
+        for entry in &listed {
+            assert_eq!(root.get_page(&entry.id).unwrap().as_ref(), Some(entry));
+        }
     }
 }
