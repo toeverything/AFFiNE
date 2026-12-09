@@ -672,6 +672,16 @@ pub fn handle_authoring_hit(
         DatabaseAuthoringHitKind::CreateView { mode } => {
             super::row_ops::handle_add_view(page, flow_state, block_id, data, mode, now_ms)
         }
+        DatabaseAuthoringHitKind::RowMenuBackFromMoveTo => {
+            if let Some(menu) = &mut flow_state.authoring_mut(block_id).row_menu {
+                menu.move_to_open = false;
+                menu.move_to_scroll_y = 0;
+            }
+            Ok(AuthoringActionResult {
+                handled: true,
+                doc_mutated: false,
+            })
+        }
         DatabaseAuthoringHitKind::RowMenuMoveToGroup { .. } => Ok(AuthoringActionResult {
             handled: false,
             doc_mutated: false,

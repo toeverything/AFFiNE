@@ -95,6 +95,7 @@ pub fn database_authoring_hit_cursor(
         | DatabaseAuthoringHitKind::AddView
         | DatabaseAuthoringHitKind::OpenColumnMenu { .. }
         | DatabaseAuthoringHitKind::OpenRowMenu { .. }
+        | DatabaseAuthoringHitKind::RowMenuBackFromMoveTo
         | DatabaseAuthoringHitKind::RowMenuOpenMoveTo
         | DatabaseAuthoringHitKind::RowMenuMoveToGroup { .. }
         | DatabaseAuthoringHitKind::RowMenuInsertAbove { .. }

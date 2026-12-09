@@ -232,6 +232,15 @@ impl FlowPass<'_> {
     ) -> BlockBody {
         use super::{CodePreviewKind, EquationDraft, body};
         use blocksuite_playground_doc::read::BlockContent;
+        let has_canvas_frame = || {
+            self.input.typography.is_none()
+                && node
+                    .props
+                    .get("prop:xywh")
+                    .and_then(|v| v.as_str())
+                    .and_then(crate::edgeless::parse_xywh)
+                    .is_some_and(|frame| frame.w > 0.0 && frame.h > 0.0)
+        };
         match &node.content {
             BlockContent::Paragraph { kind, text, .. } => {
                 let effective_collapsed = self.folded(node);
@@ -394,11 +403,30 @@ impl FlowPass<'_> {
                 caption,
                 embed,
             } => self.attachment_body(
-                &node.id, name, *size, mime_type, source_id, caption, *embed, width,
+                &node.id,
+                name,
+                *size,
+                mime_type,
+                source_id,
+                caption,
+                *embed,
+                node.props
+                    .get("prop:style")
+                    .and_then(|v| v.as_str())
+                    .filter(|_| has_canvas_frame()),
+                width,
             ),
             BlockContent::EmbedLinkedDoc {
-                page_id, caption, ..
-            } => self.embed_linked_doc_body(node, page_id, caption, width),
+                page_id,
+                style,
+                caption,
+            } => self.embed_linked_doc_body(
+                node,
+                page_id,
+                has_canvas_frame().then_some(style.as_str()),
+                caption,
+                width,
+            ),
             BlockContent::EmbedSyncedDoc { page_id, caption } => {
                 self.embed_synced_doc_body(&node.id, page_id, caption, width)
             }

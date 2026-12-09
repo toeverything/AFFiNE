@@ -591,6 +591,93 @@ pub(super) const CARD_STYLE_MENU_SIZE: (f32, f32) = (
     CARD_STYLE_SIDE + 2.0 * TOOLBAR_MENU_PADDING + 2.0 * TOOLBAR_CHROME_BORDER,
 );
 
+impl BookmarkCardStyle {
+    pub(crate) const THUMBNAIL_SIDE: f32 = CARD_STYLE_SIDE;
+
+    pub(crate) const fn thumbnail_label(self) -> &'static str {
+        match self {
+            Self::Horizontal => "Large horizontal style",
+            Self::List => "Small horizontal style",
+            Self::Vertical => "Large vertical style",
+            Self::Cube => "Small vertical style",
+        }
+    }
+
+    pub(crate) fn thumbnail_button<V: 'static>(
+        self,
+        id: &'static str,
+        selected: bool,
+        palette: &Palette,
+        cx: &Context<V>,
+    ) -> ui::Stateful<ui::Div> {
+        use crate::theme::PlaygroundTheme;
+        use std::sync::{Arc, OnceLock};
+        use ui_tokens::icons;
+
+        static LIGHT: [OnceLock<Option<Arc<ui::RenderImage>>>; 4] = [const { OnceLock::new() }; 4];
+        static DARK: [OnceLock<Option<Arc<ui::RenderImage>>>; 4] = [const { OnceLock::new() }; 4];
+
+        let (index, light, dark, width, height) = match self {
+            Self::Horizontal => (
+                0,
+                icons::EMBED_CARD_LIGHT_HORIZONTAL,
+                icons::EMBED_CARD_DARK_HORIZONTAL,
+                70.0,
+                32.0,
+            ),
+            Self::List => (
+                1,
+                icons::EMBED_CARD_LIGHT_LIST,
+                icons::EMBED_CARD_DARK_LIST,
+                70.0,
+                14.0,
+            ),
+            Self::Vertical => (
+                2,
+                icons::EMBED_CARD_LIGHT_VERTICAL,
+                icons::EMBED_CARD_DARK_VERTICAL,
+                60.0,
+                66.0,
+            ),
+            Self::Cube => (
+                3,
+                icons::EMBED_CARD_LIGHT_CUBE,
+                icons::EMBED_CARD_DARK_CUBE,
+                38.0,
+                30.0,
+            ),
+        };
+        let (cache, svg) = if palette.theme == PlaygroundTheme::Dark {
+            (&DARK[index], dark)
+        } else {
+            (&LIGHT[index], light)
+        };
+        let image = cache.get_or_init(|| {
+            cx.svg_renderer()
+                .render_single_frame(svg.as_bytes(), 2.0)
+                .ok()
+        });
+        let hover = palette.hover;
+        div()
+            .id(id)
+            .flex_none()
+            .size(px(CARD_STYLE_SIDE))
+            .rounded(px(TOOLBAR_CHROME_BTN_RADIUS))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .when(selected, |el| el.border_1().border_color(palette.brand))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(
+                image
+                    .iter()
+                    .map(|image| ui::img(image.clone()).w(px(width)).h(px(height))),
+            )
+    }
+}
+
 pub(super) fn card_style_options<V: OverlayHost>(
     parent: &'static str,
     snapshots: [ui::SnapshotId; 2],
@@ -599,73 +686,16 @@ pub(super) fn card_style_options<V: OverlayHost>(
     palette: &Palette,
     cx: &mut Context<V>,
 ) -> impl IntoElement {
-    use crate::theme::PlaygroundTheme;
-    use std::sync::{Arc, OnceLock};
-    use ui_tokens::icons;
-
-    static LIGHT_HORIZONTAL: OnceLock<Option<Arc<ui::RenderImage>>> = OnceLock::new();
-    static LIGHT_LIST: OnceLock<Option<Arc<ui::RenderImage>>> = OnceLock::new();
-    static DARK_HORIZONTAL: OnceLock<Option<Arc<ui::RenderImage>>> = OnceLock::new();
-    static DARK_LIST: OnceLock<Option<Arc<ui::RenderImage>>> = OnceLock::new();
-
-    let dark = palette.theme == PlaygroundTheme::Dark;
-    let (horizontal, list) = if dark {
-        (
-            (&DARK_HORIZONTAL, icons::EMBED_CARD_DARK_HORIZONTAL),
-            (&DARK_LIST, icons::EMBED_CARD_DARK_LIST),
-        )
-    } else {
-        (
-            (&LIGHT_HORIZONTAL, icons::EMBED_CARD_LIGHT_HORIZONTAL),
-            (&LIGHT_LIST, icons::EMBED_CARD_LIGHT_LIST),
-        )
-    };
-    let hover = palette.hover;
     let mut row = div().flex().flex_none();
-    let choices = [
-        (
-            BookmarkCardStyle::Horizontal,
-            "Large horizontal style",
-            horizontal,
-            32.0,
-        ),
-        (
-            BookmarkCardStyle::List,
-            "Small horizontal style",
-            list,
-            14.0,
-        ),
-    ];
-    for ((style, label, (cache, svg), height), snapshot) in choices.into_iter().zip(snapshots) {
-        let image = cache.get_or_init(|| {
-            cx.svg_renderer()
-                .render_single_frame(svg.as_bytes(), 1.0)
-                .ok()
-        });
-        let selected = current_style == style;
+    for (style, snapshot) in BookmarkCardStyle::PAGE_STYLES.into_iter().zip(snapshots) {
         let event = action(style);
         row = row.child(
-            div()
-                .id(style.wire_value())
-                .flex_none()
-                .size(px(CARD_STYLE_SIDE))
-                .rounded(px(TOOLBAR_CHROME_BTN_RADIUS))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .when(selected, |el| el.border_1().border_color(palette.brand))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            style
+                .thumbnail_button(style.wire_value(), current_style == style, palette, cx)
                 .on_click(emit(cx, move |_: &ClickEvent| event.clone()))
                 .snapshot(snapshot, Some(parent))
-                .snapshot_focused(selected)
-                .snapshot_text(label)
-                .children(
-                    image
-                        .iter()
-                        .map(|image| ui::img(image.clone()).w(px(70.0)).h(px(height))),
-                ),
+                .snapshot_focused(current_style == style)
+                .snapshot_text(style.thumbnail_label()),
         );
     }
     row

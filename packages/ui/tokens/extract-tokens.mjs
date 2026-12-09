@@ -1065,7 +1065,7 @@ function generateCardStyleThumbnails() {
     'utf8'
   );
   return ['Light', 'Dark'].flatMap(theme =>
-    ['Horizontal', 'List'].map(style => {
+    ['Horizontal', 'List', 'Vertical', 'Cube'].map(style => {
       const name = `EmbedCard${theme}${style}Icon`;
       const template = source.split(`export const ${name} = html`)[1];
       const svg = template?.match(/<svg\b[\s\S]*?<\/svg>/)?.[0];

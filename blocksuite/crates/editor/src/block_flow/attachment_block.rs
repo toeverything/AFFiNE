@@ -5,7 +5,7 @@ use crate::theme::{FONT_SANS, IconPaint, TYPOGRAPHY};
 
 use super::{
     BlockBody, CARD_BLOCK_MARGIN, FlowKind, FlowPass, FlowRect, InlineAlign, InlineStyle, Prim,
-    body::AttachmentPdfControls, inline::truncate_to_width,
+    body::AttachmentPdfControls, embed_card_size, inline::truncate_to_width,
 };
 
 pub fn format_attachment_byte_size(bytes: i64) -> String {
@@ -30,6 +30,7 @@ impl FlowPass<'_> {
         source_id: &str,
         caption: &str,
         embed: bool,
+        card_style: Option<&str>,
         width: f32,
     ) -> BlockBody {
         let is_pdf = mime_type.eq_ignore_ascii_case("application/pdf")
@@ -351,9 +352,34 @@ impl FlowPass<'_> {
             return body;
         }
 
-        let card_h = 64.0;
+        let style = match card_style {
+            Some("horizontalThin" | "horizontal") => "horizontalThin",
+            Some("cubeThick" | "cube") => "cubeThick",
+            _ => "",
+        };
+        let square = style == "cubeThick";
+        let (card_w, card_h) = embed_card_size(style).map_or((width, 64.0), |(w, h)| {
+            (if square { width.min(w) } else { width }, h)
+        });
         let pad = 12.0;
-        let inner_w = (width - pad * 2.0 - 36.0).max(40.0);
+        let inline = style.is_empty();
+        let title_x = pad + if inline { 34.0 } else { 24.0 };
+        let title_y = if square {
+            card_h - 63.0
+        } else {
+            (card_h - 42.0) / 2.0
+        };
+        let banner_space = if square || style.is_empty() {
+            0.0
+        } else {
+            56.0
+        };
+        let inner_w = if inline {
+            (width - 2.0 * pad - 36.0).max(40.0)
+        } else {
+            (card_w - title_x - pad - banner_space).max(1.0)
+        };
+        let meta_w = inner_w + if square { 24.0 } else { 0.0 };
         let title_style = InlineStyle::new(
             FONT_SANS,
             TYPOGRAPHY.font_sm_px,
@@ -369,7 +395,7 @@ impl FlowPass<'_> {
         let title_str = truncate_to_width(self.window, title, &title_style, inner_w)
             .text
             .to_string();
-        let meta_str = truncate_to_width(self.window, &meta, &meta_style, inner_w)
+        let meta_str = truncate_to_width(self.window, &meta, &meta_style, meta_w)
             .text
             .to_string();
         let mut body = BlockBody {
@@ -381,20 +407,24 @@ impl FlowPass<'_> {
             plain: title.to_string(),
             prims: vec![
                 Prim::Quad {
-                    rect: FlowRect::new(0.0, 0.0, width, card_h),
+                    rect: FlowRect::new(0.0, 0.0, card_w, card_h),
                     fill: Some(self.palette.background),
                     border: Some(self.palette.card_border),
                     radius: 8.0,
                     dashed: false,
                 },
                 Prim::Icon {
-                    rect: FlowRect::new(pad, 20.0, 24.0, 24.0),
-                    icon: IconPaint::named("PageIcon"),
+                    rect: if inline {
+                        FlowRect::new(pad, 20.0, 24.0, 24.0)
+                    } else {
+                        FlowRect::new(pad, title_y + 3.0, 16.0, 16.0)
+                    },
+                    icon: IconPaint::named(if inline { "PageIcon" } else { "AttachmentIcon" }),
                     color: self.palette.icon,
                 },
                 Prim::Text {
-                    x: pad + 34.0,
-                    y: 11.0,
+                    x: title_x,
+                    y: title_y,
                     layout: self.plain_inline(
                         &title_str,
                         title_style,
@@ -405,12 +435,12 @@ impl FlowPass<'_> {
                     clip: None,
                 },
                 Prim::Text {
-                    x: pad + 34.0,
-                    y: 34.0,
+                    x: if square { pad } else { title_x },
+                    y: title_y + 23.0,
                     layout: self.plain_inline(
                         &meta_str,
                         meta_style,
-                        inner_w,
+                        meta_w,
                         18.0,
                         InlineAlign::Left,
                     ),
@@ -424,6 +454,18 @@ impl FlowPass<'_> {
             table_cells: Vec::new(),
             caption_slot: None,
         };
+        if !inline {
+            let (x, y) = if square {
+                (pad, pad)
+            } else {
+                ((card_w - pad - 44.0).max(pad), (card_h - 44.0) / 2.0)
+            };
+            body.prims.push(Prim::Icon {
+                rect: FlowRect::new(x, y, 44.0, 44.0),
+                icon: IconPaint::named("FileIcon"),
+                color: self.palette.icon,
+            });
+        }
         self.push_caption(block_id, &mut body, caption);
         body
     }

@@ -451,7 +451,7 @@ fn kanban_and_page_edge_auto_scroll_triggers() {
     mouse_up(&hw, 748.0, c1.1);
 }
 
-fn multi_select_board() -> (crate::room_client::DocState, String) {
+pub(super) fn multi_select_board() -> (crate::room_client::DocState, String) {
     use blocksuite_playground_doc::schema::{
         BlockSpec, DatabaseCellSpec, DatabaseColumnSpec, DatabaseSpec, DatabaseViewSpec,
         ParagraphType,
@@ -530,6 +530,7 @@ fn multi_select_board() -> (crate::room_client::DocState, String) {
                     mode: "kanban".into(),
                     raw: json!({
                         "groupBy": { "type": "groupBy", "columnId": "col-tags", "name": "multi-select" },
+                        "groupProperties": [{ "key": "opt-todo", "hide": false, "manuallyCardSort": [] }],
                         "columns": [{ "id": "title" }]
                     }),
                 }],
@@ -609,87 +610,6 @@ fn multi_select_kanban_cross_lane_drop_onto_own_twin_updates_tags_and_preserves_
             .unwrap_or_default()
     });
     assert_eq!(tags_after, vec!["opt-todo".to_string()]);
-}
-
-#[test]
-fn kanban_move_to_uses_the_clicked_twin_lane_and_undo_restores_both_tags() {
-    use super::hover::kanban_card_ops_rects;
-    use ui::{point, px};
-
-    let (doc, db_id) = multi_select_board();
-    let (platform, app, win, hw) = spawn_view(1280, 800, PlaygroundMode::Page, doc);
-    let tick = || {
-        hw.request_frame();
-        platform.run_until_parked();
-    };
-    let click = |(x, y)| {
-        hw.simulate_click(point(px(x), px(y)));
-        tick();
-    };
-    let update = |pred: &dyn Fn(&DatabaseAuthoringHitKind) -> bool| {
-        app.update(|cx| {
-            win.update(cx, |view, window, _| {
-                let layout = view.flow_layout().unwrap();
-                let (_, menu) = view.database_popover_overlay(&layout, window).unwrap();
-                let hit = menu.hits.iter().find(|h| pred(&h.kind)).unwrap();
-                (hit.rect.x + hit.rect.w / 2.0, hit.rect.y + hit.rect.h / 2.0)
-            })
-        })
-        .unwrap()
-    };
-    let (hover, menu_button) = app
-        .update(|cx| {
-            win.update(cx, |view, window, _| {
-                let hit = view
-                    .database_authoring_hits(&db_id)
-                    .iter()
-                    .find(|hit| {
-                        matches!(&hit.kind, DatabaseAuthoringHitKind::KanbanCardDragRegion {
-                    row_id, origin_bucket_key, ..
-                } if row_id == "row-1" && origin_bucket_key == "opt-todo")
-                    })
-                    .unwrap();
-                let screen = |rect| {
-                    let r = view
-                        .database_local_rect_to_screen(&db_id, rect, hit.scrolls_x, window)
-                        .unwrap();
-                    (r.x + r.w / 2.0, r.y + r.h / 2.0)
-                };
-                (screen(hit.rect), screen(kanban_card_ops_rects(hit.rect).1))
-            })
-        })
-        .unwrap();
-
-    mouse_move(&hw, hover.0, hover.1, false);
-    tick();
-    click(menu_button);
-    let trigger = update(&|hit| matches!(hit, DatabaseAuthoringHitKind::RowMenuOpenMoveTo));
-    assert!(
-        (trigger.0 - menu_button.0).abs() < 180.0,
-        "menu must anchor to the clicked twin"
-    );
-    mouse_move(&hw, trigger.0, trigger.1, false);
-    tick();
-    let target = update(&|hit| {
-        matches!(hit, DatabaseAuthoringHitKind::RowMenuMoveToGroup {
-        origin_bucket_key, target_bucket_key, ..
-    } if origin_bucket_key == "opt-todo" && target_bucket_key == "opt-done")
-    });
-    let tags = || {
-        app.update(|cx| {
-            let view = win.read(cx).unwrap();
-            let node = view.page_snapshot().unwrap().block(&db_id).unwrap();
-            let BlockContent::Database(db) = &node.content else {
-                panic!("fixture must contain a database");
-            };
-            db.cells[&("row-1".into(), "col-tags".into())].as_string_list()
-        })
-    };
-    click(target);
-    assert_eq!(tags(), ["opt-done"]);
-    trigger_undo(&app, &win);
-    tick();
-    assert_eq!(tags(), ["opt-todo", "opt-done"]);
 }
 
 #[test]

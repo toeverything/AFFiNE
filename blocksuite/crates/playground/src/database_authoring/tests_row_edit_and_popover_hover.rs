@@ -603,3 +603,143 @@ fn row_menu_and_lane_menu_anchors_follow_kanban_non_first_column_and_table_row()
         "Kanban non-first column LaneMenu must anchor to its lane header (btn_x={lane_menu_screen_x}, pop={kanban_lane_pop:?}, block_left={block_left})"
     );
 }
+
+#[test]
+fn kanban_move_to_preserves_pointer_access_and_undo_restores_the_twin_card() {
+    use super::hover::kanban_card_ops_rects;
+    use super::tests_dnd_grouped::multi_select_board;
+    use super::tests_dnd_motion::{spawn_view, trigger_undo};
+    use blocksuite_playground_doc::read::BlockContent;
+
+    for width in [1280, 376] {
+        let inline = width < 400;
+        let (doc, db_id) = multi_select_board();
+        let (platform, app, win, hw) = spawn_view(width, 800, crate::PlaygroundMode::Page, doc);
+        let tick = || {
+            hw.request_frame();
+            platform.run_until_parked();
+        };
+        let click = |(x, y)| {
+            hw.simulate_click(point(px(x), px(y)));
+            tick();
+        };
+        let update = |pred: &dyn Fn(&DatabaseAuthoringHitKind) -> bool| {
+            app.update(|cx| {
+                win.update(cx, |view, window, _| {
+                    let layout = view.flow_layout().unwrap();
+                    let (_, menu) = view.database_popover_overlay(&layout, window).unwrap();
+                    menu.hits
+                        .iter()
+                        .find(|h| pred(&h.kind))
+                        .map(|hit| (hit.rect.x + hit.rect.w / 2.0, hit.rect.y + hit.rect.h / 2.0))
+                })
+            })
+            .unwrap()
+        };
+        let (hover, menu_button) = app
+            .update(|cx| {
+                win.update(cx, |view, window, _| {
+                    let hit = view
+                        .database_authoring_hits(&db_id)
+                        .iter()
+                        .find(|hit| {
+                            matches!(&hit.kind, DatabaseAuthoringHitKind::KanbanCardDragRegion {
+                    row_id, origin_bucket_key, ..
+                } if row_id == "row-1" && origin_bucket_key == "opt-todo")
+                        })
+                        .unwrap();
+                    let screen = |rect| {
+                        let r = view
+                            .database_local_rect_to_screen(&db_id, rect, hit.scrolls_x, window)
+                            .unwrap();
+                        (r.x + r.w / 2.0, r.y + r.h / 2.0)
+                    };
+                    (screen(hit.rect), screen(kanban_card_ops_rects(hit.rect).1))
+                })
+            })
+            .unwrap();
+
+        mouse_move(&hw, hover.0, hover.1, false);
+        tick();
+        click(menu_button);
+        let move_to = |hit: &DatabaseAuthoringHitKind| {
+            matches!(hit, DatabaseAuthoringHitKind::RowMenuOpenMoveTo)
+        };
+        let back = |hit: &DatabaseAuthoringHitKind| {
+            matches!(hit, DatabaseAuthoringHitKind::RowMenuBackFromMoveTo)
+        };
+        let target_lane = |hit: &DatabaseAuthoringHitKind| {
+            matches!(hit, DatabaseAuthoringHitKind::RowMenuMoveToGroup {
+            origin_bucket_key, target_bucket_key, ..
+        } if origin_bucket_key == "opt-todo" && target_bucket_key == "opt-done")
+        };
+
+        let trigger = update(&move_to).unwrap();
+        let (parent, initial_submenu) = app
+            .update(|cx| {
+                win.update(cx, |v, w, _| {
+                    let (_, overlay) = v
+                        .database_popover_overlay(&v.flow_layout().unwrap(), w)
+                        .unwrap();
+                    (overlay.bounds, overlay.submenu_bounds)
+                })
+            })
+            .unwrap();
+        assert!(initial_submenu.is_none());
+        assert!((trigger.0 - menu_button.0).abs() < 180.0);
+        mouse_move(&hw, trigger.0, trigger.1, false);
+        tick();
+        if inline {
+            assert!(parent.x < 200.0 && width as f32 - parent.right() < 200.0);
+            assert!(update(&target_lane).is_none());
+            click(trigger);
+            let back_center = update(&back).unwrap();
+            assert_eq!(back_center.0, trigger.0);
+            assert!(update(&move_to).is_none());
+            click(back_center);
+            assert_eq!(update(&move_to), Some(trigger));
+            assert!(update(&target_lane).is_none());
+            click(trigger);
+            if let Ok(dir) = std::env::var("KANBAN_EVIDENCE_DIR") {
+                let dir = std::path::Path::new(&dir);
+                std::fs::create_dir_all(dir).unwrap();
+                for theme in [PlaygroundTheme::Light, PlaygroundTheme::Dark] {
+                    app.update(|cx| win.update(cx, |v, _, cx| v.set_theme(theme, cx)))
+                        .unwrap();
+                    tick();
+                    let img = app
+                        .update(|cx| win.update(cx, |_, w, _| w.render_to_image()))
+                        .unwrap()
+                        .unwrap();
+                    img.save(dir.join(format!("kanban-move-to-{}.png", theme.as_str())))
+                        .unwrap();
+                }
+            }
+        }
+        let target = update(&target_lane).unwrap();
+        if inline {
+            assert!(target.1 > trigger.1);
+            for step in 1..=8 {
+                let t = step as f32 / 8.0;
+                mouse_move(&hw, target.0, trigger.1 + (target.1 - trigger.1) * t, false);
+                tick();
+                assert_eq!(update(&target_lane), Some(target));
+            }
+        }
+        let tags = || {
+            app.update(|cx| {
+                let view = win.read(cx).unwrap();
+                let node = view.page_snapshot().unwrap().block(&db_id).unwrap();
+                let BlockContent::Database(db) = &node.content else {
+                    panic!("fixture must contain a database");
+                };
+                db.cells[&("row-1".into(), "col-tags".into())].as_string_list()
+            })
+        };
+        click(target);
+        assert_eq!(tags(), ["opt-done"]);
+        trigger_undo(&app, &win);
+        tick();
+        assert_eq!(tags(), ["opt-todo", "opt-done"]);
+    }
+}

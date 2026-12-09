@@ -9,7 +9,10 @@ use ui::{
 
 use crate::{
     block_flow::FlowRect,
-    overlays::{Placement, hostname_preview, place_popover},
+    overlays::{
+        BookmarkCardStyle, Placement, TOOLBAR_CHROME_BORDER, TOOLBAR_MENU_PADDING,
+        hostname_preview, place_popover,
+    },
     theme::{Palette, PlaygroundTheme, TYPOGRAPHY},
 };
 
@@ -18,7 +21,8 @@ use super::{
     SurfaceBlockKind, SurfaceBlockToolbarSummary, prop_f32,
     render::ToolbarRow,
     widgets::{
-        BTN_SIZE, icon_action_btn, isolate_floating_chrome, text_action_btn, toolbar_chrome_tokens,
+        BTN_SIZE, attach_tooltip, icon_action_btn, isolate_floating_chrome, text_action_btn,
+        toolbar_chrome_tokens,
     },
 };
 
@@ -178,7 +182,7 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
                 "el-tb-media-copy-link",
                 ui::snap_id!("chrome.edgeless_element_toolbar.media_copy_link"),
                 "Copy link",
-                icons::LINK.name,
+                icons::COPY.name,
                 false,
                 show_tooltips,
                 palette,
@@ -214,18 +218,19 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
 
     if matches!(
         sb.kind,
-        SurfaceBlockKind::Attachment | SurfaceBlockKind::Bookmark
+        SurfaceBlockKind::Attachment
+            | SurfaceBlockKind::Bookmark
+            | SurfaceBlockKind::EmbedLinkedDoc
     ) {
         row.submenu(
             ElementSubMenu::MediaStyle,
-            62.0,
-            text_action_btn(
+            BTN_SIZE,
+            icon_action_btn(
                 "el-tb-media-style",
                 ui::snap_id!("chrome.edgeless_element_toolbar.media_style"),
-                "Style",
-                62.0,
+                "Card style",
+                icons::PALETTE.name,
                 open_sub == Some(ElementSubMenu::MediaStyle),
-                true,
                 show_tooltips,
                 palette,
                 EdgelessElementAction::ToggleSubMenu(ElementSubMenu::MediaStyle),
@@ -278,43 +283,30 @@ pub(super) fn build_media_menu<V: EdgelessElementToolbarHost>(
     theme: PlaygroundTheme,
     cx: &mut Context<V>,
 ) -> (AnyElement, FlowRect) {
+    if menu == ElementSubMenu::MediaStyle {
+        return build_card_style_menu(
+            sb,
+            trigger_rect,
+            (viewport_width, viewport_height),
+            palette,
+            theme,
+            cx,
+        );
+    }
     let (panel_bg, border_col, shadows) = toolbar_chrome_tokens(palette, theme);
-    let rows: Vec<_> = if menu == ElementSubMenu::MediaView {
-        [("card", "Card view", false), ("embed", "Embed view", true)]
-            .into_iter()
-            .filter(|&(_, _, embed)| !embed || sb.can_toggle_view)
-            .map(|(key, label, embed)| {
-                let active = embed == sb.is_embed_view;
-                let action = if active {
-                    EdgelessElementAction::ToggleSubMenu(ElementSubMenu::MediaView)
-                } else {
-                    EdgelessElementAction::MediaToggleView
-                };
-                (key, label, active, action)
-            })
-            .collect()
-    } else {
-        let styles: &[(&str, &str)] = match sb.kind {
-            SurfaceBlockKind::Attachment => &[("horizontal", "Horizontal"), ("cube", "Vertical")],
-            _ => &[
-                ("horizontal", "Large horizontal style"),
-                ("list", "Small horizontal style"),
-                ("vertical", "Vertical"),
-                ("cube", "Cube"),
-            ],
-        };
-        styles
-            .iter()
-            .map(|&(key, label)| {
-                (
-                    key,
-                    label,
-                    sb.card_style.eq_ignore_ascii_case(key),
-                    EdgelessElementAction::MediaSetCardStyle(key.to_owned()),
-                )
-            })
-            .collect()
-    };
+    let rows: Vec<_> = [("card", "Card view", false), ("embed", "Embed view", true)]
+        .into_iter()
+        .filter(|&(_, _, embed)| !embed || sb.can_toggle_view)
+        .map(|(key, label, embed)| {
+            let active = embed == sb.is_embed_view;
+            let action = if active {
+                EdgelessElementAction::ToggleSubMenu(ElementSubMenu::MediaView)
+            } else {
+                EdgelessElementAction::MediaToggleView
+            };
+            (key, label, active, action)
+        })
+        .collect();
     const ROW_H: f32 = 28.0;
     const GAP: f32 = 2.0;
     const PAD: f32 = 4.0;
@@ -355,14 +347,9 @@ pub(super) fn build_media_menu<V: EdgelessElementToolbarHost>(
 
     for (key, label, active, action) in rows {
         let fg = if active { brand } else { palette.text_primary };
-        let menu_key = if menu == ElementSubMenu::MediaView {
-            "view"
-        } else {
-            "style"
-        };
         sub = sub.child(
             div()
-                .id(SharedString::from(format!("el-tb-media-{menu_key}-{key}")))
+                .id(SharedString::from(format!("el-tb-media-view-{key}")))
                 .w_full()
                 .h(px(ROW_H))
                 .px(px(10.0))
@@ -380,7 +367,7 @@ pub(super) fn build_media_menu<V: EdgelessElementToolbarHost>(
                     this.edgeless_element_action(action.clone(), window, cx);
                 }))
                 .snapshot(
-                    format_args!("chrome.edgeless_element_toolbar.sub.{menu_key}_{key}"),
+                    format_args!("chrome.edgeless_element_toolbar.sub.view_{key}"),
                     Some("chrome.edgeless_element_toolbar.sub_menu"),
                 )
                 .snapshot_text(label)
@@ -393,4 +380,89 @@ pub(super) fn build_media_menu<V: EdgelessElementToolbarHost>(
         sub = sub.shadow(shadows.into());
     }
     (sub.into_any_element(), placed.rect)
+}
+
+fn build_card_style_menu<V: EdgelessElementToolbarHost>(
+    sb: &SurfaceBlockToolbarSummary,
+    trigger_rect: FlowRect,
+    viewport: (f32, f32),
+    palette: &Palette,
+    theme: PlaygroundTheme,
+    cx: &mut Context<V>,
+) -> (AnyElement, FlowRect) {
+    use BookmarkCardStyle::{Cube, List};
+
+    let attachment = sb.kind == SurfaceBlockKind::Attachment;
+    let styles: &[BookmarkCardStyle] = if attachment {
+        &[List, Cube]
+    } else {
+        &BookmarkCardStyle::ALL
+    };
+    let inset = TOOLBAR_MENU_PADDING + TOOLBAR_CHROME_BORDER;
+    let side = BookmarkCardStyle::THUMBNAIL_SIDE;
+    let width = (styles.len() as f32 * side + 2.0 * inset).min((viewport.0 - 16.0).max(1.0));
+    let placed = place_popover(
+        trigger_rect,
+        (width, side + 2.0 * inset),
+        FlowRect::new(0.0, 0.0, viewport.0, viewport.1),
+        Placement::BelowStart,
+        8.0,
+        10.0,
+    );
+    let (panel_bg, border, shadows) = toolbar_chrome_tokens(palette, theme);
+    let mut panel = isolate_floating_chrome(
+        div()
+            .absolute()
+            .left(px(placed.rect.x))
+            .top(px(placed.rect.y))
+            .w(px(width))
+            .p(px(TOOLBAR_MENU_PADDING))
+            .rounded(px(8.0))
+            .bg(panel_bg)
+            .border(px(TOOLBAR_CHROME_BORDER))
+            .border_color(border)
+            .flex(),
+    )
+    .id("el-tb-card-style-menu")
+    .snapshot(
+        "chrome.edgeless_element_toolbar.sub_menu",
+        Some(EDGELESS_VIEWPORT_ID),
+    );
+
+    panel.style().overflow.x = Some(ui::Overflow::Scroll);
+
+    for &style in styles {
+        let (key, label) = match (attachment, style) {
+            (true, List) => ("horizontalThin", "Horizontal style"),
+            (true, Cube) => ("cubeThick", "Vertical style"),
+            _ => (style.wire_value(), style.thumbnail_label()),
+        };
+        let selected = sb.card_style == key
+            || (attachment
+                && matches!(
+                    (style, sb.card_style.as_str()),
+                    (List, "horizontal") | (Cube, "cube")
+                ));
+        let button = style
+            .thumbnail_button(key, selected, palette, cx)
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.edgeless_element_action(
+                    EdgelessElementAction::MediaSetCardStyle(key.to_owned()),
+                    window,
+                    cx,
+                );
+            }))
+            .snapshot(
+                format_args!("chrome.edgeless_element_toolbar.sub.style_{key}"),
+                Some("chrome.edgeless_element_toolbar.sub_menu"),
+            )
+            .snapshot_focused(selected)
+            .snapshot_text(label);
+        panel = panel.child(attach_tooltip(button, label, palette));
+    }
+    if !shadows.is_empty() {
+        panel = panel.shadow(shadows.into());
+    }
+    (panel.into_any_element(), placed.rect)
 }

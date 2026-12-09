@@ -152,6 +152,7 @@ pub enum DatabaseAuthoringHitKind {
         origin_bucket_key: Option<String>,
     },
     RowMenuOpenMoveTo,
+    RowMenuBackFromMoveTo,
     RowMenuMoveToGroup {
         row_id: String,
         origin_bucket_key: String,

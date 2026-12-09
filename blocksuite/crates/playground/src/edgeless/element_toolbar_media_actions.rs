@@ -32,8 +32,7 @@ fn caption_of(node: &BlockNode) -> String {
         .to_string()
 }
 
-/// Standard canvas frame of a card or embed `style`, at the block's scale and keeping its
-/// top-left corner, as BlockSuite writes it when the style or the view changes.
+/// Frame for a card or embed view conversion, keeping its scale and top-left corner.
 fn standard_frame(single: &SpatialItemInfo, node: &BlockNode, style: &str) -> [f64; 4] {
     let (w, h) = embed_card_size(style).unwrap_or((752.0, 544.0));
     let scale = f64::from(prop_f32(node, "prop:scale", 1.0).clamp(0.1, 10.0));
@@ -99,13 +98,26 @@ impl PlaygroundView {
             }
             EdgelessElementAction::MediaSetCardStyle(style) => {
                 self.edgeless.authoring.open_sub_menu = None;
+                let size = match (&node.content, style.as_str()) {
+                    (BlockContent::Attachment { .. }, "horizontalThin" | "cubeThick")
+                    | (
+                        BlockContent::Bookmark { .. } | BlockContent::EmbedLinkedDoc { .. },
+                        "horizontal" | "list" | "vertical" | "cube",
+                    ) => embed_card_size(style),
+                    _ => None,
+                };
+                let Some((width, height)) = size else {
+                    cx.notify();
+                    return;
+                };
+                let reset_scale = prop_f32(node, "prop:scale", 1.0) != 1.0;
                 let style = style.clone();
-                // Bookmark and linked-doc cards take the standard size of their new style.
-                let frame = matches!(
-                    node.content,
-                    BlockContent::Bookmark { .. } | BlockContent::EmbedLinkedDoc { .. }
-                )
-                .then(|| standard_frame(&single, node, &style));
+                let frame = [
+                    f64::from(single.rect.x),
+                    f64::from(single.rect.y),
+                    f64::from(width),
+                    f64::from(height),
+                ];
                 let commit = self.page_mut().ok().and_then(|page| {
                     page.structural_edit(now_ms, move |page| {
                         page.set_block_prop(
@@ -114,8 +126,14 @@ impl PlaygroundView {
                             SessionValue::Any(Any::String(style.clone())),
                             now_ms,
                         )?;
-                        if let Some(frame) = frame {
-                            page.set_block_xywh(&block_id, frame, now_ms)?;
+                        page.set_block_xywh(&block_id, frame, now_ms)?;
+                        if reset_scale {
+                            page.set_block_prop(
+                                &block_id,
+                                "prop:scale",
+                                SessionValue::Any(Any::Float64(1.0.into())),
+                                now_ms,
+                            )?;
                         }
                         Ok(())
                     })
@@ -124,6 +142,8 @@ impl PlaygroundView {
                 });
                 if let Some(c) = commit {
                     self.did_edgeless_doc_commit(c, cx);
+                } else {
+                    cx.notify();
                 }
             }
             EdgelessElementAction::MediaRotateCw => {
@@ -142,7 +162,11 @@ impl PlaygroundView {
             }
             EdgelessElementAction::MediaSetScale(scale) => {
                 self.edgeless.authoring.open_sub_menu = None;
-                let cur_scale = super::prop_f32(node, "prop:scale", 1.0).max(0.1) as f64;
+                let cur_scale = f64::from(prop_f32(node, "prop:scale", 1.0).max(0.1));
+                if *scale == cur_scale {
+                    cx.notify();
+                    return;
+                }
                 let ratio = (*scale / cur_scale).clamp(0.1, 10.0);
                 let new_w = (single.rect.w as f64 * ratio).max(40.0);
                 let new_h = (single.rect.h as f64 * ratio).max(40.0);

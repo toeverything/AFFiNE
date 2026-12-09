@@ -563,7 +563,7 @@ impl PlaygroundView {
                     }),
                 )
                 .on_scroll(cx.listener(move |this, event: &ui::ScrollEvent, w, cx| {
-                    if idx == 1 && move_to_scroll_limit > 0.0 {
+                    if move_to_scroll_limit > 0.0 && (idx == 1 || submenu_bounds.is_none()) {
                         let (_, dy) = blocksuite_editor::scroll::wheel_delta(event, rect.h);
                         this.scroll_card_move_submenu(&scroll_block, dy, move_to_scroll_limit, cx);
                     } else {

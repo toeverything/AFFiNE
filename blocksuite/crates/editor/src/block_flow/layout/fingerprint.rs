@@ -171,6 +171,13 @@ impl FlowPass<'_> {
                     _ => 0,
                 }
             }
+            BlockContent::Attachment { .. } => {
+                match node.props.get("prop:style").and_then(|v| v.as_str()) {
+                    Some("horizontal" | "horizontalThin") => 1,
+                    Some("cube" | "cubeThick") => 2,
+                    _ => 0,
+                }
+            }
             BlockContent::Code { .. } => {
                 let ln = match node.props.get("prop:lineNumber").and_then(|v| v.as_bool()) {
                     None => 0,

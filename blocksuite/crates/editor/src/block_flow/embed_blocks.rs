@@ -15,7 +15,7 @@ use crate::{
 
 use super::{
     BlockBody, CARD_BLOCK_MARGIN, FlowKind, FlowPass, FlowRect, InlineAlign, InlineStyle, Prim,
-    inline::truncate_to_width,
+    embed_card_size, inline::truncate_to_width,
 };
 
 pub(super) const MAX_SYNCED_RECURSION_DEPTH: usize = 2;
@@ -89,6 +89,7 @@ impl FlowPass<'_> {
         &mut self,
         node: &BlockNode,
         page_id: &str,
+        card_style: Option<&str>,
         caption: &str,
         width: f32,
     ) -> BlockBody {
@@ -156,78 +157,156 @@ impl FlowPass<'_> {
             )
         });
 
+        let inline = card_style.is_none();
+        let card_style = card_style.unwrap_or_default();
+        let inline_footer_y: f32 = 38.0 + if snippet.is_some() { 20.0 } else { 0.0 };
+        let inline_h =
+            (inline_footer_y + if date_label.is_some() { 28.0 } else { 10.0 }).max(52.0_f32);
+        let (standard_w, card_h) =
+            embed_card_size(card_style).unwrap_or((width, if inline { inline_h } else { 80.0 }));
+        let compact = card_style == "list";
+        let cube = card_style == "cube";
+        let vertical = card_style == "vertical";
+        let card_w = if cube || vertical {
+            width.min(standard_w)
+        } else {
+            width
+        };
         let pad = 12.0;
-        let inner_w = (width - pad * 2.0 - 28.0).max(40.0);
+        let inner_w = if inline {
+            (width - 52.0).max(40.0)
+        } else {
+            (card_w - 2.0 * pad).max(1.0)
+        };
+        let footer_y = if inline {
+            inline_footer_y
+        } else if compact {
+            (card_h - 20.0) / 2.0
+        } else {
+            card_h - pad - 20.0
+        };
+        let date_w = if compact && date_label.is_some() {
+            204.0_f32.min(inner_w / 2.0)
+        } else {
+            inner_w
+        };
         let title_style = InlineStyle::new(
             FONT_SANS,
             TYPOGRAPHY.font_sm_px,
             600.0,
             self.palette.text_primary,
         );
-        let snippet_style = InlineStyle::new(
-            FONT_SANS,
-            TYPOGRAPHY.font_xs_px,
-            400.0,
-            self.palette.text_secondary,
-        );
-        let date_style = InlineStyle::new(FONT_SANS, 11.0, 400.0, self.palette.placeholder);
-        let title_str = truncate_to_width(self.window, resolved_title, &title_style, inner_w)
-            .text
-            .to_string();
-
+        let (title_x, title_y, title_w, title_h) = if inline {
+            (pad + 26.0, pad, inner_w, 22.0)
+        } else if cube {
+            (pad, pad + 20.0, inner_w, 44.0)
+        } else {
+            let date_space = if compact && date_label.is_some() {
+                date_w + 8.0
+            } else {
+                0.0
+            };
+            (
+                pad + 24.0,
+                if compact { (card_h - 22.0) / 2.0 } else { pad },
+                (inner_w - 24.0 - date_space).max(1.0),
+                22.0,
+            )
+        };
+        let truncated;
+        let title_text = if cube {
+            resolved_title
+        } else {
+            truncated = truncate_to_width(self.window, resolved_title, &title_style, title_w);
+            truncated.text.as_ref()
+        };
         let mut prims = vec![
             Prim::Quad {
-                rect: FlowRect::new(0.0, 0.0, width, 72.0),
+                rect: FlowRect::new(0.0, 0.0, card_w, card_h),
                 fill: Some(self.palette.background),
                 border: Some(self.palette.card_border),
                 radius: 8.0,
                 dashed: false,
             },
             Prim::Icon {
-                rect: FlowRect::new(pad, 14.0, 18.0, 18.0),
+                rect: if inline {
+                    FlowRect::new(pad, 14.0, 18.0, 18.0)
+                } else {
+                    FlowRect::new(pad, if cube { pad } else { title_y + 3.0 }, 16.0, 16.0)
+                },
                 icon: IconPaint::from_def(icon.def()),
                 color: self.palette.brand,
             },
             Prim::Text {
-                x: pad + 26.0,
-                y: 12.0,
+                x: title_x,
+                y: title_y,
                 layout: self.plain_inline(
-                    &title_str,
+                    title_text,
                     title_style,
-                    inner_w,
+                    title_w,
                     22.0,
                     InlineAlign::Left,
                 ),
-                clip: None,
+                clip: (!inline).then(|| FlowRect::new(title_x, title_y, title_w, title_h)),
             },
         ];
 
-        let mut y = 38.0;
-        if let Some(snippet_text) = snippet.as_deref() {
-            let line = truncate_to_width(self.window, snippet_text, &snippet_style, inner_w)
-                .text
-                .to_string();
+        if !compact
+            && !cube
+            && let Some(snippet) = snippet.as_deref()
+        {
+            let y = title_y + 26.0;
+            let bottom = date_label.as_ref().map_or(card_h - pad, |_| footer_y);
+            let line_limit = if vertical { 320.0 } else { 40.0 };
+            let clip_h = (bottom - y).clamp(0.0, line_limit);
+            let style = InlineStyle::new(
+                FONT_SANS,
+                TYPOGRAPHY.font_xs_px,
+                400.0,
+                self.palette.text_secondary,
+            );
+            let truncated;
+            let (x, text, line_h) = if inline {
+                truncated = truncate_to_width(self.window, snippet, &style, inner_w);
+                (title_x, truncated.text.as_ref(), 18.0)
+            } else {
+                (pad, snippet, 20.0)
+            };
             prims.push(Prim::Text {
-                x: pad + 26.0,
+                x,
                 y,
-                layout: self.plain_inline(&line, snippet_style, inner_w, 18.0, InlineAlign::Left),
-                clip: None,
+                layout: self.plain_inline(text, style, inner_w, line_h, InlineAlign::Left),
+                clip: (!inline).then(|| FlowRect::new(x, y, inner_w, clip_h)),
             });
-            y += 20.0;
         }
         if let Some(date_text) = date_label.as_deref() {
+            let style = InlineStyle::new(FONT_SANS, 11.0, 400.0, self.palette.placeholder);
+            let truncated;
+            let label = if inline {
+                date_text
+            } else {
+                truncated = truncate_to_width(self.window, date_text, &style, date_w);
+                truncated.text.as_ref()
+            };
+            let (x, align) = if inline {
+                (title_x, InlineAlign::Left)
+            } else if compact {
+                (card_w - pad - date_w, InlineAlign::Right)
+            } else {
+                (pad, InlineAlign::Left)
+            };
             prims.push(Prim::Text {
-                x: pad + 26.0,
-                y,
-                layout: self.plain_inline(date_text, date_style, inner_w, 16.0, InlineAlign::Left),
+                x,
+                y: footer_y,
+                layout: self.plain_inline(
+                    label,
+                    style,
+                    date_w,
+                    if inline { 16.0 } else { 20.0 },
+                    align,
+                ),
                 clip: None,
             });
-            y += 18.0;
-        }
-
-        let card_h = (y + 10.0).max(52.0);
-        if let Some(Prim::Quad { rect, .. }) = prims.first_mut() {
-            rect.h = card_h;
         }
 
         let mut body = BlockBody {

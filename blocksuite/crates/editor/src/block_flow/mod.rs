@@ -133,6 +133,7 @@ pub fn embed_card_size(style: &str) -> Option<(f32, f32)> {
     Some(match style {
         "horizontal" => (752.0, BOOKMARK_HEIGHT),
         "list" => (752.0, 46.0),
+        "horizontalThin" => (752.0, 80.0),
         "vertical" => (364.0, 390.0),
         "cube" => (170.0, 114.0),
         "cubeThick" => (170.0, 132.0),
