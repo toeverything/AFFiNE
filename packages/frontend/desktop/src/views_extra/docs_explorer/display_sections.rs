@@ -1,21 +1,28 @@
-//! Subsections of `ExplorerDisplayMenuButton`: Grouping, Ordering, Filter, Display Properties,
-//! List/Card view options, Quick actions, and the selection mode.
+//! Subsections of `ExplorerDisplayMenuButton`: Grouping, Ordering, Display Properties,
+//! List/Card view options (`Icon` / `Body`), Quick actions, and the selection mode.
 
 use std::{cell::Cell, rc::Rc};
 
-use affine_store::{directory::DocMode, workspace_db::DocCustomPropertyInfoRow};
+use affine_store::workspace_db::DocCustomPropertyInfoRow;
 use ui::{
     App, Bounds, ClickEvent, Div, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement,
     ParentElement, Pixels, SharedString, SnapshotId, Stateful, StatefulInteractiveElement, Styled,
-    Window, canvas, div, point, prelude::FluentBuilder as _, px, svg,
+    Window, canvas, div, prelude::FluentBuilder as _, px, svg,
 };
 use ui_tokens::icons;
 
-use super::{Controls, display_menu::DisplayMenuState, max_width};
+use super::{
+    Controls,
+    display_menu::{DisplayMenuState, DisplaySubmenu},
+    max_width,
+    popup_anchor::TriggerBounds,
+};
 use crate::{
     DesktopFlexExt, DesktopPalette,
     doc_store::{DisplayPreference, ExplorerGroupBy, ExplorerOrder, ExplorerRouteScope},
 };
+
+pub(super) const SUBMENU_ROOT: &str = "desktop.explorer.submenu";
 
 pub(super) type StopSlot = (FocusHandle, Rc<Cell<Option<Bounds<Pixels>>>>);
 
@@ -51,6 +58,24 @@ pub(super) fn attach_stop(
         })
 }
 
+pub(super) fn close_submenu_on_hover(
+    mut el: Stateful<Div>,
+    menu_entity: &Entity<DisplayMenuState>,
+) -> Stateful<Div> {
+    let m = menu_entity.clone();
+    el.interactivity().on_hover(move |&hovered, _, app| {
+        if hovered && m.read(app).active_submenu.is_some() {
+            m.update(app, |state, cx| {
+                if state.active_submenu.take().is_some() {
+                    state.set_focus_submenu_first(false);
+                    cx.notify();
+                }
+            });
+        }
+    });
+    el
+}
+
 pub(super) fn menu_divider(palette: DesktopPalette) -> Div {
     div()
         .h(px(1.0))
@@ -70,18 +95,40 @@ pub(super) fn section_label(label: &'static str, palette: DesktopPalette) -> Div
         .child(label)
 }
 
-pub(super) fn accordion_header(
+#[allow(clippy::too_many_arguments)]
+pub(super) fn submenu_trigger(
     id: &'static str,
     label: &'static str,
     current: &str,
+    kind: DisplaySubmenu,
     open: bool,
     palette: DesktopPalette,
     stop: StopSlot,
-    toggle: impl Fn(&mut Window, &mut App) + 'static,
+    trigger_out: Option<TriggerBounds>,
+    menu_entity: &Entity<DisplayMenuState>,
 ) -> Stateful<Div> {
-    let row = div()
+    let (focus, bounds_cell) = stop;
+    let probe = canvas(
+        move |bounds, window, _| {
+            bounds_cell.set(Some(bounds));
+            if let Some(out) = &trigger_out {
+                let visible = !bounds.intersect(&window.content_mask().bounds).is_empty();
+                out.set(visible.then_some(bounds));
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .inset_0();
+    let m_hover = menu_entity.clone();
+    let m_click = menu_entity.clone();
+    let m_key = menu_entity.clone();
+    let mut row = div()
         .id(id)
         .snapshot(id, Some("desktop.explorer.menu"))
+        .track_focus(&focus)
+        .tab_stop(true)
+        .relative()
         .h(px(30.0))
         .px(px(8.0))
         .rounded(px(4.0))
@@ -91,7 +138,9 @@ pub(super) fn accordion_header(
         .gap(px(8.0))
         .text_size(px(13.0))
         .cursor_pointer()
+        .when(open, |r| r.bg(palette.hover_color))
         .hover(move |s| s.bg(palette.hover_color))
+        .child(probe)
         .child(div().text_color(palette.text_primary).child(label))
         .child(
             div()
@@ -99,26 +148,71 @@ pub(super) fn accordion_header(
                 .items_center()
                 .gap(px(4.0))
                 .min_w_0()
-                .child(
-                    max_width(div(), px(120.0))
-                        .truncate()
-                        .text_size(px(12.0))
-                        .text_color(palette.text_secondary)
-                        .child(current.to_owned()),
-                )
+                .when(!current.is_empty(), |right| {
+                    right.child(
+                        max_width(div(), px(120.0))
+                            .truncate()
+                            .text_size(px(12.0))
+                            .text_color(palette.text_secondary)
+                            .child(current.to_owned()),
+                    )
+                })
                 .child(
                     svg()
-                        .data(if open {
-                            icons::ARROW_DOWN_SMALL.svg.as_bytes()
-                        } else {
-                            icons::ARROW_RIGHT_SMALL.svg.as_bytes()
-                        })
+                        .data(icons::ARROW_RIGHT_SMALL.svg.as_bytes())
                         .size(px(14.0))
                         .flex_shrink(0.0)
                         .text_color(palette.text_muted),
                 ),
+        )
+        .on_click(move |_: &ClickEvent, _, app| {
+            app.stop_propagation();
+            m_click.update(app, |state, cx| {
+                state.active_submenu = if open { None } else { Some(kind) };
+                state.set_focus_submenu_first(false);
+                cx.notify();
+            });
+        })
+        .on_key_down(
+            move |event, window, app| match event.keystroke.key.as_str() {
+                "enter" | "space" => {
+                    window.prevent_default();
+                    app.stop_propagation();
+                    m_key.update(app, |state, cx| {
+                        if open {
+                            state.active_submenu = None;
+                            state.set_focus_submenu_first(false);
+                        } else {
+                            state.active_submenu = Some(kind);
+                            state.set_focus_submenu_first(true);
+                        }
+                        cx.notify();
+                    });
+                }
+                "right" => {
+                    window.prevent_default();
+                    app.stop_propagation();
+                    m_key.update(app, |state, cx| {
+                        state.active_submenu = Some(kind);
+                        state.set_focus_submenu_first(true);
+                        cx.notify();
+                    });
+                }
+                _ => {}
+            },
         );
-    attach_stop(row, stop, toggle)
+    row.interactivity().on_hover(move |&hovered, _, app| {
+        if hovered {
+            m_hover.update(app, |state, cx| {
+                if state.active_submenu != Some(kind) {
+                    state.active_submenu = Some(kind);
+                    state.set_focus_submenu_first(false);
+                    cx.notify();
+                }
+            });
+        }
+    });
+    row
 }
 
 pub(super) fn property_pill(
@@ -127,6 +221,7 @@ pub(super) fn property_pill(
     active: bool,
     palette: DesktopPalette,
     stop: StopSlot,
+    menu_entity: &Entity<DisplayMenuState>,
     toggle: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let pill = div()
@@ -157,9 +252,10 @@ pub(super) fn property_pill(
         .cursor_pointer()
         .hover(move |s| s.bg(palette.hover_color))
         .child(label);
-    attach_stop(pill, stop, toggle)
+    close_submenu_on_hover(attach_stop(pill, stop, toggle), menu_entity)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_grouping_list(
     prefs: &DisplayPreference,
     custom_defs: &[DocCustomPropertyInfoRow],
@@ -218,7 +314,7 @@ pub(super) fn render_grouping_list(
     }
     group_options.push(("remove".into(), t.remove_group.into(), None));
 
-    let mut list = div().flex().flex_col().gap(px(1.0)).pl(px(8.0)).pb(px(4.0));
+    let mut list = div().flex().flex_col().gap(px(2.0)).p(px(6.0)).w_full();
     for (idx, (key, label, value)) in group_options.into_iter().enumerate() {
         if value.is_none() {
             list = list.child(menu_divider(palette));
@@ -230,7 +326,7 @@ pub(super) fn render_grouping_list(
             .id(("desktop.explorer.display.group", idx))
             .snapshot(
                 ui::snap_id!("desktop.explorer.display.group.{key}"),
-                Some("desktop.explorer.menu"),
+                Some(SUBMENU_ROOT),
             )
             .h(px(28.0))
             .px(px(8.0))
@@ -274,7 +370,7 @@ pub(super) fn render_ordering_list(
     palette: DesktopPalette,
     next_stop: &mut impl FnMut() -> StopSlot,
 ) -> Div {
-    let mut list = div().flex().flex_col().gap(px(1.0)).pl(px(8.0)).pb(px(4.0));
+    let mut list = div().flex().flex_col().gap(px(2.0)).p(px(6.0)).w_full();
     for (key, label, target_order, default_asc) in [
         ("updated", t.updated, ExplorerOrder::Updated, false),
         ("created", t.created, ExplorerOrder::Created, false),
@@ -288,7 +384,7 @@ pub(super) fn render_ordering_list(
             )))
             .snapshot(
                 ui::snap_id!("desktop.explorer.display.order.{key}"),
-                Some("desktop.explorer.menu"),
+                Some(SUBMENU_ROOT),
             )
             .h(px(28.0))
             .px(px(8.0))
@@ -327,82 +423,6 @@ pub(super) fn render_ordering_list(
     list
 }
 
-/// The document type choices, and `Add Filter Rule` when the list has a filter bar.
-pub(super) fn render_filter_list(
-    current: Option<DocMode>,
-    with_rules: bool,
-    controls: &Controls,
-    t: &'static crate::i18n::WorkbenchStrings,
-    palette: DesktopPalette,
-    next_stop: &mut impl FnMut() -> StopSlot,
-) -> Div {
-    let row = |id: &'static str, label: &'static str| {
-        div()
-            .id(id)
-            .snapshot(id, Some("desktop.explorer.menu"))
-            .h(px(28.0))
-            .px(px(8.0))
-            .rounded(px(4.0))
-            .flex()
-            .items_center()
-            .justify_between()
-            .text_size(px(13.0))
-            .text_color(palette.text_primary)
-            .cursor_pointer()
-            .hover(move |s| s.bg(palette.hover_color))
-            .child(div().min_w_0().truncate().child(label))
-    };
-    let mut list = div().flex().flex_col().gap(px(1.0)).pl(px(8.0)).pb(px(4.0));
-    for (id, label, filter) in [
-        ("desktop.explorer.display.filter.all", t.all_types, None),
-        (
-            "desktop.explorer.display.filter.page",
-            t.page,
-            Some(DocMode::Page),
-        ),
-        (
-            "desktop.explorer.display.filter.edgeless",
-            t.edgeless,
-            Some(DocMode::Edgeless),
-        ),
-    ] {
-        let state = controls.state.clone();
-        let row = row(id, label).when(current == filter, |row| {
-            row.child(
-                svg()
-                    .data(icons::DONE.svg.as_bytes())
-                    .size(px(15.0))
-                    .flex_shrink(0.0)
-                    .text_color(palette.accent),
-            )
-        });
-        list = list.child(attach_stop(row, next_stop(), move |_, app| {
-            state.update(app, |state, cx| {
-                state.filter = filter;
-                cx.notify();
-            });
-        }));
-    }
-    if with_rules {
-        let controls = controls.clone();
-        let row = row("desktop.explorer.display.filter.rule", t.add_filter_rule);
-        list = list.child(menu_divider(palette)).child(attach_stop(
-            row,
-            next_stop(),
-            move |window, app| {
-                let position = controls
-                    .active_trigger_bounds
-                    .get()
-                    .map_or_else(Default::default, |trigger| {
-                        point(trigger.left(), trigger.bottom() + px(8.0))
-                    });
-                controls.start_filters(position, window, app);
-            },
-        ));
-    }
-    list
-}
-
 /// Starts or ends the mode that selects several documents, and closes the menu.
 pub(super) fn render_select_row(
     selecting: bool,
@@ -410,6 +430,7 @@ pub(super) fn render_select_row(
     locale: crate::i18n::Locale,
     palette: DesktopPalette,
     stop: StopSlot,
+    menu_entity: &Entity<DisplayMenuState>,
 ) -> Stateful<Div> {
     let label = if selecting {
         crate::i18n::done_label(locale)
@@ -432,18 +453,21 @@ pub(super) fn render_select_row(
         .cursor_pointer()
         .hover(move |s| s.bg(palette.hover_color))
         .child(label);
-    attach_stop(row, stop, move |window, app| {
-        window.focus(&controls.focus, app);
-        controls.state.update(app, |state, cx| {
-            if state.selecting {
-                state.leave_selection();
-            } else {
-                state.selecting = true;
-            }
-            state.popup = None;
-            cx.notify();
-        });
-    })
+    close_submenu_on_hover(
+        attach_stop(row, stop, move |window, app| {
+            window.focus(&controls.focus, app);
+            controls.state.update(app, |state, cx| {
+                if state.selecting {
+                    state.leave_selection();
+                } else {
+                    state.selecting = true;
+                }
+                state.popup = None;
+                cx.notify();
+            });
+        }),
+        menu_entity,
+    )
 }
 
 pub(super) fn render_quick_actions_list(
@@ -455,7 +479,7 @@ pub(super) fn render_quick_actions_list(
     palette: DesktopPalette,
     next_stop: &mut impl FnMut() -> StopSlot,
 ) -> Div {
-    let mut qa_list = div().flex().flex_col().gap(px(1.0)).pl(px(8.0)).pb(px(4.0));
+    let mut qa_list = div().flex().flex_col().gap(px(2.0)).p(px(6.0)).w_full();
     let mut items: Vec<(&'static str, &'static str, bool, fn(&mut DisplayPreference))> =
         vec![("favorite", t.favorite_action, prefs.quick_favorite, |p| {
             p.quick_favorite = !p.quick_favorite
@@ -484,7 +508,7 @@ pub(super) fn render_quick_actions_list(
             )))
             .snapshot(
                 ui::snap_id!("desktop.explorer.display.qa.{key}"),
-                Some("desktop.explorer.menu"),
+                Some(SUBMENU_ROOT),
             )
             .h(px(28.0))
             .px(px(8.0))
@@ -517,18 +541,4 @@ pub(super) fn render_quick_actions_list(
         }));
     }
     qa_list
-}
-
-pub(super) fn toggle_section_handler(
-    menu_entity: &Entity<DisplayMenuState>,
-    select: fn(&mut DisplayMenuState) -> &mut bool,
-) -> impl Fn(&mut Window, &mut App) + 'static {
-    let m = menu_entity.clone();
-    move |_, app| {
-        m.update(app, |state, cx| {
-            let flag = select(state);
-            *flag = !*flag;
-            cx.notify();
-        });
-    }
 }

@@ -1,4 +1,4 @@
-use ui::{ClickEvent, Div, Entity, IntoElement, Pixels, Point, Size, Stateful, px};
+use ui::{ClickEvent, Div, Entity, Pixels, Point, Size, Stateful, px};
 
 use super::ExplorerState;
 use crate::motion::anchored_overlay::{AnchoredOverlay, OverlayPlacement};
@@ -41,7 +41,7 @@ impl MenuAnchor {
         menu: Stateful<Div>,
         placement: MenuPlacement,
         state: &Entity<ExplorerState>,
-    ) -> impl IntoElement {
+    ) -> AnchoredOverlay {
         let overlay_placement = match placement {
             MenuPlacement::Start => OverlayPlacement::Start,
             MenuPlacement::End => OverlayPlacement::End,

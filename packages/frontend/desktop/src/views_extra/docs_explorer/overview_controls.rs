@@ -180,24 +180,75 @@ pub(super) fn render_popup(
             }));
         }
         Menu::Row(id) => {
-            let collection = controls.destination(app) == Destination::Collections;
-            let entry = |key: &'static str, label, enable, action| {
-                button(key, label, palette, enable)
-                    .map(|mut row| {
-                        row.style().justify_content = Some(ui::JustifyContent::FlexStart);
-                        row
-                    })
+            let destination = controls.destination(app);
+            let collection = destination == Destination::Collections;
+            let favorite = controls.shell.read(app).state.store.is_favorite(
+                &affine_store::workspace_db::FavoriteRef::new(
+                    super::cache::favorite_kind(destination),
+                    id.as_ref(),
+                ),
+            );
+            let (favorite_label, favorite_icon, favorite_color) = if favorite {
+                (t.remove_from_favourites, icons::FAVORITED, palette.accent)
+            } else {
+                (t.add_to_favourites, icons::FAVORITE, palette.text_secondary)
+            };
+            let entry = |key: &'static str,
+                         label: &'static str,
+                         icon: icons::IconDef,
+                         icon_color: ui::Hsla,
+                         enable: bool,
+                         danger: bool,
+                         action: RowAction| {
+                let text_color = if danger && enable {
+                    palette.danger
+                } else if enable {
+                    palette.text_primary
+                } else {
+                    palette.text_muted
+                };
+                let glyph_color = if danger {
+                    text_color
+                } else if enable {
+                    icon_color
+                } else {
+                    palette.text_muted
+                };
+                div()
+                    .id(key)
                     .snapshot(key, Some(ROOT))
-                    .when(enable, |b| b.on_click(row_action(controls, id, action)))
+                    .snapshot_text(label)
+                    .flex()
+                    .flex_shrink(0.)
+                    .items_center()
+                    .h(px(28.))
+                    .w_full()
+                    .px(px(8.))
+                    .gap(px(8.))
+                    .rounded(px(4.))
+                    .text_size(px(13.))
+                    .text_color(text_color)
+                    .when(enable, |b| {
+                        b.tab_stop(true)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(palette.hover_color))
+                            .on_click(row_action(controls, id, action))
+                    })
+                    .when(!enable, |b| b.opacity(0.55))
+                    .child(glyph(icon, 16., glyph_color))
+                    .child(div().min_w_0().truncate().child(label))
             };
             menu = menu
-                .w(px(198.))
+                .w(px(220.))
                 .when(collection, |menu| {
                     let new = "desktop.explorer.overview.menu.new_page";
                     menu.child(entry(
                         "desktop.explorer.overview.menu.favorite",
-                        t.favorite_action,
+                        favorite_label,
+                        favorite_icon,
+                        favorite_color,
                         writable,
+                        false,
                         RowAction::Favorite,
                     ))
                     .when(writable, |menu| {
@@ -209,6 +260,7 @@ pub(super) fn render_popup(
                                 id,
                                 palette,
                             )
+                            .snapshot_text(t.collection_new_page)
                             .h(px(28.))
                             .w_full()
                             .px(px(8.))
@@ -218,33 +270,40 @@ pub(super) fn render_popup(
                             })
                             .gap(px(8.))
                             .text_size(px(13.))
-                            .child(t.collection_new_page),
+                            .text_color(palette.text_primary)
+                            .child(div().min_w_0().truncate().child(t.collection_new_page)),
                         )
                     })
                     .child(entry(
                         "desktop.explorer.overview.menu.tab",
                         t.open_in_new_tab,
+                        icons::OPEN_IN_NEW,
+                        palette.text_secondary,
                         true,
+                        false,
                         RowAction::Tab,
                     ))
                     .when(split, |menu| {
                         menu.child(entry(
                             "desktop.explorer.overview.menu.split",
                             t.open_in_split_view,
+                            icons::SPLIT_VIEW,
+                            palette.text_secondary,
                             true,
+                            false,
                             RowAction::Split,
                         ))
                     })
                 })
-                .child(
-                    entry(
-                        "desktop.explorer.overview.menu.delete",
-                        t.delete,
-                        writable,
-                        RowAction::Delete,
-                    )
-                    .text_color(palette.danger),
-                );
+                .child(entry(
+                    "desktop.explorer.overview.menu.delete",
+                    t.delete,
+                    icons::DELETE,
+                    palette.danger,
+                    writable,
+                    true,
+                    RowAction::Delete,
+                ));
         }
         _ => {}
     }

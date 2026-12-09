@@ -158,14 +158,14 @@ pub(super) fn trash_row(
         ("DesktopTrashRestore", identity),
         ui::snap_id!("desktop.trash.restore.{}", doc.id),
         t.restore,
-        (icons::RESET.svg.as_bytes(), palette.text_secondary),
+        (icons::RESET.svg.as_bytes(), false),
         (palette, theme, writable),
     );
     let delete = quick_action(
         ("DesktopTrashDelete", identity),
         ui::snap_id!("desktop.trash.delete.{}", doc.id),
         t.delete_permanently,
-        (icons::DELETE_PERMANENTLY.svg.as_bytes(), palette.danger),
+        (icons::DELETE_PERMANENTLY.svg.as_bytes(), true),
         (palette, theme, writable),
     );
     let (restore, delete) = if writable {
@@ -218,13 +218,26 @@ pub(super) fn trash_row(
         .into_any_element()
 }
 
+const TRASH_DELETE_GROUP: &str = "trash-delete";
+
 fn quick_action(
     id: impl Into<ui::ElementId>,
     snapshot: ui::SnapshotId,
     label: &'static str,
-    (icon, color): (&'static [u8], ui::Hsla),
+    (icon, destructive): (&'static [u8], bool),
     (palette, theme, writable): (DesktopPalette, ThemeMode, bool),
 ) -> Stateful<Div> {
+    let icon_color = if writable {
+        palette.text_secondary
+    } else {
+        palette.text_muted
+    };
+    let mut glyph = svg().data(icon).size(px(20.0)).text_color(icon_color);
+    if writable && destructive {
+        glyph = glyph.group_hover(TRASH_DELETE_GROUP, move |style| {
+            style.text_color(palette.danger)
+        });
+    }
     let mut button = div()
         .id(id)
         .snapshot(snapshot, Some("desktop.trash.view"))
@@ -234,15 +247,19 @@ fn quick_action(
         .items_center()
         .justify_center()
         .rounded(px(6.0))
-        .child(svg().data(icon).size(px(20.0)).text_color(if writable {
-            color
-        } else {
-            palette.text_muted
-        }));
+        .child(glyph);
     if writable {
+        let hover_bg = if destructive {
+            palette.danger_soft
+        } else {
+            palette.hover_color
+        };
+        if destructive {
+            button = button.group(TRASH_DELETE_GROUP);
+        }
         button = button
             .cursor_pointer()
-            .hover(move |style| style.bg(palette.hover_color));
+            .hover(move |style| style.bg(hover_bg));
     }
     button
         .interactivity()

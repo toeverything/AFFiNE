@@ -26,6 +26,7 @@ pub(crate) enum OverlayPlacement {
     End,
     ScrollableEnd,
     RightEnd,
+    Submenu,
     AtPoint,
 }
 
@@ -47,7 +48,10 @@ pub(crate) fn overlay_origin(
     let (vm, hm) = (fit_margin(h, vp.height), fit_margin(panel.width, vp.width));
     let pos = match anchor {
         OverlayAnchor::Trigger(b) => b.get().map_or_else(Point::default, |t| {
-            if placement == OverlayPlacement::RightEnd {
+            if matches!(
+                placement,
+                OverlayPlacement::RightEnd | OverlayPlacement::Submenu
+            ) {
                 let right = t.right() + gap;
                 let left = t.left() - panel.width - gap;
                 let x = if right + panel.width > vp.width - hm && left >= hm {
@@ -55,7 +59,12 @@ pub(crate) fn overlay_origin(
                 } else {
                     right
                 };
-                return point(x, t.bottom() - h);
+                let y = if placement == OverlayPlacement::Submenu {
+                    t.top() - px(6.0)
+                } else {
+                    t.bottom() - h
+                };
+                return point(x, y);
             }
             let (above, below) = (t.top() - gap - vm, vp.height - vm - t.bottom() - gap);
             let end = matches!(
@@ -90,21 +99,30 @@ pub(crate) struct AnchoredOverlay {
     presence: OverlayPresenceStyle,
     enter_key: Option<ElementId>,
     panel: Option<Stateful<Div>>,
+    bounds_out: Option<TriggerBounds>,
+    ignore_bounds: Option<TriggerBounds>,
     on_dismiss: Option<Callback>,
     on_missing_trigger: Option<Callback>,
 }
 
 impl AnchoredOverlay {
     fn new(anchor: OverlayAnchor, placement: OverlayPlacement, panel: Stateful<Div>) -> Self {
+        let gap = if placement == OverlayPlacement::Submenu {
+            px(9.0)
+        } else {
+            px(4.0)
+        };
         Self {
             anchor,
             placement,
-            gap: px(4.0),
+            gap,
             margin: px(8.0),
             priority: 0,
             presence: OverlayPresenceStyle::STATIC,
             enter_key: None,
             panel: Some(panel),
+            bounds_out: None,
+            ignore_bounds: None,
             on_dismiss: None,
             on_missing_trigger: None,
         }
@@ -125,6 +143,14 @@ impl AnchoredOverlay {
     }
     pub(crate) fn priority(mut self, priority: usize) -> Self {
         self.priority = priority;
+        self
+    }
+    pub(crate) fn bounds_out(mut self, bounds: TriggerBounds) -> Self {
+        self.bounds_out = Some(bounds);
+        self
+    }
+    pub(crate) fn ignore_bounds(mut self, bounds: TriggerBounds) -> Self {
+        self.ignore_bounds = Some(bounds);
         self
     }
     #[cfg(test)]
@@ -192,6 +218,9 @@ impl Element for PlacedOverlay {
         if let OverlayAnchor::Trigger(b) = &this.anchor
             && b.get().is_none()
         {
+            if let Some(out) = &this.bounds_out {
+                out.set(None);
+            }
             if let Some(cb) = this.on_missing_trigger.take() {
                 cb(w, app);
             }
@@ -211,6 +240,9 @@ impl Element for PlacedOverlay {
             };
             let h = below.max(if below >= min_h { below } else { above });
             panel.style().max_size.height = Some(h.max(min_h).min(max_h).into());
+        } else if matches!(this.placement, OverlayPlacement::Submenu) {
+            panel.style().max_size.height =
+                Some((vp.height - this.margin * 2.0).max(px(0.0)).into());
         }
         let presence = this.enter_key.take().map_or(this.presence, |k| {
             super::overlay_presence(k, Some(()), POPOVER_SLIDE_FADE, w, app)
@@ -223,11 +255,16 @@ impl Element for PlacedOverlay {
                 OverlayAnchor::Trigger(b) => Some(b.clone()),
                 _ => None,
             };
+            let ignored = this.ignore_bounds.take();
             panel.interactivity().on_mouse_down_out(move |ev, w, app| {
                 let inside = trig
                     .as_ref()
                     .and_then(|b| b.get())
-                    .is_some_and(|r| r.contains(&ev.position));
+                    .is_some_and(|r| r.contains(&ev.position))
+                    || ignored
+                        .as_ref()
+                        .and_then(|b| b.get())
+                        .is_some_and(|r| r.contains(&ev.position));
                 if !inside {
                     cb(w, app);
                 }
@@ -239,6 +276,16 @@ impl Element for PlacedOverlay {
         let measured = el.layout_as_root(size(max, max), w, app);
         let gm = (this.gap, this.margin);
         let pos = overlay_origin(&this.anchor, this.placement, gm, measured, vp);
+        if let Some(out) = &this.bounds_out {
+            let rect = Bounds::new(
+                pos,
+                size(
+                    measured.width.min(vp.width.max(px(0.0))),
+                    measured.height.min(vp.height.max(px(0.0))),
+                ),
+            );
+            out.set(Some(rect));
+        }
         el.prepaint_at(pos, w, app);
         Some(el)
     }
@@ -568,5 +615,176 @@ mod tests {
             tree_bounds.y,
             tree_bounds.height
         );
+    }
+
+    #[test]
+    fn submenu_placement_flips_left_clamps_height_and_exempts_parent_dismiss() {
+        let submenu_cases = [
+            // Fits on the right with 9px gap and -6px vertical alignment.
+            (
+                size(px(800.0), px(600.0)),
+                Bounds::new(point(px(100.0), px(80.0)), size(px(200.0), px(30.0))),
+                size(px(180.0), px(120.0)),
+                point(px(309.0), px(74.0)),
+            ),
+            // Overflows right edge -> flips to the left of trigger with 9px gap.
+            (
+                size(px(800.0), px(600.0)),
+                Bounds::new(point(px(560.0), px(80.0)), size(px(220.0), px(30.0))),
+                size(px(200.0), px(120.0)),
+                point(px(351.0), px(74.0)),
+            ),
+            // Near bottom edge -> clamps vertically inside 8px margin.
+            (
+                size(px(800.0), px(400.0)),
+                Bounds::new(point(px(100.0), px(340.0)), size(px(200.0), px(30.0))),
+                size(px(180.0), px(160.0)),
+                point(px(309.0), px(232.0)),
+            ),
+        ];
+        for (viewport, trigger, panel, expected) in submenu_cases {
+            let anchor = OverlayAnchor::Trigger(Rc::new(Cell::new(Some(trigger))));
+            let origin = overlay_origin(
+                &anchor,
+                OverlayPlacement::Submenu,
+                (px(9.0), px(8.0)),
+                panel,
+                viewport,
+            );
+            assert_eq!(origin, expected);
+        }
+
+        // Same-frame priority(0) parent + priority(1) submenu with bounds_out/ignore_bounds:
+        // clicks inside submenu must not dismiss parent, clicks outside both must dismiss parent.
+        struct SubmenuProbe {
+            parent_trigger: TriggerBounds,
+            submenu_trigger: TriggerBounds,
+            submenu_bounds: TriggerBounds,
+            dismisses: Rc<Cell<u32>>,
+            submenu_clicks: Rc<Cell<u32>>,
+        }
+
+        impl Render for SubmenuProbe {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let dismisses = self.dismisses.clone();
+                let submenu_clicks = self.submenu_clicks.clone();
+                let sub_trigger = self.submenu_trigger.clone();
+                let parent_panel = div()
+                    .id("probe.parent")
+                    .snapshot("probe.parent", None)
+                    .occlude()
+                    .w(px(220.0))
+                    .p(px(6.0))
+                    .child(
+                        div()
+                            .id("probe.sub_trigger")
+                            .h(px(30.0))
+                            .w_full()
+                            .relative()
+                            .child(
+                                ui::canvas(
+                                    move |bounds, _, _| {
+                                        sub_trigger.set(Some(bounds));
+                                    },
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                    );
+                let submenu_panel = div()
+                    .id("probe.submenu")
+                    .snapshot("probe.submenu", None)
+                    .occlude()
+                    .w(px(180.0))
+                    .h(px(90.0))
+                    .on_click(move |_, _, _| {
+                        submenu_clicks.set(submenu_clicks.get() + 1);
+                    });
+                div()
+                    .relative()
+                    .size_full()
+                    .child(
+                        AnchoredOverlay::for_trigger(
+                            self.parent_trigger.clone(),
+                            OverlayPlacement::End,
+                            parent_panel,
+                        )
+                        .gap(px(8.0))
+                        .margin(px(8.0))
+                        .ignore_bounds(self.submenu_bounds.clone())
+                        .on_dismiss(move |_, _| {
+                            dismisses.set(dismisses.get() + 1);
+                        }),
+                    )
+                    .child(
+                        AnchoredOverlay::for_trigger(
+                            self.submenu_trigger.clone(),
+                            OverlayPlacement::Submenu,
+                            submenu_panel,
+                        )
+                        .priority(1)
+                        .bounds_out(self.submenu_bounds.clone()),
+                    )
+            }
+        }
+
+        let platform = HeadlessPlatform::new(800, 600, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let parent_trigger = Rc::new(Cell::new(Some(Bounds::new(
+            point(px(680.0), px(20.0)),
+            size(px(80.0), px(28.0)),
+        ))));
+        let submenu_trigger = Rc::new(Cell::new(None));
+        let submenu_bounds = Rc::new(Cell::new(None));
+        let dismisses = Rc::new(Cell::new(0));
+        let submenu_clicks = Rc::new(Cell::new(0));
+        let window_handle = app.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(800.0), px(600.0)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| {
+                    cx.new(|_| SubmenuProbe {
+                        parent_trigger: parent_trigger.clone(),
+                        submenu_trigger: submenu_trigger.clone(),
+                        submenu_bounds: submenu_bounds.clone(),
+                        dismisses: dismisses.clone(),
+                        submenu_clicks: submenu_clicks.clone(),
+                    })
+                },
+            )
+            .expect("open submenu probe")
+        });
+        let headless = platform.windows().pop().expect("headless window");
+        headless.request_frame();
+
+        let (parent, sub) = app.update(|cx| {
+            let snap = window_handle
+                .update(cx, |_, w, _| w.frame_snapshot().clone())
+                .unwrap();
+            (
+                snap.elements["probe.parent"].bounds,
+                snap.elements["probe.submenu"].bounds,
+            )
+        });
+        assert!(
+            sub.x + sub.width < parent.x,
+            "submenu near right edge must flip left: parent={parent:?}, sub={sub:?}"
+        );
+        assert!(submenu_bounds.get().is_some());
+
+        // Click inside submenu: hits submenu and does NOT dismiss parent.
+        headless.simulate_click(point(px(sub.x + sub.width / 2.0), px(sub.center_y())));
+        assert_eq!(submenu_clicks.get(), 1);
+        assert_eq!(dismisses.get(), 0);
+
+        // Click outside both parent and submenu: dismisses parent.
+        headless.simulate_click(point(px(20.0), px(20.0)));
+        assert_eq!(dismisses.get(), 1);
     }
 }

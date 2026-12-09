@@ -62,6 +62,7 @@ use super::{
 use crate::{
     DesktopPalette,
     doc_store::{ExplorerOrder, ExplorerRouteScope, ExplorerViewMode, PageWidth},
+    motion::anchored_overlay::{AnchoredOverlay, OverlayPlacement},
     split_view::DesktopRoute,
     workbench::DesktopShellView,
 };
@@ -263,10 +264,7 @@ impl RenderOnce for DocsExplorer {
         let viewport_size = window.viewport_size();
         let compact_height = compact_height(window);
 
-        let (selecting, filter) = {
-            let st = controls.state.read(app);
-            (st.selecting, st.filter)
-        };
+        let selecting = controls.state.read(app).selecting;
 
         let cached = (!overview).then(|| {
             let state_handle = controls.state.clone();
@@ -276,7 +274,6 @@ impl RenderOnce for DocsExplorer {
                     &st.order_cache,
                     &mut shell.state.store,
                     effective_ids,
-                    filter,
                     order,
                     prefs.ascending,
                     prefs.group_by.clone(),
@@ -313,6 +310,7 @@ impl RenderOnce for DocsExplorer {
             .text_color(palette.text_primary);
 
         let can_split = viewport_size.width >= px(640.0);
+        let mut popup_submenu = None;
         let popup_menu = if let Some(popup) = controls.state.read(app).popup.as_ref() {
             let anchor = popup.anchor.clone();
             Some(match &popup.menu {
@@ -327,7 +325,7 @@ impl RenderOnce for DocsExplorer {
                         .as_ref()
                         .map(|c| c.props.custom_defs.clone())
                         .unwrap_or_default();
-                    let menu = render_display_menu(
+                    let (menu, submenu) = render_display_menu(
                         &controls,
                         scope,
                         (palette, theme, writable, can_split),
@@ -336,8 +334,40 @@ impl RenderOnce for DocsExplorer {
                         window,
                         app,
                     );
+                    let submenu_bounds = controls.display_menu.read(app).submenu_bounds.clone();
+                    if let Some(sub) = submenu {
+                        let trigger_bounds = controls
+                            .display_menu
+                            .read(app)
+                            .submenu_trigger_bounds
+                            .clone();
+                        let dm = controls.display_menu.clone();
+                        popup_submenu = Some(
+                            AnchoredOverlay::for_trigger(
+                                trigger_bounds,
+                                OverlayPlacement::Submenu,
+                                sub,
+                            )
+                            .gap(px(9.0))
+                            .margin(px(8.0))
+                            .priority(1)
+                            .bounds_out(submenu_bounds.clone())
+                            .on_missing_trigger(move |_, app| {
+                                dm.update(app, |m, cx| {
+                                    if m.active_submenu.take().is_some() {
+                                        m.set_focus_submenu_first(false);
+                                        cx.notify();
+                                    }
+                                });
+                            })
+                            .into_any_element(),
+                        );
+                    } else {
+                        submenu_bounds.set(None);
+                    }
                     anchor
                         .place(menu, MenuPlacement::ScrollableEnd, &controls.state)
+                        .ignore_bounds(submenu_bounds)
                         .into_any_element()
                 }
                 Menu::AddPinnedCollection => {
@@ -599,7 +629,10 @@ impl RenderOnce for DocsExplorer {
             root.child(vertical_scroll(scroll_key, content))
         };
 
-        root = root.children(popup_menu).children(filter_menu);
+        root = root
+            .children(popup_menu)
+            .children(popup_submenu)
+            .children(filter_menu);
 
         let on_trashed = {
             let state = controls.state.clone();

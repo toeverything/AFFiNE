@@ -120,6 +120,8 @@ pub struct DesktopPalette {
     pub accent: Hsla,
     pub accent_soft: Hsla,
     pub danger: Hsla,
+    /// `--affine-background-error-color`: soft destructive hover fill.
+    pub danger_soft: Hsla,
     pub scrim: Hsla,
     /// `--affine-v2-layer-background-hoverOverlay`: sidebar navigation rows.
     pub hover_overlay: Hsla,
@@ -234,6 +236,15 @@ pub fn palette_for(mode: ThemeMode) -> DesktopPalette {
             ui::hsla(0.58, 0.85, 0.52, 0.10)
         },
         danger: ui::hsla(0.0, 0.76, 0.56, 1.0),
+        danger_soft: theme_color(
+            t,
+            "--affine-background-error-color",
+            if is_dark {
+                Rgba::new(46, 26, 24, 255)
+            } else {
+                Rgba::new(253, 236, 235, 255)
+            },
+        ),
         scrim: theme_color(t, "--affine-v2-layer-background-modal", t.background_modal),
         hover_overlay: theme_color(t, "--affine-v2-layer-background-hoverOverlay", t.hover),
         hover_color: rgba_to_hsla(t.hover),

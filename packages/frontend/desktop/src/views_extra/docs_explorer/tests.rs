@@ -585,6 +585,9 @@ fn display_menu_grouping_properties_quick_actions_and_route_persistence() {
 
     // Test remaining built-in + 27C custom property GroupBy modes.
     shell.click("desktop.explorer.display");
+    assert!(!shell.contains("desktop.explorer.submenu"));
+    shell.click("desktop.explorer.display.grouping");
+    assert!(shell.contains("desktop.explorer.submenu"));
     for group_id in [
         "desktop.explorer.display.group.createdAt",
         "desktop.explorer.display.group.updatedAt",
@@ -603,8 +606,9 @@ fn display_menu_grouping_properties_quick_actions_and_route_persistence() {
     shell.click(&format!("desktop.explorer.display.group.prop.{status_id}"));
     assert!(shell.contains("desktop.explorer.group_header.In Review"));
     shell.click("desktop.explorer.display.group.remove");
-    // Collapse Grouping so Display Properties / Body / Quick actions sit comfortably above the fold.
+    // Clicking the expanded Grouping trigger closes its flyout submenu cleanly.
     shell.click("desktop.explorer.display.grouping");
+    assert!(!shell.contains("desktop.explorer.submenu"));
 
     // Toggle 27C custom property + List Body + Quick Split action.
     shell.click(&format!(
@@ -635,132 +639,165 @@ fn display_menu_grouping_properties_quick_actions_and_route_persistence() {
     assert!(shell.contains("desktop.explorer.quick_split.doc-sync"));
 }
 
-#[test]
-fn display_menu_clamps_to_640x400_and_supports_wheel_and_keyboard() {
-    let (state, _, _) = seed_with_custom_properties(ThemeMode::Light);
-    let shell = ExplorerShell::open(640, 400, state);
+#[cfg(test)]
+mod display_menu_frames {
+    use super::*;
 
-    shell.click("desktop.explorer.display");
-    assert!(shell.contains("desktop.explorer.menu"));
-    shell.click("desktop.explorer.display.grouping");
+    #[test]
+    fn display_menu_clamps_to_640x400_and_supports_wheel_and_keyboard() {
+        let (state, _, _) = seed_with_custom_properties(ThemeMode::Light);
+        let shell = ExplorerShell::open(640, 400, state);
 
-    let menu = shell.bounds("desktop.explorer.menu");
-    assert!(
-        menu.x >= 0.0
-            && menu.y >= 0.0
-            && menu.x + menu.width <= 640.5
-            && menu.y + menu.height <= 400.5,
-        "display menu exceeded 640x400 viewport: {menu:?}"
-    );
-
-    // Mouse wheel scrolls inside the clamped Display menu, revealing bottom sections for click.
-    shell.scroll(
-        point(
-            px(menu.x + menu.width / 2.0),
-            px(menu.y + menu.height / 2.0),
-        ),
-        -600.0,
-    );
-    shell.click("desktop.explorer.display.quick_actions");
-    assert!(shell.contains("desktop.explorer.display.qa.favorite"));
-
-    // Keyboard Tab / Down / Up / Enter / Escape operate the Display menu cleanly.
-    shell.key("down");
-    shell.key("tab");
-    shell.key("up");
-    shell.key("enter");
-    assert!(shell.contains("desktop.explorer.menu"));
-    shell.key("escape");
-    assert!(!shell.contains("desktop.explorer.menu"));
-
-    // Reverse navigation (`Shift+Tab` and `Up`) from the first stop lands on a live handle
-    // (Quick actions toggle at the bottom) rather than an unmounted phantom handle.
-    shell.click("desktop.explorer.display");
-    shell.key("shift-tab");
-    shell.key("enter");
-    assert!(shell.contains("desktop.explorer.display.qa.favorite"));
-    shell.click("desktop.explorer.display.quick_actions");
-    shell.key("escape");
-    assert!(!shell.contains("desktop.explorer.menu"));
-
-    shell.click("desktop.explorer.display");
-    shell.key("up");
-    shell.key("enter");
-    assert!(shell.contains("desktop.explorer.display.qa.favorite"));
-    shell.key("escape");
-    assert!(!shell.contains("desktop.explorer.menu"));
-}
-
-#[test]
-fn render_explorer_display_and_pinned_light_and_dark_frames() {
-    let out_dir = std::env::var_os("AFFINE_EXPLORER_DISPLAY_SHOT_DIR").map(PathBuf::from);
-    if let Some(ref dir) = out_dir {
-        std::fs::create_dir_all(dir).expect("create shot dir");
-    }
-    for (theme, tag) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
-        let (state, status_id, reviewed_id) = seed_with_custom_properties(theme);
-        let shell = ExplorerShell::open(1280, 800, state);
-
-        // Pin both showcase collections at the top capsule bar.
-        shell.click("desktop.explorer.pinned.add");
-        shell.click("desktop.explorer.pinned.add_option.col-rust-core");
-        shell.click("desktop.explorer.pinned.add");
-        shell.click("desktop.explorer.pinned.add_option.col-whiteboards");
-
-        // Configure Display: toggle 27C custom properties + Quick Split (`Body` defaults on),
-        // Group by Tags, collapse `design` group, keep Display menu open with Grouping expanded.
         shell.click("desktop.explorer.display");
-        shell.click(&format!(
-            "desktop.explorer.display.prop.property:{status_id}"
-        ));
-        shell.click(&format!(
-            "desktop.explorer.display.prop.property:{reviewed_id}"
-        ));
-        shell.click("desktop.explorer.display.quick_actions");
-        shell.click("desktop.explorer.display.qa.split");
-        shell.click("desktop.explorer.display.quick_actions");
+        assert!(shell.contains("desktop.explorer.menu"));
         shell.click("desktop.explorer.display.grouping");
-        shell.click("desktop.explorer.display.group.tags");
-        shell.key("escape");
-        if shell.contains("desktop.explorer.group_header.design") {
-            shell.click("desktop.explorer.group_header.design");
-        }
-        shell.click("desktop.explorer.display");
-        if !shell.contains("desktop.explorer.display.group.tags") {
-            shell.click("desktop.explorer.display.grouping");
-        }
-        assert!(shell.contains("desktop.explorer.display.group.tags"));
-        // Verify Display menu anchors strictly below the Display button (`side: bottom, align: end, sideOffset: 8`)
-        // without occluding header buttons and without chopping bottom Display Properties in 1280x800.
-        let trigger = shell.bounds("desktop.explorer.display");
+
         let menu = shell.bounds("desktop.explorer.menu");
-        let qa = shell.bounds("desktop.explorer.display.quick_actions");
+        let submenu = shell.bounds("desktop.explorer.submenu");
         assert!(
-            menu.y >= trigger.y + trigger.height + 7.5,
-            "{tag}: Display popover overlapped trigger row: trigger={trigger:?} menu={menu:?}"
+            menu.x >= 0.0
+                && menu.y >= 0.0
+                && menu.x + menu.width <= 640.5
+                && menu.y + menu.height <= 400.5,
+            "display menu exceeded 640x400 viewport: {menu:?}"
         );
         assert!(
-            (menu.x + menu.width - (trigger.x + trigger.width)).abs() <= 2.0,
-            "{tag}: Display popover right edge not aligned to Display trigger: trigger={trigger:?} menu={menu:?}"
-        );
-        assert!(
-            qa.y + qa.height <= menu.y + menu.height + 1.0,
-            "{tag}: bottom section clipped in 1280x800 Display menu: qa={qa:?} menu={menu:?}"
+            submenu.x >= 0.0
+                && submenu.y >= 0.0
+                && submenu.x + submenu.width <= 640.5
+                && submenu.y + submenu.height <= 400.5,
+            "display submenu exceeded 640x400 viewport: {submenu:?}"
         );
 
-        let (image, glyphs) = shell.update(|_, window, _| {
-            let glyphs = window.rendered_scene().monochrome_sprites.len();
-            let image = window
-                .render_to_image()
-                .expect("render explorer display PNG");
-            (image, glyphs)
-        });
-        assert!(glyphs > 0, "{tag}: rendered 0 glyphs");
-        assert_eq!((image.width(), image.height()), (1280, 800));
+        // Mouse wheel scrolls inside the clamped Display menu, revealing bottom sections for click.
+        shell.scroll(
+            point(
+                px(menu.x + menu.width / 2.0),
+                px(menu.y + menu.height / 2.0),
+            ),
+            -600.0,
+        );
+        shell.click("desktop.explorer.display.quick_actions");
+        assert!(shell.contains("desktop.explorer.display.qa.favorite"));
+
+        // Keyboard Tab / Down / Up / Enter / Escape operate the Display menu cleanly.
+        shell.key("down");
+        shell.key("tab");
+        shell.key("up");
+        shell.key("enter");
+        assert!(shell.contains("desktop.explorer.menu"));
+        shell.key("escape");
+        assert!(!shell.contains("desktop.explorer.menu"));
+
+        // Reverse navigation (`Shift+Tab` and `Up`) from the first stop lands on a live handle
+        // (Quick actions toggle at the bottom) rather than an unmounted phantom handle.
+        shell.click("desktop.explorer.display");
+        shell.key("shift-tab");
+        shell.key("enter");
+        assert!(shell.contains("desktop.explorer.display.qa.favorite"));
+        shell.click("desktop.explorer.display.quick_actions");
+        shell.key("escape");
+        assert!(!shell.contains("desktop.explorer.menu"));
+
+        shell.click("desktop.explorer.display");
+        shell.key("up");
+        shell.key("enter");
+        assert!(shell.contains("desktop.explorer.display.qa.favorite"));
+        shell.key("escape");
+        assert!(!shell.contains("desktop.explorer.menu"));
+    }
+
+    #[test]
+    fn render_explorer_display_and_pinned_light_and_dark_frames() {
+        let out_dir = std::env::var_os("AFFINE_EXPLORER_DISPLAY_SHOT_DIR").map(PathBuf::from);
         if let Some(ref dir) = out_dir {
-            image
-                .save(dir.join(format!("explorer-display-{tag}.png")))
-                .expect("save screenshot");
+            std::fs::create_dir_all(dir).expect("create shot dir");
+        }
+        for (theme, tag) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+            let (state, status_id, reviewed_id) = seed_with_custom_properties(theme);
+            let shell = ExplorerShell::open(1280, 800, state);
+
+            // Pin both showcase collections at the top capsule bar.
+            shell.click("desktop.explorer.pinned.add");
+            shell.click("desktop.explorer.pinned.add_option.col-rust-core");
+            shell.click("desktop.explorer.pinned.add");
+            shell.click("desktop.explorer.pinned.add_option.col-whiteboards");
+
+            // Configure Display: toggle 27C custom properties + Quick Split (`Body` defaults on),
+            // Group by Tags, collapse `design` group, keep Display menu open with Grouping expanded.
+            shell.click("desktop.explorer.display");
+            shell.click(&format!(
+                "desktop.explorer.display.prop.property:{status_id}"
+            ));
+            shell.click(&format!(
+                "desktop.explorer.display.prop.property:{reviewed_id}"
+            ));
+            shell.click("desktop.explorer.display.quick_actions");
+            shell.click("desktop.explorer.display.qa.split");
+            shell.click("desktop.explorer.display.quick_actions");
+            shell.click("desktop.explorer.display.grouping");
+            shell.click("desktop.explorer.display.group.tags");
+            shell.key("escape");
+            if shell.contains("desktop.explorer.group_header.design") {
+                shell.click("desktop.explorer.group_header.design");
+            }
+            shell.click("desktop.explorer.display");
+            if !shell.contains("desktop.explorer.display.group.tags") {
+                shell.click("desktop.explorer.display.grouping");
+            }
+            assert!(shell.contains("desktop.explorer.submenu"));
+            assert!(shell.contains("desktop.explorer.display.group.tags"));
+            // Verify Display menu anchors strictly below the Display button (`side: bottom, align: end, sideOffset: 8`)
+            // and its flyout submenu passes frame-audit without overlapping or clipping in 1280x800.
+            let trigger = shell.bounds("desktop.explorer.display");
+            let menu = shell.bounds("desktop.explorer.menu");
+            let submenu = shell.bounds("desktop.explorer.submenu");
+            let qa = shell.bounds("desktop.explorer.display.quick_actions");
+            assert!(
+                menu.y >= trigger.y + trigger.height + 7.5,
+                "{tag}: Display popover overlapped trigger row: trigger={trigger:?} menu={menu:?}"
+            );
+            assert!(
+                (menu.x + menu.width - (trigger.x + trigger.width)).abs() <= 2.0,
+                "{tag}: Display popover right edge not aligned to Display trigger: trigger={trigger:?} menu={menu:?}"
+            );
+            assert!(
+                submenu.x + submenu.width <= menu.x + 1.0 || submenu.x >= menu.x + menu.width - 1.0,
+                "{tag}: flyout submenu overlapped parent Display menu: menu={menu:?} submenu={submenu:?}"
+            );
+            assert!(
+                qa.y + qa.height <= menu.y + menu.height + 1.0,
+                "{tag}: bottom section clipped in 1280x800 Display menu: qa={qa:?} menu={menu:?}"
+            );
+            shell.update(|_, window, _| {
+                let violations: Vec<_> = ui::audit_frame_snapshot(window.frame_snapshot())
+                    .into_iter()
+                    .filter(|v| {
+                        v.element_id == "desktop.explorer.menu"
+                            || v.element_id == "desktop.explorer.submenu"
+                            || v.element_id.starts_with("desktop.explorer.display.")
+                    })
+                    .collect();
+                assert!(
+                    violations.is_empty(),
+                    "{tag}: Display menu + submenu frame audit violations: {violations:?}"
+                );
+            });
+
+            let (image, glyphs) = shell.update(|_, window, _| {
+                let glyphs = window.rendered_scene().monochrome_sprites.len();
+                let image = window
+                    .render_to_image()
+                    .expect("render explorer display PNG");
+                (image, glyphs)
+            });
+            assert!(glyphs > 0, "{tag}: rendered 0 glyphs");
+            assert_eq!((image.width(), image.height()), (1280, 800));
+            if let Some(ref dir) = out_dir {
+                image
+                    .save(dir.join(format!("explorer-display-{tag}.png")))
+                    .expect("save screenshot");
+            }
         }
     }
 }
@@ -1221,16 +1258,69 @@ mod menu_popups {
                 assert!(shell.bounds(&row).height < 148.0, "{route:?}: list");
             }
 
-            // The keyboard reaches the filter section below Grouping and Ordering.
+            // Display menu omits the non-original Filter section and uses flyout submenus with
+            // Right/Left/Escape keyboard semantics.
             shell.click("desktop.explorer.display");
-            for key in ["down", "down", "enter", "down", "down", "down", "enter"] {
-                shell.key(key);
-            }
-            assert!(!shell.contains(&row), "{route:?}: Edgeless hides a page");
-            shell.click("desktop.explorer.display.filter.page");
-            assert!(shell.contains(&row), "{route:?}: Page shows a page");
-            shell.click("desktop.explorer.display.filter.all");
-            assert!(shell.contains(&row), "{route:?}: all types show a page");
+            assert!(!shell.contains("desktop.explorer.display.filter"));
+            shell.key("right");
+            assert!(shell.contains("desktop.explorer.submenu"));
+            assert!(shell.contains("desktop.explorer.display.group.createdAt"));
+            shell.key("left");
+            assert!(shell.contains("desktop.explorer.menu"));
+            assert!(!shell.contains("desktop.explorer.submenu"));
+            shell.key("right");
+            assert!(shell.contains("desktop.explorer.submenu"));
+            shell.key("escape");
+            assert!(!shell.contains("desktop.explorer.menu"));
+            assert!(!shell.contains("desktop.explorer.submenu"));
+
+            // Hover across the gap keeps the flyout submenu open; hovering a parent non-submenu
+            // item closes it.
+            shell.click("desktop.explorer.display");
+            let grouping = shell.bounds("desktop.explorer.display.grouping");
+            shell
+                .window
+                .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(
+                        px(grouping.x + grouping.width / 2.0),
+                        px(grouping.center_y()),
+                    ),
+                    ..Default::default()
+                }));
+            shell.window.request_frame();
+            assert!(shell.contains("desktop.explorer.submenu"));
+            let submenu = shell.bounds("desktop.explorer.submenu");
+            let gap_x = if submenu.right() < grouping.x {
+                (submenu.right() + grouping.x) / 2.0
+            } else {
+                (grouping.right() + submenu.x) / 2.0
+            };
+            shell
+                .window
+                .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(gap_x), px(grouping.center_y())),
+                    ..Default::default()
+                }));
+            shell.window.request_frame();
+            assert!(
+                shell.contains("desktop.explorer.submenu"),
+                "{route:?}: crossing the submenu gap must not close the flyout"
+            );
+            let body_pill = shell.bounds("desktop.explorer.display.body");
+            shell
+                .window
+                .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(
+                        px(body_pill.x + body_pill.width / 2.0),
+                        px(body_pill.center_y()),
+                    ),
+                    ..Default::default()
+                }));
+            shell.window.request_frame();
+            assert!(
+                !shell.contains("desktop.explorer.submenu"),
+                "{route:?}: hovering a non-submenu control must close the flyout"
+            );
 
             shell.click("desktop.explorer.select");
             assert!(!shell.contains("desktop.explorer.menu"));
@@ -1239,13 +1329,10 @@ mod menu_popups {
             shell.click("desktop.explorer.select");
             assert!(!shell.contains("desktop.explorer.selected"), "{route:?}");
 
-            // Only All docs has a bar for filter rules.
-            shell.click("desktop.explorer.display");
-            let rule = "desktop.explorer.display.filter.rule";
-            assert_eq!(shell.contains(rule), route == DesktopRoute::AllDocs);
+            // Only All docs has the pinned filter bar entry.
             if route == DesktopRoute::AllDocs {
-                shell.click(rule);
-                assert!(!shell.contains("desktop.explorer.menu"));
+                shell.click("desktop.explorer.pinned.add");
+                shell.click("desktop.explorer.pinned.filter");
                 shell.key("escape");
                 assert!(shell.contains("desktop.explorer.filters.cancel"));
             }
@@ -1324,6 +1411,115 @@ mod menu_popups {
         let menu = shell.bounds("desktop.explorer.menu");
         let trigger = shell.bounds(tag_chip);
         assert!(menu.y >= trigger.y + trigger.height + 7.0);
+    }
+    #[test]
+    fn overview_row_menus_show_leading_icons_and_dynamic_favorite_copy() {
+        let shot_dir = std::env::var_os("AFFINE_OVERVIEW_MENU_SHOT_DIR").map(PathBuf::from);
+        if let Some(ref dir) = shot_dir {
+            std::fs::create_dir_all(dir).expect("create overview menu shot dir");
+        }
+        let t = crate::i18n::workbench("en");
+        let shell = ExplorerShell::open(
+            1280,
+            800,
+            DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-05"),
+        );
+        let palette = crate::palette_for(ThemeMode::Light);
+        let inspect_icon = |shell: &ExplorerShell, id: &str| {
+            let b = shell.bounds(id);
+            shell.update(|_, window, _| {
+                window
+                    .rendered_scene()
+                    .monochrome_sprites
+                    .iter()
+                    .find(|s| {
+                        let sb = s.bounds;
+                        sb.origin.x.0 >= b.x
+                            && sb.origin.x.0 < b.x + 32.0
+                            && sb.origin.y.0 >= b.y
+                            && sb.origin.y.0 + sb.size.height.0 <= b.bottom()
+                    })
+                    .map(|s| (s.bounds.origin.x.0, s.bounds.size.width.0, s.color))
+            })
+        };
+
+        // Collections row menu: unfavorited -> "Add to favorites", all 5 items have aligned 16px icons.
+        shell.click("desktop.explorer.nav.collections");
+        shell.click("desktop.explorer.overview.more.col-rust-core");
+        let fav_text = shell.update(|_, window, _| {
+            window.frame_snapshot().elements["desktop.explorer.overview.menu.favorite"]
+                .text
+                .clone()
+        });
+        assert_eq!(fav_text.as_deref(), Some(t.add_to_favourites));
+        let col_items = [
+            "desktop.explorer.overview.menu.favorite",
+            "desktop.explorer.overview.menu.new_page",
+            "desktop.explorer.overview.menu.tab",
+            "desktop.explorer.overview.menu.split",
+            "desktop.explorer.overview.menu.delete",
+        ];
+        let base_bounds = shell.bounds(col_items[0]);
+        let (base_icon_x, base_icon_w, _) = inspect_icon(&shell, col_items[0]).expect("fav icon");
+        assert!((base_icon_w - 16.0).abs() <= 0.5);
+        for id in &col_items {
+            let b = shell.bounds(id);
+            assert_eq!(
+                (b.x, b.width, b.height),
+                (base_bounds.x, base_bounds.width, base_bounds.height),
+                "{id}"
+            );
+            let (ix, iw, color) = inspect_icon(&shell, id).expect("leading icon");
+            assert!((ix - base_icon_x).abs() <= 0.5, "{id}: icon x misaligned");
+            assert!((iw - 16.0).abs() <= 0.5, "{id}: icon size != 16");
+            if id.ends_with(".delete") {
+                assert_eq!(color, palette.danger, "{id}: delete icon must be danger");
+            }
+        }
+
+        // Toggle favorite -> reopen row menu -> "Remove from favorites" with accent star.
+        shell.click("desktop.explorer.overview.menu.favorite");
+        shell.click("desktop.explorer.overview.more.col-rust-core");
+        let fav_text_after = shell.update(|_, window, _| {
+            window.frame_snapshot().elements["desktop.explorer.overview.menu.favorite"]
+                .text
+                .clone()
+        });
+        assert_eq!(fav_text_after.as_deref(), Some(t.remove_from_favourites));
+        let (_, _, fav_color) = inspect_icon(&shell, "desktop.explorer.overview.menu.favorite")
+            .expect("favorited icon");
+        assert_eq!(fav_color, palette.accent);
+        shell.update(|_, window, _| {
+            let violations = ui::audit_frame_snapshot(window.frame_snapshot());
+            assert!(violations.is_empty(), "{violations:?}");
+            if let Some(ref dir) = shot_dir {
+                let img = window
+                    .render_to_image()
+                    .expect("render collection menu png");
+                assert_eq!(img.dimensions(), (1280, 800));
+                img.save(dir.join("collection-row-menu-favorited.png"))
+                    .expect("save collection menu screenshot");
+            }
+        });
+        shell.key("escape");
+
+        // Tag row menu: Delete has a leading 16px danger icon.
+        shell.click("desktop.explorer.nav.tags");
+        shell.click("desktop.explorer.overview.more.architecture");
+        let (_, tag_del_w, tag_del_color) =
+            inspect_icon(&shell, "desktop.explorer.overview.menu.delete").expect("tag delete icon");
+        assert!((tag_del_w - 16.0).abs() <= 0.5);
+        assert_eq!(tag_del_color, palette.danger);
+        shell.update(|_, window, _| {
+            let violations = ui::audit_frame_snapshot(window.frame_snapshot());
+            assert!(violations.is_empty(), "{violations:?}");
+            if let Some(ref dir) = shot_dir {
+                let img = window.render_to_image().expect("render tag menu png");
+                assert_eq!(img.dimensions(), (1280, 800));
+                img.save(dir.join("tag-row-menu.png"))
+                    .expect("save tag menu screenshot");
+            }
+        });
     }
 }
 

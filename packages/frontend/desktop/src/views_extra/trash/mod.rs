@@ -861,4 +861,207 @@ mod tests {
                 .unwrap();
         });
     }
+
+    #[test]
+    fn permanent_delete_button_is_neutral_at_rest_and_highlights_red_on_hover() {
+        use std::path::PathBuf;
+        use ui::{
+            AppContext as _, Application, Bounds, HeadlessPlatform, MouseMoveEvent, PlatformInput,
+            WindowBounds, WindowOptions, point, size,
+        };
+        use ui_tokens::ThemeMode;
+
+        let hsla_rgb = |c: ui::Hsla| {
+            let rgba = ui::Rgba::from(c);
+            [
+                (rgba.r * 255.0).round() as u8,
+                (rgba.g * 255.0).round() as u8,
+                (rgba.b * 255.0).round() as u8,
+            ]
+        };
+        let channel_diff = |a: [u8; 3], b: [u8; 3]| {
+            a[0].abs_diff(b[0])
+                .max(a[1].abs_diff(b[1]))
+                .max(a[2].abs_diff(b[2]))
+        };
+        let matches_blend = |pixel: [u8; 3], bg: [u8; 3], fg: [u8; 3]| {
+            (65..=100).any(|pct| {
+                let a = pct as f32 / 100.0;
+                let blended = [
+                    (bg[0] as f32 * (1.0 - a) + fg[0] as f32 * a).round() as u8,
+                    (bg[1] as f32 * (1.0 - a) + fg[1] as f32 * a).round() as u8,
+                    (bg[2] as f32 * (1.0 - a) + fg[2] as f32 * a).round() as u8,
+                ];
+                channel_diff(pixel, blended) <= 6
+            })
+        };
+
+        let shot_dir = std::env::var_os("AFFINE_TRASH_HOVER_SHOT_DIR").map(PathBuf::from);
+        if let Some(ref dir) = shot_dir {
+            std::fs::create_dir_all(dir).expect("create trash hover shot dir");
+        }
+
+        for (theme, tag, expected_danger_soft) in [
+            (ThemeMode::Light, "light", [253u8, 236, 235]),
+            (ThemeMode::Dark, "dark", [46u8, 26, 24]),
+        ] {
+            let palette = crate::palette_for(theme);
+            let danger_soft_rgb = hsla_rgb(palette.danger_soft);
+            assert!(
+                channel_diff(danger_soft_rgb, expected_danger_soft) <= 1,
+                "{tag}: danger_soft {danger_soft_rgb:?} != {expected_danger_soft:?}"
+            );
+            let rest_icon_rgb = hsla_rgb(palette.text_secondary);
+            let muted_icon_rgb = hsla_rgb(palette.text_muted);
+            let danger_icon_rgb = hsla_rgb(palette.danger);
+
+            let mut state = DesktopAppState::seed_showcase(theme, "2026-12-02");
+            assert!(state.trash_doc("doc-sync"));
+            state.navigate_active_pane(crate::DesktopRoute::Trash);
+            let platform = HeadlessPlatform::new(1280, 800, 1.0);
+            let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+            let handle = app.update(|cx| {
+                crate::register_desktop_fonts(cx).expect("desktop fonts");
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(1280.0), px(800.0)),
+                        ))),
+                        ..WindowOptions::default()
+                    },
+                    |_, cx| cx.new(|cx| DesktopShellView::new(state, cx)),
+                )
+                .expect("desktop window")
+            });
+            let window = platform.windows().into_iter().next().expect("window");
+            let move_to = |pos| {
+                window.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                    position: pos,
+                    ..Default::default()
+                }));
+                window.request_frame();
+            };
+            let capture = || {
+                app.update(|cx| {
+                    handle
+                        .update(cx, |_, window, _| {
+                            (
+                                window.frame_snapshot().clone(),
+                                window.render_to_image().expect("trash png"),
+                            )
+                        })
+                        .unwrap()
+                })
+            };
+            let sample_button = |snap: &ui::FrameSnapshot, image: &image::RgbaImage, id: &str| {
+                let b = snap.elements[id].bounds;
+                let bg_px = image.get_pixel((b.x + b.width / 2.0) as u32, (b.y + 2.0) as u32);
+                let bg = [bg_px[0], bg_px[1], bg_px[2]];
+                let mut peak = bg;
+                let mut max_dist = 0u32;
+                let x0 = (b.x + 4.0).floor() as u32;
+                let x1 = (b.right() - 4.0).ceil() as u32;
+                let y0 = (b.y + 4.0).floor() as u32;
+                let y1 = (b.bottom() - 4.0).ceil() as u32;
+                for py in y0..y1 {
+                    for px_x in x0..x1 {
+                        let p = image.get_pixel(px_x, py);
+                        let rgb = [p[0], p[1], p[2]];
+                        let dist = (rgb[0] as i32 - bg[0] as i32).unsigned_abs()
+                            + (rgb[1] as i32 - bg[1] as i32).unsigned_abs()
+                            + (rgb[2] as i32 - bg[2] as i32).unsigned_abs();
+                        if dist > max_dist {
+                            max_dist = dist;
+                            peak = rgb;
+                        }
+                    }
+                }
+                (b, bg, peak)
+            };
+
+            // At rest: neutral icon (text_secondary) and no red hover fill.
+            window.request_frame();
+            move_to(point(px(4.0), px(4.0)));
+            let target_id = "desktop.trash.delete.doc-sync";
+            let other_id = "desktop.trash.delete.doc-legacy-draft";
+            let (rest_snap, rest_img) = capture();
+            let (rect, rest_bg, rest_peak) = sample_button(&rest_snap, &rest_img, target_id);
+            assert!(
+                channel_diff(rest_bg, danger_soft_rgb) > 10,
+                "{tag}: rest bg {rest_bg:?} must not be danger_soft {danger_soft_rgb:?}"
+            );
+            assert!(
+                rest_peak[0].abs_diff(rest_peak[2]) <= 8
+                    && matches_blend(rest_peak, rest_bg, rest_icon_rgb),
+                "{tag}: rest icon peak {rest_peak:?} (bg={rest_bg:?}) != neutral {rest_icon_rgb:?}"
+            );
+
+            // Hovered: danger_soft fill + danger icon on hovered row only.
+            move_to(point(
+                px(rect.x + rect.width / 2.0),
+                px(rect.y + rect.height / 2.0),
+            ));
+            let (hover_snap, hover_img) = capture();
+            let (_, hover_bg, hover_peak) = sample_button(&hover_snap, &hover_img, target_id);
+            let (_, other_bg, other_peak) = sample_button(&hover_snap, &hover_img, other_id);
+            assert!(
+                channel_diff(hover_bg, danger_soft_rgb) <= 2,
+                "{tag}: hover bg {hover_bg:?} != danger_soft {danger_soft_rgb:?}"
+            );
+            assert!(
+                hover_peak[0] > hover_peak[1] + 90
+                    && hover_peak[0] > hover_peak[2] + 90
+                    && matches_blend(hover_peak, hover_bg, danger_icon_rgb),
+                "{tag}: hover icon peak {hover_peak:?} (bg={hover_bg:?}) != danger {danger_icon_rgb:?}"
+            );
+            assert!(
+                channel_diff(other_bg, danger_soft_rgb) > 10,
+                "{tag}: unhovered row bg {other_bg:?} must not be danger_soft"
+            );
+            assert!(
+                other_peak[0].abs_diff(other_peak[2]) <= 8
+                    && matches_blend(other_peak, other_bg, rest_icon_rgb),
+                "{tag}: unhovered row icon peak {other_peak:?} must stay neutral"
+            );
+
+            if let Some(ref dir) = shot_dir {
+                assert_eq!(hover_img.dimensions(), (1280, 800));
+                hover_img
+                    .save(dir.join(format!("trash-delete-hover-{tag}.png")))
+                    .expect("save trash hover screenshot");
+            }
+
+            // Read-only workspace: muted icon and no danger hover highlight.
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, cx| {
+                        shell.state.store.sqlite_backing =
+                            Some(crate::sqlite_loader::SqliteLazyBacking::new(
+                                "trash-hover-ro.affine",
+                                "trash-hover-ro",
+                                0,
+                            ));
+                        cx.notify();
+                    })
+                    .unwrap();
+            });
+            window.request_frame();
+            move_to(point(
+                px(rect.x + rect.width / 2.0),
+                px(rect.y + rect.height / 2.0),
+            ));
+            let (ro_snap, ro_img) = capture();
+            let (_, ro_bg, ro_peak) = sample_button(&ro_snap, &ro_img, target_id);
+            assert!(
+                channel_diff(ro_bg, danger_soft_rgb) > 10 && ro_bg[0].abs_diff(ro_bg[2]) <= 4,
+                "{tag}: readonly bg {ro_bg:?} must stay neutral (not danger_soft {danger_soft_rgb:?})"
+            );
+            assert!(
+                ro_peak[0].abs_diff(ro_peak[2]) <= 8
+                    && matches_blend(ro_peak, ro_bg, muted_icon_rgb),
+                "{tag}: readonly icon peak {ro_peak:?} (bg={ro_bg:?}) != muted {muted_icon_rgb:?}"
+            );
+        }
+    }
 }

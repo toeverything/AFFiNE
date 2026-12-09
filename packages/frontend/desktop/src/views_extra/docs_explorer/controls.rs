@@ -2,7 +2,6 @@
 
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
-use affine_store::directory::DocMode;
 use ui::{
     App, ClickEvent, Div, Entity, FocusHandle, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, px,
@@ -51,7 +50,6 @@ pub(super) struct Popup {
 
 #[derive(Default)]
 pub(super) struct ExplorerState {
-    pub(super) filter: Option<DocMode>,
     pub(super) navigation_list: super::overview::OverviewState,
     pub(super) selecting: bool,
     pub(super) selected: RevSet,

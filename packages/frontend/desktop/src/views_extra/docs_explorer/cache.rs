@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use affine_store::{directory::DocMode, workspace_db::FavoriteKind};
+use affine_store::workspace_db::FavoriteKind;
 use ui::{App, SharedString};
 use ui_tokens::ThemeMode;
 
@@ -168,7 +168,6 @@ pub(super) struct ExplorerOrderCache {
     views: Arc<DocViews>,
     props: Rc<ExplorerPropertySnapshot>,
     input_ids: Arc<[String]>,
-    filter: Option<DocMode>,
     order: DocOrder,
     ascending: bool,
     group_by: Option<ExplorerGroupBy>,
@@ -193,7 +192,6 @@ impl ExplorerOrderCache {
         slot: &RefCell<Option<Self>>,
         store: &mut DesktopDocStore,
         input_ids: Arc<[String]>,
-        filter: Option<DocMode>,
         order: DocOrder,
         ascending: bool,
         group_by: Option<ExplorerGroupBy>,
@@ -215,8 +213,7 @@ impl ExplorerOrderCache {
         if let Some(cached) = slot.borrow_mut().as_mut()
             && Arc::ptr_eq(&cached.views, &views)
         {
-            let layout_same = cached.filter == filter
-                && cached.order == order
+            let layout_same = cached.order == order
                 && cached.ascending == ascending
                 && cached.group_by == group_by
                 && cached.collapsed_rev == collapsed_rev
@@ -252,7 +249,7 @@ impl ExplorerOrderCache {
             .iter()
             .filter_map(|id| store.get_doc(id).map(|entry| &entry.meta))
             .collect();
-        let docs = order_docs(store, available, filter, order, ascending);
+        let docs = order_docs(store, available, None, order, ascending);
 
         let (groups, order_ids, row_keys) = if let Some(ref group_by) = group_by {
             let docs_by_id: BTreeMap<&str, &DesktopDocMeta> =
@@ -285,7 +282,6 @@ impl ExplorerOrderCache {
             views,
             props: Rc::clone(&props),
             input_ids,
-            filter,
             order,
             ascending,
             group_by,
@@ -451,19 +447,17 @@ mod tests {
     fn resolve_visible(
         slot: &RefCell<Option<ExplorerOrderCache>>,
         store: &mut DesktopDocStore,
-        filter: Option<DocMode>,
         order: DocOrder,
         ascending: bool,
     ) -> CachedExplorerOrder {
         let ids = Arc::clone(&store.views().visible);
-        resolve_ids(slot, store, ids, filter, order, ascending)
+        resolve_ids(slot, store, ids, order, ascending)
     }
 
     fn resolve_ids(
         slot: &RefCell<Option<ExplorerOrderCache>>,
         store: &mut DesktopDocStore,
         ids: Arc<[String]>,
-        filter: Option<DocMode>,
         order: DocOrder,
         ascending: bool,
     ) -> CachedExplorerOrder {
@@ -472,7 +466,6 @@ mod tests {
             slot,
             store,
             ids,
-            filter,
             order,
             ascending,
             None,
@@ -491,7 +484,7 @@ mod tests {
         let mut store = DesktopDocStore::seed_showcase("2026-12-03");
         let slot = RefCell::new(None);
         let visible = Arc::clone(&store.views().visible);
-        let initial = resolve_visible(&slot, &mut store, None, DocOrder::Updated, false);
+        let initial = resolve_visible(&slot, &mut store, DocOrder::Updated, false);
         assert!(Arc::ptr_eq(
             &slot.borrow().as_ref().expect("order cache").input_ids,
             &visible,
@@ -504,7 +497,6 @@ mod tests {
                 &slot,
                 &mut store,
                 Arc::clone(&equal),
-                None,
                 DocOrder::Updated,
                 false,
             );
@@ -524,50 +516,39 @@ mod tests {
         let b = store.create_doc("Beta Board", DocMode::Edgeless, None, 2_000_000_000_200);
         let slot = RefCell::new(None);
 
-        let cold = resolve_visible(&slot, &mut store, None, DocOrder::Updated, false);
+        let cold = resolve_visible(&slot, &mut store, DocOrder::Updated, false);
         assert_eq!(cold.order_ids[0], b);
         assert_eq!(cold.order_ids[1], a);
 
         // Repeated read at identical metadata revision hits via Rc::ptr_eq.
-        let hit = resolve_visible(&slot, &mut store, None, DocOrder::Updated, false);
+        let hit = resolve_visible(&slot, &mut store, DocOrder::Updated, false);
         assert!(Rc::ptr_eq(&cold.order_ids, &hit.order_ids));
         assert!(Rc::ptr_eq(&cold.row_keys, &hit.row_keys));
 
-        // Sort order, direction, and filter each invalidate cleanly.
-        let by_title = resolve_visible(&slot, &mut store, None, DocOrder::Title, true);
+        // Sort order and direction each invalidate cleanly.
+        let by_title = resolve_visible(&slot, &mut store, DocOrder::Title, true);
         assert!(!Rc::ptr_eq(&hit.order_ids, &by_title.order_ids));
         assert!(
             by_title.order_ids.iter().position(|id| id == &a)
                 < by_title.order_ids.iter().position(|id| id == &b)
         );
 
-        let by_title_desc = resolve_visible(&slot, &mut store, None, DocOrder::Title, false);
+        let by_title_desc = resolve_visible(&slot, &mut store, DocOrder::Title, false);
         assert!(!Rc::ptr_eq(&by_title.order_ids, &by_title_desc.order_ids));
         assert!(
             by_title_desc.order_ids.iter().position(|id| id == &b)
                 < by_title_desc.order_ids.iter().position(|id| id == &a)
         );
 
-        let by_created = resolve_visible(&slot, &mut store, None, DocOrder::Created, true);
+        let by_created = resolve_visible(&slot, &mut store, DocOrder::Created, true);
         assert!(!Rc::ptr_eq(&by_title_desc.order_ids, &by_created.order_ids));
 
-        let edgeless_only = resolve_visible(
-            &slot,
-            &mut store,
-            Some(DocMode::Edgeless),
-            DocOrder::Updated,
-            false,
-        );
-        assert!(!Rc::ptr_eq(&hit.order_ids, &edgeless_only.order_ids));
-        assert!(edgeless_only.order_ids.contains(&b));
-        assert!(!edgeless_only.order_ids.contains(&a));
-
         // Re-establish Updated descending baseline before store mutations.
-        let base = resolve_visible(&slot, &mut store, None, DocOrder::Updated, false);
+        let base = resolve_visible(&slot, &mut store, DocOrder::Updated, false);
 
         // Renaming a doc bumps meta_rev and reorders immediately.
         assert!(store.rename_doc(&a, "Zeta Note", 2_000_000_000_500));
-        let after_rename = resolve_visible(&slot, &mut store, None, DocOrder::Updated, false);
+        let after_rename = resolve_visible(&slot, &mut store, DocOrder::Updated, false);
         assert!(!Rc::ptr_eq(&base.order_ids, &after_rename.order_ids));
         assert_eq!(after_rename.order_ids[0], a);
 
@@ -580,7 +561,7 @@ mod tests {
             .tags
             .push("architecture".into());
         store.touch_meta();
-        let after_tag_add = resolve_visible(&slot, &mut store, None, DocOrder::Updated, false);
+        let after_tag_add = resolve_visible(&slot, &mut store, DocOrder::Updated, false);
         assert!(!Rc::ptr_eq(&after_rename.row_keys, &after_tag_add.row_keys));
         let key_before_tag_rename = after_tag_add
             .row_keys
@@ -591,7 +572,7 @@ mod tests {
 
         // Renaming a workspace tag invalidates row keys via Arc<DocViews> pointer inequality.
         assert!(store.rename_tag("architecture", "Architecture v2"));
-        let after_tag_rename = resolve_visible(&slot, &mut store, None, DocOrder::Updated, false);
+        let after_tag_rename = resolve_visible(&slot, &mut store, DocOrder::Updated, false);
         assert!(!Rc::ptr_eq(
             &after_tag_add.row_keys,
             &after_tag_rename.row_keys
@@ -606,7 +587,7 @@ mod tests {
 
         // Creating and trashing a doc each invalidate immediately.
         let c = store.create_doc("Gamma Doc", DocMode::Page, None, 2_000_000_000_900);
-        let after_create = resolve_visible(&slot, &mut store, None, DocOrder::Updated, false);
+        let after_create = resolve_visible(&slot, &mut store, DocOrder::Updated, false);
         assert!(!Rc::ptr_eq(
             &after_tag_rename.order_ids,
             &after_create.order_ids
@@ -614,7 +595,7 @@ mod tests {
         assert_eq!(after_create.order_ids[0], c);
 
         assert!(store.trash_doc(&c, 2_000_000_000_950));
-        let after_trash = resolve_visible(&slot, &mut store, None, DocOrder::Updated, false);
+        let after_trash = resolve_visible(&slot, &mut store, DocOrder::Updated, false);
         assert!(!Rc::ptr_eq(&after_create.order_ids, &after_trash.order_ids));
         assert!(!after_trash.order_ids.contains(&c));
 
@@ -623,7 +604,6 @@ mod tests {
             &slot,
             &mut store,
             Arc::from([a.clone(), b.clone()]),
-            None,
             DocOrder::Updated,
             false,
         );
@@ -661,7 +641,6 @@ mod tests {
                 &slot,
                 store,
                 ids,
-                None,
                 DocOrder::Updated,
                 false,
                 None,
@@ -731,15 +710,13 @@ mod tests {
         let slot = RefCell::new(None);
         let collapsed = RevSet::default();
         let count = |store: &mut DesktopDocStore,
-                     filter: Option<DocMode>,
+                     ids: Arc<[String]>,
                      selecting: bool,
                      selected: &RevSet| {
-            let ids = Arc::clone(&store.views().visible);
             ExplorerOrderCache::resolve(
                 &slot,
                 store,
                 ids,
-                filter,
                 DocOrder::Updated,
                 false,
                 None,
@@ -753,10 +730,12 @@ mod tests {
             )
             .selected_count
         };
+        let visible = |store: &DesktopDocStore| Arc::clone(&store.views().visible);
         let cached_count = || slot.borrow().as_ref().expect("order cache").selected_count;
 
         let mut selected = RevSet::default();
-        assert_eq!(count(&mut store, None, true, &selected), 0);
+        let all = visible(&store);
+        assert_eq!(count(&mut store, Arc::clone(&all), true, &selected), 0);
         let empty_rev = selected.rev();
         assert!(selected.insert(a.clone()));
         let one_rev = selected.rev();
@@ -765,25 +744,24 @@ mod tests {
         assert!(!selected.remove("missing"));
         assert_eq!(selected.rev(), one_rev);
         assert!(selected.insert(b.clone()));
-        assert_eq!(count(&mut store, None, true, &selected), 2);
+        assert_eq!(count(&mut store, Arc::clone(&all), true, &selected), 2);
         assert_eq!(cached_count(), Some((selected.rev(), 2)));
-        assert_eq!(count(&mut store, None, false, &selected), 0);
+        assert_eq!(count(&mut store, all, false, &selected), 0);
 
-        // A filter change builds a new order and counts it again.
-        assert_eq!(
-            count(&mut store, Some(DocMode::Edgeless), true, &selected),
-            1
-        );
+        // An input subset change builds a new order and counts it again.
+        let subset: Arc<[String]> = Arc::from([b.clone()]);
+        assert_eq!(count(&mut store, Arc::clone(&subset), true, &selected), 1);
         assert!(selected.remove(&b));
-        assert_eq!(
-            count(&mut store, Some(DocMode::Edgeless), true, &selected),
-            0
-        );
+        assert_eq!(count(&mut store, subset, true, &selected), 0);
 
         // A trashed document leaves the order and the count.
         assert!(selected.insert(b.clone()));
         assert!(store.trash_doc(&a, 2_000_000_000_300));
-        assert_eq!(count(&mut store, None, true, &selected), 1);
+        let remaining = visible(&store);
+        assert_eq!(
+            count(&mut store, Arc::clone(&remaining), true, &selected),
+            1
+        );
 
         // A new set never takes the revision of a dropped one, also at the same address.
         let dropped_rev = selected.rev();
@@ -791,17 +769,17 @@ mod tests {
         let mut reused = RevSet::default();
         reused.replace(BTreeSet::from(["missing".to_owned()]));
         assert_ne!(reused.rev(), dropped_rev);
-        assert_eq!(count(&mut store, None, true, &reused), 0);
+        assert_eq!(count(&mut store, Arc::clone(&remaining), true, &reused), 0);
 
         // A change to a shared set copies it and leaves the clone as it was.
         let shared = reused.clone();
         assert!(reused.insert(b.clone()));
         assert_ne!(shared.rev(), reused.rev());
         assert!(!shared.contains(&b));
-        assert_eq!(count(&mut store, None, true, &reused), 1);
-        assert_eq!(count(&mut store, None, true, &shared), 0);
+        assert_eq!(count(&mut store, Arc::clone(&remaining), true, &reused), 1);
+        assert_eq!(count(&mut store, Arc::clone(&remaining), true, &shared), 0);
         reused.clear();
-        assert_eq!(count(&mut store, None, true, &reused), 0);
+        assert_eq!(count(&mut store, remaining, true, &reused), 0);
     }
 
     #[test]
@@ -820,17 +798,17 @@ mod tests {
             style: RowStyle::List { selecting: false },
         };
         let mut layout = RowLayout::default();
-        let initial = resolve_visible(&slot, &mut store, None, DocOrder::Title, true);
+        let initial = resolve_visible(&slot, &mut store, DocOrder::Title, true);
         layout.configure(Rc::clone(&initial.row_keys), geometry());
 
         assert!(store.toggle_favorite(&id));
-        let changed = resolve_visible(&slot, &mut store, None, DocOrder::Title, true);
+        let changed = resolve_visible(&slot, &mut store, DocOrder::Title, true);
         assert!(!Rc::ptr_eq(&initial.row_keys, &changed.row_keys));
         assert!(initial.row_keys == changed.row_keys);
         layout.configure(Rc::clone(&changed.row_keys), geometry());
         assert!(layout.shares_documents(&changed.row_keys));
 
-        let next = resolve_visible(&slot, &mut store, None, DocOrder::Title, true);
+        let next = resolve_visible(&slot, &mut store, DocOrder::Title, true);
         assert!(layout.shares_documents(&next.row_keys));
         layout.configure(Rc::clone(&next.row_keys), geometry());
         assert!(layout.shares_documents(&next.row_keys));

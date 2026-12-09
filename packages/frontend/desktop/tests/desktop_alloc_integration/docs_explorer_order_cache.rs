@@ -173,7 +173,16 @@ impl Shell {
     }
 
     fn filter(&self, mode: &str) {
-        self.choose_display("filter", &format!("filter.{mode}"), 1);
+        if mode == "all" {
+            self.click("desktop.explorer.filters.cancel");
+            return;
+        }
+        self.click("desktop.explorer.pinned.add");
+        self.click("desktop.explorer.pinned.filter");
+        // `Add Filter Rule` lists `Doc mode` sixth (index 5) and `Edgeless` second (index 1).
+        self.click("desktop.explorer.filters.menu.item.5");
+        let value_idx = if mode == "edgeless" { 1 } else { 0 };
+        self.click(&format!("desktop.explorer.filters.menu.item.{value_idx}"));
     }
 
     fn measure_frame<F: FnMut()>(&self, mut trigger: F) -> (f64, u64, u64) {
