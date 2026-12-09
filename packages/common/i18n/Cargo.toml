@@ -1,0 +1,13 @@
+[package]
+name = "affine-i18n"
+workspace = "../../frontend"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ui-i18n = { path = "../../ui/i18n" }
