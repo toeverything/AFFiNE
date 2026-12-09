@@ -272,13 +272,15 @@ fn view_menu_rows(
     .filter_map(|(show, action, label, icon)| show.then_some((action, label, icon)))
 }
 
+const VIEW_MENU_GROUP_DIVIDER: f32 = 9.0;
+
 pub(super) fn measure_view_menu(data: &DatabaseData, menu: &ViewMenuState) -> (f32, f32) {
     if menu.settings {
         return super::view_settings::measure(data, menu);
     }
     (
         200.0,
-        44.0 + 28.0 * view_menu_rows(data, menu).count() as f32,
+        44.0 + VIEW_MENU_GROUP_DIVIDER + 28.0 * view_menu_rows(data, menu).count() as f32,
     )
 }
 
@@ -326,14 +328,22 @@ pub(super) fn render_view_menu(
         super::view_settings::render_rows(ctx, bounds, input.bottom(), prims, hits);
         return input;
     }
-    for (index, (action, label, icon)) in view_menu_rows(ctx.data, menu).enumerate() {
-        let rect = FlowRect::new(
-            input.x,
-            input.bottom() + 4.0 + 28.0 * index as f32,
-            input.w,
-            28.0,
-        );
-        let ink = if action == ViewMenuAction::Delete {
+    let pointer = ctx.window.mouse_position();
+    let mut y = input.bottom() + 4.0;
+    for (action, label, icon) in view_menu_rows(ctx.data, menu) {
+        if action == ViewMenuAction::Duplicate {
+            prims.push(DbRenderCtx::hairline(
+                FlowRect::new(input.x, y + 4.0, input.w, 1.0),
+                ctx.palette.border,
+            ));
+            y += VIEW_MENU_GROUP_DIVIDER;
+        }
+        let rect = FlowRect::new(input.x, y, input.w, 28.0);
+        y += 28.0;
+        let danger = action == ViewMenuAction::Delete
+            && !ctx.form_factor.is_touch_form_factor()
+            && rect.contains(pointer.x.into(), pointer.y.into());
+        let ink = if danger {
             ctx.theme
                 .css_var("--affine-v2-status-error")
                 .unwrap_or(ctx.palette.text_primary)
@@ -343,11 +353,7 @@ pub(super) fn render_view_menu(
         prims.push(DatabasePrim::Icon {
             rect: FlowRect::new(rect.x + 6.0, rect.y + 7.0, 14.0, 14.0),
             icon: crate::theme::IconPaint::from_def(icon),
-            color: if action == ViewMenuAction::Delete {
-                ink
-            } else {
-                ctx.palette.icon
-            },
+            color: if danger { ink } else { ctx.palette.icon },
         });
         prims.push(ctx.single_line_clipped(
             label,

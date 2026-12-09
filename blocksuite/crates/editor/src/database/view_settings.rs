@@ -26,6 +26,7 @@ use super::{
 
 const ROW: f32 = 28.0;
 const LAYOUT_CARD: f32 = 58.0;
+const GROUP_DIVIDER: f32 = 9.0;
 
 pub(super) fn commit_name(
     page: &mut PageDocSession,
@@ -51,7 +52,10 @@ pub(super) fn measure(data: &DatabaseData, menu: &ViewMenuState) -> (f32, f32) {
         .find(|view| view.id == menu.view_id)
         .is_some_and(|view| view.mode == DatabaseViewMode::Calendar);
     let rows = if calendar { 6 } else { 5 } + usize::from(data.views.len() > 1);
-    (268.0, 126.0 + LAYOUT_CARD - ROW + rows as f32 * ROW)
+    (
+        268.0,
+        126.0 + LAYOUT_CARD - ROW + GROUP_DIVIDER + rows as f32 * ROW,
+    )
 }
 
 fn label(
@@ -252,13 +256,18 @@ pub(super) fn render_rows(
             Hit::ViewMenu(ViewMenuAction::Delete),
         ));
     }
-    for (i, (title, icon, detail, kind)) in rows.into_iter().enumerate() {
-        let rect = FlowRect::new(
-            bounds.x + 6.0,
-            input_bottom + 28.0 + LAYOUT_CARD + i as f32 * ROW,
-            inner,
-            ROW,
-        );
+    let pointer = ctx.window.mouse_position();
+    let mut y = input_bottom + 28.0 + LAYOUT_CARD;
+    for (title, icon, detail, kind) in rows {
+        if kind == Hit::ViewMenu(ViewMenuAction::Duplicate) {
+            prims.push(DbRenderCtx::hairline(
+                FlowRect::new(bounds.x + 6.0, y + 4.0, inner, 1.0),
+                ctx.palette.border,
+            ));
+            y += GROUP_DIVIDER;
+        }
+        let rect = FlowRect::new(bounds.x + 6.0, y, inner, ROW);
+        y += ROW;
         let forward = matches!(
             kind,
             Hit::ToolbarProperties
@@ -267,7 +276,10 @@ pub(super) fn render_rows(
                 | Hit::ToolbarToggleGroupBy
                 | Hit::View(DatabaseViewAction::OpenCalendarDate { .. })
         );
-        let ink = if kind == Hit::ViewMenu(ViewMenuAction::Delete) {
+        let danger = kind == Hit::ViewMenu(ViewMenuAction::Delete)
+            && !ctx.form_factor.is_touch_form_factor()
+            && rect.contains(pointer.x.into(), pointer.y.into());
+        let ink = if danger {
             ctx.theme
                 .css_var("--affine-v2-status-error")
                 .unwrap_or(ctx.palette.text_primary)
@@ -277,7 +289,7 @@ pub(super) fn render_rows(
         prims.push(DatabasePrim::Icon {
             rect: FlowRect::new(rect.x + 6.0, rect.y + 6.0, 16.0, 16.0),
             icon: IconPaint::from_def(icon),
-            color: ink,
+            color: if danger { ink } else { ctx.palette.icon },
         });
         prims.push(label(
             ctx,

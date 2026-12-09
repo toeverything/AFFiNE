@@ -1,7 +1,7 @@
 //! Multi-select alignment, distribution, and automatic layout for Edgeless items (single undo step).
 
 use blocksuite_playground_doc::{
-    read::{BlockContent, PageSnapshot, SurfaceConnector, SurfaceElementKind},
+    read::{BlockContent, PageSnapshot, SurfaceConnector, SurfaceElementKind, SurfaceStroke},
     schema::map_array_any,
     session::PageDocSession,
 };
@@ -38,6 +38,56 @@ fn free_connector<'a>(snapshot: &'a PageSnapshot, id: &str) -> Option<&'a Surfac
         .into_iter()
         .all(|end| end.id.as_deref().is_none_or(str::is_empty) && end.position.is_some())
         .then_some(connector)
+}
+
+fn stroke_element<'a>(snapshot: &'a PageSnapshot, id: &str) -> Option<&'a SurfaceStroke> {
+    let (_, element) = find_surface_element(snapshot, id)?;
+    match &element.kind {
+        SurfaceElementKind::Brush(stroke) | SurfaceElementKind::Highlighter(stroke) => Some(stroke),
+        _ => None,
+    }
+}
+
+fn stroke_old_size(stroke: &SurfaceStroke, original: WorldRect) -> (f64, f64) {
+    if stroke.xywh[2].is_finite()
+        && stroke.xywh[2] > 0.0
+        && stroke.xywh[3].is_finite()
+        && stroke.xywh[3] > 0.0
+    {
+        (stroke.xywh[2], stroke.xywh[3])
+    } else {
+        (f64::from(original.w), f64::from(original.h))
+    }
+}
+
+/// Scale stroke-local points into `new_size` while keeping the `line_width * 0.5` outer inset
+/// constant, matching BlockSuite `transformPointsToNewBound` and guarding degenerate spans.
+fn scale_stroke_points(
+    stroke: &SurfaceStroke,
+    old_size: (f64, f64),
+    new_size: (f64, f64),
+) -> Vec<[f64; 3]> {
+    let half = if stroke.line_width.is_finite() && stroke.line_width > 0.0 {
+        stroke.line_width * 0.5
+    } else {
+        0.0
+    };
+    let margin = half * 2.0;
+    let old_w = (old_size.0 - margin).max(1.0);
+    let old_h = (old_size.1 - margin).max(1.0);
+    let new_w = (new_size.0 - margin).max(1.0);
+    let new_h = (new_size.1 - margin).max(1.0);
+    stroke
+        .points
+        .iter()
+        .map(|&[px, py, pressure]| {
+            [
+                new_w * ((px - half) / old_w) + half,
+                new_h * ((py - half) / old_h) + half,
+                pressure,
+            ]
+        })
+        .collect()
 }
 
 type AlignmentUpdate = (SpatialItemInfo, [f64; 4], WorldRect);
@@ -133,11 +183,38 @@ fn resize_and_arrange(
             if scales_with_resize(&item, snapshot) {
                 item.scale *= factor;
             }
-            for (px, py) in &mut item.polyline {
-                *px = item.rect.x + (*px - original.x) * factor;
-                *py = item.rect.y + (*py - original.y) * factor;
-            }
             let xywh = [item.rect.x, item.rect.y, width, height].map(f64::from);
+            if matches!(
+                item.kind,
+                SpatialItemKind::Brush | SpatialItemKind::Highlighter
+            ) && let Some(stroke) = stroke_element(snapshot, &item.id)
+            {
+                let scaled = scale_stroke_points(
+                    stroke,
+                    stroke_old_size(stroke, original),
+                    (xywh[2], xywh[3]),
+                );
+                let [x, y, w, h] = xywh;
+                let cx = x + w * 0.5;
+                let cy = y + h * 0.5;
+                let (sin, cos) = f64::from(item.rotate_deg).to_radians().sin_cos();
+                item.polyline = scaled
+                    .iter()
+                    .map(|&[px, py, _]| {
+                        let dx = (x + px) - cx;
+                        let dy = (y + py) - cy;
+                        (
+                            (cx + dx * cos - dy * sin) as f32,
+                            (cy + dx * sin + dy * cos) as f32,
+                        )
+                    })
+                    .collect();
+            } else {
+                for (px, py) in &mut item.polyline {
+                    *px = item.rect.x + (*px - original.x) * factor;
+                    *py = item.rect.y + (*py - original.y) * factor;
+                }
+            }
             updates.push((item, xywh, original));
             x += bounds.w + ALIGN_PADDING;
             row_height = row_height.max(bounds.h);
@@ -330,26 +407,22 @@ impl PlaygroundView {
                             } else if matches!(
                                 item.kind,
                                 SpatialItemKind::Brush | SpatialItemKind::Highlighter
-                            ) && let Some((_, element)) =
-                                find_surface_element(snap, &item.id)
-                                && let SurfaceElementKind::Brush(stroke)
-                                | SurfaceElementKind::Highlighter(stroke) = &element.kind
+                            ) && let Some(stroke) = stroke_element(snap, &item.id)
                             {
-                                let factor = f64::from(
-                                    ALIGN_HEIGHT / rotated_bounds(*original, item.rotate_deg).h,
-                                );
-                                let points = stroke
-                                    .points
-                                    .iter()
-                                    .map(|[x, y, pressure]| {
-                                        let mut coords =
-                                            vec![Any::from(x * factor), Any::from(y * factor)];
-                                        if !stroke.simulated_pressure {
-                                            coords.push(Any::from(*pressure));
-                                        }
-                                        Any::Array(coords)
-                                    })
-                                    .collect();
+                                let points = scale_stroke_points(
+                                    stroke,
+                                    stroke_old_size(stroke, *original),
+                                    (xywh[2], xywh[3]),
+                                )
+                                .into_iter()
+                                .map(|[x, y, pressure]| {
+                                    let mut coords = vec![Any::from(x), Any::from(y)];
+                                    if !stroke.simulated_pressure {
+                                        coords.push(Any::from(pressure));
+                                    }
+                                    Any::Array(coords)
+                                })
+                                .collect();
                                 page.set_surface_element_field(
                                     sid,
                                     &item.id,

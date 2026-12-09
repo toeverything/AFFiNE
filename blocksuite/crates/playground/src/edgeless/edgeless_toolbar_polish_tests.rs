@@ -423,7 +423,14 @@ mod toolbar_icon_and_align_tests {
         use blocksuite_playground_doc::schema::ConnectorEndpointSpec;
 
         let (_, app, win, hw) = start_edgeless_toolbar_view();
-        let ids = ["shape-a", "free", "bound", "brush", "highlighter"];
+        let ids = [
+            "shape-a",
+            "free",
+            "bound",
+            "brush",
+            "highlighter",
+            "brush-vertical",
+        ];
         app.update(|cx| {
             win.update(cx, |view, _, cx| {
                 let commit = view
@@ -460,27 +467,58 @@ mod toolbar_icon_and_align_tests {
                                 100,
                             )?;
                         }
-                        let points = vec![vec![0.0, 0.0, 0.25], vec![30.0, 60.0, 0.7]];
+                        // Thick brush (`lineWidth = 12`, `half = 6`, inner span `30x60`, xywh `42x72`).
                         page.add_surface_element(
                             "surf",
                             "brush",
                             "b3",
                             SurfaceElementSpec::Brush {
                                 seed: 6,
-                                points: points.clone(),
-                                xywh: "[180,320,30,60]".into(),
+                                points: vec![
+                                    vec![6.0, 6.0, 0.25],
+                                    vec![21.0, 36.0, 0.5],
+                                    vec![36.0, 66.0, 0.7],
+                                ],
+                                xywh: "[180,320,42,72]".into(),
                             },
                             100,
                         )?;
+                        page.set_surface_element_field(
+                            "surf",
+                            "brush",
+                            "lineWidth",
+                            SessionValue::Any(Any::from(12.0)),
+                            100,
+                        )?;
+                        // Highlighter (`lineWidth = 22`, `half = 11`, inner span `30x60`, xywh `52x82`).
                         page.add_surface_element(
                             "surf",
                             "highlighter",
                             "b4",
                             SurfaceElementSpec::Highlighter {
                                 seed: 7,
-                                points,
-                                xywh: "[380,340,30,60]".into(),
+                                points: vec![vec![11.0, 11.0, 0.25], vec![41.0, 71.0, 0.7]],
+                                xywh: "[380,340,52,82]".into(),
                             },
+                            100,
+                        )?;
+                        // Degenerate vertical stroke (`old_w == lineWidth = 12`, zero inner width, 2D points).
+                        page.add_surface_element(
+                            "surf",
+                            "brush-vertical",
+                            "b5",
+                            SurfaceElementSpec::Brush {
+                                seed: 8,
+                                points: vec![vec![6.0, 6.0], vec![6.0, 66.0]],
+                                xywh: "[460,340,12,72]".into(),
+                            },
+                            100,
+                        )?;
+                        page.set_surface_element_field(
+                            "surf",
+                            "brush-vertical",
+                            "lineWidth",
+                            SessionValue::Any(Any::from(12.0)),
                             100,
                         )?;
                         Ok(())
@@ -523,44 +561,106 @@ mod toolbar_icon_and_align_tests {
                 assert!((new_xywh[1] - old_xywh[1] - dy).abs() < 0.0051);
                 assert_eq!(new_xywh[2..], old_xywh[2..]);
 
-                for index in [3, 4] {
-                    let stroke =
-                        |element: &blocksuite_playground_doc::read::SurfaceElement| match &element
-                            .kind
-                        {
-                            SurfaceElementKind::Brush(stroke)
-                            | SurfaceElementKind::Highlighter(stroke) => stroke.clone(),
-                            _ => panic!("expected a stroke"),
-                        };
+                let stroke =
+                    |element: &blocksuite_playground_doc::read::SurfaceElement| match &element.kind
+                    {
+                        SurfaceElementKind::Brush(stroke)
+                        | SurfaceElementKind::Highlighter(stroke) => stroke.clone(),
+                        _ => panic!("expected a stroke"),
+                    };
+                for (index, id, check_right_edge) in [
+                    (3, "brush", true),
+                    (4, "highlighter", true),
+                    (5, "brush-vertical", false),
+                ] {
                     let old = stroke(&before[index]);
                     let new = stroke(&after[index]);
                     let factor = 200.0 / old.xywh[3];
-                    assert!((new.xywh[2] - old.xywh[2] * factor).abs() < 0.0051);
-                    assert!((new.xywh[3] - 200.0).abs() < 0.0051);
-                    for (old, new) in old.points.iter().zip(&new.points) {
-                        assert!((new[0] - old[0] * factor).abs() < 0.001);
-                        assert!((new[1] - old[1] * factor).abs() < 0.001);
-                        assert_eq!(new[2], old[2]);
+                    assert!(
+                        (new.xywh[2] - old.xywh[2] * factor).abs() < 0.0051,
+                        "{id} width"
+                    );
+                    assert!((new.xywh[3] - 200.0).abs() < 0.0051, "{id} height");
+                    assert_eq!(new.simulated_pressure, old.simulated_pressure, "{id}");
+                    let half = old.line_width * 0.5;
+                    let old_inner_w = (old.xywh[2] - old.line_width).max(1.0);
+                    let old_inner_h = (old.xywh[3] - old.line_width).max(1.0);
+                    let new_inner_w = (new.xywh[2] - old.line_width).max(1.0);
+                    let new_inner_h = (new.xywh[3] - old.line_width).max(1.0);
+                    for (old_pt, new_pt) in old.points.iter().zip(&new.points) {
+                        assert!(
+                            new_pt[0].is_finite() && new_pt[1].is_finite(),
+                            "{id} point must stay finite: {new_pt:?}"
+                        );
+                        let expected_x = new_inner_w * ((old_pt[0] - half) / old_inner_w) + half;
+                        let expected_y = new_inner_h * ((old_pt[1] - half) / old_inner_h) + half;
+                        assert!(
+                            (new_pt[0] - expected_x).abs() < 0.0051,
+                            "{id} x: got {}, expected {expected_x}",
+                            new_pt[0]
+                        );
+                        assert!(
+                            (new_pt[1] - expected_y).abs() < 0.0051,
+                            "{id} y: got {}, expected {expected_y}",
+                            new_pt[1]
+                        );
+                        assert_eq!(new_pt[2], old_pt[2], "{id} pressure");
                     }
-                }
-                for (id, factor) in [
-                    ("free", 1.0),
-                    ("brush", 200.0 / 60.0),
-                    ("highlighter", 200.0 / 60.0),
-                ] {
-                    let old = original.iter().find(|item| item.id == id).unwrap();
-                    let new = view
+                    // Endpoints stay flush with `[half, xywh - half]` envelope.
+                    let first = new.points.first().unwrap();
+                    let last = new.points.last().unwrap();
+                    assert!((first[0] - half).abs() < 0.0051, "{id} min x inset");
+                    assert!((first[1] - half).abs() < 0.0051, "{id} min y inset");
+                    assert!(
+                        (last[1] - (new.xywh[3] - half)).abs() < 0.0051,
+                        "{id} max y inset"
+                    );
+                    if check_right_edge {
+                        assert!(
+                            (last[0] - (new.xywh[2] - half)).abs() < 0.0051,
+                            "{id} max x inset"
+                        );
+                    } else {
+                        assert!((last[0] - half).abs() < 0.0051, "{id} degenerate x");
+                    }
+
+                    // Immediate `next_painted.polyline` matches the scaled stroke points.
+                    let painted = view
                         .edgeless
                         .authoring
                         .painted_items
                         .iter()
                         .find(|item| item.id == id)
                         .unwrap();
-                    assert!(!old.polyline.is_empty());
-                    for (&(x, y), &(nx, ny)) in old.polyline.iter().zip(&new.polyline) {
-                        assert!((nx - new.rect.x - (x - old.rect.x) * factor).abs() < 0.001);
-                        assert!((ny - new.rect.y - (y - old.rect.y) * factor).abs() < 0.001);
+                    assert_eq!(
+                        painted.polyline.len(),
+                        new.points.len(),
+                        "{id} polyline len"
+                    );
+                    for (&(px, py), pt) in painted.polyline.iter().zip(&new.points) {
+                        assert!(
+                            (f64::from(px) - (new.xywh[0] + pt[0])).abs() < 0.02,
+                            "{id} polyline x"
+                        );
+                        assert!(
+                            (f64::from(py) - (new.xywh[1] + pt[1])).abs() < 0.02,
+                            "{id} polyline y"
+                        );
                     }
+                }
+
+                let old_free = original.iter().find(|item| item.id == "free").unwrap();
+                let new_free = view
+                    .edgeless
+                    .authoring
+                    .painted_items
+                    .iter()
+                    .find(|item| item.id == "free")
+                    .unwrap();
+                assert!(!old_free.polyline.is_empty());
+                for (&(x, y), &(nx, ny)) in old_free.polyline.iter().zip(&new_free.polyline) {
+                    assert!((nx - new_free.rect.x - (x - old_free.rect.x)).abs() < 0.001);
+                    assert!((ny - new_free.rect.y - (y - old_free.rect.y)).abs() < 0.001);
                 }
                 view.history(false, window, cx).unwrap();
                 assert_eq!(props(view), before);
