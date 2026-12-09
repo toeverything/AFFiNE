@@ -384,10 +384,15 @@ pub(super) fn resolve_surfaces_and_items(
     let surface_elements = surface_nodes
         .iter()
         .map(|(_, elements)| {
-            elements
-                .iter()
-                .map(|e| (e.id.as_str(), e))
-                .collect::<HashMap<_, _>>()
+            if elements.is_empty() {
+                HashMap::new()
+            } else {
+                let mut map = HashMap::with_capacity(elements.len());
+                for e in *elements {
+                    map.insert(e.id.as_str(), e);
+                }
+                map
+            }
         })
         .collect::<Vec<_>>();
     let mut direct_parent_group: HashMap<&str, &str> = HashMap::new();
@@ -444,7 +449,11 @@ pub(super) fn resolve_surfaces_and_items(
         }
         Some(cur.to_string())
     };
-    let live_ids: HashSet<&str> = if slices.frames.is_empty() {
+    let need_live_ids = slices
+        .frames
+        .iter()
+        .any(|f| f.frame_children.iter().any(|cid| cid != &f.id));
+    let live_ids: HashSet<&str> = if !need_live_ids {
         HashSet::new()
     } else {
         let s = input.snapshot;
@@ -466,12 +475,15 @@ pub(super) fn resolve_surfaces_and_items(
                 let slot = built_items.len();
                 frame_item_slots.push((slot, i));
                 painted_index_map.insert(f.id.clone(), slot);
-                let frame_children = f
-                    .frame_children
-                    .iter()
-                    .filter(|cid| *cid != &f.id && live_ids.contains(cid.as_str()))
-                    .cloned()
-                    .collect();
+                let frame_children = if need_live_ids {
+                    f.frame_children
+                        .iter()
+                        .filter(|cid| *cid != &f.id && live_ids.contains(cid.as_str()))
+                        .cloned()
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 built_items.push(block_spatial_item(
                     &f.id,
                     SpatialItemKind::Frame,
@@ -863,5 +875,279 @@ mod tests {
             .1
             .as_ptr();
         assert_eq!(aabbs_ptr_after_hits, aabbs_ptr_before);
+    }
+
+    #[test]
+    fn resolve_surfaces_handles_empty_self_only_and_dangling_frame_children_with_mindmap_branches()
+    {
+        use blocksuite_playground_doc::{
+            schema::{BlockSpec, MindmapNodeSpec, SurfaceElementSpec},
+            session::PageDocSession,
+        };
+
+        let mut page = PageDocSession::new("surface-walk-skip", 1).unwrap();
+        page.structural_edit(1, |p| {
+            p.add_block("page", BlockSpec::Page { title: "".into() }, None, None, 1)?;
+            p.add_block("surf", BlockSpec::Surface, Some("page"), None, 1)?;
+            p.add_surface_element(
+                "surf",
+                "mm-root",
+                "a0",
+                SurfaceElementSpec::Shape {
+                    shape_type: "rect".into(),
+                    xywh: "[0,0,120,40]".into(),
+                    seed: 1,
+                    filled: true,
+                    text: None,
+                },
+                1,
+            )?;
+            p.add_surface_element(
+                "surf",
+                "mm-child",
+                "a1",
+                SurfaceElementSpec::Shape {
+                    shape_type: "rect".into(),
+                    xywh: "[200,0,100,40]".into(),
+                    seed: 2,
+                    filled: true,
+                    text: None,
+                },
+                1,
+            )?;
+            p.add_surface_element(
+                "surf",
+                "mm-1",
+                "a2",
+                SurfaceElementSpec::Mindmap {
+                    seed: 3,
+                    style: 1,
+                    layout_type: 0,
+                    children: vec![
+                        (
+                            "mm-root".into(),
+                            MindmapNodeSpec {
+                                index: "a0".into(),
+                                parent: None,
+                                collapsed: false,
+                            },
+                        ),
+                        (
+                            "mm-child".into(),
+                            MindmapNodeSpec {
+                                index: "a1".into(),
+                                parent: Some("mm-root".into()),
+                                collapsed: false,
+                            },
+                        ),
+                    ],
+                },
+                1,
+            )?;
+            p.add_block(
+                "frame-empty",
+                BlockSpec::Frame {
+                    title: "Empty".into(),
+                    xywh: Some("[0,0,200,200]".into()),
+                    presentation_index: None,
+                },
+                Some("surf"),
+                None,
+                1,
+            )?;
+            p.add_block(
+                "frame-self",
+                BlockSpec::Frame {
+                    title: "Self".into(),
+                    xywh: Some("[240,0,200,200]".into()),
+                    presentation_index: None,
+                },
+                Some("surf"),
+                None,
+                1,
+            )?;
+            p.set_block_prop(
+                "frame-self",
+                "prop:childElementIds",
+                y_octo::SessionValue::Map(vec![(
+                    "frame-self".into(),
+                    y_octo::SessionValue::Any(y_octo::Any::True),
+                )]),
+                1,
+            )?;
+            p.add_block(
+                "frame-mixed",
+                BlockSpec::Frame {
+                    title: "Mixed".into(),
+                    xywh: Some("[480,0,200,200]".into()),
+                    presentation_index: None,
+                },
+                Some("surf"),
+                None,
+                1,
+            )?;
+            p.set_block_prop(
+                "frame-mixed",
+                "prop:childElementIds",
+                y_octo::SessionValue::Map(vec![
+                    (
+                        "frame-mixed".into(),
+                        y_octo::SessionValue::Any(y_octo::Any::True),
+                    ),
+                    (
+                        "mm-root".into(),
+                        y_octo::SessionValue::Any(y_octo::Any::True),
+                    ),
+                    (
+                        "frame-empty".into(),
+                        y_octo::SessionValue::Any(y_octo::Any::True),
+                    ),
+                    (
+                        "dangling-id".into(),
+                        y_octo::SessionValue::Any(y_octo::Any::True),
+                    ),
+                ]),
+                1,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let snapshot = page.read_page_snapshot().unwrap();
+
+        let app = Application::with_platform(HeadlessPlatform::new(800, 600, 1.0))
+            .run_embedded(|cx| crate::register_bundled_fonts(cx).unwrap());
+        app.update(|cx| {
+            cx.open_window(ui::WindowOptions::default(), |window, cx| {
+                let palette = PlaygroundTheme::Light.palette();
+                let page_titles = BTreeMap::new();
+                let images = HashMap::new();
+                let input = EdgelessRenderInput {
+                    snapshot: &snapshot,
+                    doc_rev: 1,
+                    env_rev: 1,
+                    preview_rev: 0,
+                    preedit_nonce: 0,
+                    theme: PlaygroundTheme::Light,
+                    palette: &palette,
+                    page_titles: &page_titles,
+                    images: &images,
+                    pdf_previews: None,
+                    doc_directory: None,
+                    viewport_width: 800.0,
+                    viewport_height: 600.0,
+                    direction: ui::Direction::Ltr,
+                    form_factor: crate::FormFactor::Desktop,
+                    utc_offset_minutes: 0,
+                    utc_offset_at: None,
+                    editing_selection: None,
+                    local_collapsed: None,
+                    default_code_line_numbers: None,
+                };
+                let dummy_inline = Rc::new(layout_inline(
+                    "F",
+                    &InlineStyle::new(FONT_SANS, 14.0, 500.0, Hsla::black()),
+                    80.0,
+                    22.0,
+                    InlineBaseline::Of(&InlineStyle::new(FONT_SANS, 14.0, 500.0, Hsla::black())),
+                    InlineAlign::Left,
+                    window,
+                ));
+                let mk_frame = |id: &str, children: &[&str]| PaintFrame {
+                    id: id.into(),
+                    title: id.into(),
+                    title_hidden: false,
+                    index: "a0".into(),
+                    frame_children: children.iter().map(|s| (*s).to_string()).collect(),
+                    rect: WorldRect::new(0.0, 0.0, 200.0, 200.0),
+                    title_inline: Rc::clone(&dummy_inline),
+                    title_pill_rect: WorldRect::default(),
+                    title_pill_screen_size: (28.0, 22.0),
+                    title_pill_bg: Hsla::black(),
+                    fill: None,
+                    locked: false,
+                };
+
+                // Case 1 & 2: empty or self-only frame_children skips walk and still records mindmap_branches.
+                let mut state_skip = EdgelessCanvasState::default();
+                let frames_skip = [
+                    mk_frame("frame-empty", &[]),
+                    mk_frame("frame-self", &["frame-self"]),
+                ];
+                let slices_skip = SpatialSceneSlices {
+                    frames: &frames_skip,
+                    notes: &[],
+                    texts: &[],
+                    surface_blocks: &[],
+                    surface_block_flags: &[],
+                    spatial_order: None,
+                };
+                let resolved_skip = resolve_surfaces_and_items(
+                    &mut state_skip,
+                    &input,
+                    window,
+                    &BTreeMap::new(),
+                    &slices_skip,
+                );
+                assert!(
+                    state_skip
+                        .authoring
+                        .mindmap_branches
+                        .contains_key("mm-root")
+                );
+                for item in resolved_skip.painted_items.iter() {
+                    if item.kind == SpatialItemKind::Frame {
+                        assert!(
+                            item.frame_children.is_empty(),
+                            "{} must have empty children",
+                            item.id
+                        );
+                    }
+                }
+
+                // Case 3: mixed children retains only live non-self IDs (surface elements and blocks).
+                let mut state_mixed = EdgelessCanvasState::default();
+                let frames_mixed = [
+                    mk_frame("frame-empty", &[]),
+                    mk_frame("frame-self", &["frame-self"]),
+                    mk_frame(
+                        "frame-mixed",
+                        &["frame-mixed", "mm-root", "frame-empty", "dangling-id"],
+                    ),
+                ];
+                let slices_mixed = SpatialSceneSlices {
+                    frames: &frames_mixed,
+                    notes: &[],
+                    texts: &[],
+                    surface_blocks: &[],
+                    surface_block_flags: &[],
+                    spatial_order: None,
+                };
+                let resolved_mixed = resolve_surfaces_and_items(
+                    &mut state_mixed,
+                    &input,
+                    window,
+                    &BTreeMap::new(),
+                    &slices_mixed,
+                );
+                assert!(
+                    state_mixed
+                        .authoring
+                        .mindmap_branches
+                        .contains_key("mm-root")
+                );
+                let mixed_info = resolved_mixed
+                    .painted_items
+                    .iter()
+                    .find(|item| item.id == "frame-mixed")
+                    .unwrap();
+                assert_eq!(
+                    mixed_info.frame_children,
+                    vec!["mm-root".to_string(), "frame-empty".to_string()]
+                );
+
+                cx.new(|_| ui::Empty)
+            })
+            .unwrap();
+        });
     }
 }

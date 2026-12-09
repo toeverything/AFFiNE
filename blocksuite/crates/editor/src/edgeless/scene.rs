@@ -1,7 +1,8 @@
 //! Single-pass Edgeless scene preparation with two-layer caching and zoom fast path.
 
 use std::{
-    collections::{HashMap, HashSet},
+    cell::RefCell,
+    collections::{BTreeMap, HashMap, HashSet},
     rc::Rc,
 };
 
@@ -21,12 +22,30 @@ use super::scene_surfaces::{
     surfaces_key_matches, update_cached_frame_pills_for_zoom,
 };
 use super::{
-    CachedNoteFlow, EdgelessCanvasState, EdgelessRenderInput, NOTE_CARD_PADDING, PaintEdgelessText,
-    PaintFrame, PaintItem, PaintNote, PaintSurfaceBlock, SpatialItemInfo, WorldRect,
-    is_spatial_surface_block, note_border_radius, note_border_style, note_collapse, note_scale,
-    note_shadow_type, parse_xywh, prepare_surface_block, prop_bool, prop_f32,
+    CachedNoteFlow, EdgelessCanvasState, EdgelessRenderInput, LiveGeomOverride, NOTE_CARD_PADDING,
+    PaintEdgelessText, PaintFrame, PaintItem, PaintNote, PaintSurfaceBlock, SpatialItemInfo,
+    WorldRect, is_spatial_surface_block, note_border_radius, note_border_style, note_collapse,
+    note_scale, note_shadow_type, parse_xywh, prepare_surface_block, prop_bool, prop_f32,
     resolve_edgeless_color, rotated_bounds, spatial_blocks,
 };
+
+thread_local! {
+    static LIVE_OVERRIDES_SCRATCH: RefCell<BTreeMap<String, LiveGeomOverride>> =
+        const { RefCell::new(BTreeMap::new()) };
+}
+
+struct LiveOverridesScratchGuard(BTreeMap<String, LiveGeomOverride>);
+
+impl Drop for LiveOverridesScratchGuard {
+    fn drop(&mut self) {
+        let map = std::mem::take(&mut self.0);
+        let _ = LIVE_OVERRIDES_SCRATCH.try_with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut() {
+                *slot = map;
+            }
+        });
+    }
+}
 
 pub(super) struct CachedSpatialScene {
     key: CachedSpatialSceneKey,
@@ -168,7 +187,13 @@ pub fn prepare_edgeless_scene(
     window: &Window,
 ) -> PreparedEdgelessScene {
     state.last_frame_relayouts = 0;
-    let live_overrides = state.authoring.live_overrides();
+    let mut live_overrides_guard = LiveOverridesScratchGuard(
+        LIVE_OVERRIDES_SCRATCH.with(|cell| std::mem::take(&mut *cell.borrow_mut())),
+    );
+    state
+        .authoring
+        .fill_live_overrides(&mut live_overrides_guard.0);
+    let live_overrides = &live_overrides_guard.0;
     let has_live_overrides = !live_overrides.is_empty();
     let bypass_layer1 =
         has_live_overrides || state.caption_draft.is_some() || state.image_resize_preview.is_some();
@@ -476,7 +501,7 @@ pub fn prepare_edgeless_scene(
         surface_block_flags: &surface_block_flags,
         spatial_order: spatial_order.as_deref(),
     };
-    let resolved = resolve_surfaces_and_items(state, input, window, &live_overrides, &slices);
+    let resolved = resolve_surfaces_and_items(state, input, window, live_overrides, &slices);
     let frames = SharedSlice::from(frames);
     let notes = SharedSlice::from(notes);
     let texts = SharedSlice::from(texts);
@@ -1456,6 +1481,129 @@ mod tests {
                     parsed.default_align,
                     Some(blocksuite_playground_doc::read::TextAlign::Left)
                 );
+                cx.new(|_| EmptyView)
+            })
+            .unwrap();
+        });
+    }
+
+    #[test]
+    fn steady_drag_has_zero_alloc_selection_queries_and_reuses_live_overrides_on_225_board() {
+        let snapshot = build_225_element_board();
+        let app = Application::with_platform(HeadlessPlatform::new(1280, 800, 1.0))
+            .run_embedded(|cx| crate::register_bundled_fonts(cx).unwrap());
+        app.update(|cx| {
+            cx.open_window(ui::WindowOptions::default(), |window, cx| {
+                let mut state = EdgelessCanvasState::new();
+                state.camera.zoom = 1.0;
+                let palette = PlaygroundTheme::Light.palette();
+                let page_titles = BTreeMap::new();
+                let images = HashMap::new();
+                let input = EdgelessRenderInput {
+                    snapshot: &snapshot,
+                    doc_rev: 1,
+                    env_rev: 1,
+                    preview_rev: 0,
+                    preedit_nonce: 0,
+                    theme: PlaygroundTheme::Light,
+                    palette: &palette,
+                    page_titles: &page_titles,
+                    images: &images,
+                    pdf_previews: None,
+                    doc_directory: None,
+                    viewport_width: 1280.0,
+                    viewport_height: 800.0,
+                    direction: ui::Direction::Ltr,
+                    form_factor: FormFactor::Desktop,
+                    utc_offset_minutes: 0,
+                    utc_offset_at: None,
+                    editing_selection: None,
+                    local_collapsed: None,
+                    default_code_line_numbers: None,
+                };
+                let _ = prepare_edgeless_scene(&mut state, &input, window);
+
+                let mut multi_initial = Vec::with_capacity(30);
+                for idx in 0..30 {
+                    let id = format!("sh-{idx:03}");
+                    let item = state.authoring.painted_item(&id).unwrap().clone();
+                    multi_initial.push(super::super::DragItemInitial {
+                        id: item.id,
+                        kind: item.kind,
+                        surface_id: item.surface_id,
+                        rect: item.rect,
+                        rotate_deg: item.rotate_deg,
+                        points: None,
+                        connector_source: None,
+                        connector_target: None,
+                        connector_label_xywh: None,
+                    });
+                }
+
+                for (label, sel_count) in [("single", 1usize), ("multi_30", 30usize)] {
+                    let initial = multi_initial[..sel_count].to_vec();
+                    let first_base_x = initial[0].rect.x;
+                    state.authoring.selection = initial.iter().map(|it| it.id.clone()).collect();
+                    state.authoring.gesture = Some(super::super::EdgelessGesture::DragSelection {
+                        start_world: (0.0, 0.0),
+                        current_world: (10.0, 5.0),
+                        initial: initial.clone(),
+                        shift: false,
+                        alt_clone: false,
+                        pending_dblclick: None,
+                    });
+
+                    // Cold drag frame populates scratch.
+                    let _ = prepare_edgeless_scene(&mut state, &input, window);
+                    LIVE_OVERRIDES_SCRATCH.with(|cell| {
+                        assert_eq!(cell.borrow().len(), sel_count, "{label} scratch len");
+                    });
+
+                    let (query_allocs, query_bytes) = measure_allocs(|frame| {
+                        if let Some(super::super::EdgelessGesture::DragSelection {
+                            current_world,
+                            ..
+                        }) = &mut state.authoring.gesture
+                        {
+                            *current_world = (frame as f32 * 2.0, frame as f32 * 1.5);
+                        }
+                        let sel_box = state.authoring.selection_world_box().unwrap();
+                        let rot = state.authoring.single_selected_live_rotate_deg();
+                        black_box((sel_box, rot));
+                    });
+                    assert_eq!(
+                        query_allocs, 0.0,
+                        "{label}: selection queries must allocate 0 calls"
+                    );
+                    assert_eq!(
+                        query_bytes, 0.0,
+                        "{label}: selection queries must allocate 0 bytes"
+                    );
+
+                    let scene = prepare_edgeless_scene(&mut state, &input, window);
+                    let expected_dx = match &state.authoring.gesture {
+                        Some(super::super::EdgelessGesture::DragSelection {
+                            current_world,
+                            ..
+                        }) => current_world.0,
+                        _ => 0.0,
+                    };
+                    assert_eq!(
+                        state.authoring.painted_item("sh-000").unwrap().rect.x,
+                        first_base_x + expected_dx,
+                        "{label}: painted item must reflect live delta"
+                    );
+                    drop(scene);
+                }
+
+                // Ending gesture clears scratch and restores Layer 1 cache hits.
+                state.authoring.gesture = None;
+                let _ = prepare_edgeless_scene(&mut state, &input, window);
+                LIVE_OVERRIDES_SCRATCH.with(|cell| {
+                    assert!(cell.borrow().is_empty(), "idle frame must clear scratch");
+                });
+                assert!(state.prepared_scene.is_some());
+
                 cx.new(|_| EmptyView)
             })
             .unwrap();

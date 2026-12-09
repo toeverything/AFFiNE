@@ -95,18 +95,9 @@ pub fn build_edgeless_authoring_overlay(
 
         let mx = (x0 + x1) * 0.5;
         let my = (y0 + y1) * 0.5;
-        let live_overrides = authoring.live_overrides();
         let single = authoring.single_selected();
         let single_rotatable = single.filter(|s| authoring.can_rotate(s));
-        let rot_deg = single
-            .map(|s| {
-                live_overrides
-                    .get(&s.id)
-                    .and_then(|o| o.rotate_deg)
-                    .unwrap_or(s.rotate_deg)
-            })
-            .filter(|r| r.abs() > 1e-3)
-            .unwrap_or(0.0);
+        let rot_deg = authoring.single_selected_live_rotate_deg();
 
         let is_single_connector = single.is_some_and(|s| s.kind == SpatialItemKind::Connector);
         let hide_selection_box = is_editing_page_note
