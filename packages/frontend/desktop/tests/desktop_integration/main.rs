@@ -42,6 +42,7 @@ mod persistence_coords;
 mod properties_and_settings_style;
 mod properties_panel_cache_parity;
 mod public_image_cache;
+mod quick_search_notifications_parity;
 mod resize_handles_visual_parity;
 mod settings_visual_parity;
 mod sidebar_cross_drop_and_linked_tree;

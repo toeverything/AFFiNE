@@ -5,9 +5,9 @@ mod entry;
 use std::{cell::Cell, rc::Rc};
 
 use ui::{
-    AnyElement, App, Bounds, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Pixels, RenderOnce, StatefulInteractiveElement, Styled, Window, canvas, div,
-    prelude::FluentBuilder as _, px, svg,
+    AnyElement, App, Bounds, Context, Entity, FontWeight, Global, InteractiveElement, IntoElement,
+    KeyBinding, MouseButton, ParentElement, Pixels, RenderOnce, StatefulInteractiveElement, Styled,
+    Window, actions, canvas, div, prelude::FluentBuilder as _, px, svg,
 };
 
 use super::{button, button_with_fill, display_time, vertical_scroll};
@@ -358,6 +358,20 @@ pub(crate) fn popup(
         .into_any_element()
 }
 
+actions!(inbox_menu, [CloseInboxMenu]);
+
+#[derive(Default)]
+struct InboxMenuBinding;
+
+impl Global for InboxMenuBinding {}
+
+fn ensure_inbox_menu_keybinding(app: &mut App) {
+    if !app.has_global::<InboxMenuBinding>() {
+        app.set_global(InboxMenuBinding);
+        app.bind_keys([KeyBinding::new("escape", CloseInboxMenu, Some("InboxMenu"))]);
+    }
+}
+
 struct InboxMenu {
     shell: Entity<DesktopShellView>,
     label: &'static str,
@@ -373,7 +387,10 @@ impl RenderOnce for InboxMenu {
         let close = state.clone();
         let outside = state.clone();
         let keyboard = state.clone();
+        let action_close = state.clone();
+        let action_focus = focus.clone();
         let trigger_focus = focus.clone();
+        let menu_focus = focus.clone();
         let palette = self.palette;
         let busy = self.shell.read(app).cloud.notifications.busy;
         let trigger = div()
@@ -404,6 +421,7 @@ impl RenderOnce for InboxMenu {
                     .inset_0(),
             )
             .on_click(move |_, window, app| {
+                ensure_inbox_menu_keybinding(app);
                 window.focus(&trigger_focus, app);
                 state.update(app, |state, cx| {
                     state.0 = !state.0;
@@ -427,6 +445,9 @@ impl RenderOnce for InboxMenu {
                     "--affine-menu-shadow",
                 ))
                 .occlude()
+                .on_mouse_down(MouseButton::Left, move |_, window, app| {
+                    window.focus(&menu_focus, app);
+                })
                 .on_mouse_down_out(move |event, _, app| {
                     if !outside
                         .read(app)
@@ -442,6 +463,7 @@ impl RenderOnce for InboxMenu {
                 })
                 .child(
                     button("notifications-read-all", "", palette, !busy)
+                        .rounded(px(4.0))
                         .snapshot(
                             ui::snap_id!("desktop.notifications.read_all"),
                             Some(SNAPSHOT_ROOT),
@@ -474,6 +496,18 @@ impl RenderOnce for InboxMenu {
         });
         div()
             .relative()
+            .when(open, |el| el.key_context("InboxMenu"))
+            .on_action(move |_: &CloseInboxMenu, window, app| {
+                if action_close.read(app).0 {
+                    action_close.update(app, |state, cx| {
+                        state.0 = false;
+                        cx.notify();
+                    });
+                    window.focus(&action_focus, app);
+                    window.prevent_default();
+                    window.refresh();
+                }
+            })
             .child(trigger)
             .children(menu)
             .capture_key_down(move |event, window, app| {
@@ -818,5 +852,238 @@ mod tests {
         ] {
             assert_eq!(unread_badge_label(unread, more), want);
         }
+    }
+
+    #[test]
+    fn inbox_menu_closes_on_escape_outside_click_and_resets_when_reopened() {
+        use affine_client::{
+            AccountAccess,
+            remote::{
+                AccountProfile, Notification, NotificationDocMode, NotificationKind,
+                NotificationLevel, NotificationTarget, NotificationsPort, Page, PageQuery,
+                RemoteFuture,
+            },
+        };
+        use affine_store::AccountScope;
+        use ui::{
+            AnyWindowHandle, AppContext, Application, Bounds, HeadlessPlatform, Keystroke,
+            WindowBounds, WindowOptions, point, px, size,
+        };
+        use ui_tokens::ThemeMode;
+
+        struct StubNotifications(Vec<Notification>);
+
+        impl NotificationsPort for StubNotifications {
+            fn list_notifications<'a>(
+                &'a mut self,
+                _: &'a AccountScope,
+                _: &'a PageQuery,
+            ) -> RemoteFuture<'a, Page<Notification>> {
+                let items = self.0.clone();
+                Box::pin(async move {
+                    let total_count = items.len() as u32;
+                    Ok(Page {
+                        items,
+                        start_cursor: None,
+                        end_cursor: None,
+                        has_next_page: false,
+                        total_count,
+                    })
+                })
+            }
+
+            fn read_notification<'a>(
+                &'a mut self,
+                _: &'a AccountScope,
+                _: &'a str,
+            ) -> RemoteFuture<'a, bool> {
+                Box::pin(async { Ok(true) })
+            }
+
+            fn read_all_notifications<'a>(
+                &'a mut self,
+                _: &'a AccountScope,
+            ) -> RemoteFuture<'a, bool> {
+                Box::pin(async { Ok(true) })
+            }
+        }
+
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let state = crate::DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-08");
+        let handle = app
+            .update(|cx| {
+                crate::register_desktop_fonts(cx).expect("desktop fonts");
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(1280.0), px(800.0)),
+                        ))),
+                        ..WindowOptions::default()
+                    },
+                    |_, cx| cx.new(|cx| crate::DesktopShellView::new(state, cx)),
+                )
+            })
+            .expect("desktop window");
+        let window = platform.windows().into_iter().next().expect("window");
+
+        let scope = AccountScope {
+            origin: "https://app.affine.pro".parse().expect("origin"),
+            user_id: "lin".to_owned(),
+        };
+        app.update(|cx| {
+            handle
+                .update(cx, |view, _, cx| {
+                    view.cloud.active_scope = Some(scope.clone());
+                    view.cloud
+                        .access
+                        .insert(scope.clone(), AccountAccess::Active);
+                    view.cloud
+                        .accounts
+                        .entry(scope.clone())
+                        .or_default()
+                        .profile = Some(AccountProfile {
+                        id: "lin".to_owned(),
+                        email: Some("lin@example.com".to_owned()),
+                        name: Some("Lin Chen".to_owned()),
+                        avatar_url: None,
+                    });
+                    view.attach_collab_ports(
+                        crate::cloud::DesktopCollabPorts {
+                            notifications: Some(Box::new(StubNotifications(vec![Notification {
+                                id: "n-menu".into(),
+                                kind: NotificationKind::Mention,
+                                level: NotificationLevel::Default,
+                                read: false,
+                                created_at_ms: 1_765_000_000_000,
+                                updated_at_ms: 1_765_000_000_000,
+                                target: NotificationTarget {
+                                    workspace_id: Some("ws-1".into()),
+                                    workspace_name: Some("Product Design".into()),
+                                    doc_id: Some("doc-arch".into()),
+                                    doc_title: Some("Release Spec".into()),
+                                    doc_mode: Some(NotificationDocMode::Page),
+                                    ..Default::default()
+                                },
+                            }]))),
+                            ..Default::default()
+                        },
+                        cx,
+                    );
+                    cx.notify();
+                })
+                .expect("view")
+        });
+        window.request_frame();
+        platform.run_until_parked();
+        window.request_frame();
+
+        let click_id = |id: &str| {
+            let center = app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| {
+                        let b = window.frame_snapshot().elements[id].bounds;
+                        point(px(b.x + b.width * 0.5), px(b.y + b.height * 0.5))
+                    })
+                    .expect("view")
+            });
+            window.simulate_click(center);
+            platform.run_until_parked();
+            window.request_frame();
+        };
+        let has_id = |id: &str| {
+            app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| {
+                        window.frame_snapshot().elements.contains_key(id)
+                    })
+                    .expect("view")
+            })
+        };
+        let press_escape = || {
+            app.update(|cx| {
+                AnyWindowHandle::from(handle)
+                    .update(cx, |_, window, cx| {
+                        window.dispatch_keystroke(Keystroke::parse("escape").expect("esc"), cx);
+                    })
+                    .expect("window");
+            });
+            platform.run_until_parked();
+            window.request_frame();
+        };
+
+        // 1. Escape closes InboxMenu first while keeping Notifications popover open; second Escape closes popover.
+        click_id("desktop.notifications.trigger");
+        assert!(has_id("desktop.notifications"));
+        click_id("desktop.notifications.actions");
+        assert!(has_id("desktop.notifications.read_all"));
+        press_escape();
+        assert!(
+            !has_id("desktop.notifications.read_all"),
+            "first Escape must close InboxMenu"
+        );
+        assert!(
+            has_id("desktop.notifications"),
+            "Notifications popover must stay open after first Escape"
+        );
+        press_escape();
+        assert!(
+            !has_id("desktop.notifications"),
+            "second Escape must close Notifications popover"
+        );
+
+        // 2. Clicking outside InboxMenu (inside popover header) closes the menu without closing the popover.
+        click_id("desktop.notifications.trigger");
+        click_id("desktop.notifications.actions");
+        assert!(has_id("desktop.notifications.read_all"));
+        let popover_header_point = app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| {
+                    let b = window.frame_snapshot().elements["desktop.notifications"].bounds;
+                    point(px(b.x + 24.0), px(b.y + 24.0))
+                })
+                .expect("view")
+        });
+        window.simulate_click(popover_header_point);
+        platform.run_until_parked();
+        window.request_frame();
+        assert!(!has_id("desktop.notifications.read_all"));
+        assert!(has_id("desktop.notifications"));
+
+        // 3. Clicking the backdrop while InboxMenu is open closes both and leaves zero residual state on reopen.
+        click_id("desktop.notifications.actions");
+        assert!(has_id("desktop.notifications.read_all"));
+        window.simulate_click(point(px(1200.0), px(700.0)));
+        platform.run_until_parked();
+        window.request_frame();
+        assert!(!has_id("desktop.notifications"));
+        assert!(!has_id("desktop.notifications.read_all"));
+
+        click_id("desktop.notifications.trigger");
+        assert!(has_id("desktop.notifications"));
+        assert!(
+            !has_id("desktop.notifications.read_all"),
+            "reopening Notifications must reset InboxMenu to closed"
+        );
+
+        // 4. Closing via toggle_notifications while InboxMenu is open also resets on reopen.
+        click_id("desktop.notifications.actions");
+        assert!(has_id("desktop.notifications.read_all"));
+        app.update(|cx| {
+            handle
+                .update(cx, |view, _, cx| view.toggle_notifications(cx))
+                .expect("view")
+        });
+        platform.run_until_parked();
+        window.request_frame();
+        assert!(!has_id("desktop.notifications"));
+
+        click_id("desktop.notifications.trigger");
+        assert!(has_id("desktop.notifications"));
+        assert!(
+            !has_id("desktop.notifications.read_all"),
+            "reopening after toggle_notifications must reset InboxMenu to closed"
+        );
     }
 }

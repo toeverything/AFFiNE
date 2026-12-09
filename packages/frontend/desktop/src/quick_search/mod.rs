@@ -1,6 +1,6 @@
 //! Quick Search results, commands, and keyboard selection.
 
-use std::{ops::Deref, rc::Rc};
+use std::{cell::Cell, ops::Deref, rc::Rc};
 
 use affine_client::Scope;
 use affine_client::search::BlockSearchHit;
@@ -53,9 +53,23 @@ impl QuickCommandId {
         quick_command_label(locale, self)
     }
 
+    pub fn label_for_sidebar(self, locale: Locale, sidebar_open: bool) -> &'static str {
+        match self {
+            Self::ToggleSidebar => {
+                let desktop = crate::i18n::shell_menu(locale_tag(locale)).desktop;
+                if sidebar_open {
+                    desktop.collapse_sidebar
+                } else {
+                    desktop.expand_sidebar
+                }
+            }
+            _ => self.localized_label(locale),
+        }
+    }
+
     pub const fn shortcut(self) -> &'static str {
         match self {
-            Self::ToggleSidebar => "⌘/",
+            Self::ToggleSidebar => "$mod+/",
             _ => "",
         }
     }
@@ -101,6 +115,9 @@ pub enum QuickSearchItem {
     Block {
         hit: BlockSearchHit,
         title: String,
+        is_edgeless: bool,
+        is_journal: bool,
+        updated_at_ms: i64,
     },
     Collection {
         collection_id: String,
@@ -116,13 +133,15 @@ pub enum QuickSearchItem {
 }
 
 impl QuickSearchItem {
-    fn group(&self) -> &'static str {
+    pub(crate) fn group_for_query(&self, has_query: bool) -> &'static str {
         match self {
             Self::Doc { recent: true, .. } => "Recent",
-            Self::Doc { .. } => "Docs",
-            Self::Block { .. } => "Docs",
+            Self::Doc { .. } | Self::Block { .. } => "Docs",
             Self::Collection { .. } => "Collections",
             Self::Tag { .. } => "Tags",
+            Self::Command(QuickCommandId::NewPage | QuickCommandId::NewEdgeless) if has_query => {
+                "Creation"
+            }
             Self::Command(_) => "Actions",
         }
     }
@@ -147,15 +166,52 @@ impl QuickSearchItem {
         }
     }
 
-    pub(crate) fn localized_group(&self, t: &'static WorkbenchStrings) -> &'static str {
+    pub(crate) fn localized_group_for_query(
+        &self,
+        t: &'static WorkbenchStrings,
+        locale: Locale,
+        has_query: bool,
+    ) -> &'static str {
         match self {
             Self::Doc { recent: true, .. } => t.qs_group_recent,
-            Self::Doc { .. } => t.qs_group_docs,
-            Self::Block { .. } => t.qs_group_docs,
+            Self::Doc { .. } | Self::Block { .. } => t.qs_group_docs,
             Self::Collection { .. } => t.qs_group_collections,
             Self::Tag { .. } => t.qs_group_tags,
+            Self::Command(QuickCommandId::NewPage | QuickCommandId::NewEdgeless) if has_query => {
+                crate::i18n::shell_menu(locale_tag(locale))
+                    .desktop
+                    .qs_creation_group
+            }
             Self::Command(_) => t.qs_group_actions,
         }
+    }
+}
+
+const fn locale_tag(locale: Locale) -> &'static str {
+    match locale {
+        Locale::En => "en",
+        Locale::ZhHans => "zh-Hans",
+        Locale::ZhHant => "zh-Hant",
+        Locale::Ja => "ja",
+        Locale::Ko => "ko",
+        Locale::De => "de",
+        Locale::Fr => "fr",
+        Locale::Es => "es",
+        Locale::PtBr => "pt-BR",
+        Locale::Ru => "ru",
+        Locale::Pl => "pl",
+        Locale::Uk => "uk",
+        Locale::It => "it",
+        Locale::Ca => "ca",
+        Locale::Da => "da",
+        Locale::NbNo => "nb-NO",
+        Locale::SvSe => "sv-SE",
+        Locale::Ar => "ar",
+        Locale::Fa => "fa",
+        Locale::Tr => "tr",
+        Locale::Hi => "hi",
+        Locale::Kk => "kk",
+        Locale::Ur => "ur",
     }
 }
 
@@ -231,7 +287,7 @@ impl Iterator for QuickSearchItemsIter {
 impl ExactSizeIterator for QuickSearchItemsIter {}
 
 /// Interactive state for the `Cmd/Ctrl+K` QuickSearch modal.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct QuickSearchState {
     pub open: bool,
     pub query: String,
@@ -244,9 +300,30 @@ pub struct QuickSearchState {
     pub(crate) color_mode: ThemePreference,
     /// Resolved workbench locale for command matching and display.
     pub(crate) locale: Locale,
+    sidebar_open: Cell<bool>,
     block_query: BlockQuery,
     block_source: Option<BlockSearchSource>,
     results_cache: query::QuickSearchCacheSlot,
+}
+
+impl Default for QuickSearchState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            query: String::new(),
+            tag_filter_mode: false,
+            selected_index: 0,
+            scroll_y: 0.0,
+            last_pointer_pos: None,
+            text_bounds: None,
+            color_mode: ThemePreference::default(),
+            locale: Locale::default(),
+            sidebar_open: Cell::new(true),
+            block_query: BlockQuery::default(),
+            block_source: None,
+            results_cache: query::QuickSearchCacheSlot::default(),
+        }
+    }
 }
 
 impl QuickSearchState {
@@ -288,6 +365,10 @@ impl QuickSearchState {
         self.query = query.into();
         self.selected_index = 0;
         self.scroll_y = 0.0;
+    }
+
+    pub fn set_sidebar_open(&self, open: bool) {
+        self.sidebar_open.set(open);
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -596,9 +677,12 @@ mod tests {
 
         search.set_query("RuSt");
         let results = search.items(&store);
-        let mut groups: Vec<_> = results.iter().map(QuickSearchItem::group).collect();
+        let mut groups: Vec<_> = results
+            .iter()
+            .map(|item| item.group_for_query(true))
+            .collect();
         groups.dedup();
-        assert_eq!(groups, ["Docs", "Collections", "Tags", "Actions"]);
+        assert_eq!(groups, ["Docs", "Collections", "Tags", "Creation"]);
         let destinations: Vec<_> = results
             .iter()
             .filter_map(|item| match item {
@@ -665,7 +749,7 @@ mod tests {
         let results = search.items(&store);
         let tag_count = results
             .iter()
-            .take_while(|item| item.group() == "Tags")
+            .take_while(|item| item.group_for_query(false) == "Tags")
             .count();
         assert_eq!(tag_count, store.views().tags.len());
         assert!(matches!(
@@ -687,7 +771,10 @@ mod tests {
                     doc_count: 2,
                 })
             );
-            let mut groups: Vec<_> = results.iter().map(QuickSearchItem::group).collect();
+            let mut groups: Vec<_> = results
+                .iter()
+                .map(|item| item.group_for_query(true))
+                .collect();
             groups.dedup();
             assert_eq!(groups, ["Tags", "Docs"]);
         }
@@ -843,24 +930,45 @@ mod tests {
         );
         let mut qs = QuickSearchState::default();
 
-        for (lang, queries) in [
+        for (sidebar_open, lang, queries) in [
             (
+                true,
                 "ru",
                 [
-                    "Развернуть/Свернуть боковую панель",
-                    "РАЗВЕРНУТЬ/СВЕРНУТЬ БОКОВУЮ ПАНЕЛЬ",
-                    "развернуть/свернуть боковую панель",
+                    "Свернуть левую боковую панель",
+                    "СВЕРНУТЬ ЛЕВУЮ БОКОВУЮ ПАНЕЛЬ",
+                    "свернуть левую боковую панель",
                 ],
             ),
             (
+                false,
+                "ru",
+                [
+                    "Развернуть левую боковую панель",
+                    "РАЗВЕРНУТЬ ЛЕВУЮ БОКОВУЮ ПАНЕЛЬ",
+                    "развернуть левую боковую панель",
+                ],
+            ),
+            (
+                true,
                 "fr",
                 [
-                    "Agrandir/Rabattre la barre latérale",
-                    "AGRANDIR/RABATTRE LA BARRE LATÉRALE",
-                    "agrandir/rabattre la barre latérale",
+                    "Rabattre la barre latérale de gauche",
+                    "RABATTRE LA BARRE LATÉRALE DE GAUCHE",
+                    "rabattre la barre latérale de gauche",
+                ],
+            ),
+            (
+                false,
+                "fr",
+                [
+                    "Agrandir la barre latérale de gauche",
+                    "AGRANDIR LA BARRE LATÉRALE DE GAUCHE",
+                    "agrandir la barre latérale de gauche",
                 ],
             ),
         ] {
+            qs.set_sidebar_open(sidebar_open);
             qs.locale = crate::i18n::Locale::parse(lang);
             for query in queries {
                 qs.set_query(query);
@@ -870,7 +978,7 @@ mod tests {
                         item,
                         QuickSearchItem::Command(QuickCommandId::ToggleSidebar)
                     )),
-                    "locale={lang} query={query:?} missed ToggleSidebar"
+                    "sidebar_open={sidebar_open} locale={lang} query={query:?} missed ToggleSidebar"
                 );
             }
         }
@@ -885,16 +993,41 @@ mod tests {
                 snippet: Vec::new(),
             },
             title: "Document".into(),
+            is_edgeless: false,
+            is_journal: false,
+            updated_at_ms: 0,
         };
         for lang in [
             "en", "zh-Hans", "zh-Hant", "ja", "ko", "de", "fr", "es", "pt-BR", "ru", "pl", "uk",
             "it", "ca", "da", "nb-NO", "sv-SE", "ar", "fa", "tr", "hi", "kk", "ur",
         ] {
+            let locale = Locale::parse(lang);
             let strings = crate::i18n::workbench(lang);
             assert_eq!(
-                hit.localized_group(strings),
+                hit.localized_group_for_query(strings, locale, true),
                 strings.qs_group_docs,
                 "{lang}"
+            );
+            let create = QuickSearchItem::Command(QuickCommandId::NewPage);
+            let creation_group = create.localized_group_for_query(strings, locale, true);
+            assert!(!creation_group.is_empty(), "{lang}: empty creation group");
+            assert_ne!(
+                creation_group, strings.qs_group_actions,
+                "{lang}: creation group must stay distinct from actions"
+            );
+            assert!(
+                !QuickCommandId::ToggleSidebar
+                    .label_for_sidebar(locale, true)
+                    .is_empty()
+                    && !QuickCommandId::ToggleSidebar
+                        .label_for_sidebar(locale, false)
+                        .is_empty(),
+                "{lang}: empty sidebar toggle labels"
+            );
+            assert_ne!(
+                QuickCommandId::ToggleSidebar.label_for_sidebar(locale, true),
+                QuickCommandId::ToggleSidebar.label_for_sidebar(locale, false),
+                "{lang}: collapse/expand labels must differ"
             );
         }
     }
@@ -916,9 +1049,12 @@ mod tests {
             ("zh-Hans", "最近", "文档"),
             ("fr", "Récent", "Documents"),
         ] {
+            let locale = Locale::parse(lang);
             let t = crate::i18n::workbench(lang);
-            let mut groups: Vec<&'static str> =
-                items.iter().map(|item| item.localized_group(t)).collect();
+            let mut groups: Vec<&'static str> = items
+                .iter()
+                .map(|item| item.localized_group_for_query(t, locale, false))
+                .collect();
             groups.dedup();
             assert_eq!(groups[0], expected_recent, "lang={lang}");
             assert_eq!(groups[1], expected_docs, "lang={lang}");

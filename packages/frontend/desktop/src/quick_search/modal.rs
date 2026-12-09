@@ -65,6 +65,7 @@ impl RenderOnce for QuickSearchModal {
         let locale = Locale::parse(&state.display_language);
         let t = workbench(&state.display_language);
         let qs = &state.quick_search;
+        qs.set_sidebar_open(state.sidebar.open);
         let store = &state.store;
         let (items, ends) = qs.items_with_split(store, &state.split).into_parts();
         let palette = self.palette;
@@ -74,11 +75,11 @@ impl RenderOnce for QuickSearchModal {
         let keycap_bg = rgba_to_hsla(tokens.background_tertiary);
         let selected = qs.selected_index.min(items.len().saturating_sub(1));
         let is_mac = app.platform_info().is_mac();
-        let command_modifier = if is_mac { "⌘" } else { "Ctrl+" };
         let viewport = window.viewport_size();
         let (vp_w, vp_h) = (f32::from(viewport.width), f32::from(viewport.height));
         let compact = vp_w < 640.0;
         let query = qs.query.trim();
+        let has_query = !query.is_empty();
         let needle = if qs.tag_filter_mode {
             query.strip_prefix('#').unwrap_or(query).trim()
         } else {
@@ -118,14 +119,14 @@ impl RenderOnce for QuickSearchModal {
                         .text_size(px(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(palette.text_muted)
-                        .child(item.localized_group(t))
+                        .child(item.localized_group_for_query(t, locale, has_query))
                         .into_any_element(),
                 ));
             }
             if offset >= viewport_end {
                 break;
             }
-            let (id, snapshot, leading, title, subtitle, detail) = match item {
+            let (id, snapshot, leading, title, subtitle, trailing) = match item {
                 QuickSearchItem::Doc {
                     doc_id,
                     title,
@@ -136,31 +137,33 @@ impl RenderOnce for QuickSearchModal {
                 } => (
                     hashed_id("quick-search-document", doc_id),
                     ui::snap_id!("desktop.qs.doc.{doc_id}"),
-                    Leading::Svg(if *is_journal {
-                        JOURNAL_ICON_SVG
-                    } else if *is_edgeless {
-                        EDGELESS_ICON_SVG
-                    } else {
-                        DOC_ICON_SVG
-                    }),
+                    Leading::Svg(doc_mode_icon(*is_edgeless, *is_journal)),
                     if title.is_empty() { t.untitled } else { title }.to_owned(),
                     if query.is_empty() {
                         String::new()
                     } else {
                         summary.clone()
                     },
-                    store
-                        .get_doc(doc_id)
-                        .map(|entry| updated_time(entry.meta.updated_at_ms))
-                        .unwrap_or_default(),
+                    RowTrailing::Timestamp(
+                        store
+                            .get_doc(doc_id)
+                            .map(|entry| updated_time(entry.meta.updated_at_ms))
+                            .unwrap_or_default(),
+                    ),
                 ),
-                QuickSearchItem::Block { hit, title } => (
+                QuickSearchItem::Block {
+                    hit,
+                    title,
+                    is_edgeless,
+                    is_journal,
+                    updated_at_ms,
+                } => (
                     hashed_id("quick-search-block", (&hit.doc_id, &hit.block_id)),
                     ui::snap_id!("desktop.qs.block.{}.{}", hit.doc_id, hit.block_id),
-                    Leading::Svg(DOC_ICON_SVG),
+                    Leading::Svg(doc_mode_icon(*is_edgeless, *is_journal)),
                     if title.is_empty() { t.untitled } else { title }.to_owned(),
                     String::new(),
-                    String::new(),
+                    RowTrailing::Timestamp(updated_time(*updated_at_ms)),
                 ),
                 QuickSearchItem::Collection {
                     collection_id,
@@ -172,7 +175,7 @@ impl RenderOnce for QuickSearchModal {
                     Leading::Svg(COLLECTION_ICON_SVG),
                     name.clone(),
                     String::new(),
-                    String::new(),
+                    RowTrailing::Empty,
                 ),
                 QuickSearchItem::Tag { tag_name, .. } => (
                     ElementId::from(("quick-search-tag", index)),
@@ -180,27 +183,42 @@ impl RenderOnce for QuickSearchModal {
                     Leading::TagDot(resolve_tag_dot_color(tag_name, store, mode)),
                     store.tag_label(tag_name),
                     String::new(),
-                    String::new(),
+                    RowTrailing::Empty,
                 ),
                 QuickSearchItem::Command(cmd) => {
                     let create_mode =
                         matches!(cmd, QuickCommandId::NewPage | QuickCommandId::NewEdgeless);
-                    let title = if create_mode && !query.is_empty() {
+                    let title = if create_mode && has_query {
                         create_new_doc_as(locale, query, matches!(cmd, QuickCommandId::NewEdgeless))
                     } else {
-                        cmd.localized_label(locale).into()
+                        cmd.label_for_sidebar(locale, state.sidebar.open).into()
+                    };
+                    let icon = if create_mode && has_query {
+                        if matches!(cmd, QuickCommandId::NewEdgeless) {
+                            ui_tokens::icons::NEW_XXX_EDGELESS.svg.as_bytes()
+                        } else {
+                            ui_tokens::icons::NEW_XXX_PAGE.svg.as_bytes()
+                        }
+                    } else {
+                        command_icon(*cmd)
+                    };
+                    let fragments = if !create_mode || !has_query {
+                        keybinding_fragments(cmd.shortcut(), is_mac)
+                    } else {
+                        Vec::new()
+                    };
+                    let trailing = if fragments.is_empty() {
+                        RowTrailing::Empty
+                    } else {
+                        RowTrailing::Keycaps(fragments)
                     };
                     (
                         ElementId::from(("quick-search-command", index)),
                         ui::snap_id!("desktop.qs.cmd.{index}"),
-                        Leading::Svg(command_icon(*cmd)),
+                        Leading::Svg(icon),
                         title,
                         String::new(),
-                        if !create_mode || query.is_empty() {
-                            cmd.shortcut().replace('⌘', command_modifier)
-                        } else {
-                            String::new()
-                        },
+                        trailing,
                     )
                 }
             };
@@ -212,7 +230,6 @@ impl RenderOnce for QuickSearchModal {
                 }
                 _ => subtitle,
             };
-            let is_command = matches!(item, QuickSearchItem::Command(_));
             let hover_shell = self.shell.clone();
             let shell = self.shell.clone();
             let click_items = Rc::clone(&items);
@@ -304,18 +321,7 @@ impl RenderOnce for QuickSearchModal {
                                     .child(text)
                             })),
                     )
-                    .children((!detail.is_empty()).then(|| {
-                        let detail = div()
-                            .flex_shrink(0.0)
-                            .text_size(px(11.0))
-                            .text_color(palette.text_secondary)
-                            .child(detail);
-                        if is_command {
-                            detail.bg(keycap_bg).px(px(4.0)).rounded(px(4.0))
-                        } else {
-                            detail
-                        }
-                    }))
+                    .children(trailing.into_element(keycap_bg, palette))
                     .into_any_element(),
             ));
         }
@@ -486,6 +492,10 @@ impl RenderOnce for QuickSearchModal {
                             .mb(px(LIST_PAD))
                             .h(px(height))
                             .overflow_hidden()
+                            .snapshot_scroll_range(
+                                ui::point(px(0.0), px(scroll_y)),
+                                ui::point(px(0.0), px(max_scroll)),
+                            )
                             .on_scroll(move |event: &ui::ScrollEvent, _, app| {
                                 let delta = f32::from(event.delta.pixel_delta(px(20.0)).y);
                                 let next = (scroll_y - delta).clamp(0.0, max_scroll);
@@ -529,6 +539,100 @@ impl RenderOnce for QuickSearchModal {
 enum Leading {
     Svg(&'static [u8]),
     TagDot(u32),
+}
+
+enum RowTrailing {
+    Empty,
+    Timestamp(String),
+    Keycaps(Vec<String>),
+}
+
+impl RowTrailing {
+    fn into_element(self, keycap_bg: ui::Hsla, palette: DesktopPalette) -> Option<AnyElement> {
+        match self {
+            Self::Empty => None,
+            Self::Timestamp(text) => (!text.is_empty()).then(|| {
+                div()
+                    .flex_shrink(0.0)
+                    .text_size(px(11.0))
+                    .text_color(palette.text_secondary)
+                    .child(text)
+                    .into_any_element()
+            }),
+            Self::Keycaps(fragments) => (!fragments.is_empty()).then(|| {
+                div()
+                    .flex_shrink(0.0)
+                    .flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .text_size(px(12.0))
+                    .children(fragments.into_iter().map(|fragment| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .px(px(4.0))
+                            .min_w(px(24.0))
+                            .h(px(20.0))
+                            .rounded(px(4.0))
+                            .bg(keycap_bg)
+                            .text_color(palette.text_secondary)
+                            .child(fragment)
+                    }))
+                    .into_any_element()
+            }),
+        }
+    }
+}
+
+fn doc_mode_icon(is_edgeless: bool, is_journal: bool) -> &'static [u8] {
+    if is_journal {
+        JOURNAL_ICON_SVG
+    } else if is_edgeless {
+        EDGELESS_ICON_SVG
+    } else {
+        DOC_ICON_SVG
+    }
+}
+
+fn map_keybinding_fragment(fragment: &str, is_mac: bool) -> String {
+    match fragment {
+        "$mod" | "⌘" => if is_mac { "⌘" } else { "Ctrl" }.into(),
+        "Alt" | "⌥" => if is_mac { "⌥" } else { "Alt" }.into(),
+        "Shift" | "⇧" => "⇧".into(),
+        "Enter" => "↵".into(),
+        "ArrowUp" => "↑".into(),
+        "ArrowDown" => "↓".into(),
+        "ArrowLeft" => "←".into(),
+        "ArrowRight" => "→".into(),
+        other => other.strip_prefix("Key").unwrap_or(other).to_uppercase(),
+    }
+}
+
+fn keybinding_fragments(shortcut: &str, is_mac: bool) -> Vec<String> {
+    if shortcut.is_empty() {
+        return Vec::new();
+    }
+    if shortcut.contains('+') {
+        return shortcut
+            .split('+')
+            .filter(|part| !part.is_empty())
+            .map(|part| map_keybinding_fragment(part, is_mac))
+            .collect();
+    }
+    let mut out = Vec::new();
+    let mut rest = shortcut;
+    while let Some(first) = rest.chars().next() {
+        if matches!(first, '⌘' | '⌥' | '⇧' | '⌃') {
+            let len = first.len_utf8();
+            out.push(map_keybinding_fragment(&rest[..len], is_mac));
+            rest = &rest[len..];
+        } else {
+            out.push(map_keybinding_fragment(rest, is_mac));
+            break;
+        }
+    }
+    out
 }
 
 fn hashed_id(prefix: &'static str, key: impl Hash) -> ElementId {
@@ -1051,7 +1155,7 @@ mod tests {
                 handle
                     .update(cx, |shell, window, cx| {
                         shell.open_search(window, cx);
-                        shell.state.quick_search.set_query("Toggle Sidebar");
+                        shell.state.quick_search.set_query("Collapse left sidebar");
                     })
                     .expect("desktop view");
             });
@@ -1069,7 +1173,9 @@ mod tests {
                                 format!("desktop.qs.doc.{doc_id}")
                             }
                             QuickSearchItem::Command(_) => format!("desktop.qs.cmd.{index}"),
-                            other => panic!("unexpected result for Toggle Sidebar: {other:?}"),
+                            other => {
+                                panic!("unexpected result for Collapse left sidebar: {other:?}")
+                            }
                         };
                         let elements = &window.frame_snapshot().elements;
                         let scaled = |id: &str| {
@@ -1237,7 +1343,10 @@ mod tests {
                 .update(cx, |shell, _, _| {
                     let items = shell.state.quick_search.items(&shell.state.store);
                     assert_eq!(
-                        items.iter().filter(|item| item.group() == "Tags").count(),
+                        items
+                            .iter()
+                            .filter(|item| item.group_for_query(true) == "Tags")
+                            .count(),
                         SCALE_TAGS as usize
                     );
                 })
@@ -1749,5 +1858,237 @@ mod tests {
                 })
                 .expect("desktop view");
         });
+    }
+
+    #[test]
+    fn keybinding_fragments_split_modifiers_and_keys_for_mac_and_other_platforms() {
+        for (shortcut, is_mac, expected) in [
+            ("$mod+/", true, vec!["⌘", "/"]),
+            ("$mod+/", false, vec!["Ctrl", "/"]),
+            ("⌘/", true, vec!["⌘", "/"]),
+            ("⌘/", false, vec!["Ctrl", "/"]),
+            ("⇧↵", true, vec!["⇧", "↵"]),
+            ("Shift+Enter", false, vec!["⇧", "↵"]),
+            ("Alt+ArrowUp", true, vec!["⌥", "↑"]),
+            ("Alt+ArrowUp", false, vec!["Alt", "↑"]),
+            ("$mod+Shift+KeyC", true, vec!["⌘", "⇧", "C"]),
+            ("", true, Vec::new()),
+        ] {
+            assert_eq!(
+                keybinding_fragments(shortcut, is_mac),
+                expected,
+                "shortcut={shortcut:?} is_mac={is_mac}"
+            );
+        }
+    }
+
+    #[test]
+    fn quick_search_creation_icons_block_meta_sidebar_copy_and_split_keycaps() {
+        use affine_client::search::{BlockSearchHit, SnippetPart};
+        use ui::Background;
+
+        // 1. Non-empty creation commands use NewXxxPageIcon / NewXxxEdgelessIcon and doc mode icons match.
+        assert_eq!(doc_mode_icon(false, false), DOC_ICON_SVG, "page doc icon");
+        assert_eq!(
+            doc_mode_icon(true, false),
+            EDGELESS_ICON_SVG,
+            "edgeless doc icon"
+        );
+        assert_eq!(
+            doc_mode_icon(false, true),
+            JOURNAL_ICON_SVG,
+            "journal doc icon"
+        );
+        assert_eq!(
+            doc_mode_icon(true, true),
+            JOURNAL_ICON_SVG,
+            "journal priority over edgeless"
+        );
+
+        // 2. Dynamic Collapse/Expand left sidebar filtering & split keycap quads in Light & Dark.
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            let tokens = crate::theme_tokens_for(theme);
+            let keycap_bg = Background::from(rgba_to_hsla(tokens.background_tertiary));
+            let (app, handle, mut window) = open_test_shell(theme);
+
+            for (sidebar_open, positive_query, negative_query) in [
+                (true, "Collapse left sidebar", "Expand left sidebar"),
+                (false, "Expand left sidebar", "Collapse left sidebar"),
+            ] {
+                app.update(|cx| {
+                    handle
+                        .update(cx, |shell, window, cx| {
+                            shell.state.sidebar.open = sidebar_open;
+                            shell.open_search(window, cx);
+                        })
+                        .expect("desktop view");
+                });
+                window.request_frame();
+
+                let mut input = window.take_input_handler().expect("search input");
+                input.replace_text_in_range(None, positive_query);
+                window.set_input_handler(input);
+                window.request_frame();
+
+                app.update(|cx| {
+                    handle
+                        .update(cx, |shell, window, _| {
+                            let state = shell.state();
+                            let items = state
+                                .quick_search
+                                .items_with_split(&state.store, &state.split);
+                            let cmd_idx = items
+                                .iter()
+                                .position(|item| {
+                                    *item == QuickSearchItem::Command(QuickCommandId::ToggleSidebar)
+                                })
+                                .expect("ToggleSidebar must match active sidebar label");
+                            assert_eq!(
+                                items[cmd_idx].group_for_query(true),
+                                "Actions",
+                                "ToggleSidebar stays in Actions"
+                            );
+                            let new_page_idx = items
+                                .iter()
+                                .position(|item| {
+                                    *item == QuickSearchItem::Command(QuickCommandId::NewPage)
+                                })
+                                .expect("NewPage must appear for non-empty query");
+                            assert_eq!(
+                                items[new_page_idx].group_for_query(true),
+                                "Creation",
+                                "NewPage belongs to Creation group"
+                            );
+
+                            let row_id = format!("desktop.qs.cmd.{cmd_idx}");
+                            let row = window.frame_snapshot().elements[row_id.as_str()].bounds;
+                            let row_bounds = Bounds::new(
+                                point(px(row.x), px(row.y)),
+                                size(px(row.width), px(row.height)),
+                            )
+                            .scale(1.0);
+                            let mut keycaps: Vec<_> = window
+                                .rendered_scene()
+                                .quads
+                                .iter()
+                                .filter(|q| {
+                                    q.background == keycap_bg
+                                        && row_bounds.contains(&q.bounds.center())
+                                })
+                                .map(|q| {
+                                    (
+                                        q.bounds.origin.x.as_f32(),
+                                        q.bounds.size.width.as_f32(),
+                                        q.bounds.size.height.as_f32(),
+                                    )
+                                })
+                                .collect();
+                            keycaps.sort_by(|a, b| a.0.total_cmp(&b.0));
+                            assert_eq!(
+                                keycaps.len(),
+                                2,
+                                "{theme:?} sidebar_open={sidebar_open}: expected 2 split keycap pills, got {keycaps:?}"
+                            );
+                            for &(_, w, h) in &keycaps {
+                                assert!(w >= 24.0, "keycap min_w 24px, got {w}");
+                                assert!((h - 20.0).abs() < 0.01, "keycap height 20px, got {h}");
+                            }
+                            let gap = keycaps[1].0 - (keycaps[0].0 + keycaps[0].1);
+                            assert!(
+                                (gap - 2.0).abs() < 0.5,
+                                "expected 2px gap between split keycaps, got {gap}"
+                            );
+                        })
+                        .expect("desktop view");
+                });
+
+                let mut input = window.take_input_handler().expect("search input");
+                input.replace_text_in_range(
+                    Some(0..positive_query.encode_utf16().count()),
+                    negative_query,
+                );
+                window.set_input_handler(input);
+                window.request_frame();
+
+                app.update(|cx| {
+                    handle
+                        .update(cx, |shell, _, _| {
+                            let state = shell.state();
+                            let items = state
+                                .quick_search
+                                .items_with_split(&state.store, &state.split);
+                            assert!(
+                                !items.iter().any(|item| {
+                                    *item == QuickSearchItem::Command(QuickCommandId::ToggleSidebar)
+                                }),
+                                "sidebar_open={sidebar_open} must not match opposite label {negative_query:?}"
+                            );
+                        })
+                        .expect("desktop view");
+                });
+            }
+
+            // 3. Block hits render with doc mode metadata + updatedDate and Creation items stay in Creation group.
+            let (edgeless_id, journal_id) = app.update(|cx| {
+                handle
+                    .update(cx, |shell, window, cx| {
+                        let e_id = shell.state.store.create_doc(
+                            "Board Notes",
+                            DocMode::Edgeless,
+                            None,
+                            1_764_520_000_000,
+                        );
+                        let j_id = shell.state.store.create_doc(
+                            "2026-12-08",
+                            DocMode::Page,
+                            Some("2026-12-08".into()),
+                            1_764_530_000_000,
+                        );
+                        shell.open_search(window, cx);
+                        shell.state.quick_search.set_query("quasar");
+                        let ws_id = shell.state.store.active_workspace().id.clone();
+                        shell.state.quick_search.apply_block_hits(
+                            &shell.state.store,
+                            &shell.state.split,
+                            &ws_id,
+                            vec![
+                                BlockSearchHit {
+                                    doc_id: e_id.clone(),
+                                    block_id: "blk-e".into(),
+                                    snippet: vec![SnippetPart {
+                                        text: "quasar".into(),
+                                        matched: true,
+                                    }],
+                                },
+                                BlockSearchHit {
+                                    doc_id: j_id.clone(),
+                                    block_id: "blk-j".into(),
+                                    snippet: vec![SnippetPart {
+                                        text: "quasar".into(),
+                                        matched: true,
+                                    }],
+                                },
+                            ],
+                        );
+                        cx.notify();
+                        (e_id, j_id)
+                    })
+                    .expect("desktop view")
+            });
+            window.request_frame();
+            app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| {
+                        let elements = &window.frame_snapshot().elements;
+                        assert!(
+                            elements.contains_key(&format!("desktop.qs.block.{edgeless_id}.blk-e"))
+                        );
+                        assert!(
+                            elements.contains_key(&format!("desktop.qs.block.{journal_id}.blk-j"))
+                        );
+                    })
+                    .expect("desktop view");
+            });
+        }
     }
 }

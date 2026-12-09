@@ -22,6 +22,9 @@ pub(crate) struct DesktopStrings {
     pub(crate) ask_new_doc_mode: &'static str,
     pub(crate) display_add_icon: &'static str,
     pub(crate) display_add_icon_desc: &'static str,
+    pub(crate) qs_creation_group: &'static str,
+    pub(crate) collapse_sidebar: &'static str,
+    pub(crate) expand_sidebar: &'static str,
 }
 
 pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
@@ -48,6 +51,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             ask_new_doc_mode: "Ask me every time",
             display_add_icon: "Display add icon option",
             display_add_icon_desc: "Show or hide the add icon option for docs without an icon.",
+            qs_creation_group: "New",
+            collapse_sidebar: "Collapse left sidebar",
+            expand_sidebar: "Expand left sidebar",
         },
         Locale::ZhHans => &DesktopStrings {
             account_settings: "账户设置",
@@ -71,6 +77,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             ask_new_doc_mode: "每次询问",
             display_add_icon: "显示添加图标选项",
             display_add_icon_desc: "显示或隐藏无图标文档的添加图标选项。",
+            qs_creation_group: "新建",
+            collapse_sidebar: "折叠左侧边栏",
+            expand_sidebar: "展开左侧边栏",
         },
         Locale::ZhHant => &DesktopStrings {
             account_settings: "帳號設定",
@@ -94,6 +103,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             ask_new_doc_mode: "每次詢問我",
             display_add_icon: "顯示新增圖示選項",
             display_add_icon_desc: "顯示或隱藏無圖示文件的新增圖示選項。",
+            qs_creation_group: "新建",
+            collapse_sidebar: "收起左側邊欄",
+            expand_sidebar: "展開左側邊欄",
         },
         Locale::Ja => &DesktopStrings {
             account_settings: "アカウント設定",
@@ -117,6 +129,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             ask_new_doc_mode: "毎回確認する",
             display_add_icon: "「アイコンを追加」を表示",
             display_add_icon_desc: "アイコンのないドキュメントで「アイコンを追加」を表示するかどうかを設定します。",
+            qs_creation_group: "新しい",
+            collapse_sidebar: "左側のサイドバーを折りたたむ",
+            expand_sidebar: "左側のサイドバーを展開",
         },
         Locale::Ko => &DesktopStrings {
             account_settings: "계정 설정",
@@ -140,6 +155,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             ask_new_doc_mode: "매번 묻기",
             display_add_icon: "‘아이콘 추가’ 옵션 표시",
             display_add_icon_desc: "아이콘이 없는 문서에서 이 옵션을 표시하거나 숨깁니다.",
+            qs_creation_group: "새로 만들기",
+            collapse_sidebar: "왼쪽 사이드바 접기",
+            expand_sidebar: "왼쪽 사이드바 펼치기",
         },
         Locale::De => &DesktopStrings {
             account_settings: "Kontoeinstellungen",
@@ -163,6 +181,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             ask_new_doc_mode: "Jedes Mal fragen",
             display_add_icon: "Option zum Symbol hinzufügen anzeigen",
             display_add_icon_desc: "Die Option zum Symbol hinzufügen für Seiten ohne Symbol anzeigen oder ausblenden.",
+            qs_creation_group: "Neu",
+            collapse_sidebar: "Linke Seitenleiste zuklappen",
+            expand_sidebar: "Linke Seitenleiste aufklappen",
         },
         Locale::Fr => &DesktopStrings {
             account_settings: "Paramètres du compte",
@@ -186,6 +207,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             ask_new_doc_mode: "Me demander à chaque fois",
             display_add_icon: "Afficher l’option « Ajouter une icône »",
             display_add_icon_desc: "Afficher ou masquer cette option pour les documents sans icône.",
+            qs_creation_group: "Nouveau",
+            collapse_sidebar: "Rabattre la barre latérale de gauche",
+            expand_sidebar: "Agrandir la barre latérale de gauche",
         },
         Locale::Es => &DesktopStrings {
             account_settings: "Configuraciones de la cuenta",
@@ -209,6 +233,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             ask_new_doc_mode: "Pregúntame cada vez",
             display_add_icon: "Mostrar la opción «Añadir icono»",
             display_add_icon_desc: "Muestra u oculta esta opción en documentos sin icono.",
+            qs_creation_group: "Nuevo",
+            collapse_sidebar: "Ocultar panel lateral izquierdo",
+            expand_sidebar: "Mostrar panel lateral izquierdo",
         },
         Locale::PtBr => &DesktopStrings {
             account_settings: "Configurações da conta",
@@ -232,6 +259,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             ask_new_doc_mode: "Me pergunte a cada vez",
             display_add_icon: "Exibir a opção “Adicionar ícone”",
             display_add_icon_desc: "Mostre ou oculte essa opção em documentos sem ícone.",
+            qs_creation_group: "Novo",
+            collapse_sidebar: "Recolher barra lateral esquerda",
+            expand_sidebar: "Expandir barra lateral esquerda",
         },
         Locale::Ru => &DesktopStrings {
             account_settings: "Настройки учётной записи",
@@ -255,6 +285,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             ask_new_doc_mode: "Спрашивай меня каждый раз",
             display_add_icon: "Показывать «Добавить значок»",
             display_add_icon_desc: "Показывать или скрывать эту команду в документах без значка.",
+            qs_creation_group: "Новая",
+            collapse_sidebar: "Свернуть левую боковую панель",
+            expand_sidebar: "Развернуть левую боковую панель",
         },
         Locale::Pl => &DesktopStrings {
             account_settings: "Ustawienia konta",
@@ -278,6 +311,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             ask_new_doc_mode: "Pytaj mnie za każdym razem",
             display_add_icon: "Wyświetl opcję „Dodaj ikonę”",
             display_add_icon_desc: "Pokaż lub ukryj tę opcję w dokumentach bez ikony.",
+            qs_creation_group: "Nowy",
+            collapse_sidebar: "Zwiń lewy pasek boczny",
+            expand_sidebar: "Rozwiń lewy pasek boczny",
         },
         Locale::Uk => &DesktopStrings {
             account_settings: "Налаштування облікового запису",
@@ -301,6 +337,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             ask_new_doc_mode: "Запитувати кожен раз",
             display_add_icon: "Показувати «Додати піктограму»",
             display_add_icon_desc: "Показувати або приховувати цю опцію в документах без піктограми.",
+            qs_creation_group: "Новий",
+            collapse_sidebar: "Згорнути ліву бокову панель",
+            expand_sidebar: "Розгорнути ліву бокову панель",
         },
         Locale::It => &DesktopStrings {
             account_settings: "Impostazioni account",
@@ -324,6 +363,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             ask_new_doc_mode: "Chiedimelo ogni volta",
             display_add_icon: "Mostra l’opzione «Aggiungi icona»",
             display_add_icon_desc: "Mostra o nascondi questa opzione nei documenti senza icona.",
+            qs_creation_group: "Nuovo",
+            collapse_sidebar: "Nascondi sidebar sinistra",
+            expand_sidebar: "Mostra sidebar sinistra",
         },
         Locale::Ca => &DesktopStrings {
             account_settings: "Configuracions del compte",
@@ -347,6 +389,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             ask_new_doc_mode: "Pregunta-m'ho cada vegada",
             display_add_icon: "Mostra l’opció «Afegeix una icona»",
             display_add_icon_desc: "Mostra o amaga aquesta opció als documents sense icona.",
+            qs_creation_group: "Nou",
+            collapse_sidebar: "Oculta el panell lateral esquerre",
+            expand_sidebar: "Mostra el panell lateral esquerre",
         },
         Locale::Da => &DesktopStrings {
             account_settings: "Kontoindstillinger",
@@ -370,6 +415,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             ask_new_doc_mode: "Spørg mig hver gang",
             display_add_icon: "Vis valgmuligheden »Tilføj ikon«",
             display_add_icon_desc: "Vis eller skjul valgmuligheden for dokumenter uden ikon.",
+            qs_creation_group: "Ny",
+            collapse_sidebar: "Skjul venstre sidepanel",
+            expand_sidebar: "Udvid venstre sidepanel",
         },
         Locale::NbNo => &DesktopStrings {
             account_settings: "Kontoinnstillinger",
@@ -393,6 +441,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             ask_new_doc_mode: "Spør meg hver gang",
             display_add_icon: "Vis alternativet «Legg til ikon»",
             display_add_icon_desc: "Vis eller skjul alternativet for dokumenter uten ikon.",
+            qs_creation_group: "Ny",
+            collapse_sidebar: "Skjul venstre sidepanel",
+            expand_sidebar: "Utvid venstre sidepanel",
         },
         Locale::SvSe => &DesktopStrings {
             account_settings: "Kontoinställningar",
@@ -416,6 +467,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             ask_new_doc_mode: "Fråga mig varje gång",
             display_add_icon: "Visa alternativet ”Lägg till ikon”",
             display_add_icon_desc: "Visa eller dölj alternativet för dokument utan ikon.",
+            qs_creation_group: "Ny",
+            collapse_sidebar: "Minimera vänster sidofält",
+            expand_sidebar: "Expandera vänster sidofält",
         },
         Locale::Ar => &DesktopStrings {
             account_settings: "إعدادات الحساب",
@@ -439,6 +493,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             ask_new_doc_mode: "اسألني في كل مرة",
             display_add_icon: "عرض خيار «إضافة أيقونة»",
             display_add_icon_desc: "إظهار هذا الخيار أو إخفاؤه للمستندات التي لا تحمل أيقونة.",
+            qs_creation_group: "جديد",
+            collapse_sidebar: "طي الشريط الجانبي الأيسر",
+            expand_sidebar: "توسيع الشريط الجانبي الأيسر",
         },
         Locale::Fa => &DesktopStrings {
             account_settings: "تنظیمات حساب",
@@ -462,6 +519,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             ask_new_doc_mode: "هر بار از من بپرسید",
             display_add_icon: "نمایش گزینهٔ «افزودن نماد»",
             display_add_icon_desc: "این گزینه را برای سندهای بدون نماد نمایش دهید یا پنهان کنید.",
+            qs_creation_group: "جدید",
+            collapse_sidebar: "جمع کردن نوار کناری چپ",
+            expand_sidebar: "گسترش نوار کناری چپ",
         },
         Locale::Tr => &DesktopStrings {
             account_settings: "Hesap ayarları",
@@ -485,6 +545,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             ask_new_doc_mode: "Her seferinde bana sor",
             display_add_icon: "Simge ekleme seçeneğini göster",
             display_add_icon_desc: "Simgesi olmayan belgelerde simge ekleme seçeneğini gösterin veya gizleyin.",
+            qs_creation_group: "Yeni",
+            collapse_sidebar: "Sol kenar çubuğunu daralt",
+            expand_sidebar: "Sol kenar çubuğunu genişlet",
         },
         Locale::Hi => &DesktopStrings {
             account_settings: "खाता सेटिंग्स",
@@ -508,6 +571,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             ask_new_doc_mode: "हर बार मुझसे पूछें",
             display_add_icon: "“आइकन जोड़ें” विकल्प दिखाएँ",
             display_add_icon_desc: "बिना आइकन वाले दस्तावेज़ों के लिए यह विकल्प दिखाएँ या छिपाएँ।",
+            qs_creation_group: "नया",
+            collapse_sidebar: "बायाँ साइडबार संक्षिप्त करें",
+            expand_sidebar: "बायाँ साइडबार विस्तृत करें",
         },
         Locale::Kk => &DesktopStrings {
             account_settings: "Аккаунт баптаулары",
@@ -531,6 +597,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             ask_new_doc_mode: "Әрқашан менен сұра",
             display_add_icon: "«Белгіше қосу» опциясын көрсету",
             display_add_icon_desc: "Белгішесі жоқ құжаттарда белгіше қосу опциясын көрсету немесе жасыру.",
+            qs_creation_group: "Жаңа",
+            collapse_sidebar: "Сол жақ бүйірлік тақтаны жина",
+            expand_sidebar: "Сол жақ бүйірлік тақтаны жаз",
         },
         Locale::Ur => &DesktopStrings {
             account_settings: "اکاؤنٹ کی ترتیبات",
@@ -554,6 +623,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             ask_new_doc_mode: "ہر بار مجھ سے پوچھیں",
             display_add_icon: "«آئیکن شامل کریں» کا اختیار دکھائیں",
             display_add_icon_desc: "بغیر آئیکن والی دستاویزات میں یہ اختیار دکھائیں یا چھپائیں۔",
+            qs_creation_group: "نیا",
+            collapse_sidebar: "بائیں سائڈبار کو سکیڑیں۔",
+            expand_sidebar: "بائیں سائڈبار کو پھیلائیں۔",
         },
     }
 }

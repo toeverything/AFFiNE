@@ -1,6 +1,6 @@
 //! Offscreen `1280x800` Light & Dark evidence generator for sidebar & notifications parity.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 use affine_client::{
     host::PlatformKind,
@@ -8,14 +8,18 @@ use affine_client::{
         Notification, NotificationDocMode, NotificationKind, NotificationLevel, NotificationTarget,
         NotificationsPort, Page, PageQuery, RemoteFuture,
     },
+    search::{BlockSearchHit, SnippetPart},
 };
 use affine_desktop::{
     DesktopAppState,
     cloud::{DesktopCloud, DesktopCollabPorts},
 };
-use affine_store::AccountScope;
+use affine_store::{AccountScope, directory::DocMode};
 use anyhow::{Context as _, Result, bail};
-use ui::{audit_frame_snapshot, point, px};
+use ui::{
+    AnyWindowHandle, Keystroke, PlatformInputHandler, PlatformWindow as _, audit_frame_snapshot,
+    point, px,
+};
 use ui_tokens::ThemeMode;
 
 use super::{
@@ -226,6 +230,45 @@ pub(super) fn run_sidebar_notif_gallery(out_dir: PathBuf) -> Result<()> {
             &out_dir.join(format!("notifications-popover-populated-{tag}.png")),
         )?;
 
+        // 2b. InboxMenu open inside Notifications popover
+        click_id(&session, "desktop.notifications.actions")?;
+        audit_and_save(
+            &session,
+            &format!("notifications-inbox-menu-{tag}"),
+            &out_dir.join(format!("notifications-inbox-menu-{tag}.png")),
+        )?;
+        session.app.update(|cx| {
+            AnyWindowHandle::from(session.window_handle).update(cx, |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse("escape").expect("escape"), cx);
+            })
+        })?;
+        session.platform.run_until_parked();
+        let after_first_escape = session.frame()?;
+        if after_first_escape
+            .elements
+            .contains_key("desktop.notifications.read_all")
+            || !after_first_escape
+                .elements
+                .contains_key("desktop.notifications")
+        {
+            bail!(
+                "first escape should close only InboxMenu while keeping notifications popover open"
+            );
+        }
+        session.app.update(|cx| {
+            AnyWindowHandle::from(session.window_handle).update(cx, |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse("escape").expect("escape"), cx);
+            })
+        })?;
+        session.platform.run_until_parked();
+        let after_second_escape = session.frame()?;
+        if after_second_escape
+            .elements
+            .contains_key("desktop.notifications")
+        {
+            bail!("second escape should close notifications popover");
+        }
+
         // 3. Workspace Selector dropdown (signed in)
         click_id(&session, "desktop.sidebar.workspace_switcher")?;
         audit_and_save(
@@ -292,6 +335,114 @@ pub(super) fn run_sidebar_notif_gallery(out_dir: PathBuf) -> Result<()> {
             &signed_out,
             &format!("sidebar-signed-out-workspace-menu-{tag}"),
             &out_dir.join(format!("sidebar-signed-out-workspace-menu-{tag}.png")),
+        )?;
+
+        // 7. QuickSearch empty input with dynamic Collapse Sidebar + split keycaps
+        let qs_empty = start_session(
+            1280,
+            800,
+            1.0,
+            DesktopAppState::seed_showcase(theme, "2026-12-08"),
+        )?;
+        qs_empty.app.update(|cx| {
+            qs_empty.window_handle.update(cx, |view, window, cx| {
+                view.open_search(window, cx);
+            })
+        })?;
+        let _ = qs_empty.frame()?;
+        qs_empty.app.update(|cx| {
+            AnyWindowHandle::from(qs_empty.window_handle).update(cx, |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse("up").expect("up"), cx);
+            })
+        })?;
+        qs_empty.platform.run_until_parked();
+        audit_and_save(
+            &qs_empty,
+            &format!("quick-search-empty-{tag}"),
+            &out_dir.join(format!("quick-search-empty-{tag}.png")),
+        )?;
+
+        // 8. QuickSearch query with Creation group (NewXxxPage/NewXxxEdgeless) + Block hits (doc icon + updatedDate)
+        let mut query_state = DesktopAppState::seed_showcase(theme, "2026-12-08");
+        let edgeless_id = query_state.store.create_doc(
+            "Canvas Architecture",
+            DocMode::Edgeless,
+            None,
+            1_764_520_000_000,
+        );
+        let journal_id = query_state.store.create_doc(
+            "2026-12-08",
+            DocMode::Page,
+            Some("2026-12-08".into()),
+            1_764_530_000_000,
+        );
+        query_state.open_quick_search();
+        query_state
+            .quick_search
+            .set_block_search_source(Some(std::rc::Rc::new(move |_ws, _q| {
+                let edgeless_id = edgeless_id.clone();
+                let journal_id = journal_id.clone();
+                Box::pin(async move {
+                    Ok(vec![
+                        BlockSearchHit {
+                            doc_id: edgeless_id,
+                            block_id: "blk-edgeless".into(),
+                            snippet: vec![
+                                SnippetPart {
+                                    text: "Whiteboard ".into(),
+                                    matched: false,
+                                },
+                                SnippetPart {
+                                    text: "quasar".into(),
+                                    matched: true,
+                                },
+                                SnippetPart {
+                                    text: " layout".into(),
+                                    matched: false,
+                                },
+                            ],
+                        },
+                        BlockSearchHit {
+                            doc_id: journal_id,
+                            block_id: "blk-journal".into(),
+                            snippet: vec![
+                                SnippetPart {
+                                    text: "Daily ".into(),
+                                    matched: false,
+                                },
+                                SnippetPart {
+                                    text: "quasar".into(),
+                                    matched: true,
+                                },
+                                SnippetPart {
+                                    text: " log".into(),
+                                    matched: false,
+                                },
+                            ],
+                        },
+                    ])
+                })
+            })));
+        let qs_query = start_session(1280, 800, 1.0, query_state)?;
+        qs_query.app.update(|cx| {
+            qs_query.window_handle.update(cx, |view, window, cx| {
+                view.open_search(window, cx);
+            })
+        })?;
+        let _ = qs_query.frame()?;
+        let mut win = qs_query.headless_win.clone();
+        let mut input: PlatformInputHandler = win.take_input_handler().context("search input")?;
+        input.replace_text_in_range(None, "quasar");
+        win.set_input_handler(input);
+        qs_query.platform.run_until_parked();
+        qs_query.platform.advance_clock(Duration::from_millis(120));
+        qs_query.platform.run_until_parked();
+        let _ = qs_query.frame()?;
+        qs_query.platform.run_until_parked();
+        audit_and_save(
+            &qs_query,
+            &format!("quick-search-query-{tag}"),
+            &out_dir.join(format!("quick-search-query-{tag}.png")),
         )?;
     }
 
