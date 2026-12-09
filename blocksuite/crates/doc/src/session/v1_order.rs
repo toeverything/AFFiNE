@@ -33,6 +33,10 @@ pub(super) struct WireHeader {
 }
 
 impl V1Order {
+    pub(super) fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     pub(super) fn rank_new(
         &mut self,
         parent: &MapParent,
@@ -72,14 +76,19 @@ impl V1Order {
         self.batch_key_seq.clear();
     }
 
-    pub(super) fn ingest_remote_v1(&mut self, incoming: Clients, mut state: StateVector) {
+    pub(super) fn ingest_remote_v1(
+        &mut self,
+        incoming: Clients,
+        mut state: StateVector,
+        post_state: &StateVector,
+    ) {
         self.clear_batch();
         let mut blocked = Clients::new();
         let mut missing = StateVector::default();
-        self.integrate(incoming, &mut state, &mut blocked, &mut missing);
+        self.integrate(incoming, &mut state, None, &mut blocked, &mut missing);
 
         // Yjs applies the incoming structs before retrying the previous pending update.
-        let retry = self
+        let mut retry = self
             .missing
             .iter()
             .any(|(client, clock)| *clock < state.get(client));
@@ -110,10 +119,20 @@ impl V1Order {
             }
         }
 
+        retry |= !blocked.is_empty()
+            && missing
+                .iter()
+                .any(|(client, clock)| *clock < post_state.get(client));
         if retry {
             let incoming = std::mem::take(&mut blocked);
             missing.clear();
-            self.integrate(incoming, &mut state, &mut blocked, &mut missing);
+            self.integrate(
+                incoming,
+                &mut state,
+                Some(post_state),
+                &mut blocked,
+                &mut missing,
+            );
         }
         self.pending = blocked;
         self.missing = missing;
@@ -123,10 +142,11 @@ impl V1Order {
         &mut self,
         mut clients: Clients,
         state: &mut StateVector,
+        post_state: Option<&StateVector>,
         blocked: &mut Clients,
         missing: &mut StateVector,
     ) {
-        let mut stack = Vec::new();
+        let mut stack: Vec<WireHeader> = Vec::new();
         let mut dependency = None;
         while let Some(header) = dependency.take().or_else(|| stack.pop()).or_else(|| {
             while let Some(mut entry) = clients.last_entry() {
@@ -138,20 +158,41 @@ impl V1Order {
             None
         }) {
             let id = header.id;
-            let clock = state.get(&id.client);
+            let mut clock = state.get(&id.client);
             if header.is_skip {
                 continue;
+            }
+            if id.clock > clock
+                && let Some(post) = post_state
+                && id.clock <= post.get(&id.client)
+            {
+                state.set_max(id.client, id.clock);
+                clock = id.clock;
             }
 
             let (missing_client, missing_clock) = if id.clock > clock {
                 (id.client, id.clock - 1)
-            } else if let Some(client) = header
-                .dependencies
-                .into_iter()
-                .flatten()
-                .find(|dep| dep.client != id.client && dep.clock >= state.get(&dep.client))
-                .map(|dep| dep.client)
-            {
+            } else if let Some(client) = header.dependencies.into_iter().flatten().find_map(|dep| {
+                if dep.client == id.client || dep.clock < state.get(&dep.client) {
+                    return None;
+                }
+                let has_earlier = clients
+                    .get(&dep.client)
+                    .and_then(VecDeque::front)
+                    .is_some_and(|next| next.id.clock <= dep.clock)
+                    || stack.iter().any(|queued| {
+                        queued.id.client == dep.client && queued.id.clock <= dep.clock
+                    });
+                if !has_earlier
+                    && let Some(post) = post_state
+                    && dep.clock < post.get(&dep.client)
+                    && !blocked.contains_key(&dep.client)
+                {
+                    state.set_max(dep.client, dep.clock + 1);
+                    return None;
+                }
+                Some(dep.client)
+            }) {
                 dependency = clients.get_mut(&client).and_then(VecDeque::pop_front);
                 if dependency.is_some() {
                     stack.push(header);
@@ -191,14 +232,24 @@ impl V1Order {
     }
 }
 
+pub(super) fn has_map_or_key(bytes: &[u8]) -> JwstCodecResult<bool> {
+    scan_wire(bytes, None)
+}
+
 pub(super) fn scan_update(bytes: &[u8]) -> JwstCodecResult<Clients> {
-    let mut reader = RawDecoder::new(bytes);
     let mut clients = Clients::new();
+    scan_wire(bytes, Some(&mut clients))?;
+    Ok(clients)
+}
+
+fn scan_wire(bytes: &[u8], mut collect: Option<&mut Clients>) -> JwstCodecResult<bool> {
+    let mut reader = RawDecoder::new(bytes);
+    let mut has_map_or_key = false;
     for _ in 0..reader.read_var_u64()? {
         let count = reader.read_var_u64()?;
         let client = reader.read_var_u64()?;
         let mut clock = reader.read_var_u64()?;
-        let queue = clients.entry(client).or_default();
+        let mut queue = collect.as_deref_mut().map(|c| c.entry(client).or_default());
         for _ in 0..count {
             let info = reader.read_info()?;
             let tag = info & 0x1f;
@@ -217,31 +268,41 @@ pub(super) fn scan_update(bytes: &[u8]) -> JwstCodecResult<Clients> {
                     let is_key = info & 0x20 != 0;
                     let parent = if reader.read_var_u64()? == 1 {
                         let root = read_buffer(&mut reader)?;
-                        is_key
-                            .then(|| read_key(root).map(MapParent::Root))
-                            .transpose()?
+                        if is_key {
+                            let root = validate_key(root)?;
+                            Some(queue.is_some().then(|| MapParent::Root(Box::from(root))))
+                        } else {
+                            None
+                        }
                     } else {
                         let id = reader.read_item_id()?;
                         dependencies[2] = Some(id);
-                        is_key.then_some(MapParent::Item(id))
+                        is_key.then_some(queue.is_some().then_some(MapParent::Item(id)))
                     };
                     if let Some(parent) = parent {
-                        parent_entry = Some((parent, read_key(read_buffer(&mut reader)?)?));
+                        let key = validate_key(read_buffer(&mut reader)?)?;
+                        has_map_or_key = true;
+                        if let Some(parent) = parent {
+                            parent_entry = Some((parent, Box::from(key)));
+                        }
                     }
                 }
                 skip_content(&mut reader, tag)?
             };
+            has_map_or_key |= is_map;
             let end = clock
                 .checked_add(len)
                 .ok_or_else(|| invalid("V1 struct clock overflow"))?;
-            queue.push_back(WireHeader {
-                id: Id::new(client, clock),
-                end,
-                is_skip: tag == 10,
-                is_map,
-                dependencies,
-                parent_entry,
-            });
+            if let Some(queue) = queue.as_deref_mut() {
+                queue.push_back(WireHeader {
+                    id: Id::new(client, clock),
+                    end,
+                    is_skip: tag == 10,
+                    is_map,
+                    dependencies,
+                    parent_entry,
+                });
+            }
             clock = end;
         }
     }
@@ -252,13 +313,11 @@ pub(super) fn scan_update(bytes: &[u8]) -> JwstCodecResult<Clients> {
             reader.read_var_u64()?;
         }
     }
-    Ok(clients)
+    Ok(has_map_or_key)
 }
 
-fn read_key(bytes: &[u8]) -> JwstCodecResult<Box<str>> {
-    std::str::from_utf8(bytes)
-        .map(Box::from)
-        .map_err(|_| invalid("Invalid V1 map key"))
+fn validate_key(bytes: &[u8]) -> JwstCodecResult<&str> {
+    std::str::from_utf8(bytes).map_err(|_| invalid("Invalid V1 map key"))
 }
 
 fn invalid(message: &str) -> JwstCodecError {

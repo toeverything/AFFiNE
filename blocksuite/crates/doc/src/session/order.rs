@@ -17,10 +17,17 @@ use crate::read::SurfaceRefRegistration;
 pub(super) struct RegistrationOrder {
     frame_entries: Vec<(String, TypeIdentity)>,
     surface_entries: Vec<(String, TypeIdentity)>,
+    pending_surface_baselines: BTreeSet<String>,
     pub(super) v1_order: V1Order,
     group_ids_by_surface: BTreeMap<String, GroupOrder>,
     published: Arc<SurfaceRefRegistration>,
     pub(super) raw_mutation: bool,
+}
+
+pub(super) enum SurfaceRefreshScope {
+    None,
+    Scoped(BTreeSet<String>),
+    Full,
 }
 
 struct GroupOrder {
@@ -179,6 +186,7 @@ impl PageDocSession {
                 .iter()
                 .any(|(registered, _)| registered == id)
             {
+                order.pending_surface_baselines.insert(id.to_owned());
                 self.sync_group_registrations(&mut order, id, keys);
             }
         }
@@ -207,6 +215,7 @@ impl PageDocSession {
                     if flavour == "affine:surface" =>
                 {
                     upsert_entry(&mut order.surface_entries, &mut added_surfaces, key, id);
+                    order.pending_surface_baselines.insert(key.to_owned());
                     order
                         .frame_entries
                         .retain(|(registered, _)| registered != key);
@@ -363,33 +372,133 @@ impl PageDocSession {
         order.clone()
     }
 
+    /// Lock baseline element order for local surfaces before integrating a remote update.
+    pub(super) fn ensure_surface_order_baselines(&self, raw_was_dirty: bool) {
+        if raw_was_dirty {
+            return self.refresh_all_surface_orders();
+        }
+        let to_refresh: Vec<_> = {
+            let order = self.registration_order.borrow();
+            if order.surface_entries.is_empty() {
+                return;
+            }
+            let existing = self.surface_element_order.borrow();
+            order
+                .surface_entries
+                .iter()
+                .filter(|(s, _)| {
+                    order.pending_surface_baselines.contains(s) || !existing.contains_key(s)
+                })
+                .cloned()
+                .collect()
+        };
+        if !to_refresh.is_empty() {
+            self.registration_order
+                .borrow_mut()
+                .pending_surface_baselines
+                .clear();
+            for (sid, ident) in to_refresh {
+                if let Some(entries) = self.read_surface_element_entries(&ident) {
+                    self.refresh_surface_element_order(&sid, &entries);
+                }
+            }
+        }
+    }
+
+    /// Classify which surfaces need `surface_element_order` refreshed after `commits`.
+    pub(super) fn classify_surface_refresh(
+        &self,
+        commits: &[y_octo::SessionCommit<SelectionSnapshot>],
+        raw_was_dirty: bool,
+    ) -> SurfaceRefreshScope {
+        if raw_was_dirty {
+            return SurfaceRefreshScope::Full;
+        }
+        let Some(candidates) = super::surface_refresh_candidates(commits) else {
+            return SurfaceRefreshScope::Full;
+        };
+        if candidates.is_empty() {
+            return SurfaceRefreshScope::None;
+        }
+        let order = self.registration_order.borrow();
+        let existing = self.surface_element_order.borrow();
+        let scoped: BTreeSet<String> = candidates
+            .into_iter()
+            .filter(|id| {
+                order.surface_entries.iter().any(|(r, _)| r == id) || existing.contains_key(*id)
+            })
+            .map(str::to_owned)
+            .collect();
+        if scoped.is_empty() {
+            SurfaceRefreshScope::None
+        } else {
+            SurfaceRefreshScope::Scoped(scoped)
+        }
+    }
+
+    /// Refresh `surface_element_order` for one `block_id` without scanning all `blocks`.
+    pub(super) fn refresh_scoped_surface_order(&self, block_id: &str) -> bool {
+        let ident = {
+            let mut order = self.registration_order.borrow_mut();
+            order.pending_surface_baselines.remove(block_id);
+            order
+                .surface_entries
+                .iter()
+                .find(|(id, _)| id == block_id)
+                .map(|(_, i)| i.clone())
+        };
+        let before = self.surface_element_order.borrow().get(block_id).cloned();
+        if let Some(ident) = ident
+            && let Some(entries) = self.read_surface_element_entries(&ident)
+        {
+            return before.as_deref()
+                != Some(
+                    self.refresh_surface_element_order(block_id, &entries)
+                        .as_slice(),
+                );
+        }
+        self.surface_element_order
+            .borrow_mut()
+            .remove(block_id)
+            .is_some()
+    }
+
+    fn read_surface_element_entries(
+        &self,
+        ident: &TypeIdentity,
+    ) -> Option<Vec<(String, SessionReadValue)>> {
+        let elems =
+            map_identity(self.map_value(&TypeTarget::Identity(ident.clone()), "prop:elements"))?;
+        let value = map_identity(self.map_value(&TypeTarget::Identity(elems), "value"))?;
+        self.session.read_map(&TypeTarget::Identity(value)).ok()
+    }
+
     /// Refresh per-surface element orders across all `affine:surface` blocks currently in `blocks`.
     pub(super) fn refresh_all_surface_orders(&self) {
         let Ok(blocks) = self.session.read_map(&self.blocks_target) else {
             return;
         };
+        let mut live = BTreeSet::new();
         for (block_id, value) in blocks {
-            let SessionReadValue::Map(block_ident) = value else {
+            let SessionReadValue::Map(ident) = value else {
                 continue;
             };
-            let block_target = TypeTarget::Identity(block_ident);
             let is_surface = matches!(
-                self.session.get_map_value(&block_target, "sys:flavour"),
-                Ok(Some(SessionReadValue::Any(Any::String(f)))) if f == "affine:surface"
+                self.map_value(&TypeTarget::Identity(ident.clone()), "sys:flavour"),
+                Some(SessionReadValue::Any(Any::String(f))) if f == "affine:surface"
             );
-            if !is_surface {
-                continue;
-            }
-            if let Ok(Some(SessionReadValue::Map(elems_ident))) =
-                self.session.get_map_value(&block_target, "prop:elements")
-                && let Ok(Some(SessionReadValue::Map(val_ident))) = self
-                    .session
-                    .get_map_value(&TypeTarget::Identity(elems_ident), "value")
-                && let Ok(entries) = self.session.read_map(&TypeTarget::Identity(val_ident))
-            {
+            if is_surface && let Some(entries) = self.read_surface_element_entries(&ident) {
                 self.refresh_surface_element_order(&block_id, &entries);
+                live.insert(block_id);
             }
         }
+        self.surface_element_order
+            .borrow_mut()
+            .retain(|id, _| live.contains(id));
+        self.registration_order
+            .borrow_mut()
+            .pending_surface_baselines
+            .clear();
     }
 }
 
@@ -803,5 +912,279 @@ mod tests {
         assert_order(&page, "44 deletion", &["A"])?;
         page.apply_remote_update_v1(low_delta)?;
         assert_order(&page, "44 separate restore", &["A", "Z"])
+    }
+
+    #[test]
+    fn out_of_order_text_map_text_updates_drain_pending_v1_order() -> DocResult {
+        use crate::schema::ParagraphType;
+        use crate::session::v1_order;
+
+        let mut seed = PageDocSession::new("test", 10)?;
+        seed.add_block("page", BlockSpec::Page { title: "".into() }, None, None, 0)?;
+        seed.add_block("surface", BlockSpec::Surface, Some("page"), None, 1)?;
+        seed.add_block(
+            "p1",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "".into(),
+            },
+            Some("page"),
+            None,
+            2,
+        )?;
+        let initial = seed.encode_update_v1()?;
+
+        // Same-client T1(text) -> M2(map) -> T0(text) must release M2 without deadlocking.
+        let mut writer = PageDocSession::new("test", 111)?;
+        writer.apply_remote_update_v1(&initial)?;
+        let sv0 = writer.encode_state_vector_v1()?;
+        writer.insert_text("p1", "prop:text", 0, "a", 10)?;
+        let t0 = writer.encode_diff_v1(&sv0)?;
+        let sv1 = writer.encode_state_vector_v1()?;
+        writer.insert_text("p1", "prop:text", 1, "b", 11)?;
+        let t1 = writer.encode_diff_v1(&sv1)?;
+        let sv2 = writer.encode_state_vector_v1()?;
+        writer.structural_edit(12, |page| {
+            add_frame(page, "frame-Z", 12)?;
+            add_frame(page, "frame-A", 12)?;
+            add_group(page, "surface", "group-Z", "a1")?;
+            add_group(page, "surface", "group-A", "a0")
+        })?;
+        let m2 = writer.encode_diff_v1(&sv2)?;
+
+        assert!(!v1_order::has_map_or_key(&t0)?);
+        assert!(!v1_order::has_map_or_key(&t1)?);
+        assert!(v1_order::has_map_or_key(&m2)?);
+        for corrupt in [b"".as_slice(), b"\xff\xff\xff", b"\x01\x01\x01\x00\x1f"] {
+            assert_eq!(
+                v1_order::has_map_or_key(corrupt).is_err(),
+                v1_order::scan_update(corrupt).is_err()
+            );
+        }
+
+        let mut peer = PageDocSession::new("test", 222)?;
+        peer.apply_remote_update_v1(&initial)?;
+        peer.apply_remote_update_v1(&t1)?;
+        assert!(!peer.registration_order.borrow().v1_order.has_pending());
+        peer.apply_remote_update_v1(&m2)?;
+        assert!(peer.registration_order.borrow().v1_order.has_pending());
+        assert!(peer.surface_ref_registration().frame_ids.is_empty());
+
+        peer.apply_remote_update_v1(&t0)?;
+        assert!(!peer.registration_order.borrow().v1_order.has_pending());
+        let reg = peer.surface_ref_registration();
+        assert_eq!(reg.frame_ids.as_ref(), ["frame-Z", "frame-A"]);
+        assert_eq!(reg.group_ids.as_ref(), ["group-Z", "group-A"]);
+
+        // Pending M1 followed by a merged update containing T0 and M2 preserves M1 before M2.
+        let mut w2 = PageDocSession::new("test", 112)?;
+        w2.apply_remote_update_v1(&initial)?;
+        let b0 = w2.encode_state_vector_v1()?;
+        w2.insert_text("p1", "prop:text", 0, "x", 20)?;
+        let u_t0 = w2.encode_diff_v1(&b0)?;
+        let b1 = w2.encode_state_vector_v1()?;
+        add_frame(&mut w2, "frame-1", 21)?;
+        let u_m1 = w2.encode_diff_v1(&b1)?;
+        let b2 = w2.encode_state_vector_v1()?;
+        add_frame(&mut w2, "frame-2", 22)?;
+        let u_m2 = w2.encode_diff_v1(&b2)?;
+        let merged_t0_m2 = crate::crdt_v1::merge_crdt_updates_v1(&[&u_t0, &u_m2])?;
+
+        let mut peer2 = PageDocSession::new("test", 223)?;
+        peer2.apply_remote_update_v1(&initial)?;
+        peer2.apply_remote_update_v1(&u_m1)?;
+        assert!(peer2.registration_order.borrow().v1_order.has_pending());
+        peer2.apply_remote_update_v1(&merged_t0_m2)?;
+        assert!(!peer2.registration_order.borrow().v1_order.has_pending());
+        assert_eq!(
+            peer2.surface_ref_registration().frame_ids.as_ref(),
+            ["frame-1", "frame-2"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn scoped_surface_order_keeps_local_baseline_raw_mutation_and_clears_removed_surface()
+    -> DocResult {
+        use crate::schema::ParagraphType;
+        use y_octo::{SessionChangedType, SessionValue, TypePath};
+
+        let shape = || SurfaceElementSpec::Shape {
+            shape_type: "rect".into(),
+            xywh: "[0,0,40,40]".into(),
+            seed: 1,
+            filled: false,
+            text: None,
+        };
+
+        // 1. Local surface element added without reading snapshot stays before high-client remote.
+        for read_before_local in [false, true] {
+            let mut local = PageDocSession::new("surf-base", 10)?;
+            local.add_block("page", BlockSpec::Page { title: "".into() }, None, None, 0)?;
+            local.add_block("surf", BlockSpec::Surface, Some("page"), None, 1)?;
+            let seed = local.encode_update_v1()?;
+            if read_before_local {
+                let _ = local.read_page_snapshot()?;
+            }
+            local.add_surface_element("surf", "local-el", "a0", shape(), 2)?;
+
+            let mut remote = PageDocSession::new("surf-base", 99)?;
+            remote.apply_remote_update_v1(&seed)?;
+            let remote_sv = remote.encode_state_vector_v1()?;
+            remote.add_surface_element("surf", "remote-el", "a0", shape(), 3)?;
+            let remote_delta = remote.encode_diff_v1(&remote_sv)?;
+
+            local.apply_remote_update_v1(&remote_delta)?;
+            let snap = local.read_page_snapshot()?;
+            let Some(crate::read::BlockContent::Surface { elements, .. }) =
+                snap.block("surf").map(|b| &b.content)
+            else {
+                panic!("missing surface");
+            };
+            let ids: Vec<&str> = elements.iter().map(|e| e.id.as_str()).collect();
+            assert_eq!(
+                ids,
+                vec!["local-el", "remote-el"],
+                "read_before_local={read_before_local}"
+            );
+        }
+
+        // 2. Raw mutation via inner_mut sets raw_was_dirty before sync_raw_registration clears it.
+        let mut raw_page = PageDocSession::new("raw-surf", 10)?;
+        raw_page.add_block("page", BlockSpec::Page { title: "".into() }, None, None, 0)?;
+        raw_page.add_block("surf", BlockSpec::Surface, Some("page"), None, 1)?;
+        let raw_seed = raw_page.encode_update_v1()?;
+        let _ = raw_page.read_page_snapshot()?;
+        let value_target = TypeTarget::Path(
+            TypePath::root("blocks")
+                .key("surf")
+                .key("prop:elements")
+                .key("value"),
+        );
+        raw_page.inner_mut().map_set(
+            &value_target,
+            "raw-el".into(),
+            SessionValue::Map(vec![
+                ("id".into(), SessionValue::Any(Any::String("raw-el".into()))),
+                (
+                    "type".into(),
+                    SessionValue::Any(Any::String("shape".into())),
+                ),
+                ("index".into(), SessionValue::Any(Any::String("a0".into()))),
+            ]),
+        )?;
+        assert!(raw_page.registration_order.borrow().raw_mutation);
+        let mut peer = PageDocSession::new("raw-surf", 99)?;
+        peer.apply_remote_update_v1(&raw_seed)?;
+        let peer_sv = peer.encode_state_vector_v1()?;
+        peer.add_surface_element("surf", "peer-el", "a0", shape(), 4)?;
+        raw_page.apply_remote_update_v1(&peer.encode_diff_v1(&peer_sv)?)?;
+        let snap = raw_page.read_page_snapshot()?;
+        let Some(crate::read::BlockContent::Surface { elements, .. }) =
+            snap.block("surf").map(|b| &b.content)
+        else {
+            panic!("missing surface");
+        };
+        let ids: Vec<&str> = elements.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, vec!["raw-el", "peer-el"]);
+
+        // 3. Remote removal of prop:elements, flavour change, and surface deletion prune order.
+        for case in ["remove_elements", "change_flavour", "delete_surface"] {
+            let mut host = PageDocSession::new("prune", 10)?;
+            host.add_block("page", BlockSpec::Page { title: "".into() }, None, None, 0)?;
+            host.add_block("surf", BlockSpec::Surface, Some("page"), None, 1)?;
+            host.add_surface_element("surf", "e1", "a0", shape(), 2)?;
+            let _ = host.read_page_snapshot()?;
+            assert!(host.surface_element_order.borrow().contains_key("surf"));
+
+            let mut remote = PageDocSession::new("prune", 20)?;
+            remote.apply_remote_update_v1(&host.encode_update_v1()?)?;
+            let sv = remote.encode_state_vector_v1()?;
+            match case {
+                "remove_elements" => {
+                    let t = TypeTarget::Path(TypePath::root("blocks").key("surf"));
+                    remote.inner_mut().map_remove(&t, "prop:elements")?;
+                }
+                "change_flavour" => {
+                    let t = TypeTarget::Path(TypePath::root("blocks").key("surf"));
+                    remote.inner_mut().map_set(
+                        &t,
+                        "sys:flavour".into(),
+                        SessionValue::Any(Any::String("affine:paragraph".into())),
+                    )?;
+                }
+                _ => {
+                    remote.delete_block_subtree("page", "surf", 5)?;
+                }
+            }
+            host.apply_remote_update_v1(&remote.encode_diff_v1(&sv)?)?;
+            assert!(
+                !host.surface_element_order.borrow().contains_key("surf"),
+                "stale surface order remained for {case}"
+            );
+            assert_eq!(
+                host.read_page_snapshot()?,
+                host.read_page_snapshot_uncached()?
+            );
+        }
+
+        // 4. Classification stays None on text edits and fails closed to Full on ambiguous paths.
+        let mut page = PageDocSession::new("classify", 10)?;
+        page.add_block("page", BlockSpec::Page { title: "".into() }, None, None, 0)?;
+        page.add_block(
+            "p1",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "hi".into(),
+            },
+            Some("page"),
+            None,
+            1,
+        )?;
+        let text_commit = page.insert_text("p1", "prop:text", 2, "!", 2)?.unwrap();
+        assert!(matches!(
+            page.classify_surface_refresh(std::slice::from_ref(&text_commit), false),
+            SurfaceRefreshScope::None
+        ));
+        let mut empty_commit = text_commit.clone();
+        empty_commit.changed.clear();
+        assert!(matches!(
+            page.classify_surface_refresh(&[empty_commit], false),
+            SurfaceRefreshScope::Full
+        ));
+        let make_commit = |path: Option<TypePath>, keys: Vec<String>| {
+            let mut commit = text_commit.clone();
+            commit.changed = vec![SessionChangedType {
+                identity: TypeIdentity::Root("blocks".into()),
+                path,
+                keys,
+            }];
+            commit
+        };
+        for commit in [
+            make_commit(None, vec![]),
+            make_commit(Some(TypePath::root("blocks")), vec![]),
+            make_commit(Some(TypePath::root("blocks").index(0)), vec!["x".into()]),
+            make_commit(Some(TypePath::root("blocks").key("surf")), vec![]),
+            make_commit(
+                Some(TypePath::root("blocks").key("surf").key("prop:elements")),
+                vec![],
+            ),
+            make_commit(
+                Some(
+                    TypePath::root("blocks")
+                        .key("surf")
+                        .key("prop:elements")
+                        .key("value"),
+                ),
+                vec![],
+            ),
+        ] {
+            assert!(matches!(
+                page.classify_surface_refresh(&[commit], false),
+                SurfaceRefreshScope::Full
+            ));
+        }
+        Ok(())
     }
 }

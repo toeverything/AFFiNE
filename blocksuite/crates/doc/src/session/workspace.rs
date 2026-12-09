@@ -1,4 +1,7 @@
-use std::collections::BTreeMap;
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use y_octo::{
     Any, DocOptions, DocSession, SessionCommit, SessionConfig, SessionOriginKind, SessionReadValue,
@@ -9,6 +12,13 @@ use crate::{DocError, DocResult, schema::affine_block_versions, validate_client_
 
 use super::{PageDocSession, PageMeta, RemoteApplyResult};
 
+const DOC_PROPERTIES_PAGE_ID: &str = "db$docProperties";
+
+struct CachedWorkspacePages {
+    all: Vec<PageMeta>,
+    active: Vec<PageMeta>,
+}
+
 /// Multi-document workspace session owning the root room `DocSession` (`meta`, `spaces`)
 /// and per-page [`PageDocSession`]s.
 pub struct WorkspaceSession {
@@ -18,6 +28,8 @@ pub struct WorkspaceSession {
     meta_target: TypeTarget,
     spaces_target: TypeTarget,
     pages: BTreeMap<String, PageDocSession>,
+    pages_cache: RefCell<Option<CachedWorkspacePages>>,
+    full_width_cache: RefCell<Option<((u64, u64), BTreeSet<String>)>>,
 }
 
 impl WorkspaceSession {
@@ -40,6 +52,8 @@ impl WorkspaceSession {
             meta_target: TypeTarget::from(meta_id),
             spaces_target: TypeTarget::from(spaces_id),
             pages: BTreeMap::new(),
+            pages_cache: RefCell::new(None),
+            full_width_cache: RefCell::new(None),
         })
     }
 
@@ -56,11 +70,13 @@ impl WorkspaceSession {
     }
 
     pub fn root_mut(&mut self) -> &mut DocSession<()> {
+        self.pages_cache.get_mut().take();
         &mut self.root
     }
 
     /// Initialize workspace `meta` with `pages: YArray` and `blockVersions` matching `AffineSchemas`.
     pub fn initialize_meta(&mut self) -> DocResult<Option<SessionCommit<()>>> {
+        self.pages_cache.get_mut().take();
         let pages_val = self.root.get_map_value(&self.meta_target, "pages")?;
         if let Some(val) = &pages_val
             && !matches!(val, SessionReadValue::Array(_))
@@ -114,8 +130,12 @@ impl WorkspaceSession {
         title: impl Into<String>,
         create_date: i64,
     ) -> DocResult<Option<SessionCommit<()>>> {
+        self.pages_cache.get_mut().take();
         let page_id = page_id.into();
         let title = title.into();
+        if page_id == DOC_PROPERTIES_PAGE_ID {
+            self.full_width_cache.get_mut().take();
+        }
 
         let pages_val = self.root.get_map_value(&self.meta_target, "pages")?;
         if let Some(val) = &pages_val
@@ -170,6 +190,9 @@ impl WorkspaceSession {
 
     /// Ensure a local [`PageDocSession`] exists for `page_id` (e.g. discovered via remote root sync).
     pub fn ensure_page(&mut self, page_id: &str) -> DocResult<&mut PageDocSession> {
+        if page_id == DOC_PROPERTIES_PAGE_ID {
+            self.full_width_cache.get_mut().take();
+        }
         if !self.pages.contains_key(page_id) {
             let session = PageDocSession::new(page_id.to_string(), self.client_id)?;
             self.pages.insert(page_id.to_string(), session);
@@ -184,11 +207,15 @@ impl WorkspaceSession {
     }
 
     pub fn page_mut(&mut self, page_id: &str) -> Option<&mut PageDocSession> {
+        if page_id == DOC_PROPERTIES_PAGE_ID {
+            self.full_width_cache.get_mut().take();
+        }
         self.pages.get_mut(page_id)
     }
 
     /// Apply a remote update to the root workspace doc and auto-instantiate any newly added subdocs.
     pub fn apply_root_update_v1(&mut self, bytes: &[u8]) -> DocResult<RemoteApplyResult<()>> {
+        self.pages_cache.get_mut().take();
         let commits = self.root.apply_update_v1(bytes)?;
         let mut subdoc_ids = Vec::new();
         for c in &commits {
@@ -228,6 +255,7 @@ impl WorkspaceSession {
                     {
                         return Ok(None);
                     }
+                    self.pages_cache.get_mut().take();
                     return Ok(self.root.map_set(
                         &target,
                         "title".into(),
@@ -249,8 +277,37 @@ impl WorkspaceSession {
     }
 
     fn list_pages_filtered(&self, include_trash: bool) -> DocResult<Vec<PageMeta>> {
+        let cacheable = self.root.tx_depth() == 0;
+        if cacheable && let Some(cached) = self.pages_cache.borrow().as_ref() {
+            return Ok(if include_trash {
+                cached.all.clone()
+            } else {
+                cached.active.clone()
+            });
+        }
+        let decoded = self.decode_workspace_pages()?;
+        if !cacheable {
+            return Ok(if include_trash {
+                decoded.all
+            } else {
+                decoded.active
+            });
+        }
+        let out = if include_trash {
+            decoded.all.clone()
+        } else {
+            decoded.active.clone()
+        };
+        *self.pages_cache.borrow_mut() = Some(decoded);
+        Ok(out)
+    }
+
+    fn decode_workspace_pages(&self) -> DocResult<CachedWorkspacePages> {
         let Some(meta_id) = self.root.resolve_path(&TypePath::root("meta")) else {
-            return Ok(Vec::new());
+            return Ok(CachedWorkspacePages {
+                all: Vec::new(),
+                active: Vec::new(),
+            });
         };
         if self.root.type_status(&meta_id).kind != Some(YTypeKind::Map) {
             return Err(DocError::InvalidState(
@@ -261,7 +318,12 @@ impl WorkspaceSession {
             .root
             .get_map_value(&TypeTarget::Identity(meta_id), "pages")?
         {
-            None => return Ok(Vec::new()),
+            None => {
+                return Ok(CachedWorkspacePages {
+                    all: Vec::new(),
+                    active: Vec::new(),
+                });
+            }
             Some(SessionReadValue::Array(pages_id)) => pages_id,
             Some(_) => {
                 return Err(DocError::InvalidState(
@@ -270,7 +332,8 @@ impl WorkspaceSession {
             }
         };
         let items = self.root.read_array(&TypeTarget::Identity(pages_id))?;
-        let mut result = Vec::new();
+        let mut all = Vec::with_capacity(items.len());
+        let mut active = Vec::with_capacity(items.len());
         for item in items {
             if let SessionReadValue::Map(map_id) = item {
                 let entries = self.root.read_map(&TypeTarget::Identity(map_id))?;
@@ -323,53 +386,66 @@ impl WorkspaceSession {
                         _ => {}
                     }
                 }
-                if !id.is_empty() && (include_trash || !trash) {
-                    result.push(PageMeta {
+                if !id.is_empty() {
+                    let meta = PageMeta {
                         id,
                         title,
                         create_date,
                         updated_date,
                         tags,
-                    });
+                    };
+                    if !trash {
+                        active.push(meta.clone());
+                    }
+                    all.push(meta);
                 }
             }
         }
-        Ok(result)
+        Ok(CachedWorkspacePages { all, active })
     }
 
     /// Return the set of page ids configured with `pageWidth = "fullWidth"` in `db$docProperties`
     /// when that subdoc is present in this workspace session (`None` when the subdoc is absent).
-    pub fn full_width_pages(&self) -> Option<std::collections::BTreeSet<String>> {
-        let props_doc = self.pages.get("db$docProperties")?;
-        let mut out = std::collections::BTreeSet::new();
+    pub fn full_width_pages(&self) -> Option<BTreeSet<String>> {
+        let props_doc = self.pages.get(DOC_PROPERTIES_PAGE_ID)?;
+        let key = (props_doc.instance_id, props_doc.revision());
+        let cacheable = props_doc.tx_depth() == 0;
+        if cacheable
+            && let Some((cached_key, cached)) = self.full_width_cache.borrow().as_ref()
+            && *cached_key == key
+        {
+            return Some(cached.clone());
+        }
+        let mut out = BTreeSet::new();
         let session = props_doc.session();
-        let Some(table_id) = session.resolve_path(&TypePath::root("docProperties")) else {
-            return Some(out);
-        };
-        let Ok(rows) = session.read_map(&TypeTarget::Identity(table_id)) else {
-            return Some(out);
-        };
-        for (row_id, val) in rows {
-            let SessionReadValue::Map(row_map_id) = val else {
-                continue;
-            };
-            let Ok(fields) = session.read_map(&TypeTarget::Identity(row_map_id)) else {
-                continue;
-            };
-            let mut deleted = false;
-            let mut is_full_width = false;
-            for (k, v) in fields {
-                if k == "$$DELETED" && matches!(v, SessionReadValue::Any(Any::True)) {
-                    deleted = true;
-                } else if k == "pageWidth"
-                    && matches!(v, SessionReadValue::Any(Any::String(s)) if s == "fullWidth")
-                {
-                    is_full_width = true;
+        if let Some(table_id) = session.resolve_path(&TypePath::root("docProperties"))
+            && let Ok(rows) = session.read_map(&TypeTarget::Identity(table_id))
+        {
+            for (row_id, val) in rows {
+                let SessionReadValue::Map(row_map_id) = val else {
+                    continue;
+                };
+                let Ok(fields) = session.read_map(&TypeTarget::Identity(row_map_id)) else {
+                    continue;
+                };
+                let mut deleted = false;
+                let mut is_full_width = false;
+                for (k, v) in fields {
+                    if k == "$$DELETED" && matches!(v, SessionReadValue::Any(Any::True)) {
+                        deleted = true;
+                    } else if k == "pageWidth"
+                        && matches!(v, SessionReadValue::Any(Any::String(s)) if s == "fullWidth")
+                    {
+                        is_full_width = true;
+                    }
+                }
+                if !deleted && is_full_width {
+                    out.insert(row_id);
                 }
             }
-            if !deleted && is_full_width {
-                out.insert(row_id);
-            }
+        }
+        if cacheable {
+            *self.full_width_cache.borrow_mut() = Some((key, out.clone()));
         }
         Some(out)
     }
@@ -489,5 +565,116 @@ mod tests {
             )
             .expect("set standard");
         assert!(ws.full_width_pages().expect("present").is_empty());
+    }
+
+    #[test]
+    fn cached_pages_and_full_width_invalidate_on_mutations_and_bypass_open_tx() {
+        let mut ws = WorkspaceSession::new("ws-cache", 103).expect("ws");
+        ws.initialize_meta().expect("init");
+        ws.create_page("p1", "Title 1", 1000).expect("p1");
+        assert_eq!(ws.list_pages().unwrap()[0].title, "Title 1");
+        assert!(ws.pages_cache.borrow().is_some());
+
+        // set_page_title invalidates cache.
+        ws.set_page_title("p1", "Title 2").expect("rename");
+        assert!(ws.pages_cache.borrow().is_none());
+        assert_eq!(ws.list_pages().unwrap()[0].title, "Title 2");
+
+        // apply_root_update_v1 invalidates cache.
+        let mut remote = WorkspaceSession::new("ws-cache", 104).expect("remote");
+        remote
+            .apply_root_update_v1(&ws.root().encode_update_v1().unwrap())
+            .expect("sync");
+        let sv = remote.root().encode_state_vector_v1().unwrap();
+        remote.create_page("p2", "Remote Page", 2000).expect("p2");
+        let diff = remote.root().encode_diff_v1(&sv).unwrap();
+        ws.apply_root_update_v1(&diff).expect("apply remote root");
+        assert_eq!(ws.list_pages().unwrap().len(), 2);
+        assert_eq!(ws.list_all_pages().unwrap().len(), 2);
+
+        // Open root transaction bypasses cache without storing uncommitted state.
+        ws.root_mut()
+            .begin_tx(SessionTxOrigin::Untracked)
+            .expect("begin");
+        let pages_target = TypeTarget::Path(TypePath::root("meta").key("pages"));
+        ws.root_mut()
+            .array_push(
+                &pages_target,
+                vec![SessionValue::Map(vec![
+                    ("id".into(), SessionValue::Any(Any::String("p3".into()))),
+                    (
+                        "title".into(),
+                        SessionValue::Any(Any::String("In Tx".into())),
+                    ),
+                ])],
+            )
+            .expect("push in tx");
+        assert_eq!(ws.list_pages().unwrap().len(), 3);
+        assert!(ws.pages_cache.borrow().is_none());
+        ws.root_mut().commit_tx().expect("commit");
+        assert_eq!(ws.list_pages().unwrap().len(), 3);
+        assert!(ws.pages_cache.borrow().is_some());
+
+        // page_mut on db$docProperties clears full_width_cache even when revision stays 0.
+        let props_doc = ws.ensure_page(DOC_PROPERTIES_PAGE_ID).expect("docProps");
+        let table_id = props_doc
+            .session
+            .ensure_root("docProperties", YTypeKind::Map)
+            .expect("table");
+        props_doc
+            .session
+            .map_set(
+                &TypeTarget::Identity(table_id.clone()),
+                "p1".into(),
+                SessionValue::Map(vec![(
+                    "pageWidth".into(),
+                    SessionValue::Any(Any::String("fullWidth".into())),
+                )]),
+            )
+            .expect("set fullWidth");
+        assert!(ws.full_width_pages().unwrap().contains("p1"));
+        assert!(ws.full_width_cache.borrow().is_some());
+
+        ws.page_mut(DOC_PROPERTIES_PAGE_ID)
+            .unwrap()
+            .session
+            .map_set(
+                &TypeTarget::Identity(table_id.clone()),
+                "p1".into(),
+                SessionValue::Map(vec![(
+                    "pageWidth".into(),
+                    SessionValue::Any(Any::String("standard".into())),
+                )]),
+            )
+            .expect("set standard via page_mut");
+        assert!(ws.full_width_pages().unwrap().is_empty());
+
+        // Open transaction on db$docProperties bypasses full_width_cache.
+        ws.page_mut(DOC_PROPERTIES_PAGE_ID)
+            .unwrap()
+            .session
+            .begin_tx(SessionTxOrigin::Untracked)
+            .expect("props tx");
+        ws.page_mut(DOC_PROPERTIES_PAGE_ID)
+            .unwrap()
+            .session
+            .map_set(
+                &TypeTarget::Identity(table_id),
+                "p2".into(),
+                SessionValue::Map(vec![(
+                    "pageWidth".into(),
+                    SessionValue::Any(Any::String("fullWidth".into())),
+                )]),
+            )
+            .expect("in-tx fullWidth");
+        assert!(ws.full_width_pages().unwrap().contains("p2"));
+        assert!(ws.full_width_cache.borrow().is_none());
+        ws.page_mut(DOC_PROPERTIES_PAGE_ID)
+            .unwrap()
+            .session
+            .commit_tx()
+            .expect("commit props tx");
+        assert!(ws.full_width_pages().unwrap().contains("p2"));
+        assert!(ws.full_width_cache.borrow().is_some());
     }
 }

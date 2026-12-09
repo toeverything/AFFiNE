@@ -35,9 +35,10 @@ static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 use serde::{Deserialize, Serialize};
 use y_octo::{
-    Any, DocOptions, DocSession, JwstCodecError, RelativePosition, SessionCommit, SessionConfig,
-    SessionOriginKind, SessionTxOrigin, SessionUndoConfig, SessionValue, StateVector,
-    TextAttributes, TextDeltaOp, TextInsert, TypePath, TypeTarget, UndoStackId, YTypeKind,
+    Any, DocOptions, DocSession, JwstCodecError, PathSegment, RelativePosition, SessionCommit,
+    SessionConfig, SessionOriginKind, SessionTxOrigin, SessionUndoConfig, SessionValue,
+    StateVector, TextAttributes, TextDeltaOp, TextInsert, TypePath, TypeTarget, UndoStackId,
+    YTypeKind,
 };
 
 use crate::{
@@ -413,33 +414,58 @@ impl PageDocSession {
     /// Apply a remote V1 update and collect any secondary `FormattingCleanup`
     /// commits so the caller can broadcast them back to the room.
     pub fn apply_remote_update_v1(&mut self, bytes: &[u8]) -> DocResult<RemoteApplyResult> {
+        let raw_was_dirty = self.registration_order.borrow().raw_mutation;
         self.sync_raw_registration();
-        let state = StateVector::decode_v1(self.session.encode_state_vector_v1()?)?;
-        let headers = v1_order::scan_update(bytes)?;
-        let commits = self.session.apply_update_v1(bytes)?;
-        self.registration_order
-            .get_mut()
-            .v1_order
-            .ingest_remote_v1(headers, state);
+        self.ensure_surface_order_baselines(raw_was_dirty);
+        let use_v1_order = self.registration_order.borrow().v1_order.has_pending()
+            || v1_order::has_map_or_key(bytes)?;
+        let commits = if use_v1_order {
+            let pre_state = StateVector::decode_v1(self.session.encode_state_vector_v1()?)?;
+            let headers = v1_order::scan_update(bytes)?;
+            let commits = self.session.apply_update_v1(bytes)?;
+            let post_state = StateVector::decode_v1(self.session.encode_state_vector_v1()?)?;
+            self.registration_order.get_mut().v1_order.ingest_remote_v1(
+                headers,
+                pre_state,
+                &post_state,
+            );
+            commits
+        } else {
+            self.session.apply_update_v1(bytes)?
+        };
         self.record_revision(&commits);
-        self.registration_order.get_mut().v1_order.clear_batch();
-        let surface_orders_before = self
-            .snapshot_cache
-            .get_mut()
-            .is_initialized()
-            .then(|| self.surface_element_order.borrow().clone());
-        self.refresh_all_surface_orders();
-        if let Some(before) = surface_orders_before {
-            let after = self.surface_element_order.borrow();
-            let cache = self.snapshot_cache.get_mut();
-            for (id, order) in after.iter() {
-                if before.get(id) != Some(order) {
-                    cache.mark_dirty(id);
+        if use_v1_order {
+            self.registration_order.get_mut().v1_order.clear_batch();
+        }
+        match self.classify_surface_refresh(&commits, raw_was_dirty) {
+            order::SurfaceRefreshScope::None => {}
+            order::SurfaceRefreshScope::Scoped(ids) => {
+                for id in ids {
+                    if self.refresh_scoped_surface_order(&id) {
+                        self.snapshot_cache.get_mut().mark_dirty(&id);
+                    }
                 }
             }
-            for id in before.keys() {
-                if !after.contains_key(id) {
-                    cache.mark_dirty(id);
+            order::SurfaceRefreshScope::Full => {
+                let surface_orders_before = self
+                    .snapshot_cache
+                    .get_mut()
+                    .is_initialized()
+                    .then(|| self.surface_element_order.borrow().clone());
+                self.refresh_all_surface_orders();
+                if let Some(before) = surface_orders_before {
+                    let after = self.surface_element_order.borrow();
+                    let cache = self.snapshot_cache.get_mut();
+                    for (id, order) in after.iter() {
+                        if before.get(id) != Some(order) {
+                            cache.mark_dirty(id);
+                        }
+                    }
+                    for id in before.keys() {
+                        if !after.contains_key(id) {
+                            cache.mark_dirty(id);
+                        }
+                    }
                 }
             }
         }
@@ -455,4 +481,46 @@ impl PageDocSession {
             outbound_updates,
         })
     }
+}
+
+pub(super) fn surface_refresh_candidates(
+    commits: &[SessionCommit<SelectionSnapshot>],
+) -> Option<BTreeSet<&str>> {
+    let mut candidates = BTreeSet::new();
+    for commit in commits {
+        if commit.changed.is_empty() {
+            return None;
+        }
+        for change in &commit.changed {
+            let path = change.path.as_ref()?;
+            if path.root != "blocks" {
+                continue;
+            }
+            let empty = change.keys.is_empty();
+            let has = |k: &str| change.keys.iter().any(|field| field == k);
+            use PathSegment::{Index, Key};
+            match path.segments.as_slice() {
+                [] if empty => return None,
+                [] => candidates.extend(change.keys.iter().map(String::as_str)),
+                [Index(_), ..] | [Key(_), Index(_), ..] => return None,
+                [Key(_), Key(p), Index(_), ..] if p == "prop:elements" => return None,
+                [Key(_)] if empty => return None,
+                [Key(_), Key(p)] if p == "prop:elements" && empty => return None,
+                [Key(_), Key(p), Key(v)] if p == "prop:elements" && v == "value" && empty => {
+                    return None;
+                }
+                [Key(id)] if has("sys:flavour") || has("prop:elements") => {
+                    candidates.insert(id.as_str());
+                }
+                [Key(id), Key(p)] if p == "prop:elements" && has("value") => {
+                    candidates.insert(id.as_str());
+                }
+                [Key(id), Key(p), Key(v)] if p == "prop:elements" && v == "value" => {
+                    candidates.insert(id.as_str());
+                }
+                _ => {}
+            }
+        }
+    }
+    Some(candidates)
 }

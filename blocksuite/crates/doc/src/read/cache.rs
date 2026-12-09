@@ -5,7 +5,10 @@
 //! and `affine:database` row derivation (`DatabaseData::rows`) always run across live
 //! assembled children so cross-block invariants never drift.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    sync::Arc,
+};
 
 use serde_json::Value as JsonValue;
 use y_octo::{Any, PathSegment, SessionCommit, SessionReadValue, TypeIdentity, TypeTarget};
@@ -18,7 +21,7 @@ use crate::{
 
 use super::{
     BlockContent, BlockNode, DatabaseRow, MAX_BLOCK_DEPTH, PageSnapshot, RawBlock, RichText,
-    SnapshotReader, SurfaceElement, any_as_f64,
+    SnapshotReader, SurfaceElement, SurfaceRefRegistration, any_as_f64,
 };
 
 #[derive(Default)]
@@ -52,6 +55,7 @@ pub(crate) struct SnapshotReadCache {
     dirty_blocks: BTreeSet<String>,
     dirty_surface_elements: BTreeMap<String, SurfaceElementDirtyPatch>,
     surface_ids: BTreeSet<String>,
+    assembled: Option<Arc<PageSnapshot>>,
 }
 
 impl SnapshotReadCache {
@@ -65,19 +69,24 @@ impl SnapshotReadCache {
         self.dirty_blocks.clear();
         self.dirty_surface_elements.clear();
         self.surface_ids.clear();
+        self.assembled = None;
     }
 
     pub(crate) fn mark_dirty(&mut self, block_id: &str) {
         if !self.initialized {
             return;
         }
+        self.assembled = None;
         self.leaves.remove(block_id);
         self.surface_ids.remove(block_id);
         self.dirty_surface_elements.remove(block_id);
-        self.dirty_blocks.insert(block_id.to_owned());
+        if !self.dirty_blocks.contains(block_id) {
+            self.dirty_blocks.insert(block_id.to_owned());
+        }
     }
 
     fn mark_surface_dirty(&mut self, sid: &str, el_ids: &[String], membership_changed: bool) {
+        self.assembled = None;
         if self.dirty_blocks.contains(sid)
             || !self.leaves.get(sid).is_some_and(|l| l.surface.is_some())
         {
@@ -139,19 +148,33 @@ impl SnapshotReadCache {
 }
 
 impl PageDocSession {
-    /// Read the whole `blocks` tree into a typed, ordered [`PageSnapshot`].
-    pub fn read_page_snapshot(&self) -> DocResult<PageSnapshot> {
+    /// Read the whole `blocks` tree into a shared [`PageSnapshot`], reusing the cached
+    /// assembled snapshot when no cached leaf or reference registration changed.
+    pub fn read_page_snapshot_arc(&self) -> DocResult<Arc<PageSnapshot>> {
         // Bypass cache while a transaction is open because uncommitted edits have not
         // yet passed through `record_revision`.
         if self.tx_depth() > 0 {
-            return self.read_page_snapshot_uncached();
+            return self.read_page_snapshot_uncached().map(Arc::new);
         }
         let mut cache = self.snapshot_cache_mut();
         if let Err(err) = self.refresh_snapshot_cache(&mut cache) {
             cache.clear();
             return Err(err);
         }
-        Ok(assemble_snapshot(self, &cache.leaves))
+        let registration = self.surface_ref_registration();
+        if let Some(snap) = &cache.assembled
+            && Arc::ptr_eq(&snap.surface_ref_registration, &registration)
+        {
+            return Ok(Arc::clone(snap));
+        }
+        let snap = Arc::new(assemble_snapshot(self, &cache.leaves, registration));
+        cache.assembled = Some(Arc::clone(&snap));
+        Ok(snap)
+    }
+
+    /// Read the whole `blocks` tree into a typed, ordered [`PageSnapshot`].
+    pub fn read_page_snapshot(&self) -> DocResult<PageSnapshot> {
+        self.read_page_snapshot_arc().map(Arc::unwrap_or_clone)
     }
 
     fn refresh_snapshot_cache(&self, cache: &mut SnapshotReadCache) -> DocResult {
@@ -515,6 +538,7 @@ fn decode_surface_element(
 fn assemble_snapshot(
     page: &PageDocSession,
     leaves: &BTreeMap<String, CachedLeafBlock>,
+    surface_ref_registration: Arc<SurfaceRefRegistration>,
 ) -> PageSnapshot {
     let mut visited: HashSet<&str> = HashSet::with_capacity(leaves.len());
     let root = leaves
@@ -543,7 +567,7 @@ fn assemble_snapshot(
         doc_id: page.guid().to_string(),
         root,
         detached,
-        surface_ref_registration: page.surface_ref_registration(),
+        surface_ref_registration,
     }
 }
 
@@ -1814,6 +1838,68 @@ mod tests {
         } else {
             panic!("expected Database content");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn read_page_snapshot_arc_reuses_steady_arc_and_invalidates_on_edits_registration_and_tx()
+    -> DocResult {
+        let mut page = seed_rich_page(55)?;
+        let first = page.read_page_snapshot_arc()?;
+        let second = page.read_page_snapshot_arc()?;
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(*first, page.read_page_snapshot_uncached()?);
+
+        // Leaf text mutation invalidates assembled snapshot.
+        page.insert_text("p1", "prop:text", 0, "Edit ", 10)?;
+        let after_text = page.read_page_snapshot_arc()?;
+        assert!(!Arc::ptr_eq(&first, &after_text));
+        assert_eq!(*after_text, page.read_page_snapshot_uncached()?);
+
+        // Surface registration change invalidates assembled snapshot via Arc::ptr_eq.
+        page.add_block(
+            "frame-1",
+            BlockSpec::Frame {
+                title: "Frame 1".into(),
+                xywh: None,
+                presentation_index: None,
+            },
+            Some("surface"),
+            None,
+            11,
+        )?;
+        let after_frame = page.read_page_snapshot_arc()?;
+        assert!(!Arc::ptr_eq(&after_text, &after_frame));
+        assert_eq!(
+            after_frame.surface_ref_registration.frame_ids.as_ref(),
+            ["frame-1"]
+        );
+
+        // Out-of-band registration swap without leaf dirtiness still triggers reassembly.
+        {
+            let mut cache = page.snapshot_cache_mut();
+            let mut stale = (*after_frame).clone();
+            stale.surface_ref_registration = Arc::default();
+            cache.assembled = Some(Arc::new(stale));
+        }
+        let refreshed = page.read_page_snapshot_arc()?;
+        assert_eq!(
+            refreshed.surface_ref_registration.frame_ids.as_ref(),
+            ["frame-1"]
+        );
+        assert!(Arc::ptr_eq(
+            &refreshed.surface_ref_registration,
+            &page.surface_ref_registration()
+        ));
+
+        // Open transaction bypasses cache without overwriting cached assembled Arc.
+        page.inner_mut().begin_tx(SessionTxOrigin::Tracked)?;
+        let in_tx = page.read_page_snapshot_arc()?;
+        assert_eq!(*in_tx, page.read_page_snapshot_uncached()?);
+        assert!(page.snapshot_cache_mut().assembled.is_none());
+        let _ = page.inner_mut().commit_tx()?;
+        let after_tx = page.read_page_snapshot_arc()?;
+        assert_eq!(*after_tx, page.read_page_snapshot_uncached()?);
         Ok(())
     }
 }
