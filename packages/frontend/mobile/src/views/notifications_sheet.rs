@@ -6,7 +6,7 @@ use affine_client::remote::Notification;
 use ui::{Context, Direction, IntoElement, ParentElement, Styled, div, px, svg};
 use ui_tokens::icons;
 
-use crate::state::MobileAppState;
+use crate::state::{MobileAppState, NotificationEmptyStatus};
 use crate::strings::MobileStrings;
 
 use super::{
@@ -33,9 +33,7 @@ pub(super) fn render_notifications_content(
         return sign_in_prompt(accepts_input, palette, strings, a11y_bounds, cx);
     }
     if !inbox.available() {
-        let status = inbox
-            .empty_status()
-            .map_or(d.notifications_unavailable, |s| s.label(strings));
+        let status = NotificationEmptyStatus::Unavailable.label(strings);
         return div()
             .relative()
             .w_full()

@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use affine_client::{DirectKind, NavTarget, Origin};
-use affine_store::workspace_db::FolderRow;
+use affine_store::workspace_db::{FavoriteKind, FavoriteRecord, FavoriteRef, FolderRow};
 use blocksuite_playground_doc::fractional_index::generate_key_between;
 
 use crate::{
@@ -326,24 +326,58 @@ impl MobileAppState {
         self.sync_route_from_history();
     }
 
-    /// Toggle `is_favorite` on a non-trashed document scoped to `(ws_id, doc_id)`.
-    pub fn toggle_favorite_scoped(&mut self, ws_id: &str, doc_id: &str) -> bool {
-        if !self.can_write_doc(ws_id, doc_id) {
+    /// Whether `(ws_id, target)` is a valid favorite target in a writable workspace.
+    pub(crate) fn can_favorite_target(&self, ws_id: &str, target: &FavoriteRef) -> bool {
+        let ws = self.active_workspace();
+        if ws.scope.workspace_id != ws_id || self.active_workspace_read_only() {
+            return false;
+        }
+        match target.kind {
+            FavoriteKind::Doc => {
+                self.can_write_doc(ws_id, &target.id)
+                    && ws.doc(&target.id).is_some_and(|doc| !doc.trashed)
+            }
+            FavoriteKind::Collection => ws.collections.iter().any(|c| c.id == target.id),
+            FavoriteKind::Tag => ws.tags.iter().any(|(id, _)| id == &target.id),
+            FavoriteKind::Folder => false,
+        }
+    }
+
+    /// Toggle favorite membership for a document, collection, or tag scoped to `ws_id`.
+    pub fn toggle_favorite_target_scoped(&mut self, ws_id: &str, target: &FavoriteRef) -> bool {
+        if !self.can_favorite_target(ws_id, target) {
             return false;
         }
         let ws = self.active_workspace_mut();
-        if ws.scope.workspace_id != ws_id {
-            return false;
-        }
-        if !ws.doc(doc_id).is_some_and(|d| !d.trashed) {
-            return false;
-        }
-        let Some(doc) = ws.doc_mut(doc_id) else {
-            return false;
+        let mut records = ws.materialize_favorites();
+        let next = if let Some(pos) = records.iter().position(|record| &record.target == target) {
+            records.remove(pos);
+            false
+        } else {
+            let index = generate_key_between(None, records.first().map(|r| r.index.as_str()))
+                .unwrap_or_else(|_| "a0".to_string());
+            records.insert(
+                0,
+                FavoriteRecord {
+                    target: target.clone(),
+                    index,
+                },
+            );
+            true
         };
-        doc.is_favorite = !doc.is_favorite;
-        doc.clock += 1;
+        ws.set_favorite_records(records);
+        if target.kind == FavoriteKind::Doc
+            && let Some(doc) = ws.doc_mut(&target.id)
+        {
+            doc.is_favorite = next;
+            doc.clock += 1;
+        }
         true
+    }
+
+    /// Toggle `is_favorite` on a non-trashed document scoped to `(ws_id, doc_id)`.
+    pub fn toggle_favorite_scoped(&mut self, ws_id: &str, doc_id: &str) -> bool {
+        self.toggle_favorite_target_scoped(ws_id, &FavoriteRef::new(FavoriteKind::Doc, doc_id))
     }
 
     /// Move an active document into Trash scoped to `(ws_id, doc_id)`, updating `link_graph`,
@@ -368,6 +402,11 @@ impl MobileAppState {
             doc.clock += 1;
             let clock = doc.clock;
             ws.link_graph.replace_edges(doc_id, Vec::new(), clock);
+            if let Some(mut records) = ws.favorite_records.take() {
+                let target = FavoriteRef::new(FavoriteKind::Doc, doc_id);
+                records.retain(|record| record.target != target);
+                ws.set_favorite_records(records);
+            }
             ws.summary.doc_count = ws.active_doc_count();
         }
         self.close_sheet(now_ms);

@@ -1,7 +1,8 @@
 //! Authoritative document, journal, favorite, and folder lifecycle mutations on
 //! [`MobileWorkspaceBridge`].
 
-use affine_client::{ClientResult, EditorDocSummary, Origin};
+use affine_client::{ClientError, ClientResult, EditorDocSummary, Origin};
+use affine_store::workspace_db::{FavoriteKind, FavoritePosition, FavoriteRef};
 
 use crate::state::{DocMode, MobileAppState};
 
@@ -203,6 +204,47 @@ impl MobileWorkspaceBridge {
         Ok(doc_id)
     }
 
+    /// Persist a favorite toggle for a document, collection, or tag in the user's favorites table
+    /// and mirror into `MobileAppState`.
+    pub fn toggle_favorite_target(
+        &mut self,
+        state: &mut MobileAppState,
+        ws_id: &str,
+        target: &FavoriteRef,
+        now_ms: i64,
+    ) -> ClientResult<bool> {
+        if ws_id != self.session.space_id() {
+            return Ok(false);
+        }
+        let currently = self
+            .session
+            .directory()
+            .lock_directory()
+            .db()
+            .has_favorite(target)
+            .map_err(|err| ClientError::Store(err.to_string()))?;
+        let next = !currently;
+        let changed = if next {
+            self.session
+                .place_favorite(target, FavoritePosition::First, now_ms)?
+        } else {
+            self.session.remove_favorite(target, now_ms)?
+        };
+        if changed {
+            if target.kind == FavoriteKind::Doc
+                && state.doc_by_id(&target.id).is_some_and(|d| !d.trashed)
+                && let Some(doc) = state.active_workspace_mut().doc_mut(&target.id)
+            {
+                doc.is_favorite = next;
+                doc.clock += 1;
+            }
+            state
+                .active_workspace_mut()
+                .set_favorite_records(self.session.favorites());
+        }
+        Ok(changed)
+    }
+
     /// Persist a favorite toggle in the user’s favorites table and mirror into `MobileAppState`.
     pub fn toggle_favorite(
         &mut self,
@@ -211,24 +253,12 @@ impl MobileWorkspaceBridge {
         doc_id: &str,
         now_ms: i64,
     ) -> ClientResult<bool> {
-        if ws_id != self.session.space_id() {
-            return Ok(false);
-        }
-        let next = !self.session.is_doc_favorite(doc_id);
-        let changed = self.session.set_doc_favorite(doc_id, next, now_ms)?;
-        if changed
-            && state.doc_by_id(doc_id).is_some_and(|d| !d.trashed)
-            && let Some(doc) = state.active_workspace_mut().doc_mut(doc_id)
-        {
-            doc.is_favorite = next;
-            doc.clock += 1;
-        }
-        if changed {
-            state
-                .active_workspace_mut()
-                .set_favorite_records(self.session.favorites());
-        }
-        Ok(changed)
+        self.toggle_favorite_target(
+            state,
+            ws_id,
+            &FavoriteRef::new(FavoriteKind::Doc, doc_id),
+            now_ms,
+        )
     }
 
     /// Persist the tag IDs of `doc_id` in `meta.pages` and mirror them into `MobileAppState`.

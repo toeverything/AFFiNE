@@ -388,12 +388,19 @@ fn render_nav_result_list(
         let item_id = item.id.clone();
         let row_id = item.row_id.clone();
         let leading_el = match leading {
-            NavLeading::Collection => svg()
-                .data(icons::VIEW_LAYERS.svg.as_bytes())
-                .w(px(16.0))
-                .h(px(16.0))
+            NavLeading::Collection => div()
+                .size(px(32.0))
                 .flex_shrink(0.0)
-                .text_color(palette.text_secondary)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    svg()
+                        .data(icons::VIEW_LAYERS.svg.as_bytes())
+                        .w(px(24.0))
+                        .h(px(24.0))
+                        .text_color(palette.icon_primary),
+                )
                 .into_any_element(),
             NavLeading::TagDot => tag_dot_icon(palette.tag_dot_color(item.color.as_deref())),
         };
@@ -511,12 +518,12 @@ pub(super) fn render_create_doc_row(
 
 fn tag_dot_icon(color: ui::Hsla) -> ui::AnyElement {
     div()
-        .size(px(16.0))
+        .size(px(32.0))
         .flex_shrink(0.0)
         .flex()
         .items_center()
         .justify_center()
-        .child(div().size(px(8.0)).rounded(px(4.0)).bg(color))
+        .child(div().size(px(10.0)).rounded(px(5.0)).bg(color))
         .into_any_element()
 }
 
@@ -601,11 +608,12 @@ mod tests {
             platform.windows()[0].request_frame();
             platform.run_until_parked();
 
-            let (snap, a11y) = app.update(|cx| {
+            let (snap, a11y, img) = app.update(|cx| {
                 win.update(cx, |shell, window, _| {
                     (
                         window.frame_snapshot().clone(),
                         shell.published_a11y_tree().clone(),
+                        window.render_to_image().unwrap(),
                     )
                 })
                 .unwrap()
@@ -626,6 +634,70 @@ mod tests {
                     "missing snapshot element `{required}` at {vp_w}x{vp_h}"
                 );
             }
+            let rtl = locale == MobileLocale::Ar;
+            let ink_mask = |frame: &ui::RgbaImage,
+                            row: ui::harness::SnapshotRect,
+                            x_off: f32,
+                            y_off: f32,
+                            w: u32,
+                            h: u32|
+             -> Vec<(u32, u32)> {
+                let bg_x = if rtl { row.right() - 6.0 } else { row.x + 6.0 };
+                let bg = frame.get_pixel(bg_x as u32, (row.y + 20.0) as u32).0;
+                let x0 = (row.x + x_off).round() as u32;
+                let y0 = (row.y + y_off).round() as u32;
+                let mut mask = Vec::new();
+                for dy in 0..h {
+                    for dx in 0..w {
+                        let px = frame.get_pixel(x0 + dx, y0 + dy).0;
+                        let diff = [0, 1, 2]
+                            .into_iter()
+                            .map(|c| px[c].abs_diff(bg[c]))
+                            .max()
+                            .unwrap_or(0);
+                        if diff >= 20 {
+                            mask.push((dx, dy));
+                        }
+                    }
+                }
+                mask
+            };
+            let mut doc_masks = Vec::new();
+            for doc_hit in [
+                "mobile.search.hit.doc-arch",
+                "mobile.search.hit.doc-sync",
+                "mobile.search.hit.doc-journal",
+            ] {
+                let row = snap.elements[doc_hit].bounds;
+                let lead_x = if rtl { row.width - 29.0 } else { 11.0 };
+                let mask = ink_mask(&img, row, lead_x, 11.0, 18, 20);
+                assert!(
+                    mask.len() >= 20,
+                    "expected 16px doc icon pixels in `{doc_hit}` at {vp_w}x{vp_h}; ink={}",
+                    mask.len()
+                );
+                doc_masks.push(mask);
+            }
+            assert_ne!(doc_masks[0], doc_masks[1]);
+            assert_ne!(doc_masks[0], doc_masks[2]);
+            assert_ne!(doc_masks[1], doc_masks[2]);
+
+            let col_row = snap.elements["mobile.search.collection.col-core"].bounds;
+            let col_lead_x = if rtl { col_row.width - 44.0 } else { 12.0 };
+            let col_lead_ink = ink_mask(&img, col_row, col_lead_x, 6.0, 32, 32);
+            assert!(
+                col_lead_ink.len() >= 35,
+                "expected 24px ViewLayersIcon pixels in collection row at {vp_w}x{vp_h}; ink={}",
+                col_lead_ink.len()
+            );
+            let col_arrow_x = if rtl { 12.0 } else { col_row.width - 28.0 };
+            let col_arrow_ink = ink_mask(&img, col_row, col_arrow_x, 14.0, 16, 16);
+            assert!(
+                col_arrow_ink.len() >= 10,
+                "expected 16px trailing arrow pixels in collection row at {vp_w}x{vp_h}; ink={}",
+                col_arrow_ink.len()
+            );
+
             let doc_y = a11y.nodes["mobile.search.hit.doc-arch"].bounds.y;
             let col_y = a11y.nodes["mobile.search.collection.col-core"].bounds.y;
             let tag_y = a11y.nodes["mobile.search.tag.rust"].bounds.y;
@@ -642,9 +714,14 @@ mod tests {
                 platform.windows()[0].request_frame();
                 platform.run_until_parked();
             }
-            let scrolled_snap = app.update(|cx| {
-                win.update(cx, |_, window, _| window.frame_snapshot().clone())
-                    .unwrap()
+            let (scrolled_snap, scrolled_img) = app.update(|cx| {
+                win.update(cx, |_, window, _| {
+                    (
+                        window.frame_snapshot().clone(),
+                        window.render_to_image().unwrap(),
+                    )
+                })
+                .unwrap()
             });
             let scrolled_violations = audit_frame_snapshot(&scrolled_snap);
             assert!(
@@ -657,6 +734,30 @@ mod tests {
                     "missing scrolled snapshot element `{required}` at {vp_w}x{vp_h}"
                 );
             }
+            let tag_row = scrolled_snap.elements["mobile.search.tag.rust"].bounds;
+            let tag_lead_x = if rtl { tag_row.width - 44.0 } else { 12.0 };
+            let mut red_dot_pixels = 0usize;
+            let tx0 = (tag_row.x + tag_lead_x).round() as u32;
+            let ty0 = (tag_row.y + 6.0).round() as u32;
+            for dy in 0..32_u32 {
+                for dx in 0..32_u32 {
+                    let px = scrolled_img.get_pixel(tx0 + dx, ty0 + dy).0;
+                    if px[0] > px[1].saturating_add(40) && px[0] > px[2].saturating_add(40) {
+                        red_dot_pixels += 1;
+                    }
+                }
+            }
+            assert!(
+                red_dot_pixels >= 40,
+                "expected 10px colored tag dot pixels in tag row at {vp_w}x{vp_h}; red_px={red_dot_pixels}"
+            );
+            let tag_arrow_x = if rtl { 12.0 } else { tag_row.width - 28.0 };
+            let tag_arrow_ink = ink_mask(&scrolled_img, tag_row, tag_arrow_x, 14.0, 16, 16);
+            assert!(
+                tag_arrow_ink.len() >= 10,
+                "expected 16px trailing arrow pixels in tag row at {vp_w}x{vp_h}; ink={}",
+                tag_arrow_ink.len()
+            );
         }
     }
 }

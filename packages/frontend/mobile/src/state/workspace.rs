@@ -14,7 +14,7 @@ use affine_client::{
 };
 use affine_store::{
     directory::DocMode,
-    workspace_db::{FavoriteRecord, FolderRow},
+    workspace_db::{FavoriteKind, FavoriteRecord, FavoriteRef, FolderRow},
 };
 use blocksuite_playground_doc::refs::DocRefEdge;
 
@@ -222,6 +222,44 @@ impl WorkspaceData {
             self.favorite_records = Some(records);
             self.navigation_revision = next_revision();
         }
+    }
+
+    /// Whether `target` is currently favorited in this workspace.
+    pub(crate) fn is_favorite_target(&self, target: &FavoriteRef) -> bool {
+        if let Some(records) = &self.favorite_records {
+            return records.iter().any(|record| &record.target == target);
+        }
+        target.kind == FavoriteKind::Doc
+            && self
+                .doc(&target.id)
+                .is_some_and(|doc| doc.is_favorite && !doc.trashed)
+    }
+
+    /// Materialize the ordered favorite list when this workspace has not yet projected one.
+    pub(crate) fn materialize_favorites(&mut self) -> Vec<FavoriteRecord> {
+        if let Some(records) = self.favorite_records.take() {
+            return records;
+        }
+        let doc_ids: Vec<String> = self
+            .docs
+            .iter()
+            .filter(|doc| doc.is_favorite && !doc.trashed)
+            .map(|doc| doc.id.clone())
+            .collect();
+        let keys = blocksuite_playground_doc::fractional_index::generate_n_keys_between(
+            None,
+            None,
+            doc_ids.len(),
+        )
+        .unwrap_or_default();
+        doc_ids
+            .into_iter()
+            .zip(keys)
+            .map(|(id, index)| FavoriteRecord {
+                target: FavoriteRef::new(FavoriteKind::Doc, id),
+                index,
+            })
+            .collect()
     }
 
     pub(crate) fn set_navigation_targets(&mut self, targets: NavigationTargets) {

@@ -4421,3 +4421,336 @@ fn journals_week_strip_pointer_drag_switches_week_without_selecting_day() {
         "2026-12-04"
     );
 }
+
+#[test]
+fn explorer_collection_and_tag_favorite_buttons_toggle_without_navigating_and_sync_a11y() {
+    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let render_frame = || {
+        t.app
+            .update(|cx| {
+                t.window_handle
+                    .update(cx, |_, window, _| window.render_to_image().unwrap())
+            })
+            .unwrap()
+    };
+    let count_pixels =
+        |img: &ui::RgbaImage, bx: f32, by: f32, bw: f32, bh: f32, bg_sample: (u32, u32)| {
+            let bg = img.get_pixel(bg_sample.0, bg_sample.1).0;
+            let x0 = bx.round().max(0.0) as u32;
+            let y0 = by.round().max(0.0) as u32;
+            let x1 = (bx + bw).round().min(img.width() as f32) as u32;
+            let y1 = (by + bh).round().min(img.height() as f32) as u32;
+            let mut ink = 0usize;
+            let mut blue_accent = 0usize;
+            let mut red_dot = 0usize;
+            for py in y0..y1 {
+                for px in x0..x1 {
+                    let p = img.get_pixel(px, py).0;
+                    let diff = [0, 1, 2]
+                        .into_iter()
+                        .map(|c| p[c].abs_diff(bg[c]))
+                        .max()
+                        .unwrap_or(0);
+                    if diff >= 20 {
+                        ink += 1;
+                    }
+                    if p[2] > p[0].saturating_add(40) && p[2] > p[1].saturating_add(15) {
+                        blue_accent += 1;
+                    }
+                    if p[0] > p[1].saturating_add(40) && p[0] > p[2].saturating_add(40) {
+                        red_dot += 1;
+                    }
+                }
+            }
+            (ink, blue_accent, red_dot)
+        };
+
+    t.click_id("mobile.tab.explorer");
+    t.click_id("mobile.explorer.tab.collections");
+
+    let star_col_core = format!(
+        "mobile.explorer.star.collection.{}",
+        affine_mobile::encode_scoped_doc_target("ws-mobile-rust", "col-core")
+    );
+    let star_col_core = star_col_core.as_str();
+    let (row_bounds, star_bounds, star_selected, star_name) = t
+        .app
+        .update(|cx| {
+            t.window_handle.update(cx, |v, window, _| {
+                let tree = v.published_a11y_tree();
+                let node = &tree.nodes[star_col_core];
+                let row_bounds =
+                    window.frame_snapshot().elements["mobile.explorer.collection.col-core"].bounds;
+                (
+                    row_bounds,
+                    node.bounds,
+                    node.state.selected,
+                    node.name.clone(),
+                )
+            })
+        })
+        .unwrap();
+    let img_before = render_frame();
+    let (prefix_ink, _, _) = count_pixels(
+        &img_before,
+        row_bounds.x + 13.0,
+        row_bounds.y + 9.0,
+        26.0,
+        26.0,
+        ((row_bounds.x + 6.0) as u32, (row_bounds.y + 20.0) as u32),
+    );
+    let (star_ink_before, star_blue_before, _) = count_pixels(
+        &img_before,
+        star_bounds.x + 6.0,
+        star_bounds.y + 6.0,
+        star_bounds.width - 12.0,
+        star_bounds.height - 12.0,
+        ((row_bounds.x + 6.0) as u32, (row_bounds.y + 20.0) as u32),
+    );
+    assert!(star_bounds.width >= 36.0 && star_bounds.height >= 36.0);
+    assert!(!star_selected);
+    assert_eq!(star_name, MobileLocale::En.strings().add_to_favorites);
+    assert!(
+        prefix_ink >= 35,
+        "expected 24px ViewLayersIcon pixels on collection row; ink={prefix_ink}"
+    );
+    assert!(
+        star_ink_before >= 25 && star_blue_before < 5,
+        "expected unstarred neutral FavoriteIcon pixels; ink={star_ink_before}, blue={star_blue_before}"
+    );
+
+    t.click_id(star_col_core);
+    let (current_target, star_selected_after, star_name_after) = t.read(|v, _| {
+        let target = v
+            .state
+            .active_workspace()
+            .history
+            .current()
+            .map(|e| e.target.clone());
+        let node = &v.published_a11y_tree().nodes[star_col_core];
+        (target, node.state.selected, node.name.clone())
+    });
+    let img_after = render_frame();
+    let (_, star_blue_after, _) = count_pixels(
+        &img_after,
+        star_bounds.x + 6.0,
+        star_bounds.y + 6.0,
+        star_bounds.width - 12.0,
+        star_bounds.height - 12.0,
+        ((row_bounds.x + 6.0) as u32, (row_bounds.y + 20.0) as u32),
+    );
+    assert_eq!(
+        current_target,
+        Some(NavTarget::Collection(String::new())),
+        "clicking collection favorite button must stop propagation and stay on Collections list"
+    );
+    assert!(star_selected_after);
+    assert_eq!(
+        star_name_after,
+        MobileLocale::En.strings().remove_from_favorites
+    );
+    assert!(
+        star_blue_after >= 40,
+        "expected accented FavoritedIcon pixels; blue={star_blue_after}"
+    );
+
+    let star_col_sync = format!(
+        "mobile.explorer.star.collection.{}",
+        affine_mobile::encode_scoped_doc_target("ws-mobile-rust", "col-sync")
+    );
+    let a11y_ok = t
+        .app
+        .update(|cx| {
+            t.window_handle.update(cx, |v, _, cx| {
+                v.perform_a11y_action(&star_col_sync, MobileA11yAction::Activate, cx)
+            })
+        })
+        .unwrap();
+    assert!(a11y_ok);
+    t.headless_win.request_frame();
+
+    t.click_id("mobile.explorer.tab.tags");
+    let star_tag_rust = format!(
+        "mobile.explorer.star.tag.{}",
+        affine_mobile::encode_scoped_doc_target("ws-mobile-rust", "rust")
+    );
+    let star_tag_rust = star_tag_rust.as_str();
+    let (tag_row_bounds, tag_star_bounds) = t
+        .app
+        .update(|cx| {
+            t.window_handle.update(cx, |v, window, _| {
+                (
+                    window.frame_snapshot().elements["mobile.explorer.tag.rust"].bounds,
+                    v.published_a11y_tree().nodes[star_tag_rust].bounds,
+                )
+            })
+        })
+        .unwrap();
+    let tag_img_before = render_frame();
+    let (_, _, tag_red_dot) = count_pixels(
+        &tag_img_before,
+        tag_row_bounds.x + 13.0,
+        tag_row_bounds.y + 9.0,
+        26.0,
+        26.0,
+        (
+            (tag_row_bounds.x + 6.0) as u32,
+            (tag_row_bounds.y + 20.0) as u32,
+        ),
+    );
+    assert!(
+        tag_red_dot >= 40,
+        "expected 12px colored tag dot pixels on tag row; red={tag_red_dot}"
+    );
+
+    t.click_id(star_tag_rust);
+    assert_eq!(
+        t.read(|v, _| {
+            (
+                v.state
+                    .active_workspace()
+                    .history
+                    .current()
+                    .map(|e| e.target.clone()),
+                v.published_a11y_tree().nodes[star_tag_rust].state.selected,
+            )
+        }),
+        (Some(NavTarget::Tag(String::new())), true)
+    );
+    let tag_img_after = render_frame();
+    let (_, tag_star_blue_after, _) = count_pixels(
+        &tag_img_after,
+        tag_star_bounds.x + 6.0,
+        tag_star_bounds.y + 6.0,
+        tag_star_bounds.width - 12.0,
+        tag_star_bounds.height - 12.0,
+        (
+            (tag_row_bounds.x + 6.0) as u32,
+            (tag_row_bounds.y + 20.0) as u32,
+        ),
+    );
+    assert!(
+        tag_star_blue_after >= 40,
+        "expected accented FavoritedIcon pixels on tag row; blue={tag_star_blue_after}"
+    );
+
+    t.click_id("mobile.tab.home");
+    let (has_fav_col, has_fav_tag) = t.read(|v, _| {
+        let nodes = &v.published_a11y_tree().nodes;
+        (
+            nodes.contains_key("mobile.home.fav.collection:col-core"),
+            nodes.contains_key("mobile.home.fav.tag:rust"),
+        )
+    });
+    assert!(has_fav_col && has_fav_tag);
+
+    t.click_id("mobile.tab.explorer");
+    t.click_id("mobile.explorer.tab.tags");
+    t.click_id(star_tag_rust);
+    assert!(!t.read(|v, _| v.published_a11y_tree().nodes[star_tag_rust].state.selected));
+    let tag_img_unstarred = render_frame();
+    let (_, tag_star_blue_unstarred, _) = count_pixels(
+        &tag_img_unstarred,
+        tag_star_bounds.x + 6.0,
+        tag_star_bounds.y + 6.0,
+        tag_star_bounds.width - 12.0,
+        tag_star_bounds.height - 12.0,
+        (
+            (tag_row_bounds.x + 6.0) as u32,
+            (tag_row_bounds.y + 20.0) as u32,
+        ),
+    );
+    assert!(
+        tag_star_blue_unstarred < 5,
+        "expected unstarred tag FavoriteIcon pixels after toggle off; blue={tag_star_blue_unstarred}"
+    );
+}
+
+#[test]
+fn explorer_scoped_star_activation_ignores_stale_node_from_other_workspace() {
+    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-09");
+    let ws_b = &mut state.workspace_store[1];
+    assert_eq!(ws_b.scope.workspace_id, "ws-personal");
+    ws_b.tags.push(("rust".into(), "Rust".into()));
+    ws_b.tag_colors
+        .insert("rust".into(), "var(--affine-palette-line-red)".into());
+
+    let t = TestApp::launch_with_state(390, 844, state);
+    t.click_id("mobile.tab.explorer");
+    t.click_id("mobile.explorer.tab.tags");
+
+    let star_a = format!(
+        "mobile.explorer.star.tag.{}",
+        affine_mobile::encode_scoped_doc_target("ws-mobile-rust", "rust")
+    );
+    let star_b = format!(
+        "mobile.explorer.star.tag.{}",
+        affine_mobile::encode_scoped_doc_target("ws-personal", "rust")
+    );
+    assert_ne!(star_a, star_b);
+    assert!(
+        t.read(|v, _| v.published_a11y_tree().nodes.contains_key(&star_a)),
+        "expected workspace A scoped star node `{star_a}`"
+    );
+
+    t.click_id("mobile.tab.home");
+    t.click_id("mobile.home.workspace_btn");
+    t.click_id("mobile.sheet.ws.ws-personal");
+    t.click_id("mobile.tab.explorer");
+    t.click_id("mobile.explorer.tab.tags");
+    assert!(
+        t.read(|v, _| {
+            let nodes = &v.published_a11y_tree().nodes;
+            nodes.contains_key(&star_b) && !nodes.contains_key(&star_a)
+        }),
+        "expected workspace B scoped star node `{star_b}` without workspace A's node"
+    );
+
+    let (stale_view_ok, stale_dispatch_ok) = t
+        .app
+        .update(|cx| {
+            t.window_handle.update(cx, |v, _, cx| {
+                let view_ok = v.perform_a11y_action(&star_a, MobileA11yAction::Activate, cx);
+                let dispatch_ok = affine_mobile::perform_a11y_action(
+                    &mut v.state,
+                    &star_a,
+                    MobileA11yAction::Activate,
+                    0.0,
+                );
+                (view_ok, dispatch_ok)
+            })
+        })
+        .unwrap();
+    assert!(!stale_view_ok);
+    assert!(!stale_dispatch_ok);
+    t.headless_win.request_frame();
+    assert!(
+        !t.read(|v, _| v.published_a11y_tree().nodes[&star_b].state.selected),
+        "stale workspace A activation must not toggle workspace B"
+    );
+
+    let active_b_ok = t
+        .app
+        .update(|cx| {
+            t.window_handle.update(cx, |v, _, cx| {
+                v.perform_a11y_action(&star_b, MobileA11yAction::Activate, cx)
+            })
+        })
+        .unwrap();
+    assert!(active_b_ok);
+    t.headless_win.request_frame();
+    assert!(
+        t.read(|v, _| v.published_a11y_tree().nodes[&star_b].state.selected),
+        "workspace B activation must star workspace B's tag"
+    );
+
+    t.click_id("mobile.tab.home");
+    t.click_id("mobile.home.workspace_btn");
+    t.click_id("mobile.sheet.ws.ws-mobile-rust");
+    t.click_id("mobile.tab.explorer");
+    t.click_id("mobile.explorer.tab.tags");
+    assert!(
+        !t.read(|v, _| v.published_a11y_tree().nodes[&star_a].state.selected),
+        "workspace A tag must remain unstarred after stale activation while B was active"
+    );
+}

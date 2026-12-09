@@ -7,7 +7,10 @@ use affine_client::{
 };
 
 use crate::{
-    state::{CommentComposer, CommentFilter, CommentRef, MobileAppState, MobileSheet},
+    state::{
+        CommentComposer, CommentFilter, CommentRef, MobileAppState, MobileSheet,
+        NotificationEmptyStatus,
+    },
     strings::MobileStrings,
 };
 
@@ -144,13 +147,11 @@ pub(super) fn append_discussion_sheet_a11y_nodes(
                 cols.push(rows);
                 return disabled;
             }
-            if let Some(status) = inbox.empty_status()
-                && !inbox.available()
-            {
+            if !inbox.available() {
                 intro_nodes.push((
                     format!("{ROOT}.status"),
                     AccessibilityRole::Status,
-                    status.label(strings).into(),
+                    NotificationEmptyStatus::Unavailable.label(strings).into(),
                     36.0,
                 ));
                 return disabled;

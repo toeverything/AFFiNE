@@ -8,7 +8,7 @@ use ui::{
 use ui_kit::LogicalStyled;
 use ui_tokens::icons;
 
-use crate::{a11y::derive_explorer_doc_origin, strings::MobileStrings};
+use crate::{a11y::derive_explorer_doc_origin, home_model::HomeDocIcon, strings::MobileStrings};
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe, row_dir,
@@ -67,6 +67,7 @@ pub(super) fn explorer_doc_row(
     row_id: SharedString,
     doc_id: SharedString,
     doc_title: SharedString,
+    doc_icon: HomeDocIcon,
     row_h: f32,
     top_border: bool,
     publish_visible: bool,
@@ -74,12 +75,18 @@ pub(super) fn explorer_doc_row(
     cx: &mut Context<MobileShellView>,
 ) -> impl IntoElement {
     let (palette, dir) = (env.palette, env.dir);
+    let icon = match doc_icon {
+        HomeDocIcon::Page => icons::PAGE,
+        HomeDocIcon::Edgeless => icons::EDGELESS,
+        HomeDocIcon::Today => icons::TODAY,
+    };
     let mut row = row_dir(dir)
         .id(row_id.clone())
         .relative()
         .w_full()
         .h(px(row_h))
         .flex_shrink(0.0)
+        .gap(px(10.0))
         .ps(px(14.0), dir)
         .pe(px(14.0), dir)
         .overflow_hidden()
@@ -89,13 +96,21 @@ pub(super) fn explorer_doc_row(
             cx.notify();
         }))
         .child(
+            svg()
+                .data(icon.svg.as_bytes())
+                .w(px(16.0))
+                .h(px(16.0))
+                .flex_shrink(0.0)
+                .text_color(palette.icon_primary),
+        )
+        .child(
             div()
                 .flex_1()
                 .min_w(px(0.0))
+                .truncate()
                 .text_size(px(14.0))
                 .text_color(palette.text_primary)
                 .align_start_for(dir)
-                .overflow_hidden()
                 .child(doc_title),
         );
     if publish_visible {
@@ -208,6 +223,135 @@ pub(super) fn drilldown_header(
         bar = bar.child(new_doc_button(fid, env, cx));
     }
     bar
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use affine_client::{DirectKind, NavTarget, Origin};
+    use ui::{Application, HeadlessPlatform, audit_frame_snapshot, prelude::*};
+    use ui_tokens::ThemeMode;
+
+    use crate::{
+        MobileLocale, MobileTab, register_mobile_fonts, seed_showcase_state, state::DocMode,
+        views::MobileShellView,
+    };
+
+    #[test]
+    fn explorer_drilldown_doc_rows_render_doc_type_icons_across_views() {
+        for (target, expected_docs, extra_trash) in [
+            (
+                NavTarget::Collection("col-core".into()),
+                vec!["doc-arch", "doc-sync", "doc-journal"],
+                false,
+            ),
+            (
+                NavTarget::Tag("rust".into()),
+                vec!["doc-arch", "doc-sync"],
+                false,
+            ),
+            (
+                NavTarget::Folder("f-mobile".into()),
+                vec!["doc-arch", "doc-sync"],
+                false,
+            ),
+            (NavTarget::Trash, vec!["doc-arch"], true),
+        ] {
+            let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-09");
+            {
+                let ws = state.active_workspace_mut();
+                ws.doc_mut("doc-sync").unwrap().primary_mode = DocMode::Edgeless;
+                ws.doc_mut("doc-sync").unwrap().tags.push("rust".into());
+                ws.collections[0].doc_ids.push("doc-sync".into());
+                ws.collections[0].doc_ids.push("doc-journal".into());
+                if extra_trash {
+                    ws.doc_mut("doc-arch").unwrap().trashed = true;
+                }
+            }
+            state.switch_tab(MobileTab::Explorer, 0.0);
+            state.navigate_target(target.clone(), Origin::Direct(DirectKind::AllDocs));
+
+            let platform = HeadlessPlatform::new(390, 844, 1.0);
+            let window_slot = Rc::new(RefCell::new(None));
+            let slot = window_slot.clone();
+            let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {
+                register_mobile_fonts(cx).unwrap();
+                let wh = cx
+                    .open_window(ui::WindowOptions::default(), |_, cx| {
+                        cx.new(|cx| MobileShellView::new(state, cx))
+                    })
+                    .unwrap();
+                *slot.borrow_mut() = Some(wh);
+            });
+            let win = window_slot.borrow_mut().take().unwrap();
+            platform.windows()[0].request_frame();
+            platform.run_until_parked();
+
+            let (snap, img) = app.update(|cx| {
+                win.update(cx, |_, window, _| {
+                    (
+                        window.frame_snapshot().clone(),
+                        window.render_to_image().unwrap(),
+                    )
+                })
+                .unwrap()
+            });
+            let violations = audit_frame_snapshot(&snap);
+            assert!(
+                violations.is_empty(),
+                "frame violations for {target:?}: {violations:?}"
+            );
+            let mut doc_masks = Vec::new();
+            for doc_id in expected_docs {
+                let row_id = format!("mobile.explorer.doc.14:ws-mobile-rust{doc_id}");
+                let row = snap
+                    .elements
+                    .get(&row_id)
+                    .unwrap_or_else(|| panic!("missing row `{row_id}` in {target:?}"));
+                let bg = img
+                    .get_pixel((row.bounds.x + 6.0) as u32, (row.bounds.y + 20.0) as u32)
+                    .0;
+                let x0 = (row.bounds.x + 13.0).round() as u32;
+                let y0 = (row.bounds.y + 13.0).round() as u32;
+                let mut mask = Vec::new();
+                for dy in 0..20_u32 {
+                    for dx in 0..18_u32 {
+                        let px = img.get_pixel(x0 + dx, y0 + dy).0;
+                        let diff = [0, 1, 2]
+                            .into_iter()
+                            .map(|c| px[c].abs_diff(bg[c]))
+                            .max()
+                            .unwrap_or(0);
+                        if diff >= 20 {
+                            mask.push((dx, dy));
+                        }
+                    }
+                }
+                assert!(
+                    mask.len() >= 20,
+                    "expected 16x16 doc type icon pixels inside `{row_id}` ({:?}) for {target:?}; ink_pixels={}",
+                    row.bounds,
+                    mask.len()
+                );
+                doc_masks.push(mask);
+            }
+            if doc_masks.len() == 3 {
+                assert_ne!(
+                    doc_masks[0], doc_masks[1],
+                    "Page and Edgeless doc icons should render distinct bitmaps"
+                );
+                assert_ne!(
+                    doc_masks[0], doc_masks[2],
+                    "Page and Today doc icons should render distinct bitmaps"
+                );
+                assert_ne!(
+                    doc_masks[1], doc_masks[2],
+                    "Edgeless and Today doc icons should render distinct bitmaps"
+                );
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

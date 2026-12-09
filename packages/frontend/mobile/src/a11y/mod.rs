@@ -13,11 +13,11 @@ mod sheet;
 mod sheet_actions;
 mod sheet_doc_info;
 
-pub(crate) use actions::perform_a11y_action_with_layout;
 pub use actions::{
     InMemoryPlatformAccessibility, MobileA11yAction, apply_measured_bounds,
     derive_explorer_doc_origin, perform_a11y_action, perform_a11y_action_with_viewport,
 };
+pub(crate) use actions::{parse_explorer_star_id, perform_a11y_action_with_layout};
 pub use probe::{A11yBoundsMap, a11y_bounds_probe, a11y_bounds_probe_border};
 pub(crate) use probe::{a11y_bounds_probe_clipped, a11y_bounds_probe_clipped_border};
 

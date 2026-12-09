@@ -653,3 +653,270 @@ fn remote_favorite_table_updates_refresh_mobile_projection() {
         assert_eq!(state.doc_by_id(id).unwrap().is_favorite, expected);
     }
 }
+
+#[tokio::test]
+async fn explorer_collection_and_tag_favorites_persist_in_userdata_table_across_reopen() {
+    use affine_client::{DirectKind, NavTarget, Origin, sqlite_session::SqliteWorkspaceStore};
+    use affine_mobile::{MobileA11yAction, MobileTab};
+    use affine_store::workspace_db::{
+        FavoriteKind, FavoriteRef, NavigationEdit, WorkspaceCollection, WorkspaceTag,
+    };
+
+    const WS_ID: &str = "ws-mobile-rust";
+
+    let base_dir = std::env::temp_dir().join(format!(
+        "affine-mobile-explorer-favorites-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base_dir);
+
+    let store = SqliteWorkspaceStore::open(&base_dir, "workspace", "local", WS_ID)
+        .await
+        .expect("open sqlite store");
+    let session = store
+        .load_workspace_session(
+            affine_store::LOCAL_USER_ID,
+            9831,
+            HostKind::Native,
+            "local",
+            "https://app.affine.pro",
+            1_000,
+        )
+        .await
+        .expect("load session");
+    let mut bridge = MobileWorkspaceBridge::new(session);
+    bridge
+        .session_mut()
+        .edit_workspace_navigation(
+            &NavigationEdit::CreateCollection(WorkspaceCollection {
+                id: "col-notes".into(),
+                name: "Field Notes".into(),
+                allow_list: Vec::new(),
+                filters: Vec::new(),
+            }),
+            1_010,
+        )
+        .expect("create collection");
+    bridge
+        .session_mut()
+        .edit_workspace_navigation(
+            &NavigationEdit::CreateTag(WorkspaceTag {
+                id: "tag-urgent".into(),
+                name: "Urgent".into(),
+                color: "var(--affine-palette-line-red)".into(),
+            }),
+            1_020,
+        )
+        .expect("create tag");
+
+    let launch_with_bridge = |bridge: MobileWorkspaceBridge| {
+        let state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-09");
+        let platform = HeadlessPlatform::new(390, 844, 1.0);
+        let handle: std::rc::Rc<std::cell::RefCell<Option<WindowHandle<MobileShellView>>>> =
+            Default::default();
+        let handle_out = handle.clone();
+        let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {
+            register_mobile_fonts(cx).expect("register mobile fonts");
+            let win = cx
+                .open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(390.0), px(844.0)),
+                        ))),
+                        ..WindowOptions::default()
+                    },
+                    |_, cx| cx.new(|cx| MobileShellView::with_workspace_bridge(state, bridge, cx)),
+                )
+                .expect("open mobile window");
+            *handle_out.borrow_mut() = Some(win);
+        });
+        let window = handle.borrow_mut().take().expect("window");
+        let headless = platform.windows().into_iter().next().expect("headless");
+        (platform, app, window, headless)
+    };
+
+    let (platform, app, window, headless) = launch_with_bridge(bridge);
+    app.update(|cx| {
+        window.update(cx, |v, _, cx| {
+            v.state.switch_tab(MobileTab::Explorer, 0.0);
+            v.state.navigate_target(
+                NavTarget::Collection(String::new()),
+                Origin::Direct(DirectKind::AllDocs),
+            );
+            cx.notify();
+        })
+    })
+    .unwrap();
+    platform.run_until_parked();
+    headless.request_frame();
+
+    let col_star_id = format!(
+        "mobile.explorer.star.collection.{}",
+        affine_mobile::encode_scoped_doc_target(WS_ID, "col-notes")
+    );
+    let tag_star_id = format!(
+        "mobile.explorer.star.tag.{}",
+        affine_mobile::encode_scoped_doc_target(WS_ID, "tag-urgent")
+    );
+
+    let col_star_pt = app
+        .update(|cx| {
+            window.update(cx, |_, win, _| {
+                let b = win.frame_snapshot().elements[col_star_id.as_str()].bounds;
+                point(px(b.x + b.width * 0.5), px(b.y + b.height * 0.5))
+            })
+        })
+        .unwrap();
+    headless.simulate_click(col_star_pt);
+    platform.run_until_parked();
+    headless.request_frame();
+
+    app.update(|cx| {
+        window.update(cx, |v, _, cx| {
+            v.state.navigate_target(
+                NavTarget::Tag(String::new()),
+                Origin::Direct(DirectKind::AllDocs),
+            );
+            cx.notify();
+        })
+    })
+    .unwrap();
+    platform.run_until_parked();
+    headless.request_frame();
+
+    let tag_ok = app
+        .update(|cx| {
+            window.update(cx, |v, _, cx| {
+                v.perform_a11y_action(&tag_star_id, MobileA11yAction::Activate, cx)
+            })
+        })
+        .unwrap();
+    assert!(tag_ok);
+    platform.run_until_parked();
+    headless.request_frame();
+
+    let (mut bridge, state) = app
+        .update(|cx| {
+            window.update(cx, |v, _, _| {
+                let bridge = v
+                    .take_workspace_bridge(2_000)
+                    .expect("bridge")
+                    .expect("detach");
+                let state = std::mem::replace(
+                    &mut v.state,
+                    seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-09"),
+                );
+                (bridge, state)
+            })
+        })
+        .unwrap();
+    bridge
+        .flush_session_mutations(&state, &store, 2_010)
+        .await
+        .expect("flush favorites");
+    store.checkpoint().await.expect("checkpoint");
+    store.close().await;
+
+    // Cold reopen: both Collection and Tag favorites reload from `userdata$<uid>$favorite`.
+    let store2 = SqliteWorkspaceStore::open(&base_dir, "workspace", "local", WS_ID)
+        .await
+        .expect("reopen sqlite store");
+    let session2 = store2
+        .load_workspace_session(
+            affine_store::LOCAL_USER_ID,
+            9832,
+            HostKind::Native,
+            "local",
+            "https://app.affine.pro",
+            3_000,
+        )
+        .await
+        .expect("reload session");
+    let favs2: Vec<FavoriteRef> = session2.favorites().into_iter().map(|r| r.target).collect();
+    assert!(favs2.contains(&FavoriteRef::new(FavoriteKind::Collection, "col-notes")));
+    assert!(favs2.contains(&FavoriteRef::new(FavoriteKind::Tag, "tag-urgent")));
+
+    let (platform2, app2, window2, headless2) =
+        launch_with_bridge(MobileWorkspaceBridge::new(session2));
+    app2.update(|cx| {
+        window2.update(cx, |v, _, cx| {
+            v.state.switch_tab(MobileTab::Explorer, 0.0);
+            v.state.navigate_target(
+                NavTarget::Collection(String::new()),
+                Origin::Direct(DirectKind::AllDocs),
+            );
+            cx.notify();
+        })
+    })
+    .unwrap();
+    platform2.run_until_parked();
+    headless2.request_frame();
+
+    let col_selected_reopened = app2
+        .update(|cx| {
+            window2.update(cx, |v, _, _| {
+                v.published_a11y_tree().nodes[&col_star_id].state.selected
+            })
+        })
+        .unwrap();
+    assert!(
+        col_selected_reopened,
+        "collection favorite must remain starred after SQLite reopen"
+    );
+
+    // Toggle collection favorite off via UI click and verify removal persists across a third open.
+    let col_unstar_pt = app2
+        .update(|cx| {
+            window2.update(cx, |_, win, _| {
+                let b = win.frame_snapshot().elements[col_star_id.as_str()].bounds;
+                point(px(b.x + b.width * 0.5), px(b.y + b.height * 0.5))
+            })
+        })
+        .unwrap();
+    headless2.simulate_click(col_unstar_pt);
+    platform2.run_until_parked();
+    headless2.request_frame();
+
+    let (mut bridge2, state2) = app2
+        .update(|cx| {
+            window2.update(cx, |v, _, _| {
+                let bridge = v
+                    .take_workspace_bridge(4_000)
+                    .expect("bridge2")
+                    .expect("detach2");
+                let state = std::mem::replace(
+                    &mut v.state,
+                    seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-09"),
+                );
+                (bridge, state)
+            })
+        })
+        .unwrap();
+    bridge2
+        .flush_session_mutations(&state2, &store2, 4_010)
+        .await
+        .expect("flush unfavorite");
+    store2.checkpoint().await.expect("checkpoint2");
+    store2.close().await;
+
+    let store3 = SqliteWorkspaceStore::open(&base_dir, "workspace", "local", WS_ID)
+        .await
+        .expect("third open");
+    let session3 = store3
+        .load_workspace_session(
+            affine_store::LOCAL_USER_ID,
+            9833,
+            HostKind::Native,
+            "local",
+            "https://app.affine.pro",
+            5_000,
+        )
+        .await
+        .expect("reload session3");
+    let favs3: Vec<FavoriteRef> = session3.favorites().into_iter().map(|r| r.target).collect();
+    assert!(!favs3.contains(&FavoriteRef::new(FavoriteKind::Collection, "col-notes")));
+    assert!(favs3.contains(&FavoriteRef::new(FavoriteKind::Tag, "tag-urgent")));
+    store3.close().await;
+    let _ = std::fs::remove_dir_all(&base_dir);
+}

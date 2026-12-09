@@ -253,23 +253,40 @@ impl MobileShellView {
         self.state.open_or_create_journal_for_date(date, now_ms)
     }
 
-    /// Single authoritative UI entry point for toggling a document's favorite state.
-    pub fn toggle_favorite_action(&mut self, ws_id: &str, doc_id: &str, now_ms: f64) -> bool {
-        if !self.state.can_write_doc(ws_id, doc_id) {
+    /// Single authoritative UI entry point for toggling a document, collection, or tag favorite.
+    pub fn toggle_favorite_target_action(
+        &mut self,
+        ws_id: &str,
+        target: &affine_store::workspace_db::FavoriteRef,
+        now_ms: f64,
+    ) -> bool {
+        if !self.state.can_favorite_target(ws_id, target) {
             return false;
         }
         let done = if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
             bridge
-                .toggle_favorite(&mut self.state, ws_id, doc_id, now_ms.max(1.0) as i64)
+                .toggle_favorite_target(&mut self.state, ws_id, target, now_ms.max(1.0) as i64)
                 .unwrap_or_default()
         } else {
-            self.state.toggle_favorite_scoped(ws_id, doc_id)
+            self.state.toggle_favorite_target_scoped(ws_id, target)
         };
         if done {
             self.play_haptic(3);
         }
         done
+    }
+
+    /// Single authoritative UI entry point for toggling a document's favorite state.
+    pub fn toggle_favorite_action(&mut self, ws_id: &str, doc_id: &str, now_ms: f64) -> bool {
+        self.toggle_favorite_target_action(
+            ws_id,
+            &affine_store::workspace_db::FavoriteRef::new(
+                affine_store::workspace_db::FavoriteKind::Doc,
+                doc_id,
+            ),
+            now_ms,
+        )
     }
 
     /// Single authoritative UI entry point for creating a folder.

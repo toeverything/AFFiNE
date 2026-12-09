@@ -3,7 +3,7 @@
 //! `Comments` sheet with a reply in the field and the confirmation of a delete.
 
 use affine_client::{
-    DirectKind, Origin,
+    DirectKind, NavTarget, Origin,
     remote::{
         Comment, CommentAuthor, CommentDocMode, CommentDraftTarget, CommentEntry, Notification,
         NotificationDocMode, NotificationKind, NotificationLevel, NotificationTarget, Page, Reply,
@@ -14,6 +14,7 @@ use affine_mobile::{
     MobileShellView,
     state::{CommentComposer, DocMode, MobileSheet, MobileTab},
 };
+use affine_store::workspace_db::{FavoriteKind, FavoriteRef};
 use anyhow::{Context as _, Result};
 use ui::Context;
 
@@ -328,7 +329,62 @@ fn journals_tab(view: &mut MobileShellView, _: &mut Context<MobileShellView>) ->
     Ok(())
 }
 
-pub(super) const SHOTS: [(&str, ViewSetup); 12] = [
+fn explorer_collections_list(
+    view: &mut MobileShellView,
+    _: &mut Context<MobileShellView>,
+) -> Result<()> {
+    view.state.switch_tab(MobileTab::Explorer, 0.0);
+    view.state.navigate_target(
+        NavTarget::Collection(String::new()),
+        Origin::Direct(DirectKind::AllDocs),
+    );
+    let ws_id = view.state.active_workspace_id().to_string();
+    view.toggle_favorite_target_action(
+        &ws_id,
+        &FavoriteRef::new(FavoriteKind::Collection, "col-core"),
+        0.0,
+    );
+    Ok(())
+}
+
+fn explorer_tags_list(view: &mut MobileShellView, _: &mut Context<MobileShellView>) -> Result<()> {
+    {
+        let ws = view.state.active_workspace_mut();
+        ws.tags.push(("design".into(), "Design".into()));
+        ws.tag_colors
+            .insert("design".into(), "var(--affine-palette-line-green)".into());
+    }
+    view.state.switch_tab(MobileTab::Explorer, 0.0);
+    view.state.navigate_target(
+        NavTarget::Tag(String::new()),
+        Origin::Direct(DirectKind::AllDocs),
+    );
+    let ws_id = view.state.active_workspace_id().to_string();
+    view.toggle_favorite_target_action(&ws_id, &FavoriteRef::new(FavoriteKind::Tag, "rust"), 0.0);
+    Ok(())
+}
+
+fn explorer_collection_docs(
+    view: &mut MobileShellView,
+    _: &mut Context<MobileShellView>,
+) -> Result<()> {
+    {
+        let ws = view.state.active_workspace_mut();
+        if let Some(doc) = ws.doc_mut("doc-sync") {
+            doc.primary_mode = DocMode::Edgeless;
+        }
+        ws.collections[0].doc_ids.push("doc-sync".into());
+        ws.collections[0].doc_ids.push("doc-journal".into());
+    }
+    view.state.switch_tab(MobileTab::Explorer, 0.0);
+    view.state.navigate_target(
+        NavTarget::Collection("col-core".into()),
+        Origin::Direct(DirectKind::AllDocs),
+    );
+    Ok(())
+}
+
+pub(super) const SHOTS: [(&str, ViewSetup); 15] = [
     ("home-notification-badge", home_badge),
     ("home-navigation-tree", home_navigation_tree),
     ("settings-general-top", settings_general_top),
@@ -341,4 +397,7 @@ pub(super) const SHOTS: [(&str, ViewSetup); 12] = [
     ("comments-sheet-reply-delete", comments_sheet),
     ("search-grouped-results", search_grouped_results),
     ("journals-tab", journals_tab),
+    ("explorer-collections-list", explorer_collections_list),
+    ("explorer-tags-list", explorer_tags_list),
+    ("explorer-collection-docs", explorer_collection_docs),
 ];

@@ -9,6 +9,7 @@ use affine_client::{
     AccessibilityBounds, AccessibilityTree, DirectKind, FolderForestState, NavTarget, Origin,
     PlatformAccessibility,
 };
+use affine_store::workspace_db::{FavoriteKind, FavoriteRef};
 use ui::SharedString;
 
 use crate::state::{
@@ -99,6 +100,18 @@ pub fn apply_measured_bounds(
             node.bounds = *bounds;
         }
     }
+}
+
+/// Parse a workspace-scoped Explorer collection/tag favorite toggle node ID into `(ws_id, target)`.
+pub(crate) fn parse_explorer_star_id(node_id: &str) -> Option<(&str, FavoriteRef)> {
+    if let Some(rest) = node_id.strip_prefix("mobile.explorer.star.collection.") {
+        let (ws_id, id) = crate::decode_scoped_doc_target(rest)?;
+        return (!ws_id.is_empty() && !id.is_empty())
+            .then(|| (ws_id, FavoriteRef::new(FavoriteKind::Collection, id)));
+    }
+    let rest = node_id.strip_prefix("mobile.explorer.star.tag.")?;
+    let (ws_id, id) = crate::decode_scoped_doc_target(rest)?;
+    (!ws_id.is_empty() && !id.is_empty()).then(|| (ws_id, FavoriteRef::new(FavoriteKind::Tag, id)))
 }
 
 /// Derive the navigation [`Origin`] for opening `doc_id` from the current Explorer context.
@@ -616,6 +629,15 @@ pub(crate) fn perform_a11y_action_with_layout(
                 Origin::Direct(DirectKind::AllDocs),
             );
             true
+        }
+        _ if node_id.starts_with("mobile.explorer.star.") => {
+            let Some((ws_id, target)) = parse_explorer_star_id(node_id) else {
+                return false;
+            };
+            if ws_id != state.active_workspace_id() {
+                return false;
+            }
+            state.toggle_favorite_target_scoped(ws_id, &target)
         }
         _ if node_id.starts_with("mobile.explorer.collection.") => {
             let col_id = node_id["mobile.explorer.collection.".len()..].to_string();

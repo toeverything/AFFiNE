@@ -5,11 +5,12 @@ use std::collections::BTreeMap;
 use affine_client::{
     AccessibilityBounds, AccessibilityNode, AccessibilityRole, AccessibilityState, NavTarget,
 };
+use affine_store::workspace_db::{FavoriteKind, FavoriteRef};
 
 use crate::{
     explorer_model::{
         EXPLORER_CARD_GAP, EXPLORER_TAB_GAP, EXPLORER_TABS_H, ExplorerRow, LIST_ROW_H, LIST_TOP,
-        RootGeometry, current_target, explorer_model, row_window,
+        RootGeometry, RowAction, current_target, explorer_model, row_window,
     },
     state::MobileAppState,
 };
@@ -145,34 +146,30 @@ pub(super) fn insert_explorer_a11y_nodes(
     let row_x = content_left + 16.0;
     let row_w = (content_w - 32.0).max(44.0);
     let mut viewport_children = Vec::new();
-    let mut publish = |id: &str, name: &str, count: Option<usize>, top_in_content: f32, h: f32| {
-        let vis_top = top_in_content - clamped_scroll;
-        if vis_top < -1.0 || vis_top + h > avail_h + 1.0 {
-            return;
-        }
-        nodes.insert(
-            id.to_string(),
-            AccessibilityNode {
-                id: id.to_string(),
-                role: AccessibilityRole::Button,
-                name: name.to_string(),
-                value: count.map(|count| count.to_string()),
-                state: AccessibilityState::default(),
-                focused: false,
-                bounds: AccessibilityBounds {
-                    x: row_x,
-                    y: safe_top + header_h + vis_top,
-                    width: row_w,
-                    height: h,
-                },
-                children: Vec::new(),
-            },
-        );
-        viewport_children.push(id.to_string());
+    let row_bounds = |vis_top: f32, h: f32| AccessibilityBounds {
+        x: row_x,
+        y: safe_top + header_h + vis_top,
+        width: row_w,
+        height: h,
     };
     if model.is_root {
         let g = RootGeometry::new(effective_h, model.folders.len(), model.cards_height());
         let scroll = clamped_scroll;
+        let mut publish =
+            |id: &str, name: &str, count: Option<usize>, top_in_content: f32, h: f32| {
+                let vis_top = top_in_content - clamped_scroll;
+                if vis_top < -1.0 || vis_top + h > avail_h + 1.0 {
+                    return;
+                }
+                push_explorer_row(
+                    nodes,
+                    &mut viewport_children,
+                    id,
+                    name,
+                    count,
+                    row_bounds(vis_top, h),
+                );
+            };
         publish_window(
             &model.folders,
             g.row_h,
@@ -263,14 +260,84 @@ pub(super) fn insert_explorer_a11y_nodes(
             }
         }
     } else {
-        publish_window(
-            &model.rows,
+        let writable = !state.active_workspace_read_only();
+        let ws = state.active_workspace();
+        let ws_id = ws.scope.workspace_id.as_str();
+        let window = row_window(
+            model.rows.len(),
             LIST_ROW_H,
             LIST_TOP,
             clamped_scroll,
             avail_h,
-            &mut publish,
         );
+        for idx in window.visible_range {
+            let row = &model.rows[idx];
+            let top_in_content = LIST_TOP + (idx as f32) * LIST_ROW_H;
+            let vis_top = top_in_content - clamped_scroll;
+            if vis_top < -1.0 || vis_top + LIST_ROW_H > avail_h + 1.0 {
+                continue;
+            }
+            let nav_fav = match &row.action {
+                RowAction::Navigate(NavTarget::Collection(id)) if !id.is_empty() => Some((
+                    FavoriteRef::new(FavoriteKind::Collection, id.as_str()),
+                    format!(
+                        "mobile.explorer.star.collection.{}",
+                        crate::encode_scoped_doc_target(ws_id, id)
+                    ),
+                )),
+                RowAction::Navigate(NavTarget::Tag(id)) if !id.is_empty() => Some((
+                    FavoriteRef::new(FavoriteKind::Tag, id.as_str()),
+                    format!(
+                        "mobile.explorer.star.tag.{}",
+                        crate::encode_scoped_doc_target(ws_id, id)
+                    ),
+                )),
+                _ => None,
+            };
+            let count = nav_fav.as_ref().map(|_| row.count);
+            push_explorer_row(
+                nodes,
+                &mut viewport_children,
+                &row.id,
+                &row.label,
+                count,
+                row_bounds(vis_top, LIST_ROW_H),
+            );
+            if writable && let Some((fav_ref, star_id)) = nav_fav {
+                let is_favorite = ws.is_favorite_target(&fav_ref);
+                nodes.insert(
+                    star_id.clone(),
+                    AccessibilityNode {
+                        id: star_id.clone(),
+                        role: AccessibilityRole::Button,
+                        name: if is_favorite {
+                            strings.remove_from_favorites
+                        } else {
+                            strings.add_to_favorites
+                        }
+                        .to_string(),
+                        value: None,
+                        state: AccessibilityState {
+                            selected: is_favorite,
+                            ..AccessibilityState::default()
+                        },
+                        focused: false,
+                        bounds: AccessibilityBounds {
+                            x: if is_rtl {
+                                row_x + 6.0
+                            } else {
+                                row_x + row_w - 6.0 - 36.0
+                            },
+                            y: safe_top + header_h + vis_top + (LIST_ROW_H - 36.0) * 0.5,
+                            width: 36.0,
+                            height: 36.0,
+                        },
+                        children: Vec::new(),
+                    },
+                );
+                viewport_children.push(star_id);
+            }
+        }
     }
 
     let viewport_id = "mobile.explorer.scroll_viewport".to_string();
@@ -296,6 +363,30 @@ pub(super) fn insert_explorer_a11y_nodes(
 }
 
 /// Publish the rows of the window that the view mounts, in row order.
+fn push_explorer_row(
+    nodes: &mut BTreeMap<String, AccessibilityNode>,
+    viewport_children: &mut Vec<String>,
+    id: &str,
+    name: &str,
+    count: Option<usize>,
+    bounds: AccessibilityBounds,
+) {
+    nodes.insert(
+        id.to_string(),
+        AccessibilityNode {
+            id: id.to_string(),
+            role: AccessibilityRole::Button,
+            name: name.to_string(),
+            value: count.map(|count| count.to_string()),
+            state: AccessibilityState::default(),
+            focused: false,
+            bounds,
+            children: Vec::new(),
+        },
+    );
+    viewport_children.push(id.to_string());
+}
+
 fn publish_window(
     rows: &[ExplorerRow],
     row_h: f32,

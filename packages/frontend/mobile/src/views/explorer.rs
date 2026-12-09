@@ -5,6 +5,7 @@
 //! stand in for the rest so the content height and the pixels stay the same.
 
 use affine_client::{DirectKind, NavTarget, Origin};
+use affine_store::workspace_db::{FavoriteKind, FavoriteRef};
 use ui::{
     Context, Direction, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
     Styled, div, px, svg,
@@ -17,6 +18,7 @@ use crate::{
         ExplorerModel, ExplorerRow, LIST_ROW_H, LIST_TOP, RootGeometry, RowAction, explorer_model,
         fully_visible, row_window,
     },
+    home_model::HomeDocIcon,
     state::MobileAppState,
     strings::MobileStrings,
 };
@@ -81,7 +83,7 @@ pub(super) fn render_explorer(
     let inner = if model.is_root {
         render_root(state, &model, viewport_h, vp, env, &mut mounted, cx)
     } else {
-        render_drilldown(&model, &target, vp, env, &mut mounted, cx)
+        render_drilldown(state, &model, &target, vp, env, &mut mounted, cx)
     };
     state
         .active_workspace()
@@ -201,6 +203,7 @@ fn folder_row(
 }
 
 fn index_row(
+    state: &MobileAppState,
     row: &ExplorerRow,
     publish_visible: bool,
     top_border: bool,
@@ -211,6 +214,98 @@ fn index_row(
     let RowAction::Navigate(target) = &row.action else {
         return div().into_any_element();
     };
+    let ws_id = state.active_workspace_id().to_string();
+    let (leading, fav_target, star_id) = match target {
+        NavTarget::Collection(col_id) => (
+            Some(
+                svg()
+                    .data(icons::VIEW_LAYERS.svg.as_bytes())
+                    .w(px(24.0))
+                    .h(px(24.0))
+                    .flex_shrink(0.0)
+                    .text_color(palette.icon_primary)
+                    .into_any_element(),
+            ),
+            (!col_id.is_empty())
+                .then(|| FavoriteRef::new(FavoriteKind::Collection, col_id.as_str())),
+            (!col_id.is_empty()).then(|| {
+                let scoped = crate::encode_scoped_doc_target(&ws_id, col_id);
+                ui::SharedString::from(format!("mobile.explorer.star.collection.{scoped}"))
+            }),
+        ),
+        NavTarget::Tag(tag_id) => {
+            let dot_color = palette.tag_dot_color(
+                state
+                    .active_workspace()
+                    .tag_colors
+                    .get(tag_id.as_str())
+                    .map(String::as_str),
+            );
+            (
+                Some(
+                    div()
+                        .size(px(24.0))
+                        .flex_shrink(0.0)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(div().size(px(12.0)).rounded(px(6.0)).bg(dot_color))
+                        .into_any_element(),
+                ),
+                (!tag_id.is_empty()).then(|| FavoriteRef::new(FavoriteKind::Tag, tag_id.as_str())),
+                (!tag_id.is_empty()).then(|| {
+                    let scoped = crate::encode_scoped_doc_target(&ws_id, tag_id);
+                    ui::SharedString::from(format!("mobile.explorer.star.tag.{scoped}"))
+                }),
+            )
+        }
+        _ => (None, None, None),
+    };
+    let writable = !state.active_workspace_read_only();
+    let star_btn =
+        (writable)
+            .then(|| fav_target.zip(star_id))
+            .flatten()
+            .map(|(fav_ref, star_id)| {
+                let is_favorite = state.active_workspace().is_favorite_target(&fav_ref);
+                let star_icon = if is_favorite {
+                    icons::FAVORITED
+                } else {
+                    icons::FAVORITE
+                };
+                let ws_id = ws_id.clone();
+                let mut btn = div()
+                    .id(star_id.clone())
+                    .relative()
+                    .size(px(36.0))
+                    .flex_shrink(0.0)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let now = this.now_ms(cx);
+                        this.toggle_favorite_target_action(&ws_id, &fav_ref, now);
+                        cx.notify();
+                    }))
+                    .child(
+                        svg()
+                            .data(star_icon.svg.as_bytes())
+                            .size(px(20.0))
+                            .text_color(if is_favorite {
+                                palette.accent
+                            } else {
+                                palette.icon_primary
+                            }),
+                    );
+                if publish_visible {
+                    btn = btn
+                        .snapshot(ui::snap_id!("{star_id}"), Some("mobile.shell.root"))
+                        .child(a11y_bounds_probe(star_id, env.a11y_bounds.clone()));
+                }
+                btn
+            });
+    let trailing_pad = if star_btn.is_some() { 6.0 } else { 14.0 };
     let target = target.clone();
     let mut el = row_dir(dir)
         .id(row.element_id.clone())
@@ -218,22 +313,28 @@ fn index_row(
         .w_full()
         .h(px(LIST_ROW_H))
         .flex_shrink(0.0)
-        .justify_between()
+        .gap(px(8.0))
         .ps(px(14.0), dir)
-        .pe(px(14.0), dir)
+        .pe(px(trailing_pad), dir)
         .on_click(cx.listener(move |this, _, _, cx| {
             this.state
                 .navigate_target(target.clone(), Origin::Direct(DirectKind::AllDocs));
             cx.notify();
         }))
+        .children(leading)
         .child(
             div()
+                .flex_1()
+                .min_w(px(0.0))
+                .truncate()
                 .text_size(px(14.0))
                 .text_color(palette.text_primary)
+                .align_start_for(dir)
                 .child(row.label_shared.clone()),
         )
         .child(
             div()
+                .flex_shrink(0.0)
                 .px(px(8.0))
                 .py(px(2.0))
                 .rounded(px(8.0))
@@ -241,7 +342,8 @@ fn index_row(
                 .text_size(px(12.0))
                 .text_color(palette.text_secondary)
                 .child(row.count.to_string()),
-        );
+        )
+        .children(star_btn);
     if publish_visible {
         el = el
             .snapshot(ui::snap_id!("{}", row.id), Some("mobile.shell.root"))
@@ -257,6 +359,7 @@ fn index_row(
 }
 
 fn doc_row(
+    state: &MobileAppState,
     row: &ExplorerRow,
     row_h: f32,
     publish_visible: bool,
@@ -267,10 +370,14 @@ fn doc_row(
     let RowAction::Doc(doc_id) = &row.action else {
         return div().into_any_element();
     };
+    let doc_icon = state
+        .doc_by_id(doc_id.as_ref())
+        .map_or(HomeDocIcon::Page, HomeDocIcon::from_doc);
     explorer_doc_row(
         row.element_id.clone(),
         doc_id.clone(),
         row.label_shared.clone(),
+        doc_icon,
         row_h,
         top_border,
         publish_visible,
@@ -380,6 +487,7 @@ fn render_root(
 }
 
 fn render_drilldown(
+    state: &MobileAppState,
     model: &ExplorerModel,
     target: &NavTarget,
     vp: Viewport,
@@ -435,8 +543,8 @@ fn render_drilldown(
                 RowAction::Folder(_) => {
                     folder_row(row, LIST_ROW_H, 14.0, false, publish, idx > 0, env, cx)
                 }
-                RowAction::Doc(_) => doc_row(row, LIST_ROW_H, publish, idx > 0, env, cx),
-                RowAction::Navigate(_) => index_row(row, publish, idx > 0, env, cx),
+                RowAction::Doc(_) => doc_row(state, row, LIST_ROW_H, publish, idx > 0, env, cx),
+                RowAction::Navigate(_) => index_row(state, row, publish, idx > 0, env, cx),
             }
         },
     );

@@ -386,9 +386,9 @@ fn build_model(
                 .iter()
                 .map(|(id, name)| {
                     let row_id = format!("mobile.explorer.tag.{id}");
-                    let label = format!("#{name}");
+                    let label = name.clone();
                     let element_id = SharedString::from(row_id.as_str());
-                    let label_shared = SharedString::from(label.as_str());
+                    let label_shared = SharedString::from(name.as_str());
                     ExplorerRow {
                         id: row_id,
                         element_id,
@@ -419,7 +419,7 @@ fn build_model(
                 .tags
                 .iter()
                 .find(|(id, _)| id == tag_id)
-                .map_or_else(|| format!("#{tag_id}"), |(_, name)| format!("#{name}"));
+                .map_or_else(|| tag_id.clone(), |(_, name)| name.clone());
             let rows = doc_rows(&|d| !d.trashed && d.tags.contains(tag_id));
             drilldown(title, NavTarget::Tag(String::new()), strings.tags, rows)
         }

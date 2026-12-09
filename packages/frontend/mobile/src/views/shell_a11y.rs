@@ -13,7 +13,8 @@ use ui::{Context, IntoElement, Styled, Window, WindowInsets, canvas, px};
 use crate::{
     a11y::{
         InMemoryPlatformAccessibility, MobileA11yAction, SafeAreaMetrics,
-        build_accessibility_tree_with_layout, perform_a11y_action_with_layout,
+        build_accessibility_tree_with_layout, parse_explorer_star_id,
+        perform_a11y_action_with_layout,
     },
     state::{MobileAppState, MobileRoute, MobileSheet, SettingsOthersLink},
 };
@@ -151,6 +152,9 @@ impl MobileShellView {
                 let ws_id = self.state.active_workspace_id().to_string();
                 self.state.can_write_doc(&ws_id, doc_id)
                     && self.toggle_favorite_action(&ws_id, doc_id, now_ms)
+            } else if let Some((ws_id, target)) = parse_explorer_star_id(node_id) {
+                ws_id == self.state.active_workspace_id()
+                    && self.toggle_favorite_target_action(ws_id, &target, now_ms)
             } else {
                 return self.perform_other_a11y_action(node_id, action, now_ms, cx);
             };
