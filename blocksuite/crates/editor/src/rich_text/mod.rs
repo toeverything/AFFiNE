@@ -2,6 +2,7 @@
 mod bi_index;
 mod layout;
 mod paint;
+mod shaping;
 
 use std::ops::Range;
 

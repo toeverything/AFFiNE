@@ -1,16 +1,13 @@
 use std::ops::Range;
 
 use ui::{
-    Bounds, FontStyle, FontWeight, Pixels, Point, ShapedLine, Size, TextAlign, TextRun,
-    WindowTextSystem, point, px, size,
+    Bounds, FontStyle, Pixels, Point, ShapedLine, Size, TextAlign, WindowTextSystem, point, px,
+    size,
 };
-use unicode_bidi::BidiInfo;
 use unicode_linebreak::linebreaks;
 
-use super::{
-    CaretPosition, DecorationKind, InlineDecoration, PAGE_PREFIX, RichParagraph,
-    RichParagraphStyle, RichSpan, TextBiIndex, WrapAffinity, reference_trailing_inset, span_color,
-};
+use super::shaping::{GraphemeCell, ParagraphShaper, StyledFragment, visual_ranges};
+use super::{CaretPosition, InlineDecoration, RichParagraph, RichParagraphStyle, WrapAffinity};
 
 #[derive(Debug)]
 pub(super) struct Fragment {
@@ -32,35 +29,6 @@ pub struct LaidOutRichLine {
     pub(super) fragments: Vec<Fragment>,
 }
 
-/// Logical ends of a grapheme have decreasing x in an RTL run.
-#[derive(Debug)]
-struct GraphemeCell {
-    source: Range<u64>,
-    leading: Pixels,
-    trailing: Pixels,
-}
-
-fn visual_ranges(cells: &[GraphemeCell], source: Range<u64>) -> Vec<Range<Pixels>> {
-    let first = cells.partition_point(|cell| cell.source.end <= source.start);
-    let mut ranges: Vec<_> = cells[first..]
-        .iter()
-        .take_while(|c| c.source.start < source.end)
-        .map(|c| c.leading.min(c.trailing)..c.leading.max(c.trailing))
-        .collect();
-    ranges.sort_by_key(|r| r.start);
-    let mut merged = Vec::<Range<Pixels>>::new();
-    for range in ranges {
-        if let Some(last) = merged.last_mut()
-            && range.start <= last.end
-        {
-            last.end = last.end.max(range.end);
-        } else {
-            merged.push(range);
-        }
-    }
-    merged
-}
-
 impl LaidOutRichLine {
     fn x_for_offset(&self, offset: u64) -> Pixels {
         self.cells
@@ -79,8 +47,7 @@ impl LaidOutRichLine {
                 self.cells.last().map_or(self.x, |c| c.trailing),
             )))
             .min_by_key(|(_, pos)| (*pos - x).abs())
-            .unwrap()
-            .0
+            .map_or(self.source_utf16.end, |(offset, _)| offset)
     }
 }
 
@@ -100,478 +67,209 @@ fn line_break_cluster(s: &str) -> bool {
     )
 }
 
+enum ProbeResult<'a> {
+    Fits(Vec<StyledFragment<'a>>),
+    Overflow(Pixels, StyledFragment<'a>),
+}
+
 struct ParagraphLayout<'a> {
-    paragraph: &'a RichParagraph,
-    style: &'a RichParagraphStyle,
-    ts: &'a WindowTextSystem,
+    shaper: ParagraphShaper<'a>,
     limit: Pixels,
     line_height: Pixels,
     baseline: Pixels,
 }
 
-struct StyledFragment<'a> {
-    spans: &'a [RichSpan],
-    bytes: Range<usize>,
-    shaped: ShapedLine,
-    inset_start: Pixels,
-    inset_end: Pixels,
-    math: Option<(std::sync::Arc<ui::RenderImage>, Size<Pixels>, Pixels)>,
-    base_rtl: Option<bool>,
-}
-
-impl StyledFragment<'_> {
-    fn width(&self) -> Pixels {
-        let body = self
-            .math
-            .as_ref()
-            .map_or_else(|| self.shaped.width(), |(_, sz, _)| sz.width);
-        self.inset_start + body + self.inset_end
+impl<'a> ParagraphLayout<'a> {
+    fn probe(&self, start: usize, end: usize) -> ProbeResult<'a> {
+        let mut acc = Pixels::ZERO;
+        let mut frags = Vec::new();
+        for frag in self.shaper.fragments(start, end) {
+            let next_acc = acc + frag.width();
+            if !(next_acc <= self.limit) {
+                return ProbeResult::Overflow(acc, frag);
+            }
+            acc = next_acc;
+            frags.push(frag);
+        }
+        ProbeResult::Fits(frags)
     }
 
-    fn cells(&self, index: &TextBiIndex, left: Pixels, right: Pixels) -> Vec<GraphemeCell> {
-        let source = index.utf8_to_utf16(self.bytes.start)..index.utf8_to_utf16(self.bytes.end);
-        if self.spans[0].chip {
-            return vec![GraphemeCell {
-                source,
-                leading: left,
-                trailing: right,
-            }];
+    fn try_fit(&self, start: usize, end: usize) -> Option<Vec<StyledFragment<'a>>> {
+        match self.probe(start, end) {
+            ProbeResult::Fits(frags) => Some(frags),
+            ProbeResult::Overflow(..) => None,
         }
-        let origin = left + self.inset_start;
-        let bounds = index.graphemes();
-        let mut clusters: Vec<_> = self
-            .shaped
-            .runs
-            .iter()
-            .flat_map(|r| &r.glyphs)
-            .map(|g| {
-                let i = bounds.partition_point(|b| b.byte <= self.bytes.start + g.index) - 1;
-                (
-                    bounds[i].byte.max(self.bytes.start),
-                    (origin + g.position.x).clamp(left, right),
-                )
-            })
-            .collect();
-        clusters.sort_by_key(|&(byte, x)| (byte, x));
-        clusters.dedup_by_key(|entry| entry.0);
-        if clusters.is_empty() {
-            clusters.push((self.bytes.start, left));
-        }
-        // First recover visual extents independent of the order in which the
-        // platform enumerates glyphs. Then walk those extents in logical order.
-        clusters.sort_by_key(|&(_, x)| x);
-        clusters[0].1 = left;
-        let mut edges: Vec<_> = clusters
-            .iter()
-            .enumerate()
-            .map(|(i, &(byte, x))| {
-                (
-                    byte,
-                    x,
-                    clusters.get(i + 1).map_or(right, |&(_, next)| next),
-                )
-            })
-            .collect();
-        edges.sort_by_key(|&(byte, _, _)| byte);
-        edges[0].0 = self.bytes.start;
-        let para_level = self.base_rtl.map(|rtl| {
-            if rtl {
-                unicode_bidi::Level::rtl()
-            } else {
-                unicode_bidi::Level::ltr()
-            }
-        });
-        let levels = (!self.shaped.text.is_ascii())
-            .then(|| BidiInfo::new(self.shaped.text.as_ref(), para_level));
-        let mut cells = Vec::new();
-        for (i, &(byte, mut start_x, mut end_x)) in edges.iter().enumerate() {
-            let end = edges.get(i + 1).map_or(self.bytes.end, |c| c.0);
-            if levels
-                .as_ref()
-                .is_some_and(|b| b.levels[byte - self.bytes.start].is_rtl())
-            {
-                std::mem::swap(&mut start_x, &mut end_x);
-            }
-            let first = bounds.partition_point(|b| b.byte <= byte);
-            let last = bounds.partition_point(|b| b.byte <= end);
-            let count = last - first;
-            let mut leading = start_x;
-            for (n, b) in bounds[first..last].iter().enumerate() {
-                let trailing = if n + 1 == count {
-                    end_x
-                } else {
-                    start_x + (end_x - start_x) * ((n + 1) as f32 / count as f32)
-                };
-                cells.push(GraphemeCell {
-                    source: bounds[first + n - 1].utf16..b.utf16,
-                    leading,
-                    trailing,
-                });
-                leading = trailing;
-            }
-        }
-        cells
     }
-}
 
-impl ParagraphLayout<'_> {
-    fn fragments(&self, from: usize, to: usize) -> impl Iterator<Item = StyledFragment<'_>> {
-        let p = self.paragraph;
-        let graphemes = p.index.graphemes();
-        let start = graphemes[from].byte;
-        let end = graphemes[to].byte;
-        let first = p.spans.partition_point(|s| s.source_bytes.end <= start);
-        let last = p
-            .spans
-            .partition_point(|s| s.source_bytes.start < end)
-            .max(first);
-        let mut spans = &p.spans[first..last];
-        std::iter::from_fn(move || {
-            let first = spans.first()?;
-            if start == end {
-                return None;
-            }
-            let count = if first.chip || first.marks.code || self.style.gfx_per_delta_rtl {
-                1
-            } else {
-                spans
-                    .iter()
-                    .take_while(|s| !s.chip && !s.marks.code)
-                    .count()
-            };
-            let group;
-            (group, spans) = spans.split_at(count);
-            let bytes = start.max(first.source_bytes.start)
-                ..end.min(group.last().unwrap().source_bytes.end);
-            let style = self.style;
-            let text = if first.chip {
-                let raw = &p.display[first.display_bytes.clone()];
-                if first.marks.reference.is_some() {
-                    raw.strip_prefix(PAGE_PREFIX).unwrap_or(raw)
-                } else {
-                    raw
-                }
-            } else {
-                &p.source[bytes.clone()]
-            };
-            let is_code = !first.chip && first.marks.code;
-            let is_latex = first.chip && first.marks.latex.is_some();
-            let math_result = if is_latex {
-                first.marks.latex.as_deref().map(|tex| {
-                    if tex.trim().is_empty() {
-                        crate::block_flow::MathRenderResult::Pending
-                    } else {
-                        // Match BlockSuite `0.27.5` KaTeX `.katex { font-size: 1.21em }` (~18.15px on 15px body).
-                        crate::block_flow::render_math_cached(
-                            tex,
-                            false,
-                            style.font_size * 1.21,
-                            style.text_color,
-                            style.dpr,
-                        )
-                    }
-                })
-            } else {
-                None
-            };
-            let is_latex_error = matches!(
-                math_result,
-                Some(crate::block_flow::MathRenderResult::Error)
-            );
-            let font_size = if is_code {
-                style.code_font_size
-            } else if is_latex {
-                12.0
-            } else {
-                style.font_size
-            };
-            let display_text: std::borrow::Cow<'_, str> = if is_latex {
-                if is_latex_error {
-                    std::borrow::Cow::Borrowed("Error equation")
-                } else {
-                    let raw_tex = first.marks.latex.as_deref().unwrap_or("").trim();
-                    if raw_tex.is_empty() {
-                        std::borrow::Cow::Borrowed("Equation")
-                    } else {
-                        std::borrow::Cow::Borrowed(text)
-                    }
-                }
-            } else {
-                std::borrow::Cow::Borrowed(text)
-            };
-            let text_runs = group
+    fn initial_probe_window(&self) -> usize {
+        if self.shaper.style.letter_spacing < 0.0 {
+            return 256;
+        }
+        let s = self.shaper.style;
+        let min_font = s.font_size.min(s.code_font_size).clamp(1.0, 12.0);
+        ((f32::from(self.limit) / (min_font * 0.20)).ceil() as usize).clamp(24, 256)
+    }
+
+    fn guess_fit_end(
+        &self,
+        start: usize,
+        probe_end: usize,
+        prior_width: Pixels,
+        frag: &StyledFragment<'_>,
+    ) -> usize {
+        let slice = &self.shaper.paragraph.index.graphemes()[start..probe_end];
+        let at_byte = |byte| start + slice.partition_point(|b| b.byte <= byte).saturating_sub(1);
+        let (min_g, max_g) = (start + 1, probe_end - 1);
+
+        if frag.spans.first().is_some_and(|s| s.chip) {
+            return at_byte(frag.bytes.start).clamp(min_g, max_g);
+        }
+        let pure_ltr = self.shaper.style.letter_spacing == 0.0
+            && frag.base_rtl != Some(true)
+            && frag.shaped.runs.iter().all(|r| !r.is_rtl());
+        if pure_ltr {
+            let rem =
+                (self.limit - prior_width - frag.inset_start - frag.inset_end).max(Pixels::ZERO);
+            let byte_in_frag = frag
+                .shaped
+                .runs
                 .iter()
-                .map(|s| {
-                    let mut font = ui::font(if is_code {
-                        &style.code_font_family
-                    } else {
-                        &style.font_family
-                    });
-                    font.fallbacks = Some(crate::default_font_fallbacks());
-                    // CSS `bolder`: regular and medium text step to 700, heavier text to 900.
-                    font.weight = if is_latex {
-                        FontWeight::MEDIUM
-                    } else if !s.marks.bold {
-                        style.base_weight
-                    } else if style.base_weight.0 <= 500.0 {
-                        FontWeight::BOLD
-                    } else {
-                        FontWeight::BLACK
-                    };
-                    if (s.marks.italic || style.base_italic) && !is_latex {
-                        font.style = FontStyle::Italic;
-                    }
-                    let color = if is_latex_error {
-                        style
-                            .theme
-                            .css_var("--affine-v2-text-highlight-fg-red")
-                            .or_else(|| style.theme.css_var("--affine-error-color"))
-                            .unwrap_or(style.text_color)
-                    } else if is_latex {
-                        style
-                            .theme
-                            .css_var("--affine-text-secondary-color")
-                            .unwrap_or(style.text_color)
-                    } else {
-                        span_color(style, s)
-                    };
-                    let len = if s.chip {
-                        display_text.len()
-                    } else {
-                        s.source_bytes.end.min(bytes.end) - s.source_bytes.start.max(bytes.start)
-                    };
-                    TextRun {
-                        len,
-                        font,
-                        color,
-                        ..Default::default()
-                    }
-                })
-                .collect::<Vec<_>>();
-            let base_rtl = (style.gfx_per_delta_rtl && !first.chip)
-                .then(|| crate::surface::is_gfx_text_rtl(&display_text));
-            let shaped = if base_rtl == Some(true) {
-                self.ts.shape_line_with_direction(
-                    display_text.into_owned().into(),
-                    px(font_size),
-                    &text_runs,
-                    None,
-                    ui::BaseDirection::Rtl,
-                )
-            } else {
-                self.ts.shape_line_with_spacing(
-                    display_text.into_owned().into(),
-                    px(font_size),
-                    &text_runs,
-                    style.letter_spacing,
-                )
-            };
-            let (inset_start, inset_end) = if first.chip && first.marks.reference.is_some() {
-                (
-                    px(font_size + 4.),
-                    reference_trailing_inset(&p.source[bytes.end..]),
-                )
-            } else if is_code {
-                let inset = px(style.code_padding_x + style.code_border_width);
-                (inset, inset)
-            } else {
-                (Pixels::ZERO, Pixels::ZERO)
-            };
-            let math = match math_result {
-                Some(crate::block_flow::MathRenderResult::Ready(slot)) => {
-                    let h = (slot.ascent_pt + slot.descent_pt).max(12.0);
-                    let w = slot.width_pt.max(8.0);
-                    Some((slot.image, size(px(w), px(h)), px(slot.ascent_pt)))
-                }
-                _ => None,
-            };
-            Some(StyledFragment {
-                spans: group,
-                bytes,
-                shaped,
-                inset_start,
-                inset_end,
-                math,
-                base_rtl,
-            })
-        })
-    }
-
-    fn fits(&self, start: usize, end: usize) -> bool {
-        self.fragments(start, end)
-            .map(|f| f.width())
-            .sum::<Pixels>()
-            <= self.limit
-    }
-
-    /// Exponential search bounds the shaping work by the visible line length, even for long URLs.
-    fn fit_end(&self, start: usize, end: usize) -> usize {
-        if end - start <= 256 && self.fits(start, end) {
-            return end;
+                .flat_map(|r| &r.glyphs)
+                .filter(|g| g.position.x <= rem)
+                .map(|g| g.index)
+                .max()
+                .unwrap_or(0);
+            return at_byte(frag.bytes.start + byte_in_frag).clamp(min_g, max_g);
         }
-        let mut lo = start + 1;
-        let mut step = 2usize;
-        while lo < end {
-            let mut hi = start.saturating_add(step).min(end);
-            if self.fits(start, hi) {
-                lo = hi;
-                step = step.saturating_mul(2);
-                continue;
-            }
-            while hi - lo > 1 {
-                let mid = lo + (hi - lo) / 2;
-                if self.fits(start, mid) {
-                    lo = mid;
-                } else {
-                    hi = mid;
-                }
-            }
-            break;
-        }
-        lo
+
+        let frag_start = at_byte(frag.bytes.start);
+        let frag_end = start
+            + slice
+                .partition_point(|b| b.byte < frag.bytes.end)
+                .min(probe_end - start);
+        let (frag_w, rem_w) = (
+            f32::from(frag.width()),
+            f32::from((self.limit - prior_width).max(Pixels::ZERO)),
+        );
+        let guess = if frag_w > 0.0 && frag_end > frag_start {
+            frag_start + (((frag_end - frag_start) as f32) * (rem_w / frag_w)).floor() as usize
+        } else {
+            let em = self.shaper.style.font_size.max(1.0) * 0.45;
+            start + (f32::from(self.limit) / em).floor() as usize
+        };
+        guess.clamp(min_g, max_g)
     }
 
-    fn line(
+    fn refine_bracket(
+        &self,
+        start: usize,
+        mut lo: usize,
+        mut lo_frags: Option<Vec<StyledFragment<'a>>>,
+        mut hi: usize,
+    ) -> (usize, Option<Vec<StyledFragment<'a>>>) {
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if let Some(mid_frags) = self.try_fit(start, mid) {
+                (lo, lo_frags) = (mid, Some(mid_frags));
+            } else {
+                hi = mid;
+            }
+        }
+        (lo, lo_frags)
+    }
+
+    /// Finds the longest grapheme prefix `lo` in `[start + 1, end]` that fits `self.limit`,
+    /// returning its shaped fragments when already computed to avoid reshaping the line.
+    fn fit_line(&self, start: usize, end: usize) -> (usize, Option<Vec<StyledFragment<'a>>>) {
+        if end <= start + 1 {
+            return (end, Some(self.shaper.fragments(start, end).collect()));
+        }
+        let probe_end = start.saturating_add(self.initial_probe_window()).min(end);
+        let (prior_width, overflow_frag) = match self.probe(start, probe_end) {
+            ProbeResult::Fits(frags) if probe_end == end => return (end, Some(frags)),
+            ProbeResult::Fits(frags) => {
+                let (mut lo, mut lo_frags, mut step) =
+                    (probe_end, Some(frags), (probe_end - start).max(1));
+                while lo < end {
+                    let hi = lo.saturating_add(step).min(end);
+                    if let Some(next_frags) = self.try_fit(start, hi) {
+                        (lo, lo_frags) = (hi, Some(next_frags));
+                        step = step.saturating_mul(2);
+                    } else {
+                        return self.refine_bracket(start, lo, lo_frags, hi);
+                    }
+                }
+                return (lo, lo_frags);
+            }
+            ProbeResult::Overflow(prior_width, overflow_frag) => (prior_width, overflow_frag),
+        };
+
+        let guess = self.guess_fit_end(start, probe_end, prior_width, &overflow_frag);
+        match self.probe(start, guess) {
+            ProbeResult::Fits(frags) => {
+                let (mut lo, mut lo_frags, mut hi, mut step) = (guess, Some(frags), probe_end, 1);
+                while hi - lo > 1 {
+                    let probe = lo.saturating_add(step).min(hi - 1);
+                    if let Some(probe_frags) = self.try_fit(start, probe) {
+                        (lo, lo_frags, step) = (probe, Some(probe_frags), step.saturating_mul(2));
+                    } else {
+                        hi = probe;
+                        break;
+                    }
+                }
+                self.refine_bracket(start, lo, lo_frags, hi)
+            }
+            ProbeResult::Overflow(gp, gf) if guess == start + 1 => {
+                let end_byte = self.shaper.paragraph.index.graphemes()[start + 1].byte;
+                let ok = gp == Pixels::ZERO && gf.bytes.end == end_byte;
+                (start + 1, ok.then(|| vec![gf]))
+            }
+            ProbeResult::Overflow(..) => {
+                let (mut lo, mut lo_frags, mut hi, mut step) = (start + 1, None, guess, 1);
+                while hi - lo > 1 {
+                    let probe = hi.saturating_sub(step).max(start + 1);
+                    if let Some(probe_frags) = self.try_fit(start, probe) {
+                        (lo, lo_frags) = (probe, Some(probe_frags));
+                        break;
+                    }
+                    hi = probe;
+                    if hi == start + 1 {
+                        return (start + 1, None);
+                    }
+                    step = step.saturating_mul(2);
+                }
+                self.refine_bracket(start, lo, lo_frags, hi)
+            }
+        }
+    }
+
+    fn line_from_fragments(
         &self,
         start: usize,
         end: usize,
         top: Pixels,
+        styled_fragments: Vec<StyledFragment<'a>>,
         decorations: &mut Vec<InlineDecoration>,
     ) -> LaidOutRichLine {
-        let index = &self.paragraph.index;
+        let index = &self.shaper.paragraph.index;
+        let style = self.shaper.style;
         let baseline_y = top + self.baseline;
         let first_decoration = decorations.len();
         let mut x = Pixels::ZERO;
-        let mut fragments = Vec::new();
+        let mut fragments = Vec::with_capacity(styled_fragments.len());
         let mut cells = Vec::new();
-        for fragment in self.fragments(start, end) {
+        for fragment in styled_fragments {
             let right = (x + fragment.width()).min(self.limit);
             let text_x = (x + fragment.inset_start).min(right);
             let fragment_cells = fragment.cells(index, x, right);
-            for span in fragment.spans {
-                let source = span
-                    .source_utf16
-                    .start
-                    .max(index.utf8_to_utf16(fragment.bytes.start))
-                    ..span
-                        .source_utf16
-                        .end
-                        .min(index.utf8_to_utf16(fragment.bytes.end));
-                for visual in visual_ranges(&fragment_cells, source.clone()) {
-                    let width = visual.end - visual.start;
-                    let rect = |y, h| Bounds::new(point(visual.start, y), size(width, h));
-                    let mut decorate = |kind, bounds, color| {
-                        decorations.push(InlineDecoration {
-                            kind,
-                            bounds,
-                            color,
-                            source_utf16: source.clone(),
-                        })
-                    };
-                    let style = self.style;
-                    let color = span_color(style, span);
-                    if !span.chip
-                        && let Some(highlight) = span
-                            .marks
-                            .background
-                            .as_deref()
-                            .and_then(|background| style.theme.css_color(background))
-                    {
-                        decorate(
-                            DecorationKind::Highlight,
-                            rect(top, self.line_height),
-                            highlight,
-                        );
-                    }
-                    if span.chip
-                        && let Some(reference) = &span.marks.reference
-                    {
-                        decorate(
-                            DecorationKind::ReferenceChip(reference.clone()),
-                            rect(top, self.line_height),
-                            style.chip_bg,
-                        );
-                        let icon_size = px(style.font_size).min(width);
-                        let glyph_color = if span.deleted_reference {
-                            color
-                        } else {
-                            style.icon_color
-                        };
-                        decorate(
-                            DecorationKind::DocGlyph(span.link_icon),
-                            Bounds::new(
-                                point(
-                                    visual.start,
-                                    (top + (self.line_height - icon_size) * 0.5).floor(),
-                                ),
-                                size(icon_size, icon_size),
-                            ),
-                            glyph_color,
-                        );
-                        decorate(
-                            DecorationKind::ReferenceDivider,
-                            Bounds::new(
-                                point(text_x, baseline_y + px(2.)),
-                                size(fragment.shaped.width().min(right - text_x), px(0.5)),
-                            ),
-                            style.reference_divider,
-                        );
-                    } else if span.chip
-                        && let Some(latex) = &span.marks.latex
-                    {
-                        decorate(
-                            DecorationKind::LatexChip(latex.clone()),
-                            rect(top, self.line_height),
-                            ui::transparent_black(),
-                        );
-                    } else if span.marks.code {
-                        decorate(
-                            DecorationKind::CodePill,
-                            rect(
-                                baseline_y - px(style.code_baseline),
-                                px(style.code_baseline
-                                    + style.code_descent
-                                    + style.code_padding_bottom
-                                    + style.code_border_width),
-                            ),
-                            style.code_bg,
-                        );
-                    }
-                    if !span.marks.comments.is_empty() {
-                        decorate(
-                            DecorationKind::Comment(span.marks.comments.clone()),
-                            rect(top, self.line_height),
-                            ui::transparent_black(),
-                        );
-                    }
-                    if let Some(link) = &span.marks.link {
-                        decorate(
-                            DecorationKind::Link(link.clone()),
-                            rect(top, self.line_height),
-                            color,
-                        );
-                    }
-                    let stroke = |y| {
-                        let a = visual.start.max(text_x);
-                        let b = visual.end.min((right - fragment.inset_end).max(a));
-                        Bounds::new(point(a, y), size((b - a).max(Pixels::ZERO), px(1.)))
-                    };
-                    if span.marks.underline {
-                        decorate(
-                            DecorationKind::Underline,
-                            stroke(baseline_y + px(1.)),
-                            color,
-                        );
-                    }
-                    if span.marks.strike || span.deleted_reference {
-                        decorate(
-                            DecorationKind::Strikethrough,
-                            stroke(baseline_y - fragment.shaped.ascent * 0.32),
-                            color,
-                        );
-                    }
-                }
-            }
+            fragment.push_decorations(
+                index,
+                style,
+                &fragment_cells,
+                text_x..right,
+                (top, baseline_y, self.line_height),
+                decorations,
+            );
             cells.extend(fragment_cells);
             fragments.push(Fragment {
                 x: text_x,
@@ -583,7 +281,7 @@ impl ParagraphLayout<'_> {
         // The line was laid out from the left edge; move it to its aligned position. An
         // empty line keeps its caret there too.
         let free = (self.limit - x).max(Pixels::ZERO);
-        let offset = match self.style.align {
+        let offset = match style.align {
             TextAlign::Left => Pixels::ZERO,
             TextAlign::Center => (free * 0.5).floor(),
             TextAlign::Right => free.floor(),
@@ -642,6 +340,15 @@ impl RichParagraph {
         style: &RichParagraphStyle,
         max_width: f32,
     ) -> LaidOutRichParagraph {
+        self.layout_counted(ts, style, max_width).0
+    }
+
+    fn layout_counted(
+        &self,
+        ts: &WindowTextSystem,
+        style: &RichParagraphStyle,
+        max_width: f32,
+    ) -> (LaidOutRichParagraph, usize) {
         let line_height = px(style.line_height.max(1.));
         let mut font = ui::font(style.font_family.clone());
         font.weight = style.base_weight;
@@ -652,9 +359,7 @@ impl RichParagraph {
         let ascent = ts.ascent(id, px(style.font_size));
         let descent = ts.descent(id, px(style.font_size)).abs();
         let layout = ParagraphLayout {
-            paragraph: self,
-            style,
-            ts,
+            shaper: ParagraphShaper::new(self, style, ts),
             limit: px(max_width.max(0.)),
             line_height,
             baseline: style
@@ -662,14 +367,14 @@ impl RichParagraph {
                 .map(px)
                 .unwrap_or_else(|| ((line_height + ascent - descent) / 2.).round()),
         };
-        let breaks = self.break_opportunities();
+        let mut breaks: Option<Vec<usize>> = None;
         let mut lines = Vec::new();
         let mut decorations = Vec::new();
         let mut width = Pixels::ZERO;
         let mut top = Pixels::ZERO;
         let mut start = 0;
-        let mut append = |a, b| {
-            let line = layout.line(a, b, top, &mut decorations);
+        let mut append = |a, b, frags| {
+            let line = layout.line_from_fragments(a, b, top, frags, &mut decorations);
             width = width.max(line.x + line.width);
             lines.push(line);
             top += line_height;
@@ -680,12 +385,13 @@ impl RichParagraph {
             .chain(std::iter::once(self.index.grapheme_count()))
         {
             if start == end {
-                append(start, end);
+                append(start, end, Vec::new());
             }
             while start < end {
-                let fitted = layout.fit_end(start, end);
+                let (fitted, fitted_frags) = layout.fit_line(start, end);
                 let mut next = fitted;
                 if fitted < end {
+                    let breaks = breaks.get_or_insert_with(|| self.break_opportunities());
                     let i = breaks.partition_point(|&b| b <= graphemes[fitted].byte);
                     if let Some(&byte) = i.checked_sub(1).and_then(|j| breaks.get(j))
                         && byte > graphemes[start].byte
@@ -694,18 +400,27 @@ impl RichParagraph {
                         next = boundary;
                     }
                 }
-                append(start, next);
+                let frags = if next == fitted {
+                    fitted_frags.unwrap_or_else(|| layout.shaper.fragments(start, next).collect())
+                } else {
+                    layout.shaper.fragments(start, next).collect()
+                };
+                append(start, next, frags);
                 start = next;
             }
             start = end + 1;
         }
-        LaidOutRichParagraph {
-            lines,
-            decorations,
-            style: style.clone(),
-            size: size(width, top),
-            line_height,
-        }
+        let shape_calls = layout.shaper.shape_calls();
+        (
+            LaidOutRichParagraph {
+                lines,
+                decorations,
+                style: style.clone(),
+                size: size(width, top),
+                line_height,
+            },
+            shape_calls,
+        )
     }
 }
 
@@ -743,7 +458,7 @@ impl LaidOutRichParagraph {
                 .partition_point(|l| l.source_utf16.start <= offset)
                 .saturating_sub(1),
         };
-        let i = i.min(self.lines.len() - 1);
+        let i = i.min(self.lines.len().saturating_sub(1));
         (i, self.lines[i].x_for_offset(offset))
     }
 
@@ -759,7 +474,7 @@ impl LaidOutRichParagraph {
         let i = self
             .lines
             .partition_point(|l| l.top + self.line_height <= local_point.y)
-            .min(self.lines.len() - 1);
+            .min(self.lines.len().saturating_sub(1));
         let line = &self.lines[i];
         let offset = line.nearest_offset(local_point.x);
         let at_wrap_end = offset == line.source_utf16.end
@@ -783,8 +498,10 @@ impl LaidOutRichParagraph {
         if start == end {
             return Vec::new();
         }
-        self.lines
+        let first = self.lines.partition_point(|l| l.source_utf16.end <= start);
+        self.lines[first..]
             .iter()
+            .take_while(|line| line.source_utf16.start < end)
             .flat_map(|line| {
                 visual_ranges(&line.cells, start..end).into_iter().map(|r| {
                     Bounds::new(
@@ -799,9 +516,10 @@ impl LaidOutRichParagraph {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{DecorationKind, PAGE_PREFIX, span_color};
     use super::*;
     use crate::theme::ThemeMode;
-    use ui::{Application, HeadlessPlatform};
+    use ui::{Application, FontWeight, HeadlessPlatform, Platform as _, TextRun};
     use y_octo::{Any, TextAttributes, TextDeltaOp, TextInsert};
 
     fn insert(text: &str, format: Option<TextAttributes>) -> TextDeltaOp {
@@ -1388,6 +1106,554 @@ mod tests {
                     assert!(!rects.is_empty(), "{name}: selection rect at {offset}");
                     assert!(rects[0].size.width > px(0.), "{name}: non-zero width");
                 }
+            }
+        });
+    }
+
+    struct CountingTextSystem {
+        inner: std::sync::Arc<dyn ui::PlatformTextSystem>,
+        layout_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl ui::PlatformTextSystem for CountingTextSystem {
+        fn add_fonts(&self, fonts: Vec<std::borrow::Cow<'static, [u8]>>) -> ui::Result<()> {
+            self.inner.add_fonts(fonts)
+        }
+        fn all_font_names(&self) -> Vec<String> {
+            self.inner.all_font_names()
+        }
+        fn font_id(&self, descriptor: &ui::Font) -> ui::Result<ui::FontId> {
+            self.inner.font_id(descriptor)
+        }
+        fn font_metrics(&self, font_id: ui::FontId) -> ui::FontMetrics {
+            self.inner.font_metrics(font_id)
+        }
+        fn typographic_bounds(
+            &self,
+            font_id: ui::FontId,
+            glyph_id: ui::GlyphId,
+        ) -> ui::Result<Bounds<f32>> {
+            self.inner.typographic_bounds(font_id, glyph_id)
+        }
+        fn advance(&self, font_id: ui::FontId, glyph_id: ui::GlyphId) -> ui::Result<Size<f32>> {
+            self.inner.advance(font_id, glyph_id)
+        }
+        fn glyph_for_char(&self, font_id: ui::FontId, ch: char) -> Option<ui::GlyphId> {
+            self.inner.glyph_for_char(font_id, ch)
+        }
+        fn glyph_raster_bounds(
+            &self,
+            params: &ui::RenderGlyphParams,
+        ) -> ui::Result<Bounds<ui::DevicePixels>> {
+            self.inner.glyph_raster_bounds(params)
+        }
+        fn rasterize_glyph(
+            &self,
+            params: &ui::RenderGlyphParams,
+            raster_bounds: Bounds<ui::DevicePixels>,
+        ) -> ui::Result<(Size<ui::DevicePixels>, Vec<u8>)> {
+            self.inner.rasterize_glyph(params, raster_bounds)
+        }
+        fn layout_line(
+            &self,
+            text: &str,
+            font_size: Pixels,
+            runs: &[ui::FontRun],
+        ) -> ui::LineLayout {
+            self.layout_calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.inner.layout_line(text, font_size, runs)
+        }
+        fn layout_line_with_direction(
+            &self,
+            text: &str,
+            font_size: Pixels,
+            runs: &[ui::FontRun],
+            base_direction: ui::BaseDirection,
+        ) -> ui::LineLayout {
+            self.layout_calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.inner
+                .layout_line_with_direction(text, font_size, runs, base_direction)
+        }
+        fn recommended_rendering_mode(
+            &self,
+            font_id: ui::FontId,
+            font_size: Pixels,
+        ) -> ui::TextRenderingMode {
+            self.inner.recommended_rendering_mode(font_id, font_size)
+        }
+    }
+
+    /// Reference implementation mirroring the pre-optimization exponential `fit_end` and
+    /// two-pass shaping loop for bit-for-bit parity checks.
+    fn legacy_layout_counted(
+        paragraph: &RichParagraph,
+        ts: &WindowTextSystem,
+        style: &RichParagraphStyle,
+        max_width: f32,
+    ) -> (LaidOutRichParagraph, usize) {
+        let line_height = px(style.line_height.max(1.));
+        let mut font = ui::font(style.font_family.clone());
+        font.weight = style.base_weight;
+        if style.base_italic {
+            font.style = FontStyle::Italic;
+        }
+        let id = ts.resolve_font(&font);
+        let ascent = ts.ascent(id, px(style.font_size));
+        let descent = ts.descent(id, px(style.font_size)).abs();
+        let layout = ParagraphLayout {
+            shaper: ParagraphShaper::new(paragraph, style, ts),
+            limit: px(max_width.max(0.)),
+            line_height,
+            baseline: style
+                .baseline_offset
+                .map(px)
+                .unwrap_or_else(|| ((line_height + ascent - descent) / 2.).round()),
+        };
+        let fits = |start: usize, end: usize| -> bool {
+            layout
+                .shaper
+                .fragments(start, end)
+                .map(|f| f.width())
+                .sum::<Pixels>()
+                <= layout.limit
+        };
+        let fit_end = |start: usize, end: usize| -> usize {
+            if end - start <= 256 && fits(start, end) {
+                return end;
+            }
+            let mut lo = start + 1;
+            let mut step = 2usize;
+            while lo < end {
+                let mut hi = start.saturating_add(step).min(end);
+                if fits(start, hi) {
+                    lo = hi;
+                    step = step.saturating_mul(2);
+                    continue;
+                }
+                while hi - lo > 1 {
+                    let mid = lo + (hi - lo) / 2;
+                    if fits(start, mid) {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                break;
+            }
+            lo
+        };
+        let breaks = paragraph.break_opportunities();
+        let mut lines = Vec::new();
+        let mut decorations = Vec::new();
+        let mut width = Pixels::ZERO;
+        let mut top = Pixels::ZERO;
+        let mut start = 0;
+        let mut append = |a, b| {
+            let frags = layout.shaper.fragments(a, b).collect();
+            let line = layout.line_from_fragments(a, b, top, frags, &mut decorations);
+            width = width.max(line.x + line.width);
+            lines.push(line);
+            top += line_height;
+        };
+        let graphemes = paragraph.index.graphemes();
+        for end in (0..paragraph.index.grapheme_count())
+            .filter(|&i| {
+                line_break_cluster(&paragraph.source[graphemes[i].byte..graphemes[i + 1].byte])
+            })
+            .chain(std::iter::once(paragraph.index.grapheme_count()))
+        {
+            if start == end {
+                append(start, end);
+            }
+            while start < end {
+                let fitted = fit_end(start, end);
+                let mut next = fitted;
+                if fitted < end {
+                    let i = breaks.partition_point(|&b| b <= graphemes[fitted].byte);
+                    if let Some(&byte) = i.checked_sub(1).and_then(|j| breaks.get(j))
+                        && byte > graphemes[start].byte
+                        && let Ok(boundary) = graphemes.binary_search_by_key(&byte, |b| b.byte)
+                    {
+                        next = boundary;
+                    }
+                }
+                append(start, next);
+                start = next;
+            }
+            start = end + 1;
+        }
+        let shape_calls = layout.shaper.shape_calls();
+        (
+            LaidOutRichParagraph {
+                lines,
+                decorations,
+                style: style.clone(),
+                size: size(width, top),
+                line_height,
+            },
+            shape_calls,
+        )
+    }
+
+    fn assert_layouts_bit_identical(
+        label: &str,
+        para: &RichParagraph,
+        actual: &LaidOutRichParagraph,
+        expected: &LaidOutRichParagraph,
+    ) {
+        assert_eq!(actual.size(), expected.size(), "{label}: size mismatch");
+        assert_eq!(
+            actual.lines().len(),
+            expected.lines().len(),
+            "{label}: line count mismatch"
+        );
+        for (idx, (a, e)) in actual.lines().iter().zip(expected.lines()).enumerate() {
+            assert_eq!(
+                a.source_utf16, e.source_utf16,
+                "{label}: line {idx} source_utf16"
+            );
+            assert_eq!(a.x, e.x, "{label}: line {idx} x");
+            assert_eq!(a.width, e.width, "{label}: line {idx} width");
+            assert_eq!(a.baseline_y, e.baseline_y, "{label}: line {idx} baseline_y");
+            assert_eq!(a.top, e.top, "{label}: line {idx} top");
+        }
+        assert_eq!(
+            actual.inline_decorations().len(),
+            expected.inline_decorations().len(),
+            "{label}: decoration count"
+        );
+        for (idx, (a, e)) in actual
+            .inline_decorations()
+            .iter()
+            .zip(expected.inline_decorations())
+            .enumerate()
+        {
+            assert_eq!(a.kind, e.kind, "{label}: decoration {idx} kind");
+            assert_eq!(a.bounds, e.bounds, "{label}: decoration {idx} bounds");
+            assert_eq!(
+                a.source_utf16, e.source_utf16,
+                "{label}: decoration {idx} source_utf16"
+            );
+            assert_eq!(a.color, e.color, "{label}: decoration {idx} color");
+        }
+        let utf16_len = para.index().utf16_len();
+        let step = (utf16_len / 64).max(1);
+        let mut offsets: Vec<u64> = (0..=utf16_len).step_by(step as usize).collect();
+        if offsets.last().copied() != Some(utf16_len) {
+            offsets.push(utf16_len);
+        }
+        for &offset in &offsets {
+            for affinity in [WrapAffinity::Upstream, WrapAffinity::Downstream] {
+                let pos = CaretPosition {
+                    utf16_offset: offset,
+                    affinity,
+                };
+                assert_eq!(
+                    actual.caret_rect(pos),
+                    expected.caret_rect(pos),
+                    "{label}: caret_rect({offset}, {affinity:?})"
+                );
+            }
+        }
+        for line in expected.lines() {
+            for frac in [0.0_f32, 0.25, 0.5, 0.75, 1.0] {
+                let pt = point(
+                    line.x + line.width * frac,
+                    line.top + actual.line_height() * 0.5,
+                );
+                assert_eq!(
+                    actual.hit_test(pt),
+                    expected.hit_test(pt),
+                    "{label}: hit_test({pt:?})"
+                );
+            }
+        }
+        for &(a, b) in &[
+            (0, 0),
+            (0, utf16_len),
+            (0, (utf16_len / 3).min(utf16_len)),
+            (utf16_len / 4, (utf16_len * 3 / 4).min(utf16_len)),
+            (utf16_len.saturating_sub(5), utf16_len),
+        ] {
+            assert_eq!(
+                actual.selection_rects(a, b),
+                expected.selection_rects(a, b),
+                "{label}: selection_rects({a}, {b})"
+            );
+        }
+    }
+
+    #[test]
+    fn single_pass_wrap_matches_legacy_geometry_caret_hit_test_and_selection_across_scripts_and_chips()
+     {
+        let platform = HeadlessPlatform::new(400, 120, 1.);
+        let app = Application::with_platform(platform)
+            .run_embedded(|cx| crate::register_bundled_fonts(cx).unwrap());
+        app.update(|cx| {
+            let ts = WindowTextSystem::new(cx.text_system().clone());
+            let base_style = RichParagraphStyle::default();
+            let make_ref = |id: &str, title: &str| {
+                Any::Object(Box::new(
+                    [
+                        ("type".into(), Any::String("LinkedPage".into())),
+                        ("pageId".into(), Any::String(id.into())),
+                        ("title".into(), Any::String(title.into())),
+                    ]
+                    .into_iter()
+                    .collect(),
+                ))
+            };
+            let long_url = format!("https://example.org/path/{}", "segment12345".repeat(26));
+            let long_single_line = "word ".repeat(65);
+            let cases: Vec<(&str, Vec<TextDeltaOp>, RichParagraphStyle, Vec<f32>)> = vec![
+                (
+                    "ascii single and multiline",
+                    vec![insert(
+                        "The quick brown fox jumps over the lazy dog while verifying bit-identical rich paragraph line wrapping across widths.",
+                        None,
+                    )],
+                    base_style.clone(),
+                    vec![0.0, 1.0, 12.0, 60.0, 160.0, 320.0, 1000.0],
+                ),
+                (
+                    "cjk multiline",
+                    vec![insert(
+                        "富文本段落单趟折行需要在中文、日文かな与韩文한글混排场景下保持与原折行算法逐位一致的换行点与选区矩形。",
+                        None,
+                    )],
+                    base_style.clone(),
+                    vec![1.0, 18.0, 72.0, 140.0, 260.0, 900.0],
+                ),
+                (
+                    "rtl and mixed bidi",
+                    vec![insert(
+                        "Hello שלום עולם world مرحبا بالعالم 12345 testing mixed bidi wrapping אבגדהוזחטיכלמנסעפצקרשת end.",
+                        None,
+                    )],
+                    base_style.clone(),
+                    vec![1.0, 48.0, 110.0, 180.0, 320.0, 900.0],
+                ),
+                (
+                    "ligatures and negative kerning",
+                    vec![insert(
+                        "AVATAR WAVE To Yo VA AV office official waffle difficult fluency ffi ffl fi fl AVAVAV",
+                        None,
+                    )],
+                    base_style.clone(),
+                    vec![16.0, 45.0, 88.0, 150.0, 400.0],
+                ),
+                (
+                    "negative letter spacing",
+                    vec![insert(
+                        "Heading text with negative letter spacing wrapping over multiple lines AV WA To Yo",
+                        None,
+                    )],
+                    RichParagraphStyle {
+                        font_size: 28.,
+                        line_height: 36.,
+                        letter_spacing: -0.56,
+                        ..base_style.clone()
+                    },
+                    vec![20.0, 120.0, 240.0, 1200.0],
+                ),
+                (
+                    "positive letter spacing",
+                    vec![insert(
+                        "Tracked text with positive letter spacing across narrow and wide boxes",
+                        None,
+                    )],
+                    RichParagraphStyle {
+                        letter_spacing: 1.75,
+                        ..base_style.clone()
+                    },
+                    vec![24.0, 90.0, 180.0, 800.0],
+                ),
+                (
+                    "inline code and formatting marks",
+                    vec![
+                        insert("Prefix ", None),
+                        insert(
+                            "very_long_inline_code_identifier_that_wraps_inside_pill",
+                            Some([("code".into(), Any::True)].into()),
+                        ),
+                        insert(" then ", None),
+                        insert(
+                            "bold italic link",
+                            Some(
+                                [
+                                    ("bold".into(), Any::True),
+                                    ("italic".into(), Any::True),
+                                    ("underline".into(), Any::True),
+                                    ("strike".into(), Any::True),
+                                    ("link".into(), Any::String("https://affine.pro".into())),
+                                ]
+                                .into(),
+                            ),
+                        ),
+                        insert(" suffix.", None),
+                    ],
+                    base_style.clone(),
+                    vec![20.0, 80.0, 145.0, 260.0, 900.0],
+                ),
+                (
+                    "reference and latex chips",
+                    vec![
+                        insert("Compare ", None),
+                        insert(
+                            " ",
+                            Some([("reference".into(), make_ref("doc:1", "Design Spec"))].into()),
+                        ),
+                        insert(". Next ", None),
+                        insert(
+                            " ",
+                            Some([("latex".into(), Any::String("E=mc^2".into()))].into()),
+                        ),
+                        insert(" and ", None),
+                        insert(
+                            " ",
+                            Some([("latex".into(), Any::String("".into()))].into()),
+                        ),
+                        insert(" then ", None),
+                        insert(
+                            " ",
+                            Some([("reference".into(), make_ref("doc:2", "Notes"))].into()),
+                        ),
+                        insert("。Done", None),
+                    ],
+                    base_style.clone(),
+                    vec![10.0, 75.0, 130.0, 210.0, 700.0],
+                ),
+                (
+                    "spaceless long url",
+                    vec![insert(&long_url, None)],
+                    base_style.clone(),
+                    vec![1.0, 40.0, 95.0, 220.0, 3000.0],
+                ),
+                (
+                    "over 256 graphemes wide single line and wrapped",
+                    vec![insert(&long_single_line, None)],
+                    base_style.clone(),
+                    vec![90.0, 240.0, 5000.0],
+                ),
+                (
+                    "hard breaks and empty lines",
+                    vec![insert("line one wraps here\r\n\n😀👨‍👩‍👧‍👦🎉\nfinal line\n", None)],
+                    base_style.clone(),
+                    vec![1.0, 50.0, 300.0],
+                ),
+                (
+                    "gfx per delta rtl",
+                    vec![
+                        insert("LTR prefix ", None),
+                        insert("שלום עולם רחב מאוד שמתקפל לשורות ", None),
+                        insert("tail words", None),
+                    ],
+                    RichParagraphStyle {
+                        gfx_per_delta_rtl: true,
+                        align: TextAlign::Center,
+                        ..base_style.clone()
+                    },
+                    vec![60.0, 140.0, 480.0],
+                ),
+            ];
+
+            for (name, ops, style, widths) in cases {
+                let para = RichParagraph::from_delta(ops).unwrap();
+                for max_width in widths {
+                    let actual = para.layout(&ts, &style, max_width);
+                    let (expected, _) = legacy_layout_counted(&para, &ts, &style, max_width);
+                    let label = format!("{name} @ width={max_width}");
+                    assert_layouts_bit_identical(&label, &para, &actual, &expected);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn single_line_and_multiline_wrap_reduce_shaping_and_platform_layout_calls() {
+        let platform = HeadlessPlatform::new(400, 120, 1.);
+        let app = Application::with_platform(platform.clone())
+            .run_embedded(|cx| crate::register_bundled_fonts(cx).unwrap());
+        app.update(|_| {
+            let style = RichParagraphStyle::default();
+            let make_ts = || {
+                let platform_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let counting = std::sync::Arc::new(CountingTextSystem {
+                    inner: platform.text_system(),
+                    layout_calls: platform_calls.clone(),
+                });
+                let ts = WindowTextSystem::new(std::sync::Arc::new(ui::TextSystem::new(counting)));
+                (ts, platform_calls)
+            };
+
+            // 1. Single-line plain paragraph: 2 -> 1 shape_line calls (-50%).
+            let single = RichParagraph::from_delta(vec![insert(
+                "A normal single-line paragraph inside a page column.",
+                None,
+            )])
+            .unwrap();
+            let (ts_new, _) = make_ts();
+            let (new_layout, new_shapes) = single.layout_counted(&ts_new, &style, 752.0);
+            let (ts_old, _) = make_ts();
+            let (old_layout, old_shapes) = legacy_layout_counted(&single, &ts_old, &style, 752.0);
+            assert_eq!(new_layout.lines().len(), 1);
+            assert_eq!(new_shapes, 1);
+            assert_eq!(old_shapes, 2);
+            assert_layouts_bit_identical("single line", &single, &new_layout, &old_layout);
+
+            // 2. Multi-line paragraphs: verify both shape_line calls and platform layout_line calls drop sharply.
+            let multiline_cases: [(&str, String, f32, f32); 3] = [
+                (
+                    "ascii prose",
+                    "The quick brown fox jumps over the lazy dog while laying out rich text blocks. "
+                        .repeat(10),
+                    280.0,
+                    4.5,
+                ),
+                (
+                    "cjk prose",
+                    "这是一段用于验证富文本多行折行塑形次数收敛的中文长段落内容，涵盖常见汉字与标点。"
+                        .repeat(8),
+                    240.0,
+                    4.5,
+                ),
+                (
+                    "long spaceless url",
+                    format!("https://example.org/{}", "abcdefghij0123456789".repeat(20)),
+                    180.0,
+                    4.0,
+                ),
+            ];
+            for (name, text, max_width, max_shapes_per_line) in multiline_cases {
+                let para = RichParagraph::from_delta(vec![insert(&text, None)]).unwrap();
+                let (ts_new, plat_new) = make_ts();
+                let (new_layout, new_shapes) = para.layout_counted(&ts_new, &style, max_width);
+                let new_plat = plat_new.load(std::sync::atomic::Ordering::Relaxed);
+
+                let (ts_old, plat_old) = make_ts();
+                let (old_layout, old_shapes) =
+                    legacy_layout_counted(&para, &ts_old, &style, max_width);
+                let old_plat = plat_old.load(std::sync::atomic::Ordering::Relaxed);
+
+                assert_layouts_bit_identical(name, &para, &new_layout, &old_layout);
+                let lines = new_layout.lines().len();
+                assert!(lines >= 4, "{name}: expected multiline, got {lines} lines");
+                let avg_new = new_shapes as f32 / lines as f32;
+                let avg_old = old_shapes as f32 / lines as f32;
+                assert!(
+                    avg_new <= max_shapes_per_line,
+                    "{name}: new avg shapes/line {avg_new:.2} exceeded {max_shapes_per_line} (old {avg_old:.2})"
+                );
+                assert!(
+                    new_shapes * 2 < old_shapes,
+                    "{name}: expected >50% shape reduction: new={new_shapes}, old={old_shapes}"
+                );
+                assert!(
+                    new_plat * 2 < old_plat,
+                    "{name}: expected >50% platform layout_line reduction: new={new_plat}, old={old_plat}"
+                );
             }
         });
     }
