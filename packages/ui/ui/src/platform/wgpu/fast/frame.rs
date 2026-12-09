@@ -65,6 +65,7 @@ pub(crate) struct FrameState {
     pub(crate) globals: UploadedGlobals,
     /// The path triangles kept on the GPU.
     pub(crate) paths: PathGeometry,
+    pub(crate) rounded_clips: crate::platform::wgpu::fast::rounded_clip::Cache,
     /// What the last frame wrote to the instance data, in bytes and calls.
     pub(crate) instance_uploads: (u64, u64),
     instances: Vec<PathInstance>,
@@ -557,7 +558,7 @@ unsafe fn bytes_of<T>(instances: &[T]) -> &[u8] {
 #[allow(clippy::too_many_arguments)]
 fn record(
     target: &FrameTarget,
-    state: &FrameState,
+    state: &mut FrameState,
     scene: &Scene,
     frame_view: &wgpu::TextureView,
     clear: wgpu::Color,
@@ -644,7 +645,7 @@ fn collect_steps<'a>(
     clips: &mut Vec<crate::platform::wgpu::fast::rounded_clip::Clip>,
     binding: Option<usize>,
     steps: &mut Vec<DrawStep<'a>>,
-    clip_sets: &mut Vec<Vec<crate::platform::wgpu::fast::rounded_clip::Clip>>,
+    cache: &mut crate::platform::wgpu::fast::rounded_clip::Cache,
 ) {
     let mut path_index = 0;
     let mut path_group = None;
@@ -671,8 +672,11 @@ fn collect_steps<'a>(
                     &scene.polychrome_sprites[index],
                     child.scene,
                 ));
-                let child_binding = clip_sets.len();
-                clip_sets.push(clips.clone());
+                let child_binding = cache.sets.len();
+                cache
+                    .sets
+                    .push([clips.len() as u32, cache.clips.len() as u32]);
+                cache.clips.extend_from_slice(clips);
                 collect_steps(
                     child.scene,
                     &graph.uploads[group.content],
@@ -681,7 +685,7 @@ fn collect_steps<'a>(
                     clips,
                     Some(child_binding),
                     steps,
-                    clip_sets,
+                    cache,
                 );
                 clips.pop();
             }
@@ -711,10 +715,16 @@ fn collect_steps<'a>(
 /// Records the passes that draw `draw.scene` into `draw.view`.
 pub(crate) fn draw_scene(
     target: &FrameTarget,
-    state: &FrameState,
+    state: &mut FrameState,
     encoder: &mut wgpu::CommandEncoder,
     draw: &SceneDraw,
 ) {
+    let FrameState {
+        bind_groups,
+        paths,
+        rounded_clips,
+        ..
+    } = state;
     let pipelines = target.pipelines;
     let texture_bind_group = |label: &str, view: &wgpu::TextureView, nearest: bool| {
         let sampler = if nearest {
@@ -722,7 +732,7 @@ pub(crate) fn draw_scene(
         } else {
             target.atlas_sampler
         };
-        state.bind_groups.texture(
+        bind_groups.texture(
             target.device,
             &target.bind_group_layouts.texture,
             sampler,
@@ -737,7 +747,8 @@ pub(crate) fn draw_scene(
         .map(|view| texture_bind_group("path_intermediate_texture_bind_group", view, false));
 
     let mut steps = Vec::new();
-    let mut clip_sets = Vec::new();
+    rounded_clips.clips.clear();
+    rounded_clips.sets.clear();
     collect_steps(
         draw.scene,
         draw.upload,
@@ -746,13 +757,13 @@ pub(crate) fn draw_scene(
         &mut Vec::new(),
         None,
         &mut steps,
-        &mut clip_sets,
+        rounded_clips,
     );
-    let clip_data = (!clip_sets.is_empty()).then(|| {
-        target.bind_group_layouts.fast_rounded_clip.clip_sets(
+    let clip_data = (!rounded_clips.sets.is_empty()).then(|| {
+        rounded_clips.bind(
             target.device,
             target.queue,
-            &clip_sets,
+            &target.bind_group_layouts.fast_rounded_clip.layout,
         )
     });
     let clip_binding = clip_data
@@ -767,7 +778,7 @@ pub(crate) fn draw_scene(
             encoder,
             draw.path_targets,
             draw.paths,
-            &state.paths,
+            paths,
             step.path_group.clone(),
         )
         .then_some(step.path_key())
@@ -781,12 +792,13 @@ pub(crate) fn draw_scene(
         let clip_offset = step
             .clip
             .map_or(0, |index| (index as u32 + 1) * clip_alignment);
-        pass.set_bind_group(3, clip_binding, &[clip_offset]);
+        let clip = (clip_binding, clip_offset);
         let batch = step.batch;
         match batch {
             PrimitiveBatch::Quads(range) => draw_batch(
                 &mut pass,
                 &mut bound,
+                clip,
                 draw.globals,
                 &pipelines.quads,
                 &upload.quads,
@@ -796,6 +808,7 @@ pub(crate) fn draw_scene(
             PrimitiveBatch::Shadows(range) => draw_batch(
                 &mut pass,
                 &mut bound,
+                clip,
                 draw.globals,
                 &pipelines.shadows,
                 &upload.shadows,
@@ -816,15 +829,14 @@ pub(crate) fn draw_scene(
                         encoder,
                         draw.path_targets,
                         draw.paths,
-                        &state.paths,
+                        paths,
                         step.path_group.clone(),
                     )
                     .then_some(path_key);
                     pass = begin_main_pass(encoder, draw.view, "main_pass_continued", None);
                     bound.forget();
-                    pass.set_bind_group(3, clip_binding, &[clip_offset]);
                 }
-                if rasterized_group.is_none() || !has_triangles(&state.paths, &batch.paths) {
+                if rasterized_group.is_none() || !has_triangles(paths, &batch.paths) {
                     continue;
                 }
                 let Some(intermediate) = &intermediate else {
@@ -834,6 +846,7 @@ pub(crate) fn draw_scene(
                 bound.set_bind_group(&mut pass, 0, draw.globals);
                 bound.set_bind_group(&mut pass, 1, &draw.paths.sprites.group);
                 bound.set_bind_group(&mut pass, 2, intermediate);
+                bound.set_bind_group_dynamic(&mut pass, 3, clip_binding, clip_offset);
                 pass.draw(
                     0..4,
                     (draw.paths.sprites.first + batch.sprites.start)
@@ -843,6 +856,7 @@ pub(crate) fn draw_scene(
             PrimitiveBatch::Underlines(range) => draw_batch(
                 &mut pass,
                 &mut bound,
+                clip,
                 draw.globals,
                 &pipelines.underlines,
                 &upload.underlines,
@@ -858,6 +872,7 @@ pub(crate) fn draw_scene(
                 draw_batch(
                     &mut pass,
                     &mut bound,
+                    clip,
                     draw.globals,
                     &pipelines.mono_sprites,
                     &upload.monochrome_sprites,
@@ -874,6 +889,7 @@ pub(crate) fn draw_scene(
                 draw_batch(
                     &mut pass,
                     &mut bound,
+                    clip,
                     draw.globals,
                     pipelines
                         .subpixel_sprites
@@ -896,6 +912,7 @@ pub(crate) fn draw_scene(
                 draw_batch(
                     &mut pass,
                     &mut bound,
+                    clip,
                     draw.globals,
                     &pipelines.poly_sprites,
                     &upload.polychrome_sprites,
@@ -954,9 +971,11 @@ fn begin_main_pass<'a>(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_batch(
     pass: &mut wgpu::RenderPass<'_>,
     state: &mut PassState,
+    clip: (&wgpu::BindGroup, u32),
     globals: &wgpu::BindGroup,
     pipeline: &wgpu::RenderPipeline,
     instances: &InstanceBinding,
@@ -972,6 +991,7 @@ fn draw_batch(
     if let Some(texture) = texture {
         state.set_bind_group(pass, 2, texture);
     }
+    state.set_bind_group_dynamic(pass, 3, clip.0, clip.1);
     pass.draw(
         0..4,
         (instances.first + range.start as u32)..(instances.first + range.end as u32),

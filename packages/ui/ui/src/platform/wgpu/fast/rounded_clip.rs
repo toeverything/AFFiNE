@@ -90,79 +90,129 @@ impl Bindings {
             device,
             &layout,
             &dummy.create_view(&Default::default()),
-            &[0; 4],
+            &buffer(device, 16),
         );
         Self { layout, unmasked }
     }
+}
 
-    pub(crate) fn clip_sets(
-        &self,
+/// The frame's clip stacks and the GPU objects that hold them, kept from
+/// frame to frame. The objects only grow, and are written only when the
+/// stacks change or the objects are new.
+#[derive(Default)]
+pub(crate) struct Cache {
+    /// The clip stacks of the frame, one after the other.
+    pub(crate) clips: Vec<Clip>,
+    /// For each stack, its length and its first clip.
+    pub(crate) sets: Vec<[u32; 2]>,
+    flags: Vec<u32>,
+    /// What the GPU objects hold. New objects hold nothing.
+    written: (Vec<Clip>, Vec<u32>),
+    gpu: Option<(wgpu::Device, wgpu::Texture, wgpu::Buffer, wgpu::BindGroup)>,
+    /// The `write_texture` and `write_buffer` calls so far.
+    pub(crate) writes: u64,
+}
+
+impl Cache {
+    /// The bind group of the frame's clip stacks, whose flags start after
+    /// the flags of no clip, and the stride of the flags.
+    pub(crate) fn bind(
+        &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        sets: &[Vec<Clip>],
+        layout: &wgpu::BindGroupLayout,
     ) -> (wgpu::BindGroup, u32) {
         let alignment = device.limits().min_uniform_buffer_offset_alignment.max(16);
-        let mut all = Vec::new();
-        let mut flags = vec![0u32; (alignment / 4) as usize];
-        for clips in sets {
-            let start = all.len() as u32;
-            all.extend_from_slice(clips);
-            let mut row = vec![0u32; (alignment / 4) as usize];
-            row[0] = clips.len() as u32;
-            row[1] = start;
-            flags.extend(row);
+        let row = alignment as usize / 4;
+        self.flags.clear();
+        self.flags.resize(row * (self.sets.len() + 1), 0);
+        for (flags, set) in self.flags.chunks_mut(row).skip(1).zip(&self.sets) {
+            flags[..2].copy_from_slice(set);
         }
-        let texels = all.len() as u32 * 3;
-        let width = texels.min(device.limits().max_texture_dimension_2d).max(1);
-        let height = texels.div_ceil(width).max(1);
-        let data_texture = texture(device, wgpu::TextureFormat::Rgba32Float, width, height);
-        let mut data = bytemuck::cast_slice::<Clip, u8>(&all).to_vec();
-        data.resize((width * height * 16) as usize, 0);
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &data_texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width * 16),
-                rows_per_image: None,
-            },
-            data_texture.size(),
-        );
-        (
-            bind(
+        let texels = self.clips.len() as u32 * 3;
+        let flag_bytes = self.flags.len() as u64 * 4;
+        if !self.gpu.as_ref().is_some_and(|(cached, data, flags, _)| {
+            cached == device && data.width() * data.height() >= texels && flags.size() >= flag_bytes
+        }) {
+            self.gpu = None;
+        }
+        if self.gpu.is_none() {
+            self.written = Default::default();
+        }
+        let (_, data, flags, group) = self.gpu.get_or_insert_with(|| {
+            let capacity = texels.max(1).next_power_of_two();
+            let width = capacity.min(device.limits().max_texture_dimension_2d);
+            let format = wgpu::TextureFormat::Rgba32Float;
+            let data = texture(device, format, width, capacity.div_ceil(width));
+            let flags = buffer(device, flag_bytes.next_power_of_two());
+            let group = bind(
                 device,
-                &self.layout,
-                &data_texture.create_view(&Default::default()),
+                layout,
+                &data.create_view(&Default::default()),
                 &flags,
-            ),
-            alignment,
-        )
+            );
+            (device.clone(), data, flags, group)
+        });
+        let clips = bytemuck::cast_slice::<Clip, u8>(&self.clips);
+        if !clips.is_empty() && bytemuck::cast_slice::<Clip, u8>(&self.written.0) != clips {
+            // A copy of several rows spans whole rows.
+            let width = texels.min(data.width());
+            let rows = texels.div_ceil(width);
+            let mut padded = Vec::new();
+            let bytes = if rows == 1 {
+                clips
+            } else {
+                padded.extend_from_slice(clips);
+                padded.resize((rows * width * 16) as usize, 0);
+                &padded
+            };
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: data,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                bytes,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * 16),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    width,
+                    height: rows,
+                    depth_or_array_layers: 1,
+                },
+            );
+            self.written.0.clone_from(&self.clips);
+            self.writes += 1;
+        }
+        if self.written.1 != self.flags {
+            queue.write_buffer(flags, 0, bytemuck::cast_slice(&self.flags));
+            self.written.1.clone_from(&self.flags);
+            self.writes += 1;
+        }
+        (group.clone(), alignment)
     }
+}
+
+/// A uniform buffer of `size` bytes, which wgpu fills with zeros.
+fn buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("rounded_clip_flags"),
+        size,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
 }
 
 fn bind(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     view: &wgpu::TextureView,
-    values: &[u32],
+    flags: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
-    let flags = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("rounded_clip_flags"),
-        size: std::mem::size_of_val(values) as u64,
-        usage: wgpu::BufferUsages::UNIFORM,
-        mapped_at_creation: true,
-    });
-    flags
-        .slice(..)
-        .get_mapped_range_mut()
-        .expect("mapped at creation")
-        .copy_from_slice(bytemuck::cast_slice(values));
-    flags.unmap();
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("rounded_clip_bind_group"),
         layout,
@@ -174,7 +224,7 @@ fn bind(
             wgpu::BindGroupEntry {
                 binding: 1,
                 resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &flags,
+                    buffer: flags,
                     offset: 0,
                     size: wgpu::BufferSize::new(16),
                 }),
@@ -212,6 +262,10 @@ pub(crate) fn pipeline_layouts<'a>(
     layouts.resize(3, None);
     layouts.push(Some(&all.fast_rounded_clip.layout));
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../../../../tests/wgpu_rounded_clip_cache/mod.rs"]
+mod cache_tests;
 
 pub(crate) fn shader_source(source: &str) -> wgpu::ShaderSource<'static> {
     wgpu::ShaderSource::Wgsl(shader(source).into())
