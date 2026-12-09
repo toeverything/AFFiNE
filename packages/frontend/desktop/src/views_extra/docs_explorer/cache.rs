@@ -1,7 +1,7 @@
 use std::{
     borrow::Borrow,
     cell::{Cell, RefCell},
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     ops::Deref,
     rc::Rc,
     sync::Arc,
@@ -116,6 +116,7 @@ pub(super) struct CachedExplorerOrder {
     pub(super) order_ids: Rc<Vec<String>>,
     pub(super) row_keys: Rc<Vec<DocRowKey>>,
     pub(super) groups: Rc<Vec<ExplorerGroup>>,
+    group_indices: Rc<HashMap<String, usize>>,
     pub(super) props: Rc<ExplorerPropertySnapshot>,
     /// Monotonic generation that advances only when document order, grouping, or collapsed groups
     /// change (unchanged across scroll, selection, and theme switches).
@@ -126,6 +127,11 @@ pub(super) struct CachedExplorerOrder {
 }
 
 impl CachedExplorerOrder {
+    pub(super) fn group_by_key(&self, key: &str) -> Option<&ExplorerGroup> {
+        let &idx = self.group_indices.get(key)?;
+        self.groups.get(idx)
+    }
+
     pub(super) fn row_display(
         &self,
         doc: &DesktopDocMeta,
@@ -184,6 +190,7 @@ pub(super) struct ExplorerOrderCache {
     order_ids: Rc<Vec<String>>,
     row_keys: Rc<Vec<DocRowKey>>,
     groups: Rc<Vec<ExplorerGroup>>,
+    group_indices: Rc<HashMap<String, usize>>,
 }
 
 impl ExplorerOrderCache {
@@ -232,6 +239,7 @@ impl ExplorerOrderCache {
                     order_ids: Rc::clone(&cached.order_ids),
                     row_keys: Rc::clone(&cached.row_keys),
                     groups: Rc::clone(&cached.groups),
+                    group_indices: Rc::clone(&cached.group_indices),
                     props: Rc::clone(&cached.props),
                     layout_gen: cached.layout_gen,
                     selected_count,
@@ -249,14 +257,21 @@ impl ExplorerOrderCache {
             .iter()
             .filter_map(|id| store.get_doc(id).map(|entry| &entry.meta))
             .collect();
-        let docs = order_docs(store, available, None, order, ascending);
+        let docs = order_docs(&props.created_at_ms, available, None, order, ascending);
 
-        let (groups, order_ids, row_keys) = if let Some(ref group_by) = group_by {
-            let docs_by_id: BTreeMap<&str, &DesktopDocMeta> =
+        let (groups, group_indices, order_ids, row_keys) = if let Some(ref group_by) = group_by {
+            let docs_by_id: HashMap<&str, &DesktopDocMeta> =
                 docs.iter().map(|doc| (doc.id.as_str(), *doc)).collect();
             let groups = Rc::new(group_docs(
                 group_by, &docs, store, &props, today_date, theme, locale,
             ));
+            let group_indices = Rc::new(
+                groups
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, group)| (group.key.clone(), idx))
+                    .collect::<HashMap<_, _>>(),
+            );
             let order_ids = group_display_order(&groups);
             let row_keys = Rc::new(build_grouped_row_keys(
                 &groups,
@@ -265,7 +280,7 @@ impl ExplorerOrderCache {
                 collapsed,
                 (selecting_grouped, &**selected),
             ));
-            (groups, order_ids, row_keys)
+            (groups, group_indices, order_ids, row_keys)
         } else {
             let order_ids = Rc::new(docs.iter().map(|doc| doc.id.clone()).collect::<Vec<_>>());
             let row_keys = Rc::new(
@@ -273,7 +288,12 @@ impl ExplorerOrderCache {
                     .map(|doc| DocRowKey::explorer(doc, &views))
                     .collect(),
             );
-            (Rc::new(Vec::new()), order_ids, row_keys)
+            (
+                Rc::new(Vec::new()),
+                Rc::new(HashMap::new()),
+                order_ids,
+                row_keys,
+            )
         };
 
         let layout_gen = preserved_layout_gen.unwrap_or_else(next_rev);
@@ -297,6 +317,7 @@ impl ExplorerOrderCache {
             order_ids: Rc::clone(&order_ids),
             row_keys: Rc::clone(&row_keys),
             groups: Rc::clone(&groups),
+            group_indices: Rc::clone(&group_indices),
         };
         let selected_count = fresh.count_selected(selecting, selected);
         *slot.borrow_mut() = Some(fresh);
@@ -305,6 +326,7 @@ impl ExplorerOrderCache {
             order_ids,
             row_keys,
             groups,
+            group_indices,
             props,
             layout_gen,
             selected_count,

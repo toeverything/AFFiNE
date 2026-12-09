@@ -38,7 +38,7 @@ pub(super) fn doc_row(
     let selecting = state.selecting && writable;
 
     if let Some(group_key) = key.id.strip_prefix(GROUP_HEADER_PREFIX) {
-        let Some(group) = cached.groups.iter().find(|g| g.key == group_key) else {
+        let Some(group) = cached.group_by_key(group_key) else {
             return div().into_any_element();
         };
         let collapsed = state.collapsed_groups.contains(group_key);

@@ -1,7 +1,9 @@
 //! Document grouping and collapsible group headers for `DocsExplorer`.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    borrow::Cow,
+    cmp::Ordering,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     rc::Rc,
 };
 
@@ -46,7 +48,25 @@ pub(super) struct ExplorerGroup {
     pub(super) key: String,
     pub(super) label: String,
     pub(super) icon: GroupHeaderIcon,
-    pub(super) doc_ids: Vec<String>,
+    pub(super) doc_ids: Rc<[String]>,
+}
+
+fn lower_cow(s: &str) -> Cow<'_, str> {
+    if s.bytes().all(|b| b.is_ascii() && !b.is_ascii_uppercase()) {
+        Cow::Borrowed(s)
+    } else {
+        Cow::Owned(s.to_lowercase())
+    }
+}
+
+fn cmp_lowercase(a: &str, b: &str) -> Ordering {
+    if a.is_ascii() && b.is_ascii() {
+        return a
+            .bytes()
+            .map(|byte| byte.to_ascii_lowercase())
+            .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()));
+    }
+    lower_cow(a).as_ref().cmp(lower_cow(b).as_ref())
 }
 
 fn local_day(ms: i64, zone: &LocalZone) -> i64 {
@@ -109,7 +129,7 @@ pub(super) fn group_docs(
                     key: format_day_key(day),
                     label: format_day_label(day, today_day, t),
                     icon: GroupHeaderIcon::None,
-                    doc_ids,
+                    doc_ids: doc_ids.into(),
                 })
                 .collect();
             if !missing.is_empty() {
@@ -122,53 +142,60 @@ pub(super) fn group_docs(
                     }
                     .into(),
                     icon: GroupHeaderIcon::None,
-                    doc_ids: missing,
+                    doc_ids: missing.into(),
                 });
             }
             out
         }
         ExplorerGroupBy::Tags => {
             let views = store.views();
-            let mut by_tag: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            let mut by_tag: HashMap<&str, Vec<String>> = HashMap::new();
             let mut untagged: Vec<String> = Vec::new();
+            let mut seen: HashSet<&str> = HashSet::new();
             for doc in docs {
-                let mut placed = false;
-                let mut seen = BTreeSet::new();
-                for tag in &doc.tags {
-                    if seen.insert(tag.as_str()) {
-                        by_tag.entry(tag.clone()).or_default().push(doc.id.clone());
-                        placed = true;
-                    }
-                }
-                if !placed {
+                if doc.tags.is_empty() {
                     untagged.push(doc.id.clone());
+                } else if doc.tags.len() == 1 {
+                    let tag = doc.tags[0].as_str();
+                    if let Some(ids) = by_tag.get_mut(tag) {
+                        ids.push(doc.id.clone());
+                    } else {
+                        by_tag.insert(tag, vec![doc.id.clone()]);
+                    }
+                } else {
+                    seen.clear();
+                    for tag in &doc.tags {
+                        if seen.insert(tag.as_str()) {
+                            if let Some(ids) = by_tag.get_mut(tag.as_str()) {
+                                ids.push(doc.id.clone());
+                            } else {
+                                by_tag.insert(tag.as_str(), vec![doc.id.clone()]);
+                            }
+                        }
+                    }
                 }
             }
             let mut tagged: Vec<ExplorerGroup> = by_tag
                 .into_iter()
                 .map(|(tag_id, doc_ids)| {
-                    let label = views.tag_label(&tag_id).to_owned();
-                    let color = resolve_tag_color(&tag_id, store, theme);
+                    let label = views.tag_label(tag_id).to_owned();
+                    let color = resolve_tag_color(tag_id, store, theme);
                     ExplorerGroup {
-                        key: tag_id,
+                        key: tag_id.to_owned(),
                         label,
                         icon: GroupHeaderIcon::TagDot(color),
-                        doc_ids,
+                        doc_ids: doc_ids.into(),
                     }
                 })
                 .collect();
-            tagged.sort_by(|a, b| {
-                a.label
-                    .to_lowercase()
-                    .cmp(&b.label.to_lowercase())
-                    .then_with(|| a.key.cmp(&b.key))
-            });
+            tagged
+                .sort_by(|a, b| cmp_lowercase(&a.label, &b.label).then_with(|| a.key.cmp(&b.key)));
             if !untagged.is_empty() {
                 tagged.push(ExplorerGroup {
                     key: String::new(),
                     label: t.untagged.into(),
                     icon: GroupHeaderIcon::None,
-                    doc_ids: untagged,
+                    doc_ids: untagged.into(),
                 });
             }
             tagged
@@ -188,7 +215,7 @@ pub(super) fn group_docs(
                     key: "true".into(),
                     label: t.favourited.into(),
                     icon: GroupHeaderIcon::Favorite(true),
-                    doc_ids: fav,
+                    doc_ids: fav.into(),
                 });
             }
             if !rest.is_empty() {
@@ -196,7 +223,7 @@ pub(super) fn group_docs(
                     key: "false".into(),
                     label: t.not_favourited.into(),
                     icon: GroupHeaderIcon::Favorite(false),
-                    doc_ids: rest,
+                    doc_ids: rest.into(),
                 });
             }
             out
@@ -215,7 +242,7 @@ pub(super) fn group_docs(
                     key: "page".into(),
                     label: t.page.into(),
                     icon: GroupHeaderIcon::Page,
-                    doc_ids: page,
+                    doc_ids: page.into(),
                 });
             }
             if !edgeless.is_empty() {
@@ -223,7 +250,7 @@ pub(super) fn group_docs(
                     key: "edgeless".into(),
                     label: t.edgeless.into(),
                     icon: GroupHeaderIcon::Edgeless,
-                    doc_ids: edgeless,
+                    doc_ids: edgeless.into(),
                 });
             }
             out
@@ -242,7 +269,7 @@ pub(super) fn group_docs(
                     key: "fullWidth".into(),
                     label: t.full_width.into(),
                     icon: GroupHeaderIcon::PageWidth,
-                    doc_ids: full,
+                    doc_ids: full.into(),
                 });
             }
             if !standard.is_empty() {
@@ -250,7 +277,7 @@ pub(super) fn group_docs(
                     key: "standard".into(),
                     label: t.standard_width.into(),
                     icon: GroupHeaderIcon::PageWidth,
-                    doc_ids: standard,
+                    doc_ids: standard.into(),
                 });
             }
             out
@@ -270,7 +297,7 @@ pub(super) fn group_docs(
                     key: "true".into(),
                     label: journal_label(locale).into(),
                     icon: GroupHeaderIcon::Journal,
-                    doc_ids: journals,
+                    doc_ids: journals.into(),
                 });
             }
             if !other.is_empty() {
@@ -278,7 +305,7 @@ pub(super) fn group_docs(
                     key: "false".into(),
                     label: not_journal_label(locale).into(),
                     icon: GroupHeaderIcon::None,
-                    doc_ids: other,
+                    doc_ids: other.into(),
                 });
             }
             out
@@ -310,7 +337,7 @@ pub(super) fn group_docs(
                         key: "true".into(),
                         label: t.checked.into(),
                         icon: GroupHeaderIcon::Checkbox(true),
-                        doc_ids: checked,
+                        doc_ids: checked.into(),
                     });
                 }
                 if !unchecked.is_empty() {
@@ -318,12 +345,12 @@ pub(super) fn group_docs(
                         key: "false".into(),
                         label: t.unchecked.into(),
                         icon: GroupHeaderIcon::Checkbox(false),
-                        doc_ids: unchecked,
+                        doc_ids: unchecked.into(),
                     });
                 }
                 return out;
             }
-            let mut buckets: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            let mut buckets: BTreeMap<&str, Vec<String>> = BTreeMap::new();
             let mut empty = Vec::new();
             for doc in docs {
                 if let Some(val) = props
@@ -332,7 +359,11 @@ pub(super) fn group_docs(
                     .and_then(|map| map.get(prop_id))
                     .filter(|s| !s.is_empty())
                 {
-                    buckets.entry(val.clone()).or_default().push(doc.id.clone());
+                    if let Some(ids) = buckets.get_mut(val.as_str()) {
+                        ids.push(doc.id.clone());
+                    } else {
+                        buckets.insert(val.as_str(), vec![doc.id.clone()]);
+                    }
                 } else {
                     empty.push(doc.id.clone());
                 }
@@ -340,10 +371,10 @@ pub(super) fn group_docs(
             let mut out: Vec<ExplorerGroup> = buckets
                 .into_iter()
                 .map(|(val, doc_ids)| ExplorerGroup {
-                    key: val.clone(),
-                    label: val,
+                    key: val.to_owned(),
+                    label: val.to_owned(),
                     icon: GroupHeaderIcon::None,
-                    doc_ids,
+                    doc_ids: doc_ids.into(),
                 })
                 .collect();
             if prop_type == "number" {
@@ -359,7 +390,7 @@ pub(super) fn group_docs(
                     key: String::new(),
                     label: t.no_value.into(),
                     icon: GroupHeaderIcon::None,
-                    doc_ids: empty,
+                    doc_ids: empty.into(),
                 });
             }
             out
@@ -369,7 +400,7 @@ pub(super) fn group_docs(
 
 pub(super) fn build_grouped_row_keys(
     groups: &[ExplorerGroup],
-    docs_by_id: &BTreeMap<&str, &DesktopDocMeta>,
+    docs_by_id: &HashMap<&str, &DesktopDocMeta>,
     views: &DocViews,
     collapsed: &BTreeSet<String>,
     (selecting, selected): (bool, &BTreeSet<String>),
@@ -377,7 +408,7 @@ pub(super) fn build_grouped_row_keys(
     let mut keys = Vec::new();
     for group in groups {
         let is_collapsed = collapsed.contains(&group.key);
-        let selected_count = if selecting {
+        let selected_count = if selecting && !selected.is_empty() {
             group
                 .doc_ids
                 .iter()
@@ -406,7 +437,7 @@ pub(super) fn build_grouped_row_keys(
         if is_collapsed {
             continue;
         }
-        for doc_id in &group.doc_ids {
+        for doc_id in group.doc_ids.iter() {
             if let Some(doc) = docs_by_id.get(doc_id.as_str()).copied() {
                 keys.push(DocRowKey::explorer(doc, views));
             }
@@ -473,11 +504,15 @@ pub(super) fn render_group_header(
 ) -> AnyElement {
     let key = group.key.clone();
     let hover_group = "desktop-explorer-group-hdr";
-    let selected_count = group
-        .doc_ids
-        .iter()
-        .filter(|id| selected.contains(*id))
-        .count();
+    let selected_count = if selected.is_empty() {
+        0
+    } else {
+        group
+            .doc_ids
+            .iter()
+            .filter(|id| selected.contains(*id))
+            .count()
+    };
     let all_selected = !group.doc_ids.is_empty() && selected_count == group.doc_ids.len();
     let chevron = if collapsed {
         icons::ARROW_RIGHT_SMALL.svg.as_bytes()
@@ -506,18 +541,18 @@ pub(super) fn render_group_header(
         .on_click({
             let state = controls.state.clone();
             let focus = controls.focus.clone();
-            let ids = group.doc_ids.clone();
+            let ids = Rc::clone(&group.doc_ids);
             move |_, window, app| {
                 app.stop_propagation();
                 window.focus(&focus, app);
                 state.update(app, |state: &mut ExplorerState, cx| {
                     state.selecting = true;
                     if all_selected {
-                        for id in &ids {
+                        for id in ids.iter() {
                             state.selected.remove(id);
                         }
                     } else {
-                        for id in &ids {
+                        for id in ids.iter() {
                             state.selected.insert(id.clone());
                         }
                     }
@@ -618,14 +653,291 @@ pub(super) fn render_group_header(
 }
 
 pub(super) fn group_display_order(groups: &[ExplorerGroup]) -> Rc<Vec<String>> {
-    let mut seen = BTreeSet::new();
+    let mut seen = HashSet::new();
     let mut order = Vec::new();
     for group in groups {
-        for id in &group.doc_ids {
-            if seen.insert(id.clone()) {
+        for id in group.doc_ids.iter() {
+            if seen.insert(id.as_str()) {
                 order.push(id.clone());
             }
         }
     }
     Rc::new(order)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        cell::{Cell, RefCell},
+        sync::Arc,
+    };
+
+    use affine_store::workspace_db::{NavigationEdit, WorkspaceTag};
+    use ui::{
+        AppContext, Application, Bounds, Context, Entity, HeadlessPlatform, MouseButton,
+        MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Window, WindowBounds,
+        WindowOptions, point, px, size,
+    };
+
+    use super::*;
+    use crate::{
+        DesktopAppState, DesktopShellView, palette_for, register_desktop_fonts,
+        views_extra::{
+            PaneLocation,
+            docs_explorer::cache::{ExplorerOrderCache, RevSet},
+        },
+    };
+
+    #[test]
+    fn cmp_lowercase_and_tag_grouping_match_to_lowercase_without_uppercase_inversion() {
+        let labels = [
+            "[draft]",
+            "_alpha",
+            "Alpha",
+            "beta",
+            "Éclair",
+            "eclair",
+            "İstanbul",
+            "zebra",
+            "文档",
+        ];
+        for &lhs in &labels {
+            for &rhs in &labels {
+                assert_eq!(
+                    cmp_lowercase(lhs, rhs),
+                    lhs.to_lowercase().cmp(&rhs.to_lowercase()),
+                    "mismatch comparing {lhs:?} vs {rhs:?}"
+                );
+            }
+        }
+
+        let mut store = DesktopDocStore::seed_showcase("2026-12-03");
+        for (idx, name) in ["zebra", "_alpha", "Beta", "[draft]", "Alpha", "Éclair"]
+            .into_iter()
+            .enumerate()
+        {
+            store
+                .directory
+                .db_mut()
+                .edit_navigation(
+                    &NavigationEdit::CreateTag(WorkspaceTag {
+                        id: format!("tag-{idx}"),
+                        name: name.into(),
+                        color: "var(--affine-tag-blue)".into(),
+                    }),
+                    2_000_000_000 + idx as i64,
+                )
+                .expect("create tag");
+        }
+        store.load_navigation();
+
+        let d0 = store.create_doc("One", DocMode::Page, None, 2_000_000_010);
+        let d1 = store.create_doc("Two", DocMode::Page, None, 2_000_000_020);
+        // Include duplicate tag ids on one document to verify deduplication without per-doc BTreeSet.
+        store.docs.get_mut(&d0).expect("d0").meta.tags = vec![
+            "tag-0".into(),
+            "tag-1".into(),
+            "tag-1".into(),
+            "tag-3".into(),
+            "tag-5".into(),
+        ];
+        store.docs.get_mut(&d1).expect("d1").meta.tags = vec!["tag-2".into(), "tag-4".into()];
+        store.touch_meta();
+
+        let props = store.explorer_property_snapshot();
+        let docs = [&store.docs[&d0].meta, &store.docs[&d1].meta];
+        let groups = group_docs(
+            &ExplorerGroupBy::Tags,
+            &docs,
+            &store,
+            &props,
+            "2026-12-03",
+            ThemeMode::Light,
+            Locale::En,
+        );
+        let tag_labels: Vec<&str> = groups
+            .iter()
+            .filter(|g| !g.key.is_empty())
+            .map(|g| g.label.as_str())
+            .collect();
+        assert_eq!(
+            tag_labels,
+            vec!["[draft]", "_alpha", "Alpha", "Beta", "zebra", "Éclair"]
+        );
+        let alpha_group = groups
+            .iter()
+            .find(|g| g.key == "tag-1")
+            .expect("_alpha group");
+        assert_eq!(
+            alpha_group.doc_ids.iter().filter(|id| *id == &d0).count(),
+            1
+        );
+    }
+
+    struct HeaderTestView {
+        shell: Entity<DesktopShellView>,
+        location: PaneLocation,
+        group: ExplorerGroup,
+        strong_count_delta: Rc<Cell<usize>>,
+        controls_slot: Rc<RefCell<Option<Controls>>>,
+    }
+
+    impl ui::Render for HeaderTestView {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let controls = Controls::keyed(self.shell.clone(), self.location.clone(), window, cx);
+            *self.controls_slot.borrow_mut() = Some(controls.clone());
+            let selected = controls.state.read(cx).selected.clone();
+            let before = Rc::strong_count(&self.group.doc_ids);
+            let element = render_group_header(
+                &self.group,
+                false,
+                (true, true),
+                &selected,
+                palette_for(ThemeMode::Light),
+                &controls,
+            );
+            let after = Rc::strong_count(&self.group.doc_ids);
+            self.strong_count_delta.set(after - before);
+            element
+        }
+    }
+
+    #[test]
+    fn grouped_1000_docs_shares_rc_doc_ids_and_preserves_header_selection_and_lookup() {
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-03");
+        let mut created_ids = Vec::with_capacity(1_000);
+        for idx in 0..1_000 {
+            let id = state.store.create_doc(
+                format!("Group Doc {idx:04}"),
+                DocMode::Page,
+                None,
+                2_000_000_000_000 + idx as i64,
+            );
+            created_ids.push(id);
+        }
+
+        let slot = RefCell::new(None);
+        let collapsed = RevSet::default();
+        let empty = RevSet::default();
+        let visible = Arc::clone(&state.store.views().visible);
+        let cached = ExplorerOrderCache::resolve(
+            &slot,
+            &mut state.store,
+            visible,
+            super::super::DocOrder::Created,
+            true,
+            Some(ExplorerGroupBy::DocPrimaryMode),
+            &collapsed,
+            false,
+            &empty,
+            "2026-12-03",
+            ThemeMode::Light,
+            Locale::En,
+            "en",
+        );
+
+        let page_group = cached.group_by_key("page").expect("page group lookup");
+        assert!(cached.group_by_key("missing-group").is_none());
+        assert!(page_group.doc_ids.len() >= 1_000);
+        assert_eq!(
+            group_display_order(&cached.groups).len(),
+            cached.order_ids.len()
+        );
+        let group = page_group.clone();
+        assert!(Rc::ptr_eq(&group.doc_ids, &page_group.doc_ids));
+        drop(cached);
+
+        let platform = HeadlessPlatform::new(960, 200, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let strong_count_delta = Rc::new(Cell::new(0));
+        let controls_slot = Rc::new(RefCell::new(None));
+        let delta_ref = Rc::clone(&strong_count_delta);
+        let controls_ref = Rc::clone(&controls_slot);
+        let group_for_view = group.clone();
+        let handle = app
+            .update(|cx| {
+                register_desktop_fonts(cx).expect("fonts");
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(960.0), px(200.0)),
+                        ))),
+                        ..WindowOptions::default()
+                    },
+                    |_, cx| {
+                        let shell = cx.new(|cx| DesktopShellView::new(state, cx));
+                        let location = PaneLocation::read(shell.read(cx), 0).expect("pane 0");
+                        cx.new(|_| HeaderTestView {
+                            shell,
+                            location,
+                            group: group_for_view,
+                            strong_count_delta: delta_ref,
+                            controls_slot: controls_ref,
+                        })
+                    },
+                )
+            })
+            .expect("open window");
+        let window = platform.windows().into_iter().next().expect("window");
+        window.request_frame();
+
+        // render_group_header shares the existing Rc<[String]> without cloning 1,000 Strings.
+        assert_eq!(strong_count_delta.get(), 1);
+        let expected_ptr = Rc::as_ptr(&group.doc_ids);
+
+        let click_select = || {
+            let bounds = app
+                .update(|cx| {
+                    handle.update(cx, |_, window, _| {
+                        window.frame_snapshot().elements["desktop.explorer.group_select.page"]
+                            .bounds
+                    })
+                })
+                .expect("bounds");
+            let pos = point(
+                px(bounds.x + bounds.width / 2.0),
+                px(bounds.y + bounds.height / 2.0),
+            );
+            window.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: pos,
+                ..Default::default()
+            }));
+            window.dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: pos,
+                modifiers: Default::default(),
+                click_count: 1,
+                ..Default::default()
+            }));
+            window.dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: pos,
+                modifiers: Default::default(),
+                click_count: 1,
+            }));
+            window.request_frame();
+        };
+
+        // First click: Select all inserts every document in the group.
+        click_select();
+        let selected_len = app.update(|cx| {
+            let controls = controls_slot.borrow().as_ref().expect("controls").clone();
+            let st = controls.state.read(cx);
+            assert!(st.selecting);
+            for id in &created_ids {
+                assert!(st.selected.contains(id), "missing selected doc {id}");
+            }
+            st.selected.len()
+        });
+        assert_eq!(selected_len, group.doc_ids.len());
+        assert_eq!(Rc::as_ptr(&group.doc_ids), expected_ptr);
+
+        // Second click: Clear selection removes every document in the group.
+        click_select();
+        app.update(|cx| {
+            let controls = controls_slot.borrow().as_ref().expect("controls").clone();
+            assert!(controls.state.read(cx).selected.is_empty());
+        });
+    }
 }
