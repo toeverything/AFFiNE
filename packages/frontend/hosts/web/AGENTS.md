@@ -79,7 +79,7 @@ node hosts/web/scripts/verify-canary-dual-shell-browser.mjs /tmp/preview-wasm
 node hosts/web/scripts/verify-canary-dual-shell-e2e.mjs --out-dir /tmp/canary-e2e
 ```
 
-After building `affine-web-desktop-host` for `wasm32-unknown-unknown`, running `wasm-bindgen --target web --out-name affine_desktop` into `<pkg>`, and putting the optimized search worker module at `<pkg>/search-worker.wasm` (see `hosts/web-search-worker/AGENTS.md`), verify that the Workbench keeps created and edited documents across a reload and that Quick Search finds a typed paragraph through the search worker:
+After building `affine-web-desktop-host` for `wasm32-unknown-unknown` (`cargo rustc --profile wasm-release-size --lib --crate-type cdylib`), running `wasm-bindgen --target web --out-name affine_desktop` into `<pkg>`, and putting the optimized search worker module at `<pkg>/search-worker.wasm` (see `hosts/web-search-worker/AGENTS.md`), verify that the Workbench keeps created and edited documents across a reload and that Quick Search finds a typed paragraph through the search worker:
 
 ```sh
 node hosts/web/scripts/verify-desktop-persistence.mjs --pkg <pkg> --out /tmp/desktop-persistence

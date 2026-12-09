@@ -349,7 +349,7 @@ debug = 0
 [profile.wasm-release-size]
 inherits = "wasm-release"
 opt-level = "z"
-lto = false
+lto = "fat"
 codegen-units = 1
 strip = "debuginfo"
 

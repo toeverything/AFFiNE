@@ -419,7 +419,7 @@ jobs:
               "$pkg/${name}_bg.wasm" -o "$pkg/${name}_bg.opt.wasm"
           }
 
-          CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo rustc --locked --profile wasm-release-size -p affine-web-desktop-host --lib --target wasm32-unknown-unknown
+          CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo rustc --locked --profile wasm-release-size -p affine-web-desktop-host --lib --crate-type cdylib --target wasm32-unknown-unknown
           optimize_bundle affine_desktop "$desktop_pkg" affine_web_desktop_host
           desktop_raw="$desktop_pkg/affine_desktop_bg.wasm"
           desktop_opt="$desktop_pkg/affine_desktop_bg.opt.wasm"
