@@ -1,4 +1,5 @@
-//! Surface layout caching, paint-order `SpatialItemInfo` assembly, group order cache, and O(F) Frame pill updates.
+//! Surface layout caching, paint-order `SpatialItemInfo` assembly, group order cache, O(F) Frame pill updates,
+//! and live drag frames that patch the geometry of a copy of the cached items.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -38,9 +39,12 @@ pub(super) struct CachedSurfaces {
     order: Rc<[PaintItem]>,
     painted_items: Rc<[SpatialItemInfo]>,
     painted_index_by_id: Rc<HashMap<String, usize>>,
+    slot_sources: Box<[PaintItem]>,
     frame_item_slots: Box<[(usize, usize)]>,
-    frame_count: usize,
+    spatial_counts: [usize; 4],
     has_groups: bool,
+    live_painted_items: Option<Rc<[SpatialItemInfo]>>,
+    live_dirty_slots: Vec<usize>,
 }
 
 pub(super) struct CachedGroupOrder {
@@ -141,23 +145,14 @@ fn sync_frame_title_pills(
     authoring.painted_items = empty_painted_items();
     authoring.painted_index_owner = None;
     let saved_aabbs = authoring.take_polyline_aabbs_if_owner(&cached.painted_items);
-    if let Some(items) = Rc::get_mut(&mut cached.painted_items) {
-        for &(slot, fi) in &cached.frame_item_slots {
-            if let (Some(item), Some(f)) = (items.get_mut(slot), frames.get(fi)) {
-                item.title_pill_rect = (!f.title_hidden).then_some(f.title_pill_rect);
-            }
+    let items = Rc::make_mut(&mut cached.painted_items);
+    for &(slot, fi) in &cached.frame_item_slots {
+        if let (Some(item), Some(f)) = (items.get_mut(slot), frames.get(fi)) {
+            item.title_pill_rect = (!f.title_hidden).then_some(f.title_pill_rect);
         }
-        if let Some(aabbs) = saved_aabbs {
-            authoring.restore_polyline_aabbs(&cached.painted_items, aabbs);
-        }
-    } else {
-        let mut updated: Vec<SpatialItemInfo> = cached.painted_items.iter().cloned().collect();
-        for &(slot, fi) in &cached.frame_item_slots {
-            if let (Some(item), Some(f)) = (updated.get_mut(slot), frames.get(fi)) {
-                item.title_pill_rect = (!f.title_hidden).then_some(f.title_pill_rect);
-            }
-        }
-        cached.painted_items = Rc::from(updated);
+    }
+    if let Some(aabbs) = saved_aabbs {
+        authoring.restore_polyline_aabbs(&cached.painted_items, aabbs);
     }
 }
 
@@ -167,7 +162,7 @@ pub(super) fn update_cached_frame_pills_for_zoom(
     frames: &[PaintFrame],
 ) -> Option<(Rc<[SpatialItemInfo]>, Rc<HashMap<String, usize>>)> {
     let cached = state.surfaces.as_mut()?;
-    if cached.frame_count != frames.len() {
+    if cached.spatial_counts[0] != frames.len() {
         return None;
     }
     sync_frame_title_pills(cached, &mut state.authoring, frames);
@@ -175,6 +170,113 @@ pub(super) fn update_cached_frame_pills_for_zoom(
         Rc::clone(&cached.painted_items),
         Rc::clone(&cached.painted_index_by_id),
     ))
+}
+
+type SlotGeom = (WorldRect, f32, f32, f32, Option<WorldRect>);
+
+fn slot_geom(i: &SpatialItemInfo) -> SlotGeom {
+    (
+        i.rect,
+        i.rotate_deg,
+        i.scale,
+        i.stroke_width,
+        i.title_pill_rect,
+    )
+}
+
+fn set_slot_geom(item: &mut SpatialItemInfo, geom: SlotGeom) {
+    (item.rect, item.rotate_deg, item.scale) = (geom.0, geom.1, geom.2);
+    (item.stroke_width, item.title_pill_rect) = (geom.3, geom.4);
+}
+
+/// Patch the live copy of the cached items for a drag frame in O(N) compares and O(K) writes.
+/// The cached items stay clean: each frame first restores the slots that the last frame changed.
+fn patch_live_items(
+    cached: &mut CachedSurfaces,
+    authoring: &mut EdgelessAuthoringState,
+    layouts: &[SurfaceLayout],
+    live_overrides: &BTreeMap<String, LiveGeomOverride>,
+    slices: &SpatialSceneSlices<'_>,
+) -> Option<Rc<[SpatialItemInfo]>> {
+    if layouts.len() != cached.layouts.len()
+        || cached.slot_sources.len() != cached.painted_items.len()
+        || !(layouts.iter().zip(cached.layouts.iter())).all(|(a, b)| a.item_ids().eq(b.item_ids()))
+    {
+        return None;
+    }
+    authoring.painted_items = empty_painted_items();
+    authoring.painted_index_owner = None;
+    let clean = &cached.painted_items;
+    let mut live = (cached.live_painted_items.take()).unwrap_or_else(|| Rc::clone(clean));
+    let saved_aabbs = authoring.take_polyline_aabbs_if_owner(&live);
+    let items = Rc::make_mut(&mut live);
+    let mut polyline_changed = false;
+    for slot in cached.live_dirty_slots.drain(..) {
+        if let (Some(item), Some(base)) = (items.get_mut(slot), clean.get(slot)) {
+            set_slot_geom(item, slot_geom(base));
+            if item.polyline != base.polyline {
+                item.polyline.clone_from(&base.polyline);
+                polyline_changed = true;
+            }
+        }
+    }
+    for (slot, (&source, base)) in cached.slot_sources.iter().zip(clean.iter()).enumerate() {
+        let mut geom = slot_geom(base);
+        let mut polyline = None;
+        match source {
+            PaintItem::Frame(i) => {
+                let f = slices.frames.get(i)?;
+                (geom.0, geom.4) = (f.rect, (!f.title_hidden).then_some(f.title_pill_rect));
+            }
+            PaintItem::Note(i) => {
+                let n = slices.notes.get(i)?;
+                (geom.0, geom.2) = (n.rect, n.scale);
+            }
+            PaintItem::Text(i) => {
+                let t = slices.texts.get(i)?;
+                (geom.0, geom.1, geom.2) = (t.rect, t.rotate_deg, t.scale);
+            }
+            PaintItem::SurfaceBlock(i) => {
+                let b = slices.surface_blocks.get(i)?;
+                (geom.0, geom.1, geom.2) = (b.rect, b.rotate_deg, b.scale);
+            }
+            PaintItem::Surface(l, i) => {
+                let (layout, clean_layout) = (layouts.get(l)?, cached.layouts.get(l)?);
+                let ov = live_overrides.get(base.id.as_str());
+                let [x, y, w, h] = layout.item_local_xywh(i);
+                geom.0 = match (ov, base.kind) {
+                    (Some(o), _) => o.rect,
+                    (None, SpatialItemKind::Connector | SpatialItemKind::Group) => {
+                        world_rect(layout.item_bounds(i))
+                    }
+                    (None, _) => WorldRect::new(x as f32, y as f32, w as f32, h as f32),
+                };
+                geom.1 = ov.and_then(|o| o.rotate_deg).unwrap_or(base.rotate_deg);
+                geom.3 = layout.item_stroke_width(i);
+                geom.4 = layout.group_pill(i).map(world_rect);
+                let points = layout.item_polyline(i);
+                polyline = (!std::ptr::eq(points, clean_layout.item_polyline(i))
+                    && points != base.polyline.as_slice())
+                .then_some(points);
+            }
+        }
+        if geom == slot_geom(base) && polyline.is_none() {
+            continue;
+        }
+        let item = items.get_mut(slot)?;
+        set_slot_geom(item, geom);
+        if let Some(points) = polyline {
+            item.polyline.clear();
+            item.polyline.extend_from_slice(points);
+            polyline_changed = true;
+        }
+        cached.live_dirty_slots.push(slot);
+    }
+    if !polyline_changed && let Some(aabbs) = saved_aabbs {
+        authoring.restore_polyline_aabbs(&live, aabbs);
+    }
+    cached.live_painted_items = Some(Rc::clone(&live));
+    Some(live)
 }
 
 fn spatial_item_id<'a>(slices: &SpatialSceneSlices<'a>, item: PaintItem) -> Option<&'a str> {
@@ -270,8 +372,12 @@ pub(super) fn resolve_surfaces_and_items(
 ) -> ResolvedSurfaces {
     let key = (input.doc_rev, input.theme, input.env_rev);
     let has_live_overrides = !live_overrides.is_empty();
-    let spatial_count =
-        slices.frames.len() + slices.notes.len() + slices.texts.len() + slices.surface_blocks.len();
+    let spatial_counts = [
+        slices.frames.len(),
+        slices.notes.len(),
+        slices.texts.len(),
+        slices.surface_blocks.len(),
+    ];
     let external_geometry = || {
         slices
             .frames
@@ -297,15 +403,22 @@ pub(super) fn resolve_surfaces_and_items(
             )
     };
 
-    let cache_hit = state.surfaces.as_ref().is_some_and(|cached| {
+    let same_scene = state.surfaces.as_ref().filter(|cached| {
         cached.key == key
-            && !has_live_overrides
             && cached.doc_id == input.snapshot.doc_id
-            && cached.external.len() == spatial_count
-            && cached.frame_count == slices.frames.len()
+            && cached.spatial_counts == spatial_counts
+    });
+    let external_hit = same_scene.is_some_and(|cached| {
+        cached.external.len() == spatial_counts.iter().sum::<usize>()
             && external_geometry().all(|(id, bounds)| cached.external.get(id) == Some(&bounds))
     });
-    if cache_hit && let Some(cached) = state.surfaces.as_mut() {
+    let same_scene_rev = same_scene.is_some();
+    if external_hit
+        && !has_live_overrides
+        && let Some(cached) = state.surfaces.as_mut()
+    {
+        cached.live_painted_items = None;
+        cached.live_dirty_slots.clear();
         sync_frame_title_pills(cached, &mut state.authoring, slices.frames);
         return ResolvedSurfaces {
             layouts: Rc::clone(&cached.layouts),
@@ -316,9 +429,13 @@ pub(super) fn resolve_surfaces_and_items(
         };
     }
 
-    let external: BTreeMap<String, WorldBounds> = external_geometry()
-        .map(|(id, bounds)| (id.to_owned(), bounds))
-        .collect();
+    let external: BTreeMap<String, WorldBounds> = if external_hit {
+        BTreeMap::new()
+    } else {
+        external_geometry()
+            .map(|(id, bounds)| (id.to_owned(), bounds))
+            .collect()
+    };
     let previous = state
         .surfaces
         .as_ref()
@@ -328,7 +445,9 @@ pub(super) fn resolve_surfaces_and_items(
         doc_id: &input.snapshot.doc_id,
         doc_rev: Some(input.doc_rev),
         root: input.snapshot.root.as_ref(),
-        external: &external,
+        external: (state.surfaces.as_ref())
+            .filter(|_| external_hit)
+            .map_or(&external, |cached| &cached.external),
         overrides: live_overrides,
         theme: input.theme,
         window,
@@ -347,6 +466,25 @@ pub(super) fn resolve_surfaces_and_items(
         .iter()
         .map(|(id, elements)| surface_input.layout(id, elements, previous))
         .collect();
+    if has_live_overrides
+        && same_scene_rev
+        && let Some(cached) = state.surfaces.as_mut()
+        && let Some(painted_items) = patch_live_items(
+            cached,
+            &mut state.authoring,
+            &layouts,
+            live_overrides,
+            slices,
+        )
+    {
+        return ResolvedSurfaces {
+            layouts,
+            base_order: Rc::clone(&cached.order),
+            painted_items,
+            painted_index_by_id: Rc::clone(&cached.painted_index_by_id),
+            has_groups: cached.has_groups,
+        };
+    }
     let order: Rc<[PaintItem]> = input
         .snapshot
         .root
@@ -379,22 +517,13 @@ pub(super) fn resolve_surfaces_and_items(
     let mut built_items = Vec::with_capacity(order.len());
     let mut painted_index_map = HashMap::with_capacity(order.len());
     let mut frame_item_slots = Vec::with_capacity(slices.frames.len());
+    let mut slot_sources = Vec::with_capacity(order.len());
     let mut has_groups = false;
 
     let surface_elements = surface_nodes
         .iter()
-        .map(|(_, elements)| {
-            if elements.is_empty() {
-                HashMap::new()
-            } else {
-                let mut map = HashMap::with_capacity(elements.len());
-                for e in *elements {
-                    map.insert(e.id.as_str(), e);
-                }
-                map
-            }
-        })
-        .collect::<Vec<_>>();
+        .map(|(_, elements)| elements.iter().map(|e| (e.id.as_str(), e)).collect())
+        .collect::<Vec<HashMap<_, _>>>();
     let mut direct_parent_group: HashMap<&str, &str> = HashMap::new();
     let mut mindmap_of_node: HashMap<&str, (&str, bool)> = HashMap::new();
     let mut locked_group_ids: HashSet<&str> = HashSet::new();
@@ -421,19 +550,12 @@ pub(super) fn resolve_surfaces_and_items(
     }
     let has_locked_ancestor_group = |id: &str| -> bool {
         let mut cur = direct_parent_group.get(id).copied();
-        let mut depth = 0;
-        while let Some(gid) = cur {
+        for _ in 0..=16 {
+            let Some(gid) = cur else { break };
             if locked_group_ids.contains(gid) {
                 return true;
             }
-            if depth >= 16 {
-                break;
-            }
-            cur = direct_parent_group
-                .get(gid)
-                .copied()
-                .filter(|next| *next != gid);
-            depth += 1;
+            cur = direct_parent_group.get(gid).copied().filter(|n| *n != gid);
         }
         false
     };
@@ -475,15 +597,10 @@ pub(super) fn resolve_surfaces_and_items(
                 let slot = built_items.len();
                 frame_item_slots.push((slot, i));
                 painted_index_map.insert(f.id.clone(), slot);
-                let frame_children = if need_live_ids {
-                    f.frame_children
-                        .iter()
-                        .filter(|cid| *cid != &f.id && live_ids.contains(cid.as_str()))
-                        .cloned()
-                        .collect()
-                } else {
-                    Vec::new()
-                };
+                let frame_children = (f.frame_children.iter())
+                    .filter(|cid| need_live_ids && *cid != &f.id && live_ids.contains(cid.as_str()))
+                    .cloned()
+                    .collect();
                 built_items.push(block_spatial_item(
                     &f.id,
                     SpatialItemKind::Frame,
@@ -628,6 +745,9 @@ pub(super) fn resolve_surfaces_and_items(
                 });
             }
         }
+        if built_items.len() > slot_sources.len() {
+            slot_sources.push(*item);
+        }
     }
 
     let painted_items: Rc<[SpatialItemInfo]> = built_items.into();
@@ -641,9 +761,12 @@ pub(super) fn resolve_surfaces_and_items(
             order: Rc::clone(&order),
             painted_items: Rc::clone(&painted_items),
             painted_index_by_id: Rc::clone(&painted_index_by_id),
+            slot_sources: slot_sources.into_boxed_slice(),
             frame_item_slots: frame_item_slots.into_boxed_slice(),
-            frame_count: slices.frames.len(),
+            spatial_counts,
             has_groups,
+            live_painted_items: None,
+            live_dirty_slots: Vec::new(),
         });
     }
     ResolvedSurfaces {
@@ -766,9 +889,12 @@ mod tests {
             order: Rc::from([]),
             painted_items,
             painted_index_by_id,
+            slot_sources: Box::new([]),
             frame_item_slots: vec![(0, 0)].into_boxed_slice(),
-            frame_count: 1,
+            spatial_counts: [1, 0, 0, 0],
             has_groups: false,
+            live_painted_items: None,
+            live_dirty_slots: Vec::new(),
         });
 
         // Populate polyline_aabbs via hit_test_world before zoom.
@@ -1145,6 +1271,311 @@ mod tests {
                     vec!["mm-root".to_string(), "frame-empty".to_string()]
                 );
 
+                cx.new(|_| ui::Empty)
+            })
+            .unwrap();
+        });
+    }
+
+    fn build_live_drag_board() -> blocksuite_playground_doc::read::PageSnapshot {
+        use blocksuite_playground_doc::{
+            schema::{
+                BlockSpec, ConnectorEndpointSpec, MindmapNodeSpec, ParagraphType,
+                SurfaceElementSpec,
+            },
+            session::PageDocSession,
+        };
+        use y_octo::{Any, SessionValue};
+        let mut page = PageDocSession::new("live-drag-board", 7).unwrap();
+        page.structural_edit(1, |p| {
+            p.add_block(
+                "page",
+                BlockSpec::Page {
+                    title: "Board".into(),
+                },
+                None,
+                None,
+                1,
+            )?;
+            for (id, xywh) in [("note-a", "[0,0,320,40]"), ("note-b", "[400,0,320,140]")] {
+                p.add_block(
+                    id,
+                    BlockSpec::Note {
+                        xywh: Some(xywh.into()),
+                    },
+                    Some("page"),
+                    None,
+                    1,
+                )?;
+                p.add_block(
+                    &format!("{id}-p"),
+                    BlockSpec::Paragraph {
+                        paragraph_type: ParagraphType::Text,
+                        text: "A long note body that wraps to several lines in the card.".into(),
+                    },
+                    Some(id),
+                    None,
+                    1,
+                )?;
+            }
+            p.add_block("surf", BlockSpec::Surface, Some("page"), None, 1)?;
+            p.add_block(
+                "et-a",
+                BlockSpec::EdgelessText {
+                    xywh: Some("[0,200,80,20]".into()),
+                },
+                Some("surf"),
+                None,
+                1,
+            )?;
+            p.add_block(
+                "et-a-p",
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: "Canvas text label".into(),
+                },
+                Some("et-a"),
+                None,
+                1,
+            )?;
+            for (id, xywh) in [
+                ("frame-p", "[0,600,600,400]"),
+                ("frame-c", "[20,640,200,160]"),
+            ] {
+                p.add_block(
+                    id,
+                    BlockSpec::Frame {
+                        title: format!("Frame {id}"),
+                        xywh: Some(xywh.into()),
+                        presentation_index: None,
+                    },
+                    Some("surf"),
+                    None,
+                    1,
+                )?;
+            }
+            let child = vec![("frame-c".to_string(), SessionValue::Any(Any::True))];
+            p.set_block_prop(
+                "frame-p",
+                "prop:childElementIds",
+                SessionValue::Map(child),
+                1,
+            )?;
+            let mut elements = Vec::new();
+            for i in 0..4 {
+                elements.push((
+                    format!("sh-{i}"),
+                    SurfaceElementSpec::Shape {
+                        shape_type: "rect".into(),
+                        xywh: format!("[{},300,100,60]", i * 160),
+                        seed: i + 1,
+                        filled: true,
+                        text: Some(format!("Shape {i}")),
+                    },
+                ));
+            }
+            for (id, src, dst) in [("conn-a", "sh-0", "sh-1"), ("conn-b", "sh-2", "note-a")] {
+                elements.push((
+                    id.into(),
+                    SurfaceElementSpec::Connector {
+                        mode: 1,
+                        seed: 40,
+                        source: ConnectorEndpointSpec::element(src, Some([1.0, 0.5])),
+                        target: ConnectorEndpointSpec::element(dst, Some([0.0, 0.5])),
+                        text: None,
+                        label_xywh: None,
+                    },
+                ));
+            }
+            let points = vec![vec![0.0, 0.0], vec![50.0, 20.0], vec![100.0, 0.0]];
+            elements.push((
+                "br-a".into(),
+                SurfaceElementSpec::Brush {
+                    seed: 50,
+                    points: points.clone(),
+                    xywh: "[700,300,100,20]".into(),
+                },
+            ));
+            elements.push((
+                "hl-a".into(),
+                SurfaceElementSpec::Highlighter {
+                    seed: 51,
+                    points,
+                    xywh: "[700,360,100,20]".into(),
+                },
+            ));
+            elements.push((
+                "grp-a".into(),
+                SurfaceElementSpec::Group {
+                    seed: 60,
+                    title: "Group A".into(),
+                    children: vec!["sh-2".into(), "sh-3".into()],
+                },
+            ));
+            for (i, id) in ["mm-root", "mm-c1", "mm-c2"].into_iter().enumerate() {
+                elements.push((
+                    id.into(),
+                    SurfaceElementSpec::Shape {
+                        shape_type: "rect".into(),
+                        xywh: format!("[{},1100,100,40]", i * 160),
+                        seed: 70 + i as i32,
+                        filled: true,
+                        text: Some(id.into()),
+                    },
+                ));
+            }
+            let node = |index: &str, parent: Option<&str>| MindmapNodeSpec {
+                index: index.into(),
+                parent: parent.map(str::to_string),
+                collapsed: false,
+            };
+            elements.push((
+                "mm".into(),
+                SurfaceElementSpec::Mindmap {
+                    seed: 80,
+                    style: 1,
+                    layout_type: 0,
+                    children: vec![
+                        ("mm-root".into(), node("a0", None)),
+                        ("mm-c1".into(), node("a1", Some("mm-root"))),
+                        ("mm-c2".into(), node("a2", Some("mm-root"))),
+                    ],
+                },
+            ));
+            for (n, (id, spec)) in elements.into_iter().enumerate() {
+                p.add_surface_element("surf", &id, &format!("b{n:03}"), spec, 1)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        page.read_page_snapshot().unwrap()
+    }
+
+    #[test]
+    fn live_drag_patch_matches_cold_build_on_every_frame_and_restores_on_release() {
+        use crate::{
+            FormFactor,
+            edgeless::{DragItemInitial, EdgelessGesture, prepare_edgeless_scene},
+        };
+        let snapshot = build_live_drag_board();
+        let app = Application::with_platform(HeadlessPlatform::new(1280, 800, 1.0))
+            .run_embedded(|cx| crate::register_bundled_fonts(cx).unwrap());
+        app.update(|cx| {
+            cx.open_window(ui::WindowOptions::default(), |window, cx| {
+                let palette = PlaygroundTheme::Light.palette();
+                let (page_titles, images) = (BTreeMap::new(), HashMap::new());
+                let input = EdgelessRenderInput {
+                    snapshot: &snapshot,
+                    doc_rev: 1,
+                    env_rev: 1,
+                    preview_rev: 0,
+                    preedit_nonce: 0,
+                    theme: PlaygroundTheme::Light,
+                    palette: &palette,
+                    page_titles: &page_titles,
+                    images: &images,
+                    pdf_previews: None,
+                    doc_directory: None,
+                    viewport_width: 1280.0,
+                    viewport_height: 800.0,
+                    direction: ui::Direction::Ltr,
+                    form_factor: FormFactor::Desktop,
+                    utc_offset_minutes: 0,
+                    utc_offset_at: None,
+                    editing_selection: None,
+                    local_collapsed: None,
+                    default_code_line_numbers: None,
+                };
+                let dump = |items: &[SpatialItemInfo]| format!("{items:#?}");
+                let mut state = EdgelessCanvasState::new();
+                let _ = prepare_edgeless_scene(&mut state, &input, window);
+                let clean = dump(&state.authoring.painted_items);
+                let cases: [(&str, &[&str]); 8] = [
+                    ("shape", &["sh-0"]),
+                    ("note_min_height", &["note-a"]),
+                    ("edgeless_text", &["et-a"]),
+                    ("brush_highlighter", &["br-a", "hl-a"]),
+                    ("nested_frame", &["frame-c"]),
+                    ("connector_group", &["conn-a", "grp-a", "sh-2", "sh-3"]),
+                    ("mindmap_node", &["mm-c1"]),
+                    ("multi", &["sh-1", "note-b", "et-a", "frame-p", "br-a"]),
+                ];
+                for (label, ids) in cases {
+                    let initial: Vec<DragItemInitial> = ids
+                        .iter()
+                        .map(|id| {
+                            let item = state.authoring.painted_item(id).unwrap().clone();
+                            let shrink = matches!(item.kind, SpatialItemKind::Note);
+                            DragItemInitial {
+                                id: item.id,
+                                kind: item.kind,
+                                surface_id: item.surface_id,
+                                rect: WorldRect {
+                                    h: if shrink { 30.0 } else { item.rect.h },
+                                    ..item.rect
+                                },
+                                rotate_deg: item.rotate_deg,
+                                points: None,
+                                connector_source: None,
+                                connector_target: None,
+                                connector_label_xywh: None,
+                            }
+                        })
+                        .collect();
+                    state.authoring.selection = ids.iter().map(|id| id.to_string()).collect();
+                    let mut steady_ptr = None;
+                    for frame in 1..=6 {
+                        state.camera.zoom = if frame >= 4 { 1.5 } else { 1.0 };
+                        // Frame 3 drags back to the start, so the slots of frame 2 must restore.
+                        let step = if frame == 3 { 0.0 } else { frame as f32 };
+                        let world = (step * 37.0, step * 11.0);
+                        state.authoring.gesture = Some(EdgelessGesture::DragSelection {
+                            start_world: (0.0, 0.0),
+                            current_world: world,
+                            initial: initial.clone(),
+                            shift: false,
+                            alt_clone: false,
+                            pending_dblclick: None,
+                        });
+                        let _ = prepare_edgeless_scene(&mut state, &input, window);
+                        let cached = state.surfaces.as_ref().unwrap();
+                        assert!(cached.live_painted_items.is_some(), "{label} frame {frame}");
+                        let live = &state.authoring.painted_items;
+                        let ptr = Rc::as_ptr(live);
+                        assert_eq!(*steady_ptr.get_or_insert(ptr), ptr, "{label} frame {frame}");
+                        let mut cold = EdgelessCanvasState::new();
+                        cold.camera = state.camera;
+                        cold.authoring.selection = state.authoring.selection.clone();
+                        cold.authoring.gesture = state.authoring.gesture.clone();
+                        let _ = prepare_edgeless_scene(&mut cold, &input, window);
+                        let expected = dump(&cold.authoring.painted_items);
+                        assert_eq!(dump(live), expected, "{label} frame {frame}");
+                        for id in ids {
+                            let item = state.authoring.painted_item(id).unwrap();
+                            let stroke = matches!(
+                                item.kind,
+                                SpatialItemKind::Brush | SpatialItemKind::Highlighter
+                            );
+                            if stroke && let Some(&(x, y)) = item.polyline.get(1) {
+                                let hit = state.authoring.hit_test_world(x, y, 1.0);
+                                let hit = hit.map(|i| i.id.as_str());
+                                assert_eq!(hit, Some(*id), "{label} frame {frame}: polyline hit");
+                            }
+                        }
+                    }
+                    state.authoring.gesture = None;
+                    state.camera.zoom = 1.0;
+                    let _ = prepare_edgeless_scene(&mut state, &input, window);
+                    assert_eq!(
+                        dump(&state.authoring.painted_items),
+                        clean,
+                        "{label} release"
+                    );
+                    let cached = state.surfaces.as_ref().unwrap();
+                    assert!(
+                        cached.live_painted_items.is_none() && cached.live_dirty_slots.is_empty()
+                    );
+                }
                 cx.new(|_| ui::Empty)
             })
             .unwrap();
