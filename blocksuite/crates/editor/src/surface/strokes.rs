@@ -1,9 +1,18 @@
 // Stroke geometry ported from framework/global/src/gfx/perfect-freehand
 // (MIT, Copyright (c) 2021 Stephen Ruiz Ltd; see its LICENSE).
-use super::{Contour, Edge, P, WorldBounds};
+use super::{
+    Contour, Edge, P, WorldBounds,
+    mindmap::WorldBoundsLookup,
+    paint::{Item, resolve, themed_value},
+};
+use crate::PlaygroundTheme;
 use blocksuite_playground_doc::read::{SurfaceElement, SurfaceElementKind, SurfaceStroke};
-use std::collections::{BTreeMap, BTreeSet};
-use std::f64::consts::{FRAC_PI_2, PI};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    f64::consts::{FRAC_PI_2, PI},
+    rc::Rc,
+};
+use ui::Hsla;
 
 #[derive(Clone, Copy)]
 struct StrokePoint {
@@ -231,14 +240,168 @@ pub(super) fn outline(stroke: &SurfaceStroke, rotate: f64) -> Option<Contour> {
             .mapped(|p| p.sub(center).rotate(rotate).add(center).add(P(x, y))),
     )
 }
-pub(super) fn group_bounds(
-    children: &[String],
-    elements: &BTreeMap<&str, &SurfaceElement>,
-    bounds: &BTreeMap<String, WorldBounds>,
-) -> Option<WorldBounds> {
+
+pub(super) fn layout_stroke(
+    item: &mut Item,
+    stroke: &SurfaceStroke,
+    bounds: WorldBounds,
+    region: WorldBounds,
+    highlight: bool,
+    theme: PlaygroundTheme,
+) {
+    let rotate = region.rotate;
+    let patched;
+    let s = if stroke.xywh != region.xywh {
+        patched = SurfaceStroke {
+            xywh: region.xywh,
+            ..stroke.clone()
+        };
+        &patched
+    } else {
+        stroke
+    };
+    let half = (s.line_width * 0.5).max(0.5);
+    item.bounds = bounds.aabb().expand(half).ui();
+    let [x, y, w, h] = s.xywh;
+    let cx = x + w * 0.5;
+    let cy = y + h * 0.5;
+    let (sin, cos) = rotate.to_radians().sin_cos();
+    item.polyline = s
+        .points
+        .iter()
+        .map(|p| {
+            let dx = (x + p[0]) - cx;
+            let dy = (y + p[1]) - cy;
+            (
+                (cx + dx * cos - dy * sin) as f32,
+                (cy + dx * sin + dy * cos) as f32,
+            )
+        })
+        .collect();
+    item.stroke_width = s.line_width as f32;
+    if let Some(path) = outline(s, rotate) {
+        let color = if highlight {
+            let value = themed_value(theme, &s.color).trim();
+            if value.is_empty() {
+                ui::rgba(0x84cfff4d).into()
+            } else {
+                theme
+                    .resolve_color_value(&s.color)
+                    .unwrap_or_else(Hsla::transparent_black)
+            }
+        } else {
+            resolve(theme, &s.color)
+        };
+        item.fill(&path, color);
+    }
+}
+/// Returns the exact bounds of the open stroke that `PathBuilder::stroke` draws: butt caps and
+/// miter joins. Selection and export use these bounds, as they use the tessellated bounds of
+/// other items. Curve control points are not on the stroke.
+pub(super) fn stroke_bounds(contour: &Contour, width: f64) -> WorldBounds {
+    const MITER_LIMIT: f64 = 4.;
+    let half = width * 0.5;
+    let (mut min, mut max) = (contour.start, contour.start);
+    let mut include = |P(x, y): P| {
+        min = P(min.0.min(x), min.1.min(y));
+        max = P(max.0.max(x), max.1.max(y));
+    };
+    let mut from = contour.start;
+    let mut incoming: Option<P> = None;
+    for &edge in &contour.edges {
+        let [a, b, end] = match edge {
+            Edge::Line(end) => [from, end, end],
+            Edge::Quad(control, end) => {
+                [from.lerp(control, 2. / 3.), end.lerp(control, 2. / 3.), end]
+            }
+            Edge::Cubic(a, b, end) => [a, b, end],
+        };
+        let points = [from, a, b, end];
+        let direction = |pairs: [(usize, usize); 3]| {
+            pairs
+                .into_iter()
+                .map(|(i, j)| points[j].sub(points[i]))
+                .find(|v| v.length() > 1e-9)
+        };
+        let Some(start_tangent) = direction([(0, 1), (0, 2), (0, 3)]).map(P::unit) else {
+            include(end);
+            from = end;
+            continue;
+        };
+        let end_tangent = direction([(2, 3), (1, 3), (0, 3)]).map_or(start_tangent, P::unit);
+        // Butt caps and segment ends span the normal at each end.
+        for (p, tangent) in [(from, start_tangent), (end, end_tangent)] {
+            let normal = P(-tangent.1, tangent.0).scale(half);
+            include(p.add(normal));
+            include(p.sub(normal));
+        }
+        // The outer miter tip, when the join stays within the miter limit.
+        if let Some(previous) = incoming {
+            let cos_half = ((1. + previous.0 * start_tangent.0 + previous.1 * start_tangent.1)
+                * 0.5)
+                .max(0.)
+                .sqrt();
+            let bisector = previous.sub(start_tangent);
+            if bisector.length() > 1e-9 && cos_half * MITER_LIMIT >= 1. {
+                include(from.add(bisector.unit().scale(half / cos_half)));
+            }
+        }
+        // Inside a curve, the stroke reaches its extreme where the tangent is parallel to an axis,
+        // one half width along the normal.
+        let axes = if matches!(edge, Edge::Line(_)) { 0 } else { 2 };
+        let [v0, v1, v2] = [a.sub(from), b.sub(a), end.sub(b)];
+        for axis in 0..axes {
+            let coord = |p: P| if axis == 0 { p.0 } else { p.1 };
+            let [p0, p1, p2, p3] = points.map(coord);
+            let (d0, d1, d2) = (p1 - p0, p2 - p1, p3 - p2);
+            let (qa, qb, qc) = (d0 - 2. * d1 + d2, 2. * (d1 - d0), d0);
+            let roots = if qa.abs() < 1e-12 {
+                [(qb.abs() > 1e-12).then(|| -qc / qb), None]
+            } else {
+                let disc = qb * qb - 4. * qa * qc;
+                if disc < 0. {
+                    [None, None]
+                } else {
+                    let root = disc.sqrt();
+                    [
+                        Some((-qb - root) / (2. * qa)),
+                        Some((-qb + root) / (2. * qa)),
+                    ]
+                }
+            };
+            for t in roots.into_iter().flatten().filter(|t| *t > 0. && *t < 1.) {
+                let p = super::connector::cubic(from, a, b, end, t);
+                let s = 1. - t;
+                let velocity = v0
+                    .scale(s * s)
+                    .add(v1.scale(2. * s * t))
+                    .add(v2.scale(t * t));
+                // At a cusp the curve turns back along its acceleration, and the stroke spans
+                // only the normal of that direction.
+                let scale = v0.length() + v1.length() + v2.length();
+                let tangent = if velocity.length() > 1e-9 * scale {
+                    velocity
+                } else {
+                    v1.sub(v0).scale(s).add(v2.sub(v1).scale(t))
+                };
+                let normal = P(-tangent.1, tangent.0).unit().scale(half);
+                include(p.add(normal));
+                include(p.sub(normal));
+            }
+        }
+        incoming = Some(end_tangent);
+        from = end;
+    }
+    super::extent(&[min, max])
+}
+
+pub(super) fn collect_group_leaves<'a>(
+    children: &'a [String],
+    elements: &BTreeMap<&'a str, &'a SurfaceElement>,
+) -> Vec<&'a str> {
     let mut stack: Vec<_> = children.iter().map(String::as_str).collect();
     let mut seen = BTreeSet::new();
-    let mut result: Option<WorldBounds> = None;
+    let mut leaves = Vec::new();
     while let Some(id) = stack.pop() {
         if !seen.insert(id) {
             continue;
@@ -259,12 +422,32 @@ pub(super) fn group_bounds(
                 _ => {}
             }
         }
-        if let Some(b) = bounds.get(id) {
-            let b = b.aabb();
-            result = Some(result.map_or(b, |r| r.union(b)));
-        }
+        leaves.push(id);
     }
-    result
+    leaves
+}
+
+pub(super) fn union_leaf_bounds(
+    leaves: &[Rc<str>],
+    bounds: &impl WorldBoundsLookup,
+) -> Option<WorldBounds> {
+    leaves
+        .iter()
+        .filter_map(|id| bounds.get_bounds(id.as_ref()))
+        .map(|b| b.aabb())
+        .reduce(WorldBounds::union)
+}
+
+pub(super) fn group_bounds(
+    children: &[String],
+    elements: &BTreeMap<&str, &SurfaceElement>,
+    bounds: &impl WorldBoundsLookup,
+) -> Option<WorldBounds> {
+    collect_group_leaves(children, elements)
+        .into_iter()
+        .filter_map(|id| bounds.get_bounds(id))
+        .map(|b| b.aabb())
+        .reduce(WorldBounds::union)
 }
 
 #[cfg(test)]

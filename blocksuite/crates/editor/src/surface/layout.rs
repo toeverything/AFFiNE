@@ -1,19 +1,24 @@
 use super::{
-    P, WorldBounds, connector,
-    incremental::{CachedItem, Endpoint, MindmapEdges, patch_connector, world_override},
+    P, WorldBounds,
+    connector::layout_connector_item,
+    incremental::{
+        CacheEntry, CachedItem, CleanBase, ItemEnv, MindmapEdges, SurfaceStructure, world_override,
+    },
     labels::TextStyle,
-    mindmap::{MindmapTopology, mindmap_topologies, resolve_bounds},
-    paint::{Item, Label, layout_connector, layout_group, layout_shape, resolve, themed_value},
+    mindmap::{
+        LayeredBounds, WorldBoundsLookup, external_bounds_fingerprint, mindmap_topologies,
+        resolve_bounds_with_flag,
+    },
+    paint::{Item, Label, layout_group, layout_shape},
     strokes,
 };
 use crate::PlaygroundTheme;
 use blocksuite_playground_doc::read::*;
 use std::{
-    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap},
     rc::Rc,
 };
-use ui::{App, Bounds, Hsla, Pixels, TransformationMatrix, Window};
+use ui::{App, Bounds, Pixels, TransformationMatrix, Window};
 
 thread_local! {
     static EMPTY_POLYLINE: Rc<[(f32, f32)]> = Rc::from([]);
@@ -25,17 +30,15 @@ pub(super) fn empty_polyline() -> Rc<[(f32, f32)]> {
 
 /// Laid-out geometry, text and hit-test bounds in document coordinates.
 pub struct SurfaceLayout {
-    items: Vec<Rc<Item>>,
-    cache: HashMap<Rc<str>, Rc<CachedItem>>,
+    items: Rc<Vec<Rc<Item>>>,
+    delta_cache: HashMap<Rc<str>, CacheEntry>,
+    clean_base: Option<Rc<CleanBase>>,
+    structure: Rc<SurfaceStructure>,
     identity: Option<(Rc<str>, Rc<str>)>,
     doc_rev: Option<u64>,
+    theme: PlaygroundTheme,
     element_count: usize,
     has_doc_root: bool,
-    ordered_indices: Rc<[usize]>,
-    shapes: Rc<HashMap<Rc<str>, ShapeType>>,
-    has_containers: bool,
-    connector_count: usize,
-    topologies: HashMap<String, Rc<MindmapTopology>>,
     pub show_group_frames: bool,
 }
 
@@ -43,10 +46,31 @@ impl SurfaceLayout {
     pub fn bounds(&self) -> impl Iterator<Item = (&str, Bounds<Pixels>)> + '_ {
         self.visible_items().map(|e| (e.id.as_ref(), e.bounds))
     }
-    pub(super) fn painted_item(&self, id: &str) -> Option<&Item> {
-        self.cache
+    fn lookup_entry(&self, id: &str) -> Option<&CacheEntry> {
+        self.delta_cache.get(id).or_else(|| {
+            self.clean_base
+                .as_deref()
+                .and_then(|b| b.base_cache.get(id))
+        })
+    }
+    fn cached_entry(&self, id: &str) -> Option<&Rc<CachedItem>> {
+        self.delta_cache
             .get(id)
-            .map(|cached| cached.item.as_ref())
+            .and_then(CacheEntry::cached)
+            .or_else(|| {
+                self.clean_base
+                    .as_deref()
+                    .and_then(|b| b.base_cache.get(id))
+                    .and_then(CacheEntry::cached)
+            })
+    }
+    fn cached_mindmap_edges(&self, id: &str) -> Option<&MindmapEdges> {
+        self.lookup_entry(id)
+            .and_then(|entry| entry.item().mindmap.as_deref())
+    }
+    pub(super) fn painted_item(&self, id: &str) -> Option<&Item> {
+        self.lookup_entry(id)
+            .map(CacheEntry::item)
             .or_else(|| self.visible_items().find(|item| item.id.as_ref() == id))
     }
     pub(crate) fn item_ids(&self) -> impl Iterator<Item = &str> {
@@ -102,7 +126,25 @@ impl SurfaceLayout {
             );
         }
     }
-
+    fn clone_with(
+        &self,
+        items: Rc<Vec<Rc<Item>>>,
+        delta_cache: HashMap<Rc<str>, CacheEntry>,
+        clean_base: Option<Rc<CleanBase>>,
+    ) -> Self {
+        Self {
+            items,
+            delta_cache,
+            clean_base,
+            structure: Rc::clone(&self.structure),
+            identity: self.identity.clone(),
+            doc_rev: self.doc_rev,
+            theme: self.theme,
+            element_count: self.element_count,
+            has_doc_root: self.has_doc_root,
+            show_group_frames: true,
+        }
+    }
     pub(super) fn visible_items(&self) -> impl Iterator<Item = &Item> {
         self.items
             .iter()
@@ -203,23 +245,252 @@ fn build_ordered_indices(
 
 fn intern_id(id: &str, previous: Option<&SurfaceLayout>) -> Rc<str> {
     previous
-        .and_then(|old| old.cache.get_key_value(id))
-        .map_or_else(|| Rc::from(id), |(key, _)| Rc::clone(key))
+        .and_then(|old| {
+            old.clean_base
+                .as_deref()
+                .and_then(|b| b.id_to_slot.get_key_value(id).map(|(k, _)| k))
+                .or_else(|| old.delta_cache.get_key_value(id).map(|(k, _)| k))
+        })
+        .map_or_else(|| Rc::from(id), Rc::clone)
 }
 
 fn build_shapes_map(
     elements: &[SurfaceElement],
     previous: Option<&SurfaceLayout>,
-) -> Rc<HashMap<Rc<str>, ShapeType>> {
-    Rc::new(
-        elements
-            .iter()
-            .filter_map(|e| match &e.kind {
-                SurfaceElementKind::Shape(s) => Some((intern_id(&e.id, previous), s.shape_type)),
-                _ => None,
-            })
-            .collect(),
-    )
+) -> HashMap<Rc<str>, ShapeType> {
+    elements
+        .iter()
+        .filter_map(|e| match &e.kind {
+            SurfaceElementKind::Shape(s) => Some((intern_id(&e.id, previous), s.shape_type)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn layout_non_connector_item(
+    env: &ItemEnv<'_>,
+    e: &SurfaceElement,
+    b: WorldBounds,
+    bounds: &impl WorldBoundsLookup,
+    old_entry: Option<&Rc<CachedItem>>,
+    prev_mindmap: Option<&MindmapEdges>,
+    id: impl FnOnce() -> Rc<str>,
+) -> Option<(Rc<Item>, Option<Rc<CachedItem>>)> {
+    let brush_region = match &e.kind {
+        SurfaceElementKind::Brush(s) | SurfaceElementKind::Highlighter(s) => {
+            let region = WorldBounds {
+                xywh: s.xywh,
+                rotate: e.rotate,
+            };
+            Some(
+                env.overrides
+                    .get(&e.id)
+                    .map_or(region, |g| world_override(region, g)),
+            )
+        }
+        _ => None,
+    };
+    let stroke_repositioned = brush_region.is_some_and(|region| region != b);
+    if !stroke_repositioned
+        && let Some(old) = old_entry
+        && let Some(delta) = if env.same_rev {
+            old.same_rev_element(b)
+        } else {
+            old.element(e, b)
+        }
+    {
+        let placed = old.placed(delta, b);
+        return Some((Rc::clone(&placed.item), Some(placed)));
+    }
+    let mut item = Item::empty(id(), e, b);
+    match &e.kind {
+        SurfaceElementKind::Shape(s) => {
+            let resolved_shape;
+            let shape_ref = if b.xywh != s.xywh {
+                resolved_shape = SurfaceShape {
+                    xywh: b.xywh,
+                    ..s.clone()
+                };
+                &resolved_shape
+            } else {
+                s
+            };
+            layout_shape(
+                &mut item,
+                shape_ref,
+                e.seed,
+                env.theme,
+                env.window.text_system(),
+            )
+        }
+        SurfaceElementKind::Mindmap(_) => {
+            if let Some(topology) = env.topologies.get(&e.id) {
+                let edges =
+                    MindmapEdges::new(topology, bounds, env.shapes, env.theme, prev_mindmap);
+                item.bounds = edges.bounds(item.bounds);
+                item.mindmap = Some(Rc::new(edges));
+            }
+        }
+        SurfaceElementKind::Brush(s) | SurfaceElementKind::Highlighter(s) => {
+            let highlight = matches!(&e.kind, SurfaceElementKind::Highlighter(_));
+            strokes::layout_stroke(
+                &mut item,
+                s,
+                b,
+                brush_region.unwrap_or(b),
+                highlight,
+                env.theme,
+            );
+        }
+        SurfaceElementKind::Text(s) => {
+            let [x, y, w, _] = b.xywh;
+            let style = TextStyle {
+                color: &s.color,
+                font: &s.font_family,
+                size: s.font_size,
+                weight: &s.font_weight,
+                slant: &s.font_style,
+                align: s.text_align,
+            };
+            if let Some((layout, _)) = style.layout(&s.text, w, env.theme, env.window.text_system())
+            {
+                item.label(Label {
+                    layout: Rc::new(layout),
+                    origin: P(x, y),
+                    pill: None,
+                });
+            }
+        }
+        SurfaceElementKind::Group { title, .. } => {
+            layout_group(&mut item, title, b, env.theme, env.window)
+        }
+        SurfaceElementKind::Unknown { .. } | SurfaceElementKind::Connector(_) => return None,
+    }
+    item.bounds = item.transform.map_bounds_pixels(item.bounds);
+    let item = Rc::new(item);
+    let entry = (env.record_cache && item.mindmap.is_none() && !stroke_repositioned)
+        .then(|| Rc::new(CachedItem::new(Rc::clone(&item), e, b, None)));
+    Some((item, entry))
+}
+
+fn try_layout_incremental_drag(
+    elements: &[SurfaceElement],
+    external_bounds: &BTreeMap<String, WorldBounds>,
+    external_unchanged: bool,
+    old: &SurfaceLayout,
+    clean: &Rc<CleanBase>,
+    env: &ItemEnv<'_>,
+) -> Option<SurfaceLayout> {
+    let st = &old.structure;
+    let base_layered = LayeredBounds::new(&clean.base_bounds, external_bounds, env.overrides);
+    if !st.topologies.is_empty()
+        && st
+            .topologies
+            .values()
+            .any(|map| map.needs_auto_layout(&base_layered))
+    {
+        return None;
+    }
+
+    let mut delta_cache: HashMap<Rc<str>, CacheEntry> = HashMap::new();
+    let mut delta_routed: HashMap<&str, Option<WorldBounds>> = HashMap::new();
+    let mut items = (*clean.base_items).clone();
+
+    for &(pos, slot) in &clean.connector_slots {
+        let e = &elements[st.ordered_indices[pos]];
+        let SurfaceElementKind::Connector(connector) = &e.kind else {
+            continue;
+        };
+        let geom = env.overrides.get(&e.id);
+        if geom.is_none() && !clean.connector_affected(connector, env.overrides, external_unchanged)
+        {
+            continue;
+        }
+        let mapped = layout_connector_item(
+            env,
+            e,
+            connector,
+            geom,
+            &base_layered,
+            old.cached_entry(&e.id),
+            || clean.intern(&e.id),
+        )
+        .map(|(item, entry, region)| {
+            if st.has_containers {
+                delta_routed.insert(e.id.as_str(), Some(region));
+            }
+            (item, entry)
+        });
+        if !CleanBase::apply_delta_slot(slot, mapped, &mut delta_cache, &mut items) {
+            return None;
+        }
+    }
+
+    let container_layered = if st.has_containers {
+        base_layered.with_routed(&clean.base_routed_bounds, &delta_routed)
+    } else {
+        base_layered
+    };
+
+    for id in env.overrides.keys() {
+        let Some(&(pos, slot)) = clean.id_to_slot.get(id.as_str()) else {
+            continue;
+        };
+        let e = &elements[st.ordered_indices[pos]];
+        if matches!(
+            e.kind,
+            SurfaceElementKind::Connector(_)
+                | SurfaceElementKind::Group { .. }
+                | SurfaceElementKind::Mindmap(_)
+                | SurfaceElementKind::Unknown { .. }
+        ) {
+            continue;
+        }
+        let b = container_layered.get_bounds(&e.id)?;
+        let res = layout_non_connector_item(
+            env,
+            e,
+            b,
+            &container_layered,
+            old.cached_entry(&e.id),
+            None,
+            || clean.intern(&e.id),
+        );
+        if !CleanBase::apply_delta_slot(slot, res, &mut delta_cache, &mut items) {
+            return None;
+        }
+    }
+
+    for &(pos, slot) in &clean.container_slots {
+        let e = &elements[st.ordered_indices[pos]];
+        let Some(region) = clean.container_drag_region(
+            pos,
+            e,
+            env.overrides,
+            &delta_routed,
+            &st.collapsed_hidden,
+            &container_layered,
+            external_unchanged,
+        ) else {
+            continue;
+        };
+        let res = region.and_then(|b| {
+            layout_non_connector_item(
+                env,
+                e,
+                b,
+                &container_layered,
+                old.cached_entry(&e.id),
+                old.cached_mindmap_edges(&e.id),
+                || clean.intern(&e.id),
+            )
+        });
+        if !CleanBase::apply_delta_slot(slot, res, &mut delta_cache, &mut items) {
+            return None;
+        }
+    }
+
+    Some(old.clone_with(Rc::new(items), delta_cache, Some(Rc::clone(clean))))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -234,280 +505,267 @@ fn layout_items(
     previous: Option<&SurfaceLayout>,
     overrides: &BTreeMap<String, crate::edgeless::LiveGeomOverride>,
 ) -> SurfaceLayout {
-    let topologies = mindmap_topologies(elements, previous.map(|old| &old.topologies));
-    let (mut bounds, collapsed_hidden) =
-        resolve_bounds(elements, external_bounds, &topologies, overrides);
     let reuse_structure = doc_rev.is_some()
         && previous.is_some_and(|old| {
             old.doc_rev == doc_rev
                 && old.element_count == elements.len()
                 && old.has_doc_root == doc_root.is_some()
         });
-    let (ordered_indices, shapes, has_containers, connector_count) =
-        if reuse_structure && let Some(old) = previous {
-            (
-                Rc::clone(&old.ordered_indices),
-                Rc::clone(&old.shapes),
-                old.has_containers,
-                old.connector_count,
-            )
-        } else {
-            let ordered_indices = build_ordered_indices(doc_root, elements, &collapsed_hidden);
-            let shapes = build_shapes_map(elements, previous);
-            let mut has_containers = false;
-            let mut connector_count = 0usize;
-            for &idx in ordered_indices.iter() {
-                match &elements[idx].kind {
-                    SurfaceElementKind::Group { .. } | SurfaceElementKind::Mindmap(_) => {
-                        has_containers = true;
-                    }
-                    SurfaceElementKind::Connector(_) => connector_count += 1,
-                    _ => {}
-                }
+    let same_theme = previous.is_some_and(|old| old.theme == theme);
+    let ext_fp = external_bounds_fingerprint(external_bounds);
+
+    if reuse_structure
+        && same_theme
+        && let Some(old) = previous
+        && let Some(clean) = old.clean_base.as_ref()
+    {
+        let external_unchanged = clean.external_fingerprint == ext_fp;
+        if overrides.is_empty() && external_unchanged {
+            return old.clone_with(
+                Rc::clone(&clean.base_items),
+                HashMap::new(),
+                Some(Rc::clone(clean)),
+            );
+        }
+        if !overrides.is_empty() {
+            let drag_env = ItemEnv {
+                overrides,
+                shapes: &old.structure.shapes,
+                topologies: &old.structure.topologies,
+                same_rev: true,
+                record_cache: true,
+                theme,
+                window,
+            };
+            if let Some(layout) = try_layout_incremental_drag(
+                elements,
+                external_bounds,
+                external_unchanged,
+                old,
+                clean,
+                &drag_env,
+            ) {
+                return layout;
             }
-            (ordered_indices, shapes, has_containers, connector_count)
-        };
-    let previous_mindmaps: HashMap<&str, &MindmapEdges> = if topologies.is_empty() {
-        HashMap::new()
+        }
+    }
+
+    let (structure, mut bounds, has_auto_layout) = if reuse_structure && let Some(old) = previous {
+        let (bounds, _, auto) = resolve_bounds_with_flag(
+            elements,
+            external_bounds,
+            &old.structure.topologies,
+            overrides,
+        );
+        (Rc::clone(&old.structure), bounds, auto)
     } else {
-        previous
-            .into_iter()
-            .flat_map(|old| &old.items)
-            .filter_map(|item| Some((item.id.as_ref(), item.mindmap.as_deref()?)))
-            .collect()
+        let topologies = mindmap_topologies(elements, previous.map(|o| &o.structure.topologies));
+        let (bounds, collapsed_hidden, auto) =
+            resolve_bounds_with_flag(elements, external_bounds, &topologies, overrides);
+        let ordered_indices = build_ordered_indices(doc_root, elements, &collapsed_hidden);
+        let shapes = build_shapes_map(elements, previous);
+        let (mut has_containers, mut connector_count) = (false, 0usize);
+        for &idx in ordered_indices.iter() {
+            match &elements[idx].kind {
+                SurfaceElementKind::Group { .. } | SurfaceElementKind::Mindmap(_) => {
+                    has_containers = true
+                }
+                SurfaceElementKind::Connector(_) => connector_count += 1,
+                _ => {}
+            }
+        }
+        let structure = Rc::new(SurfaceStructure {
+            ordered_indices,
+            collapsed_hidden,
+            shapes,
+            has_containers,
+            connector_count,
+            topologies,
+        });
+        (structure, bounds, auto)
     };
-    let old_entry = |id: &str| previous.and_then(|layout| layout.cache.get(id));
-    let mut connectors = Vec::with_capacity(connector_count);
-    let mut routed_bounds = if has_containers {
-        Vec::with_capacity(connector_count)
+
+    let env = ItemEnv {
+        overrides,
+        shapes: &structure.shapes,
+        topologies: &structure.topologies,
+        same_rev: false,
+        record_cache: identity.is_some(),
+        theme,
+        window,
+    };
+    let cache_prev = previous.filter(|_| same_theme);
+    let old_entry = |id: &str| cache_prev.and_then(|layout| layout.cached_entry(id));
+    let build_clean = identity.is_some() && overrides.is_empty() && !has_auto_layout;
+    let mut base_routed = HashMap::with_capacity(if build_clean && structure.has_containers {
+        structure.connector_count
     } else {
-        Vec::new()
-    };
-    let mut route_shapes: Option<BTreeMap<&str, ShapeType>> = None;
-    if connector_count > 0 {
-        for (pos, &idx) in ordered_indices.iter().enumerate() {
+        0
+    });
+    let mut connectors = Vec::with_capacity(structure.connector_count);
+    let mut routed_bounds = Vec::with_capacity(if structure.has_containers {
+        structure.connector_count
+    } else {
+        0
+    });
+    if structure.connector_count > 0 {
+        for (pos, &idx) in structure.ordered_indices.iter().enumerate() {
             let e = &elements[idx];
             let SurfaceElementKind::Connector(connector) = &e.kind else {
                 continue;
             };
-            let geom = overrides.get(&e.id);
-            let endpoints = [
-                Endpoint::resolve(&connector.source, geom, &bounds, &shapes),
-                Endpoint::resolve(&connector.target, geom, &bounds, &shapes),
-            ];
-            let (item, entry, region) = if let Some(old) = old_entry(&e.id)
-                && let Some((delta, region)) = old.connector(connector, e.seed, endpoints)
-            {
-                let placed = old.placed(delta, region);
-                (Rc::clone(&placed.item), Some(placed), region)
-            } else {
-                let c = geom.map_or(Cow::Borrowed(connector), |geom| {
-                    patch_connector(connector, geom)
-                });
-                let route_shapes = route_shapes
-                    .get_or_insert_with(|| shapes.iter().map(|(k, &v)| (k.as_ref(), v)).collect());
-                let Some(route) = connector::route(&c, &bounds, route_shapes) else {
-                    continue;
-                };
-                let region = super::extent(&route.samples).expand((c.stroke_width * 0.5).max(0.5));
-                let mut item = Item::empty(intern_id(&e.id, previous), e, region);
-                item.polyline = route
-                    .samples
-                    .iter()
-                    .map(|p| (p.0 as f32, p.1 as f32))
-                    .collect();
-                item.stroke_width = c.stroke_width as f32;
-                layout_connector(&mut item, &c, &route, e.seed, theme, window);
-                let item = Rc::new(item);
-                let entry = identity.filter(|_| geom.is_none()).map(|_| {
-                    Rc::new(CachedItem::new(
-                        Rc::clone(&item),
-                        e,
-                        region,
-                        Some(endpoints),
-                    ))
-                });
-                (item, entry, region)
+            let Some((item, entry, region)) = layout_connector_item(
+                &env,
+                e,
+                connector,
+                overrides.get(&e.id),
+                &bounds,
+                old_entry(&e.id),
+                || intern_id(&e.id, previous),
+            ) else {
+                continue;
             };
-            connectors.push((pos, item, entry));
-            if has_containers {
+            if structure.has_containers {
+                if build_clean {
+                    base_routed.insert(Rc::clone(&item.id), region);
+                }
                 routed_bounds.push((e.id.clone(), region));
             }
+            connectors.push((pos, item, entry));
         }
-        if has_containers {
+        if structure.has_containers {
             bounds.extend(routed_bounds);
         }
     }
+
+    let ordered_len = structure.ordered_indices.len();
+    let cap = if build_clean { ordered_len } else { 0 };
     let mut lookup: Option<BTreeMap<&str, &SurfaceElement>> = None;
-    let mut cache = HashMap::with_capacity(if identity.is_some() {
-        ordered_indices.len()
+    let mut cache = HashMap::with_capacity(if identity.is_some() { ordered_len } else { 0 });
+    let mut base_bounds = HashMap::with_capacity(cap);
+    let mut id_to_slot = HashMap::with_capacity(cap);
+    let mut connector_slots = Vec::with_capacity(if build_clean {
+        structure.connector_count
     } else {
         0
     });
-    let mut items = Vec::with_capacity(ordered_indices.len());
+    let mut container_slots = Vec::new();
+    let mut group_leaves = HashMap::new();
+    let mut has_duplicate_ids = false;
+    let mut note_slot = |id: Rc<str>, pos: usize, slot: Option<usize>| {
+        has_duplicate_ids |= id_to_slot.insert(id, (pos, slot)).is_some();
+    };
+    let mut items = Vec::with_capacity(ordered_len);
     let mut next_connector = connectors.into_iter().peekable();
-    for (pos, &idx) in ordered_indices.iter().enumerate() {
+
+    for (pos, &idx) in structure.ordered_indices.iter().enumerate() {
         let e = &elements[idx];
         if matches!(e.kind, SurfaceElementKind::Connector(_)) {
             if let Some((_, item, entry)) = next_connector.next_if(|(p, _, _)| *p == pos) {
-                if let Some(entry) = entry {
-                    cache.insert(Rc::clone(&item.id), entry);
+                let slot = items.len();
+                if build_clean {
+                    connector_slots.push((pos, Some(slot)));
+                    note_slot(Rc::clone(&item.id), pos, Some(slot));
+                }
+                if identity.is_some() {
+                    cache.insert(Rc::clone(&item.id), CacheEntry::from_pair(&item, entry));
                 }
                 items.push(item);
+            } else if build_clean {
+                connector_slots.push((pos, None));
+                note_slot(intern_id(&e.id, previous), pos, None);
             }
             continue;
         }
+        let is_container = matches!(
+            e.kind,
+            SurfaceElementKind::Group { .. } | SurfaceElementKind::Mindmap(_)
+        );
         let region = match &e.kind {
             SurfaceElementKind::Group { children, .. } => {
                 let lookup = lookup.get_or_insert_with(|| {
                     elements.iter().map(|el| (el.id.as_str(), el)).collect()
                 });
-                strokes::group_bounds(children, lookup, &bounds).map(|b| b.expand(12.))
+                if build_clean {
+                    let leaves: Box<[Rc<str>]> = strokes::collect_group_leaves(children, lookup)
+                        .into_iter()
+                        .map(|leaf| intern_id(leaf, previous))
+                        .collect();
+                    let result =
+                        strokes::union_leaf_bounds(&leaves, &bounds).map(|b| b.expand(12.));
+                    group_leaves.insert(pos, leaves);
+                    result
+                } else {
+                    strokes::group_bounds(children, lookup, &bounds).map(|b| b.expand(12.))
+                }
             }
             SurfaceElementKind::Mindmap(mm) => mm
                 .nodes
                 .keys()
-                .filter(|id| !collapsed_hidden.contains(*id))
+                .filter(|id| !structure.collapsed_hidden.contains(*id))
                 .filter_map(|id| bounds.get(id).copied())
                 .reduce(WorldBounds::union)
                 .map(|b| b.expand(12.)),
             _ => bounds.get(&e.id).copied(),
         };
-        let Some(b) = region else { continue };
-        let brush_region = match &e.kind {
-            SurfaceElementKind::Brush(s) | SurfaceElementKind::Highlighter(s) => {
-                let region = WorldBounds {
-                    xywh: s.xywh,
-                    rotate: e.rotate,
-                };
-                Some(
-                    overrides
-                        .get(&e.id)
-                        .map_or(region, |geom| world_override(region, geom)),
-                )
+        let built = region.and_then(|b| {
+            let prev_mm = cache_prev.and_then(|old| old.cached_mindmap_edges(&e.id));
+            layout_non_connector_item(&env, e, b, &bounds, old_entry(&e.id), prev_mm, || {
+                intern_id(&e.id, previous)
+            })
+            .map(|pair| (b, pair))
+        });
+        let Some((b, (item, entry))) = built else {
+            if build_clean {
+                if is_container {
+                    container_slots.push((pos, None));
+                }
+                note_slot(intern_id(&e.id, previous), pos, None);
             }
-            _ => None,
-        };
-        let stroke_repositioned_by_mindmap = brush_region.is_some_and(|region| region != b);
-        if !stroke_repositioned_by_mindmap
-            && let Some(old) = old_entry(&e.id)
-            && let Some(delta) = old.element(e, b)
-        {
-            let placed = old.placed(delta, b);
-            items.push(Rc::clone(&placed.item));
-            cache.insert(Rc::clone(&placed.item.id), placed);
             continue;
+        };
+        let slot = items.len();
+        if build_clean {
+            if is_container {
+                container_slots.push((pos, Some(slot)));
+            }
+            note_slot(Rc::clone(&item.id), pos, Some(slot));
+            if matches!(
+                e.kind,
+                SurfaceElementKind::Shape(_)
+                    | SurfaceElementKind::Brush(_)
+                    | SurfaceElementKind::Highlighter(_)
+                    | SurfaceElementKind::Text(_)
+            ) {
+                base_bounds.insert(Rc::clone(&item.id), b);
+            }
         }
-        let mut item = Item::empty(intern_id(&e.id, previous), e, b);
-        match &e.kind {
-            SurfaceElementKind::Shape(s) => {
-                let resolved_shape;
-                let shape_ref = if b.xywh != s.xywh {
-                    resolved_shape = SurfaceShape {
-                        xywh: b.xywh,
-                        ..s.clone()
-                    };
-                    &resolved_shape
-                } else {
-                    s
-                };
-                layout_shape(&mut item, shape_ref, e.seed, theme, window.text_system())
-            }
-            SurfaceElementKind::Mindmap(_) => {
-                if let Some(topology) = topologies.get(&e.id) {
-                    let edges = MindmapEdges::new(
-                        topology,
-                        &bounds,
-                        &shapes,
-                        theme,
-                        previous_mindmaps.get(e.id.as_str()).copied(),
-                    );
-                    item.bounds = edges.bounds(item.bounds);
-                    item.mindmap = Some(Rc::new(edges));
-                }
-            }
-            SurfaceElementKind::Brush(s) | SurfaceElementKind::Highlighter(s) => {
-                let region = brush_region.unwrap_or(b);
-                let rotate = region.rotate;
-                let patched;
-                let s = if s.xywh != region.xywh {
-                    patched = SurfaceStroke {
-                        xywh: region.xywh,
-                        ..s.clone()
-                    };
-                    &patched
-                } else {
-                    s
-                };
-                let half = (s.line_width * 0.5).max(0.5);
-                item.bounds = b.aabb().expand(half).ui();
-                let [x, y, w, h] = s.xywh;
-                let cx = x + w * 0.5;
-                let cy = y + h * 0.5;
-                let (sin, cos) = rotate.to_radians().sin_cos();
-                item.polyline = s
-                    .points
-                    .iter()
-                    .map(|p| {
-                        let dx = (x + p[0]) - cx;
-                        let dy = (y + p[1]) - cy;
-                        (
-                            (cx + dx * cos - dy * sin) as f32,
-                            (cy + dx * sin + dy * cos) as f32,
-                        )
-                    })
-                    .collect();
-                item.stroke_width = s.line_width as f32;
-                let highlight = matches!(&e.kind, SurfaceElementKind::Highlighter(_));
-                if let Some(path) = strokes::outline(s, rotate) {
-                    let color = if highlight {
-                        let value = themed_value(theme, &s.color).trim();
-                        if value.is_empty() {
-                            ui::rgba(0x84cfff4d).into()
-                        } else {
-                            theme
-                                .resolve_color_value(&s.color)
-                                .unwrap_or_else(Hsla::transparent_black)
-                        }
-                    } else {
-                        resolve(theme, &s.color)
-                    };
-                    item.fill(&path, color);
-                }
-            }
-            SurfaceElementKind::Text(s) => {
-                let [x, y, w, _] = b.xywh;
-                let style = TextStyle {
-                    color: &s.color,
-                    font: &s.font_family,
-                    size: s.font_size,
-                    weight: &s.font_weight,
-                    slant: &s.font_style,
-                    align: s.text_align,
-                };
-                if let Some((layout, _)) = style.layout(&s.text, w, theme, window.text_system()) {
-                    item.label(Label {
-                        layout: Rc::new(layout),
-                        origin: P(x, y),
-                        pill: None,
-                    });
-                }
-            }
-            SurfaceElementKind::Group { title, .. } => {
-                layout_group(&mut item, title, b, theme, window)
-            }
-            SurfaceElementKind::Unknown { .. } | SurfaceElementKind::Connector(_) => continue,
-        }
-        item.bounds = item.transform.map_bounds_pixels(item.bounds);
-        let item = Rc::new(item);
-        if identity.is_some() && item.mindmap.is_none() && !stroke_repositioned_by_mindmap {
-            cache.insert(
-                Rc::clone(&item.id),
-                Rc::new(CachedItem::new(Rc::clone(&item), e, b, None)),
-            );
+        if identity.is_some() && (entry.is_some() || item.mindmap.is_some()) {
+            cache.insert(Rc::clone(&item.id), CacheEntry::from_pair(&item, entry));
         }
         items.push(item);
     }
+
+    if build_clean && lookup.as_ref().is_some_and(|m| m.len() != elements.len()) {
+        has_duplicate_ids = true;
+    }
+    let items = Rc::new(items);
+    let (delta_cache, clean_base) = if build_clean && !has_duplicate_ids {
+        let base = Rc::new(CleanBase {
+            external_fingerprint: ext_fp,
+            base_bounds,
+            base_routed_bounds: base_routed,
+            base_cache: cache,
+            base_items: Rc::clone(&items),
+            id_to_slot,
+            connector_slots: connector_slots.into_boxed_slice(),
+            container_slots: container_slots.into_boxed_slice(),
+            group_leaves,
+        });
+        (HashMap::new(), Some(base))
+    } else {
+        (cache, None)
+    };
     let stored_identity = identity.map(|(doc, surface)| {
         previous
             .and_then(|old| old.identity.clone())
@@ -515,16 +773,14 @@ fn layout_items(
     });
     SurfaceLayout {
         items,
-        cache,
+        delta_cache,
+        clean_base,
+        structure,
         identity: stored_identity,
         doc_rev,
+        theme,
         element_count: elements.len(),
         has_doc_root: doc_root.is_some(),
-        ordered_indices,
-        shapes,
-        has_containers,
-        connector_count,
-        topologies,
         show_group_frames: true,
     }
 }
@@ -542,6 +798,13 @@ mod incremental_tests {
     };
 
     const THEME: PlaygroundTheme = PlaygroundTheme::Light;
+
+    impl SurfaceLayout {
+        fn cache_entry(&self, id: &str) -> &Rc<CachedItem> {
+            self.cached_entry(id)
+                .unwrap_or_else(|| panic!("missing cache entry for {id}"))
+        }
+    }
 
     fn text(s: &str) -> RichText {
         RichText {
@@ -739,7 +1002,7 @@ mod incremental_tests {
 
     fn same_layout(actual: &SurfaceLayout, full: &SurfaceLayout) {
         assert!(actual.item_ids().eq(full.item_ids()));
-        for (a, b) in actual.items.iter().zip(&full.items) {
+        for (a, b) in actual.items.iter().zip(full.items.iter()) {
             for (x, y) in a.local_xywh.into_iter().zip(b.local_xywh) {
                 assert!((x - y).abs() < 1e-8, "{}: {x} != {y}", a.id);
             }
@@ -854,8 +1117,7 @@ mod incremental_tests {
                 };
                 let dragged =
                     drag_input.layout("surface", surface(&doc), std::slice::from_ref(&first));
-                assert!(Rc::ptr_eq(&first.ordered_indices, &dragged.ordered_indices));
-                assert!(Rc::ptr_eq(&first.shapes, &dragged.shapes));
+                assert!(Rc::ptr_eq(&first.structure, &dragged.structure));
 
                 // doc_rev == None must always rebuild structure without reusing pointers.
                 let no_rev = SurfaceSceneInput {
@@ -863,8 +1125,7 @@ mod incremental_tests {
                     ..base_input
                 }
                 .layout("surface", surface(&doc), std::slice::from_ref(&first));
-                assert!(!Rc::ptr_eq(&first.ordered_indices, &no_rev.ordered_indices));
-                assert!(!Rc::ptr_eq(&first.shapes, &no_rev.shapes));
+                assert!(!Rc::ptr_eq(&first.structure, &no_rev.structure));
 
                 // Incrementing doc_rev invalidates on add, delete, reorder, and ShapeType change.
                 let mut added = base_elements.clone();
@@ -904,12 +1165,8 @@ mod incremental_tests {
                         std::slice::from_ref(&first),
                     );
                     assert!(
-                        !Rc::ptr_eq(&first.ordered_indices, &next_layout.ordered_indices),
-                        "{name} must invalidate ordered_indices"
-                    );
-                    assert!(
-                        !Rc::ptr_eq(&first.shapes, &next_layout.shapes),
-                        "{name} must invalidate shapes"
+                        !Rc::ptr_eq(&first.structure, &next_layout.structure),
+                        "{name} must invalidate cached surface structure"
                     );
                     let uncached = layout_surface_in_doc(
                         next_doc.root.as_ref(),
@@ -920,7 +1177,10 @@ mod incremental_tests {
                     );
                     same_layout(&next_layout, &uncached);
                     if name == "shape_type" {
-                        assert_eq!(next_layout.shapes.get("box-a"), Some(&ShapeType::Diamond));
+                        assert_eq!(
+                            next_layout.structure.shapes.get("box-a"),
+                            Some(&ShapeType::Diamond)
+                        );
                     }
                 }
                 cx.new(|_| EmptySurface)
@@ -1024,18 +1284,19 @@ mod incremental_tests {
                 }
                 .layout("surface", elems, std::slice::from_ref(&base));
                 assert_eq!(moved.items.len(), 220);
-                assert!(Rc::ptr_eq(&base.ordered_indices, &moved.ordered_indices));
-                assert!(Rc::ptr_eq(&base.shapes, &moved.shapes));
-                for item in &moved.items {
+                assert!(Rc::ptr_eq(&base.structure, &moved.structure));
+                for item in moved.items.iter() {
                     assert!(
-                        Rc::ptr_eq(&base.cache[item.id.as_ref()].item.paths, &item.paths),
+                        Rc::ptr_eq(&base.cache_entry(item.id.as_ref()).item.paths, &item.paths),
                         "drag rebuilt {}",
                         item.id
                     );
                 }
                 let patched: Vec<_> = elems
                     .iter()
-                    .map(|e| super::super::incremental::patch_element(e, overrides.get(&e.id)))
+                    .map(|e| {
+                        super::super::incremental::tests::patch_element(e, overrides.get(&e.id))
+                    })
                     .collect();
                 let full =
                     layout_surface_in_doc(doc.root.as_ref(), &patched, &external, THEME, window);
@@ -1203,7 +1464,7 @@ mod incremental_tests {
                             window,
                         ),
                     );
-                    let line = Rc::clone(&actual.cache["line"].item.paths);
+                    let line = Rc::clone(&actual.cache_entry("line").item.paths);
                     assert_eq!(
                         previous_line
                             .as_ref()
@@ -1262,7 +1523,7 @@ mod incremental_tests {
                         .iter()
                         .filter_map(|item| {
                             (!Rc::ptr_eq(
-                                &baseline[0].cache[item.id.as_ref()].item.paths,
+                                &baseline[0].cache_entry(item.id.as_ref()).item.paths,
                                 &item.paths,
                             ))
                             .then_some(item.id.clone())
@@ -1271,7 +1532,7 @@ mod incremental_tests {
                 };
                 assert_eq!(moved.items.len(), 250);
                 assert!(changed(&moved).is_empty(), "rebuilt {:?}", changed(&moved));
-                for (before, after) in baseline[0].items.iter().zip(&moved.items) {
+                for (before, after) in baseline[0].items.iter().zip(moved.items.iter()) {
                     if let (Some(before), Some(after)) = (&before.label, &after.label) {
                         assert!(Rc::ptr_eq(&before.layout, &after.layout));
                     }
@@ -1289,7 +1550,10 @@ mod incremental_tests {
                         surface(doc)
                             .iter()
                             .map(|e| {
-                                super::super::incremental::patch_element(e, overrides.get(&e.id))
+                                super::super::incremental::tests::patch_element(
+                                    e,
+                                    overrides.get(&e.id),
+                                )
                             })
                             .collect(),
                     )
@@ -1308,7 +1572,7 @@ mod incremental_tests {
                 input.doc_rev = Some(4);
                 input.root = committed_edit.root.as_ref();
                 let reedited = input.layout("synthetic-surface", surface(&committed_edit), &placed);
-                for (a, b) in reedited.items.iter().zip(&placed[0].items) {
+                for (a, b) in reedited.items.iter().zip(placed[0].items.iter()) {
                     assert_eq!(
                         Rc::ptr_eq(a, b),
                         a.id.as_ref() != "shape-0",
@@ -1435,7 +1699,7 @@ mod incremental_tests {
                     let placed = input.layout("surface", surface(&doc), &previous);
                     let patched = elements
                         .iter()
-                        .map(|e| super::super::incremental::patch_element(e, overrides.get(&e.id)))
+                        .map(|e| super::super::incremental::tests::patch_element(e, overrides.get(&e.id)))
                         .collect::<Vec<_>>();
                     let uncached = layout_surface_in_doc(
                         doc.root.as_ref(),
@@ -1451,7 +1715,10 @@ mod incremental_tests {
                     same_hits(&state, &fresh);
                     if let Some(old) = previous.first() {
                         let same_path = |id: &str| {
-                            Rc::ptr_eq(&old.cache[id].item.paths, &placed.cache[id].item.paths)
+                            Rc::ptr_eq(
+                                &old.cache_entry(id).item.paths,
+                                &placed.cache_entry(id).item.paths,
+                            )
                         };
                         match name {
                             "drag" => {
@@ -1534,7 +1801,9 @@ mod incremental_tests {
                 let base = input.layout("surface", elements, &[]);
                 let patched = elements
                     .iter()
-                    .map(|e| super::super::incremental::patch_element(e, overrides.get(&e.id)))
+                    .map(|e| {
+                        super::super::incremental::tests::patch_element(e, overrides.get(&e.id))
+                    })
                     .collect::<Vec<_>>();
                 let full =
                     layout_surface_in_doc(doc.root.as_ref(), &patched, &external, THEME, window);
@@ -1593,5 +1862,513 @@ mod incremental_tests {
         fn render(&mut self, _: &mut Window, _: &mut ui::Context<Self>) -> impl IntoElement {
             div()
         }
+    }
+
+    fn mixed_200_elements() -> Vec<SurfaceElement> {
+        let mut elements = Vec::with_capacity(200);
+        for i in 0..140 {
+            let x = (i % 14) * 140;
+            let y = (i / 14) * 90;
+            elements.push(element(
+                &format!("s-{i}"),
+                json!({
+                    "type": "shape",
+                    "index": format!("a{:04}", elements.len()),
+                    "xywh": [x, y, 100, 56],
+                    "filled": true,
+                    "fillColor": "#88bbdd"
+                }),
+                if i % 4 == 0 { "Card" } else { "" },
+            ));
+        }
+        for i in 0..35 {
+            let src = i * 2;
+            let dst = src + 1;
+            elements.push(element(
+                &format!("c-{i}"),
+                json!({
+                    "type": "connector",
+                    "index": format!("a{:04}", elements.len()),
+                    "mode": i % 3,
+                    "source": {"id": format!("s-{src}"), "position": [1.0, 0.5]},
+                    "target": {"id": format!("s-{dst}"), "position": [0.0, 0.5]}
+                }),
+                if i == 0 { "Edge" } else { "" },
+            ));
+        }
+        for g in 0..4 {
+            let base = g * 4;
+            elements.push(element(
+                &format!("g-{g}"),
+                json!({
+                    "type": "group",
+                    "index": format!("a{:04}", elements.len()),
+                    "children": {
+                        format!("s-{base}"): true,
+                        format!("s-{}", base + 1): true,
+                        format!("c-{}", g * 2): true
+                    }
+                }),
+                &format!("Group {g}"),
+            ));
+        }
+        // Positioned mindmap with 20 nodes + 1 mindmap container (= 200 total elements).
+        elements.push(element(
+            "mm-root",
+            json!({"type": "shape", "index": format!("a{:04}", elements.len()), "xywh": [2200, 400, 110, 40]}),
+            "Root",
+        ));
+        let mut nodes = serde_json::Map::new();
+        nodes.insert("mm-root".into(), json!({"index": "a0"}));
+        for i in 0..19 {
+            let id = format!("mm-n-{i}");
+            let y = 100 + i * 52;
+            elements.push(element(
+                &id,
+                json!({"type": "shape", "index": format!("a{:04}", elements.len()), "xywh": [2500, y, 100, 36]}),
+                "",
+            ));
+            nodes.insert(
+                id,
+                json!({"index": format!("a{:02}", i + 1), "parent": "mm-root"}),
+            );
+        }
+        elements.push(element(
+            "mm-0",
+            json!({
+                "type": "mindmap",
+                "index": format!("a{:04}", elements.len()),
+                "children": nodes
+            }),
+            "",
+        ));
+        assert_eq!(elements.len(), 200);
+        elements
+    }
+
+    #[test]
+    fn mixed_200_drag_pause_release_and_painted_item_match_cold_layout_without_base_pollution() {
+        let app = Application::with_platform(HeadlessPlatform::new(600, 400, 1.))
+            .run_embedded(|cx| crate::register_bundled_fonts(cx).unwrap());
+        app.update(|cx| {
+            cx.open_window(ui::WindowOptions::default(), |window, cx| {
+                let doc = snapshot("board-200", mixed_200_elements());
+                let elems = surface(&doc);
+                let external = BTreeMap::new();
+                let empty = BTreeMap::new();
+                let base_input = SurfaceSceneInput {
+                    doc_id: &doc.doc_id,
+                    doc_rev: Some(1),
+                    root: doc.root.as_ref(),
+                    external: &external,
+                    overrides: &empty,
+                    theme: THEME,
+                    window,
+                };
+                let base = base_input.layout("surface", elems, &[]);
+                assert!(base.clean_base.is_some());
+                assert!(base.delta_cache.is_empty());
+
+                // 5 continuous drag frames on s-0 (inside g-0, bound by c-0) and mm-n-0 (in mm-0),
+                // followed by a pause frame at the exact same coordinates.
+                let mut prev = base;
+                let base_clean = Rc::clone(prev.clean_base.as_ref().unwrap());
+                let base_items = Rc::clone(&prev.items);
+                let base_s0_bounds = prev.painted_item("s-0").unwrap().bounds;
+                let base_c0_bounds = prev.painted_item("c-0").unwrap().bounds;
+                let base_g0_bounds = prev.painted_item("g-0").unwrap().bounds;
+
+                let steps = [
+                    (10.0_f32, 6.0_f32),
+                    (20.0, 12.0),
+                    (30.0, 18.0),
+                    (40.0, 24.0),
+                    (50.0, 30.0),
+                    (50.0, 30.0), // pause frame
+                ];
+                let mut prev_s0_item: Option<Rc<Item>> = None;
+                let mut prev_c0_item: Option<Rc<Item>> = None;
+                for (step_idx, (dx, dy)) in steps.into_iter().enumerate() {
+                    let mut overrides = BTreeMap::new();
+                    overrides.insert(
+                        "s-0".to_owned(),
+                        crate::edgeless::LiveGeomOverride {
+                            rect: WorldRect::new(dx, dy, 100., 56.),
+                            rotate_deg: None,
+                            delta: (dx, dy),
+                        },
+                    );
+                    overrides.insert(
+                        "mm-n-0".to_owned(),
+                        crate::edgeless::LiveGeomOverride {
+                            rect: WorldRect::new(2500. + dx, 100. + dy, 100., 36.),
+                            rotate_deg: None,
+                            delta: (dx, dy),
+                        },
+                    );
+                    let cur = SurfaceSceneInput {
+                        overrides: &overrides,
+                        ..base_input
+                    }
+                    .layout("surface", elems, std::slice::from_ref(&prev));
+                    assert!(Rc::ptr_eq(&base_clean, cur.clean_base.as_ref().unwrap()));
+
+                    let patched: Vec<_> = elems
+                        .iter()
+                        .map(|e| {
+                            super::super::incremental::tests::patch_element(e, overrides.get(&e.id))
+                        })
+                        .collect();
+                    let cold = layout_surface_in_doc(
+                        doc.root.as_ref(),
+                        &patched,
+                        &external,
+                        THEME,
+                        window,
+                    );
+                    same_layout(&cur, &cold);
+
+                    // painted_item must resolve live delta_cache coordinates for dragged and indirect items.
+                    let cold_s0 = cold.painted_item("s-0").unwrap().bounds;
+                    let cold_c0 = cold.painted_item("c-0").unwrap().bounds;
+                    let cold_g0 = cold.painted_item("g-0").unwrap().bounds;
+                    same_rect(cur.painted_item("s-0").unwrap().bounds, cold_s0);
+                    same_rect(cur.painted_item("c-0").unwrap().bounds, cold_c0);
+                    same_rect(cur.painted_item("g-0").unwrap().bounds, cold_g0);
+                    assert_ne!(cur.painted_item("s-0").unwrap().bounds, base_s0_bounds);
+                    assert_ne!(cur.painted_item("c-0").unwrap().bounds, base_c0_bounds);
+                    assert_ne!(cur.painted_item("g-0").unwrap().bounds, base_g0_bounds);
+
+                    let cur_s0 = cur.items.iter().find(|i| i.id.as_ref() == "s-0").unwrap();
+                    let cur_c0 = cur.items.iter().find(|i| i.id.as_ref() == "c-0").unwrap();
+                    if step_idx == 5 {
+                        // Pause frame reuses delta_cache items directly without recloning.
+                        assert!(Rc::ptr_eq(prev_s0_item.as_ref().unwrap(), cur_s0));
+                        assert!(Rc::ptr_eq(prev_c0_item.as_ref().unwrap(), cur_c0));
+                    }
+                    prev_s0_item = Some(Rc::clone(cur_s0));
+                    prev_c0_item = Some(Rc::clone(cur_c0));
+                    prev = cur;
+                }
+
+                // Release / cancel drag: O(1) rollback to clean base_items with zero residual drift.
+                let released = base_input.layout("surface", elems, std::slice::from_ref(&prev));
+                assert!(Rc::ptr_eq(&base_items, &released.items));
+                assert!(released.delta_cache.is_empty());
+                same_rect(released.painted_item("s-0").unwrap().bounds, base_s0_bounds);
+                same_rect(released.painted_item("c-0").unwrap().bounds, base_c0_bounds);
+                same_rect(released.painted_item("g-0").unwrap().bounds, base_g0_bounds);
+                let cold_clean =
+                    layout_surface_in_doc(doc.root.as_ref(), elems, &external, THEME, window);
+                same_layout(&released, &cold_clean);
+
+                // First frame seen on a new doc_rev while dragging must never create clean_base.
+                let mut dirty_overrides = BTreeMap::new();
+                dirty_overrides.insert(
+                    "s-0".to_owned(),
+                    crate::edgeless::LiveGeomOverride {
+                        rect: WorldRect::new(25., 25., 100., 56.),
+                        rotate_deg: None,
+                        delta: (25., 25.),
+                    },
+                );
+                let dirty_first = SurfaceSceneInput {
+                    doc_rev: Some(2),
+                    overrides: &dirty_overrides,
+                    ..base_input
+                }
+                .layout("surface", elems, std::slice::from_ref(&released));
+                assert!(dirty_first.clean_base.is_none());
+                let clean_after_dirty = SurfaceSceneInput {
+                    doc_rev: Some(2),
+                    overrides: &empty,
+                    ..base_input
+                }
+                .layout("surface", elems, std::slice::from_ref(&dirty_first));
+                assert!(clean_after_dirty.clean_base.is_some());
+                same_layout(&clean_after_dirty, &cold_clean);
+                cx.new(|_| EmptySurface)
+            })
+            .unwrap();
+        });
+    }
+
+    #[test]
+    fn resize_rotate_theme_no_rev_mindmap_auto_layout_and_duplicate_ids_match_cold_layout() {
+        let app = Application::with_platform(HeadlessPlatform::new(480, 320, 1.))
+            .run_embedded(|cx| crate::register_bundled_fonts(cx).unwrap());
+        app.update(|cx| {
+            cx.open_window(ui::WindowOptions::default(), |window, cx| {
+                let doc = snapshot("edge-board", fixture());
+                let elems = surface(&doc);
+                let external = BTreeMap::new();
+                let empty = BTreeMap::new();
+                let input = SurfaceSceneInput {
+                    doc_id: &doc.doc_id,
+                    doc_rev: Some(1),
+                    root: doc.root.as_ref(),
+                    external: &external,
+                    overrides: &empty,
+                    theme: PlaygroundTheme::Light,
+                    window,
+                };
+                let base = input.layout("surface", elems, &[]);
+
+                // 1. ResizeSelection and RotateSelection must rebuild and match cold layout.
+                let resize_override = BTreeMap::from([(
+                    "box-a".to_owned(),
+                    crate::edgeless::LiveGeomOverride {
+                        rect: WorldRect::new(30., 40., 140., 84.),
+                        rotate_deg: None,
+                        delta: (0., 0.),
+                    },
+                )]);
+                let rotate_override = BTreeMap::from([(
+                    "box-a".to_owned(),
+                    crate::edgeless::LiveGeomOverride {
+                        rect: WorldRect::new(30., 40., 88., 56.),
+                        rotate_deg: Some(32.),
+                        delta: (0., 0.),
+                    },
+                )]);
+                for (label, overrides) in [
+                    ("resize", &resize_override),
+                    ("rotate", &rotate_override),
+                ] {
+                    let actual = SurfaceSceneInput {
+                        overrides,
+                        ..input
+                    }
+                    .layout("surface", elems, std::slice::from_ref(&base));
+                    let patched: Vec<_> = elems
+                        .iter()
+                        .map(|e| {
+                            super::super::incremental::tests::patch_element(e, overrides.get(&e.id))
+                        })
+                        .collect();
+                    let cold = layout_surface_in_doc(
+                        doc.root.as_ref(),
+                        &patched,
+                        &external,
+                        PlaygroundTheme::Light,
+                        window,
+                    );
+                    same_layout(&actual, &cold);
+                    assert!(
+                        !Rc::ptr_eq(
+                            &base.cache_entry("box-a").item.paths,
+                            &actual.cache_entry("box-a").item.paths
+                        ),
+                        "{label} must rebuild box-a paths"
+                    );
+                }
+
+                // 2. Theme switch at identical doc_rev must invalidate cached theme items.
+                let dark = SurfaceSceneInput {
+                    theme: PlaygroundTheme::Dark,
+                    ..input
+                }
+                .layout("surface", elems, std::slice::from_ref(&base));
+                let cold_dark = layout_surface_in_doc(
+                    doc.root.as_ref(),
+                    elems,
+                    &external,
+                    PlaygroundTheme::Dark,
+                    window,
+                );
+                same_layout(&dark, &cold_dark);
+                assert!(!Rc::ptr_eq(
+                    &base.cache_entry("box-a").item.paths,
+                    &dark.cache_entry("box-a").item.paths
+                ));
+
+                // 3. doc_rev == None matches cold layout and skips clean_base reuse.
+                let no_rev = SurfaceSceneInput {
+                    doc_rev: None,
+                    overrides: &resize_override,
+                    ..input
+                }
+                .layout("surface", elems, std::slice::from_ref(&base));
+                let patched_resize: Vec<_> = elems
+                    .iter()
+                    .map(|e| {
+                        super::super::incremental::tests::patch_element(
+                            e,
+                            resize_override.get(&e.id),
+                        )
+                    })
+                    .collect();
+                same_layout(
+                    &no_rev,
+                    &layout_surface_in_doc(
+                        doc.root.as_ref(),
+                        &patched_resize,
+                        &external,
+                        PlaygroundTheme::Light,
+                        window,
+                    ),
+                );
+
+                // 4. Mindmap needs_auto_layout: both initially unpositioned and dragged onto same origin.
+                let unlaid = snapshot(
+                    "mm-unlaid",
+                    vec![
+                        element("r", json!({"type":"shape","index":"a0","xywh":[0,0,100,40]}), "R"),
+                        element("c", json!({"type":"shape","index":"a1","xywh":[0,0,100,40]}), "C"),
+                        element("m", json!({"type":"mindmap","index":"a2","children":{
+                            "r":{"index":"a0"},"c":{"index":"a1","parent":"r"}
+                        }}), ""),
+                    ],
+                );
+                let mm_input = SurfaceSceneInput {
+                    doc_id: &unlaid.doc_id,
+                    doc_rev: Some(1),
+                    root: unlaid.root.as_ref(),
+                    external: &external,
+                    overrides: &empty,
+                    theme: PlaygroundTheme::Light,
+                    window,
+                };
+                let mm_base = mm_input.layout("surface", surface(&unlaid), &[]);
+                assert!(mm_base.clean_base.is_none());
+                same_layout(
+                    &mm_base,
+                    &layout_surface_in_doc(
+                        unlaid.root.as_ref(),
+                        surface(&unlaid),
+                        &external,
+                        PlaygroundTheme::Light,
+                        window,
+                    ),
+                );
+
+                let laid = snapshot(
+                    "mm-laid",
+                    vec![
+                        element("r", json!({"type":"shape","index":"a0","xywh":[10,20,100,40]}), "R"),
+                        element("c", json!({"type":"shape","index":"a1","xywh":[260,20,100,40]}), "C"),
+                        element("m", json!({"type":"mindmap","index":"a2","children":{
+                            "r":{"index":"a0"},"c":{"index":"a1","parent":"r"}
+                        }}), ""),
+                    ],
+                );
+                let laid_input = SurfaceSceneInput {
+                    doc_id: &laid.doc_id,
+                    doc_rev: Some(1),
+                    root: laid.root.as_ref(),
+                    external: &external,
+                    overrides: &empty,
+                    theme: PlaygroundTheme::Light,
+                    window,
+                };
+                let laid_base = laid_input.layout("surface", surface(&laid), &[]);
+                assert!(laid_base.clean_base.is_some());
+                let collapse_override = BTreeMap::from([(
+                    "c".to_owned(),
+                    crate::edgeless::LiveGeomOverride {
+                        rect: WorldRect::new(10., 20., 100., 40.),
+                        rotate_deg: None,
+                        delta: (-250., 0.),
+                    },
+                )]);
+                let collapsed_drag = SurfaceSceneInput {
+                    overrides: &collapse_override,
+                    ..laid_input
+                }
+                .layout("surface", surface(&laid), std::slice::from_ref(&laid_base));
+                let patched_mm: Vec<_> = surface(&laid)
+                    .iter()
+                    .map(|e| {
+                        super::super::incremental::tests::patch_element(
+                            e,
+                            collapse_override.get(&e.id),
+                        )
+                    })
+                    .collect();
+                same_layout(
+                    &collapsed_drag,
+                    &layout_surface_in_doc(
+                        laid.root.as_ref(),
+                        &patched_mm,
+                        &external,
+                        PlaygroundTheme::Light,
+                        window,
+                    ),
+                );
+
+                // 5. Duplicate element IDs match cold layout on clean and dragged frames.
+                let dup_doc = snapshot(
+                    "dup-board",
+                    vec![
+                        element(
+                            "dup",
+                            json!({"type":"shape","index":"a0","xywh":[10,10,60,40],"filled":true,"fillColor":"#ff6666"}),
+                            "First",
+                        ),
+                        element(
+                            "dup",
+                            json!({"type":"shape","index":"a1","xywh":[120,30,60,40],"filled":true,"fillColor":"#6666ff"}),
+                            "Second",
+                        ),
+                        element(
+                            "other",
+                            json!({"type":"shape","index":"a2","xywh":[220,30,60,40]}),
+                            "Other",
+                        ),
+                    ],
+                );
+                let dup_input = SurfaceSceneInput {
+                    doc_id: &dup_doc.doc_id,
+                    doc_rev: Some(1),
+                    root: dup_doc.root.as_ref(),
+                    external: &external,
+                    overrides: &empty,
+                    theme: PlaygroundTheme::Light,
+                    window,
+                };
+                let dup_base = dup_input.layout("surface", surface(&dup_doc), &[]);
+                same_layout(
+                    &dup_base,
+                    &layout_surface_in_doc(
+                        dup_doc.root.as_ref(),
+                        surface(&dup_doc),
+                        &external,
+                        PlaygroundTheme::Light,
+                        window,
+                    ),
+                );
+                let dup_override = BTreeMap::from([(
+                    "dup".to_owned(),
+                    crate::edgeless::LiveGeomOverride {
+                        rect: WorldRect::new(150., 60., 60., 40.),
+                        rotate_deg: None,
+                        delta: (30., 30.),
+                    },
+                )]);
+                let dup_dragged = SurfaceSceneInput {
+                    overrides: &dup_override,
+                    ..dup_input
+                }
+                .layout("surface", surface(&dup_doc), std::slice::from_ref(&dup_base));
+                let dup_patched: Vec<_> = surface(&dup_doc)
+                    .iter()
+                    .map(|e| {
+                        super::super::incremental::tests::patch_element(e, dup_override.get(&e.id))
+                    })
+                    .collect();
+                same_layout(
+                    &dup_dragged,
+                    &layout_surface_in_doc(
+                        dup_doc.root.as_ref(),
+                        &dup_patched,
+                        &external,
+                        PlaygroundTheme::Light,
+                        window,
+                    ),
+                );
+                cx.new(|_| EmptySurface)
+            })
+            .unwrap();
+        });
     }
 }

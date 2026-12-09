@@ -1,8 +1,36 @@
-use super::{Contour, Edge, P, WorldBounds, shapes};
-use blocksuite_playground_doc::read::{
-    ConnectorEndpoint, ConnectorMode, EndpointStyle, ShapeType, SurfaceConnector,
+use super::{
+    Contour, Edge, P, WorldBounds,
+    incremental::{CachedItem, Endpoint, ItemEnv, patch_connector},
+    mindmap::WorldBoundsLookup,
+    paint::{Item, layout_connector},
+    shapes,
 };
-use std::collections::BTreeMap;
+use blocksuite_playground_doc::read::{
+    ConnectorEndpoint, ConnectorMode, EndpointStyle, ShapeType, SurfaceConnector, SurfaceElement,
+};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashMap},
+    rc::Rc,
+};
+
+pub(super) trait ShapeKindLookup {
+    fn shape_type(&self, id: &str) -> Option<ShapeType>;
+}
+
+impl ShapeKindLookup for BTreeMap<&str, ShapeType> {
+    #[inline]
+    fn shape_type(&self, id: &str) -> Option<ShapeType> {
+        self.get(id).copied()
+    }
+}
+
+impl ShapeKindLookup for HashMap<Rc<str>, ShapeType> {
+    #[inline]
+    fn shape_type(&self, id: &str) -> Option<ShapeType> {
+        self.get(id).copied()
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Port {
@@ -401,16 +429,63 @@ pub fn snap_connector_endpoint(
     (snapped.0 as f32, snapped.1 as f32)
 }
 
+pub(super) fn layout_connector_item(
+    env: &ItemEnv<'_>,
+    e: &SurfaceElement,
+    connector: &SurfaceConnector,
+    geom: Option<&crate::edgeless::LiveGeomOverride>,
+    bounds: &impl WorldBoundsLookup,
+    old_entry: Option<&Rc<CachedItem>>,
+    id: impl FnOnce() -> Rc<str>,
+) -> Option<(Rc<Item>, Option<Rc<CachedItem>>, WorldBounds)> {
+    let endpoints = [
+        Endpoint::resolve(&connector.source, geom, bounds, env.shapes),
+        Endpoint::resolve(&connector.target, geom, bounds, env.shapes),
+    ];
+    let hit = old_entry.and_then(|old| {
+        if env.same_rev {
+            old.same_rev_connector(connector, endpoints)
+        } else {
+            old.connector(connector, e.seed, endpoints)
+        }
+    });
+    if let (Some((delta, region)), Some(old)) = (hit, old_entry) {
+        let placed = old.placed(delta, region);
+        return Some((Rc::clone(&placed.item), Some(placed), region));
+    }
+    let c = geom.map_or(Cow::Borrowed(connector), |g| patch_connector(connector, g));
+    let route = route(&c, bounds, env.shapes)?;
+    let region = super::extent(&route.samples).expand((c.stroke_width * 0.5).max(0.5));
+    let mut item = Item::empty(id(), e, region);
+    item.polyline = route
+        .samples
+        .iter()
+        .map(|p| (p.0 as f32, p.1 as f32))
+        .collect();
+    item.stroke_width = c.stroke_width as f32;
+    layout_connector(&mut item, &c, &route, e.seed, env.theme, env.window);
+    let item = Rc::new(item);
+    let entry = (env.record_cache && geom.is_none()).then(|| {
+        Rc::new(CachedItem::new(
+            Rc::clone(&item),
+            e,
+            region,
+            Some(endpoints),
+        ))
+    });
+    Some((item, entry, region))
+}
+
 pub(super) fn route(
     c: &SurfaceConnector,
-    bounds: &BTreeMap<String, WorldBounds>,
-    kinds: &BTreeMap<&str, ShapeType>,
+    bounds: &impl WorldBoundsLookup,
+    kinds: &impl ShapeKindLookup,
 ) -> Option<Route> {
     let target = |ep: &ConnectorEndpoint| {
         ep.id.as_deref().and_then(|id| {
             Some(Target {
-                bounds: *bounds.get(id)?,
-                kind: kinds.get(id).copied().unwrap_or(ShapeType::Rect),
+                bounds: bounds.get_bounds(id)?,
+                kind: kinds.shape_type(id).unwrap_or(ShapeType::Rect),
             })
         })
     };

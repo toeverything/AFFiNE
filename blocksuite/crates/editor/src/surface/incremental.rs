@@ -1,11 +1,11 @@
 use std::{
     borrow::Cow,
     cell::RefCell,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     rc::Rc,
 };
 
-use crate::edgeless::LiveGeomOverride;
+use crate::{PlaygroundTheme, edgeless::LiveGeomOverride};
 use blocksuite_playground_doc::read::{
     ConnectorEndpoint, ConnectorMode, ShapeType, SurfaceConnector, SurfaceElement,
     SurfaceElementKind, SurfaceShape, SurfaceStroke, SurfaceText,
@@ -15,9 +15,10 @@ use ui::{
 };
 
 use super::{
-    Contour, Edge, P, WorldBounds, connector, extent,
-    mindmap::{Branch, MindmapTopology},
+    Contour, P, WorldBounds, connector,
+    mindmap::{Branch, MindmapTopology, WorldBoundsLookup},
     paint::{Item, resolve},
+    strokes::{self, stroke_bounds},
 };
 
 pub(super) struct CachedItem {
@@ -68,6 +69,16 @@ impl CachedItem {
         kind_eq_ignoring_xywh(&self.reference.kind, &element.kind).then_some(delta)
     }
 
+    /// Fast translation check for a unique element at the same document revision and theme.
+    /// Keeps size and rotation checks so resize and rotate gestures always rebuild.
+    pub fn same_rev_element(&self, region: WorldBounds) -> Option<P> {
+        let delta = translation(self.reference.region, region)?;
+        if region.rotate != 0. && delta != P::default() {
+            return None;
+        }
+        Some(delta)
+    }
+
     pub fn connector(
         &self,
         connector: &SurfaceConnector,
@@ -89,12 +100,41 @@ impl CachedItem {
         if !connector_eq_ignoring_translation(old, connector, delta == P::default()) {
             return None;
         }
+        self.finish_connector_translation(connector, old_a, old_b, a, b, delta, old)
+    }
+
+    /// Fast translation check for a unique connector at the same document revision and theme.
+    pub fn same_rev_connector(
+        &self,
+        connector: &SurfaceConnector,
+        endpoints: [Endpoint; 2],
+    ) -> Option<(P, WorldBounds)> {
+        let [old_a, old_b] = self.reference.endpoints?;
+        let [a, b] = endpoints;
+        let delta = old_a.translation_to(a)?;
+        if old_b.translation_to(b)? != delta {
+            return None;
+        }
+        self.finish_connector_translation(connector, old_a, old_b, a, b, delta, connector)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_connector_translation(
+        &self,
+        connector: &SurfaceConnector,
+        old_a: Endpoint,
+        old_b: Endpoint,
+        a: Endpoint,
+        b: Endpoint,
+        delta: P,
+        old_connector: &SurfaceConnector,
+    ) -> Option<(P, WorldBounds)> {
         if connector.mode == ConnectorMode::Orthogonal
             && delta != P::default()
             && (!(a.on_integer_grid(&connector.source)
                 && b.on_integer_grid(&connector.target)
-                && old_a.on_integer_grid(&old.source)
-                && old_b.on_integer_grid(&old.target))
+                && old_a.on_integer_grid(&old_connector.source)
+                && old_b.on_integer_grid(&old_connector.target))
                 || delta.0.fract() != 0.
                 || delta.1.fract() != 0.)
         {
@@ -352,12 +392,12 @@ impl Endpoint {
     pub fn resolve(
         endpoint: &ConnectorEndpoint,
         geom: Option<&LiveGeomOverride>,
-        bounds: &BTreeMap<String, WorldBounds>,
+        bounds: &impl WorldBoundsLookup,
         shapes: &HashMap<Rc<str>, ShapeType>,
     ) -> Self {
         match endpoint.id.as_deref() {
-            Some(id) => bounds.get(id).map_or(Self::Missing, |b| {
-                Self::Bound(*b, shapes.get(id).copied().unwrap_or(ShapeType::Rect))
+            Some(id) => bounds.get_bounds(id).map_or(Self::Missing, |b| {
+                Self::Bound(b, shapes.get(id).copied().unwrap_or(ShapeType::Rect))
             }),
             None => endpoint.position.map_or(Self::Missing, |[x, y]| {
                 let (dx, dy) = geom.map_or((0., 0.), |g| g.delta);
@@ -420,47 +460,6 @@ pub(super) fn patch_connector<'a>(
     Cow::Owned(connector)
 }
 
-#[cfg(test)]
-pub(super) fn patch_element(
-    element: &SurfaceElement,
-    geom: Option<&LiveGeomOverride>,
-) -> SurfaceElement {
-    let mut kind = element.kind.clone();
-    let mut rotate = element.rotate;
-    if let Some(geom) = geom {
-        let world = world_override(
-            WorldBounds {
-                xywh: [0.; 4],
-                rotate,
-            },
-            geom,
-        );
-        rotate = world.rotate;
-        let xywh = world.xywh;
-        match &mut kind {
-            SurfaceElementKind::Shape(s) => s.xywh = xywh,
-            SurfaceElementKind::Text(t) => t.xywh = xywh,
-            SurfaceElementKind::Brush(b) | SurfaceElementKind::Highlighter(b) => b.xywh = xywh,
-            SurfaceElementKind::Connector(c) => {
-                if let Cow::Owned(patched) = patch_connector(c, geom) {
-                    *c = patched;
-                }
-            }
-            _ => {}
-        }
-    }
-    SurfaceElement {
-        id: element.id.clone(),
-        index: element.index.clone(),
-        hidden: element.hidden,
-        locked_by_self: element.locked_by_self,
-        seed: element.seed,
-        rotate,
-        props: BTreeMap::new(),
-        kind,
-    }
-}
-
 #[derive(Clone, Copy, PartialEq)]
 struct BranchEndpoints {
     source: (WorldBounds, ShapeType),
@@ -505,7 +504,7 @@ struct MindmapEdge {
 impl MindmapEdges {
     pub fn new(
         topology: &Rc<MindmapTopology>,
-        bounds: &BTreeMap<String, WorldBounds>,
+        bounds: &impl WorldBoundsLookup,
         shapes: &HashMap<Rc<str>, ShapeType>,
         theme: crate::PlaygroundTheme,
         previous: Option<&Self>,
@@ -514,7 +513,7 @@ impl MindmapEdges {
         let mut edges = vec![None; topology.edge_count()];
         let endpoint = |id: &str| {
             Some((
-                *bounds.get(id)?,
+                bounds.get_bounds(id)?,
                 shapes.get(id).copied().unwrap_or(ShapeType::Rect),
             ))
         };
@@ -612,109 +611,199 @@ impl MindmapEdge {
     }
 }
 
-/// Returns the exact bounds of the open stroke that `PathBuilder::stroke` draws: butt caps and
-/// miter joins. Selection and export use these bounds, as they use the tessellated bounds of
-/// other items. Curve control points are not on the stroke.
-fn stroke_bounds(contour: &Contour, width: f64) -> WorldBounds {
-    const MITER_LIMIT: f64 = 4.;
-    let half = width * 0.5;
-    let (mut min, mut max) = (contour.start, contour.start);
-    let mut include = |P(x, y): P| {
-        min = P(min.0.min(x), min.1.min(y));
-        max = P(max.0.max(x), max.1.max(y));
-    };
-    let mut from = contour.start;
-    let mut incoming: Option<P> = None;
-    for &edge in &contour.edges {
-        let [a, b, end] = match edge {
-            Edge::Line(end) => [from, end, end],
-            Edge::Quad(control, end) => {
-                [from.lerp(control, 2. / 3.), end.lerp(control, 2. / 3.), end]
-            }
-            Edge::Cubic(a, b, end) => [a, b, end],
-        };
-        let points = [from, a, b, end];
-        let direction = |pairs: [(usize, usize); 3]| {
-            pairs
-                .into_iter()
-                .map(|(i, j)| points[j].sub(points[i]))
-                .find(|v| v.length() > 1e-9)
-        };
-        let Some(start_tangent) = direction([(0, 1), (0, 2), (0, 3)]).map(P::unit) else {
-            include(end);
-            from = end;
-            continue;
-        };
-        let end_tangent = direction([(2, 3), (1, 3), (0, 3)]).map_or(start_tangent, P::unit);
-        // Butt caps and segment ends span the normal at each end.
-        for (p, tangent) in [(from, start_tangent), (end, end_tangent)] {
-            let normal = P(-tangent.1, tangent.0).scale(half);
-            include(p.add(normal));
-            include(p.sub(normal));
-        }
-        // The outer miter tip, when the join stays within the miter limit.
-        if let Some(previous) = incoming {
-            let cos_half = ((1. + previous.0 * start_tangent.0 + previous.1 * start_tangent.1)
-                * 0.5)
-                .max(0.)
-                .sqrt();
-            let bisector = previous.sub(start_tangent);
-            if bisector.length() > 1e-9 && cos_half * MITER_LIMIT >= 1. {
-                include(from.add(bisector.unit().scale(half / cos_half)));
-            }
-        }
-        // Inside a curve, the stroke reaches its extreme where the tangent is parallel to an axis,
-        // one half width along the normal.
-        let axes = if matches!(edge, Edge::Line(_)) { 0 } else { 2 };
-        let [v0, v1, v2] = [a.sub(from), b.sub(a), end.sub(b)];
-        for axis in 0..axes {
-            let coord = |p: P| if axis == 0 { p.0 } else { p.1 };
-            let [p0, p1, p2, p3] = points.map(coord);
-            let (d0, d1, d2) = (p1 - p0, p2 - p1, p3 - p2);
-            let (qa, qb, qc) = (d0 - 2. * d1 + d2, 2. * (d1 - d0), d0);
-            let roots = if qa.abs() < 1e-12 {
-                [(qb.abs() > 1e-12).then(|| -qc / qb), None]
-            } else {
-                let disc = qb * qb - 4. * qa * qc;
-                if disc < 0. {
-                    [None, None]
-                } else {
-                    let root = disc.sqrt();
-                    [
-                        Some((-qb - root) / (2. * qa)),
-                        Some((-qb + root) / (2. * qa)),
-                    ]
-                }
-            };
-            for t in roots.into_iter().flatten().filter(|t| *t > 0. && *t < 1.) {
-                let p = super::connector::cubic(from, a, b, end, t);
-                let s = 1. - t;
-                let velocity = v0
-                    .scale(s * s)
-                    .add(v1.scale(2. * s * t))
-                    .add(v2.scale(t * t));
-                // At a cusp the curve turns back along its acceleration, and the stroke spans
-                // only the normal of that direction.
-                let scale = v0.length() + v1.length() + v2.length();
-                let tangent = if velocity.length() > 1e-9 * scale {
-                    velocity
-                } else {
-                    v1.sub(v0).scale(s).add(v2.sub(v1).scale(t))
-                };
-                let normal = P(-tangent.1, tangent.0).unit().scale(half);
-                include(p.add(normal));
-                include(p.sub(normal));
-            }
-        }
-        incoming = Some(end_tangent);
-        from = end;
+/// Reusable document-revision structure shared across frames at the same revision.
+pub(super) struct SurfaceStructure {
+    pub ordered_indices: Rc<[usize]>,
+    pub collapsed_hidden: BTreeSet<String>,
+    pub shapes: HashMap<Rc<str>, ShapeType>,
+    pub has_containers: bool,
+    pub connector_count: usize,
+    pub topologies: HashMap<String, Rc<MindmapTopology>>,
+}
+
+pub(super) struct ItemEnv<'a> {
+    pub overrides: &'a BTreeMap<String, LiveGeomOverride>,
+    pub shapes: &'a HashMap<Rc<str>, ShapeType>,
+    pub topologies: &'a HashMap<String, Rc<MindmapTopology>>,
+    pub same_rev: bool,
+    pub record_cache: bool,
+    pub theme: PlaygroundTheme,
+    pub window: &'a Window,
+}
+
+pub(super) enum CacheEntry {
+    Cached(Rc<CachedItem>),
+    Uncached(Rc<Item>),
+}
+
+impl CacheEntry {
+    pub(super) fn from_pair(item: &Rc<Item>, entry: Option<Rc<CachedItem>>) -> Self {
+        entry.map_or_else(|| Self::Uncached(Rc::clone(item)), Self::Cached)
     }
-    extent(&[min, max])
+
+    pub(super) fn item(&self) -> &Item {
+        match self {
+            Self::Cached(c) => c.item.as_ref(),
+            Self::Uncached(item) => item.as_ref(),
+        }
+    }
+
+    pub(super) fn cached(&self) -> Option<&Rc<CachedItem>> {
+        match self {
+            Self::Cached(c) => Some(c),
+            Self::Uncached(_) => None,
+        }
+    }
+}
+
+/// Immutable clean-frame baseline reused across same-revision live drag frames.
+pub(super) struct CleanBase {
+    pub external_fingerprint: u64,
+    pub base_bounds: HashMap<Rc<str>, WorldBounds>,
+    pub base_routed_bounds: HashMap<Rc<str>, WorldBounds>,
+    pub base_cache: HashMap<Rc<str>, CacheEntry>,
+    pub base_items: Rc<Vec<Rc<Item>>>,
+    pub id_to_slot: HashMap<Rc<str>, (usize, Option<usize>)>,
+    pub connector_slots: Box<[(usize, Option<usize>)]>,
+    pub container_slots: Box<[(usize, Option<usize>)]>,
+    pub group_leaves: HashMap<usize, Box<[Rc<str>]>>,
+}
+
+impl CleanBase {
+    pub(super) fn intern(&self, id: &str) -> Rc<str> {
+        self.id_to_slot
+            .get_key_value(id)
+            .map_or_else(|| Rc::from(id), |(key, _)| Rc::clone(key))
+    }
+
+    pub(super) fn is_external_affected(&self, id: &str, external_unchanged: bool) -> bool {
+        !external_unchanged && !self.base_bounds.contains_key(id)
+    }
+
+    pub(super) fn connector_affected(
+        &self,
+        connector: &SurfaceConnector,
+        overrides: &BTreeMap<String, LiveGeomOverride>,
+        external_unchanged: bool,
+    ) -> bool {
+        let ep_hit = |ep: &ConnectorEndpoint| {
+            ep.id.as_deref().is_some_and(|id| {
+                overrides.contains_key(id) || self.is_external_affected(id, external_unchanged)
+            })
+        };
+        ep_hit(&connector.source) || ep_hit(&connector.target)
+    }
+
+    pub(super) fn container_drag_region(
+        &self,
+        pos: usize,
+        e: &SurfaceElement,
+        overrides: &BTreeMap<String, LiveGeomOverride>,
+        delta_routed: &HashMap<&str, Option<WorldBounds>>,
+        collapsed_hidden: &BTreeSet<String>,
+        bounds: &impl WorldBoundsLookup,
+        external_unchanged: bool,
+    ) -> Option<Option<WorldBounds>> {
+        match &e.kind {
+            SurfaceElementKind::Group { .. } => {
+                let leaves = self.group_leaves.get(&pos)?;
+                let hit = leaves.iter().any(|l| {
+                    overrides.contains_key(l.as_ref())
+                        || delta_routed.contains_key(l.as_ref())
+                        || self.is_external_affected(l.as_ref(), external_unchanged)
+                });
+                hit.then(|| strokes::union_leaf_bounds(leaves, bounds).map(|b| b.expand(12.)))
+            }
+            SurfaceElementKind::Mindmap(mm) => {
+                let hit = if !external_unchanged {
+                    mm.nodes.keys().any(|id| {
+                        overrides.contains_key(id)
+                            || delta_routed.contains_key(id.as_str())
+                            || self.is_external_affected(id, external_unchanged)
+                    })
+                } else {
+                    let over = if overrides.len() <= mm.nodes.len() {
+                        overrides.keys().any(|id| mm.nodes.contains_key(id))
+                    } else {
+                        mm.nodes.keys().any(|id| overrides.contains_key(id))
+                    };
+                    over || delta_routed.keys().any(|id| mm.nodes.contains_key(*id))
+                };
+                hit.then(|| {
+                    mm.nodes
+                        .keys()
+                        .filter(|id| !collapsed_hidden.contains(*id))
+                        .filter_map(|id| bounds.get_bounds(id))
+                        .reduce(WorldBounds::union)
+                        .map(|b| b.expand(12.))
+                })
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn apply_delta_slot(
+        slot: Option<usize>,
+        result: Option<(Rc<Item>, Option<Rc<CachedItem>>)>,
+        delta_cache: &mut HashMap<Rc<str>, CacheEntry>,
+        items: &mut [Rc<Item>],
+    ) -> bool {
+        match (slot, result) {
+            (Some(idx), Some((item, entry))) => {
+                delta_cache.insert(Rc::clone(&item.id), CacheEntry::from_pair(&item, entry));
+                items[idx] = item;
+                true
+            }
+            (None, None) => true,
+            _ => false,
+        }
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
+    use super::super::Edge;
     use super::*;
+
+    pub(in super::super) fn patch_element(
+        element: &SurfaceElement,
+        geom: Option<&LiveGeomOverride>,
+    ) -> SurfaceElement {
+        let mut kind = element.kind.clone();
+        let mut rotate = element.rotate;
+        if let Some(geom) = geom {
+            let world = world_override(
+                WorldBounds {
+                    xywh: [0.; 4],
+                    rotate,
+                },
+                geom,
+            );
+            rotate = world.rotate;
+            let xywh = world.xywh;
+            match &mut kind {
+                SurfaceElementKind::Shape(s) => s.xywh = xywh,
+                SurfaceElementKind::Text(t) => t.xywh = xywh,
+                SurfaceElementKind::Brush(b) | SurfaceElementKind::Highlighter(b) => b.xywh = xywh,
+                SurfaceElementKind::Connector(c) => {
+                    if let Cow::Owned(patched) = patch_connector(c, geom) {
+                        *c = patched;
+                    }
+                }
+                _ => {}
+            }
+        }
+        SurfaceElement {
+            id: element.id.clone(),
+            index: element.index.clone(),
+            hidden: element.hidden,
+            locked_by_self: element.locked_by_self,
+            seed: element.seed,
+            rotate,
+            props: BTreeMap::new(),
+            kind,
+        }
+    }
 
     #[test]
     fn stroke_bounds_match_tessellated_mindmap_branches() {
@@ -1280,6 +1369,61 @@ mod tests {
                 .connector(&free_moved, free_el.seed, free_new)
                 .map(|(d, _)| d),
             Some(P(15., 15.))
+        );
+    }
+
+    #[test]
+    fn same_rev_element_rejects_resize_rotate_and_rotated_translation() {
+        use serde_json::json;
+
+        let shape_el = SurfaceElement::from_properties(
+            "s-rot".into(),
+            json!({"type": "shape", "xywh": [10, 20, 100, 60]}),
+            rich_text("box"),
+        );
+        let base = WorldBounds {
+            xywh: [10., 20., 100., 60.],
+            rotate: 0.,
+        };
+        let cached = CachedItem::new(dummy_item("s-rot"), &shape_el, base, None);
+        assert_eq!(
+            cached.same_rev_element(WorldBounds {
+                xywh: [35., 45., 100., 60.],
+                rotate: 0.,
+            }),
+            Some(P(25., 25.))
+        );
+        // Resize must miss so wrapping and paths rebuild.
+        assert_eq!(
+            cached.same_rev_element(WorldBounds {
+                xywh: [10., 20., 140., 60.],
+                rotate: 0.,
+            }),
+            None
+        );
+        // Rotate must miss.
+        assert_eq!(
+            cached.same_rev_element(WorldBounds {
+                xywh: [10., 20., 100., 60.],
+                rotate: 15.,
+            }),
+            None
+        );
+        // Translating an already rotated element must miss.
+        let mut rotated_el = shape_el.clone();
+        rotated_el.rotate = 25.;
+        let rotated_base = WorldBounds {
+            xywh: [10., 20., 100., 60.],
+            rotate: 25.,
+        };
+        let cached_rot = CachedItem::new(dummy_item("s-rot"), &rotated_el, rotated_base, None);
+        assert_eq!(cached_rot.same_rev_element(rotated_base), Some(P(0., 0.)));
+        assert_eq!(
+            cached_rot.same_rev_element(WorldBounds {
+                xywh: [20., 30., 100., 60.],
+                rotate: 25.,
+            }),
+            None
         );
     }
 }

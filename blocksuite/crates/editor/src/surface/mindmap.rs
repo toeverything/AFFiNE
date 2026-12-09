@@ -296,13 +296,116 @@ fn place_nodes(
     }
 }
 
+pub(super) trait WorldBoundsLookup {
+    fn get_bounds(&self, id: &str) -> Option<WorldBounds>;
+
+    fn contains_bounds(&self, id: &str) -> bool {
+        self.get_bounds(id).is_some()
+    }
+}
+
+impl WorldBoundsLookup for BTreeMap<String, WorldBounds> {
+    #[inline]
+    fn get_bounds(&self, id: &str) -> Option<WorldBounds> {
+        self.get(id).copied()
+    }
+
+    #[inline]
+    fn contains_bounds(&self, id: &str) -> bool {
+        self.contains_key(id)
+    }
+}
+
+/// Layered read-only view over routed connectors, live overrides, base surface bounds, and external bounds.
+pub(super) struct LayeredBounds<'a> {
+    delta_routed: Option<&'a HashMap<&'a str, Option<WorldBounds>>>,
+    base_routed: Option<&'a HashMap<Rc<str>, WorldBounds>>,
+    overrides: &'a BTreeMap<String, LiveGeomOverride>,
+    base: &'a HashMap<Rc<str>, WorldBounds>,
+    external: &'a BTreeMap<String, WorldBounds>,
+}
+
+impl<'a> LayeredBounds<'a> {
+    pub(super) fn new(
+        base: &'a HashMap<Rc<str>, WorldBounds>,
+        external: &'a BTreeMap<String, WorldBounds>,
+        overrides: &'a BTreeMap<String, LiveGeomOverride>,
+    ) -> Self {
+        Self {
+            delta_routed: None,
+            base_routed: None,
+            overrides,
+            base,
+            external,
+        }
+    }
+
+    pub(super) fn with_routed(
+        self,
+        base_routed: &'a HashMap<Rc<str>, WorldBounds>,
+        delta_routed: &'a HashMap<&'a str, Option<WorldBounds>>,
+    ) -> Self {
+        Self {
+            delta_routed: Some(delta_routed),
+            base_routed: Some(base_routed),
+            ..self
+        }
+    }
+}
+
+impl WorldBoundsLookup for LayeredBounds<'_> {
+    #[inline]
+    fn get_bounds(&self, id: &str) -> Option<WorldBounds> {
+        if let Some(delta_routed) = self.delta_routed
+            && let Some(&entry) = delta_routed.get(id)
+        {
+            return entry;
+        }
+        if let Some(base_routed) = self.base_routed
+            && let Some(&b) = base_routed.get(id)
+        {
+            return Some(b);
+        }
+        if let Some(&b) = self.base.get(id) {
+            return Some(
+                self.overrides
+                    .get(id)
+                    .map_or(b, |geom| world_override(b, geom)),
+            );
+        }
+        self.external.get(id).copied()
+    }
+}
+
+pub(super) fn external_bounds_fingerprint(external: &BTreeMap<String, WorldBounds>) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ (external.len() as u64);
+    for (id, b) in external {
+        hash = (hash ^ (id.len() as u64)).wrapping_mul(0x0100_0000_01b3);
+        for &byte in id.as_bytes() {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+        for v in b.xywh {
+            hash = (hash ^ v.to_bits()).wrapping_mul(0x0100_0000_01b3);
+        }
+        hash = (hash ^ b.rotate.to_bits()).wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
 /// Returns `true` when 2 or more mindmap nodes sit at the exact same `(x, y)` origin,
 /// indicating an unlaid-out tree whose node positions should be resolved via `compute_mindmap_layout`.
 pub fn needs_auto_layout(mindmap: &SurfaceMindmap, bounds: &BTreeMap<String, WorldBounds>) -> bool {
+    needs_auto_layout_in(mindmap, bounds)
+}
+
+pub(super) fn needs_auto_layout_in(
+    mindmap: &SurfaceMindmap,
+    bounds: &impl WorldBoundsLookup,
+) -> bool {
     let mut iter = mindmap
         .nodes
         .keys()
-        .filter_map(|id| bounds.get(id).map(|b| (b.xywh[0], b.xywh[1])));
+        .filter_map(|id| bounds.get_bounds(id).map(|b| (b.xywh[0], b.xywh[1])));
     let Some(first) = iter.next() else {
         return false;
     };
@@ -326,15 +429,17 @@ pub fn resolve_surface_element_bounds(
     external_bounds: &BTreeMap<String, WorldBounds>,
 ) -> (BTreeMap<String, WorldBounds>, BTreeSet<String>) {
     let maps = mindmap_topologies(elements, None);
-    resolve_bounds(elements, external_bounds, &maps, &BTreeMap::new())
+    let (bounds, collapsed_hidden, _) =
+        resolve_bounds_with_flag(elements, external_bounds, &maps, &BTreeMap::new());
+    (bounds, collapsed_hidden)
 }
 
-pub(super) fn resolve_bounds(
+pub(super) fn resolve_bounds_with_flag(
     elements: &[SurfaceElement],
     external_bounds: &BTreeMap<String, WorldBounds>,
     maps: &HashMap<String, Rc<MindmapTopology>>,
     overrides: &BTreeMap<String, LiveGeomOverride>,
-) -> (BTreeMap<String, WorldBounds>, BTreeSet<String>) {
+) -> (BTreeMap<String, WorldBounds>, BTreeSet<String>, bool) {
     let collapsed_hidden = maps
         .values()
         .flat_map(|map| map.hidden.iter().cloned())
@@ -364,15 +469,17 @@ pub(super) fn resolve_bounds(
             bounds.insert(e.id.clone(), region);
         }
     }
+    let mut has_auto_layout = false;
     for e in &ordered {
         if let Some(map) = maps.get(&e.id)
             && let Some(tree) = &map.tree
             && needs_auto_layout(&map.map, &bounds)
         {
+            has_auto_layout = true;
             place_nodes(tree, map.map.layout_type, &mut bounds);
         }
     }
-    (bounds, collapsed_hidden)
+    (bounds, collapsed_hidden, has_auto_layout)
 }
 
 fn connector_style_for_path(
@@ -517,15 +624,20 @@ impl MindmapTopology {
         })
     }
 
+    pub fn needs_auto_layout(&self, bounds: &impl WorldBoundsLookup) -> bool {
+        self.tree.is_some() && needs_auto_layout_in(&self.map, bounds)
+    }
+
     pub fn branches<'a>(
         &'a self,
-        bounds: &'a BTreeMap<String, WorldBounds>,
+        bounds: &'a impl WorldBoundsLookup,
     ) -> impl Iterator<Item = (usize, &'a Branch, &'a str, Option<&'a str>)> + 'a {
         let order = self.order();
         let mut reachable = Vec::with_capacity(order.nodes.len());
         for node in &order.nodes {
             reachable.push(
-                node.parent.is_none_or(|parent| reachable[parent]) && bounds.contains_key(&node.id),
+                node.parent.is_none_or(|parent| reachable[parent])
+                    && bounds.contains_bounds(&node.id),
             );
         }
         order
