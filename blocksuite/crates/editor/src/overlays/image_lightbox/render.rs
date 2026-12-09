@@ -1,9 +1,3 @@
-//! Fullscreen image preview Lightbox (`overlay.image_lightbox`) opened by double-clicking
-//! an `affine:image` block, with uniform aspect-preserving zoom (`25%..400%`), viewport clipping
-//! and pan, mouse-wheel zoom, modal key capture, and the AFFiNE `0.27.5` `ImagePreviewModal`
-//! action bar: `‹ n/total ›` over the sibling images │ `Fit` `−` `scale%` `+` │ `Download`
-//! `Copy` │ `Delete`, plus the peek view `Close` button.
-
 use blocksuite_playground_doc::read::BlockContent;
 use ui::{
     AnyElement, ClickEvent, Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -15,189 +9,10 @@ use crate::{
     theme::{Palette, TYPOGRAPHY},
 };
 
-use super::{
-    ImageToolbarAction, OverlayEvent, OverlayHost, OverlayScene, Overlays, Presence, emit, icon,
-    place,
-};
-
-/// `imagePreviewActionBarStyle`: a `36px` bar with `6px` side padding and `8px` gaps.
-const ACTION_BAR_H: f32 = 36.0;
-const ACTION_BTN: f32 = 24.0;
-const ACTION_ICON: f32 = 20.0;
-const CLOSE_BTN: f32 = 36.0;
-const TOUCH_TARGET: f32 = 44.0;
-
-/// Active fullscreen image Lightbox state.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ImageLightboxState {
-    pub block_id: String,
-    pub zoom: f32,
-    pub pan: (f32, f32),
-    pub drag_origin: Option<(f32, f32)>,
-    pub drag_last: Option<(f32, f32)>,
-    pub dragged: bool,
-    pub presence: Presence,
-    /// The previous and the next `affine:image` sibling, read at the last render.
-    pub neighbors: (Option<String>, Option<String>),
-    /// The scale that fits the image to the screen, read at the last render.
-    pub fit: f32,
-}
-
-/// The `affine:image` siblings of `block_id` in document order, as AFFiNE `0.27.5` collects
-/// them with `getPrevs` / `getNexts`, and the position of `block_id` among them.
-fn sibling_images(scene: &OverlayScene<'_>, block_id: &str) -> (Vec<String>, usize) {
-    let parent = scene
-        .snapshot
-        .root
-        .iter()
-        .flat_map(|root| root.walk())
-        .find(|node| node.children.iter().any(|c| c.id == block_id));
-    let ids: Vec<String> = parent
-        .map(|p| {
-            p.children
-                .iter()
-                .filter(|c| matches!(c.content, BlockContent::Image { .. }))
-                .map(|c| c.id.clone())
-                .collect()
-        })
-        .unwrap_or_else(|| vec![block_id.to_string()]);
-    let index = ids.iter().position(|id| id == block_id).unwrap_or(0);
-    (ids, index)
-}
+use super::*;
 
 impl Overlays {
-    /// Active (non-closing) image Lightbox, if open.
-    pub fn image_lightbox(&self) -> Option<&ImageLightboxState> {
-        self.image_lightbox
-            .as_ref()
-            .filter(|lb| !lb.presence.closing)
-    }
-
-    /// Open the fullscreen image Lightbox for `block_id` at `1.0x` zoom.
-    pub fn open_image_lightbox(&mut self, block_id: String, now_ms: f64) {
-        self.close_slash(now_ms);
-        self.close_linked_doc(now_ms);
-        self.close_link_popup(now_ms);
-        self.close_context_menu(now_ms);
-        let presence = match self.image_lightbox.take() {
-            Some(prev) => prev.presence.reopened(now_ms),
-            None => Presence::opening(now_ms),
-        };
-        self.image_lightbox = Some(ImageLightboxState {
-            block_id,
-            zoom: 1.0,
-            pan: (0.0, 0.0),
-            drag_origin: None,
-            drag_last: None,
-            dragged: false,
-            presence,
-            neighbors: (None, None),
-            fit: 1.0,
-        });
-    }
-
-    /// Show the previous (`forward == false`) or the next sibling image; `false` at either end.
-    pub fn step_image_lightbox(&mut self, forward: bool, now_ms: f64) -> bool {
-        let target = self.image_lightbox().and_then(|lb| {
-            if forward {
-                lb.neighbors.1.clone()
-            } else {
-                lb.neighbors.0.clone()
-            }
-        });
-        match target {
-            Some(id) => {
-                self.open_image_lightbox(id, now_ms);
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// Before the Lightbox image `block_id` is deleted, move to the next sibling image, else the
-    /// previous one, else close, as `ImagePreviewModalImpl.handleDelete` does.
-    pub fn image_lightbox_after_delete(&mut self, block_id: &str, now_ms: f64) {
-        let Some(lb) = self.image_lightbox().filter(|lb| lb.block_id == block_id) else {
-            return;
-        };
-        match lb.neighbors.1.clone().or_else(|| lb.neighbors.0.clone()) {
-            Some(next) => self.open_image_lightbox(next, now_ms),
-            None => _ = self.close_image_lightbox(now_ms),
-        }
-    }
-
-    /// Show the image at its natural size (`100%` scale) and center it.
-    fn set_image_lightbox_actual_size(&mut self) -> bool {
-        let Some(lb) = self
-            .image_lightbox
-            .as_mut()
-            .filter(|lb| !lb.presence.closing)
-        else {
-            return false;
-        };
-        let next = 1.0 / lb.fit;
-        let changed = (next - lb.zoom).abs() > 0.001 || lb.pan != (0.0, 0.0);
-        lb.zoom = next;
-        lb.pan = (0.0, 0.0);
-        changed
-    }
-
-    /// Adjust zoom relative to Fit, up to 400% of natural size. A zero delta restores Fit.
-    pub fn set_image_lightbox_zoom(&mut self, delta: f32) -> bool {
-        let Some(lb) = self
-            .image_lightbox
-            .as_mut()
-            .filter(|lb| !lb.presence.closing)
-        else {
-            return false;
-        };
-        let next = if delta == 0.0 {
-            1.0
-        } else {
-            (lb.zoom + delta).clamp(0.25, 4.0 / lb.fit)
-        };
-        let reset_pan = delta == 0.0 || next <= 1.0;
-        let changed = (next - lb.zoom).abs() > 0.001 || (reset_pan && lb.pan != (0.0, 0.0));
-        lb.zoom = next;
-        if reset_pan {
-            lb.pan = (0.0, 0.0);
-        }
-        changed
-    }
-
-    /// Pan the zoomed Lightbox image by `(dx, dy)` in logical px.
-    pub fn pan_image_lightbox(&mut self, dx: f32, dy: f32) -> bool {
-        let Some(lb) = self
-            .image_lightbox
-            .as_mut()
-            .filter(|lb| !lb.presence.closing)
-        else {
-            return false;
-        };
-        if (dx.abs() + dy.abs()) < 0.01 {
-            return false;
-        }
-        lb.pan.0 += dx;
-        lb.pan.1 += dy;
-        true
-    }
-
-    /// Close the image Lightbox with a fade-out transition.
-    pub fn close_image_lightbox(&mut self, now_ms: f64) -> bool {
-        match self
-            .image_lightbox
-            .as_mut()
-            .filter(|lb| !lb.presence.closing)
-        {
-            Some(lb) => {
-                lb.presence.close(now_ms);
-                true
-            }
-            None => false,
-        }
-    }
-
-    pub(super) fn render_image_lightbox<V: OverlayHost>(
+    pub(in crate::overlays) fn render_image_lightbox<V: OverlayHost>(
         &mut self,
         scene: &OverlayScene<'_>,
         images: &std::collections::HashMap<String, ImageSlot>,
@@ -263,12 +78,14 @@ impl Overlays {
         let (pan_x, pan_y) = lb_mut.pan;
         let img_left = ((viewport_w - img_w) * 0.5 + pan_x).round();
         let img_top = ((viewport_h - img_h) * 0.5 + pan_y).round();
-        let (siblings, index) = sibling_images(scene, &block_id);
+        let siblings = sibling_image_window(scene.snapshot.root.as_ref(), &block_id);
         lb_mut.fit = fit;
-        lb_mut.neighbors = (
-            index.checked_sub(1).and_then(|i| siblings.get(i)).cloned(),
-            siblings.get(index + 1).cloned(),
-        );
+        if lb_mut.neighbors.0.as_deref() != siblings.prev {
+            lb_mut.neighbors.0 = siblings.prev.map(str::to_owned);
+        }
+        if lb_mut.neighbors.1.as_deref() != siblings.next {
+            lb_mut.neighbors.1 = siblings.next.map(str::to_owned);
+        }
         let (prev, next) = lb_mut.neighbors.clone();
         let scale_label = format!("{}%", (scale * 100.0).round() as i32);
         let icon_ink = palette.icon;
@@ -343,7 +160,7 @@ impl Overlays {
                     "overlay.image_lightbox.cursor",
                     Some("overlay.image_lightbox"),
                 )
-                .child(format!("{}/{}", index + 1, siblings.len()))
+                .child(format!("{}/{}", siblings.index + 1, siblings.total))
                 .into_any_element(),
             button(
                 "lightbox-next",
@@ -689,89 +506,5 @@ impl Overlays {
                 }));
         }
         Some(backdrop.into_any_element())
-    }
-
-    pub(super) fn handle_image_lightbox_event(
-        &mut self,
-        event: &OverlayEvent,
-        now_ms: f64,
-        effects: &mut super::OverlayEffects,
-    ) -> bool {
-        match event {
-            OverlayEvent::OpenImageLightbox(block_id) => {
-                self.open_image_lightbox(block_id.clone(), now_ms);
-                effects.redraw = true;
-            }
-            OverlayEvent::ImageLightboxZoom(delta) => {
-                effects.redraw = self.set_image_lightbox_zoom(*delta);
-            }
-            OverlayEvent::ImageLightboxActualSize => {
-                effects.redraw = self.set_image_lightbox_actual_size();
-            }
-            OverlayEvent::ImageLightboxPan { dx, dy } => {
-                effects.redraw = self.pan_image_lightbox(*dx, *dy);
-            }
-            OverlayEvent::ImageLightboxDragStart { x, y } => {
-                if let Some(lb) = self
-                    .image_lightbox
-                    .as_mut()
-                    .filter(|lb| !lb.presence.closing)
-                {
-                    lb.drag_origin = Some((*x, *y));
-                    lb.drag_last = Some((*x, *y));
-                    lb.dragged = false;
-                }
-            }
-            OverlayEvent::ImageLightboxDragMove { x, y } => {
-                let delta = self
-                    .image_lightbox
-                    .as_mut()
-                    .filter(|lb| !lb.presence.closing)
-                    .and_then(|lb| {
-                        let (ox, oy) = lb.drag_origin?;
-                        if !lb.dragged {
-                            if lb.zoom <= 1.001 || (*x - ox).hypot(*y - oy) < 4.0 {
-                                return None;
-                            }
-                            lb.dragged = true;
-                            lb.drag_last = Some((*x, *y));
-                            return Some((*x - ox, *y - oy));
-                        }
-                        let (lx, ly) = lb.drag_last?;
-                        let (dx, dy) = (*x - lx, *y - ly);
-                        if dx.hypot(dy) < 0.5 {
-                            return None;
-                        }
-                        lb.drag_last = Some((*x, *y));
-                        Some((dx, dy))
-                    });
-                if let Some((dx, dy)) = delta {
-                    effects.redraw = self.pan_image_lightbox(dx, dy);
-                }
-            }
-            OverlayEvent::ImageLightboxDragEnd => {
-                if let Some(lb) = self.image_lightbox.as_mut() {
-                    lb.drag_origin = None;
-                    lb.drag_last = None;
-                }
-            }
-            OverlayEvent::ImageLightboxBackdropClick => {
-                let was_dragged = self.image_lightbox.as_mut().is_some_and(|lb| {
-                    let d = lb.dragged;
-                    lb.dragged = false;
-                    lb.drag_origin = None;
-                    lb.drag_last = None;
-                    d
-                });
-                if !was_dragged {
-                    effects.redraw = self.close_image_lightbox(now_ms);
-                }
-            }
-            OverlayEvent::CloseImageLightbox => {
-                effects.redraw = self.close_image_lightbox(now_ms);
-            }
-            _ => return false,
-        }
-        true
     }
 }

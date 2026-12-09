@@ -5,218 +5,19 @@ use ui::{
 
 use crate::{
     block_flow::FlowRect,
-    inline_input::{Utf16ImeBuffer, utf16_len},
+    inline_input::utf16_len,
     theme::{FONT_CODE, FONT_SANS, IconPaint, Palette, TYPOGRAPHY},
 };
 
 use super::*;
 
-const EQUATION_FIELD_WIDTH: f32 = 280.0;
-const EQUATION_FIELD_PAD_X: f32 = 10.0;
-const EQUATION_FIELD_PAD_Y: f32 = 4.0;
-const EQUATION_LINE_HEIGHT: f32 = 20.0;
-const EQUATION_FIELD_MAX_HEIGHT: f32 = 400.0;
-const EQUATION_DONE_SIZE: f32 = 24.0;
-const EQUATION_POPOVER_PAD: f32 = 8.0;
-const EQUATION_GAP: f32 = 8.0;
-const EQUATION_HINT_TOP: f32 = 6.0;
-const EQUATION_HINT_HEIGHT: f32 = 16.0;
-
-/// Target block or inline equation edited by [`EquationEditor`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum EquationTarget {
-    /// Block-level `affine:latex` block (`prop:latex`).
-    Block { block_id: String },
-    /// Inline latex embed space at `utf16_offset` inside `block_id`.
-    Inline { block_id: String, utf16_offset: u64 },
-}
-
-impl EquationTarget {
-    pub fn block_id(&self) -> &str {
-        match self {
-            Self::Block { block_id } | Self::Inline { block_id, .. } => block_id,
-        }
-    }
-}
-
-/// Cached visual soft-wrap line geometry for `Up`/`Down` navigation and pointer hit-testing.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct VisualLatexLine {
+/// One shaped visual row of the equation buffer.
+#[derive(Clone, Debug)]
+pub(super) struct WrappedLatexLine {
+    pub(super) shaped: ShapedLine,
     pub(super) start_u16: usize,
     pub(super) end_u16: usize,
-    /// `true` when the next visual line starts at the same UTF-16 offset (soft wrap without `\n`).
-    pub(super) soft_wrapped_next: bool,
-    /// `(utf16_offset, x_px)` stops across this visual line, ordered by `utf16_offset`.
-    pub(super) stops: Vec<(usize, f32)>,
-}
-
-impl VisualLatexLine {
-    fn x_for_u16(&self, u16_off: usize) -> f32 {
-        let clamped = u16_off.clamp(self.start_u16, self.end_u16);
-        self.stops
-            .iter()
-            .find(|&&(off, _)| off >= clamped)
-            .or_else(|| self.stops.last())
-            .map_or(0.0, |&(_, x)| x)
-    }
-
-    fn nearest_u16_for_x(&self, target_x: f32) -> usize {
-        let max_off = if self.soft_wrapped_next && self.end_u16 > self.start_u16 {
-            self.end_u16 - 1
-        } else {
-            self.end_u16
-        };
-        let mut best_off = self.start_u16;
-        let mut best_dist = f32::INFINITY;
-        for &(off, x) in &self.stops {
-            if off > max_off {
-                break;
-            }
-            let dist = (x - target_x).abs();
-            if dist < best_dist {
-                best_dist = dist;
-                best_off = off;
-            }
-        }
-        best_off
-    }
-}
-
-impl EquationEditor {
-    /// Returns the `(start_u16, end_u16)` span of each laid-out visual row (including soft wraps).
-    pub fn visual_line_ranges(&self) -> Vec<(usize, usize)> {
-        self.visual_lines
-            .iter()
-            .map(|l| (l.start_u16, l.end_u16))
-            .collect()
-    }
-}
-
-/// Multiline auto-wrapping LaTeX equation editor popover anchored to a block or inline formula
-/// (matching BlockSuite `latex-editor-menu.ts`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct EquationEditor {
-    pub target: EquationTarget,
-    pub input: LinkBar,
-    pub(super) initial_latex: String,
-    pub(super) presence: Presence,
-    pub(super) rect: Option<FlowRect>,
-    pub(super) scroll_y: f32,
-    pub(super) visual_lines: Vec<VisualLatexLine>,
-}
-
-impl EquationEditor {
-    /// Committed draft text (excluding any in-flight IME preedit so half-typed pinyin never
-    /// flashes `"Error equation"` in the live preview).
-    pub fn committed_draft(&self) -> &str {
-        self.input.url()
-    }
-
-    fn visual_line_index_for_u16(&self, u16_off: usize) -> usize {
-        for (idx, line) in self.visual_lines.iter().enumerate() {
-            let at_soft_wrap_end = line.soft_wrapped_next && u16_off == line.end_u16;
-            if u16_off >= line.start_u16 && u16_off <= line.end_u16 && !at_soft_wrap_end {
-                return idx;
-            }
-        }
-        self.visual_lines.len().saturating_sub(1)
-    }
-
-    /// Move the caret up or down one visual (soft-wrapped or `\n`-broken) line inside the
-    /// multiline equation buffer.
-    pub(super) fn move_vertical_line(&mut self, down: bool, shift: bool) {
-        let focus = self.input.input.focus();
-        if !self.visual_lines.is_empty() {
-            let cur_idx = self.visual_line_index_for_u16(focus);
-            let cur_x = self.visual_lines[cur_idx].x_for_u16(focus);
-            let next_off = if down {
-                if cur_idx + 1 < self.visual_lines.len() {
-                    self.visual_lines[cur_idx + 1].nearest_u16_for_x(cur_x)
-                } else {
-                    self.visual_lines.last().map_or(0, |l| l.end_u16)
-                }
-            } else if cur_idx > 0 {
-                self.visual_lines[cur_idx - 1].nearest_u16_for_x(cur_x)
-            } else {
-                0
-            };
-            self.input.input.move_caret(next_off, shift);
-            return;
-        }
-
-        // Pre-first-frame fallback: split on explicit `\n` lines.
-        let text = self.input.input.text();
-        let mut lines: Vec<(usize, usize)> = Vec::new();
-        let mut u16_pos = 0usize;
-        for part in text.split('\n') {
-            let len = utf16_len(part);
-            lines.push((u16_pos, u16_pos + len));
-            u16_pos += len + 1;
-        }
-        if lines.is_empty() {
-            return;
-        }
-        let cur_idx = lines
-            .iter()
-            .position(|&(s, e)| focus >= s && focus <= e)
-            .unwrap_or(lines.len() - 1);
-        let col = focus.saturating_sub(lines[cur_idx].0);
-        let next_off = if down {
-            if cur_idx + 1 < lines.len() {
-                let (ns, ne) = lines[cur_idx + 1];
-                (ns + col).min(ne)
-            } else {
-                lines.last().map_or(0, |&(_, e)| e)
-            }
-        } else if cur_idx > 0 {
-            let (ps, pe) = lines[cur_idx - 1];
-            (ps + col).min(pe)
-        } else {
-            0
-        };
-        self.input.input.move_caret(next_off, shift);
-    }
-
-    /// Map a window-space point `(screen_x, screen_y)` inside the multiline equation field
-    /// to its nearest UTF-16 character offset across wrapped visual rows.
-    pub fn hit_test_point(&self, screen_x: f32, screen_y: f32) -> Option<usize> {
-        let bounds = self.input.bounds?;
-        if !bounds.contains(screen_x, screen_y) || self.visual_lines.is_empty() {
-            return None;
-        }
-        let local_x = (screen_x - (bounds.x + EQUATION_FIELD_PAD_X + 1.0)).max(0.0);
-        let local_y = (screen_y - (bounds.y + EQUATION_FIELD_PAD_Y + 1.0) + self.scroll_y).max(0.0);
-        let row_idx = ((local_y / EQUATION_LINE_HEIGHT).floor() as usize)
-            .min(self.visual_lines.len().saturating_sub(1));
-        Some(self.visual_lines[row_idx].nearest_u16_for_x(local_x))
-    }
-
-    /// Place or extend the caret at `(screen_x, screen_y)` inside the multiline equation field.
-    pub(super) fn click_at(&mut self, screen_x: f32, screen_y: f32, shift: bool) -> bool {
-        let Some(bounds) = self.input.bounds else {
-            return false;
-        };
-        let local_x = (screen_x - (bounds.x + EQUATION_FIELD_PAD_X + 1.0)).max(0.0);
-        let local_y = (screen_y - (bounds.y + EQUATION_FIELD_PAD_Y + 1.0) + self.scroll_y).max(0.0);
-        if self.visual_lines.is_empty() {
-            return false;
-        }
-        if self.input.composing() {
-            self.input.unmark();
-        }
-        let row_idx = ((local_y / EQUATION_LINE_HEIGHT).floor() as usize)
-            .min(self.visual_lines.len().saturating_sub(1));
-        let off = self.visual_lines[row_idx].nearest_u16_for_x(local_x);
-        self.input.input.move_caret(off, shift);
-        true
-    }
-}
-
-struct WrappedLatexLine {
-    shaped: ShapedLine,
-    start_u16: usize,
-    end_u16: usize,
-    text: String,
+    pub(super) text: String,
 }
 
 fn shape_latex_segment(
@@ -361,80 +162,7 @@ fn build_visual_lines(wrapped: &[WrappedLatexLine]) -> Vec<VisualLatexLine> {
 }
 
 impl Overlays {
-    /// Active equation editor popover, if open (not closing).
-    pub fn equation_editor(&self) -> Option<&EquationEditor> {
-        self.equation
-            .as_ref()
-            .filter(|editor| !editor.presence.closing)
-    }
-
-    /// Mutable access to the open equation editor popover.
-    pub fn equation_editor_mut(&mut self) -> Option<&mut EquationEditor> {
-        self.equation
-            .as_mut()
-            .filter(|editor| !editor.presence.closing)
-    }
-
-    /// Open and focus the multiline equation editor for `target`.
-    pub fn open_equation_editor(&mut self, target: EquationTarget, initial: String, now_ms: f64) {
-        self.close_slash(now_ms);
-        self.close_linked_doc(now_ms);
-        self.close_link_field();
-        self.close_bookmark_prompt_at(now_ms);
-        let presence = match self.equation.take() {
-            Some(existing) => existing.presence.reopened(now_ms),
-            None => Presence::opening(now_ms),
-        };
-        self.equation = Some(EquationEditor {
-            target,
-            initial_latex: initial.clone(),
-            input: LinkBar {
-                input: Utf16ImeBuffer::new(initial, true),
-                bounds: None,
-            },
-            presence,
-            rect: None,
-            scroll_y: 0.0,
-            visual_lines: Vec::new(),
-        });
-    }
-
-    /// Close the equation editor without committing (immediate drop).
-    pub fn close_equation_editor(&mut self) {
-        self.equation = None;
-    }
-
-    /// Close the equation editor with a 150 ms fade-out transition.
-    pub fn close_equation_editor_at(&mut self, now_ms: f64) -> bool {
-        match self.equation_editor_mut() {
-            Some(editor) => {
-                editor.presence.close(now_ms);
-                true
-            }
-            None => false,
-        }
-    }
-
-    pub(super) fn apply_equation(&mut self, now_ms: f64, effects: &mut OverlayEffects) {
-        let Some(editor) = self.equation_editor_mut() else {
-            return;
-        };
-        let latex = editor.input.clone().into_committed_text();
-        if latex != editor.initial_latex {
-            effects.edits.push(DocEdit::Equation {
-                target: editor.target.clone(),
-                latex,
-            });
-        }
-        if let EquationTarget::Block { block_id } = &editor.target {
-            effects.set_block_selection = Some(vec![block_id.clone()]);
-        }
-        editor.presence.close(now_ms);
-        effects.restore_editor_focus = true;
-        effects.redraw = true;
-    }
-
-    pub(super) fn render_equation<V: OverlayHost>(
+    pub(in crate::overlays) fn render_equation<V: OverlayHost>(
         &mut self,
         scene: &OverlayScene<'_>,
         palette: &Palette,
@@ -481,19 +209,25 @@ impl Overlays {
         let text = editor.input.text();
         let (selection, reversed) = editor.input.shown_selection();
         let marked = editor.input.marked_range();
-        let mut font = ui::font(FONT_CODE);
-        font.weight = FontWeight::NORMAL;
-        font.fallbacks = Some(crate::default_font_fallbacks());
         let theme_mode = palette.theme.mode();
-        let wrapped = wrap_latex_lines(
-            &text,
-            text_room,
-            &font,
+        let text_color = palette.text_primary;
+        let key = EquationLayoutKey {
+            text_room: text_room.to_bits(),
+            scale_factor: window.scale_factor().to_bits(),
+            font_cache_key: window.text_system().font_cache_key(),
             theme_mode,
-            palette.text_primary,
-            window,
-        );
-        editor.visual_lines = build_visual_lines(&wrapped);
+            text_color: [text_color.h, text_color.s, text_color.l, text_color.a].map(f32::to_bits),
+        };
+        let relaid = editor.layout_cache.refresh(key, &text, || {
+            let mut font = ui::font(FONT_CODE);
+            font.weight = FontWeight::NORMAL;
+            font.fallbacks = Some(crate::default_font_fallbacks());
+            wrap_latex_lines(&text, text_room, &font, theme_mode, text_color, window)
+        });
+        if relaid {
+            editor.visual_lines = build_visual_lines(&editor.layout_cache.wrapped);
+        }
+        let wrapped = &editor.layout_cache.wrapped;
 
         let content_h = (wrapped.len().max(1) as f32) * EQUATION_LINE_HEIGHT;
         let max_inner_h = EQUATION_FIELD_MAX_HEIGHT - 2.0 * (EQUATION_FIELD_PAD_Y + 1.0);
