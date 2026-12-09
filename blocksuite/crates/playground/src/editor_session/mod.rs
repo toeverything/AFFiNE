@@ -7,6 +7,7 @@ mod composition;
 mod composition_reveal;
 mod edit_ops;
 mod escape;
+mod input_geometry;
 mod input_handler;
 mod markdown;
 mod navigation;

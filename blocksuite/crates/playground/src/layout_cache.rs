@@ -70,7 +70,74 @@ struct LayoutEnvironment {
     local_day: i64,
 }
 
+/// Cached body-preedit snapshot keyed by exact identity of the base snapshot, revisions,
+/// active content scope, replacement endpoints, and preedit text (zero hash collisions,
+/// strong `Rc` prevents ABA pointer reuse).
+pub(crate) struct CachedPreeditSnapshot {
+    base: Rc<PageSnapshot>,
+    doc_rev: u64,
+    page_rev: u64,
+    scope_root: Option<String>,
+    start: crate::editor_session::DocPoint,
+    end: crate::editor_session::DocPoint,
+    text: String,
+    patched: Rc<PageSnapshot>,
+}
+
 impl PlaygroundView {
+    /// Cached body-preedit snapshot shared across frames while base snapshot, revisions,
+    /// content scope, replacement endpoints, and preedit text remain identical.
+    /// Inline table/database preedit and non-composing states clear the cache immediately.
+    pub(crate) fn preedit_snapshot_rc(&self) -> Option<Rc<PageSnapshot>> {
+        if self.has_inline_preedit() {
+            self.preedit_snapshot_cache.borrow_mut().take();
+            return self.preedit_snapshot().map(Rc::new);
+        }
+        let Some(pre) = self.editor.preedit.as_ref() else {
+            self.preedit_snapshot_cache.borrow_mut().take();
+            return None;
+        };
+        let (Some(base), Some(page), Some((start, end))) = (
+            self.snapshot.as_ref(),
+            self.page(),
+            self.composition_endpoints(),
+        ) else {
+            self.preedit_snapshot_cache.borrow_mut().take();
+            return None;
+        };
+        let page_rev = page.revision();
+        let scope_root = match self.active_content_scope() {
+            crate::editor_session::ContentScope::Page => None,
+            crate::editor_session::ContentScope::SpatialBlock(id) => Some(id),
+        };
+        if let Some(cached) = self.preedit_snapshot_cache.borrow().as_ref()
+            && Rc::ptr_eq(&cached.base, base)
+            && cached.doc_rev == self.doc_rev
+            && cached.page_rev == page_rev
+            && cached.scope_root.as_deref() == scope_root
+            && cached.start == start
+            && cached.end == end
+            && cached.text == pre.text
+        {
+            return Some(Rc::clone(&cached.patched));
+        }
+        let Some(patched) = self.preedit_snapshot().map(Rc::new) else {
+            self.preedit_snapshot_cache.borrow_mut().take();
+            return None;
+        };
+        *self.preedit_snapshot_cache.borrow_mut() = Some(CachedPreeditSnapshot {
+            base: Rc::clone(base),
+            doc_rev: self.doc_rev,
+            page_rev,
+            scope_root: scope_root.map(str::to_owned),
+            start,
+            end,
+            text: pre.text.clone(),
+            patched: Rc::clone(&patched),
+        });
+        Some(patched)
+    }
+
     pub(crate) fn capture_reading_anchor(&mut self) {
         if self.reading_anchor.is_none() && self.scroll_y > 0.0 {
             self.reading_anchor = self.flow_layout().and_then(|layout| {
@@ -86,6 +153,7 @@ impl PlaygroundView {
     /// Re-read the shown page from the workspace and bring images in line with the blobs.
     pub(crate) fn refresh_document(&mut self) {
         self.table_axis_ids.clear();
+        self.preedit_snapshot_cache.borrow_mut().take();
         self.dirty_text = None;
         let pages = self.state.workspace.list_pages().ok();
         if let Some(ref pages) = pages {
@@ -567,7 +635,7 @@ impl PlaygroundView {
             return Some(layout.clone());
         }
         let dirty_sources = self.images.take_dirty_sources();
-        let snapshot = self.preedit_snapshot().map(Rc::new).unwrap_or(snapshot);
+        let snapshot = self.preedit_snapshot_rc().unwrap_or(snapshot);
         self.flow.database_state.mobile_readonly = self.database_readonly;
         self.flow.database_state.clock_ms = now_ms;
         let offset_at = self.utc_offset_resolver();
@@ -855,6 +923,179 @@ mod tests {
                 }
             })
             .unwrap()
+        });
+    }
+
+    #[test]
+    fn preedit_snapshot_cache_hits_invalidates_and_clears_on_inline_or_end() {
+        use std::borrow::Cow;
+        use ui::EntityInputHandler as _;
+
+        let mut state = DocState::new("preedit-cache", 33).unwrap();
+        state
+            .workspace
+            .create_page(HOME_PAGE_ID, "Cache", 1)
+            .unwrap();
+        let page = state.workspace.ensure_page(HOME_PAGE_ID).unwrap();
+        page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: "Cache".into(),
+            },
+            None,
+            None,
+            1,
+        )
+        .unwrap();
+        page.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            2,
+        )
+        .unwrap();
+        page.add_block(
+            "p1",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "hello world".into(),
+            },
+            Some("note"),
+            None,
+            3,
+        )
+        .unwrap();
+        page.add_block(
+            "t1",
+            BlockSpec::Table {
+                rows: vec![vec!["cell".into()]],
+            },
+            Some("note"),
+            None,
+            4,
+        )
+        .unwrap();
+
+        let platform = ui::HeadlessPlatform::new(1280, 800, 1.0);
+        let app = ui::Application::with_platform(platform).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).unwrap();
+        });
+        let win = app
+            .update(|cx| {
+                cx.open_window(ui::WindowOptions::default(), |_, cx| {
+                    cx.new(PlaygroundView::new)
+                })
+            })
+            .unwrap();
+
+        app.update(|cx| {
+            win.update(cx, |view, w, cx| {
+                view.set_document(state, cx);
+                view.editor.selection = Some(crate::editor_session::DocumentSelection::caret(
+                    crate::editor_session::DocPoint::new("p1", 5),
+                ));
+
+                // Non-composing display_text() borrows with zero allocation.
+                let borrowed = view.display_text().expect("non-composing display_text");
+                assert!(matches!(borrowed, Cow::Borrowed("hello world")));
+                assert!(view.preedit_snapshot_rc().is_none());
+                assert!(view.preedit_snapshot_cache.borrow().is_none());
+
+                // 1) Active body preedit caches Rc<PageSnapshot> across repeated calls.
+                view.replace_and_mark_text_in_range(None, "你好", None, w, cx);
+                let owned = view.display_text().expect("composing display_text");
+                assert!(matches!(owned, Cow::Owned(_)));
+                assert_eq!(owned.as_ref(), "hello你好 world");
+
+                let first = view.preedit_snapshot_rc().expect("cached preedit");
+                let second = view.preedit_snapshot_rc().expect("cached preedit hit");
+                assert!(Rc::ptr_eq(&first, &second), "same preedit must hit cache");
+
+                // 2a) Changing preedit text invalidates cache.
+                view.replace_and_mark_text_in_range(None, "你好世界", None, w, cx);
+                let after_text = view.preedit_snapshot_rc().expect("rebuilt after text");
+                assert!(!Rc::ptr_eq(&first, &after_text));
+                assert_eq!(
+                    crate::editor_session::text_content(after_text.block("p1").unwrap()),
+                    Some("hello你好世界 world")
+                );
+
+                // 2b) Changing replacement (start, end) invalidates even with same text.
+                let new_rep = crate::editor_session::DocumentSelection::caret(
+                    crate::editor_session::DocPoint::new("p1", 0),
+                )
+                .snapshot(view.page().unwrap())
+                .unwrap();
+                view.editor.preedit.as_mut().unwrap().replacement = new_rep;
+                let after_anchor = view.preedit_snapshot_rc().expect("rebuilt after anchor");
+                assert!(!Rc::ptr_eq(&after_text, &after_anchor));
+                assert_eq!(
+                    crate::editor_session::text_content(after_anchor.block("p1").unwrap()),
+                    Some("你好世界hello world")
+                );
+
+                // 2c) Bumping doc_rev invalidates cache.
+                view.doc_rev += 1;
+                let after_doc_rev = view.preedit_snapshot_rc().expect("rebuilt after doc_rev");
+                assert!(!Rc::ptr_eq(&after_anchor, &after_doc_rev));
+
+                // 2d) Remote/local mutation bumping page_rev invalidates cache.
+                view.page_mut()
+                    .unwrap()
+                    .insert_text("p1", "prop:text", 11, "!", 100)
+                    .unwrap();
+                let after_page_rev = view.preedit_snapshot_rc().expect("rebuilt after page_rev");
+                assert!(!Rc::ptr_eq(&after_doc_rev, &after_page_rev));
+
+                // 2e) Switching active_content_scope invalidates cache.
+                view.mode = PlaygroundMode::Edgeless;
+                view.edgeless_readonly_selection_target = Some(("note".into(), true));
+                let after_scope = view.preedit_snapshot_rc().expect("rebuilt after scope");
+                assert!(!Rc::ptr_eq(&after_page_rev, &after_scope));
+                view.mode = PlaygroundMode::Page;
+                view.edgeless_readonly_selection_target = None;
+
+                // 3a) Inline table preedit clears cache immediately and never serves stale body cache.
+                let (row_id, col_id) =
+                    match &view.snapshot.as_ref().unwrap().block("t1").unwrap().content {
+                        BlockContent::Table(t) => t.cells.keys().next().cloned().unwrap(),
+                        _ => panic!("expected table"),
+                    };
+                let mut cell = crate::overlays::InlineTableCell::new(
+                    "t1".into(),
+                    row_id.clone(),
+                    col_id.clone(),
+                    "cell".into(),
+                );
+                cell.input.select(0..0);
+                cell.input.mark(None, "表", None);
+                view.table_cell = Some(cell);
+                assert!(view.has_inline_preedit());
+                let inline_snap = view.preedit_snapshot_rc().expect("inline preedit snapshot");
+                assert!(
+                    view.preedit_snapshot_cache.borrow().is_none(),
+                    "inline preedit must clear body snapshot cache"
+                );
+                assert!(!Rc::ptr_eq(&after_scope, &inline_snap));
+                let cell_text = match &inline_snap.block("t1").unwrap().content {
+                    BlockContent::Table(t) => t
+                        .cells
+                        .get(&(row_id, col_id))
+                        .map(|c| c.text.plain.as_str()),
+                    _ => None,
+                };
+                assert_eq!(cell_text, Some("表cell"));
+                view.table_cell = None;
+
+                // 3b) Ending composition releases the cache immediately.
+                let _ = view.preedit_snapshot_rc().expect("re-populated body cache");
+                assert!(view.preedit_snapshot_cache.borrow().is_some());
+                view.clear_composition(w, cx);
+                assert!(view.preedit_snapshot_cache.borrow().is_none());
+                assert!(view.preedit_snapshot_rc().is_none());
+            })
+            .unwrap();
         });
     }
 }

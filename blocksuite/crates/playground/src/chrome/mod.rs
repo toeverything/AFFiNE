@@ -427,8 +427,7 @@ impl PlaygroundView {
                 .sync_note_database_state(&note_id, &self.flow.database_state);
         }
         let render_snapshot = self
-            .preedit_snapshot()
-            .map(Rc::new)
+            .preedit_snapshot_rc()
             .unwrap_or_else(|| Rc::clone(&snapshot));
         let preedit_nonce = self.editor.preedit_nonce();
         let editing_selection = self

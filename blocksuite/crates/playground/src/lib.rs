@@ -188,6 +188,8 @@ pub struct PlaygroundView {
     pub(crate) room: Option<RoomRuntime>,
     pub(crate) page_id: Option<String>,
     pub(crate) snapshot: Option<Rc<PageSnapshot>>,
+    pub(crate) preedit_snapshot_cache:
+        std::cell::RefCell<Option<layout_cache::CachedPreeditSnapshot>>,
     pub(crate) page_titles: BTreeMap<String, String>,
     pub(crate) full_width_pages: BTreeSet<String>,
     pub(crate) default_doc_directory: directory::InMemoryDocDirectory,
@@ -394,6 +396,7 @@ impl PlaygroundView {
             outline_pin: None,
             page_id: None,
             snapshot: None,
+            preedit_snapshot_cache: std::cell::RefCell::new(None),
             page_titles: BTreeMap::new(),
             full_width_pages: BTreeSet::new(),
             default_doc_directory,

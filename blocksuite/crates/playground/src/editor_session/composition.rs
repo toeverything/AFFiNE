@@ -1,11 +1,11 @@
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
 use blocksuite_playground_doc::{
     DocError, DocResult,
     read::{BlockNode, RichText},
     session::split_delta,
 };
-use ui::{AnyElement, Bounds, Pixels, div, size};
+use ui::{AnyElement, div};
 use y_octo::{Any, TextDeltaOp, TextInsert};
 
 use super::*;
@@ -112,7 +112,7 @@ impl PlaygroundView {
             focus: DocPoint::new(r.focus.0, r.focus.1),
         })
     }
-    pub(super) fn composition_endpoints(&self) -> Option<(DocPoint, DocPoint)> {
+    pub(crate) fn composition_endpoints(&self) -> Option<(DocPoint, DocPoint)> {
         let sel = self.composition_selection()?;
         Some(if self.editor.preedit.as_ref()?.backward {
             (sel.focus, sel.anchor)
@@ -129,21 +129,21 @@ impl PlaygroundView {
         };
         Some((start.block_id.clone(), start.offset()..to))
     }
-    pub(super) fn display_text(&self) -> Option<String> {
+    pub(crate) fn display_text(&self) -> Option<Cow<'_, str>> {
         if let Some((start, end)) = self.composition_endpoints() {
             let left = self.block_text(&start.block_id)?;
             let right = self.block_text(&end.block_id)?;
             let a = TextBiIndex::new(left).utf16_to_utf8_clamped(start.offset());
             let b = TextBiIndex::new(right).utf16_to_utf8_clamped(end.offset());
-            return Some(format!(
+            return Some(Cow::Owned(format!(
                 "{}{}{}",
                 &left[..a],
                 self.editor.preedit.as_ref()?.text,
                 &right[b..]
-            ));
+            )));
         }
         self.block_text(&self.editor.selection.as_ref()?.focus.block_id)
-            .map(str::to_owned)
+            .map(Cow::Borrowed)
     }
     pub(crate) fn preedit_snapshot(&self) -> Option<PageSnapshot> {
         if self.has_inline_preedit()
@@ -155,7 +155,7 @@ impl PlaygroundView {
         let pre = self.editor.preedit.as_ref()?;
         let (start, end) = self.composition_endpoints()?;
         let mut snapshot = self.page_snapshot()?.clone();
-        let plain = self.display_text()?;
+        let plain = self.display_text()?.into_owned();
         let rich = |p: &DocPoint| {
             self.page()?
                 .read_editable_text(&p.block_id)
@@ -226,6 +226,7 @@ impl PlaygroundView {
             self.editor.selection = Some(sel);
         }
         if self.editor.preedit.take().is_some() {
+            self.preedit_snapshot_cache.borrow_mut().take();
             self.dirty_text = None;
             self.doc_rev += 1;
             self.ensure_layout(
@@ -755,20 +756,6 @@ impl PlaygroundView {
             self.open_typed_linked_doc_menu(block_id, offset, cx);
         }
         Ok(())
-    }
-    pub(crate) fn screen_rect(&self, r: FlowRect, w: &Window) -> Bounds<Pixels> {
-        let (origin, canvas_size) = self.canvas_rect(w);
-        Bounds::new(
-            point(
-                px(f32::from(origin.x)
-                    + self
-                        .current_page_geometry(f32::from(canvas_size.width))
-                        .column_x
-                    + r.x),
-                px(f32::from(origin.y) + r.y - self.scroll_y),
-            ),
-            size(px(r.w), px(r.h)),
-        )
     }
 }
 
