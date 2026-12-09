@@ -335,6 +335,12 @@ impl WorkspaceSession {
         WorkspaceSyncStatus::Offline
     }
 
+    /// Return `true` when `doc_id` is settled on the remote server for this session.
+    #[cfg(not(feature = "cloud-sync"))]
+    pub fn is_doc_settled_on_server(&self, _doc_id: &str) -> bool {
+        false
+    }
+
     /// Create a new document in `StoreBackedDocDirectory`, seed its page skeleton, queue its
     /// pending updates into the peer, and return both the summary and pending updates
     /// ready for SQLite WAL persistence.

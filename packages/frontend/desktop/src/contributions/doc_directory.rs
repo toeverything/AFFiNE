@@ -29,11 +29,11 @@ pub struct DocDirectoryEntry {
 /// Read-only synchronization status of a single document in a workspace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocSyncStatus {
-    /// Local offline workspace document, or cloud document whose initial sync completed with no
+    /// Local offline workspace document, or cloud document settled on the server with no
     /// pending local push, reconciliation push, or in-flight reload.
     Synced,
-    /// Cloud document that has not completed initial sync or still has pending local changes or
-    /// in-flight sync work.
+    /// Cloud document whose workspace or document sync is not ready, or that still has
+    /// pending local changes or in-flight sync work.
     Syncing,
     /// The requested scope does not match the active accessible workspace, or the cloud workspace
     /// has no live sync binding.
@@ -144,9 +144,11 @@ impl ShellDocDirectory {
     /// Return the read-only sync readiness status of `doc_id` in `scope`'s workspace.
     ///
     /// Local offline workspace documents are always [`DocSyncStatus::Synced`] while the workspace
-    /// is active and accessible. Cloud workspace documents reflect the live `DocSyncCoordinator`
-    /// state of the bound session: documents not yet loaded or with pending local/reconcile pushes
-    /// report [`DocSyncStatus::Syncing`], and mutex contention (`try_lock` failure) also reports
+    /// is active and accessible. Cloud workspace documents reflect
+    /// [`WorkspaceSession::is_doc_settled_on_server`] on the bound session: unopened remote
+    /// documents report [`DocSyncStatus::Synced`] once the workspace root and `db$docProperties`
+    /// finish initial sync with no pending local changes for `doc_id`, while offline sessions,
+    /// unpushed or in-flight documents, and mutex contention (`try_lock` failure) report
     /// [`DocSyncStatus::Syncing`] without blocking the UI thread.
     pub fn doc_sync_status(&self, scope: &DocScope, doc_id: &str, cx: &App) -> DocSyncStatus {
         if doc_id.is_empty() {
@@ -186,12 +188,7 @@ fn eval_cloud_doc_sync_status(session: &Mutex<WorkspaceSession>, doc_id: &str) -
     let Ok(session) = session.try_lock() else {
         return DocSyncStatus::Syncing;
     };
-    let doc_sync = session.doc_sync();
-    if doc_sync.is_synced(doc_id)
-        && !doc_sync.has_pending_push(doc_id)
-        && !doc_sync.needs_reconcile_push(doc_id)
-        && !doc_sync.is_load_in_flight(doc_id)
-    {
+    if session.is_doc_settled_on_server(doc_id) {
         DocSyncStatus::Synced
     } else {
         DocSyncStatus::Syncing
@@ -563,5 +560,142 @@ mod tests {
             app.update(|cx| dir.doc_sync_status(&cloud_scope, &cloud_doc_id, cx)),
             DocSyncStatus::Unavailable
         );
+    }
+
+    #[test]
+    fn doc_directory_cloud_sync_status_handles_unopened_dirty_and_render_contention() {
+        const ORIGIN: &str = "https://sync.example";
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let (platform, app, handle, window) = open_test_shell(state, 1280, 800);
+        let dir_slot: Rc<RefCell<Option<ShellDocDirectory>>> = Rc::default();
+        let dir_cb = dir_slot.clone();
+
+        let account = AccountScope {
+            origin: CanonicalOrigin::parse(ORIGIN).unwrap(),
+            user_id: "user-sync".into(),
+        };
+        let net = Arc::new(Mutex::new(MockNet::default()));
+        let (cloud_scope, session) = app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    let slots = WindowContributions { shell };
+                    *dir_cb.borrow_mut() = Some(slots.doc_directory());
+                    let ws_id = shell.state.store.active_workspace().id.clone();
+                    shell.state.store.workspaces[shell.state.store.active_workspace_idx].kind =
+                        WorkspaceKind::Cloud;
+                    let mut sess = WorkspaceSession::new(
+                        "remote-unopened",
+                        "user-sync",
+                        2,
+                        HostKind::Native,
+                        "sync-test",
+                        ORIGIN,
+                        1,
+                    )
+                    .unwrap();
+                    sess.bind_document_peer(Box::new(MockPeer(net.clone())))
+                        .unwrap();
+                    let session = Arc::new(Mutex::new(sess));
+                    shell
+                        .cloud
+                        .access
+                        .insert(account.clone(), AccountAccess::Active);
+                    shell.cloud.accounts.insert(
+                        account.clone(),
+                        DesktopCloudAccount {
+                            profile: None,
+                            workspaces: vec![RemoteWorkspace {
+                                id: "remote-unopened".into(),
+                                name: "Cloud".into(),
+                                read_only: false,
+                            }],
+                        },
+                    );
+                    shell.cloud.session_epochs.insert(account.clone(), 1);
+                    shell.cloud.binding = Some(CloudBinding {
+                        scope: account.clone(),
+                        remote_id: "remote-unopened".into(),
+                        shell_id: ws_id,
+                        session: session.clone(),
+                        editor_updates: PendingUpdates::default(),
+                        doc_id: None,
+                        collaborators: Vec::new(),
+                        #[cfg(target_arch = "wasm32")]
+                        web_root_revision: None,
+                        #[cfg(target_arch = "wasm32")]
+                        web_doc_revisions: Default::default(),
+                    });
+                    cx.notify();
+                    (shell.doc_scope(""), session)
+                })
+                .unwrap()
+        });
+        let dir = dir_slot.borrow().clone().unwrap();
+        window.request_frame();
+        platform.run_until_parked();
+
+        let unopened_doc = "remote-existing-doc";
+
+        // Offline peer -> Syncing.
+        assert_eq!(
+            app.update(|cx| dir.doc_sync_status(&cloud_scope, unopened_doc, cx)),
+            DocSyncStatus::Syncing
+        );
+
+        // Bring peer Ready and complete root + db$docProperties initial sync -> unopened doc is Synced.
+        {
+            let mut guard = net.lock().unwrap();
+            guard.ready = true;
+            guard.events.push(PeerSyncEvent::Ready);
+        }
+        let mut host = MemoryHostBridge::new(HostKind::Native, "sync-test");
+        {
+            let mut sess = session.lock().unwrap();
+            sess.on_tick(&mut host, ORIGIN, 3).unwrap();
+            sess.on_tick(&mut host, ORIGIN, 4).unwrap();
+        }
+        assert_eq!(
+            app.update(|cx| dir.doc_sync_status(&cloud_scope, unopened_doc, cx)),
+            DocSyncStatus::Synced
+        );
+        assert!(app.update(|cx| dir.is_doc_synced(&cloud_scope, unopened_doc, cx)));
+
+        // Unhydrated local delta on an unopened doc -> Syncing.
+        let dirty_unopened = "dirty-unopened-doc";
+        {
+            let mut sess = session.lock().unwrap();
+            sess.merge_local_doc_update(dirty_unopened, &[1, 2, 3], 5)
+                .unwrap();
+        }
+        assert_eq!(
+            app.update(|cx| dir.doc_sync_status(&cloud_scope, dirty_unopened, cx)),
+            DocSyncStatus::Syncing
+        );
+
+        // Unacked restored push on an unopened doc -> Syncing.
+        let unacked_unopened = "unacked-unopened-doc";
+        {
+            let mut sess = session.lock().unwrap();
+            sess.restore_doc_pushes(unacked_unopened, None, &[1], &[]);
+        }
+        assert_eq!(
+            app.update(|cx| dir.doc_sync_status(&cloud_scope, unacked_unopened, cx)),
+            DocSyncStatus::Syncing
+        );
+
+        // Render-path check: reads cached cloud_session in O(1) and returns Syncing on try_lock contention.
+        dir.live.borrow().rendering.set(true);
+        assert_eq!(
+            app.update(|cx| dir.doc_sync_status(&cloud_scope, unopened_doc, cx)),
+            DocSyncStatus::Synced
+        );
+        {
+            let _held = session.lock().unwrap();
+            assert_eq!(
+                app.update(|cx| dir.doc_sync_status(&cloud_scope, unopened_doc, cx)),
+                DocSyncStatus::Syncing
+            );
+        }
+        dir.live.borrow().rendering.set(false);
     }
 }

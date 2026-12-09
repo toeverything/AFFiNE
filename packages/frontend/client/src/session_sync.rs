@@ -31,6 +31,41 @@ impl WorkspaceSession {
             .is_some_and(|peer| peer.state() == PeerSyncState::Ready)
     }
 
+    /// Return `true` when `doc_id` is settled on the remote server for this session.
+    ///
+    /// Requires a `Ready` peer and completed initial sync for both the workspace root (`space_id`)
+    /// and `db$docProperties`. Open documents must have a settled `DocSyncCoordinator` entry.
+    /// Unopened documents must have no local unpushed or unhydrated state and either a settled
+    /// `DocSyncCoordinator` entry or no entry at all (an existing remote document that this
+    /// session has not opened).
+    pub fn is_doc_settled_on_server(&self, doc_id: &str) -> bool {
+        const DOC_PROPERTIES_DOC_ID: &str = "db$docProperties";
+
+        if doc_id.is_empty() || !self.is_sync_ready() {
+            return false;
+        }
+        let root_ready = self.doc_sync.is_synced(&self.space_id)
+            && !self.doc_sync.is_load_in_flight(&self.space_id);
+        let doc_props_ready = (self.doc_sync.is_synced(DOC_PROPERTIES_DOC_ID)
+            || self.doc_sync.is_missing_on_server(DOC_PROPERTIES_DOC_ID))
+            && !self.doc_sync.is_load_in_flight(DOC_PROPERTIES_DOC_ID);
+        if !root_ready || !doc_props_ready {
+            return false;
+        }
+        if self.unopened_unpushed_docs.contains_key(doc_id)
+            || self
+                .unhydrated_pending_deltas
+                .get(doc_id)
+                .is_some_and(|deltas| !deltas.is_empty())
+        {
+            return false;
+        }
+        match self.doc_sync.is_entry_settled_on_server(doc_id) {
+            Some(settled) => settled,
+            None => !self.open_docs.contains_key(doc_id),
+        }
+    }
+
     /// Return local document IDs for every managed workspace table (5 `db$` + 3 `userdata$`).
     pub(crate) fn managed_workspace_table_ids(&self) -> Vec<String> {
         WORKSPACE_DB_TABLE_NAMES
@@ -798,5 +833,192 @@ mod tests {
                 .integration_id,
             "i-cloud"
         );
+    }
+
+    #[test]
+    fn is_doc_settled_on_server_covers_unopened_open_and_dirty_states() {
+        use std::sync::{Arc, Mutex};
+
+        use affine_store::{CommitReceipt, DocDiff};
+        use blocksuite_editor::EditorDocMode;
+        use blocksuite_playground_doc::session::PageDocSession;
+
+        struct SharedPeer(Arc<Mutex<RecordingPeer>>);
+
+        impl DocumentPeer for SharedPeer {
+            fn state(&self) -> PeerSyncState {
+                self.0.lock().unwrap().state()
+            }
+            fn pending_pushes(&self) -> usize {
+                0
+            }
+            fn load(&mut self, address: DocAddress, now_ms: i64) -> RemoteResult<()> {
+                self.0.lock().unwrap().load(address, now_ms)
+            }
+            fn diff(&mut self, address: DocAddress, sv: Vec<u8>, now_ms: i64) -> RemoteResult<()> {
+                self.0.lock().unwrap().diff(address, sv, now_ms)
+            }
+            fn push(&mut self, update: PushUpdate, now_ms: i64) -> RemoteResult<()> {
+                self.0.lock().unwrap().push(update, now_ms)
+            }
+            fn subscribe(&mut self, addrs: &[DocAddress], now_ms: i64) -> RemoteResult<()> {
+                self.0.lock().unwrap().subscribe(addrs, now_ms)
+            }
+            fn unsubscribe(&mut self, addrs: &[DocAddress], now_ms: i64) -> RemoteResult<()> {
+                self.0.lock().unwrap().unsubscribe(addrs, now_ms)
+            }
+            fn delete(&mut self, address: DocAddress, now_ms: i64) -> RemoteResult<()> {
+                self.0.lock().unwrap().delete(address, now_ms)
+            }
+            fn discard(&mut self, address: &DocAddress) {
+                self.0.lock().unwrap().discard(address);
+            }
+            fn request_inventory(&mut self, now_ms: i64) -> RemoteResult<()> {
+                self.0.lock().unwrap().request_inventory(now_ms)
+            }
+            fn request_awareness(&mut self, address: DocAddress, now_ms: i64) -> RemoteResult<()> {
+                self.0.lock().unwrap().request_awareness(address, now_ms)
+            }
+            fn publish_awareness(
+                &mut self,
+                address: DocAddress,
+                payload: Vec<u8>,
+                now_ms: i64,
+            ) -> RemoteResult<()> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .publish_awareness(address, payload, now_ms)
+            }
+            fn drain_events(&mut self) -> Vec<PeerSyncEvent> {
+                self.0.lock().unwrap().drain_events()
+            }
+            fn on_input(&mut self, input: PeerInput<'_>, now_ms: i64) -> RemoteResult<()> {
+                self.0.lock().unwrap().on_input(input, now_ms)
+            }
+            fn next_transport_action(&mut self) -> Option<PeerTransportAction> {
+                self.0.lock().unwrap().next_transport_action()
+            }
+        }
+
+        let url = "wss://app.affine.pro/socket";
+        let mut host = MemoryHostBridge::new(HostKind::Native, "device");
+        let mut session = WorkspaceSession::new(
+            "ws-settled",
+            "alice",
+            11,
+            HostKind::Native,
+            "affine-cloud",
+            "https://app.affine.pro",
+            1,
+        )
+        .unwrap();
+
+        let unopened_remote = "remote-unopened-doc";
+        assert!(!session.is_doc_settled_on_server(unopened_remote));
+        assert!(!session.is_doc_settled_on_server(""));
+
+        let shared = Arc::new(Mutex::new(RecordingPeer::default()));
+        session
+            .bind_document_peer(Box::new(SharedPeer(Arc::clone(&shared))))
+            .unwrap();
+        // Peer is Connecting, not Ready.
+        assert!(!session.is_doc_settled_on_server(unopened_remote));
+
+        // Open connection -> handle_joined dispatches root + db$docProperties loads (in flight).
+        session.on_ws_open(&mut host, url, 10).unwrap();
+        assert!(session.is_sync_ready());
+        assert!(!session.is_doc_settled_on_server(unopened_remote));
+
+        // Complete root load only; db$docProperties is still in flight -> still false.
+        let root_addr = session.doc_address("ws-settled").unwrap();
+        shared.lock().unwrap().events.push(PeerSyncEvent::Loaded {
+            address: root_addr,
+            diff: DocDiff {
+                update_v1: vec![0, 0],
+                state_vector_v1: vec![0],
+            },
+            timestamp_ms: 11,
+        });
+        session.on_tick(&mut host, url, 11).unwrap();
+        assert!(!session.is_doc_settled_on_server(unopened_remote));
+
+        // Complete db$docProperties handshake (MissingOnServer on empty table) -> unopened doc settles.
+        let props_addr = session.doc_address("db$docProperties").unwrap();
+        shared.lock().unwrap().events.push(PeerSyncEvent::Missing {
+            address: props_addr,
+        });
+        session.on_tick(&mut host, url, 12).unwrap();
+        assert!(session.is_doc_settled_on_server(unopened_remote));
+        assert!(!session.is_doc_settled_on_server(""));
+
+        // Open doc with unpushed create returns false until Loaded + Committed.
+        let (created, _) = session
+            .create_document("Local Draft", EditorDocMode::Page, Some("draft-1"), 13)
+            .unwrap();
+        let open_doc = created.id.0;
+        assert!(!session.is_doc_settled_on_server(&open_doc));
+        let open_addr = session.doc_address(&open_doc).unwrap();
+        shared.lock().unwrap().events.extend([
+            PeerSyncEvent::Loaded {
+                address: open_addr.clone(),
+                diff: DocDiff {
+                    update_v1: vec![0, 0],
+                    state_vector_v1: vec![0],
+                },
+                timestamp_ms: 14,
+            },
+            PeerSyncEvent::Committed {
+                receipt: CommitReceipt {
+                    address: open_addr,
+                    seq: affine_store::LocalSeq(1),
+                },
+                timestamp_ms: 14,
+            },
+        ]);
+        session.on_tick(&mut host, url, 14).unwrap();
+        assert!(session.is_doc_settled_on_server(&open_doc));
+
+        // Open doc registered without a doc_sync entry must not report settled.
+        let bare_open = "bare-open-doc";
+        session.register_loaded_doc(bare_open, PageDocSession::new(bare_open, 11).unwrap());
+        assert!(!session.is_doc_settled_on_server(bare_open));
+
+        // Unopened doc in unopened_unpushed_docs -> false.
+        let unopened_dirty = "unopened-dirty-doc";
+        session.unopened_unpushed_docs.insert(
+            unopened_dirty.into(),
+            PageDocSession::new(unopened_dirty, 11).unwrap(),
+        );
+        assert!(!session.is_doc_settled_on_server(unopened_dirty));
+
+        // Unopened doc in unhydrated_pending_deltas -> false.
+        let unhydrated_doc = "unhydrated-dirty-doc";
+        session
+            .merge_local_doc_update(unhydrated_doc, &[1, 2, 3], 15)
+            .unwrap();
+        assert!(!session.is_doc_settled_on_server(unhydrated_doc));
+
+        // Unopened doc marked needs_reconcile_push (outside unopened_unpushed_docs) -> false.
+        let reconcile_doc = "reconcile-pending-doc";
+        session
+            .doc_sync
+            .seed_unpushed_docs([reconcile_doc.to_string()]);
+        assert!(!session.is_doc_settled_on_server(reconcile_doc));
+
+        // Unopened doc with load_in_flight -> false.
+        let loading_doc = "loading-remote-doc";
+        session.doc_sync.mark_load_in_flight(loading_doc);
+        assert!(!session.is_doc_settled_on_server(loading_doc));
+
+        // Permanently deleted doc -> false.
+        let deleted_doc = "deleted-remote-doc";
+        session.doc_sync.mark_permanently_deleted(deleted_doc);
+        assert!(!session.is_doc_settled_on_server(deleted_doc));
+
+        // Disconnect makes every doc report false.
+        shared.lock().unwrap().ready = false;
+        assert!(!session.is_doc_settled_on_server(unopened_remote));
+        assert!(!session.is_doc_settled_on_server(&open_doc));
     }
 }

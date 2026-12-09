@@ -197,6 +197,19 @@ impl DocSyncCoordinator {
             .is_some_and(|e| e.phase == DocSyncPhase::Synced)
     }
 
+    #[cfg(feature = "cloud-sync")]
+    pub(crate) fn is_entry_settled_on_server(&self, doc_id: &str) -> Option<bool> {
+        self.entries.get(doc_id).map(|entry| {
+            entry.phase == DocSyncPhase::Synced
+                && !entry.load_in_flight
+                && !entry.needs_push
+                && !entry.needs_reconcile()
+                && entry.reconcile_barrier_seq.is_none()
+                && entry.in_flight_pushes.is_empty()
+                && !entry.stale_reload_needed
+        })
+    }
+
     pub fn has_pending_push(&self, doc_id: &str) -> bool {
         self.entries.get(doc_id).is_some_and(|e| e.needs_push)
     }
