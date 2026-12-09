@@ -272,6 +272,16 @@ pub(crate) fn perform_a11y_action_with_layout(
             .clamp(0.0, max_scroll);
             return state.page_session.journal_month_scroll_y != prev;
         }
+        if state.route == MobileRoute::Search {
+            return super::routes::scroll_search(
+                state,
+                node_id,
+                action,
+                viewport_width,
+                viewport_height,
+                safe_area,
+            );
+        }
         if state.route != MobileRoute::Explorer {
             return false;
         }

@@ -162,13 +162,143 @@ pub(super) fn insert_journals_a11y_nodes(
     }
 }
 
+pub(crate) const SEARCH_A11Y_OVERSCAN_TOP: f32 = 96.0;
+pub(crate) const SEARCH_A11Y_OVERSCAN_BOTTOM: f32 = 128.0;
+const SEARCH_BLOCK_ROW_H: f32 = 64.0;
+
+pub(crate) fn search_doc_hit_row_height(hit: &affine_client::SearchHit) -> f32 {
+    if hit.matched_tags.is_empty() {
+        64.0
+    } else {
+        88.0
+    }
+}
+
+pub(crate) fn search_avail_height(body_h: f32) -> f32 {
+    (body_h - 64.0 - 32.0 - 46.0 - 12.0).max(60.0)
+}
+
+pub(crate) fn search_content_height(
+    hits: &[affine_client::SearchHit],
+    block_rows_len: usize,
+    collections_len: usize,
+    tags_len: usize,
+    show_create_doc: bool,
+) -> f32 {
+    let doc_rows_h: f32 = hits.iter().map(search_doc_hit_row_height).sum();
+    let docs_h = if hits.is_empty() {
+        0.0
+    } else {
+        26.0 + doc_rows_h + 14.0
+    };
+    let blocks_h = if block_rows_len == 0 {
+        0.0
+    } else {
+        26.0 + (block_rows_len as f32) * SEARCH_BLOCK_ROW_H + 14.0
+    };
+    let cols_h = if collections_len == 0 {
+        0.0
+    } else {
+        26.0 + (collections_len as f32) * 44.0 + 14.0
+    };
+    let tags_h = if tags_len == 0 {
+        0.0
+    } else {
+        26.0 + (tags_len as f32) * 44.0 + 14.0
+    };
+    let create_h = if show_create_doc { 56.0 } else { 0.0 };
+    docs_h + blocks_h + cols_h + tags_h + create_h + 8.0
+}
+
+pub(crate) fn search_has_exact_title_hit(hits: &[affine_client::SearchHit], trimmed: &str) -> bool {
+    let query_ascii = trimmed.is_ascii();
+    let mut query_lower: Option<String> = None;
+    hits.iter().any(|h| {
+        let title = h.title.trim();
+        if query_ascii && title.is_ascii() {
+            title.eq_ignore_ascii_case(trimmed)
+        } else {
+            let needle = query_lower.get_or_insert_with(|| trimmed.to_lowercase());
+            title.to_lowercase() == *needle
+        }
+    })
+}
+
+/// Scroll the Search results list for screen-reader `ScrollForward` / `ScrollBackward` actions.
+pub(super) fn scroll_search(
+    state: &mut MobileAppState,
+    node_id: &str,
+    action: super::MobileA11yAction,
+    viewport_width: f32,
+    viewport_height: f32,
+    safe_area: super::SafeAreaMetrics,
+) -> bool {
+    let valid_target = node_id == "app.main" || node_id.starts_with("mobile.search.");
+    if !valid_target
+        || !super::build_accessibility_tree_with_layout(
+            state,
+            viewport_width,
+            viewport_height,
+            safe_area,
+        )
+        .nodes
+        .contains_key(node_id)
+    {
+        return false;
+    }
+    let banner_h = if state.cloud.first_reauth_account().is_some() {
+        46.0
+    } else {
+        0.0
+    };
+    let body_h = (viewport_height - (safe_area.top + banner_h) - safe_area.bottom).max(160.0);
+    let avail_h = search_avail_height(body_h);
+    let hits = state.search_route_hits();
+    let trimmed = state.search_query.trim();
+    let show_create_doc = !trimmed.is_empty()
+        && !search_has_exact_title_hit(&hits, trimmed)
+        && !state.active_workspace_read_only();
+    let block_rows_len = state
+        .search_block_rows(state.locale().strings().untitled_doc)
+        .len();
+    let (matched_collections, matched_tags) =
+        crate::views::search_nav_matches(state.active_workspace(), trimmed);
+    let any_results = !hits.is_empty()
+        || block_rows_len > 0
+        || !matched_collections.is_empty()
+        || !matched_tags.is_empty();
+    let content_h = search_content_height(
+        &hits,
+        block_rows_len,
+        matched_collections.len(),
+        matched_tags.len(),
+        show_create_doc,
+    );
+    let max_scroll = if any_results {
+        (content_h - avail_h).max(0.0)
+    } else {
+        0.0
+    };
+    let prev = state.search_scroll_y.clamp(0.0, max_scroll);
+    let step = (avail_h - 44.0).max(44.0);
+    let delta = if action == super::MobileA11yAction::ScrollForward {
+        step
+    } else {
+        -step
+    };
+    state.search_scroll_y = (prev + delta).clamp(0.0, max_scroll);
+    (state.search_scroll_y - prev).abs() > 0.5
+}
+
 /// Publish the Search field, clear/cancel buttons, grouped Docs/Collections/Tags results, and
 /// quick document creation action.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn insert_search_a11y_nodes(
     state: &mut MobileAppState,
     content_left: f32,
     content_w: f32,
     safe_top: f32,
+    body_h: f32,
     is_rtl: bool,
     nodes: &mut BTreeMap<String, AccessibilityNode>,
     main_children: &mut Vec<String>,
@@ -250,138 +380,328 @@ pub(super) fn insert_search_a11y_nodes(
     main_children.push(cancel_id);
 
     let hits = state.search_route_hits();
-    let trimmed = state.search_query.trim().to_string();
-    let query_lower = trimmed.to_lowercase();
-    let mut y = safe_top + 74.0 - state.search_scroll_y;
+    let trimmed = state.search_query.trim();
+    let show_create_doc = !trimmed.is_empty()
+        && !search_has_exact_title_hit(&hits, trimmed)
+        && !state.active_workspace_read_only();
+    let block_rows = state.search_block_rows(strings.untitled_doc);
+    let (matched_collections, matched_tags) =
+        crate::views::search_nav_matches(state.active_workspace(), trimmed);
+
+    let avail_h = search_avail_height(body_h);
+    let any_results = !hits.is_empty()
+        || !block_rows.is_empty()
+        || !matched_collections.is_empty()
+        || !matched_tags.is_empty();
+    let content_h = search_content_height(
+        &hits,
+        block_rows.len(),
+        matched_collections.len(),
+        matched_tags.len(),
+        show_create_doc,
+    );
+    let max_scroll = if any_results {
+        (content_h - avail_h).max(0.0)
+    } else {
+        0.0
+    };
+    let scroll_y = state.search_scroll_y.clamp(0.0, max_scroll);
+    let mount_top = scroll_y - SEARCH_A11Y_OVERSCAN_TOP;
+    let mount_bottom = scroll_y + avail_h + SEARCH_A11Y_OVERSCAN_BOTTOM;
+    let focused_id = state.focused_a11y_id.as_deref();
+    let base_y = safe_top + 74.0 - scroll_y;
+    let row_x = content_left + 16.0;
+    let row_w = (content_w - 32.0).max(44.0);
+    let mut local_y = 0.0_f32;
+    let mut push_row = |id: String, name: String, y: f32, height: f32| {
+        nodes.insert(
+            id.clone(),
+            AccessibilityNode {
+                id: id.clone(),
+                role: AccessibilityRole::Button,
+                name,
+                value: None,
+                state: AccessibilityState::default(),
+                focused: false,
+                bounds: AccessibilityBounds {
+                    x: row_x,
+                    y,
+                    width: row_w,
+                    height,
+                },
+                children: Vec::new(),
+            },
+        );
+        main_children.push(id);
+    };
 
     if !hits.is_empty() {
-        y += 26.0;
+        local_y += 26.0;
         for hit in hits.iter() {
-            let row_h = if hit.matched_tags.is_empty() {
-                64.0
-            } else {
-                88.0
-            };
-            let hit_id = format!("mobile.search.hit.{}", hit.doc_id);
-            nodes.insert(
-                hit_id.clone(),
-                AccessibilityNode {
-                    id: hit_id.clone(),
-                    role: AccessibilityRole::Button,
-                    name: hit.title.clone(),
-                    value: None,
-                    state: AccessibilityState::default(),
-                    focused: false,
-                    bounds: AccessibilityBounds {
-                        x: content_left + 16.0,
-                        y,
-                        width: (content_w - 32.0).max(44.0),
-                        height: row_h,
-                    },
-                    children: Vec::new(),
-                },
-            );
-            main_children.push(hit_id);
-            y += row_h;
+            let row_h = search_doc_hit_row_height(hit);
+            let is_focused = focused_id.and_then(|f| f.strip_prefix("mobile.search.hit."))
+                == Some(hit.doc_id.as_str());
+            if (local_y < mount_bottom && local_y + row_h > mount_top) || is_focused {
+                push_row(
+                    format!("mobile.search.hit.{}", hit.doc_id),
+                    hit.title.clone(),
+                    base_y + local_y,
+                    row_h,
+                );
+            }
+            local_y += row_h;
         }
-        y += 14.0;
+        local_y += 14.0;
     }
 
-    let block_rows = state.search_block_rows(strings.untitled_doc);
     if !block_rows.is_empty() {
-        y += 26.0;
+        local_y += 26.0;
         for row in block_rows {
-            nodes.insert(
-                row.id.clone(),
-                AccessibilityNode {
-                    id: row.id.clone(),
-                    role: AccessibilityRole::Button,
-                    name: format!("{}: {}", row.title, row.text),
-                    value: None,
-                    state: AccessibilityState::default(),
-                    focused: false,
-                    bounds: AccessibilityBounds {
-                        x: content_left + 16.0,
-                        y,
-                        width: (content_w - 32.0).max(44.0),
-                        height: 64.0,
-                    },
-                    children: Vec::new(),
-                },
-            );
-            main_children.push(row.id);
-            y += 64.0;
+            let is_focused = focused_id == Some(row.id.as_str());
+            if (local_y < mount_bottom && local_y + SEARCH_BLOCK_ROW_H > mount_top) || is_focused {
+                let name = format!("{}: {}", row.title, row.text);
+                push_row(row.id, name, base_y + local_y, SEARCH_BLOCK_ROW_H);
+            }
+            local_y += SEARCH_BLOCK_ROW_H;
         }
-        y += 14.0;
+        local_y += 14.0;
     }
 
-    let (matched_collections, matched_tags) =
-        crate::views::search_nav_matches(state.active_workspace(), &trimmed);
-    for group in [
-        matched_collections
-            .into_iter()
-            .map(|(id, name)| (format!("mobile.search.collection.{id}"), name.to_owned()))
-            .collect::<Vec<_>>(),
-        matched_tags
-            .into_iter()
-            .map(|(id, name)| (format!("mobile.search.tag.{id}"), name.to_owned()))
-            .collect::<Vec<_>>(),
+    for (prefix, group) in [
+        ("mobile.search.collection.", matched_collections),
+        ("mobile.search.tag.", matched_tags),
     ] {
         if group.is_empty() {
             continue;
         }
-        y += 26.0;
-        for (row_id, name) in group {
-            nodes.insert(
-                row_id.clone(),
-                AccessibilityNode {
-                    id: row_id.clone(),
-                    role: AccessibilityRole::Button,
-                    name,
-                    value: None,
-                    state: AccessibilityState::default(),
-                    focused: false,
-                    bounds: AccessibilityBounds {
-                        x: content_left + 16.0,
-                        y,
-                        width: (content_w - 32.0).max(44.0),
-                        height: 44.0,
-                    },
-                    children: Vec::new(),
-                },
-            );
-            main_children.push(row_id);
-            y += 44.0;
+        local_y += 26.0;
+        for (id, name) in group {
+            let is_focused = focused_id.and_then(|f| f.strip_prefix(prefix)) == Some(id);
+            if (local_y < mount_bottom && local_y + 44.0 > mount_top) || is_focused {
+                push_row(
+                    format!("{prefix}{id}"),
+                    name.to_owned(),
+                    base_y + local_y,
+                    44.0,
+                );
+            }
+            local_y += 44.0;
         }
-        y += 14.0;
+        local_y += 14.0;
     }
 
-    if !query_lower.is_empty() {
-        let has_exact = hits
-            .iter()
-            .any(|h| h.title.trim().to_lowercase() == query_lower);
-        if !has_exact && !state.active_workspace_read_only() {
-            let create_id = "mobile.search.create_doc_btn".to_string();
-            nodes.insert(
-                create_id.clone(),
-                AccessibilityNode {
-                    id: create_id.clone(),
-                    role: AccessibilityRole::Button,
-                    name: auth_strings.create_doc_query_label(&trimmed),
-                    value: None,
-                    state: AccessibilityState::default(),
-                    focused: false,
-                    bounds: AccessibilityBounds {
-                        x: content_left + 16.0,
-                        y,
-                        width: (content_w - 32.0).max(44.0),
-                        height: 44.0,
-                    },
-                    children: Vec::new(),
+    if show_create_doc {
+        push_row(
+            "mobile.search.create_doc_btn".to_string(),
+            auth_strings.create_doc_query_label(trimmed),
+            base_y + local_y,
+            44.0,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use affine_client::{
+        SearchHit,
+        search::{BlockSearchHit, SnippetPart},
+    };
+    use ui_tokens::ThemeMode;
+
+    use crate::{
+        MobileA11yAction, MobileCollection, MobileDocBlock, MobileDocRecord, MobileLocale,
+        MobileRoute, SafeAreaMetrics, build_accessibility_tree, perform_a11y_action_with_viewport,
+        seed_showcase_state, state::DocMode, validate_accessibility_tree,
+    };
+
+    use super::{search_avail_height, search_content_height, search_doc_hit_row_height};
+
+    fn seed_heavy_search_state(doc_count: usize, block_count: usize) -> crate::MobileAppState {
+        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let ws = state.active_workspace_mut();
+        ws.collections = (0..30)
+            .map(|i| MobileCollection {
+                id: format!("col-{i}"),
+                name: format!("Hit Collection {i}"),
+                doc_ids: Vec::new(),
+            })
+            .collect();
+        ws.tags = (0..30)
+            .map(|i| (format!("tag-{i}"), format!("Hit Tag {i}")))
+            .collect();
+        let mut docs = Vec::with_capacity(doc_count);
+        for i in 0..doc_count {
+            let mut blocks = Vec::new();
+            if i < block_count {
+                blocks.push(MobileDocBlock::Paragraph {
+                    id: format!("blk-{i}"),
+                    text: format!("Hit block snippet {i}"),
+                });
+            }
+            docs.push(MobileDocRecord {
+                id: format!("doc-{i:04}"),
+                title: format!("Hit Document {i:04}"),
+                body_preview: format!("Hit body {i}"),
+                tags: if i % 3 == 0 {
+                    vec!["tag-0".into()]
+                } else {
+                    Vec::new()
                 },
-            );
-            main_children.push(create_id);
+                updated_at_ms: 10_000 + i as i64,
+                is_favorite: false,
+                trashed: false,
+                journal_date: None,
+                primary_mode: DocMode::Page,
+                clock: 1,
+                outgoing_edges: Vec::new(),
+                blocks,
+            });
         }
+        *ws.docs_mut() = docs;
+        state.route = MobileRoute::Search;
+        state.search_query = "Hit".into();
+        state
+    }
+
+    #[test]
+    fn search_a11y_window_virtualization_keeps_exact_geometry_focus_and_create_btn() {
+        let mut state = seed_heavy_search_state(500, 200);
+        let ws_id = state.active_workspace().scope.workspace_id.clone();
+        let answer: Vec<BlockSearchHit> = (0..200)
+            .map(|i| BlockSearchHit {
+                doc_id: format!("doc-{i:04}"),
+                block_id: format!("blk-{i}"),
+                snippet: vec![SnippetPart {
+                    text: format!("Hit block snippet {i}"),
+                    matched: true,
+                }],
+            })
+            .collect();
+        state.block_search.apply_answer(ws_id, "Hit".into(), answer);
+
+        let hits = state.search_route_hits();
+        assert_eq!(hits.len(), 20);
+        let avail_h = search_avail_height(844.0);
+        let block_rows = state.search_block_rows(state.locale().strings().untitled_doc);
+        let (cols, tags) = crate::views::search_nav_matches(state.active_workspace(), "Hit");
+        let content_h =
+            search_content_height(&hits, block_rows.len(), cols.len(), tags.len(), true);
+        let max_scroll = (content_h - avail_h).max(0.0);
+
+        for scroll in [0.0_f32, max_scroll * 0.5, 1.0e6_f32] {
+            state.search_scroll_y = scroll;
+            let tree = build_accessibility_tree(&mut state, 390.0, 844.0);
+            let issues = validate_accessibility_tree(&tree);
+            assert!(issues.is_empty(), "invalid virtualized tree: {issues:?}");
+            assert!(
+                tree.nodes.contains_key("mobile.search.create_doc_btn"),
+                "create_doc_btn must stay alive at scroll={scroll}"
+            );
+            assert!(
+                tree.nodes.len() < 40,
+                "expected O(visible) nodes, got {}",
+                tree.nodes.len()
+            );
+            let clamped = scroll.clamp(0.0, max_scroll);
+            let mut expected_y = 74.0 - clamped + 26.0;
+            for hit in hits.iter() {
+                let id = format!("mobile.search.hit.{}", hit.doc_id);
+                if let Some(node) = tree.nodes.get(&id) {
+                    assert_eq!(node.bounds.y, expected_y, "hit {id} y mismatch");
+                }
+                expected_y += search_doc_hit_row_height(hit);
+            }
+        }
+
+        // Offscreen focused node must stay alive and marked focused.
+        state.search_scroll_y = max_scroll;
+        state.focused_a11y_id = Some("mobile.search.hit.doc-0000".to_string());
+        let tree = build_accessibility_tree(&mut state, 390.0, 844.0);
+        let issues = validate_accessibility_tree(&tree);
+        assert!(
+            issues.is_empty(),
+            "invalid tree with offscreen focus: {issues:?}"
+        );
+        let focused = tree
+            .nodes
+            .get("mobile.search.hit.doc-0000")
+            .expect("offscreen focused node kept");
+        assert!(focused.focused);
+
+        // Verify 500-hit direct call bounds via search_doc_hit_row_height.
+        let five_hundred_hits: Vec<SearchHit> = (0..500)
+            .map(|i| SearchHit {
+                doc_id: format!("doc-{i:04}"),
+                title: format!("Doc {i}"),
+                score: 1.0,
+                title_highlights: Vec::new(),
+                body_highlights: Vec::new(),
+                matched_tags: Vec::new(),
+                updated_at_ms: i as i64,
+            })
+            .collect();
+        assert!(search_content_height(&five_hundred_hits, 200, 20, 20, true) > 40_000.0);
+    }
+
+    #[test]
+    fn search_a11y_scroll_forward_and_backward_reaches_bottom_tag_and_activates() {
+        let mut state = seed_heavy_search_state(40, 0);
+        state.search_scroll_y = 0.0;
+        let initial = build_accessibility_tree(&mut state, 390.0, 844.0);
+        assert!(
+            !initial.nodes.contains_key("mobile.search.tag.tag-19"),
+            "bottom tag should start offscreen"
+        );
+
+        let mut scrolled = false;
+        for _ in 0..20 {
+            if !perform_a11y_action_with_viewport(
+                &mut state,
+                "app.main",
+                MobileA11yAction::ScrollForward,
+                1.0,
+                390.0,
+                844.0,
+                SafeAreaMetrics::default(),
+            ) {
+                break;
+            }
+            scrolled = true;
+            let tree = build_accessibility_tree(&mut state, 390.0, 844.0);
+            if tree.nodes.contains_key("mobile.search.tag.tag-19") {
+                break;
+            }
+        }
+        assert!(scrolled, "ScrollForward should advance Search scroll");
+        let after = build_accessibility_tree(&mut state, 390.0, 844.0);
+        assert!(
+            after.nodes.contains_key("mobile.search.tag.tag-19"),
+            "bottom tag should enter A11y tree after ScrollForward"
+        );
+        assert!(perform_a11y_action_with_viewport(
+            &mut state,
+            "mobile.search.tag.tag-19",
+            MobileA11yAction::Activate,
+            2.0,
+            390.0,
+            844.0,
+            SafeAreaMetrics::default(),
+        ));
+        assert_eq!(state.route, MobileRoute::Explorer);
+
+        // ScrollBackward on Search returns to the top.
+        state.route = MobileRoute::Search;
+        state.search_scroll_y = 400.0;
+        let prev = state.search_scroll_y;
+        assert!(super::scroll_search(
+            &mut state,
+            "app.main",
+            MobileA11yAction::ScrollBackward,
+            390.0,
+            844.0,
+            SafeAreaMetrics::default(),
+        ));
+        assert!(state.search_scroll_y < prev);
     }
 }
 

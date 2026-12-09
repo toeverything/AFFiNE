@@ -82,11 +82,19 @@ impl SearchFilterCache {
             self.has_exact_title_hit = false;
             return;
         }
-        let query_lower = trimmed.to_lowercase();
-        self.has_exact_title_hit = hits
-            .iter()
-            .any(|h| h.title.trim().to_lowercase() == query_lower);
+        self.has_exact_title_hit = crate::a11y::search_has_exact_title_hit(hits, trimmed);
     }
+}
+
+#[inline]
+fn contains_ascii_icase(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
 }
 
 /// The `(id, name)` of the collections and tags that `Search` lists for the trimmed query
@@ -107,8 +115,16 @@ pub(crate) fn search_nav_matches<'a>(
     if trimmed.is_empty() {
         return (collections.take(3).collect(), tags.rev().take(3).collect());
     }
-    let query_lower = trimmed.to_lowercase();
-    let holds = |name: &str| name.to_lowercase().contains(&query_lower);
+    let query_ascii = trimmed.is_ascii();
+    let mut query_lower: Option<String> = None;
+    let mut holds = |name: &str| -> bool {
+        if query_ascii && name.is_ascii() {
+            contains_ascii_icase(name, trimmed)
+        } else {
+            let needle = query_lower.get_or_insert_with(|| trimmed.to_lowercase());
+            name.to_lowercase().contains(needle.as_str())
+        }
+    };
     (
         collections
             .filter(|(_, name)| holds(name))
@@ -258,6 +274,59 @@ mod tests {
         }
         fn ids<'a>(rows: Vec<(&'a str, &'a str)>) -> Vec<&'a str> {
             rows.into_iter().map(|(id, _)| id).collect()
+        }
+    }
+
+    #[test]
+    fn search_nav_matches_matches_unicode_and_ascii_equivalently() {
+        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let ws = state.active_workspace_mut();
+        ws.collections = vec![
+            MobileCollection {
+                id: "c-ascii".into(),
+                name: "Alpha Project".into(),
+                doc_ids: Vec::new(),
+            },
+            MobileCollection {
+                id: "c-cjk".into(),
+                name: "设计文档库".into(),
+                doc_ids: Vec::new(),
+            },
+            MobileCollection {
+                id: "c-sharp-s".into(),
+                name: "Straße Notes".into(),
+                doc_ids: Vec::new(),
+            },
+        ];
+        ws.tags = vec![
+            ("t-ascii".into(), "Perf-Opt".into()),
+            ("t-cjk".into(), "移动端".into()),
+            ("t-cafe".into(), "Café".into()),
+        ];
+        let ws = state.active_workspace();
+        assert!(super::contains_ascii_icase("anything", ""));
+        assert!(super::contains_ascii_icase("", ""));
+        for query in [
+            "alpha", "ALPHA", "设计", "ss", "perf", "移动", "café", "CAFÉ",
+        ] {
+            let (cols, tags) = super::search_nav_matches(ws, query);
+            let needle = query.to_lowercase();
+            let expected_cols: Vec<_> = ws
+                .collections
+                .iter()
+                .filter(|c| c.name.to_lowercase().contains(&needle))
+                .take(20)
+                .map(|c| (c.id.as_str(), c.name.as_str()))
+                .collect();
+            let expected_tags: Vec<_> = ws
+                .tags
+                .iter()
+                .filter(|(_, name)| name.to_lowercase().contains(&needle))
+                .take(20)
+                .map(|(id, name)| (id.as_str(), name.as_str()))
+                .collect();
+            assert_eq!(cols, expected_cols, "collections mismatch for {query:?}");
+            assert_eq!(tags, expected_tags, "tags mismatch for {query:?}");
         }
     }
 }

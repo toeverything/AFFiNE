@@ -22,6 +22,10 @@ pub use probe::{A11yBoundsMap, a11y_bounds_probe, a11y_bounds_probe_border};
 pub(crate) use probe::{a11y_bounds_probe_clipped, a11y_bounds_probe_clipped_border};
 
 pub(crate) use page::measure_page_content;
+pub(crate) use routes::{
+    SEARCH_A11Y_OVERSCAN_BOTTOM, SEARCH_A11Y_OVERSCAN_TOP, search_avail_height,
+    search_content_height, search_doc_hit_row_height, search_has_exact_title_hit,
+};
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -210,6 +214,7 @@ pub fn build_accessibility_tree_with_layout(
             content_left,
             content_w,
             safe_top,
+            (viewport_height - safe_top - safe_bottom).max(160.0),
             is_rtl,
             &mut nodes,
             &mut main_children,

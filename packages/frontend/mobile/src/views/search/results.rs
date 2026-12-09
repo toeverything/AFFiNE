@@ -47,30 +47,18 @@ pub(super) fn render_search_results(
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> impl IntoElement {
-    let avail_h = (viewport_h - 64.0 - 32.0 - 46.0 - 12.0).max(60.0);
-    let doc_rows_h: f32 = hits.iter().map(doc_hit_row_height).sum();
-    let docs_h = if hits.is_empty() {
-        0.0
-    } else {
-        26.0 + doc_rows_h + 14.0
-    };
-    let blocks_h = if block_rows.is_empty() {
-        0.0
-    } else {
-        26.0 + (block_rows.len() as f32) * BLOCK_ROW_H + 14.0
-    };
-    let cols_h = if cache.matched_collections.is_empty() {
-        0.0
-    } else {
-        26.0 + (cache.matched_collections.len() as f32) * 44.0 + 14.0
-    };
-    let tags_h = if cache.matched_tags.is_empty() {
-        0.0
-    } else {
-        26.0 + (cache.matched_tags.len() as f32) * 44.0 + 14.0
-    };
-    let create_h = if show_create_doc { 56.0 } else { 0.0 };
-    let content_h = docs_h + blocks_h + cols_h + tags_h + create_h + 8.0;
+    let avail_h = crate::a11y::search_avail_height(viewport_h);
+    let doc_rows_h: f32 = hits
+        .iter()
+        .map(crate::a11y::search_doc_hit_row_height)
+        .sum();
+    let content_h = crate::a11y::search_content_height(
+        hits,
+        block_rows.len(),
+        cache.matched_collections.len(),
+        cache.matched_tags.len(),
+        show_create_doc,
+    );
     let max_scroll = (content_h - avail_h).max(0.0);
     state.search_scroll_y = state.search_scroll_y.clamp(0.0, max_scroll);
     let scroll_y = state.search_scroll_y;
@@ -214,14 +202,6 @@ pub(super) fn render_search_results(
         .child(div().w_full().mt(px(-scroll_y)).child(results_col))
 }
 
-fn doc_hit_row_height(hit: &SearchHit) -> f32 {
-    if hit.matched_tags.is_empty() {
-        64.0
-    } else {
-        88.0
-    }
-}
-
 /// The scroll state that selects the mounted document hit rows.
 #[derive(Clone, Copy)]
 struct DocHitWindow {
@@ -241,8 +221,8 @@ struct DocHitMount {
 /// Selects the hit rows that touch the viewport with an overscan of 96 px above and 128 px
 /// below. The list starts at `list_start_y` in the coordinates of `window.scroll_y`.
 fn doc_hit_mount(hits: &[SearchHit], list_start_y: f32, window: DocHitWindow) -> DocHitMount {
-    let mount_top = window.scroll_y - 96.0;
-    let mount_bottom = window.scroll_y + window.avail_h + 128.0;
+    let mount_top = window.scroll_y - crate::a11y::SEARCH_A11Y_OVERSCAN_TOP;
+    let mount_bottom = window.scroll_y + window.avail_h + crate::a11y::SEARCH_A11Y_OVERSCAN_BOTTOM;
     let mut row_y = list_start_y;
     let mut top_h = 0.0;
     let mut first = hits.len();
@@ -252,7 +232,7 @@ fn doc_hit_mount(hits: &[SearchHit], list_start_y: f32, window: DocHitWindow) ->
             end = idx;
             break;
         }
-        let row_h = doc_hit_row_height(hit);
+        let row_h = crate::a11y::search_doc_hit_row_height(hit);
         if row_y + row_h <= mount_top {
             top_h += row_h;
         } else if first == hits.len() {
@@ -304,7 +284,7 @@ fn render_doc_hit_list(
         .take(mount.rows.end)
         .skip(mount.rows.start)
     {
-        let row_h = doc_hit_row_height(hit);
+        let row_h = crate::a11y::search_doc_hit_row_height(hit);
         let doc_id = hit.doc_id.clone();
         let hit_id = ui::SharedString::from(format!("mobile.search.hit.{doc_id}"));
         let doc = state.doc_by_id(&doc_id);
@@ -589,6 +569,7 @@ mod tests {
     use ui_tokens::ThemeMode;
 
     use super::*;
+    use crate::a11y::search_doc_hit_row_height as doc_hit_row_height;
     use crate::{
         MobileLocale, MobileTab, register_mobile_fonts, seed_showcase_state, state::DocMode,
         views::palette_for,
