@@ -1178,7 +1178,14 @@ mod cases {
                 "edgeless_mindmap_preview.rs",
                 include_str!("edgeless_mindmap_preview.rs"),
             ),
-            ("edgeless_controls.rs", include_str!("edgeless_controls.rs")),
+            (
+                "edgeless_controls/mod.rs",
+                include_str!("edgeless_controls/mod.rs"),
+            ),
+            (
+                "edgeless_controls/palettes.rs",
+                include_str!("edgeless_controls/palettes.rs"),
+            ),
             ("edgeless_dropdown.rs", include_str!("edgeless_dropdown.rs")),
         ] {
             assert!(!src.contains("ui::hsla("), "bare ui::hsla in {name}");
