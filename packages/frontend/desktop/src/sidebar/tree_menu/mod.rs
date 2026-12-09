@@ -4,7 +4,7 @@ use affine_store::workspace_db::{FavoriteKind, FavoriteRef};
 use ui::{
     App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
     Point, RenderOnce, Stateful, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder as _, px, svg,
+    prelude::FluentBuilder as _, px,
 };
 
 use super::{
@@ -23,6 +23,7 @@ use crate::{
     motion::anchored_overlay::AnchoredOverlay,
     sidebar_tree::DocPath,
     split_view::DesktopRoute,
+    widgets::menu_item::{MenuRowStyle, menu_divider, menu_row},
     workbench::DesktopShellView,
 };
 
@@ -256,13 +257,7 @@ impl RenderOnce for TreePopup {
             }
             if command.dangerous() {
                 height += MENU_SEPARATOR_MARGIN * 2.0 + px(1.0);
-                content = content.child(
-                    div()
-                        .h(px(1.0))
-                        .my(MENU_SEPARATOR_MARGIN)
-                        .flex_shrink(0.0)
-                        .bg(self.palette.border),
-                );
+                content = content.child(menu_divider(self.palette));
             }
             let (key, icon) = command.presentation(self.tree.favorite);
             let label = if matches!(command, Command::AddDocs) {
@@ -327,41 +322,10 @@ fn tree_menu_row(
     enabled: bool,
     danger: bool,
 ) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .gap(px(8.0))
-        .w_full()
-        .h(MENU_ROW_HEIGHT)
-        .flex_shrink(0.0)
-        .px(px(6.0))
-        .rounded(px(4.0))
+    let style = MenuRowStyle::new(30.0, 6.0, 4.0, 8.0, 14.0, 20.0, palette).disabled_opacity(0.3);
+    menu_row(id, id, label, icon, style, enabled, danger, palette)
         .overflow_hidden()
-        .text_size(px(14.0))
-        .text_color(palette.text_primary)
-        .when(danger && enabled, |row| row.group(id))
-        .child(
-            svg()
-                .data(icon)
-                .size(px(20.0))
-                .flex_shrink(0.0)
-                .text_color(palette.text_secondary)
-                .when(danger && enabled, |icon| {
-                    icon.group_hover(id, move |s| s.text_color(palette.danger))
-                }),
-        )
-        .child(div().flex_1().min_w_0().truncate().child(label))
-        .when(enabled, |row| {
-            row.cursor_pointer().hover(move |s| {
-                if danger {
-                    s.bg(palette.danger_soft).text_color(palette.danger)
-                } else {
-                    s.bg(palette.hover_color)
-                }
-            })
-        })
-        .when(!enabled, |row| row.cursor_default().opacity(0.3))
+        .when(!enabled, |row| row.cursor_default())
 }
 
 fn begin_rename(

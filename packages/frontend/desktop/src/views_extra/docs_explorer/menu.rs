@@ -10,7 +10,10 @@ use ui_tokens::{ThemeMode, icons};
 use super::{Controls, DocAction, Menu, Popup, button, vertical_scroll};
 use crate::{
     DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG, PEEK_ICON_SVG,
-    STAR_FILLED_SVG, STAR_ICON_SVG, TRASH_ICON_SVG, doc_store::DocViews, split_view::DesktopRoute,
+    STAR_FILLED_SVG, STAR_ICON_SVG, TRASH_ICON_SVG,
+    doc_store::DocViews,
+    split_view::DesktopRoute,
+    widgets::menu_item::{MenuRowStyle, menu_row, menu_surface},
 };
 
 const ITEM_HEIGHT: Pixels = px(30.0);
@@ -28,72 +31,30 @@ pub(super) fn render_menu(
     let language = &controls.shell.read(app).state.display_language;
     let locale = crate::i18n::Locale::parse(language);
     let t = crate::i18n::workbench(language);
-    let mut menu = div()
-        .id("desktop.explorer.menu")
+    let mut menu = menu_surface("desktop.explorer.menu", theme, palette)
         .snapshot(
             ui::snap_id!("desktop.explorer.menu"),
             Some("desktop.workbench"),
         )
-        .occlude()
-        .flex()
-        .flex_col()
         .w(px(192.0))
-        .p(px(4.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(palette.border)
-        .bg(palette.bg_elevated)
-        .text_color(palette.text_primary)
-        .shadow(crate::theme_shadow(theme, "--affine-menu-shadow"));
+        .text_color(palette.text_primary);
     menu.style().max_size.height = Some(max_height.into());
     let item = |id: &'static str, label: &'static str, icon: &'static [u8], enabled: bool| {
-        let danger = id == "trash";
-        let color = if enabled {
-            palette.text_primary
-        } else {
-            palette.text_muted
-        };
-        div()
-            .id(id)
+        let style = MenuRowStyle::new(30.0, 8.0, 4.0, 8.0, 14.0, 20.0, palette).colors(
+            if enabled {
+                palette.text_primary
+            } else {
+                palette.text_muted
+            },
+            palette.text_secondary,
+        );
+        menu_row(id, id, label, icon, style, enabled, id == "trash", palette)
             .snapshot(
                 ui::snap_id!("desktop.explorer.menu.{id}"),
                 Some("desktop.explorer.menu"),
             )
             .snapshot_text(label)
-            .flex()
-            .flex_shrink(0.0)
-            .items_center()
-            .gap(px(8.0))
-            .h(ITEM_HEIGHT)
-            .px(px(8.0))
-            .rounded(px(4.0))
-            .text_size(px(14.0))
-            .text_color(color)
-            .when(danger && enabled, |row| row.group(id))
-            .map(|row| {
-                if enabled {
-                    row.tab_stop(true).cursor_pointer().hover(move |style| {
-                        if danger {
-                            style.bg(palette.danger_soft).text_color(palette.danger)
-                        } else {
-                            style.bg(palette.hover_color)
-                        }
-                    })
-                } else {
-                    row.opacity(0.55)
-                }
-            })
-            .child(
-                svg()
-                    .data(icon)
-                    .size(px(20.0))
-                    .flex_shrink(0.0)
-                    .text_color(palette.text_secondary)
-                    .when(danger && enabled, |icon| {
-                        icon.group_hover(id, move |style| style.text_color(palette.danger))
-                    }),
-            )
-            .child(div().min_w_0().truncate().child(label))
+            .when(enabled, |row| row.tab_stop(true))
     };
     match &popup.menu {
         Menu::Row(id) => {

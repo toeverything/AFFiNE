@@ -21,7 +21,10 @@ use crate::{
     i18n::{self, Locale, WorkbenchStrings},
     split_view::DesktopRoute,
     views_extra::{button, button_with_fill, register_explorer_modal, selection_icon},
-    widgets::single_line_input::SingleLineHost,
+    widgets::{
+        menu_item::{MenuRowStyle, menu_row, menu_surface},
+        single_line_input::SingleLineHost,
+    },
 };
 
 pub(super) const ROOT: &str = "desktop.workbench";
@@ -132,17 +135,7 @@ pub(super) fn render_popup(
 ) -> AnyElement {
     let language = &controls.shell.read(app).state.display_language;
     let t = i18n::workbench(language);
-    let mut menu = div()
-        .id("desktop.explorer.overview.menu")
-        .occlude()
-        .flex()
-        .flex_col()
-        .p(px(4.))
-        .rounded(px(8.))
-        .border_1()
-        .border_color(palette.border)
-        .bg(palette.bg_elevated)
-        .shadow(crate::theme_shadow(theme, "--affine-menu-shadow"));
+    let mut menu = menu_surface("desktop.explorer.overview.menu", theme, palette);
     match &popup.menu {
         Menu::Tag => {
             menu = menu.flex_row().children(COLORS.map(|color| {
@@ -198,50 +191,28 @@ pub(super) fn render_popup(
                          icon: icons::IconDef,
                          icon_color: ui::Hsla,
                          enable: bool,
-                         danger: bool,
                          action: RowAction| {
-                let text_color = if enable {
-                    palette.text_primary
-                } else {
-                    palette.text_muted
-                };
-                let glyph_color = if enable {
-                    icon_color
-                } else {
-                    palette.text_muted
-                };
-                div()
-                    .id(key)
-                    .snapshot(key, Some(ROOT))
-                    .snapshot_text(label)
-                    .flex()
-                    .flex_shrink(0.)
-                    .items_center()
-                    .h(px(28.))
-                    .w_full()
-                    .px(px(8.))
-                    .gap(px(8.))
-                    .rounded(px(4.))
-                    .text_size(px(13.))
-                    .text_color(text_color)
-                    .when(danger && enable, |b| b.group(key))
-                    .when(enable, |b| {
-                        b.tab_stop(true)
-                            .cursor_pointer()
-                            .hover(move |s| {
-                                if danger {
-                                    s.bg(palette.danger_soft).text_color(palette.danger)
-                                } else {
-                                    s.bg(palette.hover_color)
-                                }
-                            })
-                            .on_click(row_action(controls, id, action))
-                    })
-                    .when(!enable, |b| b.opacity(0.55))
-                    .child(glyph(icon, 16., glyph_color).when(danger && enable, |g| {
-                        g.group_hover(key, move |s| s.text_color(palette.danger))
-                    }))
-                    .child(div().min_w_0().truncate().child(label))
+                let mut style = MenuRowStyle::new(28., 8., 4., 8., 13., 16., palette)
+                    .colors(palette.text_primary, icon_color);
+                if !enable {
+                    style = style.colors(palette.text_muted, palette.text_muted);
+                }
+                let danger = matches!(action, RowAction::Delete);
+                menu_row(
+                    key,
+                    key,
+                    label,
+                    icon.svg.as_bytes(),
+                    style,
+                    enable,
+                    danger,
+                    palette,
+                )
+                .snapshot(key, Some(ROOT))
+                .snapshot_text(label)
+                .when(enable, |b| {
+                    b.tab_stop(true).on_click(row_action(controls, id, action))
+                })
             };
             menu = menu
                 .w(px(220.))
@@ -253,7 +224,6 @@ pub(super) fn render_popup(
                         favorite_icon,
                         favorite_color,
                         writable,
-                        false,
                         RowAction::Favorite,
                     ))
                     .when(writable, |menu| {
@@ -285,7 +255,6 @@ pub(super) fn render_popup(
                         icons::OPEN_IN_NEW,
                         palette.text_secondary,
                         true,
-                        false,
                         RowAction::Tab,
                     ))
                     .when(split, |menu| {
@@ -295,7 +264,6 @@ pub(super) fn render_popup(
                             icons::SPLIT_VIEW,
                             palette.text_secondary,
                             true,
-                            false,
                             RowAction::Split,
                         ))
                     })
@@ -306,7 +274,6 @@ pub(super) fn render_popup(
                     icons::DELETE,
                     palette.text_secondary,
                     writable,
-                    true,
                     RowAction::Delete,
                 ));
         }

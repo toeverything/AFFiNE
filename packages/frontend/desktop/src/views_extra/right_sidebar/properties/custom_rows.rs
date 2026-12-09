@@ -9,13 +9,50 @@ use ui::{
 };
 use ui_tokens::icons::{self, IconDef};
 
-use crate::DesktopFlexExt;
+use crate::{
+    DesktopFlexExt,
+    widgets::menu_item::{apply_menu_row_hover, menu_row_icon},
+};
 
 use super::{
     Properties, PropertyFocusStop,
     property_input::{Commit, PropertyInput},
     row_order::{MetadataRow, OrderedRow, RenderedRow},
 };
+
+const DAY_STRS: [&str; 32] = [
+    "", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
+    "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31",
+];
+
+#[derive(Clone, Copy, Hash)]
+pub(super) enum ControlKey<'a> {
+    Dynamic(&'a str),
+    Field(&'a str, &'static str),
+    Day(i32),
+}
+
+impl<'a> From<&'a str> for ControlKey<'a> {
+    fn from(value: &'a str) -> Self {
+        Self::Dynamic(value)
+    }
+}
+
+impl<'a> From<&'a String> for ControlKey<'a> {
+    fn from(value: &'a String) -> Self {
+        Self::Dynamic(value.as_str())
+    }
+}
+
+impl std::fmt::Display for ControlKey<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Dynamic(value) => f.write_str(value),
+            Self::Field(id, suffix) => write!(f, "{id}.{suffix}"),
+            Self::Day(day) => write!(f, "date.{day}"),
+        }
+    }
+}
 
 pub(super) const KINDS: [(&str, &str, IconDef); 4] = [
     ("text", "Text", icons::TEXT),
@@ -100,14 +137,15 @@ impl Properties {
                     "date" => copy.prop_date,
                     _ => copy.prop_text,
                 };
+                let label = info
+                    .name
+                    .as_deref()
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or(type_label);
                 Some(Row {
                     info,
                     value,
-                    label: info
-                        .name
-                        .as_deref()
-                        .filter(|name| !name.is_empty())
-                        .unwrap_or(type_label),
+                    label,
                     kind,
                     icon: *icon,
                 })
@@ -127,15 +165,21 @@ impl Properties {
         (rows, footer, stops)
     }
 
-    fn custom_key(&self, target: &super::PropertyTarget, id: &str) -> ElementId {
-        ElementId::NamedInteger(
-            SharedString::new_static("custom-property"),
-            ui::hash(&(target, self.location.snapshot_prefix(), id)),
-        )
+    fn custom_key<'a>(
+        &self,
+        target: &super::PropertyTarget,
+        key: impl Into<ControlKey<'a>>,
+    ) -> ElementId {
+        let hash = ui::hash(&(target, self.location.snapshot_prefix(), key.into()));
+        ElementId::NamedInteger(SharedString::new_static("custom-property"), hash)
     }
 }
 
 impl Panel<'_> {
+    fn shell_state(&self) -> &crate::DesktopAppState {
+        &self.properties.shell.read(self.app).state
+    }
+
     fn render<'a>(
         &mut self,
         rows: &[OrderedRow<'a>],
@@ -147,8 +191,7 @@ impl Panel<'_> {
             (controls.expanded, controls.menu.clone())
         };
         let menu = menu.filter(|_| writable);
-        let language = &self.properties.shell.read(self.app).state.display_language;
-        let t = crate::i18n::page_header(language);
+        let t = crate::i18n::page_header(&self.shell_state().display_language);
         let ordered = rows
             .iter()
             .copied()
@@ -160,19 +203,18 @@ impl Panel<'_> {
                     }
                     if let Some(value) = self.metadata_value(builtin, writable, t) {
                         let prefix = self.properties.location.snapshot_prefix();
-                        return RenderedRow::Custom(
-                            super::property(
-                                property_type_icon(builtin.kind),
-                                builtin.label,
-                                value,
-                                self.properties.palette,
-                            )
-                            .snapshot(
-                                ui::snap_id!("{prefix}.builtin.{}", builtin.id),
-                                Some(self.properties.location.parent_snapshot()),
-                            )
-                            .into_any_element(),
+                        let parent = self.properties.location.parent_snapshot();
+                        let prop = super::property(
+                            property_type_icon(builtin.kind),
+                            builtin.label,
+                            value,
+                            self.properties.palette,
+                        )
+                        .snapshot(
+                            ui::snap_id!("{prefix}.builtin.{}", builtin.id),
+                            Some(parent),
                         );
+                        return RenderedRow::Custom(prop.into_any_element());
                     }
                     RenderedRow::Metadata(builtin)
                 }
@@ -211,17 +253,12 @@ impl Panel<'_> {
                         close_menu(&controls, window, app);
                     }))
                 }),
-                Menu::Journal(month) => {
-                    let date = self
-                        .properties
-                        .shell
-                        .read(self.app)
-                        .state
-                        .store
-                        .get_doc(&self.properties.doc)
-                        .and_then(|entry| entry.meta.journal_date.clone());
-                    date.map(|date| self.date_menu(&date, self.metadata_commit("journal"), month))
-                }
+                Menu::Journal(month) => self
+                    .shell_state()
+                    .store
+                    .get_doc(&self.properties.doc)
+                    .and_then(|e| e.meta.journal_date.clone())
+                    .map(|date| self.date_menu(&date, self.metadata_commit("journal"), month)),
             };
             if let Some((content, bounds)) = content.zip(anchor.bounds.get()) {
                 let menu_width = self.menu_width();
@@ -246,35 +283,29 @@ impl Panel<'_> {
                 }
                 let controls = self.controls.clone();
                 let anchor_bounds = anchor.bounds.clone();
-                body = body.child(
-                    deferred(
-                        anchored()
-                            .attach(bounds, Anchor::BottomLeft)
-                            .offset(point(px(0.0), px(4.0)))
-                            .child(content.on_mouse_down_out(move |event, window, app| {
-                                if !anchor_bounds
-                                    .get()
-                                    .is_some_and(|bounds| bounds.contains(&event.position))
-                                {
-                                    close_menu(&controls, window, app);
-                                }
-                            })),
-                    )
-                    .priority(2),
-                );
+                let popup = anchored()
+                    .attach(bounds, Anchor::BottomLeft)
+                    .offset(point(px(0.0), px(4.0)))
+                    .child(content.on_mouse_down_out(move |event, window, app| {
+                        if !anchor_bounds
+                            .get()
+                            .is_some_and(|b| b.contains(&event.position))
+                        {
+                            close_menu(&controls, window, app);
+                        }
+                    }));
+                body = body.child(deferred(popup).priority(2));
             }
         }
         let hidden = rows.iter().filter(|row| row.hidden()).count();
         if hidden != 0 {
-            let locale = crate::i18n::Locale::parse(
-                &self.properties.shell.read(self.app).state.display_language,
-            );
+            let locale = crate::i18n::Locale::parse(&self.shell_state().display_language);
             let label = if expanded {
                 crate::i18n::page_header_hide_properties(locale, hidden)
             } else {
                 crate::i18n::page_header_more_properties(locale, hidden)
             };
-            let (button, stop) = self.control("more", &label, Some(icons::ARROW_DOWN_SMALL));
+            let (button, stop) = self.control("more", label, Some(icons::ARROW_DOWN_SMALL));
             let controls = self.controls.clone();
             body = body.child(activate(button, stop, move |_, app| {
                 controls.update(app, |state, cx| {
@@ -299,14 +330,13 @@ impl Panel<'_> {
     fn row(&mut self, row: Row<'_>, writable: bool) -> Div {
         let id = &row.info.id;
         let palette = self.properties.palette;
-        let copy =
-            crate::i18n::page_header(&self.properties.shell.read(self.app).state.display_language);
+        let copy = crate::i18n::page_header(&self.shell_state().display_language);
         let name = if writable {
             // The one-pixel focus border and three pixels of padding place the icon at the
             // cell padding of a read-only name.
             div().child(
                 self.menu_trigger(
-                    &format!("{id}.name"),
+                    ControlKey::Field(id, "name"),
                     row.label,
                     row.icon,
                     Menu::Edit(id.clone()),
@@ -316,6 +346,11 @@ impl Panel<'_> {
                 .px(px(super::CELL_PADDING - 1.0)),
             )
         } else {
+            let label = div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(row.label.to_owned());
             div()
                 .flex()
                 .items_center()
@@ -323,17 +358,11 @@ impl Panel<'_> {
                 .min_h(px(super::ROW_HEIGHT))
                 .p(px(super::CELL_PADDING))
                 .child(icon(row.icon, super::icon_secondary(palette)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(row.label.to_owned()),
-                )
+                .child(label)
         };
         let name = name.text_color(palette.text_muted);
         let mut value = div().flex().items_start().min_w_0();
-        let value_id = format!("{id}.value");
+        let value_id = ControlKey::Field(id, "value");
         if row.kind == "Checkbox" {
             let checked = row.value == "true";
             let glyph = if checked {
@@ -343,7 +372,7 @@ impl Panel<'_> {
             };
             if writable {
                 let save = self.value_commit(id);
-                let (button, stop) = self.control(&value_id, "", Some(glyph));
+                let (button, stop) = self.control(value_id, "", Some(glyph));
                 value = value.child(activate(button, stop, move |_, app| {
                     save((!checked).to_string(), app);
                 }));
@@ -357,7 +386,7 @@ impl Panel<'_> {
                 copy.empty
             };
             let field = self.input(
-                &value_id,
+                value_id,
                 row.value,
                 hint,
                 Some(self.value_commit(id)),
@@ -365,31 +394,26 @@ impl Panel<'_> {
             );
             value = value.child(div().flex_1().min_w_0().child(field));
             if row.kind == "Date" {
-                let today = &self.properties.shell.read(self.app).state.today_date;
+                let today = &self.shell_state().today_date;
                 let month = date_month(row.value)
                     .or_else(|| date_month(today))
                     .unwrap_or_default();
-                value = value.child(
-                    self.menu_trigger(
-                        &format!("{id}.calendar"),
-                        "",
-                        icons::TODAY,
-                        Menu::Date {
-                            id: id.clone(),
-                            month,
-                        },
-                    )
-                    .px(px(2.0)),
-                );
+                let menu = Menu::Date {
+                    id: id.clone(),
+                    month,
+                };
+                let btn =
+                    self.menu_trigger(ControlKey::Field(id, "calendar"), "", icons::TODAY, menu);
+                value = value.child(btn.px(px(2.0)));
             }
         } else {
-            value = value.child(div().flex_1().min_w_0().line_height(px(22.0)).child(
-                if row.value.is_empty() {
-                    copy.empty.to_owned()
-                } else {
-                    row.value.to_owned()
-                },
-            ));
+            let text = if row.value.is_empty() {
+                copy.empty
+            } else {
+                row.value
+            }
+            .to_owned();
+            value = value.child(div().flex_1().min_w_0().line_height(px(22.0)).child(text));
         }
         super::property_row(name, value)
     }
@@ -420,11 +444,7 @@ impl Panel<'_> {
         let year = ordinal.div_euclid(12);
         let month = ordinal.rem_euclid(12) as u32 + 1;
         let first = days_from_civil(year, month, 1);
-        let next = if month == 12 {
-            days_from_civil(year + 1, 1, 1)
-        } else {
-            days_from_civil(year, month + 1, 1)
-        };
+        let next = days_from_civil(year + i32::from(month == 12), (month % 12) + 1, 1);
         let padding = i64::from(weekday_from_days(first));
         let (previous, prev_stop) =
             self.control("date.previous", "", Some(icons::ARROW_LEFT_SMALL));
@@ -449,21 +469,23 @@ impl Panel<'_> {
             .child(activate(previous, prev_stop, step(-1)))
             .child(self.menu_label(&format!("{year:04}-{month:02}")))
             .child(activate(following, next_stop, step(1)));
-        let locale = crate::i18n::Locale::parse(
-            &self.properties.shell.read(self.app).state.display_language,
-        );
-        let mut calendar = self.menu("date").child(header).child(div().flex().children(
-            crate::i18n::property_weekdays(locale).map(|day| {
-                div()
-                    .w(px(30.0))
-                    .flex()
-                    .justify_center()
-                    .text_size(px(11.0))
-                    .truncate()
-                    .text_color(self.properties.palette.text_muted)
-                    .child(day)
-            }),
-        ));
+        let palette = self.properties.palette;
+        let locale = crate::i18n::Locale::parse(&self.shell_state().display_language);
+        let weekdays = crate::i18n::property_weekdays(locale).map(|day| {
+            div()
+                .w(px(30.0))
+                .flex()
+                .justify_center()
+                .text_size(px(11.0))
+                .truncate()
+                .text_color(palette.text_muted)
+                .child(day)
+        });
+        let mut calendar = self
+            .menu("date")
+            .child(header)
+            .child(div().flex().children(weekdays));
+        let selected_date = parse_iso_date(value);
         let choices = padding + next - first;
         for week in (0..choices).step_by(7) {
             let mut strip = div().flex();
@@ -473,18 +495,16 @@ impl Panel<'_> {
                     strip = strip.child(div().w(px(30.0)));
                     continue;
                 }
-                let date = format!("{year:04}-{month:02}-{day:02}");
-                let (button, stop) = self.control(&format!("date.{day}"), &day.to_string(), None);
-                let button = button.px(px(0.0)).w(px(30.0)).justify_center();
-                let button = if date == value {
-                    button.bg(self.properties.palette.accent_soft)
-                } else {
-                    button
-                };
+                let day_label = SharedString::new_static(DAY_STRS[day as usize]);
+                let (button, stop) = self.control(ControlKey::Day(day as i32), day_label, None);
+                let mut button = button.px(px(0.0)).w(px(30.0)).justify_center();
+                if selected_date == Some((year, month, day)) {
+                    button = button.bg(palette.accent_soft);
+                }
                 let controls = self.controls.clone();
                 let save = save.clone();
                 strip = strip.child(activate(button, stop, move |window, app| {
-                    save(date.clone(), app);
+                    save(format!("{year:04}-{month:02}-{day:02}"), app);
                     close_menu(&controls, window, app);
                 }));
             }
@@ -493,10 +513,10 @@ impl Panel<'_> {
         calendar
     }
 
-    pub(super) fn menu_trigger(
+    pub(super) fn menu_trigger<'a>(
         &mut self,
-        id: &str,
-        label: &str,
+        id: impl Into<ControlKey<'a>>,
+        label: impl Into<SharedString>,
         glyph: IconDef,
         menu: Menu,
     ) -> Stateful<Div> {
@@ -505,38 +525,36 @@ impl Panel<'_> {
         let anchor = stop.clone();
         activate(button, stop, move |_, app| {
             controls.update(app, |state, cx| {
-                state.menu = if state
+                let same = state
                     .menu
                     .as_ref()
-                    .is_some_and(|(open, stop)| open == &menu && stop.handle == anchor.handle)
-                {
-                    None
-                } else {
-                    Some((menu.clone(), anchor.clone()))
-                };
+                    .is_some_and(|(open, s)| open == &menu && s.handle == anchor.handle);
+                state.menu = (!same).then(|| (menu.clone(), anchor.clone()));
                 cx.notify();
             });
         })
     }
 
-    pub(super) fn input(
+    pub(super) fn input<'a>(
         &mut self,
-        id: &str,
+        id: impl Into<ControlKey<'a>>,
         text: &str,
         hint: &'static str,
         commit: Option<Commit>,
         multiline: bool,
     ) -> Entity<PropertyInput> {
-        let snapshot = format!("{}.custom.{id}", self.properties.location.snapshot_prefix());
+        let key = id.into();
+        let prefix = self.properties.location.snapshot_prefix();
+        let palette = self.properties.palette;
         let field = self.window.use_keyed_state(
-            self.properties.custom_key(self.target, id),
+            self.properties.custom_key(self.target, key),
             self.app,
             |_, cx| {
                 PropertyInput::new(
                     text.to_owned(),
                     hint,
-                    snapshot,
-                    self.properties.palette,
+                    format!("{prefix}.custom.{key}"),
+                    palette,
                     commit,
                     multiline,
                     cx,
@@ -554,16 +572,11 @@ impl Panel<'_> {
 
     pub(super) fn menu(&self, id: &str) -> Div {
         let palette = self.properties.palette;
+        let prefix = self.properties.location.snapshot_prefix();
         div()
             .w(self.menu_width())
             .occlude()
-            .snapshot(
-                ui::snap_id!(
-                    "{}.custom.menu.{id}",
-                    self.properties.location.snapshot_prefix()
-                ),
-                None,
-            )
+            .snapshot(ui::snap_id!("{prefix}.custom.menu.{id}"), None)
             .flex()
             .flex_col()
             .gap(px(2.0))
@@ -583,63 +596,59 @@ impl Panel<'_> {
             .child(text.to_owned())
     }
 
-    pub(super) fn control(
+    pub(super) fn control<'a>(
         &mut self,
-        id: &str,
-        label: &str,
+        id: impl Into<ControlKey<'a>>,
+        label: impl Into<SharedString>,
         glyph: Option<IconDef>,
     ) -> (Stateful<Div>, PropertyFocusStop) {
-        let (control, focus) = self.control_row(id);
-        let color = super::icon_secondary(self.properties.palette);
-        let control = control
-            .children(glyph.map(|glyph| icon(glyph, color)))
-            .children((!label.is_empty()).then(|| div().truncate().child(label.to_owned())));
-        (control, focus)
+        self.build_control(id.into(), label, glyph, "", false)
     }
 
     pub(super) fn danger_control(
         &mut self,
-        id: &str,
-        label: &str,
+        id: &'static str,
+        label: impl Into<SharedString>,
         glyph: Option<IconDef>,
     ) -> (Stateful<Div>, PropertyFocusStop) {
-        let (control, focus) = self.control_row_with_hover(id, true);
-        let palette = self.properties.palette;
-        let color = super::icon_secondary(palette);
-        let group = SharedString::from(format!("property-danger.{id}"));
-        let control = control
-            .group(group.clone())
-            .children(glyph.map(|glyph| {
-                icon(glyph, color).group_hover(group, move |style| style.text_color(palette.danger))
-            }))
-            .children((!label.is_empty()).then(|| div().truncate().child(label.to_owned())));
-        (control, focus)
+        let group = match id {
+            "delete" => "property-danger.delete",
+            "delete.confirm" => "property-danger.delete.confirm",
+            other => other,
+        };
+        self.build_control(ControlKey::Dynamic(id), label, glyph, group, true)
     }
 
-    pub(super) fn control_row(&mut self, id: &str) -> (Stateful<Div>, PropertyFocusStop) {
-        self.control_row_with_hover(id, false)
-    }
-
-    fn control_row_with_hover(
+    pub(super) fn control_row<'a>(
         &mut self,
-        id: &str,
+        id: impl Into<ControlKey<'a>>,
+    ) -> (Stateful<Div>, PropertyFocusStop) {
+        self.build_control(id.into(), SharedString::new_static(""), None, "", false)
+    }
+
+    fn build_control(
+        &mut self,
+        key: ControlKey<'_>,
+        label: impl Into<SharedString>,
+        glyph: Option<IconDef>,
+        group: &'static str,
         danger: bool,
     ) -> (Stateful<Div>, PropertyFocusStop) {
+        let element_id = self.properties.custom_key(self.target, key);
         let focus = self
             .window
-            .use_keyed_state(
-                self.properties.custom_key(self.target, id),
-                self.app,
-                |_, cx| PropertyFocusStop::new(cx),
-            )
+            .use_keyed_state(element_id.clone(), self.app, |_, cx| {
+                PropertyFocusStop::new(cx)
+            })
             .read(self.app)
             .clone();
         self.stops.push(focus.clone());
         let focused = focus.handle.is_focused(self.window);
         let palette = self.properties.palette;
-        let snapshot = ui::snap_id!("{}.custom.{id}", self.properties.location.snapshot_prefix());
-        let mut control = div()
-            .id(self.properties.custom_key(self.target, id))
+        let prefix = self.properties.location.snapshot_prefix();
+        let snapshot = ui::snap_id!("{prefix}.custom.{key}");
+        let base = div()
+            .id(element_id)
             .flex()
             .flex_shrink(0.0)
             .items_center()
@@ -649,40 +658,58 @@ impl Panel<'_> {
             .text_size(px(13.0))
             .text_color(palette.text_primary)
             .tab_stop(true)
-            .cursor_pointer()
-            .hover(move |style| {
-                if danger {
-                    style.bg(palette.danger_soft).text_color(palette.danger)
-                } else {
-                    style.bg(palette.hover_color)
-                }
-            })
+            .cursor_pointer();
+        let border = if focused {
+            palette.accent
+        } else {
+            ui::transparent_black()
+        };
+        let color = super::icon_secondary(palette);
+        let label: SharedString = label.into();
+        let icon =
+            glyph.map(|g| menu_row_icon(g.svg.as_bytes(), 16.0, color, group, danger, palette));
+        let text = (!label.is_empty()).then(|| div().truncate().child(label));
+        let mut control = apply_menu_row_hover(base, group, true, danger, palette)
             .snapshot(snapshot, None)
             .snapshot_focused(focused)
             .track_focus(&focus.handle)
             .relative()
             .border_1()
-            .border_color(if focused {
-                palette.accent
-            } else {
-                ui::transparent_black()
-            })
+            .border_color(border)
             .gap(px(6.0))
-            .child(focus.measure());
+            .child(focus.measure())
+            .children(icon)
+            .children(text);
         control.style().justify_content = Some(ui::JustifyContent::FlexStart);
         (control, focus)
     }
 }
 
-pub(super) fn date_month(value: &str) -> Option<i32> {
+fn parse_year_month(value: &str) -> Option<(i32, u32, &str)> {
     let (year, rest) = value.split_once('-')?;
-    let (month, _) = rest.split_once('-')?;
-    let year = year.parse::<i32>().ok()?;
-    let month = month.parse::<i32>().ok()?;
-    if !(0..=9999).contains(&year) || !(1..=12).contains(&month) {
+    let (month, day) = rest.split_once('-')?;
+    let (y, m) = (year.parse::<i32>().ok()?, month.parse::<u32>().ok()?);
+    ((0..=9999).contains(&y) && (1..=12).contains(&m)).then_some((y, m, day))
+}
+
+fn parse_iso_date(value: &str) -> Option<(i32, u32, i64)> {
+    let b = value.as_bytes();
+    if b.len() != 10
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b.iter()
+            .enumerate()
+            .any(|(i, c)| i != 4 && i != 7 && !c.is_ascii_digit())
+    {
         return None;
     }
-    Some(year * 12 + month - 1)
+    let (y, m, day) = parse_year_month(value)?;
+    let d = day.parse::<i64>().ok()?;
+    (1..=31).contains(&d).then_some((y, m, d))
+}
+
+pub(super) fn date_month(value: &str) -> Option<i32> {
+    parse_year_month(value).map(|(year, month, _)| year * 12 + month as i32 - 1)
 }
 
 pub(super) fn icon(glyph: IconDef, color: ui::Hsla) -> ui::Svg {

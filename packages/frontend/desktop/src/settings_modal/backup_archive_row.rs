@@ -1,6 +1,6 @@
 use ui::{
     Div, ElementId, Entity, FontWeight, InteractiveElement, ParentElement, Stateful, Styled, div,
-    prelude::FluentBuilder as _, px, svg,
+    px, svg,
 };
 use ui_tokens::{
     ThemeMode,
@@ -24,6 +24,7 @@ use crate::{
     doc_store::ArchivedWorkspace,
     motion::anchored_overlay::{AnchoredOverlay, OverlayPlacement, TriggerBounds},
     sidebar::popover::measure_trigger,
+    widgets::menu_item::{apply_menu_row_hover, menu_row_icon},
     workbench::DesktopShellView,
 };
 
@@ -212,36 +213,33 @@ fn menu_item(
     let stop = focus_stop_named(id.clone(), ui.stops, ui.window, ui.app);
     let danger = action == "delete";
     let group = "backup-archive-action";
-    let item = row(8.0)
-        .id(id)
-        .snapshot(
-            ui::snap_id!("{PREFIX}.item.{index}.{action}"),
-            Some(MODAL_ID),
-        )
-        .snapshot_text(label)
-        .rounded(px(4.0))
-        .p(px(4.0))
-        .cursor_pointer()
-        .group(group)
-        .text_color(palette.text_primary)
-        .hover(move |style| {
-            if danger {
-                style.bg(palette.danger_soft).text_color(palette.danger)
-            } else {
-                style.bg(palette.hover_color)
-            }
-        })
-        .focus_visible(move |style| style.bg(palette.hover_color))
-        .child(
-            svg()
-                .data(icon.svg.as_bytes())
-                .size(px(20.0))
-                .text_color(palette.text_secondary)
-                .when(danger, |icon| {
-                    icon.group_hover(group, move |style| style.text_color(palette.danger))
-                }),
-        )
-        .child(div().flex_1().min_w_0().truncate().child(label));
+    let item = apply_menu_row_hover(
+        row(8.0)
+            .id(id)
+            .snapshot(
+                ui::snap_id!("{PREFIX}.item.{index}.{action}"),
+                Some(MODAL_ID),
+            )
+            .snapshot_text(label)
+            .rounded(px(4.0))
+            .p(px(4.0))
+            .cursor_pointer()
+            .text_color(palette.text_primary),
+        group,
+        true,
+        danger,
+        palette,
+    )
+    .focus_visible(move |style| style.bg(palette.hover_color))
+    .child(menu_row_icon(
+        icon.svg.as_bytes(),
+        20.0,
+        palette.text_secondary,
+        group,
+        danger,
+        palette,
+    ))
+    .child(div().flex_1().min_w_0().truncate().child(label));
     (item, stop)
 }
 

@@ -10,7 +10,7 @@ use std::{cell::Cell, rc::Rc};
 use affine_store::directory::DocMode;
 use ui::{
     AnyElement, Bounds, Context, InteractiveElement, IntoElement, ParentElement, Pixels,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px, svg,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::{
@@ -24,6 +24,7 @@ use super::{
     APP_TABS_HEIGHT, ControlId, DesktopPalette, DesktopShellView, DocTarget, HEADER_HEIGHT,
     SPLIT_BREAKPOINT, backdrop, button, doc_link, glyph, icon_button,
 };
+use crate::widgets::menu_item::{MenuRowStyle, menu_divider, menu_row, menu_surface};
 
 use trash_confirm::{OverlayScroll, TrashConfirm, center_dialog};
 
@@ -449,11 +450,10 @@ pub(in crate::workbench) fn render_header_overlay(
         } else {
             (t.favorite_action, icons::FAVORITE)
         };
-        let is_template = shell.state.store.doc_is_template(&entry.meta.id);
-        let (template_label, template_icon) = if is_template {
-            (hm.remove_from_templates, icons::TEMPLATE)
+        let template_label = if shell.state.store.doc_is_template(&entry.meta.id) {
+            hm.remove_from_templates
         } else {
-            (hm.save_as_template, icons::TEMPLATE)
+            hm.save_as_template
         };
         let can_toggle_lock = shell.can_edit_doc(&entry.meta.id);
         let pane_locked = shell.is_pane_locked(target.pane, target.tab, &entry.meta.id);
@@ -462,26 +462,36 @@ pub(in crate::workbench) fn render_header_overlay(
         } else {
             (hm.lock_page, icons::LOCK)
         };
+        let has_history = shell.active_cloud_workspace().is_some() && shell.collab.has_history_port;
+        let export_label = crate::i18n::export_menu(&shell.state.display_language).export;
         use MenuAction::*;
         let row = |action, id, label, icon| Some((action, id, label, icon));
+        let opt = |cond: bool, action, id, label, icon| cond.then_some((action, id, label, icon));
         let default_mode = SwitchMode(mode, view_mode);
         let groups: &[&[_]] = &[
-            &[show_share.then_some((Share, "share", t.share, icons::SHARE))],
+            &[opt(show_share, Share, "share", t.share, icons::SHARE)],
             &[
-                (!is_journal).then_some((Rename, "rename", t.rename, icons::EDIT)),
+                opt(!is_journal, Rename, "rename", t.rename, icons::EDIT),
                 row(default_mode, "switch_mode", default_label, default_icon),
                 row(Favorite, "favorite", favorite_label, favorite_icon),
-                can_toggle_lock.then_some((ToggleLock, "lock_page", lock_label, lock_icon)),
-                row(ToggleTemplate, "template", template_label, template_icon),
+                opt(
+                    can_toggle_lock,
+                    ToggleLock,
+                    "lock_page",
+                    lock_label,
+                    lock_icon,
+                ),
+                row(ToggleTemplate, "template", template_label, icons::TEMPLATE),
             ],
             &[
                 row(NewTab, "new_tab", t.open_in_new_tab, icons::OPEN_IN_NEW),
-                (width >= SPLIT_BREAKPOINT).then_some((
+                opt(
+                    width >= SPLIT_BREAKPOINT,
                     Split,
                     "split",
                     t.open_in_split_view,
                     icons::SPLIT_VIEW,
-                )),
+                ),
             ],
             &[
                 row(Info, "doc_info", t.view_info, icons::INFORMATION),
@@ -490,18 +500,18 @@ pub(in crate::workbench) fn render_header_overlay(
                 } else {
                     row(Frames, "frames", hm.view_all_frames, icons::FRAME)
                 },
-                (shell.active_cloud_workspace().is_some() && shell.collab.has_history_port)
-                    .then_some((History, "history", hm.history, icons::HISTORY)),
+                opt(has_history, History, "history", hm.history, icons::HISTORY),
             ],
             &[
-                (!is_journal).then_some((Duplicate, "duplicate", t.duplicate, icons::DUPLICATE)),
-                row(Import, "import", t.import, icons::IMPORT),
-                row(
-                    Export,
-                    "export",
-                    crate::i18n::export_menu(&shell.state.display_language).export,
-                    icons::ARROW_UP_BIG_TOP,
+                opt(
+                    !is_journal,
+                    Duplicate,
+                    "duplicate",
+                    t.duplicate,
+                    icons::DUPLICATE,
                 ),
+                row(Import, "import", t.import, icons::IMPORT),
+                row(Export, "export", export_label, icons::ARROW_UP_BIG_TOP),
             ],
             &[row(Trash, "trash", t.move_to_trash, icons::DELETE)],
         ];
@@ -518,8 +528,7 @@ pub(in crate::workbench) fn render_header_overlay(
                 .sum::<f32>();
         let top = top.min((height - menu_height - 8.0).max(8.0));
         let left = (right - menu_width).clamp(8.0, (width - menu_width - 8.0).max(8.0));
-        let mut menu = div()
-            .id("desktop.header.menu")
+        let mut menu = menu_surface("desktop.header.menu", shell.state.theme, palette)
             .snapshot(
                 ui::snap_id!("desktop.header.menu"),
                 Some("desktop.shell.root"),
@@ -528,30 +537,12 @@ pub(in crate::workbench) fn render_header_overlay(
             .absolute()
             .left(px(left))
             .top(px(top))
-            .w(px(menu_width))
-            .flex()
-            .flex_col()
-            .p(px(4.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(palette.border)
-            .bg(palette.bg_elevated)
-            .shadow(crate::theme_shadow(
-                shell.state.theme,
-                "--affine-menu-shadow",
-            ))
-            .occlude();
+            .w(px(menu_width));
         menu.style().max_size.height = Some(px((height - top - 8.0).max(0.0)).into());
         let mut rows = div().flex().flex_col();
         for (index, group) in groups.enumerate() {
             if index != 0 {
-                rows = rows.child(
-                    div()
-                        .h(px(1.0))
-                        .my(px(4.0))
-                        .flex_shrink(0.0)
-                        .bg(palette.border),
-                );
+                rows = rows.child(menu_divider(palette));
             }
             for &(action, id, label, icon) in group.iter().flatten() {
                 let disabled = (locked && action.edits_doc())
@@ -571,63 +562,31 @@ pub(in crate::workbench) fn render_header_overlay(
                 let on_click = cx.listener(move |shell, _, window, cx| {
                     run_menu_action(action, &target, shell, palette, window, cx);
                 });
-                let group = "header-menu-danger";
-                let base = if danger {
-                    let el = div()
-                        .id(id)
-                        .snapshot(
-                            ui::snap_id!("desktop.header.menu.{id}"),
-                            Some("desktop.workbench.topbar"),
-                        )
-                        .flex_shrink(0.0)
-                        .rounded(px(6.0))
-                        .flex()
-                        .items_center()
-                        .justify_center();
-                    if disabled {
-                        el.opacity(0.3).cursor(ui::CursorStyle::Arrow)
-                    } else {
-                        el.group(group)
-                            .tab_index(0)
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(palette.danger_soft).text_color(palette.danger))
-                            .focus_visible(move |s| s.bg(palette.bg_active))
-                            .on_click(on_click)
-                    }
-                } else {
-                    button(
-                        ControlId::new(id, ui::snap_id!("desktop.header.menu.{id}")),
-                        disabled,
-                        palette,
-                        on_click,
-                    )
-                };
-                let mut row = base
-                    .h(px(row_height))
-                    .snapshot_text(label)
-                    .px(px(8.0))
-                    .text_size(px(14.0))
-                    .text_color(palette.text_primary)
-                    .child(
-                        div()
-                            .flex()
-                            .w_full()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                svg()
-                                    .data(icon.svg.as_bytes())
-                                    .w(px(18.0))
-                                    .h(px(18.0))
-                                    .text_color(icon_color)
-                                    .when(danger && !disabled, |icon| {
-                                        icon.group_hover(group, move |s| {
-                                            s.text_color(palette.danger)
-                                        })
-                                    }),
-                            )
-                            .child(label),
-                    );
+                let style = MenuRowStyle::new(row_height, 8.0, 6.0, 8.0, 14.0, 18.0, palette)
+                    .colors(palette.text_primary, icon_color)
+                    .normal_hover(palette.bg_hover)
+                    .disabled_opacity(0.3);
+                let mut row = menu_row(
+                    id,
+                    "header-menu-danger",
+                    label,
+                    icon.svg.as_bytes(),
+                    style,
+                    !disabled,
+                    danger,
+                    palette,
+                )
+                .snapshot(
+                    ui::snap_id!("desktop.header.menu.{id}"),
+                    Some("desktop.workbench.topbar"),
+                )
+                .snapshot_text(label)
+                .when(disabled, |el| el.cursor(ui::CursorStyle::Arrow))
+                .when(!disabled, |el| {
+                    el.tab_index(0)
+                        .focus_visible(move |s| s.bg(palette.bg_active))
+                        .on_click(on_click)
+                });
                 row.interactivity()
                     .on_hover(cx.listener(|shell, hovered, _, cx| {
                         if *hovered

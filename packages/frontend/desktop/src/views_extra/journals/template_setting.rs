@@ -16,6 +16,7 @@ use crate::{
         popover::{measure_trigger, menu_popover},
         template_menu::template_doc_icon,
     },
+    widgets::menu_item::{apply_menu_row_hover, menu_divider, menu_row_icon},
     workbench::DesktopShellView,
 };
 
@@ -249,12 +250,10 @@ pub(super) fn render_journal_template_setting(
             let shell = shell.downgrade();
             let menu_state = menu_state.clone();
             let delete_label = crate::i18n::workbench(&view.state.display_language).delete;
-            menu = menu
-                .child(div().w_full().h(px(1.0)).my(px(4.0)).bg(palette.border))
-                .child(
+            menu = menu.child(menu_divider(palette).w_full()).child(
+                apply_menu_row_hover(
                     div()
                         .id("desktop.inspector.journal.template.delete")
-                        .group("journal-template-delete")
                         .snapshot(
                             ui::snap_id!("desktop.inspector.journal.template.delete"),
                             Some("desktop.inspector"),
@@ -269,37 +268,39 @@ pub(super) fn render_journal_template_setting(
                         .rounded(px(6.0))
                         .cursor_pointer()
                         .text_size(px(13.0))
-                        .text_color(palette.text_primary)
-                        .hover(move |s| s.bg(palette.danger_soft).text_color(palette.danger))
-                        .child(
-                            svg()
-                                .data(icons::DELETE.svg.as_bytes())
-                                .size(px(16.0))
-                                .flex_shrink(0.0)
-                                .text_color(palette.text_secondary)
-                                .group_hover("journal-template-delete", move |s| {
-                                    s.text_color(palette.danger)
-                                }),
-                        )
-                        .child(delete_label)
-                        .on_click(move |_, _, app| {
-                            let _ = shell.update(app, |shell, cx| {
-                                if shell.is_workspace_readonly() {
-                                    return;
-                                }
-                                let mut next = shell.state.store.template_settings();
-                                next.journal_template_id = None;
-                                if shell.state.store.set_template_settings(next) {
-                                    shell.flush_persistence();
-                                }
-                                cx.notify();
-                            });
-                            menu_state.update(app, |state, cx| {
-                                state.open = false;
-                                cx.notify();
-                            });
-                        }),
-                );
+                        .text_color(palette.text_primary),
+                    "journal-template-delete",
+                    true,
+                    true,
+                    palette,
+                )
+                .child(menu_row_icon(
+                    icons::DELETE.svg.as_bytes(),
+                    16.0,
+                    palette.text_secondary,
+                    "journal-template-delete",
+                    true,
+                    palette,
+                ))
+                .child(delete_label)
+                .on_click(move |_, _, app| {
+                    let _ = shell.update(app, |shell, cx| {
+                        if shell.is_workspace_readonly() {
+                            return;
+                        }
+                        let mut next = shell.state.store.template_settings();
+                        next.journal_template_id = None;
+                        if shell.state.store.set_template_settings(next) {
+                            shell.flush_persistence();
+                        }
+                        cx.notify();
+                    });
+                    menu_state.update(app, |state, cx| {
+                        state.open = false;
+                        cx.notify();
+                    });
+                }),
+            );
         }
         root = root.child(menu_popover(
             bounds,

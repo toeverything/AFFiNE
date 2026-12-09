@@ -1,3 +1,4 @@
+pub(crate) mod menu_item;
 pub(crate) mod single_line_input;
 
 macro_rules! single_line_ime {
