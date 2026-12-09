@@ -32,7 +32,6 @@ use core_text::{
 use font_kit::{
     font::Font as FontKitFont,
     handle::Handle,
-    hinting::HintingOptions,
     metrics::Metrics,
     properties::{Style as FontkitStyle, Weight as FontkitWeight},
     source::SystemSource,
@@ -476,16 +475,38 @@ impl AppleTextSystemState {
     }
 
     fn raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
+        // CoreText gives the deleted glyph 0xFFFF to bidi controls. Spaces and
+        // zero-width glyphs have an empty box, but an emoji font can give a
+        // fractional origin that rounds out to a 1x1 box. These glyphs have no ink.
+        if params.glyph_id.0 >= u32::from(u16::MAX) {
+            return Ok(Bounds::default());
+        }
         let font = &self.fonts[params.font_id.0];
+        let typographic = font.typographic_bounds(params.glyph_id.0)?;
+        if typographic.width() <= 0.0 || typographic.height() <= 0.0 {
+            return Ok(Bounds::default());
+        }
+        let point_size: f32 = params.font_size.into();
+        let units_per_em = font.native_font().units_per_em() as f32;
+        if !point_size.is_finite()
+            || point_size <= 0.0
+            || !params.scale_factor.is_finite()
+            || params.scale_factor <= 0.0
+            || units_per_em <= 0.0
+        {
+            return Ok(Bounds::default());
+        }
+        // Scale to device pixels with the origin at the top left.
+        let scaled = typographic * (point_size / units_per_em);
+        let flipped = RectF::new(
+            Vector2F::new(scaled.origin_x(), -scaled.origin_y() - scaled.height()),
+            scaled.size(),
+        );
         let scale = Transform2F::from_scale(params.scale_factor);
-        let bounds: Bounds<DevicePixels> = bounds_from_rect_i(font.raster_bounds(
-            params.glyph_id.0,
-            params.font_size.into(),
-            scale,
-            HintingOptions::None,
-            font_kit::canvas::RasterizationOptions::GrayscaleAa,
-        )?);
-
+        let bounds = bounds_from_rect_i((scale * flipped).round_out().to_i32());
+        if bounds.is_empty() {
+            return Ok(Bounds::default());
+        }
         // Expand the bounds by 1 pixel on each side to give CG room for anti-aliasing.
         Ok(bounds.dilate(DevicePixels(1)))
     }

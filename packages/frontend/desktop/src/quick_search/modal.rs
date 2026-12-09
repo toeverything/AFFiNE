@@ -1848,19 +1848,15 @@ mod tests {
         scene
             .monochrome_sprites
             .iter()
-            .map(|sprite| (sprite.order, sprite.bounds, sprite.tile.bounds.size))
+            .map(|sprite| (sprite.order, sprite.bounds))
             .chain(
                 scene
                     .subpixel_sprites
                     .iter()
-                    .map(|sprite| (sprite.order, sprite.bounds, sprite.tile.bounds.size)),
+                    .map(|sprite| (sprite.order, sprite.bounds)),
             )
-            .filter(move |(order, _, size)| {
-                // CoreText can allocate empty tiles for spaces and bidi controls.
-                // Antialiasing and subpixel padding alone fit in a 3×3 device-pixel tile.
-                *order > background_order && (size.width > 3.into() || size.height > 3.into())
-            })
-            .map(|(_, bounds, _)| bounds.center())
+            .filter(move |(order, _)| *order > background_order)
+            .map(|(_, bounds)| bounds.center())
     }
 
     #[test]
