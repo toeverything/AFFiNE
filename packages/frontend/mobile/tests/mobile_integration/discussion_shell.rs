@@ -78,6 +78,7 @@ struct Server {
     lists: usize,
     changes: usize,
     inbox_pages: VecDeque<Vec<Notification>>,
+    inbox_responses: VecDeque<Result<Page<Notification>, RemoteError>>,
     inbox_reads: usize,
     /// Holds the next inbox page, and so the host, until the test opens it.
     inbox_gate: Option<Gate>,
@@ -258,7 +259,14 @@ impl NotificationsPort for Ports {
     ) -> RemoteFuture<'a, Page<Notification>> {
         let mut server = self.server();
         server.calls.push("inbox".into());
-        let items = if server.inbox_pages.len() > 1 {
+        let response = if !server.inbox_responses.is_empty() {
+            Some(server.inbox_responses.pop_front().unwrap())
+        } else {
+            None
+        };
+        let items = if response.is_some() {
+            Vec::new()
+        } else if server.inbox_pages.len() > 1 {
             server.inbox_pages.pop_front().unwrap_or_default()
         } else {
             server.inbox_pages.front().cloned().unwrap_or_default()
@@ -266,7 +274,7 @@ impl NotificationsPort for Ports {
         let gate = server.inbox_gate.take().unwrap_or_else(open_gate);
         Box::pin(async move {
             gate.await;
-            Ok(page(items, "inbox"))
+            response.unwrap_or_else(|| Ok(page(items, "inbox")))
         })
     }
 
@@ -785,6 +793,12 @@ fn notifications_sheet_lists_only_unread_and_deletes_via_menu_and_row() {
     assert!(shell.has_node("mobile.sheet.notifications.entry.2"));
     assert!(shell.has_node("mobile.sheet.notifications.more"));
     assert!(!shell.has_node("mobile.sheet.notifications.read_all"));
+    let more_bounds =
+        shell.read(|v| v.published_a11y_tree().nodes["mobile.sheet.notifications.more"].bounds);
+    assert!(
+        more_bounds.width >= 36.0 && more_bounds.height >= 36.0,
+        "notifications more button hit target too small: {more_bounds:?}"
+    );
 
     // Per-row delete marks `n-u1` as read and removes it from the list.
     shell.activate("mobile.sheet.notifications.read.1");
@@ -998,6 +1012,20 @@ fn signed_in_unavailable_notifications_never_fall_back_to_empty_inbox_state() {
     assert!(unavailable.read(|v| {
         v.state.discussion.inbox.scope().is_some() && !v.state.discussion.inbox.available()
     }));
+    assert_eq!(
+        unavailable.read(|v| {
+            v.published_a11y_tree()
+                .node("mobile.sheet.notifications.status")
+                .map(|n| n.name.clone())
+        }),
+        Some(
+            MobileLocale::En
+                .strings()
+                .discussion
+                .notifications_unavailable
+                .to_owned()
+        )
+    );
 
     ports.server().inbox_pages = VecDeque::from([vec![]]);
     let loaded_empty = Shell::new(cloud_state(), Host { ports, inbox: true });
@@ -1010,4 +1038,101 @@ fn signed_in_unavailable_notifications_never_fall_back_to_empty_inbox_state() {
         MobileLocale::En.strings().discussion.notifications_empty,
         "No new notifications"
     );
+    assert_eq!(
+        loaded_empty.read(|v| {
+            v.published_a11y_tree()
+                .node("mobile.sheet.notifications.status")
+                .map(|n| n.name.clone())
+        }),
+        Some(
+            MobileLocale::En
+                .strings()
+                .discussion
+                .notifications_empty
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn notifications_initial_fetch_failure_exposes_a11y_error_and_retry_without_loading_status() {
+    let ports = Ports::default();
+    ports.server().inbox_responses = VecDeque::from([
+        // Call 1: initial background sync during `Shell::new`.
+        Err(RemoteError::Protocol("connection lost".into())),
+        // Call 2: user refresh when `open_notifications_action` opens the sheet.
+        Err(RemoteError::Protocol("connection lost".into())),
+        // Call 3: retry via activating `mobile.sheet.notifications.load_more`.
+        Ok(page(vec![notification("n-recovered", false)], "inbox")),
+    ]);
+    let shell = Shell::new(cloud_state(), Host { ports, inbox: true });
+    shell.activate("mobile.home.notifications_btn");
+
+    assert!(shell.read(|v| {
+        let inbox = &v.state.discussion.inbox;
+        !inbox.loaded && !inbox.busy && inbox.message.is_some()
+    }));
+    shell.read(|v| {
+        let tree = v.published_a11y_tree();
+        let message = tree
+            .node("mobile.sheet.notifications.message")
+            .expect("error banner published in a11y tree");
+        assert!(!message.name.is_empty());
+        assert!(
+            tree.node("mobile.sheet.notifications.status").is_none(),
+            "failed first fetch must not emit reader_loading or empty status"
+        );
+        let retry = tree
+            .node("mobile.sheet.notifications.load_more")
+            .expect("retry button published in a11y tree");
+        assert!(!retry.state.disabled);
+    });
+
+    shell.activate("mobile.sheet.notifications.load_more");
+    assert!(shell.read(|v| v.state.discussion.inbox.loaded));
+    assert!(shell.has_node("mobile.sheet.notifications.entry.0"));
+    assert!(!shell.has_node("mobile.sheet.notifications.message"));
+    assert!(!shell.has_node("mobile.sheet.notifications.status"));
+}
+
+#[test]
+fn notifications_read_only_first_page_with_more_keeps_load_more_until_last_page() {
+    let ports = Ports::default();
+    let page1 = || Page {
+        items: vec![notification("n-read-1", true)],
+        start_cursor: Some("inbox-1".into()),
+        end_cursor: Some("cursor-2".into()),
+        has_next_page: true,
+        total_count: 2,
+    };
+    ports.server().inbox_responses = VecDeque::from([
+        // Call 1 (initial sync) and Call 2 (sheet open refresh) both return page 1.
+        Ok(page1()),
+        Ok(page1()),
+        // Call 3 (`load_more` pagination) returns page 2 with an unread notification.
+        Ok(Page {
+            items: vec![notification("n-unread-2", false)],
+            start_cursor: Some("cursor-2".into()),
+            end_cursor: None,
+            has_next_page: false,
+            total_count: 2,
+        }),
+    ]);
+    let shell = Shell::new(cloud_state(), Host { ports, inbox: true });
+    shell.activate("mobile.home.notifications_btn");
+
+    assert!(shell.read(|v| {
+        let inbox = &v.state.discussion.inbox;
+        inbox.loaded && inbox.has_more() && inbox.unread() == 0
+    }));
+    assert!(
+        !shell.has_node("mobile.sheet.notifications.status"),
+        "page 1 with has_more() must not declare No new notifications"
+    );
+    assert!(shell.has_node("mobile.sheet.notifications.load_more"));
+
+    shell.activate("mobile.sheet.notifications.load_more");
+    assert!(shell.has_node("mobile.sheet.notifications.entry.1"));
+    assert!(!shell.has_node("mobile.sheet.notifications.load_more"));
+    assert!(!shell.has_node("mobile.sheet.notifications.status"));
 }

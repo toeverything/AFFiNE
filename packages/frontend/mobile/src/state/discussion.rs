@@ -19,6 +19,7 @@ use super::{
     CollabMessage, DocMode, MobileAppState, MobileRoute, MobileSheet, TextFieldState,
     workspace_account_scope,
 };
+use crate::strings::MobileStrings;
 
 /// Comment threads that one request lists.
 pub const COMMENT_PAGE_SIZE: u32 = 20;
@@ -176,6 +177,25 @@ pub struct NotificationJump {
     pub route: MobileRoute,
 }
 
+/// Status notice shown in both the visual sheet and the a11y tree when no unread notification
+/// rows are currently displayed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NotificationEmptyStatus {
+    Unavailable,
+    Loading,
+    Empty,
+}
+
+impl NotificationEmptyStatus {
+    pub const fn label(self, strings: &MobileStrings) -> &'static str {
+        match self {
+            Self::Unavailable => strings.discussion.notifications_unavailable,
+            Self::Loading => strings.collab.reader_loading,
+            Self::Empty => strings.discussion.notifications_empty,
+        }
+    }
+}
+
 /// The notification inbox of the signed-in cloud account.
 #[derive(Default)]
 pub struct NotificationInbox {
@@ -210,6 +230,29 @@ impl NotificationInbox {
 
     pub fn has_more(&self) -> bool {
         self.loaded && self.session.list_query(NOTIFICATION_PAGE_SIZE).is_some()
+    }
+
+    /// Whether the notifications sheet has another page or a retryable failed first load.
+    pub fn shows_load_more(&self) -> bool {
+        self.available() && (self.has_more() || (!self.loaded && self.message.is_some()))
+    }
+
+    /// Empty/loading/unavailable status when no unread rows are currently shown.
+    ///
+    /// Suppressed while an initial failure banner is shown with `load_more` retry, and before the
+    /// final page when earlier pages contain only read notifications and `has_more()` is true.
+    pub fn empty_status(&self) -> Option<NotificationEmptyStatus> {
+        if !self.available() {
+            return Some(NotificationEmptyStatus::Unavailable);
+        }
+        if self.unread() > 0 {
+            return None;
+        }
+        if !self.loaded {
+            return (self.busy || self.message.is_none())
+                .then_some(NotificationEmptyStatus::Loading);
+        }
+        (!self.has_more()).then_some(NotificationEmptyStatus::Empty)
     }
 
     pub fn unread(&self) -> usize {

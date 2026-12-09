@@ -1105,6 +1105,12 @@ fn share_sheet_publishes_switches_mode_and_revokes_only_in_cloud_workspaces() {
     let shell = Shell::new(state, Some(&ports));
     shell.tap("mobile.sheet.doc_action.share");
     assert_eq!(shell.read(|v| v.state.active_sheet), MobileSheet::Share);
+    let trigger_bounds =
+        shell.read(|v| v.published_a11y_tree().nodes["mobile.sheet.share.access_trigger"].bounds);
+    assert!(
+        trigger_bounds.width >= 36.0 && trigger_bounds.height >= 36.0,
+        "share access trigger hit target too small: {trigger_bounds:?}"
+    );
     shell.tap("mobile.sheet.share.copy_link");
     shell.tap("mobile.sheet.share.access_trigger");
     shell.tap("mobile.sheet.share.access.read_only");

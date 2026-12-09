@@ -252,86 +252,108 @@ pub(super) fn insert_search_a11y_nodes(
     let hits = state.search_route_hits();
     let trimmed = state.search_query.trim().to_string();
     let query_lower = trimmed.to_lowercase();
-    let mut y = safe_top + 72.0;
+    let mut y = safe_top + 74.0 - state.search_scroll_y;
 
-    for hit in hits.iter() {
-        let hit_id = format!("mobile.search.hit.{}", hit.doc_id);
-        nodes.insert(
-            hit_id.clone(),
-            AccessibilityNode {
-                id: hit_id.clone(),
-                role: AccessibilityRole::Button,
-                name: hit.title.clone(),
-                value: None,
-                state: AccessibilityState::default(),
-                focused: false,
-                bounds: AccessibilityBounds {
-                    x: content_left + 16.0,
-                    y,
-                    width: (content_w - 32.0).max(44.0),
-                    height: 64.0,
+    if !hits.is_empty() {
+        y += 26.0;
+        for hit in hits.iter() {
+            let row_h = if hit.matched_tags.is_empty() {
+                64.0
+            } else {
+                88.0
+            };
+            let hit_id = format!("mobile.search.hit.{}", hit.doc_id);
+            nodes.insert(
+                hit_id.clone(),
+                AccessibilityNode {
+                    id: hit_id.clone(),
+                    role: AccessibilityRole::Button,
+                    name: hit.title.clone(),
+                    value: None,
+                    state: AccessibilityState::default(),
+                    focused: false,
+                    bounds: AccessibilityBounds {
+                        x: content_left + 16.0,
+                        y,
+                        width: (content_w - 32.0).max(44.0),
+                        height: row_h,
+                    },
+                    children: Vec::new(),
                 },
-                children: Vec::new(),
-            },
-        );
-        main_children.push(hit_id);
-        y += 68.0;
+            );
+            main_children.push(hit_id);
+            y += row_h;
+        }
+        y += 14.0;
     }
-    for row in state.search_block_rows(strings.untitled_doc) {
-        nodes.insert(
-            row.id.clone(),
-            AccessibilityNode {
-                id: row.id.clone(),
-                role: AccessibilityRole::Button,
-                name: format!("{}: {}", row.title, row.text),
-                value: None,
-                state: AccessibilityState::default(),
-                focused: false,
-                bounds: AccessibilityBounds {
-                    x: content_left + 16.0,
-                    y,
-                    width: (content_w - 32.0).max(44.0),
-                    height: 64.0,
+
+    let block_rows = state.search_block_rows(strings.untitled_doc);
+    if !block_rows.is_empty() {
+        y += 26.0;
+        for row in block_rows {
+            nodes.insert(
+                row.id.clone(),
+                AccessibilityNode {
+                    id: row.id.clone(),
+                    role: AccessibilityRole::Button,
+                    name: format!("{}: {}", row.title, row.text),
+                    value: None,
+                    state: AccessibilityState::default(),
+                    focused: false,
+                    bounds: AccessibilityBounds {
+                        x: content_left + 16.0,
+                        y,
+                        width: (content_w - 32.0).max(44.0),
+                        height: 64.0,
+                    },
+                    children: Vec::new(),
                 },
-                children: Vec::new(),
-            },
-        );
-        main_children.push(row.id);
-        y += 64.0;
+            );
+            main_children.push(row.id);
+            y += 64.0;
+        }
+        y += 14.0;
     }
 
     let (matched_collections, matched_tags) =
         crate::views::search_nav_matches(state.active_workspace(), &trimmed);
-    let nav_rows = matched_collections
-        .into_iter()
-        .map(|(id, name)| (format!("mobile.search.collection.{id}"), name.to_owned()))
-        .chain(
-            matched_tags
-                .into_iter()
-                .map(|(id, name)| (format!("mobile.search.tag.{id}"), name.to_owned())),
-        )
-        .collect::<Vec<_>>();
-    for (row_id, name) in nav_rows {
-        nodes.insert(
-            row_id.clone(),
-            AccessibilityNode {
-                id: row_id.clone(),
-                role: AccessibilityRole::Button,
-                name,
-                value: None,
-                state: AccessibilityState::default(),
-                focused: false,
-                bounds: AccessibilityBounds {
-                    x: content_left + 16.0,
-                    y,
-                    width: (content_w - 32.0).max(44.0),
-                    height: 44.0,
+    for group in [
+        matched_collections
+            .into_iter()
+            .map(|(id, name)| (format!("mobile.search.collection.{id}"), name.to_owned()))
+            .collect::<Vec<_>>(),
+        matched_tags
+            .into_iter()
+            .map(|(id, name)| (format!("mobile.search.tag.{id}"), name.to_owned()))
+            .collect::<Vec<_>>(),
+    ] {
+        if group.is_empty() {
+            continue;
+        }
+        y += 26.0;
+        for (row_id, name) in group {
+            nodes.insert(
+                row_id.clone(),
+                AccessibilityNode {
+                    id: row_id.clone(),
+                    role: AccessibilityRole::Button,
+                    name,
+                    value: None,
+                    state: AccessibilityState::default(),
+                    focused: false,
+                    bounds: AccessibilityBounds {
+                        x: content_left + 16.0,
+                        y,
+                        width: (content_w - 32.0).max(44.0),
+                        height: 44.0,
+                    },
+                    children: Vec::new(),
                 },
-                children: Vec::new(),
-            },
-        );
-        main_children.push(row_id);
-        y += 48.0;
+            );
+            main_children.push(row_id);
+            y += 44.0;
+        }
+        y += 14.0;
     }
 
     if !query_lower.is_empty() {

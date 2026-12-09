@@ -58,7 +58,7 @@ pub use derived::WorkStats;
 pub(crate) use derived::cached;
 pub use discussion::{
     COMMENT_PAGE_SIZE, CommentComposer, CommentFilter, CommentRef, CommentsPanel, DiscussionState,
-    NOTIFICATION_PAGE_SIZE, NotificationInbox, NotificationJump,
+    NOTIFICATION_PAGE_SIZE, NotificationEmptyStatus, NotificationInbox, NotificationJump,
 };
 use home::HomeState;
 pub(crate) use home::{NEW_PAGE_ID, TAB_BAR_HEIGHT, home_copy};

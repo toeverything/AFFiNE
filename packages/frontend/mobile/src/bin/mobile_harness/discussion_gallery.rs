@@ -2,10 +2,13 @@
 //! collab-gallery`): Home with the unread badge of the bell, the `Notifications` sheet, and the
 //! `Comments` sheet with a reply in the field and the confirmation of a delete.
 
-use affine_client::remote::{
-    Comment, CommentAuthor, CommentDocMode, CommentDraftTarget, CommentEntry, Notification,
-    NotificationDocMode, NotificationKind, NotificationLevel, NotificationTarget, Page, Reply,
-    comment_body,
+use affine_client::{
+    DirectKind, Origin,
+    remote::{
+        Comment, CommentAuthor, CommentDocMode, CommentDraftTarget, CommentEntry, Notification,
+        NotificationDocMode, NotificationKind, NotificationLevel, NotificationTarget, Page, Reply,
+        comment_body,
+    },
 };
 use affine_mobile::{
     MobileShellView,
@@ -296,7 +299,36 @@ fn doc_actions_sheet(view: &mut MobileShellView, _: &mut Context<MobileShellView
     Ok(())
 }
 
-pub(super) const SHOTS: [(&str, ViewSetup); 10] = [
+fn search_grouped_results(
+    view: &mut MobileShellView,
+    _: &mut Context<MobileShellView>,
+) -> Result<()> {
+    {
+        let ws = view.state.active_workspace_mut();
+        if let Some(doc) = ws.doc_mut("doc-sync") {
+            doc.primary_mode = DocMode::Edgeless;
+        }
+        ws.tags.push(("design".into(), "Sync Design".into()));
+        ws.tag_colors
+            .insert("design".into(), "var(--affine-palette-line-green)".into());
+        ws.tags.push(("mobile".into(), "Sync Mobile".into()));
+        ws.tag_colors
+            .insert("mobile".into(), "var(--affine-palette-line-purple)".into());
+    }
+    for id in ["doc-journal", "doc-sync", "doc-arch"] {
+        view.state.open_doc(id, Origin::Direct(DirectKind::Home));
+    }
+    view.state.switch_tab(MobileTab::Search, 0.0);
+    view.state.search_query.clear();
+    Ok(())
+}
+
+fn journals_tab(view: &mut MobileShellView, _: &mut Context<MobileShellView>) -> Result<()> {
+    view.state.switch_tab(MobileTab::Journals, 0.0);
+    Ok(())
+}
+
+pub(super) const SHOTS: [(&str, ViewSetup); 12] = [
     ("home-notification-badge", home_badge),
     ("home-navigation-tree", home_navigation_tree),
     ("settings-general-top", settings_general_top),
@@ -307,4 +339,6 @@ pub(super) const SHOTS: [(&str, ViewSetup); 10] = [
     ("notifications-unavailable", notifications_unavailable),
     ("notifications-empty", notifications_empty),
     ("comments-sheet-reply-delete", comments_sheet),
+    ("search-grouped-results", search_grouped_results),
+    ("journals-tab", journals_tab),
 ];

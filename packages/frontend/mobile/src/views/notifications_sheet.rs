@@ -10,7 +10,7 @@ use crate::state::MobileAppState;
 use crate::strings::MobileStrings;
 
 use super::{
-    A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView,
+    A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe,
     collab_widgets::{ButtonKind, button, card, column, message_line, note, tappable},
     format_utc_ms, row_dir,
 };
@@ -33,10 +33,18 @@ pub(super) fn render_notifications_content(
         return sign_in_prompt(accepts_input, palette, strings, a11y_bounds, cx);
     }
     if !inbox.available() {
+        let status = inbox
+            .empty_status()
+            .map_or(d.notifications_unavailable, |s| s.label(strings));
         return div()
+            .relative()
             .w_full()
             .py(px(16.0))
-            .child(note(empty_inbox_message(inbox, strings), palette, dir))
+            .child(a11y_bounds_probe(
+                format!("{ROOT}.status"),
+                a11y_bounds.clone(),
+            ))
+            .child(note(status, palette, dir))
             .into_any_element();
     }
     let unread_entries: Vec<(usize, &Notification)> = inbox
@@ -48,7 +56,7 @@ pub(super) fn render_notifications_content(
     let has_unread = inbox.unread() > 0 || inbox.may_have_more_unread();
     let mut body = column();
     if has_unread {
-        let more_btn = div()
+        let more_pill = div()
             .size(px(32.0))
             .rounded(px(8.0))
             .bg(palette.bg_surface)
@@ -63,8 +71,15 @@ pub(super) fn render_notifications_content(
                     .size(px(18.0))
                     .text_color(palette.icon_primary),
             );
+        let more_target = div()
+            .size(px(44.0))
+            .flex_shrink(0.0)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(more_pill);
         body = body.child(row_dir(dir).w_full().justify_end().child(tappable(
-            more_btn,
+            more_target,
             format!("{ROOT}.more"),
             accepts_input && !inbox.busy,
             a11y_bounds,
@@ -113,8 +128,19 @@ pub(super) fn render_notifications_content(
         ));
     }
     if unread_entries.is_empty() {
-        let text = empty_inbox_message(inbox, strings);
-        body = body.child(div().w_full().py(px(16.0)).child(note(text, palette, dir)));
+        if let Some(status) = inbox.empty_status() {
+            body = body.child(
+                div()
+                    .relative()
+                    .w_full()
+                    .py(px(16.0))
+                    .child(a11y_bounds_probe(
+                        format!("{ROOT}.status"),
+                        a11y_bounds.clone(),
+                    ))
+                    .child(note(status.label(strings), palette, dir)),
+            );
+        }
     } else {
         let mut list = card(palette);
         for (display_idx, (idx, entry)) in unread_entries.into_iter().enumerate() {
@@ -132,7 +158,7 @@ pub(super) fn render_notifications_content(
         }
         body = body.child(list);
     }
-    if inbox.has_more() || (inbox.message.is_some() && !inbox.loaded) {
+    if inbox.shows_load_more() {
         body = body.child(button(
             "mobile.sheet.notifications.load_more",
             strings.collab.load_more,
@@ -308,55 +334,85 @@ fn row(
     line
 }
 
-fn empty_inbox_message(
-    inbox: &crate::state::NotificationInbox,
-    strings: &'static MobileStrings,
-) -> &'static str {
-    let d = strings.discussion;
-    if !inbox.available() {
-        d.notifications_unavailable
-    } else if inbox.loaded {
-        d.notifications_empty
-    } else {
-        strings.collab.reader_loading
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::empty_inbox_message;
-    use crate::{MobileLocale, state::NotificationInbox};
+    use affine_client::remote::{
+        Notification, NotificationKind, NotificationLevel, NotificationTarget, Page,
+    };
+    use affine_store::{AccountScope, CanonicalOrigin};
+
+    use crate::{
+        MobileLocale,
+        state::{CollabMessage, NotificationEmptyStatus, NotificationInbox},
+    };
 
     #[test]
-    fn empty_inbox_distinguishes_unavailable_from_loaded_empty_and_loading() {
-        use affine_store::{AccountScope, CanonicalOrigin};
+    fn empty_inbox_status_tracks_unavailable_loading_failure_pagination_and_empty() {
         let strings = MobileLocale::En.strings();
+        let scope = AccountScope {
+            origin: CanonicalOrigin::parse("https://app.affine.pro").unwrap(),
+            user_id: "alice".into(),
+        };
         let mut inbox = NotificationInbox {
-            scope: Some(AccountScope {
-                origin: CanonicalOrigin::parse("https://app.affine.pro").unwrap(),
-                user_id: "alice".into(),
-            }),
+            scope: Some(scope.clone()),
             ..NotificationInbox::default()
         };
         assert_eq!(
-            empty_inbox_message(&inbox, strings),
-            strings.discussion.notifications_unavailable
+            inbox.empty_status().map(|s| s.label(strings)),
+            Some(strings.discussion.notifications_unavailable)
         );
+        assert!(!inbox.shows_load_more());
 
         inbox.supported = true;
-        assert_eq!(
-            empty_inbox_message(&inbox, strings),
-            strings.collab.reader_loading
-        );
+        assert_eq!(inbox.empty_status(), Some(NotificationEmptyStatus::Loading));
+        assert!(!inbox.shows_load_more());
 
+        inbox.message = Some(CollabMessage::error("network failed"));
+        assert_eq!(inbox.empty_status(), None);
+        assert!(inbox.shows_load_more());
+
+        inbox.message = None;
+        inbox.entries.push(Notification {
+            id: "n-read".into(),
+            kind: NotificationKind::CommentMention,
+            level: NotificationLevel::Default,
+            read: true,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            target: NotificationTarget::default(),
+        });
+        inbox.session.open(scope);
+        let req = inbox.session.request().unwrap();
+        let q = inbox.session.list_query(20).unwrap();
+        assert!(inbox.session.accept_list_page(
+            &req,
+            &q,
+            &Page {
+                items: inbox.entries.clone(),
+                start_cursor: None,
+                end_cursor: Some("cursor-1".into()),
+                has_next_page: true,
+                total_count: 2,
+            },
+        ));
         inbox.loaded = true;
-        assert_eq!(
-            empty_inbox_message(&inbox, strings),
-            strings.discussion.notifications_empty
-        );
-        assert_eq!(
-            strings.discussion.notifications_empty,
-            "No new notifications"
-        );
+        assert_eq!(inbox.empty_status(), None);
+        assert!(inbox.shows_load_more());
+
+        let req2 = inbox.session.request().unwrap();
+        let q2 = inbox.session.list_query(20).unwrap();
+        assert!(inbox.session.accept_list_page(
+            &req2,
+            &q2,
+            &Page {
+                items: Vec::new(),
+                start_cursor: None,
+                end_cursor: None,
+                has_next_page: false,
+                total_count: 2,
+            },
+        ));
+        assert_eq!(inbox.empty_status(), Some(NotificationEmptyStatus::Empty));
+        assert!(!inbox.shows_load_more());
     }
 }

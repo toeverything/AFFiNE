@@ -144,7 +144,15 @@ pub(super) fn append_discussion_sheet_a11y_nodes(
                 cols.push(rows);
                 return disabled;
             }
-            if !inbox.available() {
+            if let Some(status) = inbox.empty_status()
+                && !inbox.available()
+            {
+                intro_nodes.push((
+                    format!("{ROOT}.status"),
+                    AccessibilityRole::Status,
+                    status.label(strings).into(),
+                    36.0,
+                ));
                 return disabled;
             }
             if inbox.unread() > 0 || inbox.may_have_more_unread() {
@@ -161,6 +169,14 @@ pub(super) fn append_discussion_sheet_a11y_nodes(
                     ));
                 }
             }
+            if let Some(message) = &inbox.message {
+                intro_nodes.push((
+                    format!("{ROOT}.message"),
+                    AccessibilityRole::Status,
+                    message.text.clone(),
+                    36.0,
+                ));
+            }
             for (idx, entry) in inbox.entries.iter().enumerate().filter(|(_, e)| !e.read) {
                 let title = d.kind_title(&entry.kind);
                 let subject = entry
@@ -176,7 +192,15 @@ pub(super) fn append_discussion_sheet_a11y_nodes(
                 ));
                 rows.push(row(format!("{ROOT}.read.{idx}"), d.delete, false));
             }
-            if inbox.has_more() {
+            if let Some(status) = inbox.empty_status() {
+                intro_nodes.push((
+                    format!("{ROOT}.status"),
+                    AccessibilityRole::Status,
+                    status.label(strings).into(),
+                    36.0,
+                ));
+            }
+            if inbox.shows_load_more() {
                 rows.push(row(
                     format!("{ROOT}.load_more"),
                     strings.collab.load_more,

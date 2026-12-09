@@ -6,14 +6,14 @@
 mod blocks;
 mod cache;
 mod highlight;
+mod results;
 
-use affine_client::{DirectKind, NavTarget, Origin};
 use ui::{
-    Context, Direction, ElementInputHandler, FocusHandle, Hsla, InteractiveElement, IntoElement,
+    Context, Direction, ElementInputHandler, FocusHandle, InteractiveElement, IntoElement,
     ParentElement, StatefulInteractiveElement, Styled, Window, canvas, div, px, svg,
 };
 use ui_kit::LogicalStyled;
-use ui_tokens::{IconDef, icons};
+use ui_tokens::icons;
 
 use crate::{
     state::{BackOutcome, MobileAppState, MobileBackCoordinator, MobileTab, SEARCH_TEXT_SIZE},
@@ -27,9 +27,8 @@ use super::{
 };
 
 use self::{
-    blocks::{BLOCK_ROW_H, query_search_blocks, render_block_list},
-    cache::NavSearchItem,
-    highlight::{render_highlighted_line, snippet_window_utf16},
+    blocks::query_search_blocks,
+    results::{render_create_doc_row, render_search_results},
 };
 
 pub(in crate::views) use self::cache::SearchFilterCache;
@@ -235,253 +234,20 @@ pub(in crate::views) fn render_search(
         || !cache.matched_tags.is_empty();
 
     if any_results {
-        let avail_h = (viewport_h - 64.0 - 32.0 - 46.0 - 12.0).max(60.0);
-        let docs_h = if hits.is_empty() {
-            0.0
-        } else {
-            26.0 + (hits.len() as f32) * 76.0 + 12.0
-        };
-        let blocks_h = if block_rows.is_empty() {
-            0.0
-        } else {
-            26.0 + (block_rows.len() as f32) * BLOCK_ROW_H + 12.0
-        };
-        let cols_h = if cache.matched_collections.is_empty() {
-            0.0
-        } else {
-            26.0 + (cache.matched_collections.len() as f32) * 44.0 + 12.0
-        };
-        let tags_h = if cache.matched_tags.is_empty() {
-            0.0
-        } else {
-            26.0 + (cache.matched_tags.len() as f32) * 44.0 + 12.0
-        };
-        let create_h = if show_create_doc { 56.0 } else { 0.0 };
-        let content_h = docs_h + blocks_h + cols_h + tags_h + create_h + 8.0;
-        let max_scroll = (content_h - avail_h).max(0.0);
-        state.search_scroll_y = state.search_scroll_y.clamp(0.0, max_scroll);
-        let scroll_y = state.search_scroll_y;
-        let in_view = |y_top: f32, height: f32| {
-            y_top >= scroll_y - 0.5 && (y_top + height) <= scroll_y + avail_h - 12.0
-        };
-        let mut cursor_y = 0.0_f32;
-
-        let mut results_col = div().w_full().flex().flex_col().gap(px(12.0));
-
-        if !hits.is_empty() {
-            let mut list = div()
-                .w_full()
-                .rounded(px(12.0))
-                .bg(palette.bg_surface)
-                .border_1()
-                .border_color(palette.border)
-                .flex()
-                .flex_col()
-                .overflow_hidden();
-
-            cursor_y += 26.0;
-            for (idx, hit) in hits.iter().enumerate() {
-                let doc_id = hit.doc_id.clone();
-                let hit_id = ui::SharedString::from(format!("mobile.search.hit.{doc_id}"));
-                let body_preview = state
-                    .doc_by_id(&doc_id)
-                    .map_or("", |d| d.body_preview.as_str());
-                let row_h = if hit.matched_tags.is_empty() {
-                    68.0
-                } else {
-                    88.0
-                };
-                let mut row = div()
-                    .id(hit_id.clone())
-                    .relative()
-                    .w_full()
-                    .min_h(px(64.0))
-                    .flex_shrink(0.0)
-                    .p(px(12.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .overflow_hidden()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.state
-                            .open_doc(&doc_id, Origin::Direct(DirectKind::Search));
-                        cx.notify();
-                    }))
-                    .child(a11y_bounds_probe(hit_id.clone(), a11y_bounds.clone()));
-                if in_view(cursor_y, row_h) {
-                    row = row.snapshot(ui::snap_id!("{hit_id}"), Some("mobile.shell.root"));
-                }
-                cursor_y += row_h;
-                if idx > 0 {
-                    row = row.border_t(px(1.0)).border_color(palette.border);
-                }
-                let title_spans: Vec<(usize, usize)> = hit
-                    .title_highlights
-                    .iter()
-                    .map(|s| (s.start, s.end))
-                    .collect();
-                let body_spans: Vec<(usize, usize)> = hit
-                    .body_highlights
-                    .iter()
-                    .map(|s| (s.start, s.end))
-                    .collect();
-                let (snippet_text, snippet_spans) =
-                    snippet_window_utf16(body_preview, &body_spans, 44);
-                row = row
-                    .child(render_highlighted_line(
-                        &hit.title,
-                        &title_spans,
-                        14.0,
-                        palette.text_primary,
-                        palette.accent,
-                        palette.accent_soft,
-                        dir,
-                    ))
-                    .child(render_highlighted_line(
-                        &snippet_text,
-                        &snippet_spans,
-                        12.0,
-                        palette.text_secondary,
-                        palette.accent,
-                        palette.accent_soft,
-                        dir,
-                    ));
-                if !hit.matched_tags.is_empty() {
-                    let mut tags_row = row_dir(dir).w_full().gap(px(6.0)).overflow_hidden();
-                    for tag in hit.matched_tags.iter().take(4) {
-                        tags_row = tags_row.child(
-                            div()
-                                .px(px(6.0))
-                                .py(px(2.0))
-                                .rounded(px(6.0))
-                                .bg(palette.accent_soft)
-                                .text_size(px(11.0))
-                                .text_color(palette.accent)
-                                .child(format!("#{tag}")),
-                        );
-                    }
-                    row = row.child(tags_row);
-                }
-                list = list.child(row);
-            }
-            results_col = results_col.child(search_section(
-                if cache.trimmed_empty {
-                    crate::state::home_copy(locale).recent
-                } else {
-                    auth_strings.search_group_docs
-                },
-                palette,
-                dir,
-                list,
-            ));
-            cursor_y += 14.0;
-        }
-
-        if !block_rows.is_empty() {
-            cursor_y += 26.0;
-            let count = block_rows.len();
-            let list = render_block_list(
-                block_rows,
-                cursor_y,
-                scroll_y,
-                avail_h,
-                palette,
-                dir,
-                a11y_bounds,
-                cx,
-            );
-            cursor_y += (count as f32) * BLOCK_ROW_H + 14.0;
-            results_col = results_col.child(search_section(
-                auth_strings.search_group_blocks,
-                palette,
-                dir,
-                list,
-            ));
-        }
-
-        if !cache.matched_collections.is_empty() {
-            cursor_y += 26.0;
-            let count = cache.matched_collections.len();
-            let list = render_nav_result_list(
-                &cache.matched_collections,
-                icons::VIEW_LAYERS,
-                palette.text_secondary,
-                NavTarget::Collection,
-                cursor_y,
-                scroll_y,
-                avail_h,
-                palette,
-                dir,
-                a11y_bounds,
-                cx,
-            );
-            cursor_y += (count as f32) * 44.0 + 14.0;
-            results_col = results_col.child(search_section(
-                auth_strings.search_group_collections,
-                palette,
-                dir,
-                list,
-            ));
-        }
-
-        if !cache.matched_tags.is_empty() {
-            cursor_y += 26.0;
-            let count = cache.matched_tags.len();
-            let list = render_nav_result_list(
-                &cache.matched_tags,
-                icons::TAG,
-                palette.accent,
-                NavTarget::Tag,
-                cursor_y,
-                scroll_y,
-                avail_h,
-                palette,
-                dir,
-                a11y_bounds,
-                cx,
-            );
-            cursor_y += (count as f32) * 44.0 + 14.0;
-            results_col = results_col.child(search_section(
-                auth_strings.search_group_tags,
-                palette,
-                dir,
-                list,
-            ));
-        }
-
-        if show_create_doc {
-            results_col = results_col.child(render_create_doc_row(
-                state.search_query.trim(),
-                in_view(cursor_y, 44.0),
-                auth_strings,
-                palette,
-                dir,
-                a11y_bounds,
-                cx,
-            ));
-        }
-
-        let scroll_box = div()
-            .id("mobile.search.results")
-            .snapshot(
-                ui::snap_id!("mobile.search.results"),
-                Some("mobile.shell.root"),
-            )
-            .flex_1()
-            .min_h(px(0.0))
-            .w_full()
-            .relative()
-            .overflow_hidden()
-            .on_scroll(cx.listener(move |this, event: &ui::ScrollEvent, _, cx| {
-                let dy: f32 = event.delta.pixel_delta(px(24.0)).y.into();
-                if dy.abs() > 0.01 {
-                    this.state.search_scroll_y =
-                        (this.state.search_scroll_y - dy).clamp(0.0, max_scroll);
-                    cx.notify();
-                }
-            }))
-            .child(div().w_full().mt(px(-scroll_y)).child(results_col));
-        root = root.child(scroll_box);
+        root = root.child(render_search_results(
+            state,
+            cache,
+            &hits,
+            &block_rows,
+            show_create_doc,
+            viewport_h,
+            locale,
+            auth_strings,
+            palette,
+            dir,
+            a11y_bounds,
+            cx,
+        ));
     } else if !cache.trimmed_empty {
         let mut empty = div()
             .id("mobile.search.empty_state")
@@ -525,167 +291,4 @@ pub(in crate::views) fn render_search(
     }
 
     root
-}
-
-fn search_section(
-    title: &'static str,
-    palette: MobilePalette,
-    dir: Direction,
-    card: ui::Div,
-) -> ui::Div {
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .child(
-            div()
-                .w_full()
-                .ps(px(4.0), dir)
-                .pe(px(4.0), dir)
-                .text_size(px(12.0))
-                .font_weight(ui::FontWeight::MEDIUM)
-                .text_color(palette.text_secondary)
-                .align_start_for(dir)
-                .child(title),
-        )
-        .child(card)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_nav_result_list(
-    items: &[NavSearchItem],
-    icon: IconDef,
-    icon_color: Hsla,
-    target_fn: fn(String) -> NavTarget,
-    start_y: f32,
-    scroll_y: f32,
-    avail_h: f32,
-    palette: MobilePalette,
-    dir: Direction,
-    a11y_bounds: &A11yBoundsMap,
-    cx: &mut Context<MobileShellView>,
-) -> ui::Div {
-    let mut list = div()
-        .w_full()
-        .rounded(px(12.0))
-        .bg(palette.bg_surface)
-        .border_1()
-        .border_color(palette.border)
-        .flex()
-        .flex_col()
-        .overflow_hidden();
-    for (idx, item) in items.iter().enumerate() {
-        let row_y = start_y + (idx as f32) * 44.0;
-        let in_view = row_y >= scroll_y - 0.5 && (row_y + 44.0) <= scroll_y + avail_h - 12.0;
-        let item_id = item.id.clone();
-        let row_id = item.row_id.clone();
-        let mut row = row_dir(dir)
-            .id(row_id.clone())
-            .relative()
-            .w_full()
-            .h(px(44.0))
-            .flex_shrink(0.0)
-            .ps(px(12.0), dir)
-            .pe(px(12.0), dir)
-            .gap(px(10.0))
-            .overflow_hidden()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.state.navigate_target(
-                    target_fn(item_id.to_string()),
-                    Origin::Direct(DirectKind::Search),
-                );
-                cx.notify();
-            }))
-            .child(a11y_bounds_probe(row_id.clone(), a11y_bounds.clone()))
-            .child(
-                svg()
-                    .data(icon.svg.as_bytes())
-                    .w(px(16.0))
-                    .h(px(16.0))
-                    .flex_shrink(0.0)
-                    .text_color(icon_color),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .truncate()
-                    .text_size(px(14.0))
-                    .text_color(palette.text_primary)
-                    .align_start_for(dir)
-                    .child(item.name.clone()),
-            );
-        if in_view {
-            row = row.snapshot(ui::snap_id!("{row_id}"), Some("mobile.shell.root"));
-        }
-        if idx > 0 {
-            row = row.border_t(px(1.0)).border_color(palette.border);
-        }
-        list = list.child(row);
-    }
-    list
-}
-
-fn render_create_doc_row(
-    query: &str,
-    snapshot_visible: bool,
-    auth_strings: &'static AuthSettingsStrings,
-    palette: MobilePalette,
-    dir: Direction,
-    a11y_bounds: &A11yBoundsMap,
-    cx: &mut Context<MobileShellView>,
-) -> impl IntoElement {
-    let title = query.to_string();
-    let label = auth_strings.create_doc_query_label(query);
-    let mut row = row_dir(dir)
-        .id("mobile.search.create_doc_btn")
-        .relative()
-        .w_full()
-        .h(px(44.0))
-        .flex_shrink(0.0)
-        .ps(px(12.0), dir)
-        .pe(px(12.0), dir)
-        .gap(px(8.0))
-        .rounded(px(12.0))
-        .bg(palette.bg_surface)
-        .border_1()
-        .border_color(palette.border)
-        .overflow_hidden()
-        .on_click(cx.listener(move |this, _, _, cx| {
-            let t = this.now_ms(cx);
-            if this.create_titled_doc_from_search_action(&title, t) {
-                cx.notify();
-            }
-        }))
-        .child(a11y_bounds_probe(
-            "mobile.search.create_doc_btn",
-            a11y_bounds.clone(),
-        ))
-        .child(
-            svg()
-                .data(icons::PLUS.svg.as_bytes())
-                .w(px(16.0))
-                .h(px(16.0))
-                .flex_shrink(0.0)
-                .text_color(palette.accent),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .truncate()
-                .text_size(px(14.0))
-                .font_weight(ui::FontWeight::MEDIUM)
-                .text_color(palette.accent)
-                .align_start_for(dir)
-                .child(label),
-        );
-    if snapshot_visible {
-        row = row.snapshot(
-            ui::snap_id!("mobile.search.create_doc_btn"),
-            Some("mobile.shell.root"),
-        );
-    }
-    row
 }

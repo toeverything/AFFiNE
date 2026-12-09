@@ -1,5 +1,7 @@
 //! Cached collection and tag matching for the mobile `Search` tab.
 
+use std::collections::BTreeMap;
+
 use crate::state::MobileAppState;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -7,6 +9,7 @@ pub(super) struct NavSearchItem {
     pub(super) id: ui::SharedString,
     pub(super) name: ui::SharedString,
     pub(super) row_id: ui::SharedString,
+    pub(super) color: Option<ui::SharedString>,
 }
 
 #[derive(Default)]
@@ -17,6 +20,7 @@ pub(in crate::views) struct SearchFilterCache {
     navigation_rev: u64,
     collections: Vec<crate::state::MobileCollection>,
     tags: Vec<(String, String)>,
+    tag_colors: BTreeMap<String, String>,
     query: String,
     pub(super) trimmed_empty: bool,
     pub(super) matched_collections: Vec<NavSearchItem>,
@@ -37,6 +41,7 @@ impl SearchFilterCache {
             && self.query == state.search_query
             && self.collections == ws.collections
             && self.tags == ws.tags
+            && self.tag_colors == ws.tag_colors
         {
             return;
         }
@@ -50,6 +55,7 @@ impl SearchFilterCache {
         self.navigation_rev = ws.navigation_revision;
         self.collections.clone_from(&ws.collections);
         self.tags.clone_from(&ws.tags);
+        self.tag_colors.clone_from(&ws.tag_colors);
         self.query.clone_from(&state.search_query);
         let trimmed = state.search_query.trim();
         self.trimmed_empty = trimmed.is_empty();
@@ -60,6 +66,7 @@ impl SearchFilterCache {
                 row_id: ui::SharedString::from(format!("mobile.search.collection.{id}")),
                 id: ui::SharedString::from(id),
                 name: ui::SharedString::from(name),
+                color: None,
             })
             .collect();
         self.matched_tags = tags
@@ -68,6 +75,7 @@ impl SearchFilterCache {
                 row_id: ui::SharedString::from(format!("mobile.search.tag.{id}")),
                 id: ui::SharedString::from(id),
                 name: ui::SharedString::from(name),
+                color: ws.tag_colors.get(id).cloned().map(ui::SharedString::from),
             })
             .collect();
         if trimmed.is_empty() {
@@ -168,11 +176,27 @@ mod tests {
             .push(("tag-core-extra".into(), "Core Tag".into()));
         cache.resolve(&state, &hits);
         assert_eq!(cache.builds, 4);
-        assert!(
+        let tag_item = cache
+            .matched_tags
+            .iter()
+            .find(|item| item.id.as_ref() == "tag-core-extra")
+            .expect("matched tag present");
+        assert_eq!(tag_item.color, None);
+
+        // Tag color update invalidates cache and propagates resolved color token.
+        state.active_workspace_mut().tag_colors.insert(
+            "tag-core-extra".into(),
+            "var(--affine-palette-line-green)".into(),
+        );
+        cache.resolve(&state, &hits);
+        assert_eq!(cache.builds, 5);
+        assert_eq!(
             cache
                 .matched_tags
                 .iter()
-                .any(|item| item.id.as_ref() == "tag-core-extra")
+                .find(|item| item.id.as_ref() == "tag-core-extra")
+                .and_then(|item| item.color.as_deref()),
+            Some("var(--affine-palette-line-green)")
         );
 
         // Document addition matching exact title invalidates `has_exact_title_hit`.
@@ -195,7 +219,7 @@ mod tests {
             });
         let hits = state.search_route_hits();
         cache.resolve(&state, &hits);
-        assert_eq!(cache.builds, 5);
+        assert_eq!(cache.builds, 6);
         assert!(cache.has_exact_title_hit);
     }
 

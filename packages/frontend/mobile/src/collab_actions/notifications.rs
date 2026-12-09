@@ -494,7 +494,7 @@ impl MobileShellView {
                 self.state.discussion.inbox.menu_open = false;
                 InboxAction::ReadAll
             }
-            "load_more" if inbox.has_more() || inbox.message.is_some() => InboxAction::List,
+            "load_more" if inbox.shows_load_more() => InboxAction::List,
             _ => {
                 if let Some(idx) = rest.strip_prefix("read.")
                     && let Some(entry) = nth(idx).filter(|entry| !entry.read)

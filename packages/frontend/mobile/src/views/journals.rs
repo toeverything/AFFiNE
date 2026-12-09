@@ -353,7 +353,7 @@ pub(super) fn render_journals(
         .h(px(46.0))
         .px(px(14.0))
         .rounded(px(12.0))
-        .bg(palette.accent)
+        .bg(palette.button_primary)
         .text_color(ui::white())
         .text_size(px(14.0))
         .flex()

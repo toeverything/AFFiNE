@@ -133,11 +133,19 @@ pub(super) fn render_share_content(
                 .h(px(14.0))
                 .text_color(palette.text_secondary),
         );
+    let trigger_target = div()
+        .min_h(px(44.0))
+        .min_w(px(44.0))
+        .flex_shrink(0.0)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(trigger_pill);
     let access_row = row_dir(dir)
         .w_full()
         .min_h(px(52.0))
         .px(px(14.0))
-        .py(px(8.0))
+        .py(px(4.0))
         .gap(px(10.0))
         .justify_between()
         .child(
@@ -151,7 +159,7 @@ pub(super) fn render_share_content(
                 .child(c.anyone_with_link),
         )
         .child(tappable(
-            trigger_pill,
+            trigger_target,
             "mobile.sheet.share.access_trigger",
             accepts_input && can_toggle && !busy,
             a11y_bounds,
