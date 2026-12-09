@@ -81,7 +81,7 @@ pub(super) static RU: WorkbenchStrings = WorkbenchStrings {
     cmd_goto_trash: "Перейти в корзину",
     cmd_open_settings: "Перейти в настройки",
     create_new_page: "Новый документ \"{}\"",
-    create_new_edgeless: "Новый Холст \"{}\"\n",
+    create_new_edgeless: "Новый Холст \"{}\"",
     page: "Страница",
     edgeless: "Холст",
     all: "Все",
@@ -637,3 +637,42 @@ pub(super) static IT: WorkbenchStrings = WorkbenchStrings {
     add_tags: "Aggiungi etichette",
     add_collections: "Aggiungi collezioni",
 };
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn new_document_menu_labels_are_single_line_in_all_locales() {
+        use crate::i18n::{Locale, workbench_for};
+
+        for locale in [
+            Locale::En,
+            Locale::ZhHans,
+            Locale::ZhHant,
+            Locale::Ja,
+            Locale::Ko,
+            Locale::De,
+            Locale::Fr,
+            Locale::Es,
+            Locale::PtBr,
+            Locale::Ru,
+            Locale::Pl,
+            Locale::Uk,
+            Locale::It,
+            Locale::Ca,
+            Locale::Da,
+            Locale::NbNo,
+            Locale::SvSe,
+            Locale::Ar,
+            Locale::Fa,
+            Locale::Tr,
+            Locale::Hi,
+            Locale::Kk,
+            Locale::Ur,
+        ] {
+            let copy = workbench_for(locale);
+            for label in [copy.create_new_page, copy.create_new_edgeless] {
+                assert!(!label.contains(['\n', '\r']), "{locale:?}: {label:?}");
+            }
+        }
+    }
+}

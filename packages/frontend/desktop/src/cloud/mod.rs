@@ -41,7 +41,7 @@ pub(crate) use billing_ops::{BillingEntry, BillingKey, BillingTarget, next_billi
 pub use billing_ops::{BillingState, INVOICE_PAGE_SIZE};
 pub use collab::{
     CatalogPorts, DesktopCollabPorts, DesktopCollabState, DesktopCopyBlobs, DesktopLocalCopyHost,
-    HistoryModalState, HistoryTab, InviteModalState, InviteOutcomeKind, LeaveWorkspaceChoice,
+    HistoryModalState, InviteModalState, InviteOutcomeKind, LeaveWorkspaceChoice,
     MembersPanelState, SharePublishState, StreamPorts,
 };
 pub use controller::{DesktopCloud, DesktopCloudHost, DesktopSignInAction};
@@ -424,10 +424,11 @@ pub(crate) fn workbench_overlays(
 }
 
 pub(crate) fn has_collab_overlay(shell: &crate::DesktopShellView) -> bool {
-    shell.collab.invite.is_some()
-        || shell.collab.history.is_some()
-        || shell.public_reader.is_open()
-        || shell.cloud.notifications.visible
+    has_collab_modal(shell) || shell.cloud.notifications.visible
+}
+
+pub(crate) fn has_collab_modal(shell: &crate::DesktopShellView) -> bool {
+    shell.collab.invite.is_some() || shell.collab.history.is_some() || shell.public_reader.is_open()
 }
 
 pub(crate) fn handle_collab_escape(
@@ -438,17 +439,15 @@ pub(crate) fn handle_collab_escape(
     let handled = if shell.collab.invite.is_some() {
         shell.close_invite_modal(cx);
         true
-    } else if shell.collab.history.is_some() {
-        if !shell.collab.history.as_ref().is_some_and(|h| h.restoring) {
+    } else if let Some(history) = &shell.collab.history {
+        if history.confirm_restore {
+            shell.cancel_restore_history(cx);
+        } else if !history.restoring {
             shell.close_doc_history(cx);
         }
         true
     } else if shell.public_reader.is_open() {
         shell.close_public_doc(cx);
-        true
-    } else if shell.cloud.notifications.visible {
-        shell.cloud.notifications.visible = false;
-        cx.notify();
         true
     } else {
         false

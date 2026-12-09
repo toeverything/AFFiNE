@@ -15,17 +15,8 @@ impl DesktopShellView {
         if self.cloud.dialog.is_some() {
             return;
         }
-        if key == "escape" {
-            let inbox = &mut self.cloud.notifications;
-            if inbox.visible && std::mem::take(&mut inbox.menu_open) {
-                window.prevent_default();
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            }
-            if crate::cloud::handle_collab_escape(self, window, cx) {
-                return;
-            }
+        if key == "escape" && crate::cloud::handle_collab_escape(self, window, cx) {
+            return;
         }
         if self.header_overlay.is_some() {
             self.capture_header_overlay_key(event, window, cx);
@@ -39,6 +30,22 @@ impl DesktopShellView {
         } else if self.state.peek_view.is_open() && self.state.peek_view.info_open {
             self.capture_peek_info_key(event, window, cx);
         } else {
+            if key == "escape"
+                && self.cloud.notifications.visible
+                && !self.has_foreground_modal()
+                && !crate::views_extra::has_active_explorer_modal(self, cx)
+                && !crate::views_extra::has_active_trash_confirm(self, cx)
+                && self.page_header_overlay.is_none()
+            {
+                let inbox = &mut self.cloud.notifications;
+                if !std::mem::take(&mut inbox.menu_open) {
+                    inbox.close();
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
             self.capture_modal_key(event, window, cx);
             if key == "escape" && !window.default_prevented() && self.state.peek_view.is_open() {
                 let editor = self.editor_host.peek_entity().filter(|editor| {
@@ -293,6 +300,31 @@ mod tests {
                     "{label}"
                 );
                 assert_eq!(view.state.store.visible_docs().len(), docs, "{label}");
+            });
+        }
+    }
+
+    #[test]
+    fn escape_closes_settings_before_the_notifications_menu_and_inbox() {
+        let app = Workbench::new(1100, 780);
+        app.shell(|view, window, cx| {
+            view.cloud.notifications.visible = true;
+            view.cloud.notifications.menu_open = true;
+            view.open_settings(window, cx);
+            assert!(view.state.modal.is_some());
+        });
+        app.window.request_frame();
+
+        for (settings, visible, menu) in [
+            (false, true, true),
+            (false, true, false),
+            (false, false, false),
+        ] {
+            app.key("escape");
+            app.shell(|view, _, _| {
+                assert_eq!(view.state.modal.is_some(), settings);
+                assert_eq!(view.cloud.notifications.visible, visible);
+                assert_eq!(view.cloud.notifications.menu_open, menu);
             });
         }
     }

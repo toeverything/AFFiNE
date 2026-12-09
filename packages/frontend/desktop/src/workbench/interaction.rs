@@ -196,6 +196,10 @@ impl DesktopShellView {
 
     /// Whether a dialog or an overlay covers the workbench and takes the pointer.
     pub(crate) fn has_blocking_modal(&self) -> bool {
+        self.has_foreground_modal() || self.cloud.notifications.visible
+    }
+
+    pub(super) fn has_foreground_modal(&self) -> bool {
         let state = &self.state;
         state.quick_search.open
             || state.modal.is_some()
@@ -204,7 +208,7 @@ impl DesktopShellView {
             || state.peek_view.is_open()
             || self.header_overlay.is_some()
             || self.cloud.dialog.is_some()
-            || crate::cloud::has_collab_overlay(self)
+            || crate::cloud::has_collab_modal(self)
     }
 
     fn tab_through_properties(

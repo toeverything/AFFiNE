@@ -1,15 +1,21 @@
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    sync::Arc,
 };
 
-use playground::{PlaygroundMode, PlaygroundOptions, PlaygroundView};
+use blocksuite_editor::directory::{
+    DirectoryError, DocQueryPage, DocQueryRequest, EditorDocDisplay, EditorDocId, EditorDocMode,
+    EditorDocPreview, EditorDocSummary, WorkspaceDocDirectory,
+};
+use blocksuite_playground_doc::read::PageSnapshot;
+use playground::{PlaygroundMode, PlaygroundOptions, PlaygroundView, room_client::DocState};
 use ui::{AppContext as _, Context, Entity};
 use ui_tokens::ThemeMode;
 
 use super::{
-    DesktopEditorHost, MountedEditor, apply_update_to_playground, configure_open_doc_host,
-    directory, load_doc_into_playground, settings_sync,
+    DesktopEditorHost, MountedEditor, apply_update_to_playground, blobs::WorkspaceBlobs,
+    configure_open_doc_host, directory, load_doc_into_playground, settings_sync,
 };
 use crate::{
     doc_store::DesktopDocStore,
@@ -18,7 +24,97 @@ use crate::{
     workbench::DesktopShellView,
 };
 
+struct ReadonlyPreviewDirectory(directory::DesktopDirectory);
+
+impl WorkspaceDocDirectory for ReadonlyPreviewDirectory {
+    fn query_linked_docs(&self, request: &DocQueryRequest) -> Result<DocQueryPage, DirectoryError> {
+        self.0.query_linked_docs(request)
+    }
+
+    fn rename_doc_title(
+        &mut self,
+        _id: &EditorDocId,
+        _title: &str,
+    ) -> Result<EditorDocSummary, DirectoryError> {
+        Err(DirectoryError::Other("Workspace is read-only.".into()))
+    }
+
+    fn create_linked_doc(
+        &mut self,
+        _title: &str,
+        _mode: EditorDocMode,
+        _intent_id: Option<&str>,
+    ) -> Result<EditorDocSummary, DirectoryError> {
+        Err(DirectoryError::Other("Workspace is read-only.".into()))
+    }
+
+    fn has_create_intent(&self, _intent_id: &str) -> bool {
+        false
+    }
+
+    fn is_create_intent_linked(&self, _intent_id: &str) -> bool {
+        false
+    }
+
+    fn mark_create_intent_linked(&mut self, _intent_id: &str) {}
+
+    fn mark_doc_root_registered(&mut self, _id: &EditorDocId) {}
+
+    fn doc_preview(&self, id: &EditorDocId) -> Option<EditorDocPreview> {
+        self.0.doc_preview(id)
+    }
+
+    fn doc_display(&self, id: &EditorDocId) -> Option<EditorDocDisplay> {
+        self.0.doc_display(id)
+    }
+
+    fn doc_snapshot(&self, id: &EditorDocId) -> Option<Arc<PageSnapshot>> {
+        self.0.doc_snapshot(id)
+    }
+
+    fn snapshot_doc_ids(&self) -> Vec<EditorDocId> {
+        self.0.snapshot_doc_ids()
+    }
+}
+
 impl DesktopEditorHost {
+    pub(crate) fn history_preview_context(
+        &self,
+        workspace_id: &str,
+        store: &DesktopDocStore,
+        doc: &mut DocState,
+    ) -> impl FnOnce(&mut PlaygroundView, &mut Context<PlaygroundView>) + use<> {
+        doc.blobs.replace_synced(Self::workspace_blob_entries(
+            self.workspace_blobs.get(workspace_id),
+        ));
+        let directory = self
+            .directories
+            .get(workspace_id)
+            .cloned()
+            .unwrap_or_else(|| directory::DesktopDirectory::new(workspace_id.to_owned()));
+        directory.refresh_before_mount(store);
+        let settings = settings_sync::HostEditorSettings {
+            editor_font: self.host_settings.editor_font,
+            hide_code_line_numbers: self.host_settings.hide_code_line_numbers,
+            edgeless_defaults: self.host_settings.edgeless_defaults.clone(),
+            edgeless_scroll_zoom: self.host_settings.edgeless_scroll_zoom,
+        };
+        move |view, cx| {
+            view.set_doc_directory(Box::new(ReadonlyPreviewDirectory(directory)));
+            settings.apply_to_new_view(view, cx);
+        }
+    }
+
+    fn workspace_blob_entries(
+        blobs: Option<&WorkspaceBlobs>,
+    ) -> std::collections::HashMap<String, Arc<Vec<u8>>> {
+        blobs
+            .into_iter()
+            .flat_map(|blobs| blobs.entries.values())
+            .cloned()
+            .collect()
+    }
+
     /// Mount a new interactive editor for `doc_id`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn mount_editor(
@@ -46,11 +142,7 @@ impl DesktopEditorHost {
         let workspace_id = &store.active_workspace().id;
         let origin = self.workspace_origins.get(workspace_id).map(String::as_str);
         let blobs = self.workspace_blobs.get(workspace_id);
-        let initial_blobs = blobs
-            .into_iter()
-            .flat_map(|blobs| blobs.entries.values())
-            .cloned()
-            .collect();
+        let initial_blobs = Self::workspace_blob_entries(blobs);
         let shell = cx.weak_entity();
         let last_synced_mode = Rc::new(Cell::new(pg_mode));
         let pending_open_doc = Rc::new(RefCell::new(None::<(String, bool)>));

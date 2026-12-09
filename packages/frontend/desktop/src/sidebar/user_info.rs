@@ -183,7 +183,7 @@ pub(super) fn user_info_button(
         .child(avatar)
         .when_some(signed_in_menu, |el, menu| el.child(dropdown(menu)))
         .on_click(cx.listener(move |this, _, window, cx| {
-            this.cloud.notifications.visible = false;
+            this.cloud.notifications.close();
             if let Some(scope) = &scope {
                 let open = !matches!(this.state.sidebar.popup, Some(Popup::UserMenu));
                 this.state.sidebar.dismiss_popups();

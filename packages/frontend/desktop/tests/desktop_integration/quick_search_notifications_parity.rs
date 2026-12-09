@@ -173,7 +173,7 @@ fn quick_search_23_locale_creation_group_and_sidebar_toggle_copy() -> Result<()>
             "Свернуть левую боковую панель",
             "Развернуть левую боковую панель",
             "Новый документ \"quasar\"",
-            "Новый Холст \"quasar\"\n",
+            "Новый Холст \"quasar\"",
         ),
         (
             "pl",

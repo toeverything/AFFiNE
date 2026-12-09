@@ -196,7 +196,7 @@ pub(crate) fn route_row(
     cx: &Context<DesktopShellView>,
 ) -> ui::Stateful<ui::Div> {
     nav_row(id, icon, label, selected, palette).on_click(cx.listener(move |this, _, window, cx| {
-        this.cloud.notifications.visible = false;
+        this.cloud.notifications.close();
         this.state.navigate_active_pane(route.clone());
         close_drawer(&mut this.state.sidebar, window);
         cx.notify();
@@ -376,7 +376,7 @@ pub(crate) fn render_sidebar(
         window.prevent_default()
     })
     .on_click(cx.listener(|this, _, window, cx| {
-        this.cloud.notifications.visible = false;
+        this.cloud.notifications.close();
         this.state.sidebar.dismiss_popups();
         this.open_settings(window, cx);
     }));

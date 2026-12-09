@@ -804,7 +804,6 @@ fn restore(rejected_doc: Option<&str>, step: DuringArchive) -> RestoredWorkspace
                     old.preview_session.current().unwrap().title(),
                     "Earlier title"
                 );
-                assert!(old.diff.is_some());
                 view.select_cloud_workspace(account.clone(), space.into(), "Other".into(), cx);
             });
             shell.update(|view, _, cx| {
@@ -858,7 +857,6 @@ fn restore(rejected_doc: Option<&str>, step: DuringArchive) -> RestoredWorkspace
                 );
                 assert!(!history.is_busy());
                 assert!(history.error.is_none());
-                assert!(history.notice.is_none());
             } else {
                 assert!(view.collab_state().history.is_none());
             }
@@ -876,14 +874,12 @@ fn restore(rejected_doc: Option<&str>, step: DuringArchive) -> RestoredWorkspace
                     false,
                 );
                 assert_eq!(history.error.as_deref(), Some(QUEUED));
-                assert!(history.notice.is_none());
                 assert!(editor_updates.lock().unwrap().is_empty());
             }
             DuringArchive::Nothing => {
                 check_editor(view, cx, |page| check_page(page, "Current title", true));
                 let error = history.error.as_deref().unwrap();
                 assert_eq!(error, "Cannot queue the recovery update");
-                assert!(history.notice.is_none());
             }
             DuringArchive::Edit => {
                 check_editor(view, cx, |page| {

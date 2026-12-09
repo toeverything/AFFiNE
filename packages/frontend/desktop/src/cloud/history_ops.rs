@@ -1,4 +1,4 @@
-//! Document history timeline, detached preview/diff, and forward-compensating restore.
+//! Document history timeline, read-only snapshot preview, and forward-compensating restore.
 
 use std::sync::Arc;
 
@@ -9,7 +9,7 @@ use affine_client::{
 };
 use ui::Context;
 
-use super::collab::{HISTORY_PAGE_SIZE, HistoryModalState, HistoryTab};
+use super::collab::{HISTORY_PAGE_SIZE, HistoryModalState};
 use crate::DesktopShellView;
 
 impl DesktopShellView {
@@ -91,16 +91,13 @@ impl DesktopShellView {
             has_more: false,
             selected_idx: None,
             pending_select_idx: None,
-            tab: HistoryTab::Preview,
             preview_session: HistoryPreviewSession::default(),
             selected_snapshot: None,
-            diff: None,
             loading_list: false,
             loading_snapshot: false,
             restoring: false,
             confirm_restore: false,
             error: None,
-            notice: None,
             generation,
         });
         self.fetch_doc_history_page(false, cx);
@@ -110,15 +107,6 @@ impl DesktopShellView {
         self.collab.pending_history_list = false;
         if let Some(mut state) = self.collab.history.take() {
             state.preview_session.close();
-            state.selected_snapshot = None;
-            state.diff = None;
-            cx.notify();
-        }
-    }
-
-    pub fn set_history_tab(&mut self, tab: HistoryTab, cx: &mut Context<Self>) {
-        if let Some(state) = self.collab.history.as_mut() {
-            state.tab = tab;
             cx.notify();
         }
     }
@@ -234,12 +222,10 @@ impl DesktopShellView {
             return;
         }
         state.confirm_restore = false;
-        state.notice = None;
         state.error = None;
         if state.loading_snapshot || state.loading_list {
             state.preview_session.close();
             state.selected_snapshot = None;
-            state.diff = None;
             state.pending_select_idx = Some(idx);
             state.selected_idx = Some(idx);
             cx.notify();
@@ -264,7 +250,6 @@ impl DesktopShellView {
         state.pending_select_idx = None;
         state.preview_session.close();
         state.selected_snapshot = None;
-        state.diff = None;
         state.loading_snapshot = true;
         let scope = state.scope.clone();
         let workspace_id = state.workspace_id.clone();
@@ -302,13 +287,6 @@ impl DesktopShellView {
                 match result {
                     Ok(snapshot) => match state.preview_session.open(&doc_id, &snapshot) {
                         Ok(_) => {
-                            let diff = this
-                                .state
-                                .store
-                                .get_doc(&doc_id)
-                                .and_then(|live| state.preview_session.diff(&live.session).ok())
-                                .flatten();
-                            state.diff = diff;
                             state.selected_snapshot = Some(snapshot);
                             state.error = None;
                         }
@@ -378,8 +356,9 @@ impl DesktopShellView {
             )
         };
 
-        // Guard 2: workspace write fence and read-only SQLite check (0 RPC).
+        // Guard 2: reject write-protected workspaces before making the archive request.
         if self.state.store.is_readonly_sqlite()
+            || self.is_cloud_workspace_readonly()
             || self.cloud.is_workspace_write_fenced(&scope, &workspace_id)
         {
             if let Some(state) = self.collab.history.as_mut() {
@@ -481,12 +460,7 @@ impl DesktopShellView {
         let prepared = match prepared {
             Ok(Some(prepared)) => prepared,
             Ok(None) => {
-                if let Some(state) = self.collab.history.as_mut() {
-                    state.confirm_restore = false;
-                    state.error = None;
-                    state.notice = Some("Document already matches this version.".to_owned());
-                }
-                cx.notify();
+                self.close_doc_history(cx);
                 return false;
             }
             Err(error) => {
@@ -507,7 +481,6 @@ impl DesktopShellView {
             state.restoring = true;
             state.confirm_restore = false;
             state.error = None;
-            state.notice = None;
         }
         cx.notify();
 
@@ -535,6 +508,9 @@ impl DesktopShellView {
                 }
                 this.sync_editors(cx);
                 let now_ms = this.cloud_now_ms().max(1);
+                let readonly = this.state.store.is_readonly_sqlite()
+                    || this.is_cloud_workspace_readonly()
+                    || this.cloud.is_workspace_write_fenced(&scope, &workspace_id);
                 let Some(state) = this.collab.history.as_mut() else {
                     cx.notify();
                     return;
@@ -558,9 +534,7 @@ impl DesktopShellView {
                     }
                 };
 
-                if this.state.store.is_readonly_sqlite()
-                    || this.cloud.is_workspace_write_fenced(&scope, &workspace_id)
-                {
+                if readonly {
                     state.error = Some("This workspace is currently write-protected.".to_owned());
                     cx.notify();
                     return;
@@ -614,26 +588,32 @@ impl DesktopShellView {
                     this.sync_editors(cx);
                     projected
                 });
-                if let Some(state) = this
+                if this
                     .collab
                     .history
-                    .as_mut()
-                    .filter(|state| state.generation == generation)
+                    .as_ref()
+                    .is_none_or(|state| state.generation != generation)
                 {
-                    if projected && let Some(live) = this.state.store.get_doc(&doc_id) {
-                        state.doc_title.clone_from(&live.meta.title);
-                        state.diff = state.preview_session.diff(&live.session).ok().flatten();
-                    }
-                    match applied {
-                        Ok(changed) => {
-                            state.notice = Some(if changed {
-                                "Version restored.".to_owned()
-                            } else {
-                                "Document already matches this version.".to_owned()
+                    cx.notify();
+                    return;
+                }
+                match applied {
+                    Ok(false) => this.close_doc_history(cx),
+                    Ok(true) if projected => this.close_doc_history(cx),
+                    result => {
+                        let title = projected
+                            .then(|| this.state.store.get_doc(&doc_id))
+                            .flatten()
+                            .map(|live| &live.meta.title);
+                        if let Some(state) = this.collab.history.as_mut() {
+                            if let Some(title) = title {
+                                state.doc_title.clone_from(title);
+                            }
+                            state.error = Some(match result {
+                                Err(error) => format_revert_error(&error),
+                                Ok(_) => "Could not refresh the restored document.".to_owned(),
                             });
-                            state.error = None;
                         }
-                        Err(error) => state.error = Some(format_revert_error(&error)),
                     }
                 }
                 cx.notify();

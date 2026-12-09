@@ -35,7 +35,7 @@ use affine_desktop::{
     DesktopAppState, DesktopShellView, DocViewMode, WorkspaceKind,
     cloud::{
         DesktopCloud, DesktopCloudHost, DesktopCloudWorkspace, DesktopCollabPorts,
-        DesktopLocalCopyHost, DesktopMigration, DesktopSignInAction, HistoryTab, InviteOutcomeKind,
+        DesktopLocalCopyHost, DesktopMigration, DesktopSignInAction, InviteOutcomeKind,
         LeaveWorkspaceChoice, PUBLIC_SECTION_PAGE_SIZE, PublicReaderView,
     },
     doc_store::WorkspaceBucket,
@@ -1065,6 +1065,7 @@ struct MockHistoryInner {
     yield_list_for_doc: Option<String>,
     tag_editor_with_doc_id: bool,
     archive_calls: usize,
+    fail_archive: bool,
 }
 
 impl DocHistoryPort for MockHistoryPort {
@@ -1146,8 +1147,14 @@ impl DocHistoryPort for MockHistoryPort {
         _: &'a str,
         _: &'a DocHistoryEntry,
     ) -> RemoteFuture<'a, ()> {
-        self.inner.borrow_mut().archive_calls += 1;
-        Box::pin(async { Ok(()) })
+        let mut inner = self.inner.borrow_mut();
+        inner.archive_calls += 1;
+        let result = if inner.fail_archive {
+            Err(RemoteError::Protocol("Archive unavailable".into()))
+        } else {
+            Ok(())
+        };
+        Box::pin(async move { result })
     }
 }
 
@@ -1733,7 +1740,7 @@ fn share_publish_three_layer_permission_gate_and_anonymous_public_reader() {
 }
 
 #[test]
-fn history_cursor_token_rapid_selection_and_pending_push_fail_closed() {
+fn history_preview_paginates_and_restores_with_confirmation_and_retry() {
     let shell = TestShell::new();
     let cloud = MockCloud::new("alice");
     cloud.add_signed_in_account("alice");
@@ -1881,8 +1888,6 @@ fn history_cursor_token_rapid_selection_and_pending_push_fail_closed() {
             history.preview_session.current().unwrap().title(),
             "Title V1"
         );
-        assert!(history.diff.as_ref().is_some_and(|d| !d.blocks.is_empty()));
-        view.set_history_tab(HistoryTab::Changes, cx);
         // Load more must pass opaque_version_token ("tok-v1") as before cursor!
         view.load_more_doc_history(cx);
     });
@@ -1949,41 +1954,114 @@ fn history_cursor_token_rapid_selection_and_pending_push_fail_closed() {
         );
     });
     shell.update(|view, _, cx| {
-        view.open_doc_history("doc-h", cx);
+        view.state_mut().open_doc_in_active_pane("doc-h");
+        cx.notify();
     });
-    // 3a. Same-version short-circuit (entry 0 == live V2): Ok(None) with 0 archive RPC!
-    shell.update(|view, _, cx| {
-        view.select_history_entry(0, cx);
-    });
-    shell.run_parked();
+    shell.update(|view, _, cx| view.open_doc_history("doc-h", cx));
     shell.update(|view, _, cx| {
         view.request_restore_history(cx);
         assert!(!view.confirm_restore_history(cx));
         assert_eq!(history_port.inner.borrow().archive_calls, 0);
+        assert!(view.collab_state().history.is_none());
+    });
+
+    let click = |id: &str| {
+        let bounds = shell.update(|_, window, _| window.frame_snapshot().elements[id].bounds);
+        shell.window.simulate_click(point(
+            px(bounds.x + bounds.width / 2.0),
+            px(bounds.y + bounds.height / 2.0),
+        ));
+        shell.run_parked();
+    };
+    click("desktop.topbar.more");
+    click("desktop.header.menu.history");
+    click("desktop.history.entry.1");
+    let before_revision = shell.update(|view, window, _| {
+        let live = view.state().store.get_doc("doc-h").unwrap();
+        assert_eq!(live.snapshot.title(), "Title V2");
+        let frame = window.frame_snapshot();
+        let preview = frame.elements["desktop.history.preview_body"].bounds;
+        for (id, text) in [
+            ("page.title_block", "Title V1"),
+            ("page.block.p-0", "First version body"),
+        ] {
+            let block = &frame.elements[id];
+            assert_eq!(block.text.as_deref(), Some(text));
+            assert_eq!(block.content_mask, preview);
+        }
+        live.revision
+    });
+
+    click("desktop.history.mode.edgeless");
+    shell.update(|_, window, _| {
+        let frame = window.frame_snapshot();
         assert_eq!(
-            view.collab_state()
-                .history
-                .as_ref()
-                .unwrap()
-                .notice
-                .as_deref(),
-            Some("Document already matches this version.")
+            frame.elements["edgeless.viewport"].bounds,
+            frame.elements["desktop.history.preview_body"].bounds,
         );
     });
-    // 3b. Older version (entry 1 == V1) completes full forward-compensating restore!
-    shell.update(|view, _, cx| {
-        view.select_history_entry(1, cx);
+    click("desktop.history.restore");
+    shell.update(|_, window, _| {
+        let frame = window.frame_snapshot();
+        let modal = frame.elements["desktop.history.modal"].bounds;
+        let confirm = frame.elements["desktop.history.confirm_bar"].bounds;
+        assert_eq!(confirm.x + confirm.width / 2.0, modal.x + modal.width / 2.0);
+        assert_eq!(
+            confirm.y + confirm.height / 2.0,
+            modal.y + modal.height / 2.0
+        );
+    });
+    shell.app.update(|cx| {
+        ui::AnyWindowHandle::from(shell.handle)
+            .update(cx, |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+            })
+            .unwrap();
     });
     shell.run_parked();
-    let before_revision =
-        shell.update(|view, _, _| view.state().store.get_doc("doc-h").unwrap().revision);
-    shell.update(|view, _, cx| {
-        view.request_restore_history(cx);
-        assert!(view.confirm_restore_history(cx));
+    shell.update(|view, window, _| {
+        let frame = window.frame_snapshot();
+        assert!(frame.elements.contains_key("desktop.history.modal"));
+        assert!(!frame.elements.contains_key("desktop.history.confirm_bar"));
+        assert_eq!(history_port.inner.borrow().archive_calls, 0);
+        assert_eq!(
+            view.state().store.get_doc("doc-h").unwrap().revision,
+            before_revision
+        );
     });
-    shell.run_parked();
-    shell.update(|view, _, _| {
+
+    history_port.inner.borrow_mut().fail_archive = true;
+    click("desktop.history.restore");
+    click("desktop.history.confirm_restore");
+    shell.update(|view, window, _| {
+        let frame = window.frame_snapshot();
+        assert!(frame.elements.contains_key("desktop.history.modal"));
+        assert!(!frame.elements.contains_key("desktop.history.confirm_bar"));
+        let error = frame.elements["desktop.history.error"]
+            .text
+            .as_deref()
+            .unwrap();
+        assert!(error.contains("Archive unavailable"));
         assert_eq!(history_port.inner.borrow().archive_calls, 1);
+        assert_eq!(
+            view.state().store.get_doc("doc-h").unwrap().revision,
+            before_revision
+        );
+    });
+
+    history_port.inner.borrow_mut().fail_archive = false;
+    click("desktop.history.restore");
+    click("desktop.history.confirm_restore");
+    shell.update(|view, window, _| {
+        assert_eq!(history_port.inner.borrow().archive_calls, 2);
+        assert!(view.collab_state().history.is_none());
+        let frame = window.frame_snapshot();
+        assert!(!frame.elements.contains_key("desktop.history.modal"));
+        assert_eq!(
+            frame.elements["page.title_block"].text.as_deref(),
+            Some("Title V1")
+        );
+        assert!(!frame.elements.contains_key("page.block.p-extra"));
         let entry = view.state().store.get_doc("doc-h").unwrap();
         assert_eq!(entry.meta.title, "Title V1");
         assert_eq!(entry.snapshot.title(), "Title V1");

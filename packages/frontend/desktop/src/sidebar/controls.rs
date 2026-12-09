@@ -76,7 +76,7 @@ pub(super) fn workspace_header(
             ))
     })
     .on_click(cx.listener(|this, _, _, cx| {
-        this.cloud.notifications.visible = false;
+        this.cloud.notifications.close();
         this.state.sidebar.popup = None;
         this.state.sidebar.workspace_menu_open ^= true;
         cx.notify();
@@ -164,7 +164,7 @@ pub(super) fn quick_actions(
                 return;
             }
             if ask {
-                shell.cloud.notifications.visible = false;
+                shell.cloud.notifications.close();
                 let open = !matches!(
                     shell.state.sidebar.popup,
                     Some(Popup::NewDoc | Popup::NewDocTemplate)
@@ -220,7 +220,7 @@ pub(super) fn quick_actions(
                 window.prevent_default()
             })
             .on_click(cx.listener(|this, _, window, cx| {
-                this.cloud.notifications.visible = false;
+                this.cloud.notifications.close();
                 this.state.sidebar.dismiss_popups();
                 this.open_search(window, cx);
             })),

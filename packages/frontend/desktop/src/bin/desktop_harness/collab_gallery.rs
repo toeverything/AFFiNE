@@ -8,7 +8,7 @@ use affine_client::{
 };
 use affine_desktop::{
     DesktopAppState, DesktopRoute,
-    cloud::{DesktopCloud, DesktopCollabPorts, HistoryTab},
+    cloud::{DesktopCloud, DesktopCollabPorts},
 };
 use anyhow::Result;
 use ui::px;
@@ -152,7 +152,7 @@ pub(super) fn run_collab_gallery(out_dir: PathBuf) -> Result<()> {
         }
         session.render_png(&out_dir.join(format!("desktop-share-publish-{tag}.png")))?;
 
-        // 1d. History Preview & Diff modal
+        // 1d. History preview modal
         session.app.update(|cx| {
             session.window_handle.update(cx, |view, window, cx| {
                 view.close_header_overlay(window, cx);
@@ -163,11 +163,10 @@ pub(super) fn run_collab_gallery(out_dir: PathBuf) -> Result<()> {
         session.app.update(|cx| {
             session.window_handle.update(cx, |view, _, cx| {
                 view.select_history_entry(1, cx);
-                view.set_history_tab(HistoryTab::Changes, cx);
             })
         })?;
         session.platform.run_until_parked();
-        session.render_png(&out_dir.join(format!("desktop-history-preview-diff-{tag}.png")))?;
+        session.render_png(&out_dir.join(format!("desktop-history-preview-{tag}.png")))?;
 
         // 1e. Public Doc Reader (Ready)
         session.app.update(|cx| {

@@ -1,56 +1,244 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use ui::prelude::FluentBuilder as _;
 use ui::{
-    AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    StatefulInteractiveElement, Styled, Window, div, px, svg,
+    App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    StatefulInteractiveElement, Styled, StyledImage, Window, div, px, svg,
 };
 use ui_tokens::icons;
 
-use crate::DesktopPalette;
+use super::{HEADER_HEIGHT, MODAL_SNAPSHOT_ID, dates};
+use crate::{
+    DesktopFlexExt as _, DesktopPalette, DesktopShellView,
+    cloud::{HistoryModalState, view::action_button},
+    i18n::Locale,
+};
 
-pub(super) fn local_time(ms: i64, offset: i32) -> (i64, String) {
-    let minute = ms.div_euclid(60_000) + i64::from(offset);
-    let day = minute.div_euclid(1440);
-    let clock = minute.rem_euclid(1440);
-    (day, format!("{:02}:{:02}", clock / 60, clock % 60))
+pub(super) fn render_timeline(
+    shell: &DesktopShellView,
+    history: &HistoryModalState,
+    width: f32,
+    locale: Locale,
+    palette: DesktopPalette,
+    cx: &mut Context<DesktopShellView>,
+) -> ui::Div {
+    let copy = crate::i18n::history::history_for(locale);
+    let timeline_copy = crate::i18n::history_timeline(&shell.state.display_language);
+    let mut days = BTreeMap::<i64, Vec<_>>::new();
+    for (idx, entry) in history.entries.iter().enumerate() {
+        let selected = history.selected_idx == Some(idx);
+        let local = dates::local_time(
+            entry.timestamp_ms,
+            shell.local_zone.offset_minutes(entry.timestamp_ms),
+        );
+        let time = local.clock(locale);
+        let author = entry
+            .editor_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty());
+        let name = author.unwrap_or(copy.unnamed);
+        let row = div()
+            .id(("history-entry", idx))
+            .snapshot(
+                ui::snap_id!("desktop.history.entry.{idx}"),
+                Some("desktop.history.timeline"),
+            )
+            .snapshot_text(ui::snap_id!("{time}\n{name}"))
+            .w_full()
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(4.0))
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .when(!history.restoring, |el| {
+                el.cursor_pointer()
+                    .hover(move |style| style.bg(palette.hover_color))
+                    .on_click(
+                        cx.listener(move |shell, _, _, cx| shell.select_history_entry(idx, cx)),
+                    )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(time)
+                    .when(selected, |row| {
+                        row.child("·").child(
+                            div()
+                                .text_color(palette.accent)
+                                .child(dates::for_locale(locale).current),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .text_size(px(12.0))
+                    .text_color(palette.text_secondary)
+                    .child(avatar(author, entry.editor_avatar_url.as_deref()))
+                    .child(div().min_w_0().truncate().child(name.to_owned())),
+            );
+        days.entry(local.day).or_default().push(row);
+    }
+
+    let more = history.has_more.then(|| {
+        action_button(
+            "history-load-more",
+            if history.loading_list {
+                copy.loading
+            } else {
+                crate::i18n::comments_notifications_for(locale).load_more
+            },
+            palette,
+            false,
+            history.is_busy(),
+        )
+        .snapshot(ui::snap_id!("desktop.history.load_more"), None)
+        .on_click(cx.listener(|shell, _, _, cx| shell.load_more_doc_history(cx)))
+        .into_any_element()
+    });
+    let mut scroll = div()
+        .id("history-timeline-scroll")
+        .flex_1()
+        .min_h_0()
+        .pt(px(4.0))
+        .pb(px(16.0));
+    scroll.style().overflow.y = Some(ui::Overflow::Scroll);
+    let today = crate::state::parse_day(&shell.state.today_date);
+    let groups = days
+        .into_iter()
+        .map(|(day, rows)| {
+            (
+                day,
+                rows.into_iter()
+                    .map(IntoElement::into_any_element)
+                    .collect(),
+            )
+        })
+        .collect();
+    div()
+        .snapshot(
+            ui::snap_id!("desktop.history.timeline"),
+            Some(MODAL_SNAPSHOT_ID),
+        )
+        .w(px(width))
+        .h_full()
+        .flex_shrink(0.0)
+        .border_l_1()
+        .border_color(palette.border)
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .h(px(HEADER_HEIGHT))
+                .flex_shrink(0.0)
+                .px(px(12.0))
+                .flex()
+                .items_center()
+                .border_b_1()
+                .border_color(palette.border)
+                .text_size(px(14.0))
+                .font_weight(FontWeight::BOLD)
+                .child(timeline_copy.title),
+        )
+        .child(scroll.child(ui::ViewElement::new(Days {
+            generation: history.generation,
+            groups,
+            today,
+            locale,
+            palette,
+            more,
+        })))
 }
 
-pub(super) struct Days {
-    pub(super) generation: u64,
-    pub(super) days: BTreeMap<i64, Vec<AnyElement>>,
-    pub(super) palette: DesktopPalette,
+fn avatar(name: Option<&str>, url: Option<&str>) -> ui::Div {
+    let name = name.unwrap_or("");
+    let initials = name
+        .chars()
+        .next()
+        .map_or_else(|| "?".to_owned(), |c| c.to_uppercase().collect());
+    let hash = name.bytes().fold(0u32, |hash, byte| {
+        hash.wrapping_mul(31).wrapping_add(u32::from(byte))
+    });
+    let color = [0x51689b, 0x705189, 0x336a61, 0x875044, 0x805b31][hash as usize % 5];
+    let fallback = move || {
+        div()
+            .size_full()
+            .rounded(px(11.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(ui::rgb(color))
+            .text_color(ui::rgb(0xffffff))
+            .text_size(px(11.0))
+            .font_weight(FontWeight::MEDIUM)
+            .child(initials.clone())
+            .into_any_element()
+    };
+    let face = match url.filter(|url| url.starts_with("https://") || url.starts_with("http://")) {
+        Some(url) => ui::img(url.to_owned())
+            .size_full()
+            .rounded(px(11.0))
+            .object_fit(ui::ObjectFit::Cover)
+            .with_fallback(fallback.clone())
+            .with_loading(fallback)
+            .into_any_element(),
+        None => fallback(),
+    };
+    div()
+        .size(px(22.0))
+        .flex_shrink(0.0)
+        .rounded(px(11.0))
+        .overflow_hidden()
+        .child(face)
+}
+
+struct Days {
+    generation: u64,
+    groups: BTreeMap<i64, Vec<ui::AnyElement>>,
+    today: Option<i64>,
+    locale: Locale,
+    palette: DesktopPalette,
+    more: Option<ui::AnyElement>,
 }
 
 impl RenderOnce for Days {
-    fn render(self, window: &mut Window, app: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, app: &mut App) -> impl IntoElement {
         let state = window.use_keyed_state(("history-days", self.generation), app, |_, _| {
             BTreeSet::<i64>::new()
         });
         let palette = self.palette;
-        let mut list = div().flex().flex_col().gap(px(8.0));
-        for (day, rows) in self.days.into_iter().rev() {
+        let mut list = div().flex().flex_col().gap(px(8.0)).px(px(8.0));
+        let last_day = self.groups.first_key_value().map(|(&day, _)| day);
+        for (day, rows) in self.groups.into_iter().rev() {
             let collapsed = state.read(app).contains(&day);
             let state = state.clone();
-            let (year, month, date) = blocksuite_editor::block_flow::civil_from_days(day);
-            let label = format!("{year:04}-{month:02}-{date:02}");
+            let label = dates::day_label(day, self.today, self.locale);
             let heading = div()
                 .id(("history-day", day as u64))
                 .snapshot(
-                    ui::snap_id!("desktop.history.day.{label}"),
+                    ui::snap_id!("desktop.history.day.{day}"),
                     Some("desktop.history.timeline"),
                 )
                 .snapshot_text(label.clone())
-                .snapshot_focused(!collapsed)
-                .h(px(30.0))
-                .px(px(6.0))
+                .h(px(24.0))
+                .px(px(4.0))
                 .rounded(px(4.0))
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(4.0))
                 .cursor_pointer()
                 .hover(move |style| style.bg(palette.hover_color))
-                .text_size(px(13.0))
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(palette.text_secondary)
                 .child(
                     svg()
                         .data(
@@ -65,7 +253,7 @@ impl RenderOnce for Days {
                         .size(px(16.0))
                         .text_color(palette.text_secondary),
                 )
-                .child(label)
+                .child(div().min_w_0().truncate().child(label))
                 .on_click(move |_, window, app| {
                     state.update(app, |days, _| {
                         if !days.remove(&day) {
@@ -74,31 +262,30 @@ impl RenderOnce for Days {
                     });
                     window.refresh();
                 });
-            list = list.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(heading)
-                    .children((!collapsed).then_some(rows).into_iter().flatten()),
-            );
+            let mut group = div().flex().flex_col().gap(px(8.0)).child(heading);
+            if !collapsed {
+                group = group.child(
+                    div()
+                        .relative()
+                        .pl(px(24.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(15.5))
+                                .top_0()
+                                .h_full()
+                                .w(px(1.0))
+                                .bg(palette.border),
+                        )
+                        .children(rows)
+                        .children((Some(day) == last_day).then(|| self.more.take()).flatten()),
+                );
+            }
+            list = list.child(group);
         }
         list
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::local_time;
-
-    #[test]
-    fn local_day_and_time_use_each_versions_offset() {
-        for (ms, offset, expected) in [
-            (0, 0, (0, "00:00")),
-            (0, -60, (-1, "23:00")),
-            (82_800_000, 60, (1, "00:00")),
-        ] {
-            assert_eq!(local_time(ms, offset), (expected.0, expected.1.to_owned()));
-        }
     }
 }

@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, rc::Rc};
 
 use affine_client::{
     enable_cloud::SourceFuture,
-    history::{HistoryDiff, HistoryPreviewSession, HistoryRevertSession},
+    history::{HistoryPreviewSession, HistoryRevertSession},
     remote::{
         BlobManagementPort, ByteStreamPort, CatalogPort, CommentsPort, DocHistoryEntry,
         DocHistoryPort, DocHistorySnapshot, DocPublicationPort, DocShareState, InviteLinkInfo,
@@ -277,13 +277,6 @@ impl SharePublishState {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum HistoryTab {
-    #[default]
-    Preview,
-    Changes,
-}
-
 pub struct HistoryModalState {
     pub scope: AccountScope,
     pub workspace_id: String,
@@ -294,16 +287,13 @@ pub struct HistoryModalState {
     pub has_more: bool,
     pub selected_idx: Option<usize>,
     pub pending_select_idx: Option<usize>,
-    pub tab: HistoryTab,
     pub preview_session: HistoryPreviewSession,
     pub selected_snapshot: Option<DocHistorySnapshot>,
-    pub diff: Option<HistoryDiff>,
     pub loading_list: bool,
     pub loading_snapshot: bool,
     pub restoring: bool,
     pub confirm_restore: bool,
     pub error: Option<String>,
-    pub notice: Option<String>,
     pub(crate) generation: u64,
 }
 

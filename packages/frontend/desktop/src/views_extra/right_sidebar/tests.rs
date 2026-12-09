@@ -1955,7 +1955,7 @@ mod collaboration_popovers {
     }
 
     #[test]
-    fn comment_filter_notification_menu_import_and_history_render_in_both_themes() {
+    fn comment_filter_notification_menu_import_and_readonly_history_render_in_both_themes() {
         use std::path::PathBuf;
 
         use affine_client::remote::{
@@ -2151,7 +2151,22 @@ mod collaboration_popovers {
                 );
             });
 
+            let (scope, workspace, _, _) =
+                desktop.update(|view, _, _| view.active_cloud_workspace().unwrap());
+            desktop.update(|view, _, cx| {
+                view.cloud
+                    .set_workspace_write_fenced(scope.clone(), workspace.clone(), true);
+                assert!(!view.can_edit_doc(DOC));
+                cx.notify();
+            });
+            desktop.frame();
+            desktop.click("desktop.history.restore");
+            assert!(desktop.has("desktop.history.modal"));
+            assert!(!desktop.has("desktop.history.confirm_bar"));
+
             let account = desktop.update(|view, _, cx| {
+                view.cloud
+                    .set_workspace_write_fenced(scope, workspace, false);
                 view.close_doc_history(cx);
                 let account = view.cloud.active_scope.take();
                 view.sync_notification_inbox(cx);
