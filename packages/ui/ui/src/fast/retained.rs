@@ -387,6 +387,8 @@ impl PaintIndex {
                 window_control_hitboxes: self.fast.window_control_hitboxes
                     - from.fast.window_control_hitboxes
                     + to.fast.window_control_hitboxes,
+                hover_watches: self.fast.hover_watches - from.fast.hover_watches
+                    + to.fast.hover_watches,
                 #[cfg(any(test, feature = "harness"))]
                 element_snapshots: self.fast.element_snapshots - from.fast.element_snapshots
                     + to.fast.element_snapshots,
@@ -1180,6 +1182,7 @@ impl Window {
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct FastPaintIndex {
     pub(crate) window_control_hitboxes: usize,
+    pub(crate) hover_watches: usize,
     #[cfg(any(test, feature = "harness"))]
     pub(crate) element_snapshots: usize,
 }
@@ -1189,6 +1192,7 @@ impl FastPaintIndex {
     pub(crate) fn new(window: &Window) -> Self {
         FastPaintIndex {
             window_control_hitboxes: window.next_frame.window_control_hitboxes.len(),
+            hover_watches: window.next_frame.hover_watches.len(),
             #[cfg(any(test, feature = "harness"))]
             element_snapshots: window.next_frame.element_snapshot_log.len(),
         }
@@ -1197,9 +1201,9 @@ impl FastPaintIndex {
 
 /// Copies what last frame's paint of `range` added that upstream's
 /// [`Window::reuse_paint`] leaves out: a subtree drawn again from last frame
-/// would otherwise lose the window controls it painted, the listeners
-/// for accessibility actions it registered and, under `harness`, the
-/// element snapshots it recorded.
+/// would otherwise lose the window controls it painted, the hovers it
+/// watches, the listeners for accessibility actions it registered and,
+/// under `harness`, the element snapshots it recorded.
 #[inline(always)]
 pub(crate) fn reuse_paint_records(window: &mut Window, range: &Range<PaintIndex>) {
     window.next_frame.window_control_hitboxes.extend(
@@ -1207,6 +1211,10 @@ pub(crate) fn reuse_paint_records(window: &mut Window, range: &Range<PaintIndex>
             [range.start.fast.window_control_hitboxes..range.end.fast.window_control_hitboxes]
             .iter()
             .cloned(),
+    );
+    window.next_frame.hover_watches.extend_from_slice(
+        &window.rendered_frame.hover_watches
+            [range.start.fast.hover_watches..range.end.fast.hover_watches],
     );
     #[cfg(any(test, feature = "harness"))]
     for snapshot in &window.rendered_frame.element_snapshot_log
@@ -1216,16 +1224,11 @@ pub(crate) fn reuse_paint_records(window: &mut Window, range: &Range<PaintIndex>
     }
 }
 
-/// The retained subtrees around the element being painted, for a listener
-/// to mark if what it listens for changes the element's look.
+/// The innermost retained subtree around the element that paints now, for a
+/// listener to mark if what it listens for changes the look of the element.
 #[inline(always)]
-pub(crate) fn enclosing_retained_subtrees(window: &Window) -> SmallVec<[GlobalElementId; 2]> {
-    window
-        .retained_state
-        .subtree_stack
-        .iter()
-        .cloned()
-        .collect()
+pub(crate) fn enclosing_retained_subtree(window: &Window) -> Option<GlobalElementId> {
+    window.retained_state.subtree_stack.last().cloned()
 }
 
 /// Notes that what is being painted inside a retained subtree looks the
@@ -1248,17 +1251,17 @@ pub(crate) fn note_hover_read(window: &Window, hitbox: HitboxId) -> Option<bool>
     Some(hovered)
 }
 
-/// Marks the innermost of the retained subtrees an interaction happened
-/// in to be built again rather than reused on the next frame. Its
-/// listener notifies the view it is in, which marks the views around it
-/// dirty, so they are drawn from last frame around it where they can be
-/// rather than built again.
+/// Marks the innermost retained subtree an interaction happened in to be
+/// built again rather than reused on the next frame. Its listener notifies
+/// the view it is in, which marks the views around it dirty, so they are
+/// drawn from last frame around it where they can be rather than built
+/// again.
 #[inline(always)]
-pub(crate) fn invalidate_retained_subtrees(window: &mut Window, subtrees: &[GlobalElementId]) {
+pub(crate) fn invalidate_retained_subtree(window: &mut Window, subtree: Option<&GlobalElementId>) {
     window
         .retained_state
         .dirty_subtrees
-        .extend(subtrees.last().cloned());
+        .extend(subtree.cloned());
 }
 
 /// Starts prepainting the deferred draw at `deferred_draw_ix` as a part of

@@ -1,4 +1,5 @@
 use crate::collections::{FxHashMap, FxHashSet};
+use crate::fast::retained::{enclosing_retained_subtree, invalidate_retained_subtree};
 use crate::gpui_util::post_inc;
 use crate::gpui_util::{ResultExt, measure};
 use crate::interactive::TouchEvent;
@@ -734,9 +735,6 @@ impl HitboxId {
         if window.captured_hitbox == Some(self) {
             return true;
         }
-        if false {
-            return false;
-        }
         self.hit_test(window)
     }
 
@@ -982,6 +980,7 @@ pub(crate) struct Frame {
     pub(crate) element_states: FxHashMap<(GlobalElementId, TypeId), ElementStateBox>,
     pub(crate) accessed_element_states: Vec<(GlobalElementId, TypeId)>,
     pub(crate) mouse_listeners: Vec<Option<AnyMouseListener>>,
+    pub(crate) hover_watches: Vec<HoverWatch>,
     pub(crate) dispatch_tree: DispatchTree,
     pub(crate) scene: Scene,
     pub(crate) hitboxes: Vec<Hitbox>,
@@ -997,6 +996,24 @@ pub(crate) struct Frame {
     pub(crate) element_snapshot_log: Vec<crate::DebugElementSnapshot>,
     pub(crate) tab_stops: TabStopMap,
     pub(crate) retained: crate::fast::retained::RetainedSubtrees,
+}
+
+/// A hitbox whose hover a painted element shows: when a mouse move changes
+/// it, the window updates `target` and notifies `view`.
+#[derive(Clone)]
+pub(crate) struct HoverWatch {
+    pub(crate) hitbox: HitboxId,
+    pub(crate) view: EntityId,
+    pub(crate) subtree: Option<GlobalElementId>,
+    pub(crate) target: HoverWatchTarget,
+}
+
+/// Where a [`HoverWatch`] keeps the hover that the element shows.
+#[derive(Clone)]
+pub(crate) enum HoverWatchTarget {
+    Stateless { was_hovered: bool },
+    Element(Rc<RefCell<crate::ElementHoverState>>),
+    Group(Rc<RefCell<crate::ElementHoverState>>),
 }
 
 #[derive(Clone, Default)]
@@ -1029,6 +1046,7 @@ impl Frame {
             element_states: FxHashMap::default(),
             accessed_element_states: Vec::new(),
             mouse_listeners: Vec::new(),
+            hover_watches: Vec::new(),
             dispatch_tree,
             scene: Scene::default(),
             hitboxes: Vec::new(),
@@ -1049,6 +1067,7 @@ impl Frame {
         self.element_states.clear();
         self.accessed_element_states.clear();
         self.mouse_listeners.clear();
+        self.hover_watches.clear();
         self.dispatch_tree.clear();
         self.scene.clear();
         self.input_handlers.clear();
@@ -5363,15 +5382,32 @@ impl Window {
         &mut self,
         mut listener: impl FnMut(&Event, DispatchPhase, &mut Window, &mut App) + 'static,
     ) {
-        self.invalidator.debug_assert_paint();
+        self.on_any_mouse_event(move |event, phase, window, cx| {
+            if let Some(event) = event.downcast_ref() {
+                listener(event, phase, window, cx)
+            }
+        });
+    }
 
-        self.next_frame.mouse_listeners.push(Some(Box::new(
-            move |event: &dyn Any, phase: DispatchPhase, window: &mut Window, cx: &mut App| {
-                if let Some(event) = event.downcast_ref() {
-                    listener(event, phase, window, cx)
-                }
-            },
-        )));
+    /// Registers one listener for mouse events of all types for the next frame.
+    pub(crate) fn on_any_mouse_event(
+        &mut self,
+        listener: impl FnMut(&dyn Any, DispatchPhase, &mut Window, &mut App) + 'static,
+    ) {
+        self.invalidator.debug_assert_paint();
+        let listener: AnyMouseListener = Box::new(listener);
+        self.next_frame.mouse_listeners.push(Some(listener));
+    }
+
+    /// Watches the hover of `hitbox` for the element that paints now.
+    pub(crate) fn watch_hover(&mut self, hitbox: HitboxId, target: HoverWatchTarget) {
+        let watch = HoverWatch {
+            hitbox,
+            view: self.current_view(),
+            subtree: enclosing_retained_subtree(self),
+            target,
+        };
+        self.next_frame.hover_watches.push(watch);
     }
 
     /// Register a key event listener on this node for the next frame. The type of event
@@ -5812,14 +5848,31 @@ impl Window {
             }
         }
 
-        // Bubble phase, where most normal handlers do their work.
-        if true {
-            for listener in mouse_listeners.iter_mut().rev() {
-                let listener = listener.as_mut().unwrap();
-                listener(event, DispatchPhase::Bubble, self, cx);
-                if !cx.propagate_event {
-                    break;
+        if cx.propagate_event && event.is::<MouseMoveEvent>() {
+            let mut watches = mem::take(&mut self.rendered_frame.hover_watches);
+            for watch in &mut watches {
+                let hovered = watch.hitbox.is_hovered(self);
+                let was_hovered = match &mut watch.target {
+                    HoverWatchTarget::Stateless { was_hovered: w } => mem::replace(w, hovered),
+                    HoverWatchTarget::Element(s) => {
+                        mem::replace(&mut s.borrow_mut().element, hovered)
+                    }
+                    HoverWatchTarget::Group(s) => mem::replace(&mut s.borrow_mut().group, hovered),
+                };
+                if hovered != was_hovered {
+                    invalidate_retained_subtree(self, watch.subtree.as_ref());
+                    cx.notify(watch.view);
                 }
+            }
+            self.rendered_frame.hover_watches = watches;
+        }
+
+        // Bubble phase, where most normal handlers do their work.
+        for listener in mouse_listeners.iter_mut().rev() {
+            let listener = listener.as_mut().unwrap();
+            listener(event, DispatchPhase::Bubble, self, cx);
+            if !cx.propagate_event {
+                break;
             }
         }
 

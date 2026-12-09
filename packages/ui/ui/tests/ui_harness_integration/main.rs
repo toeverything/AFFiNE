@@ -7,5 +7,6 @@ mod apple_coretext_zero_ink;
 mod atlas_uv_clamp;
 #[cfg(not(target_family = "wasm"))]
 mod bidi_multiline_controls;
+mod hover_click_dispatch;
 mod snapshot_scroll_range;
 mod touch_dispatch;

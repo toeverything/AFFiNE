@@ -22,12 +22,13 @@ use crate::refineable::Refineable;
 use crate::{
     Action, AnyDrag, AnyElement, AnyTooltip, AnyView, App, Bounds, ClickEvent, DispatchPhase,
     Display, Element, ElementId, Entity, EntityId, ExternalDragPayload, ExternalDragPayloadSource,
-    FileDropEvent, FocusHandle, Global, GlobalElementId, Hitbox, HitboxBehavior, HitboxId, IsZero,
-    KeyContext, KeyDownEvent, KeyUpEvent, KeyboardButton, KeyboardClickEvent, LayoutId,
-    ModifiersChangedEvent, MouseButton, MouseClickEvent, MouseDownEvent, MouseExitEvent,
-    MouseMoveEvent, MousePressureEvent, MouseUpEvent, Overflow, ParentElement, PinchEvent, Pixels,
-    Point, Render, ScrollEvent, SharedString, Size, Style, StyleRefinement, Styled, Task,
-    TooltipId, TouchPhase, Visibility, Window, WindowControlArea, point, px, size,
+    FileDropEvent, FocusHandle, Global, GlobalElementId, Hitbox, HitboxBehavior, HitboxId,
+    HoverWatchTarget, IsZero, KeyContext, KeyDownEvent, KeyUpEvent, KeyboardButton,
+    KeyboardClickEvent, LayoutId, ModifiersChangedEvent, MouseButton, MouseClickEvent,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MousePressureEvent, MouseUpEvent, Overflow,
+    ParentElement, PinchEvent, Pixels, Point, Render, ScrollEvent, SharedString, Size, Style,
+    StyleRefinement, Styled, Task, TooltipId, TouchPhase, Visibility, Window, WindowControlArea,
+    point, px, size,
 };
 use smallvec::SmallVec;
 use std::{
@@ -2183,7 +2184,14 @@ impl Interactivity {
                     window.next_frame.record_element_snapshot(snap);
                 }
 
-                self.paint_hover_group_handler(window, cx);
+                if let Some(group_hitbox) = self
+                    .group_hover_style
+                    .as_ref()
+                    .and_then(|group_hover| GroupHitboxes::get(&group_hover.group, cx))
+                {
+                    let was_hovered = group_hitbox.is_hovered(window);
+                    window.watch_hover(group_hitbox, HoverWatchTarget::Stateless { was_hovered });
+                }
 
                 if style.visibility == Visibility::Hidden {
                     return ((), element_state);
@@ -2332,22 +2340,7 @@ impl Interactivity {
                         });
 
                         let was_hovered = hitbox.is_hovered(window);
-                        let current_view = window.current_view();
-                        let subtrees = crate::fast::retained::enclosing_retained_subtrees(window);
-                        window.on_mouse_event({
-                            let hitbox = hitbox.clone();
-                            move |_: &MouseMoveEvent, phase, window, cx| {
-                                if phase == DispatchPhase::Capture {
-                                    let hovered = hitbox.is_hovered(window);
-                                    if hovered != was_hovered {
-                                        crate::fast::retained::invalidate_retained_subtrees(
-                                            window, &subtrees,
-                                        );
-                                        cx.notify(current_view)
-                                    }
-                                }
-                            }
-                        });
+                        window.watch_hover(hitbox.id, HoverWatchTarget::Stateless { was_hovered });
 
                         window.on_mouse_event({
                             let hitbox = hitbox.clone();
@@ -2505,44 +2498,21 @@ impl Interactivity {
         }
 
         // Only an element with a hover state has a hover to track.
-        if self.hover_style.is_some()
-            && let Some(hover_state) = element_state
-                .as_ref()
-                .and_then(|state| state.hover_state.clone())
+        if let Some(hover_state) = element_state
+            .as_ref()
+            .and_then(|state| state.hover_state.as_ref())
         {
-            let hitbox = hitbox.clone();
-            let current_view = window.current_view();
-            let subtrees = crate::fast::retained::enclosing_retained_subtrees(window);
-
-            window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
-                let hovered = hitbox.is_hovered(window);
-                let was_hovered = hover_state.borrow().element;
-                if phase == DispatchPhase::Capture && hovered != was_hovered {
-                    hover_state.borrow_mut().element = hovered;
-                    crate::fast::retained::invalidate_retained_subtrees(window, &subtrees);
-                    cx.notify(current_view);
-                }
-            });
-        }
-
-        if let Some(group_hover) = self.group_hover_style.as_ref()
-            && let Some(group_hitbox_id) = GroupHitboxes::get(&group_hover.group, cx)
-            && let Some(hover_state) = element_state
-                .as_ref()
-                .and_then(|state| state.hover_state.clone())
-        {
-            let current_view = window.current_view();
-            let subtrees = crate::fast::retained::enclosing_retained_subtrees(window);
-
-            window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
-                let group_hovered = group_hitbox_id.is_hovered(window);
-                let was_group_hovered = hover_state.borrow().group;
-                if phase == DispatchPhase::Capture && group_hovered != was_group_hovered {
-                    hover_state.borrow_mut().group = group_hovered;
-                    crate::fast::retained::invalidate_retained_subtrees(window, &subtrees);
-                    cx.notify(current_view);
-                }
-            });
+            if self.hover_style.is_some() {
+                window.watch_hover(hitbox.id, HoverWatchTarget::Element(hover_state.clone()));
+            }
+            if let Some(group_hover) = self.group_hover_style.as_ref()
+                && let Some(group_hitbox_id) = GroupHitboxes::get(&group_hover.group, cx)
+            {
+                window.watch_hover(
+                    group_hitbox_id,
+                    HoverWatchTarget::Group(hover_state.clone()),
+                );
+            }
         }
 
         let drag_cursor_style = self.base_style.mouse_cursor;
@@ -2596,26 +2566,6 @@ impl Interactivity {
                     .get_or_insert_with(Default::default)
                     .clone();
 
-                let pending_keyboard_down = element_state
-                    .pending_keyboard_down
-                    .get_or_insert_with(Default::default)
-                    .clone();
-
-                window.on_mouse_event({
-                    let pending_mouse_down = pending_mouse_down.clone();
-                    let hitbox = hitbox.clone();
-                    let has_aux_click_listeners = !aux_click_listeners.is_empty();
-                    move |event: &MouseDownEvent, phase, window, _cx| {
-                        if phase == DispatchPhase::Bubble
-                            && (event.button == MouseButton::Left || has_aux_click_listeners)
-                            && hitbox.is_hovered(window)
-                        {
-                            *pending_mouse_down.borrow_mut() = Some(event.clone());
-                            window.refresh();
-                        }
-                    }
-                });
-
                 // Only an element with a drag listener can start a drag.
                 if drag_listener.is_some() {
                     window.on_mouse_event({
@@ -2665,6 +2615,10 @@ impl Interactivity {
                 }
 
                 if is_focused {
+                    let pending_keyboard_down = element_state
+                        .pending_keyboard_down
+                        .get_or_insert_with(Default::default)
+                        .clone();
                     // Record the focus generation at which an enter/space key
                     // down event happened on this element. The next key up
                     // event will be mapped to a click event if both of the
@@ -2731,47 +2685,63 @@ impl Interactivity {
                     });
                 }
 
-                window.on_mouse_event({
-                    let mut captured_mouse_down = None;
+                // One listener takes both the mouse down and the mouse up
+                // that make a click.
+                window.on_any_mouse_event({
                     let hitbox = hitbox.clone();
-                    move |event: &MouseUpEvent, phase, window, cx| match phase {
-                        // Clear the pending mouse down during the capture phase,
-                        // so that it happens even if another event handler stops
-                        // propagation.
-                        DispatchPhase::Capture => {
-                            let mut pending_mouse_down = pending_mouse_down.borrow_mut();
-                            if pending_mouse_down.is_some() && hitbox.is_hovered(window) {
-                                captured_mouse_down = pending_mouse_down.take();
-                                window.refresh();
-                            } else if pending_mouse_down.is_some() {
-                                // Clear the pending mouse down event (without firing click handlers)
-                                // if the hitbox is not being hovered.
-                                // This avoids dragging elements that changed their position
-                                // immediately after being clicked.
-                                // See https://github.com/zed-industries/zed/issues/24600 for more details
-                                pending_mouse_down.take();
-                                window.refresh();
-                            }
+                    let has_aux_click_listeners = !aux_click_listeners.is_empty();
+                    let mut captured_mouse_down = None;
+                    move |event, phase, window, cx| {
+                        if let Some(event) = event.downcast_ref::<MouseDownEvent>()
+                            && phase == DispatchPhase::Bubble
+                            && (event.button == MouseButton::Left || has_aux_click_listeners)
+                            && hitbox.is_hovered(window)
+                        {
+                            *pending_mouse_down.borrow_mut() = Some(event.clone());
+                            window.refresh();
                         }
-                        // Fire click handlers during the bubble phase.
-                        DispatchPhase::Bubble => {
-                            if let Some(mouse_down) = captured_mouse_down.take() {
-                                let btn = mouse_down.button;
+                        let Some(event) = event.downcast_ref::<MouseUpEvent>() else {
+                            return;
+                        };
+                        match phase {
+                            // Clear the pending mouse down during the capture phase,
+                            // so that it happens even if another event handler stops
+                            // propagation.
+                            DispatchPhase::Capture => {
+                                let mut pending_mouse_down = pending_mouse_down.borrow_mut();
+                                if pending_mouse_down.is_some() && hitbox.is_hovered(window) {
+                                    captured_mouse_down = pending_mouse_down.take();
+                                    window.refresh();
+                                } else if pending_mouse_down.is_some() {
+                                    // Clear the pending mouse down event (without firing click handlers)
+                                    // if the hitbox is not being hovered.
+                                    // This avoids dragging elements that changed their position
+                                    // immediately after being clicked.
+                                    // See https://github.com/zed-industries/zed/issues/24600 for more details
+                                    pending_mouse_down.take();
+                                    window.refresh();
+                                }
+                            }
+                            // Fire click handlers during the bubble phase.
+                            DispatchPhase::Bubble => {
+                                if let Some(mouse_down) = captured_mouse_down.take() {
+                                    let btn = mouse_down.button;
 
-                                let mouse_click = ClickEvent::Mouse(MouseClickEvent {
-                                    down: mouse_down,
-                                    up: event.clone(),
-                                });
+                                    let mouse_click = ClickEvent::Mouse(MouseClickEvent {
+                                        down: mouse_down,
+                                        up: event.clone(),
+                                    });
 
-                                match btn {
-                                    MouseButton::Left => {
-                                        for listener in &click_listeners {
-                                            listener(&mouse_click, window, cx);
+                                    match btn {
+                                        MouseButton::Left => {
+                                            for listener in &click_listeners {
+                                                listener(&mouse_click, window, cx);
+                                            }
                                         }
-                                    }
-                                    _ => {
-                                        for listener in &aux_click_listeners {
-                                            listener(&mouse_click, window, cx);
+                                        _ => {
+                                            for listener in &aux_click_listeners {
+                                                listener(&mouse_click, window, cx);
+                                            }
                                         }
                                     }
                                 }
@@ -2919,26 +2889,6 @@ impl Interactivity {
         }
     }
 
-    fn paint_hover_group_handler(&self, window: &mut Window, cx: &mut App) {
-        let group_hitbox = self
-            .group_hover_style
-            .as_ref()
-            .and_then(|group_hover| GroupHitboxes::get(&group_hover.group, cx));
-
-        if let Some(group_hitbox) = group_hitbox {
-            let was_hovered = group_hitbox.is_hovered(window);
-            let current_view = window.current_view();
-            let subtrees = crate::fast::retained::enclosing_retained_subtrees(window);
-            window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
-                let hovered = group_hitbox.is_hovered(window);
-                if phase == DispatchPhase::Capture && hovered != was_hovered {
-                    crate::fast::retained::invalidate_retained_subtrees(window, &subtrees);
-                    cx.notify(current_view);
-                }
-            });
-        }
-    }
-
     fn paint_scroll_listener(
         &self,
         hitbox: &Hitbox,
@@ -2953,7 +2903,7 @@ impl Interactivity {
             let line_height = window.line_height();
             let hitbox = hitbox.clone();
             let current_view = window.current_view();
-            let subtrees = crate::fast::retained::enclosing_retained_subtrees(window);
+            let subtree = crate::fast::retained::enclosing_retained_subtree(window);
             window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
                     let mut scroll_offset = scroll_offset.borrow_mut();
@@ -2988,7 +2938,10 @@ impl Interactivity {
                     scroll_offset.y += delta_y;
                     scroll_offset.x += delta_x;
                     if *scroll_offset != old_scroll_offset {
-                        crate::fast::retained::invalidate_retained_subtrees(window, &subtrees);
+                        crate::fast::retained::invalidate_retained_subtree(
+                            window,
+                            subtree.as_ref(),
+                        );
                         cx.notify(current_view);
                     }
                 }

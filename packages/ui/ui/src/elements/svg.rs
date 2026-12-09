@@ -144,7 +144,7 @@ impl Element for Svg {
             inspector_id,
             window,
             cx,
-            |style, window, cx| window.request_layout(style, None, cx),
+            |style, window, _| crate::fast::layout::request_layout(window, &style, &[]),
         );
         (layout_id, ())
     }
