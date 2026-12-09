@@ -18,6 +18,7 @@ mod render;
 mod s3_evidence;
 mod s3_evidence_fixtures;
 mod scroll_picker_evidence;
+mod shot;
 mod states;
 
 use bench::run_bench;
@@ -473,7 +474,7 @@ fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let Some(cmd) = args.next() else {
         bail!(
-            "usage: bs-harness <render|render-surface-sample|render-rich-sample|render-editor|record-demo|record-edgeless-demo|record-authoring-demo|audit|audit-states|fps-check|probes|bench> [options]"
+            "usage: bs-harness <render|render-surface-sample|render-rich-sample|render-editor|record-demo|record-edgeless-demo|record-authoring-demo|audit|audit-states|fps-check|probes|bench|shot|compare> [options]"
         );
     };
 
@@ -718,6 +719,8 @@ fn main() -> Result<()> {
             run_audit_states(jobs, only.as_deref(), snapshots.as_deref())
         }
         "fps-check" => run_fps_check(),
+        "shot" => shot::run_shot(&args.collect::<Vec<_>>()),
+        "compare" => ui_harness::run_compare_cli(&args.collect::<Vec<_>>()),
         "bench" => {
             let mut out_json = PathBuf::from("perf-metrics.json");
             let mut explicit_commit = None;

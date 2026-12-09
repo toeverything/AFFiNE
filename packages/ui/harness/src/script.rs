@@ -214,13 +214,7 @@ impl ShotStep {
     /// made stale, so a popover that input opened has its hitboxes and its
     /// input handler.
     fn needs_fresh_frame(&self) -> bool {
-        !matches!(
-            self,
-            Self::WaitFrames { .. }
-                | Self::AdvanceMs { .. }
-                | Self::ClickXy { .. }
-                | Self::HoverXy { .. }
-        )
+        !matches!(self, Self::WaitFrames { .. } | Self::AdvanceMs { .. })
     }
 }
 
@@ -476,7 +470,10 @@ impl Runner<'_, '_> {
         }
         self.dirty = true;
         match step {
-            ShotStep::WaitFrames { n } => (0..*n).for_each(|_| self.t.frame()),
+            ShotStep::WaitFrames { n } => {
+                (0..*n).for_each(|_| self.t.frame());
+                self.dirty = *n == 0;
+            }
             ShotStep::AdvanceMs { ms, fps } => {
                 if *fps == 0 {
                     bail!("fps must be above 0");
@@ -490,6 +487,7 @@ impl Runner<'_, '_> {
                     self.t.platform.run_until_parked();
                     self.t.frame();
                 }
+                self.dirty = *ms == 0;
             }
             ShotStep::DumpIds { prefix, out } => {
                 let json = dump_ids(&self.t.snapshot()?, prefix.as_deref())?;
@@ -721,7 +719,10 @@ pub fn run_shot_cli<H: ShotHost>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::RefCell, rc::Rc};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
     use ui::{
         Application, Bounds, Context, FocusHandle, IntoElement, KeyDownEvent, Render, Window,
         WindowBounds, WindowOptions, div, prelude::*, size,
@@ -972,10 +973,14 @@ mod tests {
     struct Probe {
         focus: FocusHandle,
         log: Rc<RefCell<Vec<String>>>,
+        renders: Rc<Cell<usize>>,
     }
 
     impl Render for Probe {
-        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            // Every requested frame draws, so the count is the number of frames.
+            self.renders.set(self.renders.get() + 1);
+            window.request_animation_frame();
             let (clicks, keys) = (self.log.clone(), self.log.clone());
             div()
                 .size_full()
@@ -1021,12 +1026,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn shot_script_drives_clicks_keys_and_cropped_shots_at_2x() {
+    fn open_probe() -> (Session, Rc<RefCell<Vec<String>>>, Rc<Cell<usize>>) {
         let platform = HeadlessPlatform::new(200, 100, 2.0);
         let log = Rc::new(RefCell::new(Vec::new()));
+        let renders = Rc::new(Cell::new(0));
         let opened = Rc::new(RefCell::new(None));
-        let (log_in, opened_in) = (log.clone(), opened.clone());
+        let (log_in, renders_in, opened_in) = (log.clone(), renders.clone(), opened.clone());
         let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {
             let window = cx.open_window(
                 WindowOptions {
@@ -1039,7 +1044,11 @@ mod tests {
                 |window, cx| {
                     let focus = cx.focus_handle();
                     window.focus(&focus, cx);
-                    cx.new(|_| Probe { focus, log: log_in })
+                    cx.new(|_| Probe {
+                        focus,
+                        log: log_in,
+                        renders: renders_in,
+                    })
                 },
             );
             *opened_in.borrow_mut() = Some(window.map(AnyWindowHandle::from));
@@ -1052,7 +1061,34 @@ mod tests {
             window,
             headless_win,
         };
+        (session, log, renders)
+    }
 
+    #[test]
+    fn frame_steps_leave_no_stale_frame_and_xy_steps_draw_one() {
+        let (session, _, renders) = open_probe();
+        let dir = std::env::temp_dir().join(format!("ui-harness-frames-{}", std::process::id()));
+        let shot: ShotStep = serde_json::from_str(r#"{"op": "shot", "out": "a.png"}"#).unwrap();
+        let cases = [
+            // (step before a shot, frames drawn)
+            (r#"{"op": "wait_frames", "n": 2}"#, 2),
+            (r#"{"op": "advance_ms", "ms": 32}"#, 2),
+            (r#"{"op": "wait_frames", "n": 0}"#, 1),
+            (r#"{"op": "click_xy", "x": 5, "y": 5}"#, 2),
+            (r#"{"op": "hover_xy", "x": 5, "y": 5}"#, 2),
+        ];
+        for (json, frames) in cases {
+            let steps = [serde_json::from_str(json).unwrap(), shot.clone()];
+            let before = renders.get();
+            run_steps(&session.shot_target(), &steps, &dir).unwrap();
+            assert_eq!(renders.get() - before, frames, "{json}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn shot_script_drives_clicks_keys_and_cropped_shots_at_2x() {
+        let (session, log, _) = open_probe();
         let dir = std::env::temp_dir().join(format!("ui-harness-shot-{}", std::process::id()));
         let steps: Vec<ShotStep> = serde_json::from_str(
             r#"[

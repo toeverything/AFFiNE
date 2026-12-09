@@ -20,6 +20,8 @@ pub(crate) mod motion;
 pub mod pane_render;
 pub mod peek_view;
 pub mod quick_search;
+#[cfg(not(target_family = "wasm"))]
+pub mod route_spec;
 pub mod settings_modal;
 pub mod showcase;
 pub mod sidebar;

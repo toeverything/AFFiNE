@@ -1,6 +1,6 @@
 # Working in `packages/ui/` (for agents)
 
-`packages/ui/` holds the zero-dependency token crate (`packages/ui/tokens`), the domain-neutral GPU UI library (`packages/ui/ui`), and the cross-platform component kit (`packages/ui/kit`).
+`packages/ui/` holds the zero-dependency token crate (`packages/ui/tokens`), the domain-neutral GPU UI library (`packages/ui/ui`), the cross-platform component kit (`packages/ui/kit`), and the headless screenshot runner (`packages/ui/harness`).
 This directory belongs to the client Cargo workspace rooted at `packages/frontend/Cargo.toml`.
 
 ## Active Invariants (enforced now)
@@ -9,6 +9,7 @@ This directory belongs to the client Cargo workspace rooted at `packages/fronten
 - `packages/ui/tokens` (`ui-tokens`): Zero-dependency crate (`#![forbid(unsafe_code)]`) exposing generated `tokens` (`tokens.rs`), `icons` (`icons.rs`), and the five tracked repository font slices via `bundled_font_bytes()`, while keeping `extract-tokens.mjs --check` and standalone `rustc --edition 2024 --test` gates intact.
 - `packages/ui/ui`: Single fused internal GPU UI library (vendored once without upstream sync hooks, zero internal `proc-macro = true` crates, zero external UI-kit dependencies). It knows **nothing** about BlockSuite or AFFiNE (`packages/frontend/scripts/check-invariants.sh` rejects `blocksuite` and `affine` inside `packages/ui/ui`) and embeds zero fonts (fonts are registered by the application via `cx.text_system().add_fonts(...)`).
 - `packages/ui/kit` (`ui-kit`): Domain-neutral cross-platform component library (`#![forbid(unsafe_code)]`) depending only on `ui` and `ui-tokens`. Provides `LogicalEdges`, `LogicalStyled`, `SafeArea`, `VirtualList`, and `SwipeDialog` (`Sheet`). `packages/frontend/scripts/check-invariants.sh` rejects BlockSuite/AFFiNE terms and physical left/right layout helpers inside `packages/ui/kit/src`.
+- `packages/ui/harness` (`ui-harness`): Domain-neutral screenshot script runner and CPU image comparison (`#![forbid(unsafe_code)]`) depending only on `ui` and `ui-tokens`, used only by the `harness` builds of `bs-harness`, `desktop-harness`, and `mobile-harness`. See `packages/ui/harness/AGENTS.md`.
 
 ### Platform matrix
 `packages/ui/ui` compiles cleanly across four targets from one crate:
