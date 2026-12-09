@@ -252,9 +252,9 @@ impl RichParagraph {
             };
             match insert {
                 TextInsert::Text(s)
-                    if marks.reference.is_some() && s.bytes().all(|b| b == b' ') =>
+                    if let Some(reference) = marks.reference.as_ref()
+                        && s.bytes().all(|b| b == b' ') =>
                 {
-                    let reference = marks.reference.as_ref().unwrap();
                     let alias = reference.alias();
                     let (title, deleted, display) = match resolve_reference(&reference.page_id) {
                         ReferenceResolution::Found(t, display) => (t, false, display),
@@ -473,7 +473,7 @@ impl RichParagraphStyle {
         let typography = &raw_tokens::TYPOGRAPHY;
         let color = |rgba: raw_tokens::Rgba| ui::rgba(rgba.to_u32()).into();
         let family = |stack: &'static str| {
-            SharedString::from(stack.split(',').next().unwrap().trim_matches('"'))
+            SharedString::from(stack.split(',').next().unwrap_or(stack).trim_matches('"'))
         };
         let metrics = CodeBoxMetrics::for_theme(mode);
         Self {

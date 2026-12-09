@@ -355,9 +355,7 @@ pub fn resolve_tree_drop_target(
             collect_rows(note, 0, &laid_out, &mut rows);
         }
     }
-    if rows.is_empty() {
-        return None;
-    }
+    let last_bottom = rows.last()?.rect.bottom();
 
     // Build all visual insertion gaps: before each row `i`, plus after the last row.
     let mut gaps: Vec<(Option<usize>, Option<usize>, f32)> = Vec::with_capacity(rows.len() + 1);
@@ -371,7 +369,6 @@ pub fn resolve_tree_drop_target(
         let gap_y = ((above_bottom + top) * 0.5).round();
         gaps.push((i.checked_sub(1), Some(i), gap_y));
     }
-    let last_bottom = rows.last().unwrap().rect.bottom();
     gaps.push((
         Some(rows.len() - 1),
         None,
@@ -432,9 +429,6 @@ pub fn resolve_tree_drop_target(
         }
     }
 
-    if candidates.is_empty() {
-        return None;
-    }
     // Sort shallowest -> deepest and deduplicate by depth.
     candidates.sort_by_key(|c| c.0);
     candidates.dedup_by_key(|c| c.0);
@@ -446,8 +440,8 @@ pub fn resolve_tree_drop_target(
     };
     let desired_depth = (logical_indent / CHILD_INDENT).floor().max(0.0) as usize;
 
-    let min_avail = candidates.first().unwrap().0;
-    let max_avail = candidates.last().unwrap().0;
+    let min_avail = candidates.first()?.0;
+    let max_avail = candidates.last()?.0;
     let clamped_depth = desired_depth.clamp(min_avail, max_avail);
 
     // Pick candidate matching `clamped_depth`, or nearest available depth.

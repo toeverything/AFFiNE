@@ -80,28 +80,21 @@ impl ContextMenuState {
             .enumerate()
             .filter_map(|(i, (ok, _))| ok.then_some(i))
             .collect();
-        if enabled.is_empty() {
+        let (Some(&first), Some(&last)) = (enabled.first(), enabled.last()) else {
             self.selected = None;
             return false;
-        }
-        let next = match self
+        };
+        let current = self
             .selected
-            .and_then(|s| enabled.iter().position(|&i| i == s))
-        {
-            Some(pos) => {
-                if forward {
-                    enabled[(pos + 1) % enabled.len()]
-                } else {
-                    enabled[(pos + enabled.len() - 1) % enabled.len()]
-                }
-            }
-            None => {
-                if forward {
-                    enabled[0]
-                } else {
-                    *enabled.last().unwrap()
-                }
-            }
+            .and_then(|s| enabled.iter().position(|&i| i == s));
+        let next = match (current, forward) {
+            (Some(pos), true) => enabled.get(pos + 1).copied().unwrap_or(first),
+            (Some(pos), false) => pos
+                .checked_sub(1)
+                .and_then(|prev| enabled.get(prev).copied())
+                .unwrap_or(last),
+            (None, true) => first,
+            (None, false) => last,
         };
         self.selected = Some(next);
         true

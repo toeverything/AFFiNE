@@ -43,7 +43,7 @@ impl TextBiIndex {
     }
 
     pub fn utf16_len(&self) -> u64 {
-        self.chars.last().unwrap().utf16
+        self.chars.last().map_or(0, |b| b.utf16)
     }
 
     pub fn utf16_to_utf8_clamped(&self, offset: u64) -> usize {

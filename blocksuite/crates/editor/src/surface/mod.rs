@@ -36,23 +36,28 @@ pub(crate) fn resolve_surface_scene_bounds(
     std::collections::BTreeSet<String>,
 ) {
     let (mut bounds, collapsed_hidden) = resolve_surface_element_bounds(elements, external_bounds);
-    let shapes: std::collections::BTreeMap<&str, blocksuite_playground_doc::read::ShapeType> =
-        elements
-            .iter()
-            .filter_map(|e| match &e.kind {
-                blocksuite_playground_doc::read::SurfaceElementKind::Shape(s) => {
-                    Some((e.id.as_str(), s.shape_type))
-                }
-                _ => None,
-            })
-            .collect();
+    // Only connectors read the shape types, so a scene without one builds no map.
+    let mut shapes: Option<
+        std::collections::BTreeMap<&str, blocksuite_playground_doc::read::ShapeType>,
+    > = None;
     for e in elements
         .iter()
         .filter(|e| !e.hidden && !collapsed_hidden.contains(&e.id))
     {
         match &e.kind {
             blocksuite_playground_doc::read::SurfaceElementKind::Connector(c) => {
-                if let Some(route) = connector::route(c, &bounds, &shapes) {
+                let shapes = shapes.get_or_insert_with(|| {
+                    elements
+                        .iter()
+                        .filter_map(|e| match &e.kind {
+                            blocksuite_playground_doc::read::SurfaceElementKind::Shape(s) => {
+                                Some((e.id.as_str(), s.shape_type))
+                            }
+                            _ => None,
+                        })
+                        .collect()
+                });
+                if let Some(route) = connector::route(c, &bounds, shapes) {
                     let half = (c.stroke_width * 0.5).max(0.5);
                     bounds.insert(e.id.clone(), extent(&route.samples).expand(half));
                 }
@@ -85,12 +90,10 @@ pub(super) fn sort_surface_elements_hierarchically<'a>(
     ordered: &mut [&'a blocksuite_playground_doc::read::SurfaceElement],
 ) {
     use blocksuite_playground_doc::read::SurfaceElementKind;
-    let mut indices = std::collections::BTreeMap::new();
-    let mut parents: std::collections::BTreeMap<&'a str, &'a str> =
-        std::collections::BTreeMap::new();
-    let set_parent = |parents: &mut std::collections::BTreeMap<&'a str, &'a str>,
-                      id: &'a str,
-                      parent: &'a str| {
+    use std::collections::HashMap;
+    let mut indices: HashMap<&'a str, &'a str> = HashMap::with_capacity(all_elements.len());
+    let mut parents: HashMap<&'a str, &'a str> = HashMap::new();
+    let set_parent = |parents: &mut HashMap<&'a str, &'a str>, id: &'a str, parent: &'a str| {
         let mut anc = parent;
         loop {
             if anc == id {
@@ -119,29 +122,122 @@ pub(super) fn sort_surface_elements_hierarchically<'a>(
             _ => {}
         }
     }
-    let path_of = |mut id: &'a str| {
-        let mut path = vec![id];
-        while let Some(&p) = parents.get(id) {
-            path.push(p);
-            id = p;
-        }
-        path.reverse();
-        path
-    };
-    ordered.sort_by(|a, b| {
-        let pa = path_of(a.id.as_str());
-        let pb = path_of(b.id.as_str());
-        for (&l, &r) in pa.iter().zip(&pb) {
-            if l != r {
-                return indices
-                    .get(l)
-                    .copied()
-                    .unwrap_or("a0")
-                    .cmp(indices.get(r).copied().unwrap_or("a0"));
+    let index_of = |id: &str| indices.get(id).copied().unwrap_or(DEFAULT_INDEX);
+    if parents.is_empty() {
+        // Fractional indices are strings, so this comparison is a total order.
+        ordered.sort_by(|a, b| index_of(a.id.as_str()).cmp(index_of(b.id.as_str())));
+        return;
+    }
+    let path_of = |id: &'a str| {
+        let mut path = LayerPath::Inline {
+            buf: [("", ""); INLINE_DEPTH],
+            len: 0,
+        };
+        let mut node = id;
+        loop {
+            path.push((node, index_of(node)));
+            match parents.get(node) {
+                Some(&parent) => node = parent,
+                None => break,
             }
         }
-        pa.len().cmp(&pb.len())
-    });
+        path.steps_mut().reverse();
+        path
+    };
+    let paths: Vec<_> = ordered.iter().map(|e| path_of(e.id.as_str())).collect();
+    let mut keyed: Vec<_> = paths.iter().zip(ordered.iter().copied()).collect();
+    stable_sort(&mut keyed, |a, b| cmp_paths(a.0, b.0));
+    for (slot, (_, e)) in ordered.iter_mut().zip(keyed) {
+        *slot = e;
+    }
+}
+
+const DEFAULT_INDEX: &str = "a0";
+const INLINE_DEPTH: usize = 8;
+
+/// The `(id, index)` steps from the topmost ancestor down to an element.
+/// Up to `INLINE_DEPTH` steps stay on the stack; deeper paths move to the heap.
+enum LayerPath<'s> {
+    Inline {
+        buf: [(&'s str, &'s str); INLINE_DEPTH],
+        len: u8,
+    },
+    Heap(Vec<(&'s str, &'s str)>),
+}
+
+impl<'s> LayerPath<'s> {
+    fn push(&mut self, step: (&'s str, &'s str)) {
+        match self {
+            Self::Inline { buf, len } => match buf.get_mut(usize::from(*len)) {
+                Some(slot) => {
+                    *slot = step;
+                    *len += 1;
+                }
+                None => {
+                    let mut steps = Vec::with_capacity(INLINE_DEPTH * 2);
+                    steps.extend_from_slice(buf);
+                    steps.push(step);
+                    *self = Self::Heap(steps);
+                }
+            },
+            Self::Heap(steps) => steps.push(step),
+        }
+    }
+
+    fn steps(&self) -> &[(&'s str, &'s str)] {
+        match self {
+            Self::Inline { buf, len } => buf.get(..usize::from(*len)).unwrap_or_default(),
+            Self::Heap(steps) => steps,
+        }
+    }
+
+    fn steps_mut(&mut self) -> &mut [(&'s str, &'s str)] {
+        match self {
+            Self::Inline { buf, len } => buf.get_mut(..usize::from(*len)).unwrap_or_default(),
+            Self::Heap(steps) => steps,
+        }
+    }
+}
+
+/// Compares the indices at the first step where the two paths differ.
+/// Two different nodes with equal indices are equal, whatever follows them.
+/// If one path is a prefix of the other, the shorter path is first.
+fn cmp_paths(a: &LayerPath<'_>, b: &LayerPath<'_>) -> std::cmp::Ordering {
+    let (a, b) = (a.steps(), b.steps());
+    for (&(left_id, left_idx), &(right_id, right_idx)) in a.iter().zip(b) {
+        if left_id != right_id {
+            return left_idx.cmp(right_idx);
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+/// Stable bottom-up merge sort. `cmp_paths` is not a total order (a member can tie
+/// with an element that also ties with its group), and `slice::sort_by` may panic on
+/// such input. This sort gives the stable order for every total order and a
+/// deterministic permutation of the input otherwise.
+fn stable_sort<T: Copy>(items: &mut Vec<T>, cmp: impl Fn(&T, &T) -> std::cmp::Ordering) {
+    let mut scratch = Vec::with_capacity(items.len());
+    let mut width = 1;
+    while width < items.len() {
+        scratch.clear();
+        for pair in items.chunks(width * 2) {
+            let (left, right) = pair.split_at_checked(width).unwrap_or((pair, &[]));
+            let (mut left, mut right) = (left.iter().peekable(), right.iter().peekable());
+            while let (Some(&&l), Some(&&r)) = (left.peek(), right.peek()) {
+                if cmp(&r, &l) == std::cmp::Ordering::Less {
+                    scratch.push(r);
+                    right.next();
+                } else {
+                    scratch.push(l);
+                    left.next();
+                }
+            }
+            scratch.extend(left.chain(right).copied());
+        }
+        std::mem::swap(items, &mut scratch);
+        width *= 2;
+    }
 }
 
 /// Returns `true` when any routed branch connector of `mindmap` intersects `(fx, fy, fw, fh)`.
@@ -322,8 +418,16 @@ struct Contour {
 }
 impl Contour {
     fn polygon(points: &[P], closed: bool) -> Self {
+        // An empty outline must not close a subpath at the origin.
+        let Some(&start) = points.first() else {
+            return Self {
+                start: P::default(),
+                edges: Vec::new(),
+                closed: false,
+            };
+        };
         Self {
-            start: points[0],
+            start,
             edges: points.iter().skip(1).copied().map(Edge::Line).collect(),
             closed,
         }
@@ -377,6 +481,252 @@ pub(crate) fn parse_css_font_stack(raw: &str) -> (String, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blocksuite_playground_doc::read::{SurfaceElement, SurfaceElementKind};
+    use std::{cmp::Ordering, collections::BTreeMap};
+
+    /// An element whose `seed` records its position in the input, so that tests can
+    /// read the sorted order back.
+    fn element(seed: i32, id: &str, index: &str, children: Option<&[&str]>) -> SurfaceElement {
+        SurfaceElement {
+            id: id.into(),
+            index: index.into(),
+            hidden: false,
+            locked_by_self: false,
+            seed,
+            rotate: 0.,
+            props: BTreeMap::new(),
+            kind: match children {
+                Some(children) => SurfaceElementKind::Group {
+                    title: Default::default(),
+                    children: children.iter().map(|&c| c.into()).collect(),
+                },
+                None => SurfaceElementKind::Unknown {
+                    element_type: "shape".into(),
+                },
+            },
+        }
+    }
+
+    fn sorted_seeds(elements: &[SurfaceElement]) -> Vec<i32> {
+        let mut ordered: Vec<_> = elements.iter().collect();
+        sort_surface_elements_hierarchically(elements, &mut ordered);
+        ordered.iter().map(|e| e.seed).collect()
+    }
+
+    /// The previous comparator: `BTreeMap` lookups, heap paths, and an insertion sort
+    /// that never panics.
+    struct Reference<'a> {
+        indices: BTreeMap<&'a str, &'a str>,
+        parents: BTreeMap<&'a str, &'a str>,
+    }
+
+    impl<'a> Reference<'a> {
+        fn new(elements: &'a [SurfaceElement]) -> Self {
+            let mut reference = Self {
+                indices: BTreeMap::new(),
+                parents: BTreeMap::new(),
+            };
+            for e in elements {
+                reference.indices.insert(&e.id, &e.index);
+                if let SurfaceElementKind::Group { children, .. } = &e.kind {
+                    for child in children {
+                        reference.set_parent(child, &e.id);
+                    }
+                }
+            }
+            reference
+        }
+
+        fn set_parent(&mut self, id: &'a str, parent: &'a str) {
+            let mut ancestor = parent;
+            while ancestor != id {
+                match self.parents.get(ancestor) {
+                    Some(next) => ancestor = next,
+                    None => {
+                        self.parents.entry(id).or_insert(parent);
+                        return;
+                    }
+                }
+            }
+        }
+
+        fn path(&self, mut node: &'a str) -> Vec<&'a str> {
+            let mut path = vec![node];
+            while let Some(&parent) = self.parents.get(node) {
+                path.push(parent);
+                node = parent;
+            }
+            path.reverse();
+            path
+        }
+
+        fn cmp(&self, a: &[&'a str], b: &[&'a str]) -> Ordering {
+            let index = |id| self.indices.get(id).copied().unwrap_or("a0");
+            for (&left, &right) in a.iter().zip(b) {
+                if left != right {
+                    return index(left).cmp(index(right));
+                }
+            }
+            a.len().cmp(&b.len())
+        }
+
+        fn is_strict_weak_order(&self, paths: &[Vec<&'a str>]) -> bool {
+            paths.iter().all(|a| {
+                paths.iter().all(|b| {
+                    paths.iter().all(|c| {
+                        let (ab, bc, ac) = (self.cmp(a, b), self.cmp(b, c), self.cmp(a, c));
+                        !(ab == Ordering::Less && bc == Ordering::Less && ac != Ordering::Less)
+                            && !(ab == Ordering::Equal
+                                && bc == Ordering::Equal
+                                && ac != Ordering::Equal)
+                    })
+                })
+            })
+        }
+
+        fn sort(&self, elements: &'a [SurfaceElement]) -> Vec<i32> {
+            let mut items: Vec<_> = elements
+                .iter()
+                .map(|e| (self.path(&e.id), e.seed))
+                .collect();
+            for end in 1..items.len() {
+                let mut k = end;
+                while k > 0 && self.cmp(&items[k].0, &items[k - 1].0) == Ordering::Less {
+                    items.swap(k, k - 1);
+                    k -= 1;
+                }
+            }
+            items.into_iter().map(|(_, seed)| seed).collect()
+        }
+    }
+
+    #[test]
+    fn hierarchical_sort_matches_the_reference_on_random_trees() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move |bound: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            usize::try_from(seed % bound as u64).unwrap()
+        };
+        let names: Vec<String> = (0..24).map(|i| format!("n{i}")).collect();
+        let index_pool = ["a0", "a1", "a2", "a3", "Zz"];
+        let (mut compared, mut not_total, mut nested) = (0, 0, 0);
+        for case in 0..500 {
+            let group_bias = [0, 1, 3, 5][case % 4];
+            let elements: Vec<SurfaceElement> = (0..next(40))
+                .map(|k| {
+                    let children: Vec<&str> = (0..next(4))
+                        .map(|_| names[next(names.len())].as_str())
+                        .collect();
+                    element(
+                        i32::try_from(k).unwrap(),
+                        &names[next(names.len())],
+                        index_pool[next(index_pool.len())],
+                        (next(6) < group_bias).then_some(children.as_slice()),
+                    )
+                })
+                .collect();
+            let reference = Reference::new(&elements);
+            nested += usize::from(!reference.parents.is_empty());
+            let sorted = sorted_seeds(&elements);
+            let paths: Vec<_> = elements.iter().map(|e| reference.path(&e.id)).collect();
+            if reference.is_strict_weak_order(&paths) {
+                compared += 1;
+                assert_eq!(sorted, reference.sort(&elements), "case {case}");
+            } else {
+                not_total += 1;
+                let mut seeds = sorted.clone();
+                seeds.sort_unstable();
+                assert!(
+                    seeds.into_iter().eq(0..elements.len() as i32),
+                    "case {case}"
+                );
+            }
+        }
+        assert!(
+            compared > 150 && not_total > 100 && nested > 300,
+            "{compared} {not_total} {nested}"
+        );
+    }
+
+    #[test]
+    fn hierarchical_sort_handles_duplicates_deep_chains_and_cycles() {
+        let deep: Vec<String> = (0..12).map(|i| format!("d{i}")).collect();
+        let mut chain: Vec<SurfaceElement> = deep
+            .windows(2)
+            .zip(1..)
+            .map(|(pair, seed)| element(seed, &pair[0], "a5", Some(&[pair[1].as_str()])))
+            .collect();
+        chain.extend([
+            element(20, &deep[11], "a5", Some(&["leaf", "sibling"])),
+            element(21, "leaf", "a0", None),
+            element(22, "sibling", "a1", None),
+            element(23, "x", "a6", None),
+        ]);
+        let cases: [(&str, Vec<SurfaceElement>, Vec<i32>); 5] = [
+            (
+                "flat elements by index",
+                vec![
+                    element(0, "x", "a2", None),
+                    element(1, "y", "a1", None),
+                    element(2, "z", "a3", None),
+                ],
+                vec![1, 0, 2],
+            ),
+            (
+                "a duplicate id takes the index of its last entry",
+                vec![
+                    element(0, "x", "a9", None),
+                    element(1, "y", "a5", None),
+                    element(2, "x", "a1", None),
+                ],
+                vec![0, 2, 1],
+            ),
+            (
+                "members follow their group",
+                vec![
+                    element(0, "m1", "a9", None),
+                    element(1, "x", "a3", None),
+                    element(2, "g", "a2", Some(&["m1", "m2"])),
+                    element(3, "m2", "a0", None),
+                    element(4, "y", "a1", None),
+                ],
+                vec![4, 2, 3, 0, 1],
+            ),
+            (
+                "a cycle keeps the first parent",
+                vec![
+                    element(0, "a", "a3", Some(&["b"])),
+                    element(1, "b", "a2", Some(&["a"])),
+                    element(2, "c", "a1", None),
+                ],
+                vec![2, 0, 1],
+            ),
+            (
+                "paths deeper than the inline buffer",
+                chain,
+                (1..12).chain([20, 21, 22, 23]).collect(),
+            ),
+        ];
+        for (name, elements, expected) in cases {
+            assert_eq!(sorted_seeds(&elements), expected, "{name}");
+            assert_eq!(
+                Reference::new(&elements).sort(&elements),
+                expected,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_polygon_is_an_open_contour() {
+        let contour = Contour::polygon(&[], true);
+        assert!(!contour.closed);
+        assert!(contour.edges.is_empty());
+        assert_eq!(contour.start, P::default());
+    }
+
     #[test]
     fn union_encloses_all_corners_of_rotated_rectangles() {
         let a = WorldBounds {
