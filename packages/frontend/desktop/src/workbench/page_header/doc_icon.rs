@@ -1,15 +1,16 @@
 //! `DocIconPicker` above the title (`doc-icon-picker.tsx`).
 
-use playground::PageSlot;
-use ui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div,
-    px, svg,
-};
-use ui_tokens::icons;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
-use super::{HeaderTarget, PageHeaderOverlayKind, emoji_font};
+use ui::{
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled,
+    WeakEntity, div, px, svg,
+};
+use ui_tokens::{ThemeMode, icons};
+
+use super::{HeaderTarget, KeyedPageSlot, PageHeaderOverlayKind, emoji_font};
 use crate::{
-    doc_store::ExplorerIconData, playground_theme_for, theme_color, theme_tokens_for,
+    doc_store::ExplorerIconData, i18n::Locale, playground_theme_for, theme_color, theme_tokens_for,
     workbench::DesktopShellView,
 };
 
@@ -19,32 +20,90 @@ const ADD_ICON_HEIGHT: f32 = 28.0;
 /// Padding below the icon. The title has no top padding of its own.
 const BOTTOM_PADDING: f32 = 8.0;
 
+struct DocIconSnapshot {
+    icon: Option<ExplorerIconData>,
+    theme: ThemeMode,
+    add_icon_label: &'static str,
+}
+
+fn content_key(
+    target: &HeaderTarget,
+    icon: Option<&ExplorerIconData>,
+    theme: ThemeMode,
+    locale: Locale,
+    add_icon_label: &'static str,
+) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (
+        target.pane_idx,
+        target.pane_id,
+        target.tab_id,
+        target.doc_id.as_str(),
+        target.readonly,
+        theme == ThemeMode::Dark,
+        locale,
+        add_icon_label,
+    )
+        .hash(&mut hasher);
+    match icon {
+        None => 0u8.hash(&mut hasher),
+        Some(ExplorerIconData::Emoji(emoji)) => {
+            1u8.hash(&mut hasher);
+            emoji.hash(&mut hasher);
+        }
+        Some(ExplorerIconData::AffineIcon { name, color }) => {
+            2u8.hash(&mut hasher);
+            name.hash(&mut hasher);
+            color.hash(&mut hasher);
+        }
+        Some(ExplorerIconData::Other(value)) => {
+            3u8.hash(&mut hasher);
+            value.to_string().hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
 /// Reserve space for an icon or an enabled Add icon control.
 pub(super) fn slot(
     target: &HeaderTarget,
     shell: &DesktopShellView,
     cx: &Context<DesktopShellView>,
-) -> Option<PageSlot> {
-    let has_icon = shell.state.store.doc_icon(&target.doc_id).is_some();
+) -> Option<KeyedPageSlot> {
+    let icon = shell.state.store.doc_icon(&target.doc_id);
     let height = match (
-        has_icon,
+        icon.is_some(),
         !target.readonly && shell.state.editor_settings.display_add_icon,
     ) {
         (true, _) => ICON_SIZE,
         (false, true) => ADD_ICON_HEIGHT,
         (false, false) => return None,
     };
-    Some(target.slot(height + BOTTOM_PADDING, 0, cx, render))
+    let theme = shell.state.theme;
+    let locale = Locale::parse(&shell.state.display_language);
+    let add_icon_label = crate::i18n::page_header_for(locale).add_icon;
+    let content = content_key(target, icon.as_ref(), theme, locale, add_icon_label);
+    let snapshot = DocIconSnapshot {
+        icon,
+        theme,
+        add_icon_label,
+    };
+    Some(target.slot(
+        height + BOTTOM_PADDING,
+        content,
+        cx,
+        move |target, shell| render(target, &snapshot, shell),
+    ))
 }
 
 fn render(
     target: &HeaderTarget,
-    shell: &mut DesktopShellView,
-    cx: &mut Context<DesktopShellView>,
+    snapshot: &DocIconSnapshot,
+    shell: &WeakEntity<DesktopShellView>,
 ) -> AnyElement {
-    let content = match shell.state.store.doc_icon(&target.doc_id) {
-        Some(icon) => render_icon(target, shell, &icon, cx),
-        None => render_add_icon(target, shell, cx),
+    let content = match &snapshot.icon {
+        Some(icon) => render_icon(target, snapshot.theme, icon, shell),
+        None => render_add_icon(target, snapshot.theme, snapshot.add_icon_label, shell),
     };
     div()
         .flex()
@@ -154,23 +213,18 @@ fn custom_icon_glyph(
 
 fn render_icon(
     target: &HeaderTarget,
-    shell: &DesktopShellView,
+    theme: ThemeMode,
     icon: &ExplorerIconData,
-    cx: &Context<DesktopShellView>,
+    shell: &WeakEntity<DesktopShellView>,
 ) -> AnyElement {
-    let glyph = custom_icon_glyph(
-        icon,
-        GLYPH_SIZE,
-        target.palette.text_secondary,
-        shell.state.theme,
-    )
-    .unwrap_or_else(|| {
-        svg()
-            .data(icons::PAGE.svg.as_bytes())
-            .size(px(GLYPH_SIZE))
-            .text_color(target.palette.text_secondary)
-            .into_any_element()
-    });
+    let glyph = custom_icon_glyph(icon, GLYPH_SIZE, target.palette.text_secondary, theme)
+        .unwrap_or_else(|| {
+            svg()
+                .data(icons::PAGE.svg.as_bytes())
+                .size(px(GLYPH_SIZE))
+                .text_color(target.palette.text_secondary)
+                .into_any_element()
+        });
     let label = icon.display_glyph().unwrap_or_default().to_owned();
     if target.readonly {
         div()
@@ -188,7 +242,7 @@ fn render_icon(
                 target.element_id("page_header.icon"),
                 target.snapshot("icon"),
                 PageHeaderOverlayKind::Icon,
-                cx,
+                shell,
             )
             .snapshot_text(label)
             .size(px(ICON_SIZE))
@@ -201,19 +255,19 @@ fn render_icon(
 
 fn render_add_icon(
     target: &HeaderTarget,
-    shell: &DesktopShellView,
-    cx: &Context<DesktopShellView>,
+    theme: ThemeMode,
+    add_icon_label: &'static str,
+    shell: &WeakEntity<DesktopShellView>,
 ) -> AnyElement {
-    let tokens = theme_tokens_for(shell.state.theme);
-    let copy = crate::i18n::page_header(&shell.state.display_language);
+    let tokens = theme_tokens_for(theme);
     target
         .picker_trigger(
             target.element_id("page_header.add_icon"),
             target.snapshot("add_icon"),
             PageHeaderOverlayKind::Icon,
-            cx,
+            shell,
         )
-        .snapshot_text(copy.add_icon)
+        .snapshot_text(add_icon_label)
         .h(px(ADD_ICON_HEIGHT))
         .px(px(4.0))
         .gap(px(4.0))
@@ -235,7 +289,7 @@ fn render_add_icon(
                     tokens.text_secondary,
                 )),
         )
-        .child(copy.add_icon)
+        .child(add_icon_label)
         .into_any_element()
 }
 

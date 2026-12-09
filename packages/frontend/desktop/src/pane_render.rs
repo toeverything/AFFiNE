@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use ui::{
-    AnyElement, AnyView, App, Context, Entity, IntoElement, ParentElement, RenderOnce, Styled,
-    ViewElement, Window, div, px,
+    AnyElement, AnyView, App, Context, Entity, IntoElement, ParentElement, RenderOnce,
+    StyleRefinement, Styled, ViewElement, Window, canvas, div, px,
 };
 use ui_tokens::ThemeMode;
 
@@ -89,16 +89,15 @@ pub(crate) fn render_pane_content(
             };
 
             let effective_full_width = store.effective_page_full_width(&doc_id);
-            let width_changed =
-                entity.read(cx).is_current_page_full_width() != effective_full_width;
-            entity.update(cx, |editor, cx| {
-                editor.set_page_slots(above_title, below_title);
-                editor.set_page_footer_slot(page_footer);
-                if width_changed {
-                    editor.set_page_full_width(doc_id.as_str(), effective_full_width);
-                    cx.notify();
-                }
-            });
+            editor_host.sync_pane_page_slots(
+                pane.id,
+                doc_id.as_str(),
+                above_title,
+                below_title,
+                page_footer,
+                effective_full_width,
+                cx,
+            );
 
             let outline_rail = (show_outline_rail && pane.active_mode() == DocViewMode::Page)
                 .then(|| {
@@ -124,13 +123,18 @@ pub(crate) fn render_pane_content(
                 .children(template_banner)
                 .child(
                     reference_pointer_listeners(
-                        div().w_full().h(px(editor_height)).flex_shrink(0.0),
+                        div()
+                            .relative()
+                            .w_full()
+                            .h(px(editor_height))
+                            .flex_shrink(0.0),
                         entity.clone(),
                         Some(pane.id),
                         cx.weak_entity(),
                         editor_host.reference_middle_press.clone(),
                     )
-                    .child(entity),
+                    .child(embedded_rect_probe(entity.clone()))
+                    .child(entity.cached(StyleRefinement::default().size_full())),
                 )
                 .children(outline_rail)
                 .children(trashed.then(|| render_trash_footer(pane_idx, &doc_id, palette, cx)))
@@ -204,6 +208,29 @@ pub(crate) fn render_pane_content(
             .into_any_element(),
         },
     }
+}
+
+/// Record host geometry during prepaint before the cached editor prepaints so layout changes
+/// apply on the same frame while steady shell repaints reuse the cached editor subtree.
+pub(crate) fn embedded_rect_probe(editor: Entity<playground::PlaygroundView>) -> AnyElement {
+    canvas(
+        move |bounds, _, cx| {
+            editor.update(cx, |view, _| {
+                view.set_embedded_rect(
+                    bounds.origin.x.into(),
+                    bounds.origin.y.into(),
+                    bounds.size.width.into(),
+                    bounds.size.height.into(),
+                );
+            });
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+    .into_any_element()
 }
 
 struct PaneStatusMessage {

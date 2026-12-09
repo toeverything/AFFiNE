@@ -1,25 +1,89 @@
 //! Empty non-template Page `StarterBar` (`Start with: [Template] [Edgeless]`).
 
+use std::rc::Rc;
+
 use affine_store::directory::DocMode;
 use ui::{
-    App, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px, svg,
+    ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, WeakEntity, div, px, svg,
 };
-use ui_tokens::icons;
+use ui_tokens::{ThemeMode, icons};
 
 use super::DesktopShellView;
 use crate::{
-    DesktopFlexExt, DesktopPalette,
+    DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG, JOURNAL_ICON_SVG,
+    doc_store::ExplorerIconData,
     i18n::{PageHeaderStrings, shell_menu},
     motion::anchored_overlay::{OverlayPlacement, TriggerBounds},
     sidebar::{
         popover::{measure_trigger, menu_popover},
-        template_menu::{create_template, template_doc_icon, template_row},
+        template_menu::{create_template, template_row},
     },
     split_view::DocViewMode,
+    workbench::page_header::doc_icon::doc_icon_or_palette,
 };
 
 pub(super) const STARTER_BAR_HEIGHT: f32 = 34.0;
+
+pub(super) struct StarterTemplateSnapshot {
+    id: String,
+    label: SharedString,
+    custom_icon: Option<ExplorerIconData>,
+    fallback_svg: &'static [u8],
+}
+
+pub(super) struct StarterBarSnapshot {
+    focus: FocusHandle,
+    no_templates: &'static str,
+    new_template: &'static str,
+    theme: ThemeMode,
+    templates: Rc<[StarterTemplateSnapshot]>,
+}
+
+pub(super) fn snapshot_starter_bar(
+    shell: &DesktopShellView,
+    copy: &'static PageHeaderStrings,
+    template_menu_open: bool,
+) -> StarterBarSnapshot {
+    let templates: Rc<[StarterTemplateSnapshot]> = if template_menu_open {
+        let store = &shell.state.store;
+        store
+            .template_docs()
+            .into_iter()
+            .map(|tpl| {
+                let label: SharedString = if tpl.title.trim().is_empty() {
+                    SharedString::new_static(copy.untitled)
+                } else {
+                    tpl.title.clone().into()
+                };
+                let fallback_svg = if tpl.journal_date.is_some() {
+                    JOURNAL_ICON_SVG
+                } else if tpl.default_mode == DocMode::Edgeless {
+                    EDGELESS_ICON_SVG
+                } else {
+                    DOC_ICON_SVG
+                };
+                StarterTemplateSnapshot {
+                    id: tpl.id.clone(),
+                    label,
+                    custom_icon: store.doc_icon(&tpl.id),
+                    fallback_svg,
+                }
+            })
+            .collect::<Vec<_>>()
+            .into()
+    } else {
+        Rc::from([])
+    };
+    let menu_copy = shell_menu(&shell.state.display_language);
+    StarterBarSnapshot {
+        focus: shell.page_header_focus.clone(),
+        no_templates: menu_copy.no_templates,
+        new_template: menu_copy.new_template,
+        theme: shell.state.theme,
+        templates,
+    }
+}
 
 /// Whether `doc_id` should show the empty non-template Page `StarterBar`.
 pub(super) fn should_show_starter_bar(shell: &DesktopShellView, doc_id: &str) -> bool {
@@ -58,17 +122,15 @@ pub(super) fn render_starter_bar(
     template_menu_open: bool,
     copy: &'static PageHeaderStrings,
     palette: DesktopPalette,
-    shell_entity: &Entity<DesktopShellView>,
-    app: &App,
+    snapshot: &StarterBarSnapshot,
+    shell: &WeakEntity<DesktopShellView>,
 ) -> impl IntoElement {
-    let shell = shell_entity.read(app);
-    let focus = shell.page_header_focus.clone();
+    let focus = snapshot.focus.clone();
     let menu_focus = focus.clone();
     let bounds = TriggerBounds::default();
-    let menu_copy = shell_menu(&shell.state.display_language);
-    let tpl_shell = shell_entity.downgrade();
+    let tpl_shell = shell.clone();
     let tpl_key = (pane_idx, ws_id.to_owned(), doc_id.to_owned());
-    let edgeless_shell = shell_entity.downgrade();
+    let edgeless_shell = shell.clone();
     let edgeless_ws = ws_id.to_owned();
     let edgeless_doc = doc_id.to_owned();
 
@@ -189,8 +251,6 @@ pub(super) fn render_starter_bar(
         );
 
     if template_menu_open {
-        let shell = shell_entity.read(app);
-        let templates = shell.state.store.template_docs();
         let mut menu = div()
             .id(starter_id(pane_idx, "starter-bar-template-menu"))
             .snapshot(
@@ -206,32 +266,32 @@ pub(super) fn render_starter_bar(
             .border_1()
             .border_color(palette.border)
             .bg(palette.bg_elevated)
-            .shadow(crate::theme_shadow(
-                shell.state.theme,
-                "--affine-menu-shadow",
-            ));
+            .shadow(crate::theme_shadow(snapshot.theme, "--affine-menu-shadow"));
         menu.style().max_size.height = Some(px(300.0).into());
         menu.style().overflow.y = Some(ui::Overflow::Scroll);
-        if templates.is_empty() {
+        if snapshot.templates.is_empty() {
             menu = menu.child(
                 div()
                     .px(px(8.0))
                     .py(px(6.0))
                     .text_size(px(12.0))
                     .text_color(palette.text_muted)
-                    .child(menu_copy.no_templates),
+                    .child(snapshot.no_templates),
             );
         } else {
-            for tpl in templates {
+            for tpl in snapshot.templates.iter() {
                 let tpl_id = tpl.id.clone();
-                let label: SharedString = if tpl.title.trim().is_empty() {
-                    SharedString::new_static(copy.untitled)
-                } else {
-                    tpl.title.clone().into()
-                };
-                let click_shell = shell_entity.downgrade();
+                let label = tpl.label.clone();
+                let click_shell = shell.clone();
                 let close_key = (pane_idx, ws_id.to_owned(), doc_id.to_owned());
                 let item_snap = starter_snap(pane_idx, &format!(".template_item.{tpl_id}"));
+                let icon = doc_icon_or_palette(
+                    tpl.custom_icon.as_ref(),
+                    tpl.fallback_svg,
+                    16.0,
+                    16.0,
+                    palette,
+                );
                 menu = menu.child(
                     div()
                         .id(ElementId::NamedInteger(
@@ -251,7 +311,7 @@ pub(super) fn render_starter_bar(
                         .text_size(px(13.0))
                         .text_color(palette.text_primary)
                         .hover(move |s| s.bg(palette.hover_overlay))
-                        .child(template_doc_icon(&shell.state.store, tpl, palette))
+                        .child(icon)
                         .child(div().min_w_0().truncate().child(label))
                         .on_click(move |_, _, app| {
                             let tpl_id = tpl_id.clone();
@@ -289,10 +349,10 @@ pub(super) fn render_starter_bar(
                 );
             }
         }
-        let create = shell_entity.downgrade();
+        let create = shell.clone();
         let workspace = ws_id.to_owned();
         let key = (pane_idx, workspace.clone(), doc_id.to_owned());
-        let close = shell_entity.downgrade();
+        let close = shell.clone();
         menu = menu
             .child(
                 div()
@@ -305,7 +365,7 @@ pub(super) fn render_starter_bar(
                 template_row(
                     starter_id(pane_idx, "starter-bar-new-template"),
                     starter_snap(pane_idx, ".new_template"),
-                    menu_copy.new_template.into(),
+                    snapshot.new_template.into(),
                     palette,
                     None,
                 )

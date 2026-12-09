@@ -11,13 +11,12 @@ use std::{
 };
 
 use affine_store::directory::DocMode;
-use playground::PageSlot;
 use ui::{
-    App, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px, svg,
+    Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, svg,
 };
 
-use super::{DesktopShellView, search_input};
+use super::{DesktopShellView, page_header::KeyedPageSlot, search_input};
 use crate::{
     DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG, JOURNAL_ICON_SVG,
     doc_store::{DatabaseBacklink, DatabaseBacklinks},
@@ -27,7 +26,10 @@ pub(crate) use backlink_preview::expand_rich_text_plain;
 use backlink_preview::{
     BacklinkExcerpt, EXCERPT_ROW_HEIGHT, collect_backlink_excerpts, render_backlink_doc_section,
 };
-use starter_bar::{STARTER_BAR_HEIGHT, render_starter_bar, should_show_starter_bar};
+use starter_bar::{
+    STARTER_BAR_HEIGHT, StarterBarSnapshot, render_starter_bar, should_show_starter_bar,
+    snapshot_starter_bar,
+};
 
 const COLLAPSED_HEIGHT: f32 = 46.0;
 const SECTION_HEADER_HEIGHT: f32 = 24.0;
@@ -160,7 +162,7 @@ impl DesktopShellView {
         doc_id: &str,
         palette: DesktopPalette,
         cx: &Context<Self>,
-    ) -> (Option<PageSlot>, bool) {
+    ) -> (Option<KeyedPageSlot>, bool) {
         slot(pane_idx, doc_id, self, palette, cx)
     }
 }
@@ -233,7 +235,7 @@ pub(crate) fn slot(
     shell: &DesktopShellView,
     palette: DesktopPalette,
     cx: &Context<DesktopShellView>,
-) -> (Option<PageSlot>, bool) {
+) -> (Option<KeyedPageSlot>, bool) {
     if shell.state.store.get_doc(doc_id).is_none() {
         return (None, true);
     }
@@ -310,23 +312,24 @@ pub(crate) fn slot(
     };
     let expected_height = starter_height + links_height;
 
+    let ws_id = ws_id.to_owned();
     let doc_id = doc_id.to_owned();
+    let copy = page_header(&shell.state.display_language);
+    let starter = show_starter.then(|| snapshot_starter_bar(shell, copy, template_menu_open));
     let shell = cx.weak_entity();
-    let slot = PageSlot::new(expected_height, content_key, move |_, app| {
-        let Some(entity) = shell.upgrade() else {
-            return div().into_any_element();
-        };
+    let slot = KeyedPageSlot::new(expected_height, content_key, move |_, _| {
         render_footer(
             pane_idx,
+            &ws_id,
             &doc_id,
-            show_starter,
+            copy,
+            starter.as_ref(),
             template_menu_open,
             expanded,
             &expanded_backlink_ids,
             links.as_ref().map(|(bl, out)| (&**bl, &**out)),
             palette,
-            &entity,
-            app,
+            &shell,
         )
     });
     (Some(slot), settled)
@@ -474,20 +477,17 @@ pub(super) fn link_row_element_id(
 #[allow(clippy::too_many_arguments)]
 fn render_footer(
     pane_idx: usize,
+    ws_id: &str,
     doc_id: &str,
-    show_starter: bool,
+    copy: &'static crate::i18n::PageHeaderStrings,
+    starter: Option<&StarterBarSnapshot>,
     template_menu_open: bool,
     expanded: bool,
     expanded_backlink_ids: &[String],
     links: Option<(&[FooterLinkItem], &[FooterLinkItem])>,
     palette: DesktopPalette,
-    shell_entity: &ui::Entity<DesktopShellView>,
-    app: &App,
+    shell: &WeakEntity<DesktopShellView>,
 ) -> ui::AnyElement {
-    let shell = shell_entity.read(app);
-    let ws_id = shell.state.store.active_workspace().id.as_str();
-    let copy = page_header(&shell.state.display_language);
-
     let root_snapshot = if pane_idx == 0 {
         ui::snap_id!("desktop.page_footer")
     } else {
@@ -503,7 +503,7 @@ fn render_footer(
     } else {
         copy.footer_show
     };
-    let toggle_shell = shell_entity.downgrade();
+    let toggle_shell = shell.clone();
     let toggle_ws = ws_id.to_owned();
     let toggle_doc = doc_id.to_owned();
 
@@ -517,7 +517,7 @@ fn render_footer(
         .flex_col()
         .gap(px(8.0));
 
-    if show_starter {
+    if let Some(starter) = starter {
         container = container.child(render_starter_bar(
             pane_idx,
             ws_id,
@@ -525,8 +525,8 @@ fn render_footer(
             template_menu_open,
             copy,
             palette,
-            shell_entity,
-            app,
+            starter,
+            shell,
         ));
     }
 
@@ -589,7 +589,7 @@ fn render_footer(
                 backlinks,
                 expanded_backlink_ids,
                 palette,
-                shell_entity,
+                shell,
             ))
             .child(render_outgoing_group(
                 pane_idx,
@@ -599,7 +599,7 @@ fn render_footer(
                 outgoing,
                 ws_id,
                 palette,
-                shell_entity,
+                shell,
             ));
     }
 
@@ -617,7 +617,7 @@ fn render_backlinks_section(
     links: &[FooterLinkItem],
     expanded_backlink_ids: &[String],
     palette: DesktopPalette,
-    shell_entity: &ui::Entity<DesktopShellView>,
+    shell: &WeakEntity<DesktopShellView>,
 ) -> ui::Div {
     let total_refs: usize = links.iter().map(|item| item.excerpts.len().max(1)).sum();
     let mut section = div().flex().flex_col().gap(px(2.0)).child(
@@ -638,6 +638,9 @@ fn render_backlinks_section(
                 .child(empty_label),
         );
     }
+    let Some(shell_entity) = shell.upgrade() else {
+        return section;
+    };
     for item in links {
         let is_open = expanded_backlink_ids.contains(&item.id);
         section = section.child(render_backlink_doc_section(
@@ -648,7 +651,7 @@ fn render_backlinks_section(
             untitled_label,
             is_open,
             palette,
-            shell_entity,
+            &shell_entity,
         ));
     }
     section
@@ -663,7 +666,7 @@ fn render_outgoing_group(
     links: &[FooterLinkItem],
     ws_id: &str,
     palette: DesktopPalette,
-    shell_entity: &ui::Entity<DesktopShellView>,
+    shell: &WeakEntity<DesktopShellView>,
 ) -> ui::Div {
     let mut section = div().flex().flex_col().gap(px(2.0)).child(
         div()
@@ -691,7 +694,7 @@ fn render_outgoing_group(
             item.title.clone().into()
         };
         let icon = item.kind.icon_svg();
-        let click_shell = shell_entity.downgrade();
+        let click_shell = shell.clone();
         let target_ws = ws_id.to_owned();
         let target_id = id.clone();
         section = section.child(

@@ -35,7 +35,10 @@ use ui_tokens::ThemeMode;
 use crate::{
     doc_store::DesktopDocStore,
     split_view::{DocViewMode, PaneId},
-    workbench::{DesktopShellView, LocalWorkspaces},
+    workbench::{
+        DesktopShellView, LocalWorkspaces,
+        page_header::{KeyedPageSlot, PageSlotsFingerprint},
+    },
 };
 
 use self::{blobs::WorkspaceBlobs, directory::DesktopDirectory};
@@ -51,6 +54,7 @@ struct MountedEditor {
     last_seen_view_rev: u64,
     last_seen_view_sv: Vec<u8>,
     last_synced_mode: Rc<Cell<PlaygroundMode>>,
+    last_slots_fingerprint: Option<PageSlotsFingerprint>,
     entity: Entity<PlaygroundView>,
     _subscription: ui::Subscription,
 }
@@ -509,6 +513,49 @@ impl DesktopEditorHost {
             .map(|mounted| mounted.entity.clone())
     }
 
+    /// Sync host page slots and page-width flag onto the mounted pane editor, notifying the
+    /// cached `PlaygroundView` only when a slot fingerprint or page width actually changed.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn sync_pane_page_slots(
+        &mut self,
+        pane_id: PaneId,
+        doc_id: &str,
+        above_title: Option<KeyedPageSlot>,
+        below_title: Option<KeyedPageSlot>,
+        page_footer: Option<KeyedPageSlot>,
+        effective_full_width: bool,
+        cx: &mut Context<DesktopShellView>,
+    ) {
+        let Some(mounted) = self.pane_editors.get_mut(&pane_id) else {
+            return;
+        };
+        let fingerprint = PageSlotsFingerprint {
+            above_title: above_title.as_ref().map(|slot| slot.key),
+            below_title: below_title.as_ref().map(|slot| slot.key),
+            page_footer: page_footer.as_ref().map(|slot| slot.key),
+        };
+        let slots_changed = mounted.last_slots_fingerprint != Some(fingerprint);
+        let width_changed =
+            mounted.entity.read(cx).is_current_page_full_width() != effective_full_width;
+        if !slots_changed && !width_changed {
+            return;
+        }
+        mounted.last_slots_fingerprint = Some(fingerprint);
+        mounted.entity.update(cx, |editor, cx| {
+            if slots_changed {
+                editor.set_page_slots(
+                    above_title.map(|slot| slot.slot),
+                    below_title.map(|slot| slot.slot),
+                );
+                editor.set_page_footer_slot(page_footer.map(|slot| slot.slot));
+            }
+            if width_changed {
+                editor.set_page_full_width(doc_id, effective_full_width);
+            }
+            cx.notify();
+        });
+    }
+
     /// Return the mounted `Entity<PlaygroundView>` for `pane_id`, if any.
     pub fn pane_entity(&self, pane_id: PaneId) -> Option<Entity<PlaygroundView>> {
         self.pane_editors.get(&pane_id).map(|m| m.entity.clone())
@@ -542,7 +589,11 @@ impl DesktopEditorHost {
         if mounted.doc_id != doc_id {
             return None;
         }
-        mounted.entity.read(cx).active_outline_heading()
+        let view = mounted.entity.read(cx);
+        let id = view.active_outline_heading()?;
+        view.shared_page_snapshot()
+            .is_some_and(|snap| snap.block(id).is_some())
+            .then_some(id)
     }
 
     /// Return the mounted `Entity<PlaygroundView>` for `PeekView`, if any.

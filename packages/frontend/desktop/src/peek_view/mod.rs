@@ -656,6 +656,7 @@ impl RenderOnce for PeekModal {
                 .clone();
             crate::editor_host::reference_pointer_listeners(
                 div()
+                    .relative()
                     .track_focus(&self.editor_scope)
                     .w_full()
                     .h_full()
@@ -665,7 +666,8 @@ impl RenderOnce for PeekModal {
                 self.shell.downgrade(),
                 middle,
             )
-            .child(editor)
+            .child(crate::pane_render::embedded_rect_probe(editor.clone()))
+            .child(editor.cached(ui::StyleRefinement::default().size_full()))
             .into_any_element()
         } else {
             div()

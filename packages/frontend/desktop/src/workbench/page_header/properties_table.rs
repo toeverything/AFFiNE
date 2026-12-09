@@ -7,17 +7,16 @@ use std::{
     sync::LazyLock,
 };
 
-use affine_store::directory::DocId;
-use playground::PageSlot;
+use affine_store::directory::{DocId, DocMode};
 use ui::{
     AnyElement, Bounds, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, canvas, div, fill,
-    px, size,
+    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, WeakEntity, canvas,
+    div, fill, px, size,
 };
-use ui_tokens::icons;
+use ui_tokens::{ThemeMode, icons};
 
 use super::{
-    HeaderTarget, PropertiesTableEntry, PropertiesTableState,
+    HeaderTarget, KeyedPageSlot, PropertiesTableEntry, PropertiesTableState,
     property_cells::{Edit, row_icon, toggle_icon},
     property_rows::{PropertyRow, build_property_rows, resolve_custom_rows},
 };
@@ -50,17 +49,38 @@ pub(super) static TOGGLE_CLOSED: LazyLock<String> = LazyLock::new(|| {
         .replacen("<path ", "<path transform=\"rotate(90 12 12)\" ", 1)
 });
 
+/// Pre-snapshotted tag chip for pure-value `PageSlot` rendering.
+#[derive(Clone, Hash)]
+pub(super) struct TagChipSnapshot {
+    pub(super) id: SharedString,
+    pub(super) label: SharedString,
+    pub(super) color_rgb: u32,
+}
+
+/// Pre-snapshotted render inputs for `WorkspacePropertiesTable`.
+pub(super) struct TableSnapshot {
+    pub(super) theme: ThemeMode,
+    pub(super) locale: Locale,
+    pub(super) default_mode: Option<DocMode>,
+    pub(super) effective_full_width: bool,
+    pub(super) tags: Rc<[TagChipSnapshot]>,
+}
+
 /// Cached expanded/collapsed property rows, measured height, and content key for one open table.
 pub(in crate::workbench) struct CachedPropertyRows {
+    pane_idx: usize,
     meta_rev: u64,
     rows_builds: u64,
     today_date: String,
     display_language: String,
+    theme: ThemeMode,
     readonly: bool,
     collapsed: bool,
     show_hidden: bool,
+    effective_full_width: bool,
     doc_meta_hash: u64,
     rows: Rc<[PropertyRow]>,
+    tags: Rc<[TagChipSnapshot]>,
     height: f32,
     content_key: u64,
     pub(super) builds: u64,
@@ -70,22 +90,28 @@ impl CachedPropertyRows {
     #[allow(clippy::too_many_arguments)]
     fn matches(
         &self,
+        pane_idx: usize,
         meta_rev: u64,
         rows_builds: u64,
         today_date: &str,
         display_language: &str,
+        theme: ThemeMode,
         readonly: bool,
         collapsed: bool,
         show_hidden: bool,
+        effective_full_width: bool,
         doc_meta_hash: u64,
     ) -> bool {
-        self.meta_rev == meta_rev
+        self.pane_idx == pane_idx
+            && self.meta_rev == meta_rev
             && self.rows_builds == rows_builds
             && self.today_date == today_date
             && self.display_language == display_language
+            && self.theme == theme
             && self.readonly == readonly
             && self.collapsed == collapsed
             && self.show_hidden == show_hidden
+            && self.effective_full_width == effective_full_width
             && self.doc_meta_hash == doc_meta_hash
     }
 }
@@ -116,14 +142,22 @@ pub(super) fn slot(
     target: &HeaderTarget,
     shell: &mut DesktopShellView,
     cx: &Context<DesktopShellView>,
-) -> (PageSlot, bool) {
+) -> (KeyedPageSlot, bool) {
     let state = shell.properties_table(target.pane_id, target.tab_id, &target.doc_id);
+    let theme = shell.state.theme;
     let locale = Locale::parse(&shell.state.display_language);
     let Some(state) = state else {
         let height = expected_height(None, &[]);
-        let content = closed_content_key(target.readonly, locale);
-        let slot = target.slot(height, content, cx, move |target, shell, cx| {
-            Table::new(target, shell, cx).render(None, &[])
+        let content = closed_content_key(target, theme, locale);
+        let snapshot = TableSnapshot {
+            theme,
+            locale,
+            default_mode: None,
+            effective_full_width: false,
+            tags: Rc::from([]),
+        };
+        let slot = target.slot(height, content, cx, move |target, shell| {
+            Table::new(target, &snapshot, shell).render(None, &[])
         });
         return (slot, true);
     };
@@ -144,6 +178,12 @@ pub(super) fn slot(
     };
 
     let doc_meta_hash = doc_meta_hash(&shell.state.store, &target.doc_id);
+    let default_mode = shell
+        .state
+        .store
+        .get_doc(&target.doc_id)
+        .map(|entry| entry.meta.default_mode);
+    let effective_full_width = shell.state.store.effective_page_full_width(&target.doc_id);
     let key = (
         shell.state.store.active_workspace().id.clone(),
         target.pane_id,
@@ -151,7 +191,7 @@ pub(super) fn slot(
         target.doc_id.clone(),
     );
 
-    let (rows, height, content) = resolve_table_rows(
+    let (rows, tags, height, content) = resolve_table_rows(
         shell.page_header_expanded.entry(key).or_default(),
         &shell.state.store,
         &shell.local_zone,
@@ -160,14 +200,24 @@ pub(super) fn slot(
         settled,
         &shell.state.today_date,
         &shell.state.display_language,
+        theme,
         locale,
+        default_mode,
+        effective_full_width,
         target,
         state,
         doc_meta_hash,
     );
 
-    let slot = target.slot(height, content, cx, move |target, shell, cx| {
-        Table::new(target, shell, cx).render(Some(state), &rows)
+    let snapshot = TableSnapshot {
+        theme,
+        locale,
+        default_mode,
+        effective_full_width,
+        tags,
+    };
+    let slot = target.slot(height, content, cx, move |target, shell| {
+        Table::new(target, &snapshot, shell).render(Some(state), &rows)
     });
     (slot, settled)
 }
@@ -182,26 +232,37 @@ fn resolve_table_rows(
     settled: bool,
     today_date: &str,
     display_language: &str,
+    theme: ThemeMode,
     locale: Locale,
+    default_mode: Option<DocMode>,
+    effective_full_width: bool,
     target: &HeaderTarget,
     state: PropertiesTableState,
     doc_meta_hash: u64,
-) -> (Rc<[PropertyRow]>, f32, u64) {
+) -> (Rc<[PropertyRow]>, Rc<[TagChipSnapshot]>, f32, u64) {
     let meta_rev = store.derived.meta_rev;
     if settled
         && let Some(cached) = entry.cached.as_ref()
         && cached.matches(
+            target.pane_idx,
             meta_rev,
             rows_builds,
             today_date,
             display_language,
+            theme,
             target.readonly,
             state.section_collapsed,
             state.show_hidden,
+            effective_full_width,
             doc_meta_hash,
         )
     {
-        return (Rc::clone(&cached.rows), cached.height, cached.content_key);
+        return (
+            Rc::clone(&cached.rows),
+            Rc::clone(&cached.tags),
+            cached.height,
+            cached.content_key,
+        );
     }
 
     let rows = if state.section_collapsed {
@@ -216,42 +277,90 @@ fn resolve_table_rows(
             &|ms| local_zone.offset_minutes(ms),
         )
     };
+    let tags = if state.section_collapsed {
+        Rc::from([])
+    } else {
+        snapshot_tags(store, &target.doc_id, theme)
+    };
     let height = expected_height(Some(state), &rows);
-    let content = content_key(store, target, state, locale, &rows);
+    let content = content_key(
+        target,
+        state,
+        theme,
+        locale,
+        default_mode,
+        effective_full_width,
+        &rows,
+        &tags,
+    );
     if settled {
         if let Some(cached) = entry.cached.as_mut() {
+            cached.pane_idx = target.pane_idx;
             cached.meta_rev = meta_rev;
             cached.rows_builds = rows_builds;
             cached.today_date.clear();
             cached.today_date.push_str(today_date);
             cached.display_language.clear();
             cached.display_language.push_str(display_language);
+            cached.theme = theme;
             cached.readonly = target.readonly;
             cached.collapsed = state.section_collapsed;
             cached.show_hidden = state.show_hidden;
+            cached.effective_full_width = effective_full_width;
             cached.doc_meta_hash = doc_meta_hash;
             cached.rows = Rc::clone(&rows);
+            cached.tags = Rc::clone(&tags);
             cached.height = height;
             cached.content_key = content;
             cached.builds += 1;
         } else {
             entry.cached = Some(CachedPropertyRows {
+                pane_idx: target.pane_idx,
                 meta_rev,
                 rows_builds,
                 today_date: today_date.to_owned(),
                 display_language: display_language.to_owned(),
+                theme,
                 readonly: target.readonly,
                 collapsed: state.section_collapsed,
                 show_hidden: state.show_hidden,
+                effective_full_width,
                 doc_meta_hash,
                 rows: Rc::clone(&rows),
+                tags: Rc::clone(&tags),
                 height,
                 content_key: content,
                 builds: 1,
             });
         }
     }
-    (rows, height, content)
+    (rows, tags, height, content)
+}
+
+fn snapshot_tags(store: &DesktopDocStore, doc_id: &str, theme: ThemeMode) -> Rc<[TagChipSnapshot]> {
+    let Some(entry) = store.get_doc(doc_id) else {
+        return Rc::from([]);
+    };
+    let views = store.views();
+    let tokens = theme_tokens_for(theme);
+    entry
+        .meta
+        .tags
+        .iter()
+        .map(|tag| {
+            let color_rgb = views
+                .tag(tag)
+                .map(|t| t.color(tokens))
+                .or_else(|| store.tag_colors.get(tag).copied())
+                .unwrap_or(DesktopDocStore::FALLBACK_TAG_RGB);
+            TagChipSnapshot {
+                id: SharedString::from(tag.clone()),
+                label: SharedString::from(views.tag_label(tag).to_owned()),
+                color_rgb,
+            }
+        })
+        .collect::<Vec<_>>()
+        .into()
 }
 
 fn doc_meta_hash(store: &DesktopDocStore, doc_id: &str) -> u64 {
@@ -274,46 +383,59 @@ fn doc_meta_hash(store: &DesktopDocStore, doc_id: &str) -> u64 {
     hasher.finish()
 }
 
-fn closed_content_key(readonly: bool, locale: Locale) -> u64 {
+fn closed_content_key(target: &HeaderTarget, theme: ThemeMode, locale: Locale) -> u64 {
     let mut hasher = DefaultHasher::new();
-    (readonly, locale).hash(&mut hasher);
+    (
+        target.pane_idx,
+        target.pane_id,
+        target.tab_id,
+        target.doc_id.as_str(),
+        target.readonly,
+        theme == ThemeMode::Dark,
+        locale,
+    )
+        .hash(&mut hasher);
     hasher.finish()
 }
 
-/// What the rows show, as far as it can wrap: values, tag names, and the edit controls.
+/// What the rows show, as far as it can wrap: values, tag names, theme, and the edit controls.
+#[allow(clippy::too_many_arguments)]
 fn content_key(
-    store: &DesktopDocStore,
     target: &HeaderTarget,
     state: PropertiesTableState,
+    theme: ThemeMode,
     locale: Locale,
+    default_mode: Option<DocMode>,
+    effective_full_width: bool,
     rows: &[PropertyRow],
+    tags: &[TagChipSnapshot],
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
     (
+        target.pane_idx,
+        target.pane_id,
+        target.tab_id,
+        target.doc_id.as_str(),
         target.readonly,
         state.section_collapsed,
         state.show_hidden,
+        theme == ThemeMode::Dark,
         locale,
+        default_mode.map(DocMode::as_str),
+        effective_full_width,
     )
         .hash(&mut hasher);
     for row in rows {
         (&row.id, &row.label, &row.value, row.hidden).hash(&mut hasher);
     }
-    if !rows.is_empty()
-        && let Some(entry) = store.get_doc(&target.doc_id)
-    {
-        let views = store.views();
-        for tag in &entry.meta.tags {
-            views.tag_label(tag).hash(&mut hasher);
-        }
-    }
+    tags.hash(&mut hasher);
     hasher.finish()
 }
 
-pub(super) struct Table<'a, 'b> {
+pub(super) struct Table<'a> {
     pub(super) target: &'a HeaderTarget,
-    pub(super) shell: &'a DesktopShellView,
-    pub(super) cx: &'a Context<'b, DesktopShellView>,
+    pub(super) snapshot: &'a TableSnapshot,
+    pub(super) shell: &'a WeakEntity<DesktopShellView>,
     pub(super) locale: Locale,
     pub(super) copy: &'static PageHeaderStrings,
     pub(super) text_secondary: Hsla,
@@ -323,21 +445,20 @@ pub(super) struct Table<'a, 'b> {
     pub(super) divider: Hsla,
 }
 
-impl<'a, 'b> Table<'a, 'b> {
+impl<'a> Table<'a> {
     fn new(
         target: &'a HeaderTarget,
-        shell: &'a DesktopShellView,
-        cx: &'a Context<'b, DesktopShellView>,
+        snapshot: &'a TableSnapshot,
+        shell: &'a WeakEntity<DesktopShellView>,
     ) -> Self {
-        let tokens = theme_tokens_for(shell.state.theme);
+        let tokens = theme_tokens_for(snapshot.theme);
         let color = |name| theme_color(tokens, name, tokens.text_secondary);
-        let locale = Locale::parse(&shell.state.display_language);
         Self {
             target,
+            snapshot,
             shell,
-            cx,
-            locale,
-            copy: page_header_for(locale),
+            locale: snapshot.locale,
+            copy: page_header_for(snapshot.locale),
             text_secondary: color("--affine-v2-text-secondary"),
             text_tertiary: color("--affine-v2-text-tertiary"),
             icon_primary: color("--affine-v2-icon-primary"),
@@ -412,20 +533,21 @@ impl<'a, 'b> Table<'a, 'b> {
         next: Option<PropertiesTableState>,
     ) -> Stateful<Div> {
         let target = self.target.clone();
-        element
-            .cursor_pointer()
-            .on_click(self.cx.listener(move |this, _, _, cx| {
+        let shell = self.shell.clone();
+        element.cursor_pointer().on_click(move |_, _, app| {
+            let _ = shell.update(app, |this, cx| {
                 this.set_properties_table(target.pane_id, target.tab_id, &target.doc_id, next);
                 cx.notify();
-            }))
+            });
+        })
     }
 
     /// Change the document on a click, unless the page became read-only.
     pub(super) fn edit_on_click(&self, element: Stateful<Div>, edit: Edit) -> Stateful<Div> {
         let target = self.target.clone();
-        element
-            .cursor_pointer()
-            .on_click(self.cx.listener(move |this, _, _, cx| {
+        let shell = self.shell.clone();
+        element.cursor_pointer().on_click(move |_, _, app| {
+            let _ = shell.update(app, |this, cx| {
                 if this.is_pane_readonly(target.pane_id, target.tab_id, &target.doc_id) {
                     return;
                 }
@@ -434,21 +556,23 @@ impl<'a, 'b> Table<'a, 'b> {
                     this.flush_persistence();
                     cx.notify();
                 }
-            }))
+            });
+        })
     }
 
     pub(super) fn open_sidebar_on_click(&self, element: Stateful<Div>) -> Stateful<Div> {
         let pane_id = self.target.pane_id;
-        element
-            .cursor_pointer()
-            .on_click(self.cx.listener(move |this, _, _, cx| {
+        let shell = self.shell.clone();
+        element.cursor_pointer().on_click(move |_, _, app| {
+            let _ = shell.update(app, |this, cx| {
                 let split = &mut this.state.split;
                 if let Some(index) = split.panes.iter().position(|pane| pane.id == pane_id) {
                     split.active_pane = index;
                 }
                 this.state.inspector_tab = Some(DocInspectorTab::Info);
                 cx.notify();
-            }))
+            });
+        })
     }
 
     fn header(&self, state: Option<PropertiesTableState>) -> AnyElement {
@@ -918,7 +1042,7 @@ mod tests {
                         .expect("cached entry");
                     let prev_builds = entry.cached.as_ref().expect("cached").builds;
                     let unsettled_hash = doc_meta_hash(&shell.state.store, &doc_id);
-                    let (rows, height, _) = resolve_table_rows(
+                    let (rows, _, height, _) = resolve_table_rows(
                         &mut entry,
                         &shell.state.store,
                         &shell.local_zone,
@@ -927,7 +1051,10 @@ mod tests {
                         false,
                         "2026-12-08",
                         "en",
+                        ThemeMode::Light,
                         Locale::En,
+                        Some(DocMode::Page),
+                        false,
                         &target,
                         PropertiesTableState {
                             section_collapsed: false,

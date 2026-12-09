@@ -21,8 +21,8 @@ use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 use playground::PageSlot;
 use ui::{
     AnyElement, Context, ElementId, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, SnapshotId, StatefulInteractiveElement, Styled, canvas, div,
-    prelude::FluentBuilder as _, px,
+    ParentElement, SharedString, SnapshotId, StatefulInteractiveElement, Styled, WeakEntity,
+    canvas, div, prelude::FluentBuilder as _, px,
 };
 
 use super::DesktopShellView;
@@ -46,14 +46,42 @@ pub(in crate::workbench) struct PropertiesTableEntry {
     cached: Option<properties_table::CachedPropertyRows>,
 }
 
+/// One host `PageSlot` paired with its `(expected_height.ceil().to_bits(), content_key)`
+/// fingerprint so steady shell frames can skip redundant `set_page_slots` / `cx.notify()` calls.
+pub(crate) struct KeyedPageSlot {
+    pub(crate) slot: PageSlot,
+    pub(crate) key: (u32, u64),
+}
+
+impl KeyedPageSlot {
+    pub(crate) fn new(
+        expected_height: f32,
+        content: u64,
+        render: impl Fn(&mut ui::Window, &mut ui::App) -> AnyElement + 'static,
+    ) -> Self {
+        Self {
+            slot: PageSlot::new(expected_height, content, render),
+            key: (expected_height.ceil().to_bits(), content),
+        }
+    }
+}
+
+/// Fingerprint of the three host slots on a mounted Page editor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PageSlotsFingerprint {
+    pub(crate) above_title: Option<(u32, u64)>,
+    pub(crate) below_title: Option<(u32, u64)>,
+    pub(crate) page_footer: Option<(u32, u64)>,
+}
+
 /// Elements that one pane adds to its editor.
 #[derive(Default)]
 pub(crate) struct PanePageHeader {
     pub(crate) readonly: bool,
     pub(crate) template_banner: Option<AnyElement>,
-    pub(crate) above_title: Option<PageSlot>,
-    pub(crate) below_title: Option<PageSlot>,
-    pub(crate) page_footer: Option<PageSlot>,
+    pub(crate) above_title: Option<KeyedPageSlot>,
+    pub(crate) below_title: Option<KeyedPageSlot>,
+    pub(crate) page_footer: Option<KeyedPageSlot>,
 }
 
 /// The pane and document that a header element belongs to.
@@ -126,27 +154,18 @@ impl HeaderTarget {
         }
     }
 
-    /// A slot that `render` builds from the live shell state. `content` changes whenever the
-    /// slot can take a new height at the same `height`.
+    /// A slot that `render` builds from pre-snapshotted owned data and a weak shell handle for
+    /// click handlers, with zero `DesktopShellView` reads or updates during editor render.
     fn slot(
         &self,
         height: f32,
         content: u64,
         cx: &Context<DesktopShellView>,
-        render: impl Fn(
-            &HeaderTarget,
-            &mut DesktopShellView,
-            &mut Context<DesktopShellView>,
-        ) -> AnyElement
-        + 'static,
-    ) -> PageSlot {
+        render: impl Fn(&HeaderTarget, &WeakEntity<DesktopShellView>) -> AnyElement + 'static,
+    ) -> KeyedPageSlot {
         let shell = cx.weak_entity();
         let target = self.clone();
-        PageSlot::new(height, content, move |_, app| {
-            shell
-                .update(app, |shell, cx| render(&target, shell, cx))
-                .unwrap_or_else(|_| div().into_any_element())
-        })
+        KeyedPageSlot::new(height, content, move |_, _| render(&target, &shell))
     }
 
     /// An element that opens a picker 4 px below its bottom left corner.
@@ -155,12 +174,13 @@ impl HeaderTarget {
         id: ElementId,
         snapshot: SnapshotId,
         kind: PageHeaderOverlayKind,
-        cx: &Context<DesktopShellView>,
+        shell: &WeakEntity<DesktopShellView>,
     ) -> ui::Stateful<ui::Div> {
         let anchor = Rc::new(Cell::new((0.0, 0.0)));
         let probe = anchor.clone();
         let target = self.clone();
         let hover = self.palette.hover_overlay;
+        let shell = shell.clone();
         div()
             .id(id)
             .snapshot(snapshot, Some("desktop.workbench"))
@@ -180,21 +200,23 @@ impl HeaderTarget {
                 .absolute()
                 .inset_0(),
             )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                let overlay = PageHeaderOverlay::new(
-                    kind,
-                    this.state.store.active_workspace().id.clone(),
-                    target.pane_id,
-                    target.tab_id,
-                    target.doc_id.clone(),
-                    anchor.get(),
-                    this.new_page_header_search(cx),
-                );
-                if matches!(kind, PageHeaderOverlayKind::Icon) && overlay.is_current(this) {
-                    icon_picker::prepare(this, &overlay, cx);
-                }
-                this.open_page_header_overlay(overlay, window, cx);
-            }))
+            .on_click(move |_, window, app| {
+                let _ = shell.update(app, |this, cx| {
+                    let overlay = PageHeaderOverlay::new(
+                        kind,
+                        this.state.store.active_workspace().id.clone(),
+                        target.pane_id,
+                        target.tab_id,
+                        target.doc_id.clone(),
+                        anchor.get(),
+                        this.new_page_header_search(cx),
+                    );
+                    if matches!(kind, PageHeaderOverlayKind::Icon) && overlay.is_current(this) {
+                        icon_picker::prepare(this, &overlay, cx);
+                    }
+                    this.open_page_header_overlay(overlay, window, cx);
+                });
+            })
     }
 }
 

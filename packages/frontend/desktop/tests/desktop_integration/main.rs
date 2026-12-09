@@ -15,6 +15,8 @@ mod desktop_icons_and_hover;
 #[cfg(not(target_family = "wasm"))]
 mod editor_contributions_probe;
 #[cfg(not(target_family = "wasm"))]
+mod editor_entity_cached;
+#[cfg(not(target_family = "wasm"))]
 mod explorer_icon_lock_templates;
 mod explorer_trash_confirm_parity;
 #[cfg(not(target_family = "wasm"))]

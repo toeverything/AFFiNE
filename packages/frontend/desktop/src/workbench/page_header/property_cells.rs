@@ -12,7 +12,7 @@ use ui_tokens::icons;
 
 use super::{
     PageHeaderOverlayKind,
-    properties_table::{CELL_PADDING, ROW_HEIGHT, TOGGLE_CLOSED, Table},
+    properties_table::{CELL_PADDING, ROW_HEIGHT, TOGGLE_CLOSED, Table, TagChipSnapshot},
     property_rows::{PropertyRow, RowValue},
 };
 use crate::{
@@ -27,7 +27,7 @@ const TAG_REMOVE_SIZE: f32 = 24.0;
 
 pub(super) type Edit = Rc<dyn Fn(&mut DesktopDocStore, &str) -> bool>;
 
-impl<'a, 'b> Table<'a, 'b> {
+impl<'a> Table<'a> {
     pub(super) fn value(&self, row: &PropertyRow) -> AnyElement {
         let editable = !self.target.readonly;
         // As `DesktopTagsInlineEditor`, the whole value of an editable Tags row opens the picker.
@@ -38,7 +38,7 @@ impl<'a, 'b> Table<'a, 'b> {
                         .keyed_element_id("page_header.prop_value", row.id.clone()),
                     self.target.snapshot_prop_value(&row.id),
                     PageHeaderOverlayKind::Tag,
-                    self.cx,
+                    self.shell,
                 )
                 .flex_shrink(1.0)
                 .cursor_default()
@@ -85,11 +85,32 @@ impl<'a, 'b> Table<'a, 'b> {
                     .child(self.checkbox(date.is_some()))
                     .children(date.clone());
                 if editable {
-                    let next = date.is_none().then(|| self.shell.state.today_date.clone());
-                    let edit: Edit = Rc::new(move |store, doc| {
-                        set_doc_journal_date(store, doc, next.as_deref())
-                    });
-                    self.edit_on_click(cell, edit).into_any_element()
+                    let set_today = date.is_none();
+                    let target = self.target.clone();
+                    let shell = self.shell.clone();
+                    cell.cursor_pointer()
+                        .on_click(move |_, _, app| {
+                            let _ = shell.update(app, |this, cx| {
+                                if this.is_pane_readonly(
+                                    target.pane_id,
+                                    target.tab_id,
+                                    &target.doc_id,
+                                ) {
+                                    return;
+                                }
+                                this.sync_editors(cx);
+                                let next = set_today.then(|| this.state.today_date.clone());
+                                if set_doc_journal_date(
+                                    &mut this.state.store,
+                                    &target.doc_id,
+                                    next.as_deref(),
+                                ) {
+                                    this.flush_persistence();
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .into_any_element()
                 } else {
                     cell.into_any_element()
                 }
@@ -116,12 +137,7 @@ impl<'a, 'b> Table<'a, 'b> {
                 }
             }
             RowValue::DocMode => {
-                let current = self
-                    .shell
-                    .state
-                    .store
-                    .get_doc(&self.target.doc_id)
-                    .map(|entry| entry.meta.default_mode);
+                let current = self.snapshot.default_mode;
                 let option = |part, label, mode| {
                     let edit: Edit =
                         Rc::new(move |store, doc| store.set_doc_default_mode(doc, mode));
@@ -140,11 +156,7 @@ impl<'a, 'b> Table<'a, 'b> {
                     .into_any_element()
             }
             RowValue::PageWidth => {
-                let full = self
-                    .shell
-                    .state
-                    .store
-                    .effective_page_full_width(&self.target.doc_id);
+                let full = self.snapshot.effective_full_width;
                 let option = |part, label, width| {
                     let edit: Edit =
                         Rc::new(move |store, doc| store.set_doc_page_width(doc, width));
@@ -180,7 +192,7 @@ impl<'a, 'b> Table<'a, 'b> {
 
     fn radio_group(&self, options: [(&'static str, &'static str, bool, Edit); 2]) -> Div {
         property_radio_group(
-            self.shell.state.theme,
+            self.snapshot.theme,
             options.map(|(part, label, selected, edit)| {
                 let editable = !self.target.readonly && !selected;
                 let control = self.part(part);
@@ -204,12 +216,8 @@ impl<'a, 'b> Table<'a, 'b> {
     }
 
     fn tags(&self) -> Vec<AnyElement> {
-        let store = &self.shell.state.store;
-        let Some(entry) = store.get_doc(&self.target.doc_id) else {
-            return Vec::new();
-        };
-        let mut tags: Vec<AnyElement> = entry
-            .meta
+        let mut tags: Vec<AnyElement> = self
+            .snapshot
             .tags
             .iter()
             .map(|tag| self.tag(tag).into_any_element())
@@ -241,21 +249,17 @@ impl<'a, 'b> Table<'a, 'b> {
         tags
     }
 
-    fn tag(&self, tag: &str) -> Stateful<Div> {
+    fn tag(&self, tag: &TagChipSnapshot) -> Stateful<Div> {
         let palette = self.target.palette;
-        let store = &self.shell.state.store;
-        let views = store.views();
-        let color = views
-            .tag(tag)
-            .map(|tag| tag.color(theme_tokens_for(self.shell.state.theme)))
-            .or_else(|| store.tag_colors.get(tag).copied())
-            .unwrap_or(DesktopDocStore::FALLBACK_TAG_RGB);
-        let label: SharedString = views.tag_label(tag).to_owned().into();
+        let label = tag.label.clone();
         let mut pill = div()
             .id(self
                 .target
-                .keyed_element_id("page_header.tag", tag.to_owned()))
-            .snapshot(self.target.snapshot_tag(tag), Some("desktop.workbench"))
+                .keyed_element_id("page_header.tag", tag.id.clone()))
+            .snapshot(
+                self.target.snapshot_tag(tag.id.as_ref()),
+                Some("desktop.workbench"),
+            )
             .snapshot_text(label.clone())
             .flex()
             .flex_shrink(0.0)
@@ -273,7 +277,7 @@ impl<'a, 'b> Table<'a, 'b> {
                     .size(px(8.0))
                     .flex_shrink(0.0)
                     .rounded(px(4.0))
-                    .bg(ui::rgb(color)),
+                    .bg(ui::rgb(tag.color_rgb)),
             )
             .child(div().min_w_0().truncate().child(label));
         let remove_width = if self.target.readonly {
@@ -286,14 +290,15 @@ impl<'a, 'b> Table<'a, 'b> {
             return pill;
         }
         let target = self.target.clone();
-        let removed = tag.to_owned();
+        let removed = tag.id.to_string();
+        let shell = self.shell.clone();
         pill.child(
             div()
                 .id(self
                     .target
-                    .keyed_element_id("page_header.tag_remove", tag.to_owned()))
+                    .keyed_element_id("page_header.tag_remove", tag.id.clone()))
                 .snapshot(
-                    self.target.snapshot_tag_remove(tag),
+                    self.target.snapshot_tag_remove(tag.id.as_ref()),
                     Some("desktop.workbench"),
                 )
                 .size(px(TAG_REMOVE_SIZE))
@@ -310,16 +315,18 @@ impl<'a, 'b> Table<'a, 'b> {
                         .size(px(12.0))
                         .text_color(self.icon_primary),
                 )
-                .on_click(self.cx.listener(move |this, _, _, cx| {
+                .on_click(move |_, _, app| {
                     // The value cell around the tag opens the picker on a click.
-                    cx.stop_propagation();
-                    if !this.is_pane_readonly(target.pane_id, target.tab_id, &target.doc_id)
-                        && this.toggle_doc_tag(&target.doc_id, &removed)
-                    {
-                        this.flush_persistence();
-                        cx.notify();
-                    }
-                })),
+                    app.stop_propagation();
+                    let _ = shell.update(app, |this, cx| {
+                        if !this.is_pane_readonly(target.pane_id, target.tab_id, &target.doc_id)
+                            && this.toggle_doc_tag(&target.doc_id, &removed)
+                        {
+                            this.flush_persistence();
+                            cx.notify();
+                        }
+                    });
+                }),
         )
     }
 }

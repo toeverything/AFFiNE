@@ -178,6 +178,7 @@ impl DesktopEditorHost {
             last_seen_view_rev: view_rev,
             last_seen_view_sv: view_sv,
             last_synced_mode,
+            last_slots_fingerprint: None,
             entity,
             _subscription: subscription,
         })
@@ -245,6 +246,7 @@ impl DesktopEditorHost {
         if let Some((view_rev, view_sv)) = synced {
             if switched_doc {
                 mounted.doc_id = doc_id.to_string();
+                mounted.last_slots_fingerprint = None;
             }
             mounted.last_synced_store_rev = entry.revision;
             mounted.last_synced_store_sv =
