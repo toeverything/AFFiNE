@@ -1,6 +1,6 @@
-use super::BillingStrings;
+use super::{BillingStrings, compact_pool};
 
-pub(crate) const ZH_HANS: BillingStrings = BillingStrings {
+pub(crate) const ZH_HANS: &str = compact_pool!(BillingStrings {
     nav_billing: "账单",
     nav_license: "许可证",
     account_desc: "管理你的账单信息和发票",
@@ -98,9 +98,9 @@ pub(crate) const ZH_HANS: BillingStrings = BillingStrings {
     license_permission: "你没有权限更改此工作区的许可证。",
     license_network: "无法连接服务器。请检查网络后重试。",
     license_failed: "服务器未能更改许可证。请重试。",
-};
+});
 
-pub(crate) const ZH_HANT: BillingStrings = BillingStrings {
+pub(crate) const ZH_HANT: &str = compact_pool!(BillingStrings {
     nav_billing: "帳單",
     nav_license: "授權",
     account_desc: "管理你的帳單資訊和發票",
@@ -198,9 +198,9 @@ pub(crate) const ZH_HANT: BillingStrings = BillingStrings {
     license_permission: "你沒有權限變更此工作區的授權。",
     license_network: "無法連線到伺服器。請檢查網路後再試一次。",
     license_failed: "伺服器無法變更授權。請再試一次。",
-};
+});
 
-pub(crate) const JA: BillingStrings = BillingStrings {
+pub(crate) const JA: &str = compact_pool!(BillingStrings {
     nav_billing: "請求",
     nav_license: "ライセンス",
     account_desc: "請求情報と請求書を管理します",
@@ -298,9 +298,9 @@ pub(crate) const JA: BillingStrings = BillingStrings {
     license_permission: "このワークスペースのライセンスを変更する権限がありません。",
     license_network: "サーバーに接続できません。接続を確認して、もう一度お試しください。",
     license_failed: "サーバーでライセンスを変更できませんでした。もう一度お試しください。",
-};
+});
 
-pub(crate) const KO: BillingStrings = BillingStrings {
+pub(crate) const KO: &str = compact_pool!(BillingStrings {
     nav_billing: "결제",
     nav_license: "라이선스",
     account_desc: "결제 정보와 청구서를 관리합니다",
@@ -398,4 +398,4 @@ pub(crate) const KO: BillingStrings = BillingStrings {
     license_permission: "이 워크스페이스의 라이선스를 변경할 권한이 없습니다.",
     license_network: "서버에 연결할 수 없습니다. 연결을 확인하고 다시 시도하세요.",
     license_failed: "서버에서 라이선스를 변경하지 못했습니다. 다시 시도하세요.",
-};
+});

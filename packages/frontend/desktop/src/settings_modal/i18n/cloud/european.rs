@@ -1,6 +1,6 @@
-use super::CloudStrings;
+use super::{CloudStrings, compact_pool};
 
-pub(crate) const FR: CloudStrings = CloudStrings {
+pub(crate) const FR: &str = compact_pool!(CloudStrings {
     nav_notifications: "Notifications",
     notifications_desc: "Choisissez les types de mises à jour que vous souhaitez recevoir et où les obtenir.",
     email_section: "Notifications par email",
@@ -76,9 +76,9 @@ pub(crate) const FR: CloudStrings = CloudStrings {
     err_session: "Votre session a expiré. Veuillez vous reconnecter.",
     err_permission: "Vous n’avez pas l’autorisation d’effectuer cette action.",
     err_unexpected: "Le serveur a renvoyé une réponse inattendue. Veuillez réessayer.",
-};
+});
 
-pub(crate) const DE: CloudStrings = CloudStrings {
+pub(crate) const DE: &str = compact_pool!(CloudStrings {
     nav_notifications: "Benachrichtigungen",
     notifications_desc: "Wähle die Arten von Updates aus, die du erhalten möchtest, und wo du sie erhalten möchtest.",
     email_section: "E-Mail-Benachrichtigungen",
@@ -154,9 +154,9 @@ pub(crate) const DE: CloudStrings = CloudStrings {
     err_session: "Ihre Sitzung ist abgelaufen. Bitte melden Sie sich erneut an.",
     err_permission: "Sie sind nicht berechtigt, diese Aktion auszuführen.",
     err_unexpected: "Der Server hat eine unerwartete Antwort gesendet. Bitte versuchen Sie es erneut.",
-};
+});
 
-pub(crate) const ES: CloudStrings = CloudStrings {
+pub(crate) const ES: &str = compact_pool!(CloudStrings {
     nav_notifications: "Notificaciones",
     notifications_desc: "Elija los tipos de actualizaciones que desea recibir y dónde obtenerlas.",
     email_section: "Notificaciones por correo electrónico",
@@ -232,9 +232,9 @@ pub(crate) const ES: CloudStrings = CloudStrings {
     err_session: "Tu sesión ha caducado. Vuelve a iniciar sesión.",
     err_permission: "No tienes permiso para realizar esta acción.",
     err_unexpected: "El servidor devolvió una respuesta inesperada. Inténtalo de nuevo.",
-};
+});
 
-pub(crate) const PT_BR: CloudStrings = CloudStrings {
+pub(crate) const PT_BR: &str = compact_pool!(CloudStrings {
     nav_notifications: "Notificações",
     notifications_desc: "Escolha os tipos de atualizações que deseja receber e onde obtê-las.",
     email_section: "Notificações por email",
@@ -310,4 +310,4 @@ pub(crate) const PT_BR: CloudStrings = CloudStrings {
     err_session: "Sua sessão expirou. Entre novamente.",
     err_permission: "Você não tem permissão para realizar esta ação.",
     err_unexpected: "O servidor retornou uma resposta inesperada. Tente novamente.",
-};
+});

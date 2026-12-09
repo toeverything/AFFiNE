@@ -1,6 +1,6 @@
 //! Static page header translation tables (English, CJK, Western & Eastern European).
 
-use super::page_header::PageHeaderStrings;
+use super::{compact_pool, page_header::PageHeaderStrings};
 
 pub(super) static EN: PageHeaderStrings = PageHeaderStrings {
     local_user: "Local user",
@@ -55,7 +55,7 @@ pub(super) static EN: PageHeaderStrings = PageHeaderStrings {
     no_matching_workspace_tags: "No matching workspace tags",
 };
 
-pub(super) static ZH_HANS: PageHeaderStrings = PageHeaderStrings {
+pub(super) const ZH_HANS: &str = compact_pool!(PageHeaderStrings {
     local_user: "本地用户",
     no_record: "暂无记录",
     use_this_template: "使用此模板",
@@ -106,9 +106,9 @@ pub(super) static ZH_HANS: PageHeaderStrings = PageHeaderStrings {
     visibility_and_sort: "可见性与排序",
     card_preview: "卡片预览",
     no_matching_workspace_tags: "没有匹配的工作区标签",
-};
+});
 
-pub(super) static ZH_HANT: PageHeaderStrings = PageHeaderStrings {
+pub(super) const ZH_HANT: &str = compact_pool!(PageHeaderStrings {
     local_user: "本機使用者",
     no_record: "暫無記錄",
     use_this_template: "使用此範本",
@@ -159,9 +159,9 @@ pub(super) static ZH_HANT: PageHeaderStrings = PageHeaderStrings {
     visibility_and_sort: "可見性與排序",
     card_preview: "卡片預覽",
     no_matching_workspace_tags: "沒有相符的工作區標籤",
-};
+});
 
-pub(super) static JA: PageHeaderStrings = PageHeaderStrings {
+pub(super) const JA: &str = compact_pool!(PageHeaderStrings {
     local_user: "ローカルユーザー",
     no_record: "記録なし",
     use_this_template: "このテンプレートを使用する",
@@ -212,9 +212,9 @@ pub(super) static JA: PageHeaderStrings = PageHeaderStrings {
     visibility_and_sort: "表示と並び替え",
     card_preview: "カードプレビュー",
     no_matching_workspace_tags: "一致するワークスペースタグがありません",
-};
+});
 
-pub(super) static KO: PageHeaderStrings = PageHeaderStrings {
+pub(super) const KO: &str = compact_pool!(PageHeaderStrings {
     local_user: "로컬 사용자",
     no_record: "기록 없음",
     use_this_template: "이 템플릿 사용",
@@ -265,9 +265,9 @@ pub(super) static KO: PageHeaderStrings = PageHeaderStrings {
     visibility_and_sort: "표시 및 정렬",
     card_preview: "카드 미리보기",
     no_matching_workspace_tags: "일치하는 워크스페이스 태그가 없습니다",
-};
+});
 
-pub(super) static DE: PageHeaderStrings = PageHeaderStrings {
+pub(super) const DE: &str = compact_pool!(PageHeaderStrings {
     local_user: "Lokaler Benutzer",
     no_record: "Kein Eintrag",
     use_this_template: "Diese Vorlage verwenden",
@@ -318,9 +318,9 @@ pub(super) static DE: PageHeaderStrings = PageHeaderStrings {
     visibility_and_sort: "Sichtbarkeit und Sortierung",
     card_preview: "Kartenvorschau",
     no_matching_workspace_tags: "Keine passenden Workspace-Tags",
-};
+});
 
-pub(super) static FR: PageHeaderStrings = PageHeaderStrings {
+pub(super) const FR: &str = compact_pool!(PageHeaderStrings {
     local_user: "Utilisateur local",
     no_record: "Aucun enregistrement",
     use_this_template: "Utiliser ce modèle",
@@ -371,9 +371,9 @@ pub(super) static FR: PageHeaderStrings = PageHeaderStrings {
     visibility_and_sort: "Visibilité et tri",
     card_preview: "Aperçu des cartes",
     no_matching_workspace_tags: "Aucune étiquette d'espace de travail correspondante",
-};
+});
 
-pub(super) static ES: PageHeaderStrings = PageHeaderStrings {
+pub(super) const ES: &str = compact_pool!(PageHeaderStrings {
     local_user: "Usuario local",
     no_record: "Sin registro",
     use_this_template: "Usar esta plantilla",
@@ -424,9 +424,9 @@ pub(super) static ES: PageHeaderStrings = PageHeaderStrings {
     visibility_and_sort: "Visibilidad y orden",
     card_preview: "Vista previa de tarjetas",
     no_matching_workspace_tags: "No hay etiquetas de espacio de trabajo coincidentes",
-};
+});
 
-pub(super) static PT_BR: PageHeaderStrings = PageHeaderStrings {
+pub(super) const PT_BR: &str = compact_pool!(PageHeaderStrings {
     local_user: "Usuário local",
     no_record: "Sem Registro",
     use_this_template: "Usar este modelo",
@@ -477,9 +477,9 @@ pub(super) static PT_BR: PageHeaderStrings = PageHeaderStrings {
     visibility_and_sort: "Visibilidade e ordenação",
     card_preview: "Visualização de cartões",
     no_matching_workspace_tags: "Nenhuma tag de espaço de trabalho correspondente",
-};
+});
 
-pub(super) static RU: PageHeaderStrings = PageHeaderStrings {
+pub(super) const RU: &str = compact_pool!(PageHeaderStrings {
     local_user: "Локальный пользователь",
     no_record: "Нет записей",
     use_this_template: "Использовать этот шаблон",
@@ -530,9 +530,9 @@ pub(super) static RU: PageHeaderStrings = PageHeaderStrings {
     visibility_and_sort: "Видимость и сортировка",
     card_preview: "Предпросмотр карточек",
     no_matching_workspace_tags: "Нет подходящих тегов рабочего пространства",
-};
+});
 
-pub(super) static PL: PageHeaderStrings = PageHeaderStrings {
+pub(super) const PL: &str = compact_pool!(PageHeaderStrings {
     local_user: "Lokalny użytkownik",
     no_record: "Brak zapisu",
     use_this_template: "Użyj tego szablonu",
@@ -583,9 +583,9 @@ pub(super) static PL: PageHeaderStrings = PageHeaderStrings {
     visibility_and_sort: "Widoczność i sortowanie",
     card_preview: "Podgląd kart",
     no_matching_workspace_tags: "Brak pasujących tagów obszaru roboczego",
-};
+});
 
-pub(super) static UK: PageHeaderStrings = PageHeaderStrings {
+pub(super) const UK: &str = compact_pool!(PageHeaderStrings {
     local_user: "Локальний користувач",
     no_record: "Немає записів",
     use_this_template: "Використати цей шаблон",
@@ -636,4 +636,4 @@ pub(super) static UK: PageHeaderStrings = PageHeaderStrings {
     visibility_and_sort: "Видимість і сортування",
     card_preview: "Попередній перегляд карток",
     no_matching_workspace_tags: "Немає відповідних тегів робочого простору",
-};
+});

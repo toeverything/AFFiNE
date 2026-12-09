@@ -1,8 +1,8 @@
 //! European translations (fr, de, es, pt-BR) for Edgeless default property settings.
 
-use super::EdgelessStrings;
+use super::{EdgelessStrings, compact_pool};
 
-pub(super) const FR: EdgelessStrings = EdgelessStrings {
+pub(super) const FR: &str = compact_pool!(EdgelessStrings {
     section_title: "Mode sans bords",
     reset_all: "Réinitialiser tout",
     reset: "Réinitialiser",
@@ -94,9 +94,9 @@ pub(super) const FR: EdgelessStrings = EdgelessStrings {
     preview_sample_text: "Texte Edgeless",
     preview_note_title: "Note",
     preview_frame_label: "Cadre",
-};
+});
 
-pub(super) const DE: EdgelessStrings = EdgelessStrings {
+pub(super) const DE: &str = compact_pool!(EdgelessStrings {
     section_title: "Edgeless",
     reset_all: "Alles zurücksetzen",
     reset: "Zurücksetzen",
@@ -181,9 +181,9 @@ pub(super) const DE: EdgelessStrings = EdgelessStrings {
     preview_sample_text: "Edgeless-Text",
     preview_note_title: "Notiz",
     preview_frame_label: "Rahmen",
-};
+});
 
-pub(super) const ES: EdgelessStrings = EdgelessStrings {
+pub(super) const ES: &str = compact_pool!(EdgelessStrings {
     section_title: "Edgeless",
     reset_all: "Restablecer todo",
     reset: "Restablecer",
@@ -275,9 +275,9 @@ pub(super) const ES: EdgelessStrings = EdgelessStrings {
     preview_sample_text: "Texto Edgeless",
     preview_note_title: "Nota",
     preview_frame_label: "Marco",
-};
+});
 
-pub(super) const PT_BR: EdgelessStrings = EdgelessStrings {
+pub(super) const PT_BR: &str = compact_pool!(EdgelessStrings {
     section_title: "Sem bordas",
     reset_all: "Redefinir tudo",
     reset: "Redefinir",
@@ -362,4 +362,4 @@ pub(super) const PT_BR: EdgelessStrings = EdgelessStrings {
     preview_sample_text: "Texto Edgeless",
     preview_note_title: "Nota",
     preview_frame_label: "Moldura",
-};
+});

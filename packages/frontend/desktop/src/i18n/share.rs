@@ -1,59 +1,66 @@
 //! Static 23-locale tables for Local Share and Settings sync copy.
 
-use super::Locale;
+use super::{Locale, LocaleCache, compact_pool, compact_strings};
 
-/// Static translation table for Local Share and Settings account/storage copy.
-pub struct LocalShareStrings {
-    pub local_cloud_description: &'static str,
-    pub enable_cloud: &'static str,
-    pub choose_server: &'static str,
-    pub cancel: &'static str,
-    pub copy_link: &'static str,
-    pub copied_link: &'static str,
-    pub copy_page_link: &'static str,
-    pub copy_edgeless_link: &'static str,
-    pub copy_block_link: &'static str,
-    pub copied_toast: &'static str,
-    pub settings_sign: &'static str,
-    pub sync_affine_cloud: &'static str,
-}
-
-/// Return the static Local Share copy table for `locale` with zero heap allocations.
-pub const fn local_share(locale: Locale) -> &'static LocalShareStrings {
-    match locale {
-        Locale::En => &EN,
-        Locale::ZhHans => &ZH_HANS,
-        Locale::ZhHant => &ZH_HANT,
-        Locale::Ja => &JA,
-        Locale::Ko => &KO,
-        Locale::De => &DE,
-        Locale::Fr => &FR,
-        Locale::Es => &ES,
-        Locale::PtBr => &PT_BR,
-        Locale::Ru => &RU,
-        Locale::Pl => &PL,
-        Locale::Uk => &UK,
-        Locale::It => &IT,
-        Locale::Ca => &CA,
-        Locale::Da => &DA,
-        Locale::NbNo => &NB_NO,
-        Locale::SvSe => &SV_SE,
-        Locale::Ar => &AR,
-        Locale::Fa => &FA,
-        Locale::Tr => &TR,
-        Locale::Hi => &HI,
-        Locale::Kk => &KK,
-        Locale::Ur => &UR,
+compact_strings! {
+    /// Static translation table for Local Share and Settings account/storage copy.
+    pub struct LocalShareStrings {
+        pub local_cloud_description: str,
+        pub enable_cloud: str,
+        pub choose_server: str,
+        pub cancel: str,
+        pub copy_link: str,
+        pub copied_link: str,
+        pub copy_page_link: str,
+        pub copy_edgeless_link: str,
+        pub copy_block_link: str,
+        pub copied_toast: str,
+        pub settings_sign: str,
+        pub sync_affine_cloud: str,
     }
 }
 
+/// Return the static Local Share copy table for `locale` with zero heap allocations.
+pub fn local_share(locale: Locale) -> &'static LocalShareStrings {
+    static TABLES: LocaleCache<LocalShareStrings> = LocaleCache::new();
+    TABLES.get(locale, &EN, local_share_pool, LocalShareStrings::decode)
+}
+
+fn local_share_pool(locale: Locale) -> Option<&'static str> {
+    Some(match locale {
+        Locale::En => return None,
+        Locale::ZhHans => ZH_HANS,
+        Locale::ZhHant => ZH_HANT,
+        Locale::Ja => JA,
+        Locale::Ko => KO,
+        Locale::De => DE,
+        Locale::Fr => FR,
+        Locale::Es => ES,
+        Locale::PtBr => PT_BR,
+        Locale::Ru => RU,
+        Locale::Pl => PL,
+        Locale::Uk => UK,
+        Locale::It => IT,
+        Locale::Ca => CA,
+        Locale::Da => DA,
+        Locale::NbNo => NB_NO,
+        Locale::SvSe => SV_SE,
+        Locale::Ar => AR,
+        Locale::Fa => FA,
+        Locale::Tr => TR,
+        Locale::Hi => HI,
+        Locale::Kk => KK,
+        Locale::Ur => UR,
+    })
+}
+
 /// Return the localized `Sign in / Sign up` label (`com.affine.settings.sign`).
-pub const fn settings_sign(locale: Locale) -> &'static str {
+pub fn settings_sign(locale: Locale) -> &'static str {
     local_share(locale).settings_sign
 }
 
 /// Return the localized `Sync with AFFiNE Cloud` label.
-pub const fn sync_affine_cloud(locale: Locale) -> &'static str {
+pub fn sync_affine_cloud(locale: Locale) -> &'static str {
     local_share(locale).sync_affine_cloud
 }
 
@@ -72,7 +79,7 @@ static EN: LocalShareStrings = LocalShareStrings {
     sync_affine_cloud: "Sync with AFFiNE Cloud",
 };
 
-static ZH_HANS: LocalShareStrings = LocalShareStrings {
+const ZH_HANS: &str = compact_pool!(LocalShareStrings {
     local_cloud_description: "共享文档需要开启 AFFiNE 同步。",
     enable_cloud: "启用 AFFiNE 同步",
     choose_server: "选择这个工作区要同步到的位置。",
@@ -85,9 +92,9 @@ static ZH_HANS: LocalShareStrings = LocalShareStrings {
     copied_toast: "复制链接到剪贴板",
     settings_sign: "登录 / 注册",
     sync_affine_cloud: "通过 AFFiNE Cloud 同步",
-};
+});
 
-static ZH_HANT: LocalShareStrings = LocalShareStrings {
+const ZH_HANT: &str = compact_pool!(LocalShareStrings {
     local_cloud_description: "分享文件需要開啟 AFFiNE 同步。",
     enable_cloud: "啟用 AFFiNE 同步",
     choose_server: "選擇這個工作區要同步到的位置。",
@@ -100,9 +107,9 @@ static ZH_HANT: LocalShareStrings = LocalShareStrings {
     copied_toast: "複製連結到剪貼簿",
     settings_sign: "登入 / 建立帳號",
     sync_affine_cloud: "透過 AFFiNE Cloud 同步",
-};
+});
 
-static JA: LocalShareStrings = LocalShareStrings {
+const JA: &str = compact_pool!(LocalShareStrings {
     local_cloud_description: "ドキュメントを共有するにはAFFiNE Syncが必要です。",
     enable_cloud: "AFFiNE Syncを有効にする",
     choose_server: "このワークスペースの同期先を選択してください。",
@@ -115,9 +122,9 @@ static JA: LocalShareStrings = LocalShareStrings {
     copied_toast: "リンクをクリップボードにコピーしました",
     settings_sign: "ログイン / サインイン",
     sync_affine_cloud: "AFFiNE Cloudと同期",
-};
+});
 
-static KO: LocalShareStrings = LocalShareStrings {
+const KO: &str = compact_pool!(LocalShareStrings {
     local_cloud_description: "Sharing docs requires AFFiNE Sync.",
     enable_cloud: "Enable AFFiNE Sync",
     choose_server: "Choose where this workspace will sync.",
@@ -130,9 +137,9 @@ static KO: LocalShareStrings = LocalShareStrings {
     copied_toast: "링크가 클립보드에 복사되었습니다",
     settings_sign: "로그인 / 회원가입",
     sync_affine_cloud: "AFFiNE 클라우드와 동기화",
-};
+});
 
-static DE: LocalShareStrings = LocalShareStrings {
+const DE: &str = compact_pool!(LocalShareStrings {
     local_cloud_description: "Zum Teilen von Seiten ist AFFiNE Sync erforderlich.",
     enable_cloud: "AFFiNE Sync aktivieren",
     choose_server: "Festlegen, wohin dieser Workspace synchronisiert werden soll.",
@@ -145,9 +152,9 @@ static DE: LocalShareStrings = LocalShareStrings {
     copied_toast: "Link in die Zwischenablage kopiert",
     settings_sign: "Anmelden / Registrieren",
     sync_affine_cloud: "Mit AFFiNE Cloud synchronisieren",
-};
+});
 
-static FR: LocalShareStrings = LocalShareStrings {
+const FR: &str = compact_pool!(LocalShareStrings {
     local_cloud_description: "Sharing docs requires AFFiNE Sync.",
     enable_cloud: "Enable AFFiNE Sync",
     choose_server: "Choose where this workspace will sync.",
@@ -160,9 +167,9 @@ static FR: LocalShareStrings = LocalShareStrings {
     copied_toast: "Lien copié dans le presse-papier",
     settings_sign: "Se connecter / S'inscrire",
     sync_affine_cloud: "Synchroniser avec AFFiNE Cloud",
-};
+});
 
-static ES: LocalShareStrings = LocalShareStrings {
+const ES: &str = compact_pool!(LocalShareStrings {
     local_cloud_description: "Sharing docs requires AFFiNE Sync.",
     enable_cloud: "Enable AFFiNE Sync",
     choose_server: "Choose where this workspace will sync.",
@@ -175,9 +182,9 @@ static ES: LocalShareStrings = LocalShareStrings {
     copied_toast: "Enlace copiado al portapapeles",
     settings_sign: "Iniciar sesión / Registrarse",
     sync_affine_cloud: "Sincronizar con AFFiNE Cloud",
-};
+});
 
-static PT_BR: LocalShareStrings = LocalShareStrings {
+const PT_BR: &str = compact_pool!(LocalShareStrings {
     local_cloud_description: "Sharing docs requires AFFiNE Sync.",
     enable_cloud: "Enable AFFiNE Sync",
     choose_server: "Choose where this workspace will sync.",
@@ -190,9 +197,9 @@ static PT_BR: LocalShareStrings = LocalShareStrings {
     copied_toast: "Link copiado para a área de transferência",
     settings_sign: "Entrar / Cadastrar",
     sync_affine_cloud: "Sincronizar com AFFiNE Cloud",
-};
+});
 
-static RU: LocalShareStrings = LocalShareStrings {
+const RU: &str = compact_pool!(LocalShareStrings {
     local_cloud_description: "Sharing docs requires AFFiNE Sync.",
     enable_cloud: "Enable AFFiNE Sync",
     choose_server: "Choose where this workspace will sync.",
@@ -205,9 +212,9 @@ static RU: LocalShareStrings = LocalShareStrings {
     copied_toast: "Ссылка скопирована в буфер обмена",
     settings_sign: "Войти / Зарегистрироваться",
     sync_affine_cloud: "Синхронизировано с AFFiNE Cloud",
-};
+});
 
-static PL: LocalShareStrings = LocalShareStrings {
+const PL: &str = compact_pool!(LocalShareStrings {
     local_cloud_description: "Sharing docs requires AFFiNE Sync.",
     enable_cloud: "Enable AFFiNE Sync",
     choose_server: "Choose where this workspace will sync.",
@@ -220,9 +227,9 @@ static PL: LocalShareStrings = LocalShareStrings {
     copied_toast: "Skopiowano link do schowka",
     settings_sign: "Zaloguj/Zarejestruj się",
     sync_affine_cloud: "Synchronizuj z chmurą AFFiNE",
-};
+});
 
-static UK: LocalShareStrings = LocalShareStrings {
+const UK: &str = compact_pool!(LocalShareStrings {
     local_cloud_description: "Sharing docs requires AFFiNE Sync.",
     enable_cloud: "Enable AFFiNE Sync",
     choose_server: "Choose where this workspace will sync.",
@@ -235,9 +242,9 @@ static UK: LocalShareStrings = LocalShareStrings {
     copied_toast: "Посилання скопійовано в буфер обміну",
     settings_sign: "Увійти / Зареєструватися",
     sync_affine_cloud: "Синхронізація з AFFiNE Cloud",
-};
+});
 
-static IT: LocalShareStrings = LocalShareStrings {
+const IT: &str = compact_pool!(LocalShareStrings {
     local_cloud_description: "Sharing docs requires AFFiNE Sync.",
     enable_cloud: "Enable AFFiNE Sync",
     choose_server: "Choose where this workspace will sync.",
@@ -250,9 +257,9 @@ static IT: LocalShareStrings = LocalShareStrings {
     copied_toast: "Link copiato negli appunti",
     settings_sign: "Accedi / Registrati",
     sync_affine_cloud: "Sincronizza con AFFiNE Cloud",
-};
+});
 
-static CA: LocalShareStrings = LocalShareStrings {
+const CA: &str = compact_pool!(LocalShareStrings {
     local_cloud_description: "Sharing docs requires AFFiNE Sync.",
     enable_cloud: "Enable AFFiNE Sync",
     choose_server: "Choose where this workspace will sync.",
@@ -265,9 +272,9 @@ static CA: LocalShareStrings = LocalShareStrings {
     copied_toast: "S'ha copiat l'enllaç al porta-retalls",
     settings_sign: "Inicia sessió / Registra't",
     sync_affine_cloud: "Sincronitzar amb AFFiNE Cloud",
-};
+});
 
-static DA: LocalShareStrings = LocalShareStrings {
+const DA: &str = compact_pool!(LocalShareStrings {
     local_cloud_description: "Sharing docs requires AFFiNE Sync.",
     enable_cloud: "Enable AFFiNE Sync",
     choose_server: "Choose where this workspace will sync.",
@@ -280,9 +287,9 @@ static DA: LocalShareStrings = LocalShareStrings {
     copied_toast: "Copied link to clipboard",
     settings_sign: "Sign in / Sign up",
     sync_affine_cloud: "Sync with AFFiNE Cloud",
-};
+});
 
-static NB_NO: LocalShareStrings = LocalShareStrings {
+const NB_NO: &str = compact_pool!(LocalShareStrings {
     local_cloud_description: "Sharing docs requires AFFiNE Sync.",
     enable_cloud: "Enable AFFiNE Sync",
     choose_server: "Choose where this workspace will sync.",
@@ -295,9 +302,9 @@ static NB_NO: LocalShareStrings = LocalShareStrings {
     copied_toast: "Kopiert link til utklippstavle",
     settings_sign: "Logg inn / Registrer",
     sync_affine_cloud: "Sync with AFFiNE Cloud",
-};
+});
 
-static SV_SE: LocalShareStrings = LocalShareStrings {
+const SV_SE: &str = compact_pool!(LocalShareStrings {
     local_cloud_description: "Sharing docs requires AFFiNE Sync.",
     enable_cloud: "Enable AFFiNE Sync",
     choose_server: "Choose where this workspace will sync.",
@@ -310,9 +317,9 @@ static SV_SE: LocalShareStrings = LocalShareStrings {
     copied_toast: "Länk kopierad till urklipp",
     settings_sign: "Logga in / Registrera dig",
     sync_affine_cloud: "Synkronisera med AFFiNE Cloud",
-};
+});
 
-static AR: LocalShareStrings = LocalShareStrings {
+const AR: &str = compact_pool!(LocalShareStrings {
     local_cloud_description: "Sharing docs requires AFFiNE Sync.",
     enable_cloud: "Enable AFFiNE Sync",
     choose_server: "Choose where this workspace will sync.",
@@ -325,9 +332,9 @@ static AR: LocalShareStrings = LocalShareStrings {
     copied_toast: "تم نسخ الرابط إلى الحافظة",
     settings_sign: "تسجيل الدخول / التسجيل",
     sync_affine_cloud: "المزامنة مع AFFiNE Cloud",
-};
+});
 
-static FA: LocalShareStrings = LocalShareStrings {
+const FA: &str = compact_pool!(LocalShareStrings {
     local_cloud_description: "Sharing docs requires AFFiNE Sync.",
     enable_cloud: "Enable AFFiNE Sync",
     choose_server: "Choose where this workspace will sync.",
@@ -340,9 +347,9 @@ static FA: LocalShareStrings = LocalShareStrings {
     copied_toast: "لینک به کلیپ بورد کپی شد",
     settings_sign: "ورود / ثبت‌نام",
     sync_affine_cloud: "همگام‌سازی با AFFiNE Cloud",
-};
+});
 
-static TR: LocalShareStrings = LocalShareStrings {
+const TR: &str = compact_pool!(LocalShareStrings {
     local_cloud_description: "Belgeleri paylaşmak için AFFiNE Sync gerekir.",
     enable_cloud: "AFFiNE Sync'i etkinleştir",
     choose_server: "Bu çalışma alanının nereye eşitleneceğini seçin.",
@@ -355,9 +362,9 @@ static TR: LocalShareStrings = LocalShareStrings {
     copied_toast: "Bağlantı panoya kopyalandı",
     settings_sign: "Giriş yap / Kayıt ol",
     sync_affine_cloud: "AFFiNE Cloud ile senkronizasyon",
-};
+});
 
-static HI: LocalShareStrings = LocalShareStrings {
+const HI: &str = compact_pool!(LocalShareStrings {
     local_cloud_description: "Sharing docs requires AFFiNE Sync.",
     enable_cloud: "Enable AFFiNE Sync",
     choose_server: "Choose where this workspace will sync.",
@@ -370,9 +377,9 @@ static HI: LocalShareStrings = LocalShareStrings {
     copied_toast: "Copied link to clipboard",
     settings_sign: "Sign in / Sign up",
     sync_affine_cloud: "Sync with AFFiNE Cloud",
-};
+});
 
-static KK: LocalShareStrings = LocalShareStrings {
+const KK: &str = compact_pool!(LocalShareStrings {
     local_cloud_description: "Sharing docs requires AFFiNE Sync.",
     enable_cloud: "Enable AFFiNE Sync",
     choose_server: "Choose where this workspace will sync.",
@@ -385,9 +392,9 @@ static KK: LocalShareStrings = LocalShareStrings {
     copied_toast: "Сілтеме алмасу буферіне көшірілді",
     settings_sign: "Кір / Тіркел",
     sync_affine_cloud: "AFFiNE Cloud-пен синхрондалған",
-};
+});
 
-static UR: LocalShareStrings = LocalShareStrings {
+const UR: &str = compact_pool!(LocalShareStrings {
     local_cloud_description: "Sharing docs requires AFFiNE Sync.",
     enable_cloud: "Enable AFFiNE Sync",
     choose_server: "Choose where this workspace will sync.",
@@ -400,4 +407,21 @@ static UR: LocalShareStrings = LocalShareStrings {
     copied_toast: "لنک کلپ بورڈ پر کاپی ہو گیا ہے",
     settings_sign: "سائن ان کریں / سائن اپ کریں۔",
     sync_affine_cloud: "AFFiNE Cloud کے ساتھ مطابقت پذیری کریں۔",
-};
+});
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::assert_pools;
+
+    #[test]
+    fn compact_pools_round_trip_in_every_locale() {
+        assert_pools(
+            LocalShareStrings::named_texts,
+            local_share_pool,
+            LocalShareStrings::decode,
+            local_share,
+            &[],
+        );
+    }
+}

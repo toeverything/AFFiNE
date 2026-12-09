@@ -2,62 +2,77 @@ mod calendar;
 mod desktop;
 mod journal;
 
-use super::Locale;
+use super::{Locale, LocaleCache, compact_pool, compact_strings};
 
-#[derive(Clone, Copy)]
-pub(crate) struct ShellMenuStrings {
-    pub(crate) desktop: &'static desktop::DesktopStrings,
-    pub(crate) journal: &'static journal::JournalStrings,
-    pub(crate) calendar: &'static calendar::CalendarStrings,
-    pub(crate) icons: &'static str,
-    pub(crate) remove: &'static str,
-    pub(crate) filter: &'static str,
-    pub(crate) choose_color: &'static str,
-    pub(crate) skin_tone: &'static str,
-    pub(crate) recent: &'static str,
-    pub(crate) new_template: &'static str,
-    pub(crate) journal_template: &'static str,
-    pub(crate) deleted: &'static str,
-    pub(crate) learn_more: &'static str,
-    pub(crate) no_templates: &'static str,
-    pub(crate) outline: &'static str,
-    pub(crate) playback_settings: &'static str,
-    pub(crate) fill_screen: &'static str,
-    pub(crate) dark_background: &'static str,
-    pub(crate) hide_toolbar: &'static str,
+compact_strings! {
+    #[derive(Clone, Copy)]
+    pub(crate) struct ShellMenuStrings {
+        refs {
+            pub(crate) desktop: &'static desktop::DesktopStrings,
+            pub(crate) journal: &'static journal::JournalStrings,
+            pub(crate) calendar: &'static calendar::CalendarStrings,
+        }
+        pub(crate) icons: str,
+        pub(crate) remove: str,
+        pub(crate) filter: str,
+        pub(crate) choose_color: str,
+        pub(crate) skin_tone: str,
+        pub(crate) recent: str,
+        pub(crate) new_template: str,
+        pub(crate) journal_template: str,
+        pub(crate) deleted: str,
+        pub(crate) learn_more: str,
+        pub(crate) no_templates: str,
+        pub(crate) outline: str,
+        pub(crate) playback_settings: str,
+        pub(crate) fill_screen: str,
+        pub(crate) dark_background: str,
+        pub(crate) hide_toolbar: str,
+    }
 }
 
-pub(crate) fn shell_menu(language: &str) -> ShellMenuStrings {
+pub(crate) fn shell_menu(language: &str) -> &'static ShellMenuStrings {
     shell_menu_for(Locale::parse(language))
 }
 
-pub(crate) fn shell_menu_for(locale: Locale) -> ShellMenuStrings {
-    match locale {
-        Locale::En => ShellMenuStrings {
-            desktop: desktop::strings(Locale::En),
-            journal: journal::strings(Locale::En),
-            calendar: calendar::strings(Locale::En),
-            icons: "Icons",
-            remove: "Remove",
-            filter: "Filter…",
-            choose_color: "Choose color",
-            skin_tone: "Skin tone",
-            recent: "Recent",
-            new_template: "Create new template",
-            journal_template: "Journal Template",
-            deleted: "Deleted",
-            learn_more: "Learn more",
-            no_templates: "No template",
-            outline: "Table of Contents",
-            playback_settings: "Playback Settings",
-            fill_screen: "Fill Screen",
-            dark_background: "Dark background",
-            hide_toolbar: "Hide toolbar",
-        },
-        Locale::ZhHans => ShellMenuStrings {
-            desktop: desktop::strings(Locale::ZhHans),
-            journal: journal::strings(Locale::ZhHans),
-            calendar: calendar::strings(Locale::ZhHans),
+pub(crate) fn shell_menu_for(locale: Locale) -> &'static ShellMenuStrings {
+    static TABLES: LocaleCache<ShellMenuStrings> = LocaleCache::new();
+    TABLES.get(locale, &EN, pool, |pool| {
+        ShellMenuStrings::decode(
+            pool,
+            desktop::strings(locale),
+            journal::strings(locale),
+            calendar::strings(locale),
+        )
+    })
+}
+
+static EN: ShellMenuStrings = ShellMenuStrings {
+    desktop: &desktop::EN,
+    journal: &journal::EN,
+    calendar: &calendar::EN,
+    icons: "Icons",
+    remove: "Remove",
+    filter: "Filter…",
+    choose_color: "Choose color",
+    skin_tone: "Skin tone",
+    recent: "Recent",
+    new_template: "Create new template",
+    journal_template: "Journal Template",
+    deleted: "Deleted",
+    learn_more: "Learn more",
+    no_templates: "No template",
+    outline: "Table of Contents",
+    playback_settings: "Playback Settings",
+    fill_screen: "Fill Screen",
+    dark_background: "Dark background",
+    hide_toolbar: "Hide toolbar",
+};
+
+fn pool(locale: Locale) -> Option<&'static str> {
+    Some(match locale {
+        Locale::En => return None,
+        Locale::ZhHans => compact_pool!(ShellMenuStrings {
             icons: "图标",
             remove: "移除",
             filter: "筛选…",
@@ -74,11 +89,8 @@ pub(crate) fn shell_menu_for(locale: Locale) -> ShellMenuStrings {
             fill_screen: "填满屏幕",
             dark_background: "深色背景",
             hide_toolbar: "隐藏工具栏",
-        },
-        Locale::ZhHant => ShellMenuStrings {
-            desktop: desktop::strings(Locale::ZhHant),
-            journal: journal::strings(Locale::ZhHant),
-            calendar: calendar::strings(Locale::ZhHant),
+        }),
+        Locale::ZhHant => compact_pool!(ShellMenuStrings {
             icons: "圖示",
             remove: "移除",
             filter: "篩選…",
@@ -95,11 +107,8 @@ pub(crate) fn shell_menu_for(locale: Locale) -> ShellMenuStrings {
             fill_screen: "填滿螢幕",
             dark_background: "深色背景",
             hide_toolbar: "隱藏工具列",
-        },
-        Locale::Ja => ShellMenuStrings {
-            desktop: desktop::strings(Locale::Ja),
-            journal: journal::strings(Locale::Ja),
-            calendar: calendar::strings(Locale::Ja),
+        }),
+        Locale::Ja => compact_pool!(ShellMenuStrings {
             icons: "アイコン",
             remove: "削除",
             filter: "絞り込み…",
@@ -116,11 +125,8 @@ pub(crate) fn shell_menu_for(locale: Locale) -> ShellMenuStrings {
             fill_screen: "画面に合わせる",
             dark_background: "暗い背景",
             hide_toolbar: "ツールバーを隠す",
-        },
-        Locale::Ko => ShellMenuStrings {
-            desktop: desktop::strings(Locale::Ko),
-            journal: journal::strings(Locale::Ko),
-            calendar: calendar::strings(Locale::Ko),
+        }),
+        Locale::Ko => compact_pool!(ShellMenuStrings {
             icons: "아이콘",
             remove: "제거",
             filter: "필터…",
@@ -137,11 +143,8 @@ pub(crate) fn shell_menu_for(locale: Locale) -> ShellMenuStrings {
             fill_screen: "화면 채우기",
             dark_background: "어두운 배경",
             hide_toolbar: "도구 모음 숨기기",
-        },
-        Locale::De => ShellMenuStrings {
-            desktop: desktop::strings(Locale::De),
-            journal: journal::strings(Locale::De),
-            calendar: calendar::strings(Locale::De),
+        }),
+        Locale::De => compact_pool!(ShellMenuStrings {
             icons: "Symbole",
             remove: "Entfernen",
             filter: "Filtern…",
@@ -158,11 +161,8 @@ pub(crate) fn shell_menu_for(locale: Locale) -> ShellMenuStrings {
             fill_screen: "Bildschirm ausfüllen",
             dark_background: "Dunkler Hintergrund",
             hide_toolbar: "Symbolleiste ausblenden",
-        },
-        Locale::Fr => ShellMenuStrings {
-            desktop: desktop::strings(Locale::Fr),
-            journal: journal::strings(Locale::Fr),
-            calendar: calendar::strings(Locale::Fr),
+        }),
+        Locale::Fr => compact_pool!(ShellMenuStrings {
             icons: "Icônes",
             remove: "Retirer",
             filter: "Filtrer…",
@@ -179,11 +179,8 @@ pub(crate) fn shell_menu_for(locale: Locale) -> ShellMenuStrings {
             fill_screen: "Remplir l’écran",
             dark_background: "Arrière-plan sombre",
             hide_toolbar: "Masquer la barre d’outils",
-        },
-        Locale::Es => ShellMenuStrings {
-            desktop: desktop::strings(Locale::Es),
-            journal: journal::strings(Locale::Es),
-            calendar: calendar::strings(Locale::Es),
+        }),
+        Locale::Es => compact_pool!(ShellMenuStrings {
             icons: "Iconos",
             remove: "Quitar",
             filter: "Filtrar…",
@@ -200,11 +197,8 @@ pub(crate) fn shell_menu_for(locale: Locale) -> ShellMenuStrings {
             fill_screen: "Rellenar la pantalla",
             dark_background: "Fondo oscuro",
             hide_toolbar: "Ocultar la barra de herramientas",
-        },
-        Locale::PtBr => ShellMenuStrings {
-            desktop: desktop::strings(Locale::PtBr),
-            journal: journal::strings(Locale::PtBr),
-            calendar: calendar::strings(Locale::PtBr),
+        }),
+        Locale::PtBr => compact_pool!(ShellMenuStrings {
             icons: "Ícones",
             remove: "Remover",
             filter: "Filtrar…",
@@ -221,11 +215,8 @@ pub(crate) fn shell_menu_for(locale: Locale) -> ShellMenuStrings {
             fill_screen: "Preencher a tela",
             dark_background: "Fundo escuro",
             hide_toolbar: "Ocultar a barra de ferramentas",
-        },
-        Locale::Ru => ShellMenuStrings {
-            desktop: desktop::strings(Locale::Ru),
-            journal: journal::strings(Locale::Ru),
-            calendar: calendar::strings(Locale::Ru),
+        }),
+        Locale::Ru => compact_pool!(ShellMenuStrings {
             icons: "Значки",
             remove: "Убрать",
             filter: "Фильтр…",
@@ -242,11 +233,8 @@ pub(crate) fn shell_menu_for(locale: Locale) -> ShellMenuStrings {
             fill_screen: "Заполнить экран",
             dark_background: "Тёмный фон",
             hide_toolbar: "Скрыть панель инструментов",
-        },
-        Locale::Pl => ShellMenuStrings {
-            desktop: desktop::strings(Locale::Pl),
-            journal: journal::strings(Locale::Pl),
-            calendar: calendar::strings(Locale::Pl),
+        }),
+        Locale::Pl => compact_pool!(ShellMenuStrings {
             icons: "Ikony",
             remove: "Usuń",
             filter: "Filtruj…",
@@ -263,11 +251,8 @@ pub(crate) fn shell_menu_for(locale: Locale) -> ShellMenuStrings {
             fill_screen: "Wypełnij ekran",
             dark_background: "Ciemne tło",
             hide_toolbar: "Ukryj pasek narzędzi",
-        },
-        Locale::Uk => ShellMenuStrings {
-            desktop: desktop::strings(Locale::Uk),
-            journal: journal::strings(Locale::Uk),
-            calendar: calendar::strings(Locale::Uk),
+        }),
+        Locale::Uk => compact_pool!(ShellMenuStrings {
             icons: "Піктограми",
             remove: "Вилучити",
             filter: "Фільтрувати…",
@@ -284,11 +269,8 @@ pub(crate) fn shell_menu_for(locale: Locale) -> ShellMenuStrings {
             fill_screen: "Заповнити екран",
             dark_background: "Темне тло",
             hide_toolbar: "Приховати панель інструментів",
-        },
-        Locale::It => ShellMenuStrings {
-            desktop: desktop::strings(Locale::It),
-            journal: journal::strings(Locale::It),
-            calendar: calendar::strings(Locale::It),
+        }),
+        Locale::It => compact_pool!(ShellMenuStrings {
             icons: "Icone",
             remove: "Rimuovi",
             filter: "Filtra…",
@@ -305,11 +287,8 @@ pub(crate) fn shell_menu_for(locale: Locale) -> ShellMenuStrings {
             fill_screen: "Riempi lo schermo",
             dark_background: "Sfondo scuro",
             hide_toolbar: "Nascondi la barra degli strumenti",
-        },
-        Locale::Ca => ShellMenuStrings {
-            desktop: desktop::strings(Locale::Ca),
-            journal: journal::strings(Locale::Ca),
-            calendar: calendar::strings(Locale::Ca),
+        }),
+        Locale::Ca => compact_pool!(ShellMenuStrings {
             icons: "Icones",
             remove: "Elimina",
             filter: "Filtra…",
@@ -326,11 +305,8 @@ pub(crate) fn shell_menu_for(locale: Locale) -> ShellMenuStrings {
             fill_screen: "Omple la pantalla",
             dark_background: "Fons fosc",
             hide_toolbar: "Amaga la barra d’eines",
-        },
-        Locale::Da => ShellMenuStrings {
-            desktop: desktop::strings(Locale::Da),
-            journal: journal::strings(Locale::Da),
-            calendar: calendar::strings(Locale::Da),
+        }),
+        Locale::Da => compact_pool!(ShellMenuStrings {
             icons: "Ikoner",
             remove: "Fjern",
             filter: "Filtrer…",
@@ -347,11 +323,8 @@ pub(crate) fn shell_menu_for(locale: Locale) -> ShellMenuStrings {
             fill_screen: "Udfyld skærmen",
             dark_background: "Mørk baggrund",
             hide_toolbar: "Skjul værktøjslinjen",
-        },
-        Locale::NbNo => ShellMenuStrings {
-            desktop: desktop::strings(Locale::NbNo),
-            journal: journal::strings(Locale::NbNo),
-            calendar: calendar::strings(Locale::NbNo),
+        }),
+        Locale::NbNo => compact_pool!(ShellMenuStrings {
             icons: "Ikoner",
             remove: "Fjern",
             filter: "Filtrer…",
@@ -368,11 +341,8 @@ pub(crate) fn shell_menu_for(locale: Locale) -> ShellMenuStrings {
             fill_screen: "Fyll skjermen",
             dark_background: "Mørk bakgrunn",
             hide_toolbar: "Skjul verktøylinjen",
-        },
-        Locale::SvSe => ShellMenuStrings {
-            desktop: desktop::strings(Locale::SvSe),
-            journal: journal::strings(Locale::SvSe),
-            calendar: calendar::strings(Locale::SvSe),
+        }),
+        Locale::SvSe => compact_pool!(ShellMenuStrings {
             icons: "Ikoner",
             remove: "Ta bort",
             filter: "Filtrera…",
@@ -389,11 +359,8 @@ pub(crate) fn shell_menu_for(locale: Locale) -> ShellMenuStrings {
             fill_screen: "Fyll skärmen",
             dark_background: "Mörk bakgrund",
             hide_toolbar: "Dölj verktygsfältet",
-        },
-        Locale::Ar => ShellMenuStrings {
-            desktop: desktop::strings(Locale::Ar),
-            journal: journal::strings(Locale::Ar),
-            calendar: calendar::strings(Locale::Ar),
+        }),
+        Locale::Ar => compact_pool!(ShellMenuStrings {
             icons: "أيقونات",
             remove: "إزالة",
             filter: "تصفية…",
@@ -410,11 +377,8 @@ pub(crate) fn shell_menu_for(locale: Locale) -> ShellMenuStrings {
             fill_screen: "ملء الشاشة",
             dark_background: "خلفية داكنة",
             hide_toolbar: "إخفاء شريط الأدوات",
-        },
-        Locale::Fa => ShellMenuStrings {
-            desktop: desktop::strings(Locale::Fa),
-            journal: journal::strings(Locale::Fa),
-            calendar: calendar::strings(Locale::Fa),
+        }),
+        Locale::Fa => compact_pool!(ShellMenuStrings {
             icons: "نمادها",
             remove: "حذف",
             filter: "فیلتر…",
@@ -431,11 +395,8 @@ pub(crate) fn shell_menu_for(locale: Locale) -> ShellMenuStrings {
             fill_screen: "پر کردن صفحه",
             dark_background: "پس‌زمینهٔ تیره",
             hide_toolbar: "پنهان کردن نوار ابزار",
-        },
-        Locale::Tr => ShellMenuStrings {
-            desktop: desktop::strings(Locale::Tr),
-            journal: journal::strings(Locale::Tr),
-            calendar: calendar::strings(Locale::Tr),
+        }),
+        Locale::Tr => compact_pool!(ShellMenuStrings {
             icons: "Simgeler",
             remove: "Kaldır",
             filter: "Filtrele…",
@@ -452,11 +413,8 @@ pub(crate) fn shell_menu_for(locale: Locale) -> ShellMenuStrings {
             fill_screen: "Ekranı doldur",
             dark_background: "Koyu arka plan",
             hide_toolbar: "Araç çubuğunu gizle",
-        },
-        Locale::Hi => ShellMenuStrings {
-            desktop: desktop::strings(Locale::Hi),
-            journal: journal::strings(Locale::Hi),
-            calendar: calendar::strings(Locale::Hi),
+        }),
+        Locale::Hi => compact_pool!(ShellMenuStrings {
             icons: "आइकन",
             remove: "हटाएँ",
             filter: "फ़िल्टर करें…",
@@ -473,11 +431,8 @@ pub(crate) fn shell_menu_for(locale: Locale) -> ShellMenuStrings {
             fill_screen: "स्क्रीन भरें",
             dark_background: "गहरी पृष्ठभूमि",
             hide_toolbar: "टूलबार छिपाएँ",
-        },
-        Locale::Kk => ShellMenuStrings {
-            desktop: desktop::strings(Locale::Kk),
-            journal: journal::strings(Locale::Kk),
-            calendar: calendar::strings(Locale::Kk),
+        }),
+        Locale::Kk => compact_pool!(ShellMenuStrings {
             icons: "Белгішелер",
             remove: "Алып тастау",
             filter: "Сүзу…",
@@ -494,11 +449,8 @@ pub(crate) fn shell_menu_for(locale: Locale) -> ShellMenuStrings {
             fill_screen: "Экранды толтыру",
             dark_background: "Қараңғы фон",
             hide_toolbar: "Құралдар тақтасын жасыру",
-        },
-        Locale::Ur => ShellMenuStrings {
-            desktop: desktop::strings(Locale::Ur),
-            journal: journal::strings(Locale::Ur),
-            calendar: calendar::strings(Locale::Ur),
+        }),
+        Locale::Ur => compact_pool!(ShellMenuStrings {
             icons: "آئیکنز",
             remove: "ہٹائیں",
             filter: "فلٹر کریں…",
@@ -515,6 +467,23 @@ pub(crate) fn shell_menu_for(locale: Locale) -> ShellMenuStrings {
             fill_screen: "اسکرین بھریں",
             dark_background: "گہرا پس منظر",
             hide_toolbar: "ٹول بار چھپائیں",
-        },
+        }),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::assert_pools;
+
+    #[test]
+    fn compact_pools_round_trip_in_every_locale() {
+        assert_pools(
+            ShellMenuStrings::named_texts,
+            pool,
+            |pool| ShellMenuStrings::decode(pool, &desktop::EN, &journal::EN, &calendar::EN),
+            shell_menu_for,
+            &[],
+        );
     }
 }

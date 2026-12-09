@@ -7,7 +7,7 @@ mod a;
 mod b;
 mod c;
 
-use crate::i18n::Locale;
+use crate::i18n::{Locale, LocaleCache, compact_pool, compact_strings};
 
 /// The workspace property types in the order of the `0.27.5` `WorkspacePropertyTypes` table.
 pub(in crate::settings_modal) const PROPERTY_KINDS: [&str; 14] = [
@@ -27,66 +27,68 @@ pub(in crate::settings_modal) const PROPERTY_KINDS: [&str; 14] = [
     "template",
 ];
 
-/// Localized strings of the `Properties` and `Members` workspace settings pages for one display
-/// language.
-pub(in crate::settings_modal) struct WorkspaceStrings {
-    pub add_property: &'static str,
-    /// The heading of the property type list in the create and edit menus.
-    pub property_type: &'static str,
-    /// The mark of a property type that a workspace can hold once and already holds.
-    pub added: &'static str,
-    /// The names of `PROPERTY_KINDS`, in the same order.
-    pub property_kinds: [&'static str; 14],
-    /// `always-show`, `hide-when-empty`, and `always-hide`.
-    pub visibility: [&'static str; 3],
-    pub unnamed: &'static str,
-    pub delete_property: &'static str,
-    pub delete_property_desc: &'static str,
-    pub confirm: &'static str,
+compact_strings! {
+    /// Localized strings of the `Properties` and `Members` workspace settings pages for one display
+    /// language.
+    pub(in crate::settings_modal) struct WorkspaceStrings {
+        pub add_property: str,
+        /// The heading of the property type list in the create and edit menus.
+        pub property_type: str,
+        /// The mark of a property type that a workspace can hold once and already holds.
+        pub added: str,
+        /// The names of `PROPERTY_KINDS`, in the same order.
+        pub property_kinds: [str; 14],
+        /// `always-show`, `hide-when-empty`, and `always-hide`.
+        pub visibility: [str; 3],
+        pub unnamed: str,
+        pub delete_property: str,
+        pub delete_property_desc: str,
+        pub confirm: str,
 
-    pub members_title: &'static str,
-    pub members_desc: &'static str,
-    pub local_notice: &'static str,
-    pub loading_summary: &'static str,
-    pub connect_summary: &'static str,
-    pub seats: &'static str,
-    pub member_count: &'static str,
-    pub invite_members: &'static str,
-    pub invite: &'static str,
-    /// One day, three days, one week, and one month.
-    pub link_ttl: [&'static str; 4],
-    pub copy_link: &'static str,
-    pub copied: &'static str,
-    pub revoke_link: &'static str,
-    pub create_invite_link: &'static str,
-    pub invited: &'static str,
-    pub filter_members: &'static str,
-    pub loading_members: &'static str,
-    pub no_members: &'static str,
-    pub load_more: &'static str,
-    pub member: &'static str,
-    /// Owner, admin, collaborator, and external.
-    pub roles: [&'static str; 4],
-    /// Pending, under review, needs a seat, needs a seat and review, and allocating a seat.
-    pub statuses: [&'static str; 5],
-    pub approve: &'static str,
-    pub make_admin: &'static str,
-    pub demote: &'static str,
-    pub transfer: &'static str,
-    pub remove: &'static str,
-    pub transfer_title: &'static str,
-    pub transfer_desc: &'static str,
-    pub confirm_transfer: &'static str,
-    pub remove_title: &'static str,
-    pub remove_desc: &'static str,
-    pub confirm_remove: &'static str,
-    pub cancel: &'static str,
-    pub wait_until_synced: &'static str,
-    pub save_copy_and_leave: &'static str,
-    pub discard_and_leave: &'static str,
-    pub unsynced_title: &'static str,
-    pub waiting_for_sync: &'static str,
-    pub unsynced_desc: &'static str,
+        pub members_title: str,
+        pub members_desc: str,
+        pub local_notice: str,
+        pub loading_summary: str,
+        pub connect_summary: str,
+        pub seats: str,
+        pub member_count: str,
+        pub invite_members: str,
+        pub invite: str,
+        /// One day, three days, one week, and one month.
+        pub link_ttl: [str; 4],
+        pub copy_link: str,
+        pub copied: str,
+        pub revoke_link: str,
+        pub create_invite_link: str,
+        pub invited: str,
+        pub filter_members: str,
+        pub loading_members: str,
+        pub no_members: str,
+        pub load_more: str,
+        pub member: str,
+        /// Owner, admin, collaborator, and external.
+        pub roles: [str; 4],
+        /// Pending, under review, needs a seat, needs a seat and review, and allocating a seat.
+        pub statuses: [str; 5],
+        pub approve: str,
+        pub make_admin: str,
+        pub demote: str,
+        pub transfer: str,
+        pub remove: str,
+        pub transfer_title: str,
+        pub transfer_desc: str,
+        pub confirm_transfer: str,
+        pub remove_title: str,
+        pub remove_desc: str,
+        pub confirm_remove: str,
+        pub cancel: str,
+        pub wait_until_synced: str,
+        pub save_copy_and_leave: str,
+        pub discard_and_leave: str,
+        pub unsynced_title: str,
+        pub waiting_for_sync: str,
+        pub unsynced_desc: str,
+    }
 }
 
 impl WorkspaceStrings {
@@ -187,36 +189,58 @@ pub(in crate::settings_modal) const EN: WorkspaceStrings = WorkspaceStrings {
 pub(in crate::settings_modal) fn workspace_strings(
     language_code: &str,
 ) -> &'static WorkspaceStrings {
-    match Locale::parse(language_code) {
-        Locale::En => &EN,
-        Locale::ZhHans => &a::ZH_HANS,
-        Locale::ZhHant => &a::ZH_HANT,
-        Locale::Ja => &a::JA,
-        Locale::Ko => &a::KO,
-        Locale::De => &a::DE,
-        Locale::Fr => &a::FR,
-        Locale::Es => &a::ES,
-        Locale::PtBr => &a::PT_BR,
-        Locale::Ru => &b::RU,
-        Locale::Pl => &b::PL,
-        Locale::Uk => &b::UK,
-        Locale::It => &b::IT,
-        Locale::Ca => &b::CA,
-        Locale::Da => &b::DA,
-        Locale::NbNo => &b::NB_NO,
-        Locale::SvSe => &c::SV_SE,
-        Locale::Ar => &c::AR,
-        Locale::Fa => &c::FA,
-        Locale::Tr => &c::TR,
-        Locale::Hi => &c::HI,
-        Locale::Kk => &c::KK,
-        Locale::Ur => &c::UR,
-    }
+    static TABLES: LocaleCache<WorkspaceStrings> = LocaleCache::new();
+    TABLES.get(
+        Locale::parse(language_code),
+        &EN,
+        workspace_strings_pool,
+        WorkspaceStrings::decode,
+    )
+}
+
+fn workspace_strings_pool(locale: Locale) -> Option<&'static str> {
+    Some(match locale {
+        Locale::En => return None,
+        Locale::ZhHans => a::ZH_HANS,
+        Locale::ZhHant => a::ZH_HANT,
+        Locale::Ja => a::JA,
+        Locale::Ko => a::KO,
+        Locale::De => a::DE,
+        Locale::Fr => a::FR,
+        Locale::Es => a::ES,
+        Locale::PtBr => a::PT_BR,
+        Locale::Ru => b::RU,
+        Locale::Pl => b::PL,
+        Locale::Uk => b::UK,
+        Locale::It => b::IT,
+        Locale::Ca => b::CA,
+        Locale::Da => b::DA,
+        Locale::NbNo => b::NB_NO,
+        Locale::SvSe => c::SV_SE,
+        Locale::Ar => c::AR,
+        Locale::Fa => c::FA,
+        Locale::Tr => c::TR,
+        Locale::Hi => c::HI,
+        Locale::Kk => c::KK,
+        Locale::Ur => c::UR,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::{assert_pools, locale_code};
+
+    #[test]
+    fn compact_pools_round_trip_in_every_locale() {
+        assert_pools(
+            WorkspaceStrings::named_texts,
+            workspace_strings_pool,
+            WorkspaceStrings::decode,
+            |locale| workspace_strings(locale_code(locale)),
+            &[],
+        );
+    }
 
     #[test]
     fn every_locale_translates_the_workspace_pages_and_keeps_their_placeholders() {

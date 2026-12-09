@@ -1,8 +1,8 @@
 //! Static sign-in modal translation tables generated from `packages/frontend/i18n/src/resources/*.json`.
 
-use super::sign_in::SignInStrings;
+use super::{compact_pool, sign_in::SignInStrings};
 
-pub(super) static IT: SignInStrings = SignInStrings {
+pub(super) const IT: &str = compact_pool!(SignInStrings {
     sign_in_title: "Sign in to AFFiNE",
     email_label: "Email",
     email_placeholder: "Inserisci il tuo indirizzo email",
@@ -34,9 +34,9 @@ pub(super) static IT: SignInStrings = SignInStrings {
     oauth_waiting_hint: "Continua l'accesso nel tuo browser.",
     captcha_required_hint: "Completa la verifica di sicurezza per continuare.",
     cloud_unavailable_hint: "L'accesso al cloud non è disponibile su questo host.",
-};
+});
 
-pub(super) static CA: SignInStrings = SignInStrings {
+pub(super) const CA: &str = compact_pool!(SignInStrings {
     sign_in_title: "Sign in to AFFiNE",
     email_label: "Correu electrònic",
     email_placeholder: "Introduïu la vostra adreça de correu electrònic",
@@ -68,9 +68,9 @@ pub(super) static CA: SignInStrings = SignInStrings {
     oauth_waiting_hint: "Continueu l'inici de sessió al navegador.",
     captcha_required_hint: "Completeu la comprovació de seguretat per continuar.",
     cloud_unavailable_hint: "L'inici de sessió al núvol no està disponible en aquest amfitrió.",
-};
+});
 
-pub(super) static DA: SignInStrings = SignInStrings {
+pub(super) const DA: &str = compact_pool!(SignInStrings {
     sign_in_title: "Sign in to AFFiNE",
     email_label: "Email",
     email_placeholder: "Enter your email address",
@@ -102,9 +102,9 @@ pub(super) static DA: SignInStrings = SignInStrings {
     oauth_waiting_hint: "Fortsæt login i din browser.",
     captcha_required_hint: "Gennemfør sikkerhedstjekket for at fortsætte.",
     cloud_unavailable_hint: "Cloud-login er ikke tilgængeligt på denne vært.",
-};
+});
 
-pub(super) static NB_NO: SignInStrings = SignInStrings {
+pub(super) const NB_NO: &str = compact_pool!(SignInStrings {
     sign_in_title: "Sign in to AFFiNE",
     email_label: "E-post",
     email_placeholder: "Skriv inn din e-postadresse",
@@ -136,9 +136,9 @@ pub(super) static NB_NO: SignInStrings = SignInStrings {
     oauth_waiting_hint: "Fortsett innloggingen i nettleseren din.",
     captcha_required_hint: "Fullfør sikkerhetskontrollen for å fortsette.",
     cloud_unavailable_hint: "Skyinnlogging er ikke tilgjengelig på denne verten.",
-};
+});
 
-pub(super) static SV_SE: SignInStrings = SignInStrings {
+pub(super) const SV_SE: &str = compact_pool!(SignInStrings {
     sign_in_title: "Sign in to AFFiNE",
     email_label: "E-post",
     email_placeholder: "Ange din e-postadress",
@@ -170,9 +170,9 @@ pub(super) static SV_SE: SignInStrings = SignInStrings {
     oauth_waiting_hint: "Fortsätt inloggningen i din webbläsare.",
     captcha_required_hint: "Slutför säkerhetskontrollen för att fortsätta.",
     cloud_unavailable_hint: "Molninloggning är inte tillgänglig på den här värden.",
-};
+});
 
-pub(super) static AR: SignInStrings = SignInStrings {
+pub(super) const AR: &str = compact_pool!(SignInStrings {
     sign_in_title: "Sign in to AFFiNE",
     email_label: "البريد الإلكتروني",
     email_placeholder: "أدخل عنوان بريدك الإلكتروني",
@@ -204,9 +204,9 @@ pub(super) static AR: SignInStrings = SignInStrings {
     oauth_waiting_hint: "تابع تسجيل الدخول في متصفحك.",
     captcha_required_hint: "أكمل التحقق الأمني للمتابعة.",
     cloud_unavailable_hint: "تسجيل الدخول السحابي غير متاح على هذا المضيف.",
-};
+});
 
-pub(super) static FA: SignInStrings = SignInStrings {
+pub(super) const FA: &str = compact_pool!(SignInStrings {
     sign_in_title: "Sign in to AFFiNE",
     email_label: "ایمیل",
     email_placeholder: "آدرس ایمیل خود را وارد کنید",
@@ -238,9 +238,9 @@ pub(super) static FA: SignInStrings = SignInStrings {
     oauth_waiting_hint: "ورود را در مرورگر خود ادامه دهید.",
     captcha_required_hint: "برای ادامه، بررسی امنیتی را تکمیل کنید.",
     cloud_unavailable_hint: "ورود ابری در این میزبان در دسترس نیست.",
-};
+});
 
-pub(super) static TR: SignInStrings = SignInStrings {
+pub(super) const TR: &str = compact_pool!(SignInStrings {
     sign_in_title: "AFFiNE'e giriş yap",
     email_label: "E-posta",
     email_placeholder: "E-posta adresinizi girin",
@@ -272,9 +272,9 @@ pub(super) static TR: SignInStrings = SignInStrings {
     oauth_waiting_hint: "Oturum açmaya tarayıcınızda devam edin.",
     captcha_required_hint: "Devam etmek için güvenlik doğrulamasını tamamlayın.",
     cloud_unavailable_hint: "Bulut oturum açma bu ana bilgisayarda kullanılamıyor.",
-};
+});
 
-pub(super) static HI: SignInStrings = SignInStrings {
+pub(super) const HI: &str = compact_pool!(SignInStrings {
     sign_in_title: "AFFiNE में साइन इन करें",
     email_label: "Email",
     email_placeholder: "अपना ईमेल पता दर्ज करें",
@@ -306,9 +306,9 @@ pub(super) static HI: SignInStrings = SignInStrings {
     oauth_waiting_hint: "अपने ब्राउज़र में साइन इन जारी रखें।",
     captcha_required_hint: "जारी रखने के लिए सुरक्षा जांच पूरी करें।",
     cloud_unavailable_hint: "इस होस्ट में क्लाउड साइन-इन उपलब्ध नहीं है।",
-};
+});
 
-pub(super) static KK: SignInStrings = SignInStrings {
+pub(super) const KK: &str = compact_pool!(SignInStrings {
     sign_in_title: "Sign in to AFFiNE",
     email_label: "Email",
     email_placeholder: "Email мекенжайыңды енгіз",
@@ -340,9 +340,9 @@ pub(super) static KK: SignInStrings = SignInStrings {
     oauth_waiting_hint: "Жүйеге кіруді браузерде жалғастырыңыз.",
     captcha_required_hint: "Жалғастыру үшін қауіпсіздік тексеруінен өтіңіз.",
     cloud_unavailable_hint: "Бұл хостта бұлттық кіру қолжетімсіз.",
-};
+});
 
-pub(super) static UR: SignInStrings = SignInStrings {
+pub(super) const UR: &str = compact_pool!(SignInStrings {
     sign_in_title: "Sign in to AFFiNE",
     email_label: "ای میل",
     email_placeholder: "اپنا ای میل ایڈریس درج کریں۔",
@@ -374,4 +374,4 @@ pub(super) static UR: SignInStrings = SignInStrings {
     oauth_waiting_hint: "اپنے براؤزر میں سائن ان جاری رکھیں۔",
     captcha_required_hint: "جاری رکھنے کے لیے سیکیورٹی چیک مکمل کریں۔",
     cloud_unavailable_hint: "اس میزبان میں کلاؤڈ سائن ان دستیاب نہیں ہے۔",
-};
+});

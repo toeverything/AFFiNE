@@ -1,59 +1,61 @@
 //! Zero-allocation static 23-locale tables and formatters for the desktop page header.
 
-use super::{Locale, page_header_a, page_header_b};
+use super::{Locale, LocaleCache, compact_strings, page_header_a, page_header_b};
 
-/// Static translation table for the Page Header, properties table, pickers, and lock pill.
-pub struct PageHeaderStrings {
-    pub use_this_template: &'static str,
-    pub template_banner_notice: &'static str,
-    pub add_icon: &'static str,
-    pub search_emoji: &'static str,
-    pub no_matching_icons: &'static str,
-    pub emoji: &'static str,
-    pub remove_icon: &'static str,
-    pub search_or_create_tag: &'static str,
-    pub info: &'static str,
-    pub workspace_properties: &'static str,
-    pub add_property: &'static str,
-    pub config_properties: &'static str,
-    pub add_tag_pill: &'static str,
-    pub empty: &'static str,
-    pub local_user: &'static str,
-    pub no_record: &'static str,
-    pub today: &'static str,
-    pub tags: &'static str,
-    pub doc_mode: &'static str,
-    pub journal: &'static str,
-    pub template: &'static str,
-    pub created: &'static str,
-    pub updated: &'static str,
-    pub page_width: &'static str,
-    pub page: &'static str,
-    pub edgeless: &'static str,
-    pub standard_width: &'static str,
-    pub full_width: &'static str,
-    pub prop_text: &'static str,
-    pub prop_number: &'static str,
-    pub prop_checkbox: &'static str,
-    pub prop_date: &'static str,
-    pub locked: &'static str,
-    pub bi_directional_links: &'static str,
-    pub footer_show: &'static str,
-    pub footer_hide: &'static str,
-    pub backlinks: &'static str,
-    pub outgoing_links: &'static str,
-    pub no_backlinks: &'static str,
-    pub no_outgoing_links: &'static str,
-    pub untitled: &'static str,
-    pub copied_link_toast: &'static str,
-    pub sync_reset_toast: &'static str,
-    pub workspace_move_complete_toast: &'static str,
-    pub starter_bar_start: &'static str,
-    pub all_frames_settings: &'static str,
-    pub preview_settings: &'static str,
-    pub visibility_and_sort: &'static str,
-    pub card_preview: &'static str,
-    pub no_matching_workspace_tags: &'static str,
+compact_strings! {
+    /// Static translation table for the Page Header, properties table, pickers, and lock pill.
+    pub struct PageHeaderStrings {
+        pub local_user: str,
+        pub no_record: str,
+        pub use_this_template: str,
+        pub template_banner_notice: str,
+        pub add_icon: str,
+        pub search_emoji: str,
+        pub no_matching_icons: str,
+        pub emoji: str,
+        pub remove_icon: str,
+        pub search_or_create_tag: str,
+        pub info: str,
+        pub workspace_properties: str,
+        pub add_property: str,
+        pub config_properties: str,
+        pub add_tag_pill: str,
+        pub empty: str,
+        pub today: str,
+        pub tags: str,
+        pub doc_mode: str,
+        pub journal: str,
+        pub template: str,
+        pub created: str,
+        pub updated: str,
+        pub page_width: str,
+        pub page: str,
+        pub edgeless: str,
+        pub standard_width: str,
+        pub full_width: str,
+        pub prop_text: str,
+        pub prop_number: str,
+        pub prop_checkbox: str,
+        pub prop_date: str,
+        pub locked: str,
+        pub bi_directional_links: str,
+        pub footer_show: str,
+        pub footer_hide: str,
+        pub backlinks: str,
+        pub outgoing_links: str,
+        pub no_backlinks: str,
+        pub no_outgoing_links: str,
+        pub untitled: str,
+        pub copied_link_toast: str,
+        pub sync_reset_toast: str,
+        pub workspace_move_complete_toast: str,
+        pub starter_bar_start: str,
+        pub all_frames_settings: str,
+        pub preview_settings: str,
+        pub visibility_and_sort: str,
+        pub card_preview: str,
+        pub no_matching_workspace_tags: str,
+    }
 }
 
 /// Return the static page header copy table for `language_code` with zero heap allocations.
@@ -62,32 +64,42 @@ pub fn page_header(language_code: &str) -> &'static PageHeaderStrings {
 }
 
 /// Return the static page header copy table for a resolved [`Locale`].
-pub const fn page_header_for(locale: Locale) -> &'static PageHeaderStrings {
-    match locale {
-        Locale::En => &page_header_a::EN,
-        Locale::ZhHans => &page_header_a::ZH_HANS,
-        Locale::ZhHant => &page_header_a::ZH_HANT,
-        Locale::Ja => &page_header_a::JA,
-        Locale::Ko => &page_header_a::KO,
-        Locale::De => &page_header_a::DE,
-        Locale::Fr => &page_header_a::FR,
-        Locale::Es => &page_header_a::ES,
-        Locale::PtBr => &page_header_a::PT_BR,
-        Locale::Ru => &page_header_a::RU,
-        Locale::Pl => &page_header_a::PL,
-        Locale::Uk => &page_header_a::UK,
-        Locale::It => &page_header_b::IT,
-        Locale::Ca => &page_header_b::CA,
-        Locale::Da => &page_header_b::DA,
-        Locale::NbNo => &page_header_b::NB_NO,
-        Locale::SvSe => &page_header_b::SV_SE,
-        Locale::Ar => &page_header_b::AR,
-        Locale::Fa => &page_header_b::FA,
-        Locale::Tr => &page_header_b::TR,
-        Locale::Hi => &page_header_b::HI,
-        Locale::Kk => &page_header_b::KK,
-        Locale::Ur => &page_header_b::UR,
-    }
+pub fn page_header_for(locale: Locale) -> &'static PageHeaderStrings {
+    static TABLES: LocaleCache<PageHeaderStrings> = LocaleCache::new();
+    TABLES.get(
+        locale,
+        &page_header_a::EN,
+        page_header_pool,
+        PageHeaderStrings::decode,
+    )
+}
+
+fn page_header_pool(locale: Locale) -> Option<&'static str> {
+    Some(match locale {
+        Locale::En => return None,
+        Locale::ZhHans => page_header_a::ZH_HANS,
+        Locale::ZhHant => page_header_a::ZH_HANT,
+        Locale::Ja => page_header_a::JA,
+        Locale::Ko => page_header_a::KO,
+        Locale::De => page_header_a::DE,
+        Locale::Fr => page_header_a::FR,
+        Locale::Es => page_header_a::ES,
+        Locale::PtBr => page_header_a::PT_BR,
+        Locale::Ru => page_header_a::RU,
+        Locale::Pl => page_header_a::PL,
+        Locale::Uk => page_header_a::UK,
+        Locale::It => page_header_b::IT,
+        Locale::Ca => page_header_b::CA,
+        Locale::Da => page_header_b::DA,
+        Locale::NbNo => page_header_b::NB_NO,
+        Locale::SvSe => page_header_b::SV_SE,
+        Locale::Ar => page_header_b::AR,
+        Locale::Fa => page_header_b::FA,
+        Locale::Tr => page_header_b::TR,
+        Locale::Hi => page_header_b::HI,
+        Locale::Kk => page_header_b::KK,
+        Locale::Ur => page_header_b::UR,
+    })
 }
 
 /// Localized label for collapsing the extra property rows (`hide N properties`).
@@ -212,6 +224,18 @@ pub fn page_header_create_tag(locale: Locale, name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::assert_pools;
+
+    #[test]
+    fn compact_pools_round_trip_in_every_locale() {
+        assert_pools(
+            PageHeaderStrings::named_texts,
+            page_header_pool,
+            PageHeaderStrings::decode,
+            page_header_for,
+            &[],
+        );
+    }
 
     const ALL_LOCALES: [&str; 23] = [
         "en", "zh-Hans", "zh-Hant", "ja", "ko", "de", "fr", "es", "pt-BR", "ru", "pl", "uk", "it",

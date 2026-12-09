@@ -7,108 +7,110 @@
 mod cjk;
 mod european;
 
-use crate::i18n::Locale;
+use crate::i18n::{Locale, LocaleCache, compact_pool, compact_strings};
 
-/// Localized strings of the billing pages for one display language.
-#[derive(Clone, Copy)]
-pub(crate) struct BillingStrings {
-    pub nav_billing: &'static str,
-    pub nav_license: &'static str,
-    pub account_desc: &'static str,
-    pub workspace_desc: &'static str,
-    pub license_desc: &'static str,
+compact_strings! {
+    /// Localized strings of the billing pages for one display language.
+    #[derive(Clone, Copy)]
+    pub(crate) struct BillingStrings {
+        pub nav_billing: str,
+        pub nav_license: str,
+        pub account_desc: str,
+        pub workspace_desc: str,
+        pub license_desc: str,
 
-    pub information: &'static str,
-    pub history: &'static str,
-    pub current_plan: &'static str,
-    pub free_plan: &'static str,
-    pub no_workspace_plan: &'static str,
-    pub loading: &'static str,
-    pub retry: &'static str,
+        pub information: str,
+        pub history: str,
+        pub current_plan: str,
+        pub free_plan: str,
+        pub no_workspace_plan: str,
+        pub loading: str,
+        pub retry: str,
 
-    pub plan_free: &'static str,
-    pub plan_pro: &'static str,
-    pub plan_team: &'static str,
-    pub plan_selfhosted_team: &'static str,
+        pub plan_free: str,
+        pub plan_pro: str,
+        pub plan_team: str,
+        pub plan_selfhosted_team: str,
 
-    pub monthly: &'static str,
-    pub yearly: &'static str,
-    pub lifetime: &'static str,
-    pub other_period: &'static str,
+        pub monthly: str,
+        pub yearly: str,
+        pub lifetime: str,
+        pub other_period: str,
 
-    pub status_active: &'static str,
-    pub status_trialing: &'static str,
-    pub status_past_due: &'static str,
-    pub status_incomplete: &'static str,
-    pub status_incomplete_expired: &'static str,
-    pub status_paused: &'static str,
-    pub status_canceled: &'static str,
-    pub status_unpaid: &'static str,
-    pub status_other: &'static str,
+        pub status_active: str,
+        pub status_trialing: str,
+        pub status_past_due: str,
+        pub status_incomplete: str,
+        pub status_incomplete_expired: str,
+        pub status_paused: str,
+        pub status_canceled: str,
+        pub status_unpaid: str,
+        pub status_other: str,
 
-    pub provider_stripe: &'static str,
-    pub provider_app_store: &'static str,
-    pub provider_play_store: &'static str,
-    pub provider_other: &'static str,
+        pub provider_stripe: str,
+        pub provider_app_store: str,
+        pub provider_play_store: str,
+        pub provider_other: str,
 
-    pub started: &'static str,
-    pub renews: &'static str,
-    pub ends: &'static str,
-    pub canceled: &'static str,
+        pub started: str,
+        pub renews: str,
+        pub ends: str,
+        pub canceled: str,
 
-    pub invoice_paid: &'static str,
-    pub invoice_open: &'static str,
-    pub invoice_void: &'static str,
-    pub invoice_uncollectible: &'static str,
-    pub invoice_draft: &'static str,
-    pub invoice_other: &'static str,
-    pub payment_failed: &'static str,
-    pub view_invoice: &'static str,
-    pub no_invoices: &'static str,
-    pub page_range: &'static str,
-    pub previous: &'static str,
-    pub next: &'static str,
+        pub invoice_paid: str,
+        pub invoice_open: str,
+        pub invoice_void: str,
+        pub invoice_uncollectible: str,
+        pub invoice_draft: str,
+        pub invoice_other: str,
+        pub payment_failed: str,
+        pub view_invoice: str,
+        pub no_invoices: str,
+        pub page_range: str,
+        pub previous: str,
+        pub next: str,
 
-    pub license_section: &'static str,
-    pub seats: &'static str,
-    pub seats_value: &'static str,
-    pub one_time: &'static str,
-    pub recurring: &'static str,
-    pub other_license: &'static str,
-    pub billing_period: &'static str,
-    pub installed: &'static str,
-    pub validated: &'static str,
-    pub expires: &'static str,
-    pub never_expires: &'static str,
-    pub no_license: &'static str,
-    pub no_license_desc: &'static str,
+        pub license_section: str,
+        pub seats: str,
+        pub seats_value: str,
+        pub one_time: str,
+        pub recurring: str,
+        pub other_license: str,
+        pub billing_period: str,
+        pub installed: str,
+        pub validated: str,
+        pub expires: str,
+        pub never_expires: str,
+        pub no_license: str,
+        pub no_license_desc: str,
 
-    pub license_activate_title: &'static str,
-    pub license_activate_desc: &'static str,
-    pub license_activate: &'static str,
-    pub license_upload_title: &'static str,
-    pub license_upload_desc: &'static str,
-    pub license_replace_title: &'static str,
-    pub license_replace_desc: &'static str,
-    pub license_upload: &'static str,
-    pub license_deactivate: &'static str,
-    pub license_deactivate_title: &'static str,
-    pub license_deactivate_one_time: &'static str,
-    pub license_deactivate_recurring: &'static str,
-    pub license_activated: &'static str,
-    pub license_installed: &'static str,
-    pub license_deactivated: &'static str,
-    pub license_empty_key: &'static str,
-    pub license_empty_file: &'static str,
-    pub license_file_too_large: &'static str,
-    pub license_unreadable: &'static str,
-    pub license_already_active: &'static str,
-    pub license_expired: &'static str,
-    pub license_invalid: &'static str,
-    pub license_not_found: &'static str,
-    pub license_permission: &'static str,
-    pub license_network: &'static str,
-    pub license_failed: &'static str,
+        pub license_activate_title: str,
+        pub license_activate_desc: str,
+        pub license_activate: str,
+        pub license_upload_title: str,
+        pub license_upload_desc: str,
+        pub license_replace_title: str,
+        pub license_replace_desc: str,
+        pub license_upload: str,
+        pub license_deactivate: str,
+        pub license_deactivate_title: str,
+        pub license_deactivate_one_time: str,
+        pub license_deactivate_recurring: str,
+        pub license_activated: str,
+        pub license_installed: str,
+        pub license_deactivated: str,
+        pub license_empty_key: str,
+        pub license_empty_file: str,
+        pub license_file_too_large: str,
+        pub license_unreadable: str,
+        pub license_already_active: str,
+        pub license_expired: str,
+        pub license_invalid: str,
+        pub license_not_found: str,
+        pub license_permission: str,
+        pub license_network: str,
+        pub license_failed: str,
+    }
 }
 
 pub(crate) const EN: BillingStrings = BillingStrings {
@@ -213,22 +215,44 @@ pub(crate) const EN: BillingStrings = BillingStrings {
 
 /// Return the billing copy for `language_code`, falling back to English.
 pub(crate) fn billing_strings(language_code: &str) -> &'static BillingStrings {
-    match Locale::parse(language_code) {
-        Locale::ZhHans => &cjk::ZH_HANS,
-        Locale::ZhHant => &cjk::ZH_HANT,
-        Locale::Ja => &cjk::JA,
-        Locale::Ko => &cjk::KO,
-        Locale::Fr => &european::FR,
-        Locale::De => &european::DE,
-        Locale::Es => &european::ES,
-        Locale::PtBr => &european::PT_BR,
-        _ => &EN,
-    }
+    static TABLES: LocaleCache<BillingStrings> = LocaleCache::new();
+    TABLES.get(
+        Locale::parse(language_code),
+        &EN,
+        billing_strings_pool,
+        BillingStrings::decode,
+    )
+}
+
+fn billing_strings_pool(locale: Locale) -> Option<&'static str> {
+    Some(match locale {
+        Locale::ZhHans => cjk::ZH_HANS,
+        Locale::ZhHant => cjk::ZH_HANT,
+        Locale::Ja => cjk::JA,
+        Locale::Ko => cjk::KO,
+        Locale::Fr => european::FR,
+        Locale::De => european::DE,
+        Locale::Es => european::ES,
+        Locale::PtBr => european::PT_BR,
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::{assert_pools, locale_code};
+
+    #[test]
+    fn compact_pools_round_trip_in_every_locale() {
+        assert_pools(
+            BillingStrings::named_texts,
+            billing_strings_pool,
+            BillingStrings::decode,
+            |locale| billing_strings(locale_code(locale)),
+            &[],
+        );
+    }
 
     #[test]
     fn billing_copy_has_no_html_entities_and_every_translation_is_localized() {

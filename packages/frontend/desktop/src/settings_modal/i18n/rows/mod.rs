@@ -7,52 +7,56 @@
 pub(super) mod cjk;
 pub(super) mod european;
 
-/// Localized strings of the editor page rows and the account storage and devices sections for
-/// one display language.
-#[derive(Clone, Copy)]
-pub(crate) struct RowStrings {
-    pub journal: &'static str,
-    pub font_sans: &'static str,
-    pub font_serif: &'static str,
-    pub font_mono: &'static str,
-    pub auto_title: &'static str,
-    pub auto_title_desc: &'static str,
-    pub date_format: &'static str,
-    pub date_format_desc: &'static str,
-    pub line_numbers: &'static str,
-    pub line_numbers_desc: &'static str,
-    pub doc_info: &'static str,
-    pub doc_info_desc: &'static str,
-    pub bi_links: &'static str,
-    pub bi_links_desc: &'static str,
-    pub images_section: &'static str,
-    pub image_antialiasing: &'static str,
-    pub image_antialiasing_desc: &'static str,
-    pub links_section: &'static str,
-    pub open_in_app: &'static str,
-    pub open_in_app_hint: &'static str,
-    pub open_in_app_always_ask: &'static str,
-    pub open_in_app_open_in_web: &'static str,
-    pub open_in_app_open_in_desktop_app: &'static str,
+use crate::i18n::{Locale, LocaleCache, compact_pool, compact_strings};
 
-    pub storage: &'static str,
-    pub quota_loading: &'static str,
-    pub quota_failed: &'static str,
-    pub cloud_storage: &'static str,
-    pub used: &'static str,
-    pub quota_unavailable: &'static str,
-    pub devices: &'static str,
-    pub devices_loading: &'static str,
-    pub devices_failed: &'static str,
-    pub no_devices: &'static str,
-    pub unknown_device: &'static str,
-    pub current: &'static str,
-    pub sign_out: &'static str,
-    pub active_session: &'static str,
-    pub expires: &'static str,
-    pub sign_out_title: &'static str,
-    pub sign_out_this_device: &'static str,
-    pub sign_out_other_device: &'static str,
+compact_strings! {
+    /// Localized strings of the editor page rows and the account storage and devices sections for
+    /// one display language.
+    #[derive(Clone, Copy)]
+    pub(crate) struct RowStrings {
+        pub journal: str,
+        pub font_sans: str,
+        pub font_serif: str,
+        pub font_mono: str,
+        pub auto_title: str,
+        pub auto_title_desc: str,
+        pub date_format: str,
+        pub date_format_desc: str,
+        pub line_numbers: str,
+        pub line_numbers_desc: str,
+        pub doc_info: str,
+        pub doc_info_desc: str,
+        pub bi_links: str,
+        pub bi_links_desc: str,
+        pub images_section: str,
+        pub image_antialiasing: str,
+        pub image_antialiasing_desc: str,
+        pub links_section: str,
+        pub open_in_app: str,
+        pub open_in_app_hint: str,
+        pub open_in_app_always_ask: str,
+        pub open_in_app_open_in_web: str,
+        pub open_in_app_open_in_desktop_app: str,
+
+        pub storage: str,
+        pub quota_loading: str,
+        pub quota_failed: str,
+        pub cloud_storage: str,
+        pub used: str,
+        pub quota_unavailable: str,
+        pub devices: str,
+        pub devices_loading: str,
+        pub devices_failed: str,
+        pub no_devices: str,
+        pub unknown_device: str,
+        pub current: str,
+        pub sign_out: str,
+        pub active_session: str,
+        pub expires: str,
+        pub sign_out_title: str,
+        pub sign_out_this_device: str,
+        pub sign_out_other_device: str,
+    }
 }
 
 pub(crate) const EN: RowStrings = RowStrings {
@@ -99,3 +103,40 @@ pub(crate) const EN: RowStrings = RowStrings {
     sign_out_this_device: "Sign out from this device ({device})? Any synced workspace credentials will be removed.",
     sign_out_other_device: "Sign out {device}? This session will lose access immediately.",
 };
+
+/// Return the copy table of `locale`, falling back to English.
+pub(super) fn strings(locale: Locale) -> &'static RowStrings {
+    static TABLES: LocaleCache<RowStrings> = LocaleCache::new();
+    TABLES.get(locale, &EN, pool, RowStrings::decode)
+}
+
+fn pool(locale: Locale) -> Option<&'static str> {
+    Some(match locale {
+        Locale::ZhHans => cjk::ZH_HANS,
+        Locale::ZhHant => cjk::ZH_HANT,
+        Locale::Ja => cjk::JA,
+        Locale::Ko => cjk::KO,
+        Locale::Fr => european::FR,
+        Locale::De => european::DE,
+        Locale::Es => european::ES,
+        Locale::PtBr => european::PT_BR,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::assert_pools;
+
+    #[test]
+    fn compact_pools_round_trip_in_every_locale() {
+        assert_pools(
+            RowStrings::named_texts,
+            pool,
+            RowStrings::decode,
+            strings,
+            &[],
+        );
+    }
+}

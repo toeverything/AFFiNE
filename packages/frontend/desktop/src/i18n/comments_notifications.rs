@@ -2,46 +2,50 @@
 
 use affine_client::remote::NotificationKind;
 
-use super::{Locale, comments_notifications_a, comments_notifications_b};
+use super::{
+    Locale, LocaleCache, comments_notifications_a, comments_notifications_b, compact_strings,
+};
 
-/// Static translation table for the desktop comments sidebar and notifications inbox.
-pub struct CommentsNotificationsStrings {
-    pub filter_all: &'static str,
-    pub filter_open: &'static str,
-    pub filter_resolved: &'static str,
-    pub loading_comments: &'static str,
-    pub no_comments: &'static str,
-    pub retry: &'static str,
-    pub load_more: &'static str,
-    pub add_comment: &'static str,
-    pub write_reply: &'static str,
-    pub write_comment: &'static str,
-    pub edit_comment: &'static str,
-    pub cancel: &'static str,
-    pub send: &'static str,
-    pub reply: &'static str,
-    pub resolve: &'static str,
-    pub unresolve: &'static str,
-    pub unknown_user: &'static str,
-    pub delete_confirm_prompt: &'static str,
-    pub delete: &'static str,
-    pub edit: &'static str,
-    pub comment_changed_error: &'static str,
-    pub notifications: &'static str,
-    pub loading_notifications: &'static str,
-    pub no_new_notifications: &'static str,
-    pub mark_all_as_read: &'static str,
-    pub mark_as_read: &'static str,
-    pub kind_comment: &'static str,
-    pub kind_mention: &'static str,
-    pub kind_invitation: &'static str,
-    pub kind_invitation_accepted: &'static str,
-    pub kind_invitation_blocked: &'static str,
-    pub kind_invitation_rejected: &'static str,
-    pub kind_review_approved: &'static str,
-    pub kind_review_declined: &'static str,
-    pub kind_review_request: &'static str,
-    pub kind_other: &'static str,
+compact_strings! {
+    /// Static translation table for the desktop comments sidebar and notifications inbox.
+    pub struct CommentsNotificationsStrings {
+        pub filter_all: str,
+        pub filter_open: str,
+        pub filter_resolved: str,
+        pub loading_comments: str,
+        pub no_comments: str,
+        pub retry: str,
+        pub load_more: str,
+        pub add_comment: str,
+        pub write_reply: str,
+        pub write_comment: str,
+        pub edit_comment: str,
+        pub cancel: str,
+        pub send: str,
+        pub reply: str,
+        pub resolve: str,
+        pub unresolve: str,
+        pub unknown_user: str,
+        pub delete_confirm_prompt: str,
+        pub delete: str,
+        pub edit: str,
+        pub comment_changed_error: str,
+        pub notifications: str,
+        pub loading_notifications: str,
+        pub no_new_notifications: str,
+        pub mark_all_as_read: str,
+        pub mark_as_read: str,
+        pub kind_comment: str,
+        pub kind_mention: str,
+        pub kind_invitation: str,
+        pub kind_invitation_accepted: str,
+        pub kind_invitation_blocked: str,
+        pub kind_invitation_rejected: str,
+        pub kind_review_approved: str,
+        pub kind_review_declined: str,
+        pub kind_review_request: str,
+        pub kind_other: str,
+    }
 }
 
 impl CommentsNotificationsStrings {
@@ -69,37 +73,59 @@ pub fn comments_notifications(language_code: &str) -> &'static CommentsNotificat
 }
 
 /// Return the static comments and notifications copy table for a resolved [`Locale`].
-pub const fn comments_notifications_for(locale: Locale) -> &'static CommentsNotificationsStrings {
-    match locale {
-        Locale::En => &comments_notifications_a::EN,
-        Locale::ZhHans => &comments_notifications_a::ZH_HANS,
-        Locale::ZhHant => &comments_notifications_a::ZH_HANT,
-        Locale::Ja => &comments_notifications_a::JA,
-        Locale::Ko => &comments_notifications_a::KO,
-        Locale::De => &comments_notifications_a::DE,
-        Locale::Fr => &comments_notifications_a::FR,
-        Locale::Es => &comments_notifications_a::ES,
-        Locale::PtBr => &comments_notifications_a::PT_BR,
-        Locale::Ru => &comments_notifications_a::RU,
-        Locale::Pl => &comments_notifications_a::PL,
-        Locale::Uk => &comments_notifications_a::UK,
-        Locale::It => &comments_notifications_b::IT,
-        Locale::Ca => &comments_notifications_b::CA,
-        Locale::Da => &comments_notifications_b::DA,
-        Locale::NbNo => &comments_notifications_b::NB_NO,
-        Locale::SvSe => &comments_notifications_b::SV_SE,
-        Locale::Ar => &comments_notifications_b::AR,
-        Locale::Fa => &comments_notifications_b::FA,
-        Locale::Tr => &comments_notifications_b::TR,
-        Locale::Hi => &comments_notifications_b::HI,
-        Locale::Kk => &comments_notifications_b::KK,
-        Locale::Ur => &comments_notifications_b::UR,
-    }
+pub fn comments_notifications_for(locale: Locale) -> &'static CommentsNotificationsStrings {
+    static TABLES: LocaleCache<CommentsNotificationsStrings> = LocaleCache::new();
+    TABLES.get(
+        locale,
+        &comments_notifications_a::EN,
+        comments_notifications_pool,
+        CommentsNotificationsStrings::decode,
+    )
+}
+
+fn comments_notifications_pool(locale: Locale) -> Option<&'static str> {
+    Some(match locale {
+        Locale::En => return None,
+        Locale::ZhHans => comments_notifications_a::ZH_HANS,
+        Locale::ZhHant => comments_notifications_a::ZH_HANT,
+        Locale::Ja => comments_notifications_a::JA,
+        Locale::Ko => comments_notifications_a::KO,
+        Locale::De => comments_notifications_a::DE,
+        Locale::Fr => comments_notifications_a::FR,
+        Locale::Es => comments_notifications_a::ES,
+        Locale::PtBr => comments_notifications_a::PT_BR,
+        Locale::Ru => comments_notifications_a::RU,
+        Locale::Pl => comments_notifications_a::PL,
+        Locale::Uk => comments_notifications_a::UK,
+        Locale::It => comments_notifications_b::IT,
+        Locale::Ca => comments_notifications_b::CA,
+        Locale::Da => comments_notifications_b::DA,
+        Locale::NbNo => comments_notifications_b::NB_NO,
+        Locale::SvSe => comments_notifications_b::SV_SE,
+        Locale::Ar => comments_notifications_b::AR,
+        Locale::Fa => comments_notifications_b::FA,
+        Locale::Tr => comments_notifications_b::TR,
+        Locale::Hi => comments_notifications_b::HI,
+        Locale::Kk => comments_notifications_b::KK,
+        Locale::Ur => comments_notifications_b::UR,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::assert_pools;
+
+    #[test]
+    fn compact_pools_round_trip_in_every_locale() {
+        assert_pools(
+            CommentsNotificationsStrings::named_texts,
+            comments_notifications_pool,
+            CommentsNotificationsStrings::decode,
+            comments_notifications_for,
+            &[],
+        );
+    }
 
     const ALL_LOCALES: [&str; 23] = [
         "en", "zh-Hans", "zh-Hant", "ja", "ko", "de", "fr", "es", "pt-BR", "ru", "pl", "uk", "it",

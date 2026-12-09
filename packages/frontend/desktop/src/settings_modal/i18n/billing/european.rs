@@ -1,6 +1,6 @@
-use super::BillingStrings;
+use super::{BillingStrings, compact_pool};
 
-pub(crate) const FR: BillingStrings = BillingStrings {
+pub(crate) const FR: &str = compact_pool!(BillingStrings {
     nav_billing: "Facturation",
     nav_license: "Licence",
     account_desc: "Gérez vos informations de facturation et vos factures",
@@ -98,9 +98,9 @@ pub(crate) const FR: BillingStrings = BillingStrings {
     license_permission: "Vous n’avez pas l’autorisation de modifier la licence de cet espace de travail.",
     license_network: "Impossible de joindre le serveur. Vérifiez votre connexion et réessayez.",
     license_failed: "Le serveur n’a pas pu modifier la licence. Réessayez.",
-};
+});
 
-pub(crate) const DE: BillingStrings = BillingStrings {
+pub(crate) const DE: &str = compact_pool!(BillingStrings {
     nav_billing: "Abrechnung",
     nav_license: "Lizenz",
     account_desc: "Verwalte deine Abrechnungsdaten und Rechnungen",
@@ -198,9 +198,9 @@ pub(crate) const DE: BillingStrings = BillingStrings {
     license_permission: "Du darfst die Lizenz dieses Workspace nicht ändern.",
     license_network: "Der Server ist nicht erreichbar. Prüfe deine Verbindung und versuche es erneut.",
     license_failed: "Der Server konnte die Lizenz nicht ändern. Versuche es erneut.",
-};
+});
 
-pub(crate) const ES: BillingStrings = BillingStrings {
+pub(crate) const ES: &str = compact_pool!(BillingStrings {
     nav_billing: "Facturación",
     nav_license: "Licencia",
     account_desc: "Gestiona tu información de facturación y tus facturas",
@@ -298,9 +298,9 @@ pub(crate) const ES: BillingStrings = BillingStrings {
     license_permission: "No tienes permiso para cambiar la licencia de este espacio de trabajo.",
     license_network: "No se puede conectar con el servidor. Comprueba tu conexión e inténtalo de nuevo.",
     license_failed: "El servidor no pudo cambiar la licencia. Inténtalo de nuevo.",
-};
+});
 
-pub(crate) const PT_BR: BillingStrings = BillingStrings {
+pub(crate) const PT_BR: &str = compact_pool!(BillingStrings {
     nav_billing: "Cobrança",
     nav_license: "Licença",
     account_desc: "Gerencie suas informações de cobrança e suas faturas",
@@ -398,4 +398,4 @@ pub(crate) const PT_BR: BillingStrings = BillingStrings {
     license_permission: "Você não tem permissão para alterar a licença deste espaço de trabalho.",
     license_network: "Não foi possível conectar ao servidor. Verifique sua conexão e tente novamente.",
     license_failed: "O servidor não conseguiu alterar a licença. Tente novamente.",
-};
+});

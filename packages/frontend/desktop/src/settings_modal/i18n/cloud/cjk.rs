@@ -1,6 +1,6 @@
-use super::CloudStrings;
+use super::{CloudStrings, compact_pool};
 
-pub(crate) const ZH_HANS: CloudStrings = CloudStrings {
+pub(crate) const ZH_HANS: &str = compact_pool!(CloudStrings {
     nav_notifications: "通知",
     notifications_desc: "选择您想要接收的更新类型以及获取更新的位置。",
     email_section: "邮件通知",
@@ -76,9 +76,9 @@ pub(crate) const ZH_HANS: CloudStrings = CloudStrings {
     err_session: "您的会话已过期，请重新登录。",
     err_permission: "您没有执行此操作的权限。",
     err_unexpected: "服务器返回了意外的响应，请重试。",
-};
+});
 
-pub(crate) const ZH_HANT: CloudStrings = CloudStrings {
+pub(crate) const ZH_HANT: &str = compact_pool!(CloudStrings {
     nav_notifications: "通知",
     notifications_desc: "選擇您要接收的更新類型及獲取位置。",
     email_section: "電子郵件通知",
@@ -154,9 +154,9 @@ pub(crate) const ZH_HANT: CloudStrings = CloudStrings {
     err_session: "您的工作階段已過期，請重新登入。",
     err_permission: "您沒有執行此操作的權限。",
     err_unexpected: "伺服器傳回了非預期的回應，請重試。",
-};
+});
 
-pub(crate) const JA: CloudStrings = CloudStrings {
+pub(crate) const JA: &str = compact_pool!(CloudStrings {
     nav_notifications: "通知",
     notifications_desc: "受け取りたい更新の種類と取得したい場所を選択してください。",
     email_section: "メール通知",
@@ -232,9 +232,9 @@ pub(crate) const JA: CloudStrings = CloudStrings {
     err_session: "セッションの有効期限が切れました。もう一度サインインしてください。",
     err_permission: "この操作を行う権限がありません。",
     err_unexpected: "サーバーから予期しない応答がありました。もう一度お試しください。",
-};
+});
 
-pub(crate) const KO: CloudStrings = CloudStrings {
+pub(crate) const KO: &str = compact_pool!(CloudStrings {
     nav_notifications: "알림",
     notifications_desc: "받고 싶은 업데이트 유형과 받을 위치를 선택하세요.",
     email_section: "이메일 알림",
@@ -310,4 +310,4 @@ pub(crate) const KO: CloudStrings = CloudStrings {
     err_session: "세션이 만료되었습니다. 다시 로그인하세요.",
     err_permission: "이 작업을 수행할 권한이 없습니다.",
     err_unexpected: "서버가 예기치 않은 응답을 반환했습니다. 다시 시도하세요.",
-};
+});

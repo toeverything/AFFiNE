@@ -1,9 +1,6 @@
-use super::SettingsStrings;
+use super::{SettingsStrings, compact_pool};
 
-pub(super) const ZH_HANS: SettingsStrings = SettingsStrings {
-    cloud: &super::cloud::cjk::ZH_HANS,
-    storage: &super::storage::cjk::ZH_HANS,
-    rows: &super::rows::cjk::ZH_HANS,
+pub(super) const ZH_HANS: &str = compact_pool!(SettingsStrings {
     account: [
         "账户",
         "管理 AFFiNE Cloud 账户。",
@@ -163,12 +160,9 @@ pub(super) const ZH_HANS: SettingsStrings = SettingsStrings {
     about_desc: "AFFiNE 应用版本与构建信息",
     version_section: "版本",
     editor_version: "编辑器版本",
-};
+});
 
-pub(super) const ZH_HANT: SettingsStrings = SettingsStrings {
-    cloud: &super::cloud::cjk::ZH_HANT,
-    storage: &super::storage::cjk::ZH_HANT,
-    rows: &super::rows::cjk::ZH_HANT,
+pub(super) const ZH_HANT: &str = compact_pool!(SettingsStrings {
     account: [
         "帳戶",
         "管理 AFFiNE Cloud 帳戶。",
@@ -321,12 +315,9 @@ pub(super) const ZH_HANT: SettingsStrings = SettingsStrings {
     about_desc: "關於 AFFiNE 的版本資訊",
     version_section: "版本",
     editor_version: "編輯器版本",
-};
+});
 
-pub(super) const JA: SettingsStrings = SettingsStrings {
-    cloud: &super::cloud::cjk::JA,
-    storage: &super::storage::cjk::JA,
-    rows: &super::rows::cjk::JA,
+pub(super) const JA: &str = compact_pool!(SettingsStrings {
     account: [
         "アカウント",
         "AFFiNE Cloud のアカウントを管理します。",
@@ -479,12 +470,9 @@ pub(super) const JA: SettingsStrings = SettingsStrings {
     about_desc: "AFFiNE のバージョン情報",
     version_section: "バージョン",
     editor_version: "エディターバージョン",
-};
+});
 
-pub(super) const KO: SettingsStrings = SettingsStrings {
-    cloud: &super::cloud::cjk::KO,
-    storage: &super::storage::cjk::KO,
-    rows: &super::rows::cjk::KO,
+pub(super) const KO: &str = compact_pool!(SettingsStrings {
     account: [
         "계정",
         "AFFiNE Cloud 계정을 관리합니다.",
@@ -637,4 +625,4 @@ pub(super) const KO: SettingsStrings = SettingsStrings {
     about_desc: "AFFiNE 버전 및 빌드 정보",
     version_section: "버전",
     editor_version: "에디터 버전",
-};
+});

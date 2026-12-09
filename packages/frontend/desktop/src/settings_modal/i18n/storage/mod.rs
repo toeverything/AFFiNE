@@ -7,62 +7,66 @@
 pub(super) mod cjk;
 pub(super) mod european;
 
-/// Localized strings of the workspace storage page for one display language. The storage use
-/// and the backup export show only on native builds.
-#[derive(Clone, Copy)]
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-pub(crate) struct StorageStrings {
-    pub backup_title: &'static str,
-    pub backup_detail: &'static str,
-    pub server_title: &'static str,
-    pub server_detail: &'static str,
-    pub device_title: &'static str,
-    pub device_detail: &'static str,
-    pub memory_title: &'static str,
-    pub memory_detail: &'static str,
+use crate::i18n::{Locale, LocaleCache, compact_pool, compact_strings};
 
-    pub browser_storage: &'static str,
-    pub sync_cloud_desc: &'static str,
-    pub storage_use: &'static str,
-    pub workspace: &'static str,
-    pub documents: &'static str,
-    pub blobs: &'static str,
-    pub loaded_blobs: &'static str,
-    pub loading: &'static str,
-    pub usage_unavailable: &'static str,
-    pub blob_usage: &'static str,
+compact_strings! {
+    /// Localized strings of the workspace storage page for one display language. The storage use
+    /// and the backup export show only on native builds.
+    #[derive(Clone, Copy)]
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) struct StorageStrings {
+        pub backup_title: str,
+        pub backup_detail: str,
+        pub server_title: str,
+        pub server_detail: str,
+        pub device_title: str,
+        pub device_detail: str,
+        pub memory_title: str,
+        pub memory_detail: str,
 
-    pub quick_export: &'static str,
-    pub quick_export_desc: &'static str,
-    pub exporting: &'static str,
-    pub exported: &'static str,
-    pub save_failed: &'static str,
+        pub browser_storage: str,
+        pub sync_cloud_desc: str,
+        pub storage_use: str,
+        pub workspace: str,
+        pub documents: str,
+        pub blobs: str,
+        pub loaded_blobs: str,
+        pub loading: str,
+        pub usage_unavailable: str,
+        pub blob_usage: str,
 
-    pub unused_blobs: &'static str,
-    pub selected: &'static str,
-    pub select_all: &'static str,
-    pub delete: &'static str,
-    pub deleting: &'static str,
-    pub checking: &'static str,
-    pub retry: &'static str,
-    pub empty: &'static str,
-    pub previous: &'static str,
-    pub next: &'static str,
-    pub delete_title: &'static str,
-    pub delete_warning: &'static str,
-    pub deleted: &'static str,
-    pub deleted_kept: &'static str,
-    pub delete_failed: &'static str,
+        pub quick_export: str,
+        pub quick_export_desc: str,
+        pub exporting: str,
+        pub exported: str,
+        pub save_failed: str,
 
-    pub changed: &'static str,
-    pub read_only: &'static str,
-    pub cannot_delete: &'static str,
-    pub list_failed: &'static str,
-    pub check_failed: &'static str,
-    pub not_synced: &'static str,
-    pub docs_loading: &'static str,
-    pub docs_missing: &'static str,
-    pub cloud_unavailable: &'static str,
+        pub unused_blobs: str,
+        pub selected: str,
+        pub select_all: str,
+        pub delete: str,
+        pub deleting: str,
+        pub checking: str,
+        pub retry: str,
+        pub empty: str,
+        pub previous: str,
+        pub next: str,
+        pub delete_title: str,
+        pub delete_warning: str,
+        pub deleted: str,
+        pub deleted_kept: str,
+        pub delete_failed: str,
+
+        pub changed: str,
+        pub read_only: str,
+        pub cannot_delete: str,
+        pub list_failed: str,
+        pub check_failed: str,
+        pub not_synced: str,
+        pub docs_loading: str,
+        pub docs_missing: str,
+        pub cloud_unavailable: str,
+    }
 }
 
 pub(crate) const EN: StorageStrings = StorageStrings {
@@ -118,3 +122,40 @@ pub(crate) const EN: StorageStrings = StorageStrings {
     docs_missing: "{n} documents have not finished loading. Open them, and then try again.",
     cloud_unavailable: "This device cannot confirm that its copy of each document of a cloud workspace is current, so it does not list or delete the unused blobs of this workspace.",
 };
+
+/// Return the copy table of `locale`, falling back to English.
+pub(super) fn strings(locale: Locale) -> &'static StorageStrings {
+    static TABLES: LocaleCache<StorageStrings> = LocaleCache::new();
+    TABLES.get(locale, &EN, pool, StorageStrings::decode)
+}
+
+fn pool(locale: Locale) -> Option<&'static str> {
+    Some(match locale {
+        Locale::ZhHans => cjk::ZH_HANS,
+        Locale::ZhHant => cjk::ZH_HANT,
+        Locale::Ja => cjk::JA,
+        Locale::Ko => cjk::KO,
+        Locale::Fr => european::FR,
+        Locale::De => european::DE,
+        Locale::Es => european::ES,
+        Locale::PtBr => european::PT_BR,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::assert_pools;
+
+    #[test]
+    fn compact_pools_round_trip_in_every_locale() {
+        assert_pools(
+            StorageStrings::named_texts,
+            pool,
+            StorageStrings::decode,
+            strings,
+            &[],
+        );
+    }
+}

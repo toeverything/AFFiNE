@@ -1,8 +1,8 @@
 //! Workspace page copy for ru, pl, uk, it, ca, da, and nb-NO.
 
-use super::WorkspaceStrings;
+use super::{WorkspaceStrings, compact_pool};
 
-pub(super) const RU: WorkspaceStrings = WorkspaceStrings {
+pub(super) const RU: &str = compact_pool!(WorkspaceStrings {
     add_property: "Добавить свойство",
     property_type: "Тип",
     added: "Добавлено",
@@ -78,9 +78,9 @@ pub(super) const RU: WorkspaceStrings = WorkspaceStrings {
     unsynced_title: "Несинхронизированные локальные правки",
     waiting_for_sync: "Ожидание синхронизации локальных изменений: {count}...",
     unsynced_desc: "Локальные изменения ещё не синхронизированы: {count}. Выберите, как поступить перед выходом.",
-};
+});
 
-pub(super) const PL: WorkspaceStrings = WorkspaceStrings {
+pub(super) const PL: &str = compact_pool!(WorkspaceStrings {
     add_property: "Dodaj właściwość",
     property_type: "Rodzaj",
     added: "Dodano",
@@ -152,9 +152,9 @@ pub(super) const PL: WorkspaceStrings = WorkspaceStrings {
     unsynced_title: "Niezsynchronizowane zmiany lokalne",
     waiting_for_sync: "Oczekiwanie na synchronizację zmian lokalnych: {count}...",
     unsynced_desc: "Niezsynchronizowane zmiany lokalne: {count}. Wybierz, co zrobić przed wyjściem.",
-};
+});
 
-pub(super) const UK: WorkspaceStrings = WorkspaceStrings {
+pub(super) const UK: &str = compact_pool!(WorkspaceStrings {
     add_property: "Додати властивість",
     property_type: "Тип",
     added: "Додано",
@@ -226,9 +226,9 @@ pub(super) const UK: WorkspaceStrings = WorkspaceStrings {
     unsynced_title: "Несинхронізовані локальні зміни",
     waiting_for_sync: "Очікування синхронізації локальних змін: {count}...",
     unsynced_desc: "Локальні зміни ще не синхронізовано: {count}. Виберіть, що робити перед виходом.",
-};
+});
 
-pub(super) const IT: WorkspaceStrings = WorkspaceStrings {
+pub(super) const IT: &str = compact_pool!(WorkspaceStrings {
     add_property: "Aggiungi proprietà",
     property_type: "Tipo",
     added: "Aggiunto",
@@ -300,9 +300,9 @@ pub(super) const IT: WorkspaceStrings = WorkspaceStrings {
     unsynced_title: "Modifiche locali non sincronizzate",
     waiting_for_sync: "In attesa della sincronizzazione di {count} modifiche locali...",
     unsynced_desc: "{count} modifiche locali non sono ancora sincronizzate. Scegli come procedere prima di uscire.",
-};
+});
 
-pub(super) const CA: WorkspaceStrings = WorkspaceStrings {
+pub(super) const CA: &str = compact_pool!(WorkspaceStrings {
     add_property: "Afegir propietat",
     property_type: "Tipus",
     added: "Afegit",
@@ -374,9 +374,9 @@ pub(super) const CA: WorkspaceStrings = WorkspaceStrings {
     unsynced_title: "Edicions locals no sincronitzades",
     waiting_for_sync: "S'està esperant que se sincronitzin {count} canvis locals...",
     unsynced_desc: "{count} canvis locals encara no s'han sincronitzat. Tria com continuar abans de sortir.",
-};
+});
 
-pub(super) const DA: WorkspaceStrings = WorkspaceStrings {
+pub(super) const DA: &str = compact_pool!(WorkspaceStrings {
     add_property: "Tilføj egenskab",
     property_type: "Type",
     added: "Tilføjet",
@@ -448,9 +448,9 @@ pub(super) const DA: WorkspaceStrings = WorkspaceStrings {
     unsynced_title: "Usynkroniserede lokale ændringer",
     waiting_for_sync: "Venter på at {count} lokale ændringer synkroniseres...",
     unsynced_desc: "{count} lokale ændringer er endnu ikke synkroniseret. Vælg, hvordan du vil fortsætte, før du forlader.",
-};
+});
 
-pub(super) const NB_NO: WorkspaceStrings = WorkspaceStrings {
+pub(super) const NB_NO: &str = compact_pool!(WorkspaceStrings {
     add_property: "Legg til egenskap",
     property_type: "Type",
     added: "Lagt til",
@@ -522,4 +522,4 @@ pub(super) const NB_NO: WorkspaceStrings = WorkspaceStrings {
     unsynced_title: "Usynkroniserte lokale endringer",
     waiting_for_sync: "Venter på at {count} lokale endringer skal synkroniseres...",
     unsynced_desc: "{count} lokale endringer er ikke synkronisert ennå. Velg hva du vil gjøre før du forlater.",
-};
+});

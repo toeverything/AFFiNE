@@ -1,6 +1,6 @@
-use super::StorageStrings;
+use super::{StorageStrings, compact_pool};
 
-pub(crate) const ZH_HANS: StorageStrings = StorageStrings {
+pub(crate) const ZH_HANS: &str = compact_pool!(StorageStrings {
     backup_title: "只读 SQLite 备份",
     backup_detail: "此工作区从备份文件打开，更改不会保存到该文件。",
     server_title: "{name} 已配置服务器同步",
@@ -52,9 +52,9 @@ pub(crate) const ZH_HANS: StorageStrings = StorageStrings {
     docs_loading: "{n} 篇文档仍在加载。请等待加载完成后重试。",
     docs_missing: "{n} 篇文档尚未加载完成。请先打开它们，然后重试。",
     cloud_unavailable: "本设备无法确认云端工作区每篇文档的本地副本都是最新的，因此不会列出或删除此工作区的未使用 blob。",
-};
+});
 
-pub(crate) const ZH_HANT: StorageStrings = StorageStrings {
+pub(crate) const ZH_HANT: &str = compact_pool!(StorageStrings {
     backup_title: "唯讀 SQLite 備份",
     backup_detail: "此工作區從備份檔案開啟，變更不會儲存到該檔案。",
     server_title: "{name} 已設定伺服器同步",
@@ -106,9 +106,9 @@ pub(crate) const ZH_HANT: StorageStrings = StorageStrings {
     docs_loading: "{n} 篇文件仍在載入。請等待載入完成後重試。",
     docs_missing: "{n} 篇文件尚未載入完成。請先開啟它們，然後重試。",
     cloud_unavailable: "本裝置無法確認雲端工作區每篇文件的本機副本都是最新的，因此不會列出或刪除此工作區的未使用 blob。",
-};
+});
 
-pub(crate) const JA: StorageStrings = StorageStrings {
+pub(crate) const JA: &str = compact_pool!(StorageStrings {
     backup_title: "読み取り専用の SQLite バックアップ",
     backup_detail: "このワークスペースはバックアップファイルから開かれています。変更はファイルに保存されません。",
     server_title: "{name} はサーバー同期が設定されています",
@@ -160,9 +160,9 @@ pub(crate) const JA: StorageStrings = StorageStrings {
     docs_loading: "{n} 件のドキュメントがまだ読み込み中です。読み込みが終わってからもう一度お試しください。",
     docs_missing: "{n} 件のドキュメントの読み込みが終わっていません。開いてから、もう一度お試しください。",
     cloud_unavailable: "このデバイスでは、クラウドワークスペースの各ドキュメントのコピーが最新であることを確認できないため、このワークスペースの未使用のBlobを一覧表示・削除しません。",
-};
+});
 
-pub(crate) const KO: StorageStrings = StorageStrings {
+pub(crate) const KO: &str = compact_pool!(StorageStrings {
     backup_title: "읽기 전용 SQLite 백업",
     backup_detail: "이 워크스페이스는 백업 파일에서 열렸습니다. 변경 사항은 이 파일에 저장되지 않습니다.",
     server_title: "{name}에 서버 동기화가 설정되어 있습니다",
@@ -214,4 +214,4 @@ pub(crate) const KO: StorageStrings = StorageStrings {
     docs_loading: "문서 {n}개를 아직 불러오는 중입니다. 다 불러온 후 다시 시도하세요.",
     docs_missing: "문서 {n}개를 아직 다 불러오지 못했습니다. 문서를 연 후 다시 시도하세요.",
     cloud_unavailable: "이 기기는 클라우드 워크스페이스의 각 문서 사본이 최신인지 확인할 수 없으므로, 이 워크스페이스의 사용되지 않는 블롭을 나열하거나 삭제하지 않습니다.",
-};
+});

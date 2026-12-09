@@ -1,37 +1,46 @@
-use super::Locale;
+use super::{Locale, LocaleCache, compact_pool, compact_strings};
 
-pub(crate) struct JournalStrings {
-    pub(crate) today: &'static str,
-    pub(crate) no_journal: &'static str,
-    pub(crate) journal_description: &'static str,
-    pub(crate) create_journal: &'static str,
-    pub(crate) more_articles: &'static str,
-    pub(crate) created: &'static str,
-    pub(crate) updated: &'static str,
-    pub(crate) created_empty: &'static str,
-    pub(crate) updated_empty: &'static str,
-    pub(crate) duplicated: &'static str,
-    pub(crate) remove_journal: &'static str,
-    pub(crate) trash: &'static str,
+compact_strings! {
+    pub(crate) struct JournalStrings {
+        pub(crate) today: str,
+        pub(crate) no_journal: str,
+        pub(crate) journal_description: str,
+        pub(crate) create_journal: str,
+        pub(crate) more_articles: str,
+        pub(crate) created: str,
+        pub(crate) updated: str,
+        pub(crate) created_empty: str,
+        pub(crate) updated_empty: str,
+        pub(crate) duplicated: str,
+        pub(crate) remove_journal: str,
+        pub(crate) trash: str,
+    }
 }
 
 pub(super) fn strings(locale: Locale) -> &'static JournalStrings {
-    match locale {
-        Locale::En => &JournalStrings {
-            today: "Today",
-            no_journal: "No journal for this day",
-            journal_description: "Create one to start writing.",
-            create_journal: "Create journal",
-            more_articles: "{{count}} more articles",
-            created: "Created",
-            updated: "Updated",
-            created_empty: "You haven't created anything yet",
-            updated_empty: "You haven't updated anything yet",
-            duplicated: "Duplicated",
-            remove_journal: "Remove journal mark",
-            trash: "Move to trash",
-        },
-        Locale::ZhHans => &JournalStrings {
+    static TABLES: LocaleCache<JournalStrings> = LocaleCache::new();
+    TABLES.get(locale, &EN, pool, JournalStrings::decode)
+}
+
+pub(super) static EN: JournalStrings = JournalStrings {
+    today: "Today",
+    no_journal: "No journal for this day",
+    journal_description: "Create one to start writing.",
+    create_journal: "Create journal",
+    more_articles: "{{count}} more articles",
+    created: "Created",
+    updated: "Updated",
+    created_empty: "You haven't created anything yet",
+    updated_empty: "You haven't updated anything yet",
+    duplicated: "Duplicated",
+    remove_journal: "Remove journal mark",
+    trash: "Move to trash",
+};
+
+fn pool(locale: Locale) -> Option<&'static str> {
+    Some(match locale {
+        Locale::En => return None,
+        Locale::ZhHans => compact_pool!(JournalStrings {
             today: "今天",
             no_journal: "暂无日程",
             journal_description: "创建一个，开始写作。",
@@ -44,8 +53,8 @@ pub(super) fn strings(locale: Locale) -> &'static JournalStrings {
             duplicated: "重复",
             remove_journal: "移除 Journal 标签",
             trash: "移动到回收站",
-        },
-        Locale::ZhHant => &JournalStrings {
+        }),
+        Locale::ZhHant => compact_pool!(JournalStrings {
             today: "今天",
             no_journal: "暫無日程",
             journal_description: "建立一則開始書寫。",
@@ -58,8 +67,8 @@ pub(super) fn strings(locale: Locale) -> &'static JournalStrings {
             duplicated: "重複",
             remove_journal: "移除 日誌 標記",
             trash: "移至垃圾桶",
-        },
-        Locale::Ja => &JournalStrings {
+        }),
+        Locale::Ja => compact_pool!(JournalStrings {
             today: "今日",
             no_journal: "この日の日記はありません",
             journal_description: "日記を作成して書き始めましょう。",
@@ -72,8 +81,8 @@ pub(super) fn strings(locale: Locale) -> &'static JournalStrings {
             duplicated: "複製",
             remove_journal: "ジャーナルマークを削除",
             trash: "ゴミ箱に移動",
-        },
-        Locale::Ko => &JournalStrings {
+        }),
+        Locale::Ko => compact_pool!(JournalStrings {
             today: "오늘",
             no_journal: "저널 없음",
             journal_description: "일지를 만들어 글쓰기를 시작하세요.",
@@ -86,8 +95,8 @@ pub(super) fn strings(locale: Locale) -> &'static JournalStrings {
             duplicated: "중복됨",
             remove_journal: "저널 표시 제거",
             trash: "휴지통으로 이동",
-        },
-        Locale::De => &JournalStrings {
+        }),
+        Locale::De => compact_pool!(JournalStrings {
             today: "Heute",
             no_journal: "Kein Journal",
             journal_description: "Erstelle einen Eintrag, um mit dem Schreiben zu beginnen.",
@@ -100,8 +109,8 @@ pub(super) fn strings(locale: Locale) -> &'static JournalStrings {
             duplicated: "Dupliziert",
             remove_journal: "Journalmarkierung entfernen",
             trash: "In Papierkorb verschieben",
-        },
-        Locale::Fr => &JournalStrings {
+        }),
+        Locale::Fr => compact_pool!(JournalStrings {
             today: "Aujourd'hui",
             no_journal: "Aucun journal",
             journal_description: "Créez une entrée pour commencer à écrire.",
@@ -114,8 +123,8 @@ pub(super) fn strings(locale: Locale) -> &'static JournalStrings {
             duplicated: "Dupliqué",
             remove_journal: "Retirer la marque du journal",
             trash: "Déplacer à la corbeille",
-        },
-        Locale::Es => &JournalStrings {
+        }),
+        Locale::Es => compact_pool!(JournalStrings {
             today: "Hoy",
             no_journal: "No hay diario para este día",
             journal_description: "Crea un diario para empezar a escribir.",
@@ -128,8 +137,8 @@ pub(super) fn strings(locale: Locale) -> &'static JournalStrings {
             duplicated: "Duplicado",
             remove_journal: "Quitar marca de diario",
             trash: "Mover a la Papelera",
-        },
-        Locale::PtBr => &JournalStrings {
+        }),
+        Locale::PtBr => compact_pool!(JournalStrings {
             today: "Hoje",
             no_journal: "Nenhum diário para este dia",
             journal_description: "Crie um diário para começar a escrever.",
@@ -142,8 +151,8 @@ pub(super) fn strings(locale: Locale) -> &'static JournalStrings {
             duplicated: "Duplicado",
             remove_journal: "Remover marca de diário",
             trash: "Mover para a lixeira",
-        },
-        Locale::Ru => &JournalStrings {
+        }),
+        Locale::Ru => compact_pool!(JournalStrings {
             today: "Сегодня",
             no_journal: "Нет записи",
             journal_description: "Создайте запись, чтобы начать писать.",
@@ -156,8 +165,8 @@ pub(super) fn strings(locale: Locale) -> &'static JournalStrings {
             duplicated: "Дублировано",
             remove_journal: "Удалить отметку в журнале",
             trash: "Переместить в корзину",
-        },
-        Locale::Pl => &JournalStrings {
+        }),
+        Locale::Pl => compact_pool!(JournalStrings {
             today: "Dzisiaj",
             no_journal: "Brak dziennika",
             journal_description: "Utwórz wpis, aby zacząć pisać.",
@@ -170,8 +179,8 @@ pub(super) fn strings(locale: Locale) -> &'static JournalStrings {
             duplicated: "Zduplikowane",
             remove_journal: "Usuń oznaczenie dziennika",
             trash: "Przenieś do kosza",
-        },
-        Locale::Uk => &JournalStrings {
+        }),
+        Locale::Uk => compact_pool!(JournalStrings {
             today: "Сьогодні",
             no_journal: "На цей день немає запису",
             journal_description: "Створіть запис, щоб почати писати.",
@@ -184,8 +193,8 @@ pub(super) fn strings(locale: Locale) -> &'static JournalStrings {
             duplicated: "Дубльовано",
             remove_journal: "Вилучити позначку журнала",
             trash: "Перемістити в кошик",
-        },
-        Locale::It => &JournalStrings {
+        }),
+        Locale::It => compact_pool!(JournalStrings {
             today: "Oggi",
             no_journal: "Nessun Diario",
             journal_description: "Crea una voce per iniziare a scrivere.",
@@ -198,8 +207,8 @@ pub(super) fn strings(locale: Locale) -> &'static JournalStrings {
             duplicated: "Duplicato",
             remove_journal: "Rimuovi il segno del diario",
             trash: "Spostare nel cestino",
-        },
-        Locale::Ca => &JournalStrings {
+        }),
+        Locale::Ca => compact_pool!(JournalStrings {
             today: "Avui",
             no_journal: "Sense diari",
             journal_description: "Creeu una entrada per començar a escriure.",
@@ -212,8 +221,8 @@ pub(super) fn strings(locale: Locale) -> &'static JournalStrings {
             duplicated: "Duplicat",
             remove_journal: "Treu marca de diari",
             trash: "Mou a la paperera",
-        },
-        Locale::Da => &JournalStrings {
+        }),
+        Locale::Da => compact_pool!(JournalStrings {
             today: "I dag",
             no_journal: "Ingen dagbog for denne dag",
             journal_description: "Opret en dagbog for at begynde at skrive.",
@@ -226,8 +235,8 @@ pub(super) fn strings(locale: Locale) -> &'static JournalStrings {
             duplicated: "Dublet",
             remove_journal: "Fjern dagbogsmarkering",
             trash: "Flyt til papirkurven",
-        },
-        Locale::NbNo => &JournalStrings {
+        }),
+        Locale::NbNo => compact_pool!(JournalStrings {
             today: "I dag",
             no_journal: "Ingen dagbok for denne dagen",
             journal_description: "Opprett en dagbok for å begynne å skrive.",
@@ -240,8 +249,8 @@ pub(super) fn strings(locale: Locale) -> &'static JournalStrings {
             duplicated: "Duplisert",
             remove_journal: "Fjern dagbokmarkering",
             trash: "Flytt til papirkurven",
-        },
-        Locale::SvSe => &JournalStrings {
+        }),
+        Locale::SvSe => compact_pool!(JournalStrings {
             today: "Idag",
             no_journal: "Ingen journal för den här dagen",
             journal_description: "Skapa en journal för att börja skriva.",
@@ -254,8 +263,8 @@ pub(super) fn strings(locale: Locale) -> &'static JournalStrings {
             duplicated: "Duplicerad",
             remove_journal: "Ta bort journalmarkering",
             trash: "Flytta till papperskorgen",
-        },
-        Locale::Ar => &JournalStrings {
+        }),
+        Locale::Ar => compact_pool!(JournalStrings {
             today: "اليوم",
             no_journal: "لا توجد يومية",
             journal_description: "أنشئ يومية لتبدأ الكتابة.",
@@ -268,8 +277,8 @@ pub(super) fn strings(locale: Locale) -> &'static JournalStrings {
             duplicated: "مكرر",
             remove_journal: "إزالة علامة المجلة",
             trash: "نقل إلى سلة المهملات",
-        },
-        Locale::Fa => &JournalStrings {
+        }),
+        Locale::Fa => compact_pool!(JournalStrings {
             today: "امروز",
             no_journal: "برای این روز هیچ یادداشت روزانه‌ای وجود ندارد",
             journal_description: "برای شروع نوشتن، یک یادداشت بسازید.",
@@ -282,8 +291,8 @@ pub(super) fn strings(locale: Locale) -> &'static JournalStrings {
             duplicated: "تکراری",
             remove_journal: "حذف علامت ژورنال",
             trash: "انتقال به سطل زباله",
-        },
-        Locale::Tr => &JournalStrings {
+        }),
+        Locale::Tr => compact_pool!(JournalStrings {
             today: "Bugün",
             no_journal: "Günlük Yok",
             journal_description: "Yazmaya başlamak için bir tane oluşturun.",
@@ -296,8 +305,8 @@ pub(super) fn strings(locale: Locale) -> &'static JournalStrings {
             duplicated: "Çoğaltıldı",
             remove_journal: "Günlük işaretini kaldır",
             trash: "Çöp kutusuna taşı",
-        },
-        Locale::Hi => &JournalStrings {
+        }),
+        Locale::Hi => compact_pool!(JournalStrings {
             today: "आज",
             no_journal: "इस दिन की कोई डायरी नहीं है",
             journal_description: "लिखना शुरू करने के लिए एक प्रविष्टि बनाएँ।",
@@ -310,8 +319,8 @@ pub(super) fn strings(locale: Locale) -> &'static JournalStrings {
             duplicated: "डुप्लिकेट",
             remove_journal: "डायरी का निशान हटाएँ",
             trash: "कूड़ेदान में भेजें",
-        },
-        Locale::Kk => &JournalStrings {
+        }),
+        Locale::Kk => compact_pool!(JournalStrings {
             today: "Бүгін",
             no_journal: "Журнал жоқ",
             journal_description: "Жаза бастау үшін жазба жасаңыз.",
@@ -324,8 +333,8 @@ pub(super) fn strings(locale: Locale) -> &'static JournalStrings {
             duplicated: "Көшірмесі жасалды",
             remove_journal: "Журнал белгісін жой",
             trash: "Себетке таста",
-        },
-        Locale::Ur => &JournalStrings {
+        }),
+        Locale::Ur => compact_pool!(JournalStrings {
             today: "آج",
             no_journal: "کوئی جرنل نہیں۔",
             journal_description: "لکھنا شروع کرنے کے لیے ایک اندراج بنائیں۔",
@@ -338,6 +347,23 @@ pub(super) fn strings(locale: Locale) -> &'static JournalStrings {
             duplicated: "نقل شدہ",
             remove_journal: "جریدے کے نشان کو ہٹا دیں۔",
             trash: "کوڑے دان میں منتقل کریں۔",
-        },
+        }),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::assert_pools;
+
+    #[test]
+    fn compact_pools_round_trip_in_every_locale() {
+        assert_pools(
+            JournalStrings::named_texts,
+            pool,
+            JournalStrings::decode,
+            strings,
+            &[],
+        );
     }
 }

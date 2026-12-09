@@ -1,8 +1,8 @@
 //! South and Central Asian static workbench translation tables.
 
-use super::WorkbenchStrings;
+use super::{WorkbenchStrings, compact_pool};
 
-pub(super) static HI: WorkbenchStrings = WorkbenchStrings {
+pub(super) const HI: &str = compact_pool!(WorkbenchStrings {
     search: "Search",
     all_docs: "सभी पेज",
     all_docs_header: "सभी पेज",
@@ -159,9 +159,9 @@ pub(super) static HI: WorkbenchStrings = WorkbenchStrings {
     create_folder_default: "नया फ़ोल्डर",
     add_tags: "टैग जोड़ें",
     add_collections: "संग्रह जोड़ें",
-};
+});
 
-pub(super) static KK: WorkbenchStrings = WorkbenchStrings {
+pub(super) const KK: &str = compact_pool!(WorkbenchStrings {
     search: "Жылдам ізде",
     all_docs: "Барлық құжаттар",
     all_docs_header: "Барлық құжаттар",
@@ -318,9 +318,9 @@ pub(super) static KK: WorkbenchStrings = WorkbenchStrings {
     create_folder_default: "Жаңа бума",
     add_tags: "Тегтерді қос",
     add_collections: "Топтамалар қос",
-};
+});
 
-pub(super) static UR: WorkbenchStrings = WorkbenchStrings {
+pub(super) const UR: &str = compact_pool!(WorkbenchStrings {
     search: "تلاش کریں۔",
     all_docs: "تمام دستاویزات",
     all_docs_header: "تمام دستاویزات",
@@ -477,4 +477,4 @@ pub(super) static UR: WorkbenchStrings = WorkbenchStrings {
     create_folder_default: "نیا فولڈر",
     add_tags: "ٹیگز شامل کریں۔",
     add_collections: "مجموعے شامل کریں۔",
-};
+});

@@ -1,6 +1,6 @@
 //! Static comments and notifications translation tables (English, CJK, Western & Eastern European).
 
-use super::comments_notifications::CommentsNotificationsStrings;
+use super::{comments_notifications::CommentsNotificationsStrings, compact_pool};
 
 pub(super) static EN: CommentsNotificationsStrings = CommentsNotificationsStrings {
     filter_all: "All",
@@ -41,7 +41,7 @@ pub(super) static EN: CommentsNotificationsStrings = CommentsNotificationsString
     kind_other: "Notification",
 };
 
-pub(super) static ZH_HANS: CommentsNotificationsStrings = CommentsNotificationsStrings {
+pub(super) const ZH_HANS: &str = compact_pool!(CommentsNotificationsStrings {
     filter_all: "全部",
     filter_open: "未解决",
     filter_resolved: "已解决",
@@ -78,9 +78,9 @@ pub(super) static ZH_HANS: CommentsNotificationsStrings = CommentsNotificationsS
     kind_review_declined: "邀请未通过",
     kind_review_request: "邀请待审核",
     kind_other: "通知",
-};
+});
 
-pub(super) static ZH_HANT: CommentsNotificationsStrings = CommentsNotificationsStrings {
+pub(super) const ZH_HANT: &str = compact_pool!(CommentsNotificationsStrings {
     filter_all: "全部",
     filter_open: "未解決",
     filter_resolved: "已解決",
@@ -117,9 +117,9 @@ pub(super) static ZH_HANT: CommentsNotificationsStrings = CommentsNotificationsS
     kind_review_declined: "邀請未通過",
     kind_review_request: "邀請待審核",
     kind_other: "通知",
-};
+});
 
-pub(super) static JA: CommentsNotificationsStrings = CommentsNotificationsStrings {
+pub(super) const JA: &str = compact_pool!(CommentsNotificationsStrings {
     filter_all: "すべて",
     filter_open: "未解決",
     filter_resolved: "解決済み",
@@ -156,9 +156,9 @@ pub(super) static JA: CommentsNotificationsStrings = CommentsNotificationsString
     kind_review_declined: "招待が却下されました",
     kind_review_request: "招待の確認が必要です",
     kind_other: "通知",
-};
+});
 
-pub(super) static KO: CommentsNotificationsStrings = CommentsNotificationsStrings {
+pub(super) const KO: &str = compact_pool!(CommentsNotificationsStrings {
     filter_all: "전체",
     filter_open: "열림",
     filter_resolved: "해결됨",
@@ -195,9 +195,9 @@ pub(super) static KO: CommentsNotificationsStrings = CommentsNotificationsString
     kind_review_declined: "초대 거부됨",
     kind_review_request: "초대 검토 필요",
     kind_other: "알림",
-};
+});
 
-pub(super) static DE: CommentsNotificationsStrings = CommentsNotificationsStrings {
+pub(super) const DE: &str = compact_pool!(CommentsNotificationsStrings {
     filter_all: "Alle",
     filter_open: "Offen",
     filter_resolved: "Gelöst",
@@ -234,9 +234,9 @@ pub(super) static DE: CommentsNotificationsStrings = CommentsNotificationsString
     kind_review_declined: "Einladung verweigert",
     kind_review_request: "Einladung muss geprüft werden",
     kind_other: "Benachrichtigung",
-};
+});
 
-pub(super) static FR: CommentsNotificationsStrings = CommentsNotificationsStrings {
+pub(super) const FR: &str = compact_pool!(CommentsNotificationsStrings {
     filter_all: "Tout",
     filter_open: "Ouverts",
     filter_resolved: "Résolus",
@@ -273,9 +273,9 @@ pub(super) static FR: CommentsNotificationsStrings = CommentsNotificationsString
     kind_review_declined: "Invitation déclinée",
     kind_review_request: "Invitation en attente de validation",
     kind_other: "Notification",
-};
+});
 
-pub(super) static ES: CommentsNotificationsStrings = CommentsNotificationsStrings {
+pub(super) const ES: &str = compact_pool!(CommentsNotificationsStrings {
     filter_all: "Todos",
     filter_open: "Abiertos",
     filter_resolved: "Resueltos",
@@ -312,9 +312,9 @@ pub(super) static ES: CommentsNotificationsStrings = CommentsNotificationsString
     kind_review_declined: "Invitación rechazada",
     kind_review_request: "La invitación requiere revisión",
     kind_other: "Notificación",
-};
+});
 
-pub(super) static PT_BR: CommentsNotificationsStrings = CommentsNotificationsStrings {
+pub(super) const PT_BR: &str = compact_pool!(CommentsNotificationsStrings {
     filter_all: "Todos",
     filter_open: "Abertos",
     filter_resolved: "Resolvidos",
@@ -351,9 +351,9 @@ pub(super) static PT_BR: CommentsNotificationsStrings = CommentsNotificationsStr
     kind_review_declined: "Convite recusado",
     kind_review_request: "Convite aguarda revisão",
     kind_other: "Notificação",
-};
+});
 
-pub(super) static RU: CommentsNotificationsStrings = CommentsNotificationsStrings {
+pub(super) const RU: &str = compact_pool!(CommentsNotificationsStrings {
     filter_all: "Все",
     filter_open: "Открытые",
     filter_resolved: "Решенные",
@@ -390,9 +390,9 @@ pub(super) static RU: CommentsNotificationsStrings = CommentsNotificationsString
     kind_review_declined: "Приглашение отклонено",
     kind_review_request: "Приглашение требует проверки",
     kind_other: "Уведомление",
-};
+});
 
-pub(super) static PL: CommentsNotificationsStrings = CommentsNotificationsStrings {
+pub(super) const PL: &str = compact_pool!(CommentsNotificationsStrings {
     filter_all: "Wszystko",
     filter_open: "Otwarte",
     filter_resolved: "Rozwiązane",
@@ -429,9 +429,9 @@ pub(super) static PL: CommentsNotificationsStrings = CommentsNotificationsString
     kind_review_declined: "Zaproszenie odrzucone",
     kind_review_request: "Zaproszenie wymaga sprawdzenia",
     kind_other: "Powiadomienie",
-};
+});
 
-pub(super) static UK: CommentsNotificationsStrings = CommentsNotificationsStrings {
+pub(super) const UK: &str = compact_pool!(CommentsNotificationsStrings {
     filter_all: "Усі",
     filter_open: "Відкриті",
     filter_resolved: "Вирішені",
@@ -468,4 +468,4 @@ pub(super) static UK: CommentsNotificationsStrings = CommentsNotificationsString
     kind_review_declined: "Запрошення відхилено",
     kind_review_request: "Запрошення потребує перевірки",
     kind_other: "Сповіщення",
-};
+});

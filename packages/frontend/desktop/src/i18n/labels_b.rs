@@ -1,8 +1,8 @@
 //! Static helper label tables generated from `packages/frontend/i18n/src/resources/*.json`.
 
-use super::labels::HelperLabels;
+use super::{compact_pool, labels::HelperLabels};
 
-pub(super) static IT: HelperLabels = HelperLabels {
+pub(super) const IT: &str = compact_pool!(HelperLabels {
     tag_singular: "Tag",
     done: "Fatto",
     trash_footer_hint: "Questo documento è stato spostato nel cestino, puoi riprenderlo o eliminarlo definitivamente.",
@@ -34,9 +34,9 @@ pub(super) static IT: HelperLabels = HelperLabels {
     cmd_color_light: "Cambia modalità colore su Chiaro",
     cmd_filter_tag: "Filtra documenti per tag",
     cmd_today_journal: "Apri il diario di oggi",
-};
+});
 
-pub(super) static CA: HelperLabels = HelperLabels {
+pub(super) const CA: &str = compact_pool!(HelperLabels {
     tag_singular: "Etiqueta",
     done: "Fet",
     trash_footer_hint: "Aquest document ha estat mogut a la paperera, pots restaurar-lo o suprimir-lo permanentment.",
@@ -68,9 +68,9 @@ pub(super) static CA: HelperLabels = HelperLabels {
     cmd_color_light: "Canvia el mode de color a Clar",
     cmd_filter_tag: "Filtra documents per etiqueta",
     cmd_today_journal: "Obre el diari d'avui",
-};
+});
 
-pub(super) static DA: HelperLabels = HelperLabels {
+pub(super) const DA: &str = compact_pool!(HelperLabels {
     tag_singular: "Tag",
     done: "Færdig",
     trash_footer_hint: "Dette dokument er flyttet til papirkurven. Du kan gendanne eller slette det permanent.",
@@ -102,9 +102,9 @@ pub(super) static DA: HelperLabels = HelperLabels {
     cmd_color_light: "Skift farvetilstand til Lys",
     cmd_filter_tag: "Filtrer dokumenter efter tag",
     cmd_today_journal: "Åbn dagens dagbog",
-};
+});
 
-pub(super) static NB_NO: HelperLabels = HelperLabels {
+pub(super) const NB_NO: &str = compact_pool!(HelperLabels {
     tag_singular: "Etikett",
     done: "Ferdig",
     trash_footer_hint: "Dette dokumentet er flyttet til papirkurven. Du kan gjenopprette eller slette det permanent.",
@@ -136,9 +136,9 @@ pub(super) static NB_NO: HelperLabels = HelperLabels {
     cmd_color_light: "Endre fargemodus til Lys",
     cmd_filter_tag: "Filtrer dokumenter etter etikett",
     cmd_today_journal: "Åpne dagens dagbok",
-};
+});
 
-pub(super) static SV_SE: HelperLabels = HelperLabels {
+pub(super) const SV_SE: &str = compact_pool!(HelperLabels {
     tag_singular: "Tagg",
     done: "Klar",
     trash_footer_hint: "Detta dokument har flyttats till papperskorgen, du kan antingen återställa eller permanent radera det.",
@@ -170,9 +170,9 @@ pub(super) static SV_SE: HelperLabels = HelperLabels {
     cmd_color_light: "Ändra färgläge till Ljus",
     cmd_filter_tag: "Filtrera dokument efter tagg",
     cmd_today_journal: "Öppna dagens dagbok",
-};
+});
 
-pub(super) static AR: HelperLabels = HelperLabels {
+pub(super) const AR: &str = compact_pool!(HelperLabels {
     tag_singular: "علامة",
     done: "تم",
     trash_footer_hint: "تم نقل هذا المستند إلى سلة المهملات، يمكنك إما استعادته أو حذفه نهائيًا.",
@@ -204,9 +204,9 @@ pub(super) static AR: HelperLabels = HelperLabels {
     cmd_color_light: "تغيير وضع الألوان إلى فاتح",
     cmd_filter_tag: "تصفية المستندات حسب العلامة",
     cmd_today_journal: "فتح مجلة اليوم",
-};
+});
 
-pub(super) static FA: HelperLabels = HelperLabels {
+pub(super) const FA: &str = compact_pool!(HelperLabels {
     tag_singular: "برچسب",
     done: "انجام شد",
     trash_footer_hint: "این مستند به سطل زباله منتقل شده است، شما می‌توانید آن را بازیابی یا به طور دائمی حذف کنید.",
@@ -238,9 +238,9 @@ pub(super) static FA: HelperLabels = HelperLabels {
     cmd_color_light: "تغییر حالت رنگ به روشن",
     cmd_filter_tag: "فیلتر اسناد بر اساس برچسب",
     cmd_today_journal: "باز کردن ژورنال امروز",
-};
+});
 
-pub(super) static TR: HelperLabels = HelperLabels {
+pub(super) const TR: &str = compact_pool!(HelperLabels {
     tag_singular: "Etiket",
     done: "Tamam",
     trash_footer_hint: "Bu doküman çöp kutusuna taşındı; onu geri yükleyebilir veya kalıcı olarak silebilirsiniz.",
@@ -272,9 +272,9 @@ pub(super) static TR: HelperLabels = HelperLabels {
     cmd_color_light: "Renk modunu Açık olarak değiştir",
     cmd_filter_tag: "Dokümanları etikete göre filtrele",
     cmd_today_journal: "Bugünün günlüğünü aç",
-};
+});
 
-pub(super) static HI: HelperLabels = HelperLabels {
+pub(super) const HI: &str = compact_pool!(HelperLabels {
     tag_singular: "टैग",
     done: "पूर्ण",
     trash_footer_hint: "यह दस्तावेज़ ट्रैश में ले जाया गया है। आप इसे पुनर्स्थापित कर सकते हैं या स्थायी रूप से हटा सकते हैं।",
@@ -306,9 +306,9 @@ pub(super) static HI: HelperLabels = HelperLabels {
     cmd_color_light: "रंग मोड को लाइट पर बदलें",
     cmd_filter_tag: "टैग के अनुसार दस्तावेज़ फ़िल्टर करें",
     cmd_today_journal: "आज का जर्नल खोलें",
-};
+});
 
-pub(super) static KK: HelperLabels = HelperLabels {
+pub(super) const KK: &str = compact_pool!(HelperLabels {
     tag_singular: "Тег",
     done: "Дайын",
     trash_footer_hint: "Бұл құжат себетке тасталды, оны қалпына келтіруге немесе біржола жоюға болады.",
@@ -340,9 +340,9 @@ pub(super) static KK: HelperLabels = HelperLabels {
     cmd_color_light: "Түс режимін Жарық күйге ауыстыру",
     cmd_filter_tag: "Құжаттарды тег бойынша сүзу",
     cmd_today_journal: "Бүгінгі журналды ашу",
-};
+});
 
-pub(super) static UR: HelperLabels = HelperLabels {
+pub(super) const UR: &str = compact_pool!(HelperLabels {
     tag_singular: "ٹیگ",
     done: "ہو گیا",
     trash_footer_hint: "اس دستاویز کو کوڑے دان میں ڈال دیا گیا ہے، آپ اسے بحال کر سکتے ہیں یا مستقل طور پر حذف کر سکتے ہیں۔",
@@ -374,4 +374,4 @@ pub(super) static UR: HelperLabels = HelperLabels {
     cmd_color_light: "رنگ موڈ کو روشن میں تبدیل کریں",
     cmd_filter_tag: "ٹیگ کے لحاظ سے دستاویزات فلٹر کریں",
     cmd_today_journal: "آج کا جرنل کھولیں",
-};
+});

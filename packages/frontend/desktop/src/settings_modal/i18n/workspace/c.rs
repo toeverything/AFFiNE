@@ -1,8 +1,8 @@
 //! Workspace page copy for sv-SE, ar, fa, tr, hi, kk, and ur.
 
-use super::WorkspaceStrings;
+use super::{WorkspaceStrings, compact_pool};
 
-pub(super) const SV_SE: WorkspaceStrings = WorkspaceStrings {
+pub(super) const SV_SE: &str = compact_pool!(WorkspaceStrings {
     add_property: "Lägg till egenskap",
     property_type: "Typ",
     added: "Tillagd",
@@ -74,9 +74,9 @@ pub(super) const SV_SE: WorkspaceStrings = WorkspaceStrings {
     unsynced_title: "Osynkroniserade lokala ändringar",
     waiting_for_sync: "Väntar på att {count} lokala ändringar ska synkroniseras...",
     unsynced_desc: "{count} lokala ändringar har inte synkroniserats ännu. Välj hur du vill fortsätta innan du lämnar.",
-};
+});
 
-pub(super) const AR: WorkspaceStrings = WorkspaceStrings {
+pub(super) const AR: &str = compact_pool!(WorkspaceStrings {
     add_property: "إضافة خاصية",
     property_type: "النوع",
     added: "مضافة",
@@ -148,9 +148,9 @@ pub(super) const AR: WorkspaceStrings = WorkspaceStrings {
     unsynced_title: "تعديلات محلية غير متزامنة",
     waiting_for_sync: "في انتظار مزامنة {count} من التغييرات المحلية...",
     unsynced_desc: "لم تتم مزامنة {count} من التغييرات المحلية بعد. اختر كيفية المتابعة قبل المغادرة.",
-};
+});
 
-pub(super) const FA: WorkspaceStrings = WorkspaceStrings {
+pub(super) const FA: &str = compact_pool!(WorkspaceStrings {
     add_property: "افزودن ویژگی",
     property_type: "نوع",
     added: "اضافه شده",
@@ -222,9 +222,9 @@ pub(super) const FA: WorkspaceStrings = WorkspaceStrings {
     unsynced_title: "ویرایش‌های محلی همگام‌نشده",
     waiting_for_sync: "در انتظار همگام‌سازی {count} تغییر محلی...",
     unsynced_desc: "{count} تغییر محلی هنوز همگام‌سازی نشده است. پیش از ترک، نحوه ادامه را انتخاب کنید.",
-};
+});
 
-pub(super) const TR: WorkspaceStrings = WorkspaceStrings {
+pub(super) const TR: &str = compact_pool!(WorkspaceStrings {
     add_property: "Özellik ekle",
     property_type: "Tür",
     added: "Eklendi",
@@ -296,9 +296,9 @@ pub(super) const TR: WorkspaceStrings = WorkspaceStrings {
     unsynced_title: "Senkronize edilmemiş yerel düzenlemeler",
     waiting_for_sync: "{count} yerel değişikliğin senkronize edilmesi bekleniyor...",
     unsynced_desc: "{count} yerel değişiklik henüz senkronize edilmedi. Ayrılmadan önce nasıl devam edeceğinizi seçin.",
-};
+});
 
-pub(super) const HI: WorkspaceStrings = WorkspaceStrings {
+pub(super) const HI: &str = compact_pool!(WorkspaceStrings {
     add_property: "प्रॉपर्टी जोड़ें",
     property_type: "प्रकार",
     added: "जोड़ा गया",
@@ -370,9 +370,9 @@ pub(super) const HI: WorkspaceStrings = WorkspaceStrings {
     unsynced_title: "बिना सिंक हुए लोकल संपादन",
     waiting_for_sync: "{count} लोकल बदलावों के सिंक होने की प्रतीक्षा...",
     unsynced_desc: "{count} लोकल बदलाव अभी तक सिंक नहीं हुए हैं। छोड़ने से पहले आगे बढ़ने का तरीका चुनें।",
-};
+});
 
-pub(super) const KK: WorkspaceStrings = WorkspaceStrings {
+pub(super) const KK: &str = compact_pool!(WorkspaceStrings {
     add_property: "Қасиет қос",
     property_type: "Түрі",
     added: "Қосылды",
@@ -444,9 +444,9 @@ pub(super) const KK: WorkspaceStrings = WorkspaceStrings {
     unsynced_title: "Синхрондалмаған жергілікті өзгерістер",
     waiting_for_sync: "{count} жергілікті өзгерістің синхрондалуы күтілуде...",
     unsynced_desc: "{count} жергілікті өзгеріс әлі синхрондалмаған. Шығар алдында қалай жалғастыруды таңда.",
-};
+});
 
-pub(super) const UR: WorkspaceStrings = WorkspaceStrings {
+pub(super) const UR: &str = compact_pool!(WorkspaceStrings {
     add_property: "پراپرٹی شامل کریں",
     property_type: "قسم",
     added: "شامل کیا گیا",
@@ -518,4 +518,4 @@ pub(super) const UR: WorkspaceStrings = WorkspaceStrings {
     unsynced_title: "غیر سنک شدہ مقامی ترامیم",
     waiting_for_sync: "{count} مقامی تبدیلیوں کے سنک ہونے کا انتظار...",
     unsynced_desc: "{count} مقامی تبدیلیاں ابھی سنک نہیں ہوئیں۔ چھوڑنے سے پہلے آگے بڑھنے کا طریقہ منتخب کریں۔",
-};
+});

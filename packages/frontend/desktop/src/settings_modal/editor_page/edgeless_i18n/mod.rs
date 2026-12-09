@@ -3,88 +3,90 @@
 mod cjk;
 mod european;
 
-use crate::i18n::Locale;
+use crate::i18n::{Locale, LocaleCache, compact_pool, compact_strings};
 
-#[derive(Clone, Copy)]
-pub(super) struct EdgelessStrings {
-    pub section_title: &'static str,
-    pub reset_all: &'static str,
-    pub reset: &'static str,
-    pub default_theme_title: &'static str,
-    pub default_theme_desc: &'static str,
-    pub default_theme_specified: &'static str,
-    pub default_theme_dark: &'static str,
-    pub default_theme_light: &'static str,
-    pub default_theme_auto: &'static str,
-    pub scroll_zoom_title: &'static str,
-    pub scroll_zoom_desc: &'static str,
+compact_strings! {
+    #[derive(Clone, Copy)]
+    pub(super) struct EdgelessStrings {
+        pub section_title: str,
+        pub reset_all: str,
+        pub reset: str,
+        pub default_theme_title: str,
+        pub default_theme_desc: str,
+        pub default_theme_specified: str,
+        pub default_theme_dark: str,
+        pub default_theme_light: str,
+        pub default_theme_auto: str,
+        pub scroll_zoom_title: str,
+        pub scroll_zoom_desc: str,
 
-    pub note_title: &'static str,
-    pub note_background: &'static str,
-    pub note_corners: &'static str,
-    pub note_shadow: &'static str,
-    pub note_border: &'static str,
-    pub note_border_thickness: &'static str,
-    pub border_solid: &'static str,
-    pub border_dash: &'static str,
-    pub border_none: &'static str,
-    pub corners: [&'static str; 5],
-    pub shadows: [&'static str; 6],
+        pub note_title: str,
+        pub note_background: str,
+        pub note_corners: str,
+        pub note_shadow: str,
+        pub note_border: str,
+        pub note_border_thickness: str,
+        pub border_solid: str,
+        pub border_dash: str,
+        pub border_none: str,
+        pub corners: [str; 5],
+        pub shadows: [str; 6],
 
-    pub text_title: &'static str,
-    pub text_color: &'static str,
-    pub text_font_family: &'static str,
-    pub text_font_style: &'static str,
-    pub text_font_weight: &'static str,
-    pub text_alignment: &'static str,
-    pub style_normal: &'static str,
-    pub style_italic: &'static str,
-    pub weights: [&'static str; 5],
-    pub align_left: &'static str,
-    pub align_center: &'static str,
-    pub align_right: &'static str,
+        pub text_title: str,
+        pub text_color: str,
+        pub text_font_family: str,
+        pub text_font_style: str,
+        pub text_font_weight: str,
+        pub text_alignment: str,
+        pub style_normal: str,
+        pub style_italic: str,
+        pub weights: [str; 5],
+        pub align_left: str,
+        pub align_center: str,
+        pub align_right: str,
 
-    pub frame_title: &'static str,
-    pub frame_background: &'static str,
+        pub frame_title: str,
+        pub frame_background: str,
 
-    pub pen_title: &'static str,
-    pub pen_color: &'static str,
-    pub pen_thickness: &'static str,
+        pub pen_title: str,
+        pub pen_color: str,
+        pub pen_thickness: str,
 
-    pub mindmap_title: &'static str,
-    pub mindmap_style: &'static str,
-    pub mindmap_styles: [&'static str; 4],
-    pub mindmap_layout: &'static str,
-    pub layout_left: &'static str,
-    pub layout_radial: &'static str,
-    pub layout_right: &'static str,
+        pub mindmap_title: str,
+        pub mindmap_style: str,
+        pub mindmap_styles: [str; 4],
+        pub mindmap_layout: str,
+        pub layout_left: str,
+        pub layout_radial: str,
+        pub layout_right: str,
 
-    pub shape_title: &'static str,
-    pub shape_names: [&'static str; 5],
-    pub shape_style: &'static str,
-    pub style_general: &'static str,
-    pub style_scribbled: &'static str,
-    pub shape_fill_color: &'static str,
-    pub shape_border_color: &'static str,
-    pub shape_border_style: &'static str,
-    pub shape_border_thickness: &'static str,
-    pub shape_text_color: &'static str,
-    pub shape_font_size: &'static str,
+        pub shape_title: str,
+        pub shape_names: [str; 5],
+        pub shape_style: str,
+        pub style_general: str,
+        pub style_scribbled: str,
+        pub shape_fill_color: str,
+        pub shape_border_color: str,
+        pub shape_border_style: str,
+        pub shape_border_thickness: str,
+        pub shape_text_color: str,
+        pub shape_font_size: str,
 
-    pub connector_title: &'static str,
-    pub connector_color: &'static str,
-    pub connector_shape: &'static str,
-    pub connector_elbowed: &'static str,
-    pub connector_curve: &'static str,
-    pub connector_straight: &'static str,
-    pub connector_start_endpoint: &'static str,
-    pub connector_end_endpoint: &'static str,
-    pub endpoints: [&'static str; 5],
-    pub connector_label: &'static str,
+        pub connector_title: str,
+        pub connector_color: str,
+        pub connector_shape: str,
+        pub connector_elbowed: str,
+        pub connector_curve: str,
+        pub connector_straight: str,
+        pub connector_start_endpoint: str,
+        pub connector_end_endpoint: str,
+        pub endpoints: [str; 5],
+        pub connector_label: str,
 
-    pub preview_sample_text: &'static str,
-    pub preview_note_title: &'static str,
-    pub preview_frame_label: &'static str,
+        pub preview_sample_text: str,
+        pub preview_note_title: str,
+        pub preview_frame_label: str,
+    }
 }
 
 pub(super) const EN: EdgelessStrings = EdgelessStrings {
@@ -175,15 +177,42 @@ pub(super) const EN: EdgelessStrings = EdgelessStrings {
 };
 
 pub(super) fn edgeless_strings_for(language_code: &str) -> &'static EdgelessStrings {
-    match Locale::parse(language_code) {
-        Locale::ZhHans => &cjk::ZH_HANS,
-        Locale::ZhHant => &cjk::ZH_HANT,
-        Locale::Ja => &cjk::JA,
-        Locale::Ko => &cjk::KO,
-        Locale::Fr => &european::FR,
-        Locale::De => &european::DE,
-        Locale::Es => &european::ES,
-        Locale::PtBr => &european::PT_BR,
-        _ => &EN,
+    static TABLES: LocaleCache<EdgelessStrings> = LocaleCache::new();
+    TABLES.get(
+        Locale::parse(language_code),
+        &EN,
+        edgeless_strings_pool,
+        EdgelessStrings::decode,
+    )
+}
+
+fn edgeless_strings_pool(locale: Locale) -> Option<&'static str> {
+    Some(match locale {
+        Locale::ZhHans => cjk::ZH_HANS,
+        Locale::ZhHant => cjk::ZH_HANT,
+        Locale::Ja => cjk::JA,
+        Locale::Ko => cjk::KO,
+        Locale::Fr => european::FR,
+        Locale::De => european::DE,
+        Locale::Es => european::ES,
+        Locale::PtBr => european::PT_BR,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{assert_pools, locale_code};
+
+    #[test]
+    fn compact_pools_round_trip_in_every_locale() {
+        assert_pools(
+            EdgelessStrings::named_texts,
+            edgeless_strings_pool,
+            EdgelessStrings::decode,
+            |locale| edgeless_strings_for(locale_code(locale)),
+            &[],
+        );
     }
 }

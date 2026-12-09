@@ -1,47 +1,61 @@
-use super::Locale;
+use super::{Locale, LocaleCache, compact_pool, compact_strings};
 
-pub(crate) struct ShellSurfaceStrings {
-    pub general_access: &'static str,
-    pub anyone_with_link: &'static str,
-    pub no_access: &'static str,
-    pub read_only: &'static str,
-    pub notion: &'static str,
-    pub import_failed: &'static str,
-    pub markdown_zip: &'static str,
-    pub storage_desc: &'static str,
-    pub peek_close: &'static str,
-    pub peek_expand: &'static str,
-    pub peek_new_tab: &'static str,
-    pub peek_split: &'static str,
-    pub peek_copy: &'static str,
-    pub peek_info: &'static str,
-    pub tag_error: &'static str,
-    pub sign_out_desc: &'static str,
-    pub outline_empty: &'static str,
+compact_strings! {
+    pub(crate) struct ShellSurfaceStrings {
+        pub import_failed: str,
+        pub general_access: str,
+        pub anyone_with_link: str,
+        pub no_access: str,
+        pub read_only: str,
+        pub notion: str,
+        pub markdown_zip: str,
+        pub storage_desc: str,
+        pub peek_close: str,
+        pub peek_expand: str,
+        pub peek_new_tab: str,
+        pub peek_split: str,
+        pub peek_copy: str,
+        pub peek_info: str,
+        pub tag_error: str,
+        pub sign_out_desc: str,
+        pub outline_empty: str,
+    }
 }
 
 pub(crate) fn shell_surfaces(language: &str) -> &'static ShellSurfaceStrings {
-    match Locale::parse(language) {
-        Locale::En => &ShellSurfaceStrings {
-            import_failed: "Import failed",
-            general_access: "General access",
-            anyone_with_link: "Anyone with the link",
-            no_access: "No access",
-            read_only: "Read only",
-            notion: "Notion (Experimental)",
-            markdown_zip: "Markdown with media files (.zip)",
-            storage_desc: "View storage for the current workspace.",
-            peek_close: "Close",
-            peek_expand: "Expand to full page",
-            peek_new_tab: "Open in new tab",
-            peek_split: "Open in split view",
-            peek_copy: "Copy link",
-            peek_info: "Open doc info",
-            tag_error: "Could not update tags.",
-            sign_out_desc: "Securely sign out of your account.",
-            outline_empty: "Use headings to create a table of contents.",
-        },
-        Locale::ZhHans => &ShellSurfaceStrings {
+    static TABLES: LocaleCache<ShellSurfaceStrings> = LocaleCache::new();
+    TABLES.get(
+        Locale::parse(language),
+        &EN,
+        pool,
+        ShellSurfaceStrings::decode,
+    )
+}
+
+static EN: ShellSurfaceStrings = ShellSurfaceStrings {
+    import_failed: "Import failed",
+    general_access: "General access",
+    anyone_with_link: "Anyone with the link",
+    no_access: "No access",
+    read_only: "Read only",
+    notion: "Notion (Experimental)",
+    markdown_zip: "Markdown with media files (.zip)",
+    storage_desc: "View storage for the current workspace.",
+    peek_close: "Close",
+    peek_expand: "Expand to full page",
+    peek_new_tab: "Open in new tab",
+    peek_split: "Open in split view",
+    peek_copy: "Copy link",
+    peek_info: "Open doc info",
+    tag_error: "Could not update tags.",
+    sign_out_desc: "Securely sign out of your account.",
+    outline_empty: "Use headings to create a table of contents.",
+};
+
+fn pool(locale: Locale) -> Option<&'static str> {
+    Some(match locale {
+        Locale::En => return None,
+        Locale::ZhHans => compact_pool!(ShellSurfaceStrings {
             import_failed: "导入失败",
             general_access: "通用控制",
             anyone_with_link: "任何人",
@@ -59,8 +73,8 @@ pub(crate) fn shell_surfaces(language: &str) -> &'static ShellSurfaceStrings {
             tag_error: "无法更新标签。",
             sign_out_desc: "安全登出账户",
             outline_empty: "使用标题创建目录。",
-        },
-        Locale::ZhHant => &ShellSurfaceStrings {
+        }),
+        Locale::ZhHant => compact_pool!(ShellSurfaceStrings {
             import_failed: "匯入失敗",
             general_access: "通用控制",
             anyone_with_link: "任何人",
@@ -78,8 +92,8 @@ pub(crate) fn shell_surfaces(language: &str) -> &'static ShellSurfaceStrings {
             tag_error: "無法更新標籤。",
             sign_out_desc: "安全登出您的帳號。",
             outline_empty: "使用標題建立目錄。",
-        },
-        Locale::Ja => &ShellSurfaceStrings {
+        }),
+        Locale::Ja => compact_pool!(ShellSurfaceStrings {
             import_failed: "インポート失敗",
             general_access: "一般アクセス",
             anyone_with_link: "リンクを持っている全員",
@@ -97,8 +111,8 @@ pub(crate) fn shell_surfaces(language: &str) -> &'static ShellSurfaceStrings {
             tag_error: "タグを更新できませんでした。",
             sign_out_desc: "アカウントから安全にサインアウトします。",
             outline_empty: "見出しを使って目次を作成します。",
-        },
-        Locale::Ko => &ShellSurfaceStrings {
+        }),
+        Locale::Ko => compact_pool!(ShellSurfaceStrings {
             import_failed: "가져오기 실패",
             general_access: "일반 액세스",
             anyone_with_link: "링크가 있는 모든 사람",
@@ -116,8 +130,8 @@ pub(crate) fn shell_surfaces(language: &str) -> &'static ShellSurfaceStrings {
             tag_error: "태그를 업데이트하지 못했습니다.",
             sign_out_desc: "계정에서 안전하게 로그아웃하세요.",
             outline_empty: "제목을 사용하여 목차를 만드세요.",
-        },
-        Locale::De => &ShellSurfaceStrings {
+        }),
+        Locale::De => compact_pool!(ShellSurfaceStrings {
             import_failed: "Importfehler",
             general_access: "Allgemeiner Zugriff",
             anyone_with_link: "Jeder mit dem Link",
@@ -135,8 +149,8 @@ pub(crate) fn shell_surfaces(language: &str) -> &'static ShellSurfaceStrings {
             tag_error: "Tags konnten nicht aktualisiert werden.",
             sign_out_desc: "Sicher von deinem Konto abmelden.",
             outline_empty: "Verwende Überschriften, um ein Inhaltsverzeichnis zu erstellen.",
-        },
-        Locale::Fr => &ShellSurfaceStrings {
+        }),
+        Locale::Fr => compact_pool!(ShellSurfaceStrings {
             import_failed: "Échec de l'importation",
             general_access: "Accès général",
             anyone_with_link: "N'importe qui avec le lien",
@@ -154,8 +168,8 @@ pub(crate) fn shell_surfaces(language: &str) -> &'static ShellSurfaceStrings {
             tag_error: "Impossible de mettre à jour les étiquettes.",
             sign_out_desc: "Déconnecté de manière sécurisée de votre compte",
             outline_empty: "Utilisez des titres pour créer une table des matières.",
-        },
-        Locale::Es => &ShellSurfaceStrings {
+        }),
+        Locale::Es => compact_pool!(ShellSurfaceStrings {
             import_failed: "Falla de importación",
             general_access: "Acceso general",
             anyone_with_link: "Cualquiera con el enlace",
@@ -173,8 +187,8 @@ pub(crate) fn shell_surfaces(language: &str) -> &'static ShellSurfaceStrings {
             tag_error: "No se pudieron actualizar las etiquetas.",
             sign_out_desc: "Cerrar sesión de su cuenta de forma segura.",
             outline_empty: "Usa encabezados para crear un índice.",
-        },
-        Locale::PtBr => &ShellSurfaceStrings {
+        }),
+        Locale::PtBr => compact_pool!(ShellSurfaceStrings {
             import_failed: "Falha na importação",
             general_access: "Acesso geral",
             anyone_with_link: "Qualquer pessoa com o link",
@@ -192,8 +206,8 @@ pub(crate) fn shell_surfaces(language: &str) -> &'static ShellSurfaceStrings {
             tag_error: "Não foi possível atualizar as etiquetas.",
             sign_out_desc: "Saia com segurança da sua conta.",
             outline_empty: "Use títulos para criar um sumário.",
-        },
-        Locale::Ru => &ShellSurfaceStrings {
+        }),
+        Locale::Ru => compact_pool!(ShellSurfaceStrings {
             import_failed: "Ошибка импорта",
             general_access: "Общий доступ",
             anyone_with_link: "Каждый, у кого есть ссылка",
@@ -211,8 +225,8 @@ pub(crate) fn shell_surfaces(language: &str) -> &'static ShellSurfaceStrings {
             tag_error: "Не удалось обновить теги.",
             sign_out_desc: "Безопасно выйти из своего аккаунта.",
             outline_empty: "Используйте заголовки для создания оглавления.",
-        },
-        Locale::Pl => &ShellSurfaceStrings {
+        }),
+        Locale::Pl => compact_pool!(ShellSurfaceStrings {
             import_failed: "Błąd importu",
             general_access: "Ogólny dostęp",
             anyone_with_link: "Każdy, kto ma link",
@@ -230,8 +244,8 @@ pub(crate) fn shell_surfaces(language: &str) -> &'static ShellSurfaceStrings {
             tag_error: "Nie udało się zaktualizować tagów.",
             sign_out_desc: "Bezpiecznie wyloguj się ze swojego konta.",
             outline_empty: "Użyj nagłówków, aby utworzyć spis treści.",
-        },
-        Locale::Uk => &ShellSurfaceStrings {
+        }),
+        Locale::Uk => compact_pool!(ShellSurfaceStrings {
             import_failed: "Помилка імпорту",
             general_access: "Загальний доступ",
             anyone_with_link: "Будь-хто з посиланням",
@@ -249,8 +263,8 @@ pub(crate) fn shell_surfaces(language: &str) -> &'static ShellSurfaceStrings {
             tag_error: "Не вдалося оновити теги.",
             sign_out_desc: "Безпечно вийдіть з вашого облікового запису.",
             outline_empty: "Використовуйте заголовки для створення змісту.",
-        },
-        Locale::It => &ShellSurfaceStrings {
+        }),
+        Locale::It => compact_pool!(ShellSurfaceStrings {
             import_failed: "Importazione fallita",
             general_access: "Accesso generale",
             anyone_with_link: "Chiunque abbia il link",
@@ -268,8 +282,8 @@ pub(crate) fn shell_surfaces(language: &str) -> &'static ShellSurfaceStrings {
             tag_error: "Impossibile aggiornare le etichette.",
             sign_out_desc: "Esci dal tuo account in sicurezza.",
             outline_empty: "Usa le intestazioni per creare un indice.",
-        },
-        Locale::Ca => &ShellSurfaceStrings {
+        }),
+        Locale::Ca => compact_pool!(ShellSurfaceStrings {
             import_failed: "Ha fallat la importació",
             general_access: "Accés general",
             anyone_with_link: "Qualsevol amb l'enllaç",
@@ -287,8 +301,8 @@ pub(crate) fn shell_surfaces(language: &str) -> &'static ShellSurfaceStrings {
             tag_error: "No s’han pogut actualitzar les etiquetes.",
             sign_out_desc: "Tanca sessió del teu compte de forma segura.",
             outline_empty: "Fes servir encapçalaments per crear un índex.",
-        },
-        Locale::Da => &ShellSurfaceStrings {
+        }),
+        Locale::Da => compact_pool!(ShellSurfaceStrings {
             import_failed: "Import mislykkedes",
             general_access: "Generel adgang",
             anyone_with_link: "Alle med linket",
@@ -306,8 +320,8 @@ pub(crate) fn shell_surfaces(language: &str) -> &'static ShellSurfaceStrings {
             tag_error: "Kunne ikke opdatere tags.",
             sign_out_desc: "Log sikkert ud af din konto.",
             outline_empty: "Brug overskrifter til at oprette en indholdsfortegnelse.",
-        },
-        Locale::NbNo => &ShellSurfaceStrings {
+        }),
+        Locale::NbNo => compact_pool!(ShellSurfaceStrings {
             import_failed: "Import mislyktes",
             general_access: "Generell tilgang",
             anyone_with_link: "Alle med koblingen",
@@ -325,8 +339,8 @@ pub(crate) fn shell_surfaces(language: &str) -> &'static ShellSurfaceStrings {
             tag_error: "Kunne ikke oppdatere etikettene.",
             sign_out_desc: "Logg trygt ut av kontoen din.",
             outline_empty: "Bruk overskrifter til å lage en innholdsfortegnelse.",
-        },
-        Locale::SvSe => &ShellSurfaceStrings {
+        }),
+        Locale::SvSe => compact_pool!(ShellSurfaceStrings {
             import_failed: "Importfel",
             general_access: concat!("All", "män åtkomst"),
             anyone_with_link: "Alla med länken",
@@ -344,8 +358,8 @@ pub(crate) fn shell_surfaces(language: &str) -> &'static ShellSurfaceStrings {
             tag_error: "Det gick inte att uppdatera taggarna.",
             sign_out_desc: "Logga säkert ut från ditt konto.",
             outline_empty: "Använd rubriker för att skapa en innehållsförteckning.",
-        },
-        Locale::Ar => &ShellSurfaceStrings {
+        }),
+        Locale::Ar => compact_pool!(ShellSurfaceStrings {
             import_failed: "فشل الاستيراد",
             general_access: "الوصول العام",
             anyone_with_link: "أي شخص لديه الرابط",
@@ -363,8 +377,8 @@ pub(crate) fn shell_surfaces(language: &str) -> &'static ShellSurfaceStrings {
             tag_error: "تعذّر تحديث الوسوم.",
             sign_out_desc: "تسجيل الخروج من حسابك بأمان.",
             outline_empty: "استخدم العناوين لإنشاء جدول محتويات.",
-        },
-        Locale::Fa => &ShellSurfaceStrings {
+        }),
+        Locale::Fa => compact_pool!(ShellSurfaceStrings {
             import_failed: "شکست در وارد کردن",
             general_access: "دسترسی عمومی",
             anyone_with_link: "هر کسی با لینک",
@@ -382,8 +396,8 @@ pub(crate) fn shell_surfaces(language: &str) -> &'static ShellSurfaceStrings {
             tag_error: "به‌روزرسانی برچسب‌ها ممکن نبود.",
             sign_out_desc: "با امنیت از حساب خود خارج شوید.",
             outline_empty: "برای ساخت فهرست مطالب از عنوان‌ها استفاده کنید.",
-        },
-        Locale::Tr => &ShellSurfaceStrings {
+        }),
+        Locale::Tr => compact_pool!(ShellSurfaceStrings {
             import_failed: "İçe aktarma hatası",
             general_access: "Genel erişim",
             anyone_with_link: "Bağlantıya sahip olan herkes",
@@ -401,8 +415,8 @@ pub(crate) fn shell_surfaces(language: &str) -> &'static ShellSurfaceStrings {
             tag_error: "Etiketler güncellenemedi.",
             sign_out_desc: "Hesabınızdan güvenli bir şekilde çıkış yapın.",
             outline_empty: "İçindekiler tablosu oluşturmak için başlıkları kullanın.",
-        },
-        Locale::Hi => &ShellSurfaceStrings {
+        }),
+        Locale::Hi => compact_pool!(ShellSurfaceStrings {
             import_failed: "आयात विफल रहा",
             general_access: "सामान्य पहुँच",
             anyone_with_link: "लिंक वाला कोई भी व्यक्ति",
@@ -420,8 +434,8 @@ pub(crate) fn shell_surfaces(language: &str) -> &'static ShellSurfaceStrings {
             tag_error: "टैग अपडेट नहीं हो सके।",
             sign_out_desc: "अपने खाते से सुरक्षित रूप से साइन आउट करें।",
             outline_empty: "विषय-सूची बनाने के लिए शीर्षकों का उपयोग करें।",
-        },
-        Locale::Kk => &ShellSurfaceStrings {
+        }),
+        Locale::Kk => compact_pool!(ShellSurfaceStrings {
             import_failed: "Импорттау қатесі",
             general_access: "Жалпы қолжетімділік",
             anyone_with_link: "Сілтемесі бар кез келген адам",
@@ -439,8 +453,8 @@ pub(crate) fn shell_surfaces(language: &str) -> &'static ShellSurfaceStrings {
             tag_error: "Тегтер жаңартылмады.",
             sign_out_desc: "Аккаунтыңнан қауіпсіз түрде шық.",
             outline_empty: "Мазмұнды жасау үшін тақырыптарды пайдаланыңыз.",
-        },
-        Locale::Ur => &ShellSurfaceStrings {
+        }),
+        Locale::Ur => compact_pool!(ShellSurfaceStrings {
             import_failed: "درآمد میں ناکامی۔",
             general_access: "عام رسائی",
             anyone_with_link: "کوئی بھی جس کے پاس لنک ہے۔",
@@ -458,8 +472,8 @@ pub(crate) fn shell_surfaces(language: &str) -> &'static ShellSurfaceStrings {
             tag_error: "ٹیگز اپ ڈیٹ نہیں ہو سکے۔",
             sign_out_desc: "اپنے اکاؤنٹ سے محفوظ طریقے سے سائن آؤٹ کریں۔",
             outline_empty: "فہرستِ مضامین بنانے کے لیے سرخیاں استعمال کریں۔",
-        },
-    }
+        }),
+    })
 }
 
 pub(crate) fn property_weekdays(locale: Locale) -> [&'static str; 7] {
@@ -487,5 +501,22 @@ pub(crate) fn property_weekdays(locale: Locale) -> [&'static str; 7] {
         Locale::Hi => ["रवि", "सोम", "मंगल", "बुध", "गुरु", "शुक्र", "शनि"],
         Locale::Kk => ["Жс", "Дс", "Сс", "Ср", "Бс", "Жм", "Сн"],
         Locale::Ur => ["اتوار", "پیر", "منگل", "بدھ", "جمعرات", "جمعہ", "ہفتہ"],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{assert_pools, locale_code};
+
+    #[test]
+    fn compact_pools_round_trip_in_every_locale() {
+        assert_pools(
+            ShellSurfaceStrings::named_texts,
+            pool,
+            ShellSurfaceStrings::decode,
+            |locale| shell_surfaces(locale_code(locale)),
+            &[],
+        );
     }
 }

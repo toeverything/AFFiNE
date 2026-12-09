@@ -1,8 +1,8 @@
 //! Eastern and Southern European static workbench translation tables.
 
-use super::WorkbenchStrings;
+use super::{WorkbenchStrings, compact_pool};
 
-pub(super) static RU: WorkbenchStrings = WorkbenchStrings {
+pub(super) const RU: &str = compact_pool!(WorkbenchStrings {
     search: "Быстрый поиск",
     all_docs: "Все документы",
     all_docs_header: "Все документы",
@@ -159,9 +159,9 @@ pub(super) static RU: WorkbenchStrings = WorkbenchStrings {
     create_folder_default: "Новая папка",
     add_tags: "Добавить теги",
     add_collections: "Добавить коллекции",
-};
+});
 
-pub(super) static PL: WorkbenchStrings = WorkbenchStrings {
+pub(super) const PL: &str = compact_pool!(WorkbenchStrings {
     search: "Wyszukaj",
     all_docs: "Wszystkie dokumenty",
     all_docs_header: "Wszystkie dokumenty",
@@ -318,9 +318,9 @@ pub(super) static PL: WorkbenchStrings = WorkbenchStrings {
     create_folder_default: "Nowy folder",
     add_tags: "Dodaj tagi",
     add_collections: "Dodaj kolekcje",
-};
+});
 
-pub(super) static UK: WorkbenchStrings = WorkbenchStrings {
+pub(super) const UK: &str = compact_pool!(WorkbenchStrings {
     search: "Пошук",
     all_docs: "Усі документи",
     all_docs_header: "Всі документи",
@@ -477,9 +477,9 @@ pub(super) static UK: WorkbenchStrings = WorkbenchStrings {
     create_folder_default: "Нова папка",
     add_tags: "Додати теги",
     add_collections: "Додати колекції",
-};
+});
 
-pub(super) static IT: WorkbenchStrings = WorkbenchStrings {
+pub(super) const IT: &str = compact_pool!(WorkbenchStrings {
     search: "Cerca",
     all_docs: "Tutti i documenti",
     all_docs_header: "Tutti i documenti",
@@ -636,7 +636,7 @@ pub(super) static IT: WorkbenchStrings = WorkbenchStrings {
     create_folder_default: "Nuova cartella",
     add_tags: "Aggiungi etichette",
     add_collections: "Aggiungi collezioni",
-};
+});
 
 #[cfg(test)]
 mod tests {

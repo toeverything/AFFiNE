@@ -1,6 +1,6 @@
 //! Static collaboration surfaces translation tables (English, CJK, Western & Eastern European).
 
-use super::collab_surfaces::CollabSurfacesStrings;
+use super::{collab_surfaces::CollabSurfacesStrings, compact_pool};
 
 pub(super) static EN: CollabSurfacesStrings = CollabSurfacesStrings {
     close: "Close",
@@ -45,7 +45,7 @@ pub(super) static EN: CollabSurfacesStrings = CollabSurfacesStrings {
     frames_empty: "Add frames to organize and present your Edgeless",
 };
 
-pub(super) static ZH_HANS: CollabSurfacesStrings = CollabSurfacesStrings {
+pub(super) const ZH_HANS: &str = compact_pool!(CollabSurfacesStrings {
     close: "关闭",
     back: "返回",
     loading: "加载中...",
@@ -86,9 +86,9 @@ pub(super) static ZH_HANS: CollabSurfacesStrings = CollabSurfacesStrings {
     all_frames: "所有画框",
     presentation: "演示",
     frames_empty: "添加画框以整理和演示无界画布",
-};
+});
 
-pub(super) static ZH_HANT: CollabSurfacesStrings = CollabSurfacesStrings {
+pub(super) const ZH_HANT: &str = compact_pool!(CollabSurfacesStrings {
     close: "關閉",
     back: "返回",
     loading: "載入中⋯⋯",
@@ -129,9 +129,9 @@ pub(super) static ZH_HANT: CollabSurfacesStrings = CollabSurfacesStrings {
     all_frames: "所有畫框",
     presentation: "簡報",
     frames_empty: "新增畫框以整理和簡報無界畫布",
-};
+});
 
-pub(super) static JA: CollabSurfacesStrings = CollabSurfacesStrings {
+pub(super) const JA: &str = compact_pool!(CollabSurfacesStrings {
     close: "閉じる",
     back: "戻る",
     loading: "読み込み中...",
@@ -172,9 +172,9 @@ pub(super) static JA: CollabSurfacesStrings = CollabSurfacesStrings {
     all_frames: "すべてのフレーム",
     presentation: "プレゼンテーション",
     frames_empty: "フレームを追加してエッジレスを整理・発表しましょう",
-};
+});
 
-pub(super) static KO: CollabSurfacesStrings = CollabSurfacesStrings {
+pub(super) const KO: &str = compact_pool!(CollabSurfacesStrings {
     close: "닫기",
     back: "뒤로",
     loading: "로딩 중...",
@@ -215,9 +215,9 @@ pub(super) static KO: CollabSurfacesStrings = CollabSurfacesStrings {
     all_frames: "모든 프레임",
     presentation: "프레젠테이션",
     frames_empty: "프레임을 추가해 엣지리스를 정리하고 발표하세요",
-};
+});
 
-pub(super) static DE: CollabSurfacesStrings = CollabSurfacesStrings {
+pub(super) const DE: &str = compact_pool!(CollabSurfacesStrings {
     close: "Schließen",
     back: "Zurück",
     loading: "Lade...",
@@ -258,9 +258,9 @@ pub(super) static DE: CollabSurfacesStrings = CollabSurfacesStrings {
     all_frames: "Alle Frames",
     presentation: "Präsentation",
     frames_empty: "Füge Frames hinzu, um dein Edgeless zu ordnen und zu präsentieren",
-};
+});
 
-pub(super) static FR: CollabSurfacesStrings = CollabSurfacesStrings {
+pub(super) const FR: &str = compact_pool!(CollabSurfacesStrings {
     close: "Fermer",
     back: "Retour",
     loading: "Chargement...",
@@ -301,9 +301,9 @@ pub(super) static FR: CollabSurfacesStrings = CollabSurfacesStrings {
     all_frames: "Tous les cadres",
     presentation: "Présentation",
     frames_empty: "Ajoutez des cadres pour organiser et présenter votre mode sans bord",
-};
+});
 
-pub(super) static ES: CollabSurfacesStrings = CollabSurfacesStrings {
+pub(super) const ES: &str = compact_pool!(CollabSurfacesStrings {
     close: "Cerrar",
     back: "Atrás",
     loading: "Cargando...",
@@ -344,9 +344,9 @@ pub(super) static ES: CollabSurfacesStrings = CollabSurfacesStrings {
     all_frames: "Todos los marcos",
     presentation: "Presentación",
     frames_empty: "Añade marcos para organizar y presentar tu lienzo Edgeless",
-};
+});
 
-pub(super) static PT_BR: CollabSurfacesStrings = CollabSurfacesStrings {
+pub(super) const PT_BR: &str = compact_pool!(CollabSurfacesStrings {
     close: "Fechar",
     back: "Voltar",
     loading: "Carregando...",
@@ -387,9 +387,9 @@ pub(super) static PT_BR: CollabSurfacesStrings = CollabSurfacesStrings {
     all_frames: "Todos os quadros",
     presentation: "Apresentação",
     frames_empty: "Adicione quadros para organizar e apresentar seu modo Sem Bordas",
-};
+});
 
-pub(super) static RU: CollabSurfacesStrings = CollabSurfacesStrings {
+pub(super) const RU: &str = compact_pool!(CollabSurfacesStrings {
     close: "Закрыть",
     back: "Назад",
     loading: "Загрузка...",
@@ -430,9 +430,9 @@ pub(super) static RU: CollabSurfacesStrings = CollabSurfacesStrings {
     all_frames: "Все кадры",
     presentation: "Презентация",
     frames_empty: "Добавьте кадры, чтобы упорядочить и показать холст",
-};
+});
 
-pub(super) static PL: CollabSurfacesStrings = CollabSurfacesStrings {
+pub(super) const PL: &str = compact_pool!(CollabSurfacesStrings {
     close: "Zamknij",
     back: "Powrót",
     loading: "Ładowanie...",
@@ -473,9 +473,9 @@ pub(super) static PL: CollabSurfacesStrings = CollabSurfacesStrings {
     all_frames: "Wszystkie ramki",
     presentation: "Prezentacja",
     frames_empty: "Dodaj ramki, aby uporządkować i zaprezentować tablicę Edgeless",
-};
+});
 
-pub(super) static UK: CollabSurfacesStrings = CollabSurfacesStrings {
+pub(super) const UK: &str = compact_pool!(CollabSurfacesStrings {
     close: "Закрити",
     back: "Назад",
     loading: "Завантаження...",
@@ -516,4 +516,4 @@ pub(super) static UK: CollabSurfacesStrings = CollabSurfacesStrings {
     all_frames: "Усі фрейми",
     presentation: "Презентація",
     frames_empty: "Додайте фрейми, щоб упорядкувати та презентувати Edgeless",
-};
+});

@@ -1,6 +1,6 @@
-use super::StorageStrings;
+use super::{StorageStrings, compact_pool};
 
-pub(crate) const FR: StorageStrings = StorageStrings {
+pub(crate) const FR: &str = compact_pool!(StorageStrings {
     backup_title: "Sauvegarde SQLite en lecture seule",
     backup_detail: "Cet espace de travail s’ouvre depuis un fichier de sauvegarde. Les modifications n’y sont pas enregistrées.",
     server_title: "{name} est configuré pour la synchronisation serveur",
@@ -52,9 +52,9 @@ pub(crate) const FR: StorageStrings = StorageStrings {
     docs_loading: "{n} documents sont encore en cours de chargement. Attendez la fin du chargement, puis réessayez.",
     docs_missing: "{n} documents n’ont pas fini de se charger. Ouvrez-les, puis réessayez.",
     cloud_unavailable: "Cet appareil ne peut pas confirmer que sa copie de chaque document d’un espace de travail cloud est à jour. Il ne liste ni ne supprime donc les blobs non utilisés de cet espace de travail.",
-};
+});
 
-pub(crate) const DE: StorageStrings = StorageStrings {
+pub(crate) const DE: &str = compact_pool!(StorageStrings {
     backup_title: "Schreibgeschützte SQLite-Sicherung",
     backup_detail: "Dieser Workspace wird aus einer Sicherungsdatei geöffnet. Änderungen werden nicht in ihr gespeichert.",
     server_title: "{name} ist für die Server-Synchronisierung eingerichtet",
@@ -106,9 +106,9 @@ pub(crate) const DE: StorageStrings = StorageStrings {
     docs_loading: "{n} Dokumente werden noch geladen. Warte, bis sie geladen sind, und versuche es dann erneut.",
     docs_missing: "{n} Dokumente sind noch nicht fertig geladen. Öffne sie und versuche es dann erneut.",
     cloud_unavailable: "Dieses Gerät kann nicht bestätigen, dass seine Kopie jedes Dokuments eines Cloud-Workspace aktuell ist. Darum listet und löscht es die ungenutzten Blobs dieses Workspace nicht.",
-};
+});
 
-pub(crate) const ES: StorageStrings = StorageStrings {
+pub(crate) const ES: &str = compact_pool!(StorageStrings {
     backup_title: "Copia de seguridad SQLite de solo lectura",
     backup_detail: "Este espacio de trabajo se abre desde un archivo de copia de seguridad. Los cambios no se guardan en él.",
     server_title: "{name} está configurado para sincronizar con un servidor",
@@ -160,9 +160,9 @@ pub(crate) const ES: StorageStrings = StorageStrings {
     docs_loading: "{n} documentos todavía se están cargando. Espera a que terminen e inténtalo de nuevo.",
     docs_missing: "{n} documentos no han terminado de cargarse. Ábrelos e inténtalo de nuevo.",
     cloud_unavailable: "Este dispositivo no puede confirmar que su copia de cada documento de un espacio de trabajo en la nube esté actualizada, así que no lista ni elimina los blobs sin usar de este espacio de trabajo.",
-};
+});
 
-pub(crate) const PT_BR: StorageStrings = StorageStrings {
+pub(crate) const PT_BR: &str = compact_pool!(StorageStrings {
     backup_title: "Backup SQLite somente leitura",
     backup_detail: "Este espaço de trabalho abre a partir de um arquivo de backup. As alterações não são salvas nele.",
     server_title: "{name} está configurado para sincronizar com um servidor",
@@ -214,4 +214,4 @@ pub(crate) const PT_BR: StorageStrings = StorageStrings {
     docs_loading: "{n} documentos ainda estão carregando. Aguarde o carregamento e tente novamente.",
     docs_missing: "{n} documentos ainda não terminaram de carregar. Abra-os e tente novamente.",
     cloud_unavailable: "Este dispositivo não consegue confirmar que sua cópia de cada documento de um espaço de trabalho na nuvem está atualizada, por isso não lista nem exclui os blobs não usados deste espaço de trabalho.",
-};
+});

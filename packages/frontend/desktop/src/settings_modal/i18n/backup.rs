@@ -5,7 +5,7 @@
 
 use blocksuite_editor::block_flow::civil_from_days;
 
-use crate::i18n::Locale;
+use crate::i18n::{Locale, LocaleCache, compact_pool, compact_strings};
 
 const DAY_MS: i64 = 86_400_000;
 
@@ -43,33 +43,35 @@ fn looks_like_host_path(text: &str) -> bool {
         || text.split_whitespace().any(is_path_token)
 }
 
-/// Localized strings for the archived workspaces backup page in one display language.
-#[derive(Clone, Copy)]
-pub(crate) struct BackupStrings {
-    pub nav_backup: &'static str,
-    pub title: &'static str,
-    pub subtitle: &'static str,
-    pub section_title: &'static str,
-    pub empty: &'static str,
-    pub restoring: &'static str,
-    pub delete: &'static str,
-    pub deleting: &'static str,
-    pub deleted_on: &'static str,
-    pub loading: &'static str,
-    pub retry: &'static str,
-    pub previous: &'static str,
-    pub next: &'static str,
-    pub page_range: &'static str,
-    pub delete_title: &'static str,
-    pub delete_warning: &'static str,
-    pub confirm: &'static str,
-    pub list_failed: &'static str,
-    pub restore_failed: &'static str,
-    pub delete_failed: &'static str,
-    pub archive_failed: &'static str,
-    pub restored_notice: &'static str,
-    pub deleted_notice: &'static str,
-    pub untitled: &'static str,
+compact_strings! {
+    /// Localized strings for the archived workspaces backup page in one display language.
+    #[derive(Clone, Copy)]
+    pub(crate) struct BackupStrings {
+        pub nav_backup: str,
+        pub title: str,
+        pub subtitle: str,
+        pub section_title: str,
+        pub empty: str,
+        pub restoring: str,
+        pub delete: str,
+        pub deleting: str,
+        pub deleted_on: str,
+        pub loading: str,
+        pub retry: str,
+        pub previous: str,
+        pub next: str,
+        pub page_range: str,
+        pub delete_title: str,
+        pub delete_warning: str,
+        pub confirm: str,
+        pub list_failed: str,
+        pub restore_failed: str,
+        pub delete_failed: str,
+        pub archive_failed: str,
+        pub restored_notice: str,
+        pub deleted_notice: str,
+        pub untitled: str,
+    }
 }
 
 pub(crate) const EN: BackupStrings = BackupStrings {
@@ -99,7 +101,7 @@ pub(crate) const EN: BackupStrings = BackupStrings {
     untitled: "Untitled Workspace",
 };
 
-const ZH_HANS: BackupStrings = BackupStrings {
+const ZH_HANS: &str = compact_pool!(BackupStrings {
     nav_backup: "备份",
     title: "归档工作区",
     subtitle: "管理已归档的本地工作区文件，可恢复到工作区列表或永久删除。",
@@ -124,9 +126,9 @@ const ZH_HANS: BackupStrings = BackupStrings {
     restored_notice: "已将“{name}”恢复到本地工作区。",
     deleted_notice: "已永久删除“{name}”。",
     untitled: "无标题工作区",
-};
+});
 
-const ZH_HANT: BackupStrings = BackupStrings {
+const ZH_HANT: &str = compact_pool!(BackupStrings {
     nav_backup: "備份",
     title: "歸檔工作區",
     subtitle: "管理已歸檔的本機工作區檔案，可還原至工作區列表或永久刪除。",
@@ -151,9 +153,9 @@ const ZH_HANT: BackupStrings = BackupStrings {
     restored_notice: "已將「{name}」還原至本機工作區。",
     deleted_notice: "已永久刪除「{name}」。",
     untitled: "無標題工作區",
-};
+});
 
-const JA: BackupStrings = BackupStrings {
+const JA: &str = compact_pool!(BackupStrings {
     nav_backup: "バックアップ",
     title: "アーカイブされたワークスペース",
     subtitle: "アーカイブされたローカルワークスペースファイルを管理します。復元または完全削除できます。",
@@ -178,9 +180,9 @@ const JA: BackupStrings = BackupStrings {
     restored_notice: "「{name}」をローカルワークスペースに復元しました。",
     deleted_notice: "「{name}」を完全に削除しました。",
     untitled: "無題のワークスペース",
-};
+});
 
-const KO: BackupStrings = BackupStrings {
+const KO: &str = compact_pool!(BackupStrings {
     nav_backup: "백업",
     title: "보관된 워크스페이스",
     subtitle: "보관된 로컬 워크스페이스 파일을 관리합니다. 복원하거나 영구 삭제할 수 있습니다.",
@@ -205,9 +207,9 @@ const KO: BackupStrings = BackupStrings {
     restored_notice: "“{name}”을(를) 로컬 워크스페이스로 복원했습니다.",
     deleted_notice: "“{name}”을(를) 영구 삭제했습니다.",
     untitled: "제목 없는 워크스페이스",
-};
+});
 
-const FR: BackupStrings = BackupStrings {
+const FR: &str = compact_pool!(BackupStrings {
     nav_backup: "Sauvegarde",
     title: "Espaces de travail archivés",
     subtitle: "Gérez les fichiers d’espaces de travail locaux archivés. Restaurez-les ou supprimez-les définitivement.",
@@ -232,9 +234,9 @@ const FR: BackupStrings = BackupStrings {
     restored_notice: "« {name} » restauré dans vos espaces locaux.",
     deleted_notice: "« {name} » supprimé définitivement.",
     untitled: "Espace sans titre",
-};
+});
 
-const DE: BackupStrings = BackupStrings {
+const DE: &str = compact_pool!(BackupStrings {
     nav_backup: "Sicherung",
     title: "Archivierte Workspaces",
     subtitle: "Verwalte archivierte lokale Workspace-Dateien. Stelle einen Workspace wieder her oder lösche ihn dauerhaft.",
@@ -259,9 +261,9 @@ const DE: BackupStrings = BackupStrings {
     restored_notice: "„{name}“ in lokale Workspaces wiederhergestellt.",
     deleted_notice: "„{name}“ dauerhaft gelöscht.",
     untitled: "Unbenannter Workspace",
-};
+});
 
-const ES: BackupStrings = BackupStrings {
+const ES: &str = compact_pool!(BackupStrings {
     nav_backup: "Copia de seguridad",
     title: "Espacios de trabajo archivados",
     subtitle: "Gestiona archivos locales de espacios de trabajo archivados. Restáuralos o elimínalos permanentemente.",
@@ -286,9 +288,9 @@ const ES: BackupStrings = BackupStrings {
     restored_notice: "Se restauró «{name}» a tus espacios locales.",
     deleted_notice: "Se eliminó permanentemente «{name}».",
     untitled: "Espacio sin título",
-};
+});
 
-const PT_BR: BackupStrings = BackupStrings {
+const PT_BR: &str = compact_pool!(BackupStrings {
     nav_backup: "Backup",
     title: "Espaços de trabalho arquivados",
     subtitle: "Gerencie arquivos locais de espaços de trabalho arquivados. Restaure ou exclua permanentemente.",
@@ -313,21 +315,31 @@ const PT_BR: BackupStrings = BackupStrings {
     restored_notice: "“{name}” restaurado para seus espaços locais.",
     deleted_notice: "“{name}” excluído permanentemente.",
     untitled: "Espaço sem título",
-};
+});
 
 /// Return the backup copy table for `language_code`, falling back to English.
 pub(crate) fn backup_strings(language_code: &str) -> &'static BackupStrings {
-    match Locale::parse(language_code) {
-        Locale::ZhHans => &ZH_HANS,
-        Locale::ZhHant => &ZH_HANT,
-        Locale::Ja => &JA,
-        Locale::Ko => &KO,
-        Locale::Fr => &FR,
-        Locale::De => &DE,
-        Locale::Es => &ES,
-        Locale::PtBr => &PT_BR,
-        _ => &EN,
-    }
+    static TABLES: LocaleCache<BackupStrings> = LocaleCache::new();
+    TABLES.get(
+        Locale::parse(language_code),
+        &EN,
+        backup_strings_pool,
+        BackupStrings::decode,
+    )
+}
+
+fn backup_strings_pool(locale: Locale) -> Option<&'static str> {
+    Some(match locale {
+        Locale::ZhHans => ZH_HANS,
+        Locale::ZhHant => ZH_HANT,
+        Locale::Ja => JA,
+        Locale::Ko => KO,
+        Locale::Fr => FR,
+        Locale::De => DE,
+        Locale::Es => ES,
+        Locale::PtBr => PT_BR,
+        _ => return None,
+    })
 }
 
 pub(crate) fn enable_local_workspace(locale: Locale) -> &'static str {
@@ -416,6 +428,18 @@ impl BackupStrings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::{assert_pools, locale_code};
+
+    #[test]
+    fn compact_pools_round_trip_in_every_locale() {
+        assert_pools(
+            BackupStrings::named_texts,
+            backup_strings_pool,
+            BackupStrings::decode,
+            |locale| backup_strings(locale_code(locale)),
+            &[],
+        );
+    }
 
     #[test]
     fn backup_copy_has_no_html_entities_and_all_nine_languages_localize() {

@@ -1,8 +1,8 @@
 //! Static page header translation tables (Mediterranean, Nordic, Middle East, South/Central Asia).
 
-use super::page_header::PageHeaderStrings;
+use super::{compact_pool, page_header::PageHeaderStrings};
 
-pub(super) static IT: PageHeaderStrings = PageHeaderStrings {
+pub(super) const IT: &str = compact_pool!(PageHeaderStrings {
     local_user: "Utente locale",
     no_record: "Nessun record",
     use_this_template: "Usa questo modello",
@@ -53,9 +53,9 @@ pub(super) static IT: PageHeaderStrings = PageHeaderStrings {
     visibility_and_sort: "Visibilità e ordinamento",
     card_preview: "Anteprima schede",
     no_matching_workspace_tags: "Nessun tag dell'area di lavoro corrispondente",
-};
+});
 
-pub(super) static CA: PageHeaderStrings = PageHeaderStrings {
+pub(super) const CA: &str = compact_pool!(PageHeaderStrings {
     local_user: "Usuari local",
     no_record: "Sense registre",
     use_this_template: "Usar aquesta plantilla",
@@ -106,9 +106,9 @@ pub(super) static CA: PageHeaderStrings = PageHeaderStrings {
     visibility_and_sort: "Visibilitat i ordenació",
     card_preview: "Previsualització de targetes",
     no_matching_workspace_tags: "Cap etiqueta d'espai de treball coincident",
-};
+});
 
-pub(super) static DA: PageHeaderStrings = PageHeaderStrings {
+pub(super) const DA: &str = compact_pool!(PageHeaderStrings {
     local_user: "Lokal bruger",
     no_record: "Ingen registrering",
     use_this_template: "Brug denne skabelon",
@@ -159,9 +159,9 @@ pub(super) static DA: PageHeaderStrings = PageHeaderStrings {
     visibility_and_sort: "Synlighed og sortering",
     card_preview: "Kortforhåndsvisning",
     no_matching_workspace_tags: "Ingen matchende arbejdsområdemærker",
-};
+});
 
-pub(super) static NB_NO: PageHeaderStrings = PageHeaderStrings {
+pub(super) const NB_NO: &str = compact_pool!(PageHeaderStrings {
     local_user: "Lokal bruker",
     no_record: "Ingen oppføring",
     use_this_template: "Bruk denne malen",
@@ -212,9 +212,9 @@ pub(super) static NB_NO: PageHeaderStrings = PageHeaderStrings {
     visibility_and_sort: "Synlighet og sortering",
     card_preview: "Kortforhåndsvisning",
     no_matching_workspace_tags: "Ingen samsvarende arbeidsområdetagger",
-};
+});
 
-pub(super) static SV_SE: PageHeaderStrings = PageHeaderStrings {
+pub(super) const SV_SE: &str = compact_pool!(PageHeaderStrings {
     local_user: "Lokal användare",
     no_record: "Ingen post",
     use_this_template: "Använd denna mall",
@@ -265,9 +265,9 @@ pub(super) static SV_SE: PageHeaderStrings = PageHeaderStrings {
     visibility_and_sort: "Synlighet och sortering",
     card_preview: "Kortförhandsgranskning",
     no_matching_workspace_tags: "Inga matchande arbetsyteetiketter",
-};
+});
 
-pub(super) static AR: PageHeaderStrings = PageHeaderStrings {
+pub(super) const AR: &str = compact_pool!(PageHeaderStrings {
     local_user: "المستخدم المحلي",
     no_record: "لا توجد سجلات",
     use_this_template: "استخدام هذا القالب",
@@ -318,9 +318,9 @@ pub(super) static AR: PageHeaderStrings = PageHeaderStrings {
     visibility_and_sort: "الرؤية والفرز",
     card_preview: "معاينة البطاقة",
     no_matching_workspace_tags: "لا توجد وسوم مطابقة في مساحة العمل",
-};
+});
 
-pub(super) static FA: PageHeaderStrings = PageHeaderStrings {
+pub(super) const FA: &str = compact_pool!(PageHeaderStrings {
     local_user: "کاربر محلی",
     no_record: "بدون رکورد",
     use_this_template: "از این الگو استفاده کنید",
@@ -371,9 +371,9 @@ pub(super) static FA: PageHeaderStrings = PageHeaderStrings {
     visibility_and_sort: "نمایش و مرتب‌سازی",
     card_preview: "پیش‌نمایش کارت",
     no_matching_workspace_tags: "برچسب فضای کاری مطابقی یافت نشد",
-};
+});
 
-pub(super) static TR: PageHeaderStrings = PageHeaderStrings {
+pub(super) const TR: &str = compact_pool!(PageHeaderStrings {
     local_user: "Yerel kullanıcı",
     no_record: "Kayıt Yok",
     use_this_template: "Bu şablonu kullan",
@@ -424,9 +424,9 @@ pub(super) static TR: PageHeaderStrings = PageHeaderStrings {
     visibility_and_sort: "Görünürlük ve sıralama",
     card_preview: "Kart Önizleme",
     no_matching_workspace_tags: "Eşleşen çalışma alanı etiketi yok",
-};
+});
 
-pub(super) static HI: PageHeaderStrings = PageHeaderStrings {
+pub(super) const HI: &str = compact_pool!(PageHeaderStrings {
     local_user: "स्थानीय उपयोगकर्ता",
     no_record: "कोई रिकॉर्ड नहीं",
     use_this_template: "इस टेम्पलेट का उपयोग करें",
@@ -477,9 +477,9 @@ pub(super) static HI: PageHeaderStrings = PageHeaderStrings {
     visibility_and_sort: "दृश्यता और क्रमबद्धता",
     card_preview: "कार्ड पूर्वावलोकन",
     no_matching_workspace_tags: "कोई मेल खाने वाला कार्यक्षेत्र टैग नहीं",
-};
+});
 
-pub(super) static KK: PageHeaderStrings = PageHeaderStrings {
+pub(super) const KK: &str = compact_pool!(PageHeaderStrings {
     local_user: "Жергілікті қолданушы",
     no_record: "Жазба жоқ",
     use_this_template: "Осы шаблонды пайдалан",
@@ -530,9 +530,9 @@ pub(super) static KK: PageHeaderStrings = PageHeaderStrings {
     visibility_and_sort: "Көрінуі және сұрыптау",
     card_preview: "Картаны алдын ала қарау",
     no_matching_workspace_tags: "Сәйкес жұмыс кеңістігі тегтері жоқ",
-};
+});
 
-pub(super) static UR: PageHeaderStrings = PageHeaderStrings {
+pub(super) const UR: &str = compact_pool!(PageHeaderStrings {
     local_user: "مقامی صارف",
     no_record: "کوئی ریکارڈ نہیں۔",
     use_this_template: "یہ سانچہ استعمال کریں",
@@ -583,4 +583,4 @@ pub(super) static UR: PageHeaderStrings = PageHeaderStrings {
     visibility_and_sort: "مرئیت اور ترتیب",
     card_preview: "کارڈ پیش منظر",
     no_matching_workspace_tags: "کوئی مماثل ورک اسپیس ٹیگ نہیں",
-};
+});

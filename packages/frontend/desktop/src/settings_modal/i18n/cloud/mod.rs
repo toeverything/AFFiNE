@@ -4,84 +4,88 @@
 pub(super) mod cjk;
 pub(super) mod european;
 
-/// Localized strings of the cloud settings pages for one display language.
-#[derive(Clone, Copy)]
-pub(crate) struct CloudStrings {
-    pub nav_notifications: &'static str,
-    pub notifications_desc: &'static str,
-    pub email_section: &'static str,
-    pub mention: &'static str,
-    pub mention_desc: &'static str,
-    pub invites: &'static str,
-    pub invites_desc: &'static str,
-    pub comments: &'static str,
-    pub comments_desc: &'static str,
-    pub retry: &'static str,
-    pub confirm: &'static str,
-    pub leave: &'static str,
-    pub members: &'static str,
-    pub loading: &'static str,
-    pub profile: &'static str,
-    pub profile_desc: &'static str,
-    pub display_name: &'static str,
-    pub name_placeholder: &'static str,
-    pub save: &'static str,
-    pub replace_photo: &'static str,
-    pub remove_photo: &'static str,
-    pub email: &'static str,
-    pub change_email: &'static str,
-    pub verify_email: &'static str,
-    pub password: &'static str,
-    pub password_desc: &'static str,
-    pub change_password: &'static str,
-    pub set_password: &'static str,
-    pub email_link_sent: &'static str,
-    pub reset_password_sent: &'static str,
-    pub set_password_sent: &'static str,
-    pub mail_failed: &'static str,
-    pub delete_from_server: &'static str,
-    pub delete_desc: &'static str,
-    pub team_warning_title: &'static str,
-    pub team_warning_desc: &'static str,
-    pub delete_title: &'static str,
-    pub delete_confirm_server: &'static str,
-    pub delete_confirm_warning: &'static str,
-    pub delete_placeholder: &'static str,
-    pub delete_button: &'static str,
-    pub deleted_title: &'static str,
-    pub deleted_server: &'static str,
-    pub deleted_local: &'static str,
-    pub sharing_section: &'static str,
-    pub url_preview: &'static str,
-    pub url_preview_desc: &'static str,
-    pub workspace_sharing: &'static str,
-    pub workspace_sharing_desc: &'static str,
-    pub workspace_storage: &'static str,
-    pub space_used: &'static str,
-    pub version_history: &'static str,
-    pub leave_workspace: &'static str,
-    pub leave_workspace_desc: &'static str,
-    pub reset_sync: &'static str,
-    pub reset_sync_desc: &'static str,
-    pub enable_cloud_desc: &'static str,
-    pub notifications_sign_in: &'static str,
-    pub name_required: &'static str,
-    pub saved: &'static str,
-    pub avatar_not_image: &'static str,
-    pub avatar_empty: &'static str,
-    pub avatar_too_large: &'static str,
-    pub avatar_unreadable: &'static str,
-    pub days: &'static str,
-    pub checking_role: &'static str,
-    pub checking_role_desc: &'static str,
-    pub role_failed: &'static str,
-    pub leave_title: &'static str,
-    pub err_busy: &'static str,
-    pub err_network: &'static str,
-    pub err_rate_limited: &'static str,
-    pub err_session: &'static str,
-    pub err_permission: &'static str,
-    pub err_unexpected: &'static str,
+use crate::i18n::{Locale, LocaleCache, compact_pool, compact_strings};
+
+compact_strings! {
+    /// Localized strings of the cloud settings pages for one display language.
+    #[derive(Clone, Copy)]
+    pub(crate) struct CloudStrings {
+        pub nav_notifications: str,
+        pub notifications_desc: str,
+        pub email_section: str,
+        pub mention: str,
+        pub mention_desc: str,
+        pub invites: str,
+        pub invites_desc: str,
+        pub comments: str,
+        pub comments_desc: str,
+        pub retry: str,
+        pub confirm: str,
+        pub leave: str,
+        pub members: str,
+        pub loading: str,
+        pub profile: str,
+        pub profile_desc: str,
+        pub display_name: str,
+        pub name_placeholder: str,
+        pub save: str,
+        pub replace_photo: str,
+        pub remove_photo: str,
+        pub email: str,
+        pub change_email: str,
+        pub verify_email: str,
+        pub password: str,
+        pub password_desc: str,
+        pub change_password: str,
+        pub set_password: str,
+        pub email_link_sent: str,
+        pub reset_password_sent: str,
+        pub set_password_sent: str,
+        pub mail_failed: str,
+        pub delete_from_server: str,
+        pub delete_desc: str,
+        pub team_warning_title: str,
+        pub team_warning_desc: str,
+        pub delete_title: str,
+        pub delete_confirm_server: str,
+        pub delete_confirm_warning: str,
+        pub delete_placeholder: str,
+        pub delete_button: str,
+        pub deleted_title: str,
+        pub deleted_server: str,
+        pub deleted_local: str,
+        pub sharing_section: str,
+        pub url_preview: str,
+        pub url_preview_desc: str,
+        pub workspace_sharing: str,
+        pub workspace_sharing_desc: str,
+        pub workspace_storage: str,
+        pub space_used: str,
+        pub version_history: str,
+        pub leave_workspace: str,
+        pub leave_workspace_desc: str,
+        pub reset_sync: str,
+        pub reset_sync_desc: str,
+        pub enable_cloud_desc: str,
+        pub notifications_sign_in: str,
+        pub name_required: str,
+        pub saved: str,
+        pub avatar_not_image: str,
+        pub avatar_empty: str,
+        pub avatar_too_large: str,
+        pub avatar_unreadable: str,
+        pub days: str,
+        pub checking_role: str,
+        pub checking_role_desc: str,
+        pub role_failed: str,
+        pub leave_title: str,
+        pub err_busy: str,
+        pub err_network: str,
+        pub err_rate_limited: str,
+        pub err_session: str,
+        pub err_permission: str,
+        pub err_unexpected: str,
+    }
 }
 
 impl CloudStrings {
@@ -172,3 +176,40 @@ pub(crate) const EN: CloudStrings = CloudStrings {
     err_permission: "You do not have permission to perform this action.",
     err_unexpected: "The server returned an unexpected response. Please try again.",
 };
+
+/// Return the copy table of `locale`, falling back to English.
+pub(super) fn strings(locale: Locale) -> &'static CloudStrings {
+    static TABLES: LocaleCache<CloudStrings> = LocaleCache::new();
+    TABLES.get(locale, &EN, pool, CloudStrings::decode)
+}
+
+fn pool(locale: Locale) -> Option<&'static str> {
+    Some(match locale {
+        Locale::ZhHans => cjk::ZH_HANS,
+        Locale::ZhHant => cjk::ZH_HANT,
+        Locale::Ja => cjk::JA,
+        Locale::Ko => cjk::KO,
+        Locale::Fr => european::FR,
+        Locale::De => european::DE,
+        Locale::Es => european::ES,
+        Locale::PtBr => european::PT_BR,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::assert_pools;
+
+    #[test]
+    fn compact_pools_round_trip_in_every_locale() {
+        assert_pools(
+            CloudStrings::named_texts,
+            pool,
+            CloudStrings::decode,
+            strings,
+            &[],
+        );
+    }
+}

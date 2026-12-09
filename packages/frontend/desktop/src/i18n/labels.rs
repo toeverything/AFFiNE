@@ -1,68 +1,75 @@
 //! Static per-locale workbench helper labels covering all 23 locales.
 
-use super::{Locale, labels_a, labels_b, workbench_for};
+use super::{Locale, LocaleCache, compact_strings, labels_a, labels_b, workbench_for};
 use crate::{ThemePreference, quick_search::QuickCommandId};
 
-pub(super) struct HelperLabels {
-    pub tag_singular: &'static str,
-    pub done: &'static str,
-    pub trash_footer_hint: &'static str,
-    pub trash_delete_confirm_title: &'static str,
-    pub trash_delete_failed: &'static str,
-    pub select: &'static str,
-    pub display: &'static str,
-    pub explorer_no_documents: &'static str,
-    pub add_rules: &'static str,
-    pub open_in_center_peek: &'static str,
-    pub no_workspace_tags: &'static str,
-    pub found_zero_results: &'static str,
-    pub list_view_options: &'static str,
-    pub card_view_options: &'static str,
-    pub icon: &'static str,
-    pub ordering: &'static str,
-    pub sort: &'static str,
-    pub quick_actions: &'static str,
-    pub none: &'static str,
-    pub journal: &'static str,
-    pub not_journal: &'static str,
-    pub no_rules: &'static str,
-    pub bool_true: &'static str,
-    pub bool_false: &'static str,
-    pub title_asc: &'static str,
-    pub title_desc: &'static str,
-    pub cmd_color_system: &'static str,
-    pub cmd_color_dark: &'static str,
-    pub cmd_color_light: &'static str,
-    pub cmd_filter_tag: &'static str,
-    pub cmd_today_journal: &'static str,
+compact_strings! {
+    pub(super) struct HelperLabels {
+        pub tag_singular: str,
+        pub done: str,
+        pub trash_footer_hint: str,
+        pub trash_delete_confirm_title: str,
+        pub trash_delete_failed: str,
+        pub select: str,
+        pub display: str,
+        pub explorer_no_documents: str,
+        pub add_rules: str,
+        pub open_in_center_peek: str,
+        pub no_workspace_tags: str,
+        pub found_zero_results: str,
+        pub list_view_options: str,
+        pub card_view_options: str,
+        pub icon: str,
+        pub ordering: str,
+        pub sort: str,
+        pub quick_actions: str,
+        pub none: str,
+        pub journal: str,
+        pub not_journal: str,
+        pub no_rules: str,
+        pub bool_true: str,
+        pub bool_false: str,
+        pub title_asc: str,
+        pub title_desc: str,
+        pub cmd_color_system: str,
+        pub cmd_color_dark: str,
+        pub cmd_color_light: str,
+        pub cmd_filter_tag: str,
+        pub cmd_today_journal: str,
+    }
 }
 
-const fn labels_for(locale: Locale) -> &'static HelperLabels {
-    match locale {
-        Locale::En => &labels_a::EN,
-        Locale::ZhHans => &labels_a::ZH_HANS,
-        Locale::ZhHant => &labels_a::ZH_HANT,
-        Locale::Ja => &labels_a::JA,
-        Locale::Ko => &labels_a::KO,
-        Locale::De => &labels_a::DE,
-        Locale::Fr => &labels_a::FR,
-        Locale::Es => &labels_a::ES,
-        Locale::PtBr => &labels_a::PT_BR,
-        Locale::Ru => &labels_a::RU,
-        Locale::Pl => &labels_a::PL,
-        Locale::Uk => &labels_a::UK,
-        Locale::It => &labels_b::IT,
-        Locale::Ca => &labels_b::CA,
-        Locale::Da => &labels_b::DA,
-        Locale::NbNo => &labels_b::NB_NO,
-        Locale::SvSe => &labels_b::SV_SE,
-        Locale::Ar => &labels_b::AR,
-        Locale::Fa => &labels_b::FA,
-        Locale::Tr => &labels_b::TR,
-        Locale::Hi => &labels_b::HI,
-        Locale::Kk => &labels_b::KK,
-        Locale::Ur => &labels_b::UR,
-    }
+fn labels_for(locale: Locale) -> &'static HelperLabels {
+    static TABLES: LocaleCache<HelperLabels> = LocaleCache::new();
+    TABLES.get(locale, &labels_a::EN, labels_pool, HelperLabels::decode)
+}
+
+fn labels_pool(locale: Locale) -> Option<&'static str> {
+    Some(match locale {
+        Locale::En => return None,
+        Locale::ZhHans => labels_a::ZH_HANS,
+        Locale::ZhHant => labels_a::ZH_HANT,
+        Locale::Ja => labels_a::JA,
+        Locale::Ko => labels_a::KO,
+        Locale::De => labels_a::DE,
+        Locale::Fr => labels_a::FR,
+        Locale::Es => labels_a::ES,
+        Locale::PtBr => labels_a::PT_BR,
+        Locale::Ru => labels_a::RU,
+        Locale::Pl => labels_a::PL,
+        Locale::Uk => labels_a::UK,
+        Locale::It => labels_b::IT,
+        Locale::Ca => labels_b::CA,
+        Locale::Da => labels_b::DA,
+        Locale::NbNo => labels_b::NB_NO,
+        Locale::SvSe => labels_b::SV_SE,
+        Locale::Ar => labels_b::AR,
+        Locale::Fa => labels_b::FA,
+        Locale::Tr => labels_b::TR,
+        Locale::Hi => labels_b::HI,
+        Locale::Kk => labels_b::KK,
+        Locale::Ur => labels_b::UR,
+    })
 }
 
 pub fn tag_singular(locale: Locale) -> &'static str {
@@ -158,5 +165,22 @@ pub fn quick_command_label(locale: Locale, cmd: QuickCommandId) -> &'static str 
         QuickCommandId::FilterDocsByTag => l.cmd_filter_tag,
         QuickCommandId::OpenTodayJournal => l.cmd_today_journal,
         QuickCommandId::ToggleSidebar => super::shell_menu_for(locale).desktop.collapse_sidebar,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::assert_pools;
+
+    #[test]
+    fn compact_pools_round_trip_in_every_locale() {
+        assert_pools(
+            HelperLabels::named_texts,
+            labels_pool,
+            HelperLabels::decode,
+            labels_for,
+            &[],
+        );
     }
 }

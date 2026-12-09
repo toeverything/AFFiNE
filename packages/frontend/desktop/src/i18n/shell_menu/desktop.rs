@@ -1,61 +1,70 @@
-use super::Locale;
+use super::{Locale, LocaleCache, compact_pool, compact_strings};
 
-pub(crate) struct DesktopStrings {
-    pub(crate) account_settings: &'static str,
-    pub(crate) sign_out: &'static str,
-    pub(crate) local_workspace_title: &'static str,
-    pub(crate) collection_create_failed: &'static str,
-    pub(crate) cloud_usage: &'static str,
-    pub(crate) page: &'static str,
-    pub(crate) edgeless: &'static str,
-    pub(crate) template: &'static str,
-    pub(crate) invite_members: &'static str,
-    pub(crate) properties: &'static str,
-    pub(crate) inspector_outline: &'static str,
-    pub(crate) comments: &'static str,
-    pub(crate) frame: &'static str,
-    pub(crate) split_close: &'static str,
-    pub(crate) split_keep: &'static str,
-    pub(crate) split_left: &'static str,
-    pub(crate) split_right: &'static str,
-    pub(crate) split_hint: &'static str,
-    pub(crate) ask_new_doc_mode: &'static str,
-    pub(crate) display_add_icon: &'static str,
-    pub(crate) display_add_icon_desc: &'static str,
-    pub(crate) qs_creation_group: &'static str,
-    pub(crate) collapse_sidebar: &'static str,
-    pub(crate) expand_sidebar: &'static str,
+compact_strings! {
+    pub(crate) struct DesktopStrings {
+        pub(crate) account_settings: str,
+        pub(crate) sign_out: str,
+        pub(crate) local_workspace_title: str,
+        pub(crate) collection_create_failed: str,
+        pub(crate) cloud_usage: str,
+        pub(crate) page: str,
+        pub(crate) edgeless: str,
+        pub(crate) template: str,
+        pub(crate) invite_members: str,
+        pub(crate) properties: str,
+        pub(crate) inspector_outline: str,
+        pub(crate) comments: str,
+        pub(crate) frame: str,
+        pub(crate) split_close: str,
+        pub(crate) split_keep: str,
+        pub(crate) split_left: str,
+        pub(crate) split_right: str,
+        pub(crate) split_hint: str,
+        pub(crate) ask_new_doc_mode: str,
+        pub(crate) display_add_icon: str,
+        pub(crate) display_add_icon_desc: str,
+        pub(crate) qs_creation_group: str,
+        pub(crate) collapse_sidebar: str,
+        pub(crate) expand_sidebar: str,
+    }
 }
 
 pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
-    match locale {
-        Locale::En => &DesktopStrings {
-            account_settings: "Account Settings",
-            sign_out: "Sign out",
-            local_workspace_title: "{name} is saved locally",
-            collection_create_failed: "The page could not be added to the collection. Try again.",
-            cloud_usage: "Sync storage",
-            page: "Page",
-            edgeless: "Edgeless",
-            template: "Template",
-            invite_members: "Invite members",
-            properties: "Properties",
-            inspector_outline: "Outline",
-            comments: "Comments",
-            frame: "Frame",
-            split_close: "Close",
-            split_keep: "Solo view",
-            split_left: "Move left",
-            split_right: "Move right",
-            split_hint: "Click or drag",
-            ask_new_doc_mode: "Ask me every time",
-            display_add_icon: "Display add icon option",
-            display_add_icon_desc: "Show or hide the add icon option for docs without an icon.",
-            qs_creation_group: "New",
-            collapse_sidebar: "Collapse left sidebar",
-            expand_sidebar: "Expand left sidebar",
-        },
-        Locale::ZhHans => &DesktopStrings {
+    static TABLES: LocaleCache<DesktopStrings> = LocaleCache::new();
+    TABLES.get(locale, &EN, pool, DesktopStrings::decode)
+}
+
+pub(super) static EN: DesktopStrings = DesktopStrings {
+    account_settings: "Account Settings",
+    sign_out: "Sign out",
+    local_workspace_title: "{name} is saved locally",
+    collection_create_failed: "The page could not be added to the collection. Try again.",
+    cloud_usage: "Sync storage",
+    page: "Page",
+    edgeless: "Edgeless",
+    template: "Template",
+    invite_members: "Invite members",
+    properties: "Properties",
+    inspector_outline: "Outline",
+    comments: "Comments",
+    frame: "Frame",
+    split_close: "Close",
+    split_keep: "Solo view",
+    split_left: "Move left",
+    split_right: "Move right",
+    split_hint: "Click or drag",
+    ask_new_doc_mode: "Ask me every time",
+    display_add_icon: "Display add icon option",
+    display_add_icon_desc: "Show or hide the add icon option for docs without an icon.",
+    qs_creation_group: "New",
+    collapse_sidebar: "Collapse left sidebar",
+    expand_sidebar: "Expand left sidebar",
+};
+
+fn pool(locale: Locale) -> Option<&'static str> {
+    Some(match locale {
+        Locale::En => return None,
+        Locale::ZhHans => compact_pool!(DesktopStrings {
             account_settings: "账户设置",
             sign_out: "退出登录",
             local_workspace_title: "{name} 已保存在本地",
@@ -80,8 +89,8 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             qs_creation_group: "新建",
             collapse_sidebar: "折叠左侧边栏",
             expand_sidebar: "展开左侧边栏",
-        },
-        Locale::ZhHant => &DesktopStrings {
+        }),
+        Locale::ZhHant => compact_pool!(DesktopStrings {
             account_settings: "帳號設定",
             sign_out: "登出",
             local_workspace_title: "{name} 已儲存在本機",
@@ -106,8 +115,8 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             qs_creation_group: "新建",
             collapse_sidebar: "收起左側邊欄",
             expand_sidebar: "展開左側邊欄",
-        },
-        Locale::Ja => &DesktopStrings {
+        }),
+        Locale::Ja => compact_pool!(DesktopStrings {
             account_settings: "アカウント設定",
             sign_out: "サインアウト",
             local_workspace_title: "{name} はローカルに保存されています",
@@ -132,8 +141,8 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             qs_creation_group: "新しい",
             collapse_sidebar: "左側のサイドバーを折りたたむ",
             expand_sidebar: "左側のサイドバーを展開",
-        },
-        Locale::Ko => &DesktopStrings {
+        }),
+        Locale::Ko => compact_pool!(DesktopStrings {
             account_settings: "계정 설정",
             sign_out: "로그아웃",
             local_workspace_title: "{name}이(가) 로컬에 저장되었습니다",
@@ -158,8 +167,8 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             qs_creation_group: "새로 만들기",
             collapse_sidebar: "왼쪽 사이드바 접기",
             expand_sidebar: "왼쪽 사이드바 펼치기",
-        },
-        Locale::De => &DesktopStrings {
+        }),
+        Locale::De => compact_pool!(DesktopStrings {
             account_settings: "Kontoeinstellungen",
             sign_out: "Abmelden",
             local_workspace_title: "{name} ist lokal gespeichert",
@@ -184,8 +193,8 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             qs_creation_group: "Neu",
             collapse_sidebar: "Linke Seitenleiste zuklappen",
             expand_sidebar: "Linke Seitenleiste aufklappen",
-        },
-        Locale::Fr => &DesktopStrings {
+        }),
+        Locale::Fr => compact_pool!(DesktopStrings {
             account_settings: "Paramètres du compte",
             sign_out: "Se déconnecter",
             local_workspace_title: "{name} est sauvegardé localement",
@@ -210,8 +219,8 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             qs_creation_group: "Nouveau",
             collapse_sidebar: "Rabattre la barre latérale de gauche",
             expand_sidebar: "Agrandir la barre latérale de gauche",
-        },
-        Locale::Es => &DesktopStrings {
+        }),
+        Locale::Es => compact_pool!(DesktopStrings {
             account_settings: "Configuraciones de la cuenta",
             sign_out: "Cerrar sesión",
             local_workspace_title: "{name} se guardó localmente",
@@ -236,8 +245,8 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             qs_creation_group: "Nuevo",
             collapse_sidebar: "Ocultar panel lateral izquierdo",
             expand_sidebar: "Mostrar panel lateral izquierdo",
-        },
-        Locale::PtBr => &DesktopStrings {
+        }),
+        Locale::PtBr => compact_pool!(DesktopStrings {
             account_settings: "Configurações da conta",
             sign_out: "Sair",
             local_workspace_title: "{name} está salvo localmente",
@@ -262,8 +271,8 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             qs_creation_group: "Novo",
             collapse_sidebar: "Recolher barra lateral esquerda",
             expand_sidebar: "Expandir barra lateral esquerda",
-        },
-        Locale::Ru => &DesktopStrings {
+        }),
+        Locale::Ru => compact_pool!(DesktopStrings {
             account_settings: "Настройки учётной записи",
             sign_out: "Выйти",
             local_workspace_title: "{name} хранится локально",
@@ -288,8 +297,8 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             qs_creation_group: "Новая",
             collapse_sidebar: "Свернуть левую боковую панель",
             expand_sidebar: "Развернуть левую боковую панель",
-        },
-        Locale::Pl => &DesktopStrings {
+        }),
+        Locale::Pl => compact_pool!(DesktopStrings {
             account_settings: "Ustawienia konta",
             sign_out: "Wyloguj się",
             local_workspace_title: "Przestrzeń robocza {name} zapisana lokalnie",
@@ -314,8 +323,8 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             qs_creation_group: "Nowy",
             collapse_sidebar: "Zwiń lewy pasek boczny",
             expand_sidebar: "Rozwiń lewy pasek boczny",
-        },
-        Locale::Uk => &DesktopStrings {
+        }),
+        Locale::Uk => compact_pool!(DesktopStrings {
             account_settings: "Налаштування облікового запису",
             sign_out: "Вийти",
             local_workspace_title: "{name} збережено локально",
@@ -340,8 +349,8 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             qs_creation_group: "Новий",
             collapse_sidebar: "Згорнути ліву бокову панель",
             expand_sidebar: "Розгорнути ліву бокову панель",
-        },
-        Locale::It => &DesktopStrings {
+        }),
+        Locale::It => compact_pool!(DesktopStrings {
             account_settings: "Impostazioni account",
             sign_out: "Esci",
             local_workspace_title: "{name} è salvato localmente",
@@ -366,8 +375,8 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             qs_creation_group: "Nuovo",
             collapse_sidebar: "Nascondi sidebar sinistra",
             expand_sidebar: "Mostra sidebar sinistra",
-        },
-        Locale::Ca => &DesktopStrings {
+        }),
+        Locale::Ca => compact_pool!(DesktopStrings {
             account_settings: "Configuracions del compte",
             sign_out: "Tancar sessió",
             local_workspace_title: "{name} s'ha desat localment",
@@ -392,8 +401,8 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             qs_creation_group: "Nou",
             collapse_sidebar: "Oculta el panell lateral esquerre",
             expand_sidebar: "Mostra el panell lateral esquerre",
-        },
-        Locale::Da => &DesktopStrings {
+        }),
+        Locale::Da => compact_pool!(DesktopStrings {
             account_settings: "Kontoindstillinger",
             sign_out: "Log ud",
             local_workspace_title: "{name} er gemt lokalt",
@@ -418,8 +427,8 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             qs_creation_group: "Ny",
             collapse_sidebar: "Skjul venstre sidepanel",
             expand_sidebar: "Udvid venstre sidepanel",
-        },
-        Locale::NbNo => &DesktopStrings {
+        }),
+        Locale::NbNo => compact_pool!(DesktopStrings {
             account_settings: "Kontoinnstillinger",
             sign_out: "Logg ut",
             local_workspace_title: "{name} er lagret lokalt",
@@ -444,8 +453,8 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             qs_creation_group: "Ny",
             collapse_sidebar: "Skjul venstre sidepanel",
             expand_sidebar: "Utvid venstre sidepanel",
-        },
-        Locale::SvSe => &DesktopStrings {
+        }),
+        Locale::SvSe => compact_pool!(DesktopStrings {
             account_settings: "Kontoinställningar",
             sign_out: "Logga ut",
             local_workspace_title: "{name} sparas lokalt",
@@ -470,8 +479,8 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             qs_creation_group: "Ny",
             collapse_sidebar: "Minimera vänster sidofält",
             expand_sidebar: "Expandera vänster sidofält",
-        },
-        Locale::Ar => &DesktopStrings {
+        }),
+        Locale::Ar => compact_pool!(DesktopStrings {
             account_settings: "إعدادات الحساب",
             sign_out: "تسجيل الخروج",
             local_workspace_title: "{name} تم حفظها محليًا",
@@ -496,8 +505,8 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             qs_creation_group: "جديد",
             collapse_sidebar: "طي الشريط الجانبي الأيسر",
             expand_sidebar: "توسيع الشريط الجانبي الأيسر",
-        },
-        Locale::Fa => &DesktopStrings {
+        }),
+        Locale::Fa => compact_pool!(DesktopStrings {
             account_settings: "تنظیمات حساب",
             sign_out: "خروج",
             local_workspace_title: "{name} به‌صورت محلی ذخیره شد",
@@ -522,8 +531,8 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             qs_creation_group: "جدید",
             collapse_sidebar: "جمع کردن نوار کناری چپ",
             expand_sidebar: "گسترش نوار کناری چپ",
-        },
-        Locale::Tr => &DesktopStrings {
+        }),
+        Locale::Tr => compact_pool!(DesktopStrings {
             account_settings: "Hesap ayarları",
             sign_out: "Oturumu kapat",
             local_workspace_title: "{name} yerel olarak kaydedildi",
@@ -548,8 +557,8 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             qs_creation_group: "Yeni",
             collapse_sidebar: "Sol kenar çubuğunu daralt",
             expand_sidebar: "Sol kenar çubuğunu genişlet",
-        },
-        Locale::Hi => &DesktopStrings {
+        }),
+        Locale::Hi => compact_pool!(DesktopStrings {
             account_settings: "खाता सेटिंग्स",
             sign_out: "साइन आउट करें",
             local_workspace_title: "{name} स्थानीय रूप से सहेजा गया है",
@@ -574,8 +583,8 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             qs_creation_group: "नया",
             collapse_sidebar: "बायाँ साइडबार संक्षिप्त करें",
             expand_sidebar: "बायाँ साइडबार विस्तृत करें",
-        },
-        Locale::Kk => &DesktopStrings {
+        }),
+        Locale::Kk => compact_pool!(DesktopStrings {
             account_settings: "Аккаунт баптаулары",
             sign_out: "Шық",
             local_workspace_title: "{name} жергілікті сақталған",
@@ -600,8 +609,8 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             qs_creation_group: "Жаңа",
             collapse_sidebar: "Сол жақ бүйірлік тақтаны жина",
             expand_sidebar: "Сол жақ бүйірлік тақтаны жаз",
-        },
-        Locale::Ur => &DesktopStrings {
+        }),
+        Locale::Ur => compact_pool!(DesktopStrings {
             account_settings: "اکاؤنٹ کی ترتیبات",
             sign_out: "سائن آؤٹ کریں۔",
             local_workspace_title: "{name} مقامی طور پر محفوظ ہے۔",
@@ -626,6 +635,23 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             qs_creation_group: "نیا",
             collapse_sidebar: "بائیں سائڈبار کو سکیڑیں۔",
             expand_sidebar: "بائیں سائڈبار کو پھیلائیں۔",
-        },
+        }),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::assert_pools;
+
+    #[test]
+    fn compact_pools_round_trip_in_every_locale() {
+        assert_pools(
+            DesktopStrings::named_texts,
+            pool,
+            DesktopStrings::decode,
+            strings,
+            &[],
+        );
     }
 }

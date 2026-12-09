@@ -1,6 +1,6 @@
 //! Static filter translation tables (EN, CJK, Western and Eastern European).
 
-use super::FilterStrings;
+use super::{FilterStrings, compact_pool};
 
 pub(super) static EN: FilterStrings = FilterStrings {
     save_as_new_collection: "Save as new collection",
@@ -28,7 +28,7 @@ pub(super) static EN: FilterStrings = FilterStrings {
     op_contains: "contains",
 };
 
-pub(super) static ZH_HANS: FilterStrings = FilterStrings {
+pub(super) const ZH_HANS: &str = compact_pool!(FilterStrings {
     save_as_new_collection: "保存精选",
     collection_name_placeholder: "精选名称",
     collection_create_tips: "精选是一个智能文件夹，您可以手动添加页面或通过规则自动添加文档。",
@@ -52,9 +52,9 @@ pub(super) static ZH_HANS: FilterStrings = FilterStrings {
     op_is_not_empty: "不为空",
     op_is_empty: "为空",
     op_contains: "包含",
-};
+});
 
-pub(super) static ZH_HANT: FilterStrings = FilterStrings {
+pub(super) const ZH_HANT: &str = compact_pool!(FilterStrings {
     save_as_new_collection: "儲存精選",
     collection_name_placeholder: "精選名稱",
     collection_create_tips: "精選是一個智能資料夾，您可以手動添加頁面或通過規則自動添加文件。",
@@ -78,9 +78,9 @@ pub(super) static ZH_HANT: FilterStrings = FilterStrings {
     op_is_not_empty: "不為空",
     op_is_empty: "為空",
     op_contains: "包含",
-};
+});
 
-pub(super) static JA: FilterStrings = FilterStrings {
+pub(super) const JA: &str = compact_pool!(FilterStrings {
     save_as_new_collection: "新しいコレクションとして保存",
     collection_name_placeholder: "コレクション名",
     collection_create_tips: "コレクションは、ドキュメントを手動で追加するか、ルールを介して自動的に追加できるスマートフォルダーです。",
@@ -104,9 +104,9 @@ pub(super) static JA: FilterStrings = FilterStrings {
     op_is_not_empty: "は空ではない",
     op_is_empty: "は空である",
     op_contains: "次を含む",
-};
+});
 
-pub(super) static KO: FilterStrings = FilterStrings {
+pub(super) const KO: &str = compact_pool!(FilterStrings {
     save_as_new_collection: "새 컬렉션으로 저장",
     collection_name_placeholder: "컬렉션 이름",
     collection_create_tips: "컬렉션은 수동으로 문서를 추가하거나 규칙을 통해 자동으로 문서를 추가할 수 있는 스마트 폴더입니다.",
@@ -130,9 +130,9 @@ pub(super) static KO: FilterStrings = FilterStrings {
     op_is_not_empty: "비어 있지 않음",
     op_is_empty: "비어 있음",
     op_contains: "포함",
-};
+});
 
-pub(super) static DE: FilterStrings = FilterStrings {
+pub(super) const DE: &str = compact_pool!(FilterStrings {
     save_as_new_collection: "Als neue Sammlung speichern",
     collection_name_placeholder: "Sammlungsname",
     collection_create_tips: "Sammlung ist ein intelligenter Ordner, in dem du Seiten manuell oder automatisch durch Regeln hinzufügen kannst.",
@@ -156,9 +156,9 @@ pub(super) static DE: FilterStrings = FilterStrings {
     op_is_not_empty: "ist nicht leer",
     op_is_empty: "ist leer",
     op_contains: "enthält",
-};
+});
 
-pub(super) static FR: FilterStrings = FilterStrings {
+pub(super) const FR: &str = compact_pool!(FilterStrings {
     save_as_new_collection: "Enregistrer en tant que nouvelle collection",
     collection_name_placeholder: "Nom de la Collection",
     collection_create_tips: "La collection est un dossier intelligent auquel vous pouvez ajouter des documents manuellement ou automatiquement à l'aide de règles.",
@@ -182,9 +182,9 @@ pub(super) static FR: FilterStrings = FilterStrings {
     op_is_not_empty: "n'est pas vide",
     op_is_empty: "est vide",
     op_contains: "contient",
-};
+});
 
-pub(super) static ES: FilterStrings = FilterStrings {
+pub(super) const ES: &str = compact_pool!(FilterStrings {
     save_as_new_collection: "Guardar como nueva colección",
     collection_name_placeholder: "Nombre de la Colección",
     collection_create_tips: "La colección es una carpeta inteligente donde puedes agregar documentos manualmente o agregarlos automáticamente a través de reglas.",
@@ -208,9 +208,9 @@ pub(super) static ES: FilterStrings = FilterStrings {
     op_is_not_empty: "no está vacío",
     op_is_empty: "está vacío",
     op_contains: "contiene",
-};
+});
 
-pub(super) static PT_BR: FilterStrings = FilterStrings {
+pub(super) const PT_BR: &str = compact_pool!(FilterStrings {
     save_as_new_collection: "Salvar como nova coleção",
     collection_name_placeholder: "Nome da coleção",
     collection_create_tips: "Coleção é uma pasta inteligente onde você pode adicionar páginas manualmente ou automaticamente através de regras.",
@@ -234,9 +234,9 @@ pub(super) static PT_BR: FilterStrings = FilterStrings {
     op_is_not_empty: "não está vazio",
     op_is_empty: "está vazio",
     op_contains: "contém",
-};
+});
 
-pub(super) static RU: FilterStrings = FilterStrings {
+pub(super) const RU: &str = compact_pool!(FilterStrings {
     save_as_new_collection: "Сохранить как Новая Коллекция",
     collection_name_placeholder: "Имя коллекции",
     collection_create_tips: "Коллекция — это умная папка, в которую вы можете добавлять документы вручную или автоматически через правила.",
@@ -260,9 +260,9 @@ pub(super) static RU: FilterStrings = FilterStrings {
     op_is_not_empty: "не пусто",
     op_is_empty: "пусто",
     op_contains: "содержит",
-};
+});
 
-pub(super) static PL: FilterStrings = FilterStrings {
+pub(super) const PL: &str = compact_pool!(FilterStrings {
     save_as_new_collection: "Zapisz jako nową kolekcję",
     collection_name_placeholder: "Nazwa kolekcji",
     collection_create_tips: "Kolekcja to inteligentny folder, w którym można ręcznie dodawać dokumenty lub automatycznie dodawać je przez zasady.",
@@ -286,9 +286,9 @@ pub(super) static PL: FilterStrings = FilterStrings {
     op_is_not_empty: "nie jest pusty",
     op_is_empty: "jest pusty",
     op_contains: "zawiera",
-};
+});
 
-pub(super) static UK: FilterStrings = FilterStrings {
+pub(super) const UK: &str = compact_pool!(FilterStrings {
     save_as_new_collection: "Зберегти як нову колекцію",
     collection_name_placeholder: "Назва колекції",
     collection_create_tips: "Колекція - це розумна папка, де ви можете вручну додавати документи або автоматично додавати їх через правила.",
@@ -312,4 +312,4 @@ pub(super) static UK: FilterStrings = FilterStrings {
     op_is_not_empty: "не є порожнім",
     op_is_empty: "є порожнім",
     op_contains: "містить",
-};
+});

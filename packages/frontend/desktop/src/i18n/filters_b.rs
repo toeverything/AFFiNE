@@ -1,8 +1,8 @@
 //! Static filter translation tables (Mediterranean, Nordic, Middle Eastern, Asian).
 
-use super::FilterStrings;
+use super::{FilterStrings, compact_pool};
 
-pub(super) static IT: FilterStrings = FilterStrings {
+pub(super) const IT: &str = compact_pool!(FilterStrings {
     save_as_new_collection: "Salva come nuova collezione",
     collection_name_placeholder: "Nome della collezione",
     collection_create_tips: "La collezione è una cartella intelligente dove puoi aggiungere documenti manualmente o aggiungerli automaticamente attraverso regole.",
@@ -26,9 +26,9 @@ pub(super) static IT: FilterStrings = FilterStrings {
     op_is_not_empty: "non è vuoto",
     op_is_empty: "è vuoto",
     op_contains: "contiene",
-};
+});
 
-pub(super) static CA: FilterStrings = FilterStrings {
+pub(super) const CA: &str = compact_pool!(FilterStrings {
     save_as_new_collection: "Desa com a nova col·lecció",
     collection_name_placeholder: "Nom de la col·lecció",
     collection_create_tips: "La col·lecció és una carpeta intel·ligent on pots afegir documents manualment o afegir-los automàticament a través de regles.",
@@ -52,9 +52,9 @@ pub(super) static CA: FilterStrings = FilterStrings {
     op_is_not_empty: "no està buit",
     op_is_empty: "està buit",
     op_contains: "conté",
-};
+});
 
-pub(super) static DA: FilterStrings = FilterStrings {
+pub(super) const DA: &str = compact_pool!(FilterStrings {
     save_as_new_collection: "Save as new collection",
     collection_name_placeholder: "Collection name",
     collection_create_tips: "Collection is a smart folder where you can manually add docs or automatically add docs through rules.",
@@ -78,9 +78,9 @@ pub(super) static DA: FilterStrings = FilterStrings {
     op_is_not_empty: "is not empty",
     op_is_empty: "is empty",
     op_contains: "indeholder",
-};
+});
 
-pub(super) static NB_NO: FilterStrings = FilterStrings {
+pub(super) const NB_NO: &str = compact_pool!(FilterStrings {
     save_as_new_collection: "Lagre som ny samling",
     collection_name_placeholder: "Collection name",
     collection_create_tips: "Collection is a smart folder where you can manually add docs or automatically add docs through rules.",
@@ -104,9 +104,9 @@ pub(super) static NB_NO: FilterStrings = FilterStrings {
     op_is_not_empty: "is not empty",
     op_is_empty: "is empty",
     op_contains: "inneholder",
-};
+});
 
-pub(super) static SV_SE: FilterStrings = FilterStrings {
+pub(super) const SV_SE: &str = compact_pool!(FilterStrings {
     save_as_new_collection: "Spara som ny samling",
     collection_name_placeholder: "Samlingens namn",
     collection_create_tips: "Samling är en smart mapp där du kan manuellt lägga till dokument eller automatiskt lägga till dem genom regler.",
@@ -130,9 +130,9 @@ pub(super) static SV_SE: FilterStrings = FilterStrings {
     op_is_not_empty: "är inte tom",
     op_is_empty: "är tom",
     op_contains: "innehåller",
-};
+});
 
-pub(super) static AR: FilterStrings = FilterStrings {
+pub(super) const AR: &str = compact_pool!(FilterStrings {
     save_as_new_collection: "حفظ كمجموعة جديدة",
     collection_name_placeholder: "اسم المجموعة",
     collection_create_tips: "المجموعة هي مجلد ذكي حيث يمكنك إضافة المستندات يدويًا أو إضافتها تلقائيًا من خلال القواعد.",
@@ -156,9 +156,9 @@ pub(super) static AR: FilterStrings = FilterStrings {
     op_is_not_empty: "غير فارغ",
     op_is_empty: "فارغ",
     op_contains: "يحتوي على",
-};
+});
 
-pub(super) static FA: FilterStrings = FilterStrings {
+pub(super) const FA: &str = compact_pool!(FilterStrings {
     save_as_new_collection: "ذخیره به عنوان مجموعه جدید",
     collection_name_placeholder: "نام مجموعه",
     collection_create_tips: "مجموعه یک پوشه هوشمند است که می‌توانید اسناد را به صورت دستی اضافه کنید یا به‌طور خودکار از طریق قوانین اضافه کنید.",
@@ -182,9 +182,9 @@ pub(super) static FA: FilterStrings = FilterStrings {
     op_is_not_empty: "خالی نیست",
     op_is_empty: "خالی است",
     op_contains: "شامل",
-};
+});
 
-pub(super) static TR: FilterStrings = FilterStrings {
+pub(super) const TR: &str = compact_pool!(FilterStrings {
     save_as_new_collection: "Yeni koleksiyon olarak kaydet",
     collection_name_placeholder: "Koleksiyon adı",
     collection_create_tips: "Koleksiyon, dokümanları manuel olarak ekleyebileceğiniz veya kurallar aracılığıyla otomatik olarak ekleyebileceğiniz akıllı bir klasördür.",
@@ -208,9 +208,9 @@ pub(super) static TR: FilterStrings = FilterStrings {
     op_is_not_empty: "boş değil",
     op_is_empty: "boş",
     op_contains: "içerir",
-};
+});
 
-pub(super) static HI: FilterStrings = FilterStrings {
+pub(super) const HI: &str = compact_pool!(FilterStrings {
     save_as_new_collection: "Save as new collection",
     collection_name_placeholder: "Collection name",
     collection_create_tips: "Collection is a smart folder where you can manually add docs or automatically add docs through rules.",
@@ -234,9 +234,9 @@ pub(super) static HI: FilterStrings = FilterStrings {
     op_is_not_empty: "is not empty",
     op_is_empty: "is empty",
     op_contains: "शामिल है",
-};
+});
 
-pub(super) static KK: FilterStrings = FilterStrings {
+pub(super) const KK: &str = compact_pool!(FilterStrings {
     save_as_new_collection: "Жаңа топтама ретінде сақта",
     collection_name_placeholder: "Топтама атауы",
     collection_create_tips: "Топтама — құжаттарды қолмен немесе ережелер арқылы автоматты түрде қосуға болатын ақылды бума.",
@@ -260,9 +260,9 @@ pub(super) static KK: FilterStrings = FilterStrings {
     op_is_not_empty: "бос емес",
     op_is_empty: "бос",
     op_contains: "қамтиды",
-};
+});
 
-pub(super) static UR: FilterStrings = FilterStrings {
+pub(super) const UR: &str = compact_pool!(FilterStrings {
     save_as_new_collection: "نئے مجموعہ کے طور پر محفوظ کریں۔",
     collection_name_placeholder: "مجموعہ کا نام",
     collection_create_tips: "کلیکشن ایک سمارٹ فولڈر ہے جہاں آپ دستی طور پر دستاویزات شامل کر سکتے ہیں یا قواعد کے ذریعے خودکار طور پر دستاویزات شامل کر سکتے ہیں۔",
@@ -286,4 +286,4 @@ pub(super) static UR: FilterStrings = FilterStrings {
     op_is_not_empty: "خالی نہیں ہے",
     op_is_empty: "خالی ہے",
     op_contains: "پر مشتمل ہے",
-};
+});

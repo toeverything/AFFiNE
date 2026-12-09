@@ -2,16 +2,18 @@
 
 mod rest;
 
-use super::Locale;
+use super::{Locale, LocaleCache, compact_pool, compact_strings};
 
-pub(crate) struct CalendarStrings {
-    pub(crate) months: [&'static str; 12],
-    pub(crate) date_months: [&'static str; 12],
-    pub(crate) weekdays: [&'static str; 7],
-    pub(crate) narrow_weekdays: [&'static str; 7],
-    pub(crate) long_weekdays: [&'static str; 7],
-    pub(crate) date: &'static str,
-    pub(crate) month: &'static str,
+compact_strings! {
+    pub(crate) struct CalendarStrings {
+        pub(crate) months: [str; 12],
+        pub(crate) date_months: [str; 12],
+        pub(crate) weekdays: [str; 7],
+        pub(crate) narrow_weekdays: [str; 7],
+        pub(crate) long_weekdays: [str; 7],
+        pub(crate) date: str,
+        pub(crate) month: str,
+    }
 }
 
 impl CalendarStrings {
@@ -34,61 +36,47 @@ impl CalendarStrings {
 }
 
 pub(super) fn strings(locale: Locale) -> &'static CalendarStrings {
-    match locale {
-        Locale::En => &CalendarStrings {
-            months: [
-                "January",
-                "February",
-                "March",
-                "April",
-                "May",
-                "June",
-                "July",
-                "August",
-                "September",
-                "October",
-                "November",
-                "December",
-            ],
-            date_months: [
-                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-            ],
-            weekdays: ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"],
-            narrow_weekdays: ["S", "M", "T", "W", "T", "F", "S"],
-            long_weekdays: [
-                "Sunday",
-                "Monday",
-                "Tuesday",
-                "Wednesday",
-                "Thursday",
-                "Friday",
-                "Saturday",
-            ],
-            date: "{month} {day}, {year}",
-            month: "{month} {year}",
-        },
-        Locale::ZhHans => &CalendarStrings {
-            months: [
-                "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12",
-            ],
-            date_months: [
-                "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12",
-            ],
-            weekdays: ["周日", "周一", "周二", "周三", "周四", "周五", "周六"],
-            narrow_weekdays: ["日", "一", "二", "三", "四", "五", "六"],
-            long_weekdays: [
-                "星期日",
-                "星期一",
-                "星期二",
-                "星期三",
-                "星期四",
-                "星期五",
-                "星期六",
-            ],
-            date: "{year}年{month}月{day}日",
-            month: "{year}年{month}月",
-        },
-        Locale::ZhHant => &CalendarStrings {
+    static TABLES: LocaleCache<CalendarStrings> = LocaleCache::new();
+    TABLES.get(locale, &EN, pool, CalendarStrings::decode)
+}
+
+pub(super) static EN: CalendarStrings = CalendarStrings {
+    months: [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ],
+    date_months: [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ],
+    weekdays: ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"],
+    narrow_weekdays: ["S", "M", "T", "W", "T", "F", "S"],
+    long_weekdays: [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ],
+    date: "{month} {day}, {year}",
+    month: "{month} {year}",
+};
+
+fn pool(locale: Locale) -> Option<&'static str> {
+    Some(match locale {
+        Locale::En => return None,
+        Locale::ZhHans => compact_pool!(CalendarStrings {
             months: [
                 "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12",
             ],
@@ -108,8 +96,29 @@ pub(super) fn strings(locale: Locale) -> &'static CalendarStrings {
             ],
             date: "{year}年{month}月{day}日",
             month: "{year}年{month}月",
-        },
-        Locale::Ja => &CalendarStrings {
+        }),
+        Locale::ZhHant => compact_pool!(CalendarStrings {
+            months: [
+                "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12",
+            ],
+            date_months: [
+                "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12",
+            ],
+            weekdays: ["周日", "周一", "周二", "周三", "周四", "周五", "周六"],
+            narrow_weekdays: ["日", "一", "二", "三", "四", "五", "六"],
+            long_weekdays: [
+                "星期日",
+                "星期一",
+                "星期二",
+                "星期三",
+                "星期四",
+                "星期五",
+                "星期六",
+            ],
+            date: "{year}年{month}月{day}日",
+            month: "{year}年{month}月",
+        }),
+        Locale::Ja => compact_pool!(CalendarStrings {
             months: [
                 "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12",
             ],
@@ -129,8 +138,8 @@ pub(super) fn strings(locale: Locale) -> &'static CalendarStrings {
             ],
             date: "{year}年{month}月{day}日",
             month: "{year}年{month}月",
-        },
-        Locale::Ko => &CalendarStrings {
+        }),
+        Locale::Ko => compact_pool!(CalendarStrings {
             months: [
                 "1월", "2월", "3월", "4월", "5월", "6월", "7월", "8월", "9월", "10월", "11월",
                 "12월",
@@ -152,8 +161,8 @@ pub(super) fn strings(locale: Locale) -> &'static CalendarStrings {
             ],
             date: "{year}년 {month} {day}일",
             month: "{year}년 {month}",
-        },
-        Locale::De => &CalendarStrings {
+        }),
+        Locale::De => compact_pool!(CalendarStrings {
             months: [
                 "Januar",
                 "Februar",
@@ -185,8 +194,8 @@ pub(super) fn strings(locale: Locale) -> &'static CalendarStrings {
             ],
             date: "{day}. {month} {year}",
             month: "{month} {year}",
-        },
-        Locale::Fr => &CalendarStrings {
+        }),
+        Locale::Fr => compact_pool!(CalendarStrings {
             months: [
                 "janvier",
                 "février",
@@ -212,8 +221,8 @@ pub(super) fn strings(locale: Locale) -> &'static CalendarStrings {
             ],
             date: "{day} {month} {year}",
             month: "{month} {year}",
-        },
-        Locale::Es => &CalendarStrings {
+        }),
+        Locale::Es => compact_pool!(CalendarStrings {
             months: [
                 "enero",
                 "febrero",
@@ -229,7 +238,8 @@ pub(super) fn strings(locale: Locale) -> &'static CalendarStrings {
                 "diciembre",
             ],
             date_months: [
-                "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic",
+                "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov",
+                "dic",
             ],
             weekdays: ["Do", "Lu", "Ma", "Mi", "Ju", "Vi", "Sá"],
             narrow_weekdays: ["D", "L", "M", "X", "J", "V", "S"],
@@ -244,8 +254,8 @@ pub(super) fn strings(locale: Locale) -> &'static CalendarStrings {
             ],
             date: "{day} {month} {year}",
             month: "{month} de {year}",
-        },
-        Locale::PtBr => &CalendarStrings {
+        }),
+        Locale::PtBr => compact_pool!(CalendarStrings {
             months: [
                 "janeiro",
                 "fevereiro",
@@ -277,8 +287,8 @@ pub(super) fn strings(locale: Locale) -> &'static CalendarStrings {
             ],
             date: "{day} de {month} de {year}",
             month: "{month} de {year}",
-        },
-        Locale::Ru => &CalendarStrings {
+        }),
+        Locale::Ru => compact_pool!(CalendarStrings {
             months: [
                 "январь",
                 "февраль",
@@ -320,8 +330,8 @@ pub(super) fn strings(locale: Locale) -> &'static CalendarStrings {
             ],
             date: "{day} {month} {year} г.",
             month: "{month} {year} г.",
-        },
-        Locale::Pl => &CalendarStrings {
+        }),
+        Locale::Pl => compact_pool!(CalendarStrings {
             months: [
                 "styczeń",
                 "luty",
@@ -352,8 +362,8 @@ pub(super) fn strings(locale: Locale) -> &'static CalendarStrings {
             ],
             date: "{day} {month} {year}",
             month: "{month} {year}",
-        },
-        Locale::Uk => &CalendarStrings {
+        }),
+        Locale::Uk => compact_pool!(CalendarStrings {
             months: [
                 "січень",
                 "лютий",
@@ -395,7 +405,7 @@ pub(super) fn strings(locale: Locale) -> &'static CalendarStrings {
             ],
             date: "{day} {month} {year} р.",
             month: "{month} {year} р.",
-        },
+        }),
         Locale::It
         | Locale::Ca
         | Locale::Da
@@ -406,6 +416,23 @@ pub(super) fn strings(locale: Locale) -> &'static CalendarStrings {
         | Locale::Tr
         | Locale::Hi
         | Locale::Kk
-        | Locale::Ur => rest::strings(locale),
+        | Locale::Ur => return rest::pool(locale),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::assert_pools;
+
+    #[test]
+    fn compact_pools_round_trip_in_every_locale() {
+        assert_pools(
+            CalendarStrings::named_texts,
+            pool,
+            CalendarStrings::decode,
+            strings,
+            &[],
+        );
     }
 }

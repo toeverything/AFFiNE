@@ -1,9 +1,6 @@
-use super::SettingsStrings;
+use super::{SettingsStrings, compact_pool};
 
-pub(super) const FR: SettingsStrings = SettingsStrings {
-    cloud: &super::cloud::european::FR,
-    storage: &super::storage::european::FR,
-    rows: &super::rows::european::FR,
+pub(super) const FR: &str = compact_pool!(SettingsStrings {
     account: [
         "Compte",
         "Gérez votre compte AFFiNE Cloud.",
@@ -156,12 +153,9 @@ pub(super) const FR: SettingsStrings = SettingsStrings {
     about_desc: "Informations sur l'application AFFiNE",
     version_section: "Version",
     editor_version: "Version de l'éditeur",
-};
+});
 
-pub(super) const DE: SettingsStrings = SettingsStrings {
-    cloud: &super::cloud::european::DE,
-    storage: &super::storage::european::DE,
-    rows: &super::rows::european::DE,
+pub(super) const DE: &str = compact_pool!(SettingsStrings {
     account: [
         "Konto",
         "Verwalte dein AFFiNE Cloud-Konto.",
@@ -314,12 +308,9 @@ pub(super) const DE: SettingsStrings = SettingsStrings {
     about_desc: "Informationen zu AFFiNE",
     version_section: "Version",
     editor_version: "Editor-Version",
-};
+});
 
-pub(super) const ES: SettingsStrings = SettingsStrings {
-    cloud: &super::cloud::european::ES,
-    storage: &super::storage::european::ES,
-    rows: &super::rows::european::ES,
+pub(super) const ES: &str = compact_pool!(SettingsStrings {
     account: [
         "Cuenta",
         "Administra tu cuenta de AFFiNE Cloud.",
@@ -472,12 +463,9 @@ pub(super) const ES: SettingsStrings = SettingsStrings {
     about_desc: "Información sobre AFFiNE",
     version_section: "Versión",
     editor_version: "Versión del editor",
-};
+});
 
-pub(super) const PT_BR: SettingsStrings = SettingsStrings {
-    cloud: &super::cloud::european::PT_BR,
-    storage: &super::storage::european::PT_BR,
-    rows: &super::rows::european::PT_BR,
+pub(super) const PT_BR: &str = compact_pool!(SettingsStrings {
     account: [
         "Conta",
         "Gerencie sua conta do AFFiNE Cloud.",
@@ -630,4 +618,4 @@ pub(super) const PT_BR: SettingsStrings = SettingsStrings {
     about_desc: "Informações sobre o AFFiNE",
     version_section: "Versão",
     editor_version: "Versão do editor",
-};
+});

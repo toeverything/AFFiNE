@@ -1,6 +1,6 @@
 //! Static sign-in modal translation tables generated from `packages/frontend/i18n/src/resources/*.json`.
 
-use super::sign_in::SignInStrings;
+use super::{compact_pool, sign_in::SignInStrings};
 
 pub(super) static EN: SignInStrings = SignInStrings {
     sign_in_title: "Sign in to AFFiNE",
@@ -36,7 +36,7 @@ pub(super) static EN: SignInStrings = SignInStrings {
     cloud_unavailable_hint: "Cloud sign-in is unavailable in this host.",
 };
 
-pub(super) static ZH_HANS: SignInStrings = SignInStrings {
+pub(super) const ZH_HANS: &str = compact_pool!(SignInStrings {
     sign_in_title: "登录 AFFiNE",
     email_label: "电子邮件",
     email_placeholder: "请输入电子邮件地址",
@@ -68,9 +68,9 @@ pub(super) static ZH_HANS: SignInStrings = SignInStrings {
     oauth_waiting_hint: "请在浏览器中继续登录。",
     captcha_required_hint: "请完成安全验证以继续。",
     cloud_unavailable_hint: "当前宿主环境不支持云端登录。",
-};
+});
 
-pub(super) static ZH_HANT: SignInStrings = SignInStrings {
+pub(super) const ZH_HANT: &str = compact_pool!(SignInStrings {
     sign_in_title: "登入 AFFiNE",
     email_label: "電子郵件",
     email_placeholder: "鍵入您的電子郵件",
@@ -102,9 +102,9 @@ pub(super) static ZH_HANT: SignInStrings = SignInStrings {
     oauth_waiting_hint: "請在瀏覽器中繼續登入。",
     captcha_required_hint: "請完成安全驗證以繼續。",
     cloud_unavailable_hint: "目前宿主環境不支援雲端登入。",
-};
+});
 
-pub(super) static JA: SignInStrings = SignInStrings {
+pub(super) const JA: &str = compact_pool!(SignInStrings {
     sign_in_title: "AFFiNEにサインイン",
     email_label: "メール",
     email_placeholder: "メールアドレスを入力してください",
@@ -136,9 +136,9 @@ pub(super) static JA: SignInStrings = SignInStrings {
     oauth_waiting_hint: "ブラウザでサインインを続行してください。",
     captcha_required_hint: "続行するにはセキュリティチェックを完了してください。",
     cloud_unavailable_hint: "このホストではクラウドサインインを利用できません。",
-};
+});
 
-pub(super) static KO: SignInStrings = SignInStrings {
+pub(super) const KO: &str = compact_pool!(SignInStrings {
     sign_in_title: "Sign in to AFFiNE",
     email_label: "이메일",
     email_placeholder: "이메일 주소를 입력하세요",
@@ -170,9 +170,9 @@ pub(super) static KO: SignInStrings = SignInStrings {
     oauth_waiting_hint: "브라우저에서 로그인을 계속하세요.",
     captcha_required_hint: "계속하려면 보안 확인을 완료하세요.",
     cloud_unavailable_hint: "이 호스트에서는 클라우드 로그인을 사용할 수 없습니다.",
-};
+});
 
-pub(super) static DE: SignInStrings = SignInStrings {
+pub(super) const DE: &str = compact_pool!(SignInStrings {
     sign_in_title: "Bei AFFiNE einloggen",
     email_label: "E-Mail",
     email_placeholder: "Gib deine E-Mail-Adresse ein",
@@ -204,9 +204,9 @@ pub(super) static DE: SignInStrings = SignInStrings {
     oauth_waiting_hint: "Setze die Anmeldung in deinem Browser fort.",
     captcha_required_hint: "Schließe die Sicherheitsprüfung ab, um fortzufahren.",
     cloud_unavailable_hint: "Die Cloud-Anmeldung ist auf diesem Host nicht verfügbar.",
-};
+});
 
-pub(super) static FR: SignInStrings = SignInStrings {
+pub(super) const FR: &str = compact_pool!(SignInStrings {
     sign_in_title: "Sign in to AFFiNE",
     email_label: "Email",
     email_placeholder: "Rentrer votre adresse mail",
@@ -238,9 +238,9 @@ pub(super) static FR: SignInStrings = SignInStrings {
     oauth_waiting_hint: "Poursuivez la connexion dans votre navigateur.",
     captcha_required_hint: "Effectuez la vérification de sécurité pour continuer.",
     cloud_unavailable_hint: "La connexion au cloud n'est pas disponible sur cet hôte.",
-};
+});
 
-pub(super) static ES: SignInStrings = SignInStrings {
+pub(super) const ES: &str = compact_pool!(SignInStrings {
     sign_in_title: "Sign in to AFFiNE",
     email_label: "Correo electrónico",
     email_placeholder: "Introduzca su dirección de correo electrónico",
@@ -272,9 +272,9 @@ pub(super) static ES: SignInStrings = SignInStrings {
     oauth_waiting_hint: "Continúa iniciando sesión en tu navegador.",
     captcha_required_hint: "Completa la comprobación de seguridad para continuar.",
     cloud_unavailable_hint: "El inicio de sesión en la nube no está disponible en este host.",
-};
+});
 
-pub(super) static PT_BR: SignInStrings = SignInStrings {
+pub(super) const PT_BR: &str = compact_pool!(SignInStrings {
     sign_in_title: "Sign in to AFFiNE",
     email_label: "Email",
     email_placeholder: "Digite seu endereço de email",
@@ -306,9 +306,9 @@ pub(super) static PT_BR: SignInStrings = SignInStrings {
     oauth_waiting_hint: "Continue o login no seu navegador.",
     captcha_required_hint: "Conclua a verificação de segurança para continuar.",
     cloud_unavailable_hint: "O login na nuvem não está disponível neste host.",
-};
+});
 
-pub(super) static RU: SignInStrings = SignInStrings {
+pub(super) const RU: &str = compact_pool!(SignInStrings {
     sign_in_title: "Sign in to AFFiNE",
     email_label: "Email",
     email_placeholder: "Введите свой Email адрес",
@@ -340,9 +340,9 @@ pub(super) static RU: SignInStrings = SignInStrings {
     oauth_waiting_hint: "Продолжите вход в браузере.",
     captcha_required_hint: "Пройдите проверку безопасности, чтобы продолжить.",
     cloud_unavailable_hint: "Облачный вход недоступен на этом хосте.",
-};
+});
 
-pub(super) static PL: SignInStrings = SignInStrings {
+pub(super) const PL: &str = compact_pool!(SignInStrings {
     sign_in_title: "Sign in to AFFiNE",
     email_label: "E-mail",
     email_placeholder: "Wprowadź swój adres e-mail",
@@ -374,9 +374,9 @@ pub(super) static PL: SignInStrings = SignInStrings {
     oauth_waiting_hint: "Kontynuuj logowanie w przeglądarce.",
     captcha_required_hint: "Ukończ weryfikację bezpieczeństwa, aby kontynuować.",
     cloud_unavailable_hint: "Logowanie w chmurze jest niedostępne na tym hoście.",
-};
+});
 
-pub(super) static UK: SignInStrings = SignInStrings {
+pub(super) const UK: &str = compact_pool!(SignInStrings {
     sign_in_title: "Sign in to AFFiNE",
     email_label: "Електронна пошта",
     email_placeholder: "Введіть вашу Email адресу",
@@ -408,4 +408,4 @@ pub(super) static UK: SignInStrings = SignInStrings {
     oauth_waiting_hint: "Продовжте вхід у браузері.",
     captcha_required_hint: "Пройдіть перевірку безпеки, щоб продовжити.",
     cloud_unavailable_hint: "Хмарний вхід недоступний на цьому хості.",
-};
+});

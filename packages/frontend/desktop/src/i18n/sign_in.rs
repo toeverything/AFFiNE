@@ -1,40 +1,42 @@
 //! Zero-allocation static 23-locale tables and formatters for the desktop sign-in modal.
 
-use super::{Locale, sign_in_a, sign_in_b};
+use super::{Locale, LocaleCache, compact_strings, sign_in_a, sign_in_b};
 
-/// Static translation table for all desktop sign-in and self-hosted server dialog surfaces.
-pub struct SignInStrings {
-    pub sign_in_title: &'static str,
-    pub email_label: &'static str,
-    pub email_placeholder: &'static str,
-    pub email_continue: &'static str,
-    pub email_error: &'static str,
-    pub password_label: &'static str,
-    pub forgot_password: &'static str,
-    pub magic_link_sign_in: &'static str,
-    pub code_label: &'static str,
-    pub code_hint: &'static str,
-    pub code_continue: &'static str,
-    pub code_invalid: &'static str,
-    pub code_resend: &'static str,
-    pub code_resend_hint: &'static str,
-    pub code_password_link: &'static str,
-    pub add_server_title: &'static str,
-    pub add_server: &'static str,
-    pub server_url_label: &'static str,
-    pub server_connect: &'static str,
-    pub server_error: &'static str,
-    pub back: &'static str,
-    pub skip_hint: &'static str,
-    pub continue_local: &'static str,
-    pub legal_message: &'static str,
-    pub sign_in_failed: &'static str,
-    pub signed_in: &'static str,
-    pub close: &'static str,
-    pub magic_link_hint: &'static str,
-    pub oauth_waiting_hint: &'static str,
-    pub captcha_required_hint: &'static str,
-    pub cloud_unavailable_hint: &'static str,
+compact_strings! {
+    /// Static translation table for all desktop sign-in and self-hosted server dialog surfaces.
+    pub struct SignInStrings {
+        pub sign_in_title: str,
+        pub email_label: str,
+        pub email_placeholder: str,
+        pub email_continue: str,
+        pub email_error: str,
+        pub password_label: str,
+        pub forgot_password: str,
+        pub magic_link_sign_in: str,
+        pub code_label: str,
+        pub code_hint: str,
+        pub code_continue: str,
+        pub code_invalid: str,
+        pub code_resend: str,
+        pub code_resend_hint: str,
+        pub code_password_link: str,
+        pub add_server_title: str,
+        pub add_server: str,
+        pub server_url_label: str,
+        pub server_connect: str,
+        pub server_error: str,
+        pub back: str,
+        pub skip_hint: str,
+        pub continue_local: str,
+        pub legal_message: str,
+        pub sign_in_failed: str,
+        pub signed_in: str,
+        pub close: str,
+        pub magic_link_hint: str,
+        pub oauth_waiting_hint: str,
+        pub captcha_required_hint: str,
+        pub cloud_unavailable_hint: str,
+    }
 }
 
 /// Split segments of `com.affine.auth.sign.message` around `<1>...</1>` and `<3>...</3>`.
@@ -53,32 +55,37 @@ pub fn sign_in(language_code: &str) -> &'static SignInStrings {
 }
 
 /// Return the static sign-in modal copy table for a resolved [`Locale`].
-pub const fn sign_in_for(locale: Locale) -> &'static SignInStrings {
-    match locale {
-        Locale::En => &sign_in_a::EN,
-        Locale::ZhHans => &sign_in_a::ZH_HANS,
-        Locale::ZhHant => &sign_in_a::ZH_HANT,
-        Locale::Ja => &sign_in_a::JA,
-        Locale::Ko => &sign_in_a::KO,
-        Locale::De => &sign_in_a::DE,
-        Locale::Fr => &sign_in_a::FR,
-        Locale::Es => &sign_in_a::ES,
-        Locale::PtBr => &sign_in_a::PT_BR,
-        Locale::Ru => &sign_in_a::RU,
-        Locale::Pl => &sign_in_a::PL,
-        Locale::Uk => &sign_in_a::UK,
-        Locale::It => &sign_in_b::IT,
-        Locale::Ca => &sign_in_b::CA,
-        Locale::Da => &sign_in_b::DA,
-        Locale::NbNo => &sign_in_b::NB_NO,
-        Locale::SvSe => &sign_in_b::SV_SE,
-        Locale::Ar => &sign_in_b::AR,
-        Locale::Fa => &sign_in_b::FA,
-        Locale::Tr => &sign_in_b::TR,
-        Locale::Hi => &sign_in_b::HI,
-        Locale::Kk => &sign_in_b::KK,
-        Locale::Ur => &sign_in_b::UR,
-    }
+pub fn sign_in_for(locale: Locale) -> &'static SignInStrings {
+    static TABLES: LocaleCache<SignInStrings> = LocaleCache::new();
+    TABLES.get(locale, &sign_in_a::EN, sign_in_pool, SignInStrings::decode)
+}
+
+fn sign_in_pool(locale: Locale) -> Option<&'static str> {
+    Some(match locale {
+        Locale::En => return None,
+        Locale::ZhHans => sign_in_a::ZH_HANS,
+        Locale::ZhHant => sign_in_a::ZH_HANT,
+        Locale::Ja => sign_in_a::JA,
+        Locale::Ko => sign_in_a::KO,
+        Locale::De => sign_in_a::DE,
+        Locale::Fr => sign_in_a::FR,
+        Locale::Es => sign_in_a::ES,
+        Locale::PtBr => sign_in_a::PT_BR,
+        Locale::Ru => sign_in_a::RU,
+        Locale::Pl => sign_in_a::PL,
+        Locale::Uk => sign_in_a::UK,
+        Locale::It => sign_in_b::IT,
+        Locale::Ca => sign_in_b::CA,
+        Locale::Da => sign_in_b::DA,
+        Locale::NbNo => sign_in_b::NB_NO,
+        Locale::SvSe => sign_in_b::SV_SE,
+        Locale::Ar => sign_in_b::AR,
+        Locale::Fa => sign_in_b::FA,
+        Locale::Tr => sign_in_b::TR,
+        Locale::Hi => sign_in_b::HI,
+        Locale::Kk => sign_in_b::KK,
+        Locale::Ur => sign_in_b::UR,
+    })
 }
 
 /// Parse `com.affine.auth.sign.message` into prose and `<1>` / `<3>` link spans without allocation.
@@ -192,6 +199,18 @@ fn is_local_server_validation_error(error: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::assert_pools;
+
+    #[test]
+    fn compact_pools_round_trip_in_every_locale() {
+        assert_pools(
+            SignInStrings::named_texts,
+            sign_in_pool,
+            SignInStrings::decode,
+            sign_in_for,
+            &[],
+        );
+    }
 
     const ALL_LOCALES: [&str; 23] = [
         "en", "zh-Hans", "zh-Hant", "ja", "ko", "de", "fr", "es", "pt-BR", "ru", "pl", "uk", "it",

@@ -1,8 +1,8 @@
 //! Static collaboration surfaces translation tables (Mediterranean, Nordic, RTL, South & Central Asian).
 
-use super::collab_surfaces::CollabSurfacesStrings;
+use super::{collab_surfaces::CollabSurfacesStrings, compact_pool};
 
-pub(super) static IT: CollabSurfacesStrings = CollabSurfacesStrings {
+pub(super) const IT: &str = compact_pool!(CollabSurfacesStrings {
     close: "Chiudi",
     back: "Indietro",
     loading: "Caricamento...",
@@ -43,9 +43,9 @@ pub(super) static IT: CollabSurfacesStrings = CollabSurfacesStrings {
     all_frames: "Tutti i frame",
     presentation: "Presentazione",
     frames_empty: "Aggiungi frame per organizzare e presentare la modalità senza bordi",
-};
+});
 
-pub(super) static CA: CollabSurfacesStrings = CollabSurfacesStrings {
+pub(super) const CA: &str = compact_pool!(CollabSurfacesStrings {
     close: "Tanca",
     back: "Enrere",
     loading: "S'està carregant...",
@@ -86,9 +86,9 @@ pub(super) static CA: CollabSurfacesStrings = CollabSurfacesStrings {
     all_frames: "Tots els marcs",
     presentation: "Presentació",
     frames_empty: "Afegeix marcs per organitzar i presentar el llenç Edgeless",
-};
+});
 
-pub(super) static DA: CollabSurfacesStrings = CollabSurfacesStrings {
+pub(super) const DA: &str = compact_pool!(CollabSurfacesStrings {
     close: "Luk",
     back: "Tilbage",
     loading: "Indlæser...",
@@ -129,9 +129,9 @@ pub(super) static DA: CollabSurfacesStrings = CollabSurfacesStrings {
     all_frames: "Alle rammer",
     presentation: "Præsentation",
     frames_empty: "Tilføj rammer for at organisere og præsentere dit Edgeless-lærred",
-};
+});
 
-pub(super) static NB_NO: CollabSurfacesStrings = CollabSurfacesStrings {
+pub(super) const NB_NO: &str = compact_pool!(CollabSurfacesStrings {
     close: "Lukk",
     back: "Tilbake",
     loading: "Laster...",
@@ -172,9 +172,9 @@ pub(super) static NB_NO: CollabSurfacesStrings = CollabSurfacesStrings {
     all_frames: "Alle rammer",
     presentation: "Presentasjon",
     frames_empty: "Legg til rammer for å organisere og presentere Edgeless-lerretet",
-};
+});
 
-pub(super) static SV_SE: CollabSurfacesStrings = CollabSurfacesStrings {
+pub(super) const SV_SE: &str = compact_pool!(CollabSurfacesStrings {
     close: "Stäng",
     back: "Tillbaka",
     loading: "Laddar...",
@@ -215,9 +215,9 @@ pub(super) static SV_SE: CollabSurfacesStrings = CollabSurfacesStrings {
     all_frames: "Alla ramar",
     presentation: "Presentation",
     frames_empty: "Lägg till ramar för att organisera och presentera din kantlösa yta",
-};
+});
 
-pub(super) static AR: CollabSurfacesStrings = CollabSurfacesStrings {
+pub(super) const AR: &str = compact_pool!(CollabSurfacesStrings {
     close: "إغلاق",
     back: "رجوع",
     loading: "جارٍ التحميل...",
@@ -258,9 +258,9 @@ pub(super) static AR: CollabSurfacesStrings = CollabSurfacesStrings {
     all_frames: "جميع الإطارات",
     presentation: "عرض تقديمي",
     frames_empty: "أضف إطارات لتنظيم لوحة بلا حدود وعرضها",
-};
+});
 
-pub(super) static FA: CollabSurfacesStrings = CollabSurfacesStrings {
+pub(super) const FA: &str = compact_pool!(CollabSurfacesStrings {
     close: "بستن",
     back: "بازگشت",
     loading: "در حال بارگذاری...",
@@ -301,9 +301,9 @@ pub(super) static FA: CollabSurfacesStrings = CollabSurfacesStrings {
     all_frames: "همه فریم‌ها",
     presentation: "ارائه",
     frames_empty: "فریم اضافه کنید تا بوم بدون لبه خود را سازمان‌دهی و ارائه دهید",
-};
+});
 
-pub(super) static TR: CollabSurfacesStrings = CollabSurfacesStrings {
+pub(super) const TR: &str = compact_pool!(CollabSurfacesStrings {
     close: "Kapat",
     back: "Geri",
     loading: "Yükleniyor...",
@@ -344,9 +344,9 @@ pub(super) static TR: CollabSurfacesStrings = CollabSurfacesStrings {
     all_frames: "Tüm çerçeveler",
     presentation: "Sunum",
     frames_empty: "Sonsuz tuvalinizi düzenlemek ve sunmak için çerçeveler ekleyin",
-};
+});
 
-pub(super) static HI: CollabSurfacesStrings = CollabSurfacesStrings {
+pub(super) const HI: &str = compact_pool!(CollabSurfacesStrings {
     close: "बंद करें",
     back: "वापस",
     loading: "लोड हो रहा है...",
@@ -387,9 +387,9 @@ pub(super) static HI: CollabSurfacesStrings = CollabSurfacesStrings {
     all_frames: "सभी फ़्रेम",
     presentation: "प्रस्तुति",
     frames_empty: "अपने Edgeless को व्यवस्थित और प्रस्तुत करने के लिए फ़्रेम जोड़ें",
-};
+});
 
-pub(super) static KK: CollabSurfacesStrings = CollabSurfacesStrings {
+pub(super) const KK: &str = compact_pool!(CollabSurfacesStrings {
     close: "Жап",
     back: "Артқа",
     loading: "Жүктелуде...",
@@ -430,9 +430,9 @@ pub(super) static KK: CollabSurfacesStrings = CollabSurfacesStrings {
     all_frames: "Барлық фреймдер",
     presentation: "Презентация",
     frames_empty: "Кенепті реттеу және көрсету үшін фреймдер қосыңыз",
-};
+});
 
-pub(super) static UR: CollabSurfacesStrings = CollabSurfacesStrings {
+pub(super) const UR: &str = compact_pool!(CollabSurfacesStrings {
     close: "بند کریں",
     back: "پیچھے",
     loading: "لوڈ ہو رہا ہے...",
@@ -473,4 +473,4 @@ pub(super) static UR: CollabSurfacesStrings = CollabSurfacesStrings {
     all_frames: "تمام فریم",
     presentation: "پریزنٹیشن",
     frames_empty: "اپنے ایج لیس کو منظم اور پیش کرنے کے لیے فریم شامل کریں",
-};
+});

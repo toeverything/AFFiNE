@@ -1,47 +1,61 @@
-use super::Locale;
+use super::{Locale, LocaleCache, compact_pool, compact_strings};
 
-pub(crate) struct CloudDialogStrings {
-    pub wait: &'static str,
-    pub save: &'static str,
-    pub discard: &'static str,
-    pub waiting: &'static str,
-    pub pending: &'static str,
-    pub preparing: &'static str,
-    pub checking: &'static str,
-    pub uploading: &'static str,
-    pub verifying: &'static str,
-    pub candidate: &'static str,
-    pub check_again: &'static str,
-    pub cancel_upload: &'static str,
-    pub enable_title: &'static str,
-    pub description: &'static str,
-    pub sign_out_title: &'static str,
-    pub retry: &'static str,
-    pub next: &'static str,
+compact_strings! {
+    pub(crate) struct CloudDialogStrings {
+        pub wait: str,
+        pub save: str,
+        pub discard: str,
+        pub waiting: str,
+        pub pending: str,
+        pub preparing: str,
+        pub checking: str,
+        pub uploading: str,
+        pub verifying: str,
+        pub candidate: str,
+        pub check_again: str,
+        pub cancel_upload: str,
+        pub enable_title: str,
+        pub description: str,
+        pub sign_out_title: str,
+        pub retry: str,
+        pub next: str,
+    }
 }
 
 pub(crate) fn cloud_dialog(language: &str) -> &'static CloudDialogStrings {
-    match Locale::parse(language) {
-        Locale::En => &CloudDialogStrings {
-            wait: "Wait until synced",
-            save: "Save a local copy and sign out",
-            discard: "Discard unsynced changes and sign out",
-            waiting: "Waiting for changes to sync ({n}).",
-            pending: "Unsynced changes ({n}). Choose what to do before signing out.",
-            preparing: "Preparing your workspace for upload.",
-            checking: "Checking whether the cloud workspace was created.",
-            uploading: "Uploading your documents and files.",
-            verifying: "Verifying the cloud copy and switching workspaces.",
-            candidate: "Use workspace {id}",
-            check_again: "Check again",
-            cancel_upload: "Cancel upload",
-            enable_title: "Enable AFFiNE Sync",
-            description: "Your workspace will be synced and backed up with AFFiNE Sync.",
-            sign_out_title: "Sign out",
-            retry: "Retry",
-            next: "Continue",
-        },
-        Locale::ZhHans => &CloudDialogStrings {
+    static TABLES: LocaleCache<CloudDialogStrings> = LocaleCache::new();
+    TABLES.get(
+        Locale::parse(language),
+        &EN,
+        pool,
+        CloudDialogStrings::decode,
+    )
+}
+
+static EN: CloudDialogStrings = CloudDialogStrings {
+    wait: "Wait until synced",
+    save: "Save a local copy and sign out",
+    discard: "Discard unsynced changes and sign out",
+    waiting: "Waiting for changes to sync ({n}).",
+    pending: "Unsynced changes ({n}). Choose what to do before signing out.",
+    preparing: "Preparing your workspace for upload.",
+    checking: "Checking whether the cloud workspace was created.",
+    uploading: "Uploading your documents and files.",
+    verifying: "Verifying the cloud copy and switching workspaces.",
+    candidate: "Use workspace {id}",
+    check_again: "Check again",
+    cancel_upload: "Cancel upload",
+    enable_title: "Enable AFFiNE Sync",
+    description: "Your workspace will be synced and backed up with AFFiNE Sync.",
+    sign_out_title: "Sign out",
+    retry: "Retry",
+    next: "Continue",
+};
+
+fn pool(locale: Locale) -> Option<&'static str> {
+    Some(match locale {
+        Locale::En => return None,
+        Locale::ZhHans => compact_pool!(CloudDialogStrings {
             wait: "等待同步",
             save: "保存本地副本并退出",
             discard: "丢弃未同步更改并退出",
@@ -59,8 +73,8 @@ pub(crate) fn cloud_dialog(language: &str) -> &'static CloudDialogStrings {
             sign_out_title: "退出登录",
             retry: "重试",
             next: "继续",
-        },
-        Locale::ZhHant => &CloudDialogStrings {
+        }),
+        Locale::ZhHant => compact_pool!(CloudDialogStrings {
             wait: "等候同步",
             save: "儲存本機副本並登出",
             discard: "捨棄未同步變更並登出",
@@ -78,8 +92,8 @@ pub(crate) fn cloud_dialog(language: &str) -> &'static CloudDialogStrings {
             sign_out_title: "登出",
             retry: "重試",
             next: "繼續",
-        },
-        Locale::Ja => &CloudDialogStrings {
+        }),
+        Locale::Ja => compact_pool!(CloudDialogStrings {
             wait: "同期を待つ",
             save: "ローカルコピーを保存してサインアウト",
             discard: "未同期の変更を破棄してサインアウト",
@@ -97,8 +111,8 @@ pub(crate) fn cloud_dialog(language: &str) -> &'static CloudDialogStrings {
             sign_out_title: "サインアウト",
             retry: "リトライ",
             next: "続行",
-        },
-        Locale::Ko => &CloudDialogStrings {
+        }),
+        Locale::Ko => compact_pool!(CloudDialogStrings {
             wait: "동기화될 때까지 대기",
             save: "로컬 복사본을 저장하고 로그아웃",
             discard: "동기화되지 않은 변경 사항을 버리고 로그아웃",
@@ -116,8 +130,8 @@ pub(crate) fn cloud_dialog(language: &str) -> &'static CloudDialogStrings {
             sign_out_title: "로그아웃",
             retry: "재시도",
             next: "계속",
-        },
-        Locale::De => &CloudDialogStrings {
+        }),
+        Locale::De => compact_pool!(CloudDialogStrings {
             wait: "Auf die Synchronisierung warten",
             save: "Lokale Kopie speichern und abmelden",
             discard: "Nicht synchronisierte Änderungen verwerfen und abmelden",
@@ -135,8 +149,8 @@ pub(crate) fn cloud_dialog(language: &str) -> &'static CloudDialogStrings {
             sign_out_title: "Abmelden",
             retry: "Wiederholen",
             next: "Fortfahren",
-        },
-        Locale::Fr => &CloudDialogStrings {
+        }),
+        Locale::Fr => compact_pool!(CloudDialogStrings {
             wait: "Attendre la synchronisation",
             save: "Enregistrer une copie locale et se déconnecter",
             discard: "Ignorer les modifications non synchronisées et se déconnecter",
@@ -154,8 +168,8 @@ pub(crate) fn cloud_dialog(language: &str) -> &'static CloudDialogStrings {
             sign_out_title: "Déconnection",
             retry: "Réessayer",
             next: "Continuer",
-        },
-        Locale::Es => &CloudDialogStrings {
+        }),
+        Locale::Es => compact_pool!(CloudDialogStrings {
             wait: "Esperar a que se sincronice",
             save: "Guardar una copia local y cerrar sesión",
             discard: "Descartar los cambios sin sincronizar y cerrar sesión",
@@ -173,8 +187,8 @@ pub(crate) fn cloud_dialog(language: &str) -> &'static CloudDialogStrings {
             sign_out_title: "Cerrar sesión",
             retry: "Reintentar",
             next: "Continuar",
-        },
-        Locale::PtBr => &CloudDialogStrings {
+        }),
+        Locale::PtBr => compact_pool!(CloudDialogStrings {
             wait: "Aguardar a sincronização",
             save: "Salvar uma cópia local e sair",
             discard: "Descartar as alterações não sincronizadas e sair",
@@ -192,8 +206,8 @@ pub(crate) fn cloud_dialog(language: &str) -> &'static CloudDialogStrings {
             sign_out_title: "Sair",
             retry: "Tentar novamente",
             next: "Continuar",
-        },
-        Locale::Ru => &CloudDialogStrings {
+        }),
+        Locale::Ru => compact_pool!(CloudDialogStrings {
             wait: "Дождаться синхронизации",
             save: "Сохранить локальную копию и выйти",
             discard: "Отменить несинхронизированные изменения и выйти",
@@ -211,8 +225,8 @@ pub(crate) fn cloud_dialog(language: &str) -> &'static CloudDialogStrings {
             sign_out_title: "Выйти",
             retry: "Повторить",
             next: "Продолжить",
-        },
-        Locale::Pl => &CloudDialogStrings {
+        }),
+        Locale::Pl => compact_pool!(CloudDialogStrings {
             wait: "Poczekaj na synchronizację",
             save: "Zapisz kopię lokalną i wyloguj się",
             discard: "Odrzuć niezsynchronizowane zmiany i wyloguj się",
@@ -230,8 +244,8 @@ pub(crate) fn cloud_dialog(language: &str) -> &'static CloudDialogStrings {
             sign_out_title: "Wyloguj się",
             retry: "Ponów",
             next: "Kontynuuj",
-        },
-        Locale::Uk => &CloudDialogStrings {
+        }),
+        Locale::Uk => compact_pool!(CloudDialogStrings {
             wait: "Дочекатися синхронізації",
             save: "Зберегти локальну копію та вийти",
             discard: "Відкинути несинхронізовані зміни та вийти",
@@ -249,8 +263,8 @@ pub(crate) fn cloud_dialog(language: &str) -> &'static CloudDialogStrings {
             sign_out_title: "Вийти",
             retry: "Повторити",
             next: "Продовжити",
-        },
-        Locale::It => &CloudDialogStrings {
+        }),
+        Locale::It => compact_pool!(CloudDialogStrings {
             wait: "Attendi la sincronizzazione",
             save: "Salva una copia locale ed esci",
             discard: "Scarta le modifiche non sincronizzate ed esci",
@@ -268,8 +282,8 @@ pub(crate) fn cloud_dialog(language: &str) -> &'static CloudDialogStrings {
             sign_out_title: "Esci",
             retry: "Riprova",
             next: "Continua",
-        },
-        Locale::Ca => &CloudDialogStrings {
+        }),
+        Locale::Ca => compact_pool!(CloudDialogStrings {
             wait: "Espera la sincronització",
             save: "Desa una còpia local i tanca la sessió",
             discard: "Descarta els canvis no sincronitzats i tanca la sessió",
@@ -287,8 +301,8 @@ pub(crate) fn cloud_dialog(language: &str) -> &'static CloudDialogStrings {
             sign_out_title: "Tancar sessió",
             retry: "Torna a intentar",
             next: "Continua",
-        },
-        Locale::Da => &CloudDialogStrings {
+        }),
+        Locale::Da => compact_pool!(CloudDialogStrings {
             wait: "Vent på synkronisering",
             save: "Gem en lokal kopi og log ud",
             discard: "Kassér ændringer, der ikke er synkroniseret, og log ud",
@@ -306,8 +320,8 @@ pub(crate) fn cloud_dialog(language: &str) -> &'static CloudDialogStrings {
             sign_out_title: "Log ud",
             retry: "Prøv igen",
             next: "Fortsæt",
-        },
-        Locale::NbNo => &CloudDialogStrings {
+        }),
+        Locale::NbNo => compact_pool!(CloudDialogStrings {
             wait: "Vent på synkronisering",
             save: "Lagre en lokal kopi og logg ut",
             discard: "Forkast usynkroniserte endringer og logg ut",
@@ -325,8 +339,8 @@ pub(crate) fn cloud_dialog(language: &str) -> &'static CloudDialogStrings {
             sign_out_title: "Logg ut",
             retry: "Prøv igjen",
             next: "Fortsett",
-        },
-        Locale::SvSe => &CloudDialogStrings {
+        }),
+        Locale::SvSe => compact_pool!(CloudDialogStrings {
             wait: "Vänta på synkronisering",
             save: "Spara en lokal kopia och logga ut",
             discard: "Ignorera osynkroniserade ändringar och logga ut",
@@ -344,8 +358,8 @@ pub(crate) fn cloud_dialog(language: &str) -> &'static CloudDialogStrings {
             sign_out_title: "Logga ut",
             retry: "Försök igen",
             next: "Fortsätt",
-        },
-        Locale::Ar => &CloudDialogStrings {
+        }),
+        Locale::Ar => compact_pool!(CloudDialogStrings {
             wait: "انتظر حتى تكتمل المزامنة",
             save: "احفظ نسخة محلية وسجّل الخروج",
             discard: "تجاهل التغييرات غير المتزامنة وسجّل الخروج",
@@ -363,8 +377,8 @@ pub(crate) fn cloud_dialog(language: &str) -> &'static CloudDialogStrings {
             sign_out_title: "تسجيل الخروج",
             retry: "إعادة المحاولة",
             next: "متابعة",
-        },
-        Locale::Fa => &CloudDialogStrings {
+        }),
+        Locale::Fa => compact_pool!(CloudDialogStrings {
             wait: "تا پایان همگام‌سازی صبر کنید",
             save: "یک نسخهٔ محلی ذخیره کنید و خارج شوید",
             discard: "تغییرات همگام‌نشده را کنار بگذارید و خارج شوید",
@@ -382,8 +396,8 @@ pub(crate) fn cloud_dialog(language: &str) -> &'static CloudDialogStrings {
             sign_out_title: "خروج",
             retry: "تلاش مجدد",
             next: "ادامه",
-        },
-        Locale::Tr => &CloudDialogStrings {
+        }),
+        Locale::Tr => compact_pool!(CloudDialogStrings {
             wait: "Eşitlemeyi bekle",
             save: "Yerel kopyayı kaydet ve çıkış yap",
             discard: "Eşitlenmemiş değişiklikleri at ve çıkış yap",
@@ -401,8 +415,8 @@ pub(crate) fn cloud_dialog(language: &str) -> &'static CloudDialogStrings {
             sign_out_title: "Oturumu kapat",
             retry: "Yeniden dene",
             next: "Devam et",
-        },
-        Locale::Hi => &CloudDialogStrings {
+        }),
+        Locale::Hi => compact_pool!(CloudDialogStrings {
             wait: "सिंक होने तक प्रतीक्षा करें",
             save: "स्थानीय प्रति सहेजें और साइन आउट करें",
             discard: "सिंक न हुए बदलाव छोड़ें और साइन आउट करें",
@@ -420,8 +434,8 @@ pub(crate) fn cloud_dialog(language: &str) -> &'static CloudDialogStrings {
             sign_out_title: "साइन आउट करें",
             retry: "फिर कोशिश करें",
             next: "जारी रखें",
-        },
-        Locale::Kk => &CloudDialogStrings {
+        }),
+        Locale::Kk => compact_pool!(CloudDialogStrings {
             wait: "Синхрондауды күту",
             save: "Жергілікті көшірмені сақтап, шығу",
             discard: "Синхрондалмаған өзгерістерді жойып, шығу",
@@ -439,8 +453,8 @@ pub(crate) fn cloud_dialog(language: &str) -> &'static CloudDialogStrings {
             sign_out_title: "Шық",
             retry: "Қайтала",
             next: "Жалғастыр",
-        },
-        Locale::Ur => &CloudDialogStrings {
+        }),
+        Locale::Ur => compact_pool!(CloudDialogStrings {
             wait: "مطابقت پذیری تک انتظار کریں",
             save: "مقامی نقل محفوظ کریں اور سائن آؤٹ کریں",
             discard: "غیر مطابقت پذیر تبدیلیاں ترک کریں اور سائن آؤٹ کریں",
@@ -458,6 +472,23 @@ pub(crate) fn cloud_dialog(language: &str) -> &'static CloudDialogStrings {
             sign_out_title: "سائن آؤٹ کریں۔",
             retry: "دوبارہ کوشش کریں۔",
             next: "جاری رکھیں",
-        },
+        }),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{assert_pools, locale_code};
+
+    #[test]
+    fn compact_pools_round_trip_in_every_locale() {
+        assert_pools(
+            CloudDialogStrings::named_texts,
+            pool,
+            CloudDialogStrings::decode,
+            |locale| cloud_dialog(locale_code(locale)),
+            &[],
+        );
     }
 }

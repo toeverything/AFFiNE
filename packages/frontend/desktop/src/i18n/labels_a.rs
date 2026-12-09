@@ -1,6 +1,6 @@
 //! Static helper label tables generated from `packages/frontend/i18n/src/resources/*.json`.
 
-use super::labels::HelperLabels;
+use super::{compact_pool, labels::HelperLabels};
 
 pub(super) static EN: HelperLabels = HelperLabels {
     tag_singular: "Tag",
@@ -36,7 +36,7 @@ pub(super) static EN: HelperLabels = HelperLabels {
     cmd_today_journal: "Open today's journal",
 };
 
-pub(super) static ZH_HANS: HelperLabels = HelperLabels {
+pub(super) const ZH_HANS: &str = compact_pool!(HelperLabels {
     tag_singular: "标签",
     done: "已完成",
     trash_footer_hint: "该文档已移至回收站，您可以恢复或永久删除它。",
@@ -68,9 +68,9 @@ pub(super) static ZH_HANS: HelperLabels = HelperLabels {
     cmd_color_light: "更改颜色模式为浅色",
     cmd_filter_tag: "按标签筛选文档",
     cmd_today_journal: "打开今日 Journal",
-};
+});
 
-pub(super) static ZH_HANT: HelperLabels = HelperLabels {
+pub(super) const ZH_HANT: &str = compact_pool!(HelperLabels {
     tag_singular: "標籤",
     done: "完成",
     trash_footer_hint: "此文件已移至垃圾桶，您可以還原或永久刪除它。",
@@ -102,9 +102,9 @@ pub(super) static ZH_HANT: HelperLabels = HelperLabels {
     cmd_color_light: "變更色彩模式為淺色",
     cmd_filter_tag: "依標籤篩選文件",
     cmd_today_journal: "開啟今日 Journal",
-};
+});
 
-pub(super) static JA: HelperLabels = HelperLabels {
+pub(super) const JA: &str = compact_pool!(HelperLabels {
     tag_singular: "タグ",
     done: "完了",
     trash_footer_hint: "ごみ箱に移動したドキュメントは、復元または完全に削除することができます。",
@@ -136,9 +136,9 @@ pub(super) static JA: HelperLabels = HelperLabels {
     cmd_color_light: "カラーモードをライトに変更",
     cmd_filter_tag: "タグでドキュメントを絞り込む",
     cmd_today_journal: "今日の日記を開く",
-};
+});
 
-pub(super) static KO: HelperLabels = HelperLabels {
+pub(super) const KO: &str = compact_pool!(HelperLabels {
     tag_singular: "태그",
     done: "완료",
     trash_footer_hint: "이 문서는 휴지통으로 이동되었습니다. 복원하거나 영구적으로 삭제할 수 있습니다.",
@@ -170,9 +170,9 @@ pub(super) static KO: HelperLabels = HelperLabels {
     cmd_color_light: "색상 모드를 라이트로 변경",
     cmd_filter_tag: "태그로 문서 필터링",
     cmd_today_journal: "오늘의 저널 열기",
-};
+});
 
-pub(super) static DE: HelperLabels = HelperLabels {
+pub(super) const DE: &str = compact_pool!(HelperLabels {
     tag_singular: "Tag",
     done: "Fertig",
     trash_footer_hint: "Diese Seite wurde in den Papierkorb verschoben. Du kannst sie entweder wiederherstellen oder endgültig löschen.",
@@ -204,9 +204,9 @@ pub(super) static DE: HelperLabels = HelperLabels {
     cmd_color_light: "Farbmodus auf Hell ändern",
     cmd_filter_tag: "Dokumente nach Tag filtern",
     cmd_today_journal: "Heutiges Journal öffnen",
-};
+});
 
-pub(super) static FR: HelperLabels = HelperLabels {
+pub(super) const FR: &str = compact_pool!(HelperLabels {
     tag_singular: "Étiquette",
     done: "Terminé",
     trash_footer_hint: "Ce document a été déplacé à la corbeille, vous pouvez le restaurer ou le supprimer définitivement.",
@@ -238,9 +238,9 @@ pub(super) static FR: HelperLabels = HelperLabels {
     cmd_color_light: "Changer le mode de couleur vers Clair",
     cmd_filter_tag: "Filtrer les documents par étiquette",
     cmd_today_journal: "Ouvrir le journal du jour",
-};
+});
 
-pub(super) static ES: HelperLabels = HelperLabels {
+pub(super) const ES: &str = compact_pool!(HelperLabels {
     tag_singular: "Etiqueta",
     done: "Hecho",
     trash_footer_hint: "Este documento ha sido movido a la papelera, puede restaurarlo o eliminarlo permanentemente.",
@@ -272,9 +272,9 @@ pub(super) static ES: HelperLabels = HelperLabels {
     cmd_color_light: "Cambiar modo de color a Claro",
     cmd_filter_tag: "Filtrar documentos por etiqueta",
     cmd_today_journal: "Abrir diario de hoy",
-};
+});
 
-pub(super) static PT_BR: HelperLabels = HelperLabels {
+pub(super) const PT_BR: &str = compact_pool!(HelperLabels {
     tag_singular: "Tag",
     done: "Feito",
     trash_footer_hint: "Esta página foi movida para a lixeira, você pode restaurá-la ou excluí-la permanentemente.",
@@ -306,9 +306,9 @@ pub(super) static PT_BR: HelperLabels = HelperLabels {
     cmd_color_light: "Alterar modo de cor para Claro",
     cmd_filter_tag: "Filtrar documentos por tag",
     cmd_today_journal: "Abrir diário de hoje",
-};
+});
 
-pub(super) static RU: HelperLabels = HelperLabels {
+pub(super) const RU: &str = compact_pool!(HelperLabels {
     tag_singular: "Тег",
     done: "Готово",
     trash_footer_hint: "Этот документ был перемещён в корзину, вы можете либо восстановить его, либо удалить окончательно.",
@@ -340,9 +340,9 @@ pub(super) static RU: HelperLabels = HelperLabels {
     cmd_color_light: "Изменить тему на светлую",
     cmd_filter_tag: "Фильтровать документы по тегу",
     cmd_today_journal: "Открыть сегодняшний журнал",
-};
+});
 
-pub(super) static PL: HelperLabels = HelperLabels {
+pub(super) const PL: &str = compact_pool!(HelperLabels {
     tag_singular: "Tag",
     done: "Gotowe",
     trash_footer_hint: "Ten dokument został przeniesiony do kosza, możesz go przywrócić lub trwale usunąć.",
@@ -374,9 +374,9 @@ pub(super) static PL: HelperLabels = HelperLabels {
     cmd_color_light: "Zmień tryb kolorów na Jasny",
     cmd_filter_tag: "Filtruj dokumenty według tagu",
     cmd_today_journal: "Otwórz dzisiejszy dziennik",
-};
+});
 
-pub(super) static UK: HelperLabels = HelperLabels {
+pub(super) const UK: &str = compact_pool!(HelperLabels {
     tag_singular: "Тег",
     done: "Готово",
     trash_footer_hint: "Цей документ було переміщено в кошик, ви можете або відновити його, або видалити остаточно.",
@@ -408,4 +408,4 @@ pub(super) static UK: HelperLabels = HelperLabels {
     cmd_color_light: "Змінити колірний режим на Світлий",
     cmd_filter_tag: "Фільтрувати документи за тегом",
     cmd_today_journal: "Відкрити сьогоднішній журнал",
-};
+});

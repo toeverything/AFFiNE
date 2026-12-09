@@ -1,8 +1,8 @@
 //! Catalan and Nordic static workbench translation tables.
 
-use super::WorkbenchStrings;
+use super::{WorkbenchStrings, compact_pool};
 
-pub(super) static CA: WorkbenchStrings = WorkbenchStrings {
+pub(super) const CA: &str = compact_pool!(WorkbenchStrings {
     search: "Cerca ràpida",
     all_docs: "Totes les pàgines",
     all_docs_header: "Totes les pàgines",
@@ -159,9 +159,9 @@ pub(super) static CA: WorkbenchStrings = WorkbenchStrings {
     create_folder_default: "Nova carpeta",
     add_tags: "Afegeix etiqueta",
     add_collections: "Afegeix col·lecció",
-};
+});
 
-pub(super) static DA: WorkbenchStrings = WorkbenchStrings {
+pub(super) const DA: &str = compact_pool!(WorkbenchStrings {
     search: "Hurtig søgning",
     all_docs: "Alle sider",
     all_docs_header: "Alle sider",
@@ -318,9 +318,9 @@ pub(super) static DA: WorkbenchStrings = WorkbenchStrings {
     create_folder_default: "New Folder",
     add_tags: "Add tags",
     add_collections: "Add Collections",
-};
+});
 
-pub(super) static NB_NO: WorkbenchStrings = WorkbenchStrings {
+pub(super) const NB_NO: &str = compact_pool!(WorkbenchStrings {
     search: "Søk",
     all_docs: "Alle dokumenter",
     all_docs_header: "Alle dokumenter",
@@ -477,9 +477,9 @@ pub(super) static NB_NO: WorkbenchStrings = WorkbenchStrings {
     create_folder_default: "Ny mappe",
     add_tags: "Legg til etiketter",
     add_collections: "Legg til samlinger",
-};
+});
 
-pub(super) static SV_SE: WorkbenchStrings = WorkbenchStrings {
+pub(super) const SV_SE: &str = compact_pool!(WorkbenchStrings {
     search: "Snabb sökning",
     all_docs: "Alla dokument",
     all_docs_header: "Alla dokument",
@@ -636,4 +636,4 @@ pub(super) static SV_SE: WorkbenchStrings = WorkbenchStrings {
     create_folder_default: "Ny mapp",
     add_tags: "Lägg till taggar",
     add_collections: "Lägg till samlingar",
-};
+});

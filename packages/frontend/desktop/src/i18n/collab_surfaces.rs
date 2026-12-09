@@ -1,50 +1,53 @@
 //! Zero-allocation static 23-locale tables and formatters for desktop collaboration, public
 //! reader, and auxiliary workbench surfaces.
 
-use super::{Locale, collab_surfaces_a, collab_surfaces_b};
+use super::{Locale, LocaleCache, collab_surfaces_a, collab_surfaces_b, compact_strings};
 
-/// Static translation table for invite modal, public reader, sync banner, and workbench surfaces.
-pub struct CollabSurfacesStrings {
-    pub close: &'static str,
-    pub back: &'static str,
-    pub loading: &'static str,
-    pub dismiss: &'static str,
-    pub session_expired_notice: &'static str,
-    pub web_storage_save_failed: &'static str,
-    pub invite_title: &'static str,
-    pub invite_sign_in_prompt: &'static str,
-    pub invite_sign_in_action: &'static str,
-    pub invite_untitled_workspace: &'static str,
-    pub invite_accepting: &'static str,
-    pub invite_accept: &'static str,
-    pub invite_status_under_review: &'static str,
-    pub invite_status_pending: &'static str,
-    pub invite_status_seat_limit: &'static str,
-    pub invite_status_allocating_seat: &'static str,
-    pub invite_status_accepted: &'static str,
-    pub invite_status_already_member: &'static str,
-    pub invite_status_expired_or_revoked: &'static str,
-    pub invite_status_other_account: &'static str,
-    pub public_read_only_badge: &'static str,
-    pub public_loading: &'static str,
-    pub public_page_not_available: &'static str,
-    pub public_unable_to_open: &'static str,
-    pub public_empty_page: &'static str,
-    pub public_prev_section: &'static str,
-    pub public_next_section: &'static str,
-    pub public_image: &'static str,
-    pub public_image_unavailable: &'static str,
-    pub change_workspace_avatar: &'static str,
-    pub workspace_name_saved: &'static str,
-    pub workspace_name_save_failed: &'static str,
-    pub collection_rules_tips_prefix: &'static str,
-    pub collection_rules_tips_highlight: &'static str,
-    pub collection_rules_tips_suffix: &'static str,
-    pub search_tags: &'static str,
-    pub open_in_sidebar: &'static str,
-    pub all_frames: &'static str,
-    pub presentation: &'static str,
-    pub frames_empty: &'static str,
+compact_strings! {
+    /// Static translation table for invite modal, public reader, sync banner, and workbench
+    /// surfaces.
+    pub struct CollabSurfacesStrings {
+        pub close: str,
+        pub back: str,
+        pub loading: str,
+        pub dismiss: str,
+        pub session_expired_notice: str,
+        pub web_storage_save_failed: str,
+        pub invite_title: str,
+        pub invite_sign_in_prompt: str,
+        pub invite_sign_in_action: str,
+        pub invite_untitled_workspace: str,
+        pub invite_accepting: str,
+        pub invite_accept: str,
+        pub invite_status_under_review: str,
+        pub invite_status_pending: str,
+        pub invite_status_seat_limit: str,
+        pub invite_status_allocating_seat: str,
+        pub invite_status_accepted: str,
+        pub invite_status_already_member: str,
+        pub invite_status_expired_or_revoked: str,
+        pub invite_status_other_account: str,
+        pub public_read_only_badge: str,
+        pub public_loading: str,
+        pub public_page_not_available: str,
+        pub public_unable_to_open: str,
+        pub public_empty_page: str,
+        pub public_prev_section: str,
+        pub public_next_section: str,
+        pub public_image: str,
+        pub public_image_unavailable: str,
+        pub change_workspace_avatar: str,
+        pub workspace_name_saved: str,
+        pub workspace_name_save_failed: str,
+        pub collection_rules_tips_prefix: str,
+        pub collection_rules_tips_highlight: str,
+        pub collection_rules_tips_suffix: str,
+        pub search_tags: str,
+        pub open_in_sidebar: str,
+        pub all_frames: str,
+        pub presentation: str,
+        pub frames_empty: str,
+    }
 }
 
 /// Return the static collaboration surfaces copy table for `language_code` with zero heap
@@ -54,32 +57,42 @@ pub fn collab_surfaces(language_code: &str) -> &'static CollabSurfacesStrings {
 }
 
 /// Return the static collaboration surfaces copy table for a resolved [`Locale`].
-pub const fn collab_surfaces_for(locale: Locale) -> &'static CollabSurfacesStrings {
-    match locale {
-        Locale::En => &collab_surfaces_a::EN,
-        Locale::ZhHans => &collab_surfaces_a::ZH_HANS,
-        Locale::ZhHant => &collab_surfaces_a::ZH_HANT,
-        Locale::Ja => &collab_surfaces_a::JA,
-        Locale::Ko => &collab_surfaces_a::KO,
-        Locale::De => &collab_surfaces_a::DE,
-        Locale::Fr => &collab_surfaces_a::FR,
-        Locale::Es => &collab_surfaces_a::ES,
-        Locale::PtBr => &collab_surfaces_a::PT_BR,
-        Locale::Ru => &collab_surfaces_a::RU,
-        Locale::Pl => &collab_surfaces_a::PL,
-        Locale::Uk => &collab_surfaces_a::UK,
-        Locale::It => &collab_surfaces_b::IT,
-        Locale::Ca => &collab_surfaces_b::CA,
-        Locale::Da => &collab_surfaces_b::DA,
-        Locale::NbNo => &collab_surfaces_b::NB_NO,
-        Locale::SvSe => &collab_surfaces_b::SV_SE,
-        Locale::Ar => &collab_surfaces_b::AR,
-        Locale::Fa => &collab_surfaces_b::FA,
-        Locale::Tr => &collab_surfaces_b::TR,
-        Locale::Hi => &collab_surfaces_b::HI,
-        Locale::Kk => &collab_surfaces_b::KK,
-        Locale::Ur => &collab_surfaces_b::UR,
-    }
+pub fn collab_surfaces_for(locale: Locale) -> &'static CollabSurfacesStrings {
+    static TABLES: LocaleCache<CollabSurfacesStrings> = LocaleCache::new();
+    TABLES.get(
+        locale,
+        &collab_surfaces_a::EN,
+        collab_surfaces_pool,
+        CollabSurfacesStrings::decode,
+    )
+}
+
+fn collab_surfaces_pool(locale: Locale) -> Option<&'static str> {
+    Some(match locale {
+        Locale::En => return None,
+        Locale::ZhHans => collab_surfaces_a::ZH_HANS,
+        Locale::ZhHant => collab_surfaces_a::ZH_HANT,
+        Locale::Ja => collab_surfaces_a::JA,
+        Locale::Ko => collab_surfaces_a::KO,
+        Locale::De => collab_surfaces_a::DE,
+        Locale::Fr => collab_surfaces_a::FR,
+        Locale::Es => collab_surfaces_a::ES,
+        Locale::PtBr => collab_surfaces_a::PT_BR,
+        Locale::Ru => collab_surfaces_a::RU,
+        Locale::Pl => collab_surfaces_a::PL,
+        Locale::Uk => collab_surfaces_a::UK,
+        Locale::It => collab_surfaces_b::IT,
+        Locale::Ca => collab_surfaces_b::CA,
+        Locale::Da => collab_surfaces_b::DA,
+        Locale::NbNo => collab_surfaces_b::NB_NO,
+        Locale::SvSe => collab_surfaces_b::SV_SE,
+        Locale::Ar => collab_surfaces_b::AR,
+        Locale::Fa => collab_surfaces_b::FA,
+        Locale::Tr => collab_surfaces_b::TR,
+        Locale::Hi => collab_surfaces_b::HI,
+        Locale::Kk => collab_surfaces_b::KK,
+        Locale::Ur => collab_surfaces_b::UR,
+    })
 }
 
 /// Format the signed-out invite prompt heading (`A workspace on {host}`).
@@ -270,6 +283,18 @@ pub fn public_image_summary(locale: Locale, content_type: &str, bytes: usize) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::assert_pools;
+
+    #[test]
+    fn compact_pools_round_trip_in_every_locale() {
+        assert_pools(
+            CollabSurfacesStrings::named_texts,
+            collab_surfaces_pool,
+            CollabSurfacesStrings::decode,
+            collab_surfaces_for,
+            &[],
+        );
+    }
 
     const ALL_LOCALES: [&str; 23] = [
         "en", "zh-Hans", "zh-Hant", "ja", "ko", "de", "fr", "es", "pt-BR", "ru", "pl", "uk", "it",

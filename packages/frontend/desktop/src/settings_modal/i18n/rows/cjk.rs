@@ -1,6 +1,6 @@
-use super::RowStrings;
+use super::{RowStrings, compact_pool};
 
-pub(crate) const ZH_HANS: RowStrings = RowStrings {
+pub(crate) const ZH_HANS: &str = compact_pool!(RowStrings {
     journal: "日记",
     font_sans: "默认",
     font_serif: "衬线",
@@ -43,9 +43,9 @@ pub(crate) const ZH_HANS: RowStrings = RowStrings {
     sign_out_title: "退出该设备的登录？",
     sign_out_this_device: "在此设备（{device}）上退出登录？已同步工作区的凭据将被移除。",
     sign_out_other_device: "让 {device} 退出登录？该会话将立即失去访问权限。",
-};
+});
 
-pub(crate) const ZH_HANT: RowStrings = RowStrings {
+pub(crate) const ZH_HANT: &str = compact_pool!(RowStrings {
     journal: "日誌",
     font_sans: "預設",
     font_serif: "襯線",
@@ -88,9 +88,9 @@ pub(crate) const ZH_HANT: RowStrings = RowStrings {
     sign_out_title: "登出該裝置？",
     sign_out_this_device: "在此裝置（{device}）上登出？已同步工作區的憑證將被移除。",
     sign_out_other_device: "讓 {device} 登出？該工作階段將立即失去存取權限。",
-};
+});
 
-pub(crate) const JA: RowStrings = RowStrings {
+pub(crate) const JA: &str = compact_pool!(RowStrings {
     journal: "ジャーナル",
     font_sans: "Sans",
     font_serif: "Serif",
@@ -133,9 +133,9 @@ pub(crate) const JA: RowStrings = RowStrings {
     sign_out_title: "デバイスをサインアウトしますか？",
     sign_out_this_device: "このデバイス（{device}）からサインアウトしますか？同期したワークスペースの認証情報は削除されます。",
     sign_out_other_device: "{device} をサインアウトしますか？このセッションはすぐにアクセスできなくなります。",
-};
+});
 
-pub(crate) const KO: RowStrings = RowStrings {
+pub(crate) const KO: &str = compact_pool!(RowStrings {
     journal: "저널",
     font_sans: "산세리프",
     font_serif: "세리프",
@@ -178,4 +178,4 @@ pub(crate) const KO: RowStrings = RowStrings {
     sign_out_title: "기기에서 로그아웃할까요?",
     sign_out_this_device: "이 기기({device})에서 로그아웃할까요? 동기화된 워크스페이스 자격 증명이 제거됩니다.",
     sign_out_other_device: "{device}에서 로그아웃할까요? 이 세션은 즉시 접근 권한을 잃습니다.",
-};
+});

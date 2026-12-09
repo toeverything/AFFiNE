@@ -1,8 +1,8 @@
 //! Workspace page copy for zh-Hans, zh-Hant, ja, ko, de, fr, es, and pt-BR.
 
-use super::WorkspaceStrings;
+use super::{WorkspaceStrings, compact_pool};
 
-pub(super) const ZH_HANS: WorkspaceStrings = WorkspaceStrings {
+pub(super) const ZH_HANS: &str = compact_pool!(WorkspaceStrings {
     add_property: "添加属性",
     property_type: "类型",
     added: "已添加",
@@ -74,9 +74,9 @@ pub(super) const ZH_HANS: WorkspaceStrings = WorkspaceStrings {
     unsynced_title: "未同步的本地编辑",
     waiting_for_sync: "正在等待 {count} 项本地更改同步...",
     unsynced_desc: "{count} 项本地更改尚未同步。请在退出前选择处理方式。",
-};
+});
 
-pub(super) const ZH_HANT: WorkspaceStrings = WorkspaceStrings {
+pub(super) const ZH_HANT: &str = compact_pool!(WorkspaceStrings {
     add_property: "添加屬性",
     property_type: "類型",
     added: "已新增",
@@ -148,9 +148,9 @@ pub(super) const ZH_HANT: WorkspaceStrings = WorkspaceStrings {
     unsynced_title: "未同步的本機編輯",
     waiting_for_sync: "正在等待 {count} 項本機變更同步...",
     unsynced_desc: "{count} 項本機變更尚未同步。請在離開前選擇處理方式。",
-};
+});
 
-pub(super) const JA: WorkspaceStrings = WorkspaceStrings {
+pub(super) const JA: &str = compact_pool!(WorkspaceStrings {
     add_property: "プロパティを追加",
     property_type: "タイプ",
     added: "追加済み",
@@ -222,9 +222,9 @@ pub(super) const JA: WorkspaceStrings = WorkspaceStrings {
     unsynced_title: "未同期のローカル編集",
     waiting_for_sync: "{count} 件のローカル変更の同期を待っています...",
     unsynced_desc: "{count} 件のローカル変更がまだ同期されていません。退出する前に対処方法を選択してください。",
-};
+});
 
-pub(super) const KO: WorkspaceStrings = WorkspaceStrings {
+pub(super) const KO: &str = compact_pool!(WorkspaceStrings {
     add_property: "속성 추가",
     property_type: "유형",
     added: "추가됨",
@@ -296,9 +296,9 @@ pub(super) const KO: WorkspaceStrings = WorkspaceStrings {
     unsynced_title: "동기화되지 않은 로컬 편집",
     waiting_for_sync: "로컬 변경 사항 {count}개의 동기화를 기다리는 중...",
     unsynced_desc: "로컬 변경 사항 {count}개가 아직 동기화되지 않았습니다. 나가기 전에 처리 방법을 선택하세요.",
-};
+});
 
-pub(super) const DE: WorkspaceStrings = WorkspaceStrings {
+pub(super) const DE: &str = compact_pool!(WorkspaceStrings {
     add_property: "Eigenschaft hinzufügen",
     property_type: "Typ",
     added: "Hinzugefügt",
@@ -374,9 +374,9 @@ pub(super) const DE: WorkspaceStrings = WorkspaceStrings {
     unsynced_title: "Nicht synchronisierte lokale Änderungen",
     waiting_for_sync: "Warte auf die Synchronisierung von {count} lokalen Änderungen...",
     unsynced_desc: "{count} lokale Änderungen sind noch nicht synchronisiert. Wähle vor dem Verlassen, wie es weitergehen soll.",
-};
+});
 
-pub(super) const FR: WorkspaceStrings = WorkspaceStrings {
+pub(super) const FR: &str = compact_pool!(WorkspaceStrings {
     add_property: "Ajouter des propriétés",
     property_type: "Type",
     added: "Ajouté",
@@ -448,9 +448,9 @@ pub(super) const FR: WorkspaceStrings = WorkspaceStrings {
     unsynced_title: "Modifications locales non synchronisées",
     waiting_for_sync: "En attente de la synchronisation de {count} modifications locales...",
     unsynced_desc: "{count} modifications locales ne sont pas encore synchronisées. Choisissez comment continuer avant de quitter.",
-};
+});
 
-pub(super) const ES: WorkspaceStrings = WorkspaceStrings {
+pub(super) const ES: &str = compact_pool!(WorkspaceStrings {
     add_property: "Agregar propiedad",
     property_type: "Tipo",
     added: "Agregado",
@@ -526,9 +526,9 @@ pub(super) const ES: WorkspaceStrings = WorkspaceStrings {
     unsynced_title: "Ediciones locales sin sincronizar",
     waiting_for_sync: "Esperando a que se sincronicen {count} cambios locales...",
     unsynced_desc: "{count} cambios locales aún no se han sincronizado. Elige cómo continuar antes de salir.",
-};
+});
 
-pub(super) const PT_BR: WorkspaceStrings = WorkspaceStrings {
+pub(super) const PT_BR: &str = compact_pool!(WorkspaceStrings {
     add_property: "Adicionar propriedade",
     property_type: "Tipo",
     added: "Adicionado",
@@ -600,4 +600,4 @@ pub(super) const PT_BR: WorkspaceStrings = WorkspaceStrings {
     unsynced_title: "Edições locais não sincronizadas",
     waiting_for_sync: "Aguardando a sincronização de {count} alterações locais...",
     unsynced_desc: "{count} alterações locais ainda não foram sincronizadas. Escolha como prosseguir antes de sair.",
-};
+});

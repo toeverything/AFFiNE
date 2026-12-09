@@ -1,8 +1,8 @@
 //! Western European static workbench translation tables.
 
-use super::WorkbenchStrings;
+use super::{WorkbenchStrings, compact_pool};
 
-pub(super) static DE: WorkbenchStrings = WorkbenchStrings {
+pub(super) const DE: &str = compact_pool!(WorkbenchStrings {
     search: "Schnelle Suche",
     all_docs: "Alle Seiten",
     all_docs_header: "Alle Seiten",
@@ -159,9 +159,9 @@ pub(super) static DE: WorkbenchStrings = WorkbenchStrings {
     create_folder_default: "Neuer Ordner",
     add_tags: "Tags hinzufügen",
     add_collections: "Sammlungen hinzufügen",
-};
+});
 
-pub(super) static FR: WorkbenchStrings = WorkbenchStrings {
+pub(super) const FR: &str = compact_pool!(WorkbenchStrings {
     search: "Recherche rapide",
     all_docs: "Toutes les pages",
     all_docs_header: "Tous les documents",
@@ -318,9 +318,9 @@ pub(super) static FR: WorkbenchStrings = WorkbenchStrings {
     create_folder_default: "Nouveau dossier",
     add_tags: "Ajouter des tags",
     add_collections: "Ajouter des collections",
-};
+});
 
-pub(super) static ES: WorkbenchStrings = WorkbenchStrings {
+pub(super) const ES: &str = compact_pool!(WorkbenchStrings {
     search: "Búsqueda rápida",
     all_docs: "Todos los documentos",
     all_docs_header: "Todas las páginas",
@@ -477,9 +477,9 @@ pub(super) static ES: WorkbenchStrings = WorkbenchStrings {
     create_folder_default: "Nueva carpeta",
     add_tags: "Agregar etiqueta",
     add_collections: "Agregar colección",
-};
+});
 
-pub(super) static PT_BR: WorkbenchStrings = WorkbenchStrings {
+pub(super) const PT_BR: &str = compact_pool!(WorkbenchStrings {
     search: "Pesquisa rápida",
     all_docs: "Todas as páginas",
     all_docs_header: "Todas as páginas",
@@ -636,4 +636,4 @@ pub(super) static PT_BR: WorkbenchStrings = WorkbenchStrings {
     create_folder_default: "Nova pasta",
     add_tags: "Adicionar tags",
     add_collections: "Adicionar Coleções",
-};
+});

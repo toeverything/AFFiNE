@@ -1,6 +1,6 @@
-use super::RowStrings;
+use super::{RowStrings, compact_pool};
 
-pub(crate) const FR: RowStrings = RowStrings {
+pub(crate) const FR: &str = compact_pool!(RowStrings {
     journal: "Journal",
     font_sans: "Sans",
     font_serif: "Sérif",
@@ -43,9 +43,9 @@ pub(crate) const FR: RowStrings = RowStrings {
     sign_out_title: "Déconnecter l’appareil ?",
     sign_out_this_device: "Se déconnecter de cet appareil ({device}) ? Les identifiants des espaces de travail synchronisés seront supprimés.",
     sign_out_other_device: "Déconnecter {device} ? Cette session perdra l’accès immédiatement.",
-};
+});
 
-pub(crate) const DE: RowStrings = RowStrings {
+pub(crate) const DE: &str = compact_pool!(RowStrings {
     journal: "Journal",
     font_sans: "Sans",
     font_serif: "Serif",
@@ -88,9 +88,9 @@ pub(crate) const DE: RowStrings = RowStrings {
     sign_out_title: "Gerät abmelden?",
     sign_out_this_device: "Von diesem Gerät ({device}) abmelden? Die Zugangsdaten synchronisierter Workspaces werden entfernt.",
     sign_out_other_device: "{device} abmelden? Diese Session verliert sofort den Zugriff.",
-};
+});
 
-pub(crate) const ES: RowStrings = RowStrings {
+pub(crate) const ES: &str = compact_pool!(RowStrings {
     journal: "Diario",
     font_sans: "Sans",
     font_serif: "Serif",
@@ -133,9 +133,9 @@ pub(crate) const ES: RowStrings = RowStrings {
     sign_out_title: "¿Cerrar la sesión del dispositivo?",
     sign_out_this_device: "¿Cerrar sesión en este dispositivo ({device})? Se eliminarán las credenciales de los espacios de trabajo sincronizados.",
     sign_out_other_device: "¿Cerrar la sesión de {device}? Esta sesión perderá el acceso de inmediato.",
-};
+});
 
-pub(crate) const PT_BR: RowStrings = RowStrings {
+pub(crate) const PT_BR: &str = compact_pool!(RowStrings {
     journal: "Diário",
     font_sans: "Sans",
     font_serif: "Serif",
@@ -178,4 +178,4 @@ pub(crate) const PT_BR: RowStrings = RowStrings {
     sign_out_title: "Desconectar o dispositivo?",
     sign_out_this_device: "Sair deste dispositivo ({device})? As credenciais dos espaços de trabalho sincronizados serão removidas.",
     sign_out_other_device: "Desconectar {device}? Esta sessão perderá o acesso imediatamente.",
-};
+});

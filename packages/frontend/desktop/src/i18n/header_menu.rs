@@ -1,19 +1,21 @@
 //! Zero-allocation static 23-locale tables for the desktop header menu and page info dialog.
 
-use super::Locale;
+use super::{Locale, LocaleCache, compact_pool, compact_strings};
 
-/// Static translation table for header menu items and page info heading.
-pub struct HeaderMenuStrings {
-    pub default_to_edgeless: &'static str,
-    pub default_to_page: &'static str,
-    pub save_as_template: &'static str,
-    pub remove_from_templates: &'static str,
-    pub lock_page: &'static str,
-    pub unlock_page: &'static str,
-    pub history: &'static str,
-    pub view_toc: &'static str,
-    pub view_all_frames: &'static str,
-    pub page_information: &'static str,
+compact_strings! {
+    /// Static translation table for header menu items and page info heading.
+    pub struct HeaderMenuStrings {
+        pub default_to_edgeless: str,
+        pub default_to_page: str,
+        pub save_as_template: str,
+        pub remove_from_templates: str,
+        pub lock_page: str,
+        pub unlock_page: str,
+        pub history: str,
+        pub view_toc: str,
+        pub view_all_frames: str,
+        pub page_information: str,
+    }
 }
 
 /// Return the static header menu copy table for `language_code` with zero heap allocations.
@@ -22,32 +24,37 @@ pub fn header_menu(language_code: &str) -> &'static HeaderMenuStrings {
 }
 
 /// Return the static header menu copy table for a resolved [`Locale`].
-pub const fn header_menu_for(locale: Locale) -> &'static HeaderMenuStrings {
-    match locale {
-        Locale::En => &EN,
-        Locale::ZhHans => &ZH_HANS,
-        Locale::ZhHant => &ZH_HANT,
-        Locale::Ja => &JA,
-        Locale::Ko => &KO,
-        Locale::De => &DE,
-        Locale::Fr => &FR,
-        Locale::Es => &ES,
-        Locale::PtBr => &PT_BR,
-        Locale::Ru => &RU,
-        Locale::Pl => &PL,
-        Locale::Uk => &UK,
-        Locale::It => &IT,
-        Locale::Ca => &CA,
-        Locale::Da => &DA,
-        Locale::NbNo => &NB_NO,
-        Locale::SvSe => &SV_SE,
-        Locale::Ar => &AR,
-        Locale::Fa => &FA,
-        Locale::Tr => &TR,
-        Locale::Hi => &HI,
-        Locale::Kk => &KK,
-        Locale::Ur => &UR,
-    }
+pub fn header_menu_for(locale: Locale) -> &'static HeaderMenuStrings {
+    static TABLES: LocaleCache<HeaderMenuStrings> = LocaleCache::new();
+    TABLES.get(locale, &EN, header_menu_pool, HeaderMenuStrings::decode)
+}
+
+fn header_menu_pool(locale: Locale) -> Option<&'static str> {
+    Some(match locale {
+        Locale::En => return None,
+        Locale::ZhHans => ZH_HANS,
+        Locale::ZhHant => ZH_HANT,
+        Locale::Ja => JA,
+        Locale::Ko => KO,
+        Locale::De => DE,
+        Locale::Fr => FR,
+        Locale::Es => ES,
+        Locale::PtBr => PT_BR,
+        Locale::Ru => RU,
+        Locale::Pl => PL,
+        Locale::Uk => UK,
+        Locale::It => IT,
+        Locale::Ca => CA,
+        Locale::Da => DA,
+        Locale::NbNo => NB_NO,
+        Locale::SvSe => SV_SE,
+        Locale::Ar => AR,
+        Locale::Fa => FA,
+        Locale::Tr => TR,
+        Locale::Hi => HI,
+        Locale::Kk => KK,
+        Locale::Ur => UR,
+    })
 }
 
 static EN: HeaderMenuStrings = HeaderMenuStrings {
@@ -63,7 +70,7 @@ static EN: HeaderMenuStrings = HeaderMenuStrings {
     page_information: "Page information",
 };
 
-static ZH_HANS: HeaderMenuStrings = HeaderMenuStrings {
+const ZH_HANS: &str = compact_pool!(HeaderMenuStrings {
     default_to_edgeless: "默认为无界模式",
     default_to_page: "默认为文档模式",
     save_as_template: "保存为模板",
@@ -74,9 +81,9 @@ static ZH_HANS: HeaderMenuStrings = HeaderMenuStrings {
     view_toc: "查看目录",
     view_all_frames: "查看所有的 Frames",
     page_information: "页面信息",
-};
+});
 
-static ZH_HANT: HeaderMenuStrings = HeaderMenuStrings {
+const ZH_HANT: &str = compact_pool!(HeaderMenuStrings {
     default_to_edgeless: "預設為無界模式",
     default_to_page: "預設為頁面模式",
     save_as_template: "儲存為範本",
@@ -87,9 +94,9 @@ static ZH_HANT: HeaderMenuStrings = HeaderMenuStrings {
     view_toc: "查看目錄",
     view_all_frames: "查看所有的 Frames",
     page_information: "頁面資訊",
-};
+});
 
-static JA: HeaderMenuStrings = HeaderMenuStrings {
+const JA: &str = compact_pool!(HeaderMenuStrings {
     default_to_edgeless: "エッジレスモードをデフォルトにする",
     default_to_page: "ページモードをデフォルトにする",
     save_as_template: "テンプレートとして保存",
@@ -100,9 +107,9 @@ static JA: HeaderMenuStrings = HeaderMenuStrings {
     view_toc: "目次を見る",
     view_all_frames: "すべてのフレームを見る",
     page_information: "ページ情報",
-};
+});
 
-static KO: HeaderMenuStrings = HeaderMenuStrings {
+const KO: &str = compact_pool!(HeaderMenuStrings {
     default_to_edgeless: "엣지리스 모드 기본값",
     default_to_page: "페이지 모드 기본값",
     save_as_template: "템플릿으로 저장",
@@ -113,9 +120,9 @@ static KO: HeaderMenuStrings = HeaderMenuStrings {
     view_toc: "목차 보기",
     view_all_frames: "모든 프레임 보기",
     page_information: "페이지 정보",
-};
+});
 
-static DE: HeaderMenuStrings = HeaderMenuStrings {
+const DE: &str = compact_pool!(HeaderMenuStrings {
     default_to_edgeless: "Standardmäßig Edgeless-Modus",
     default_to_page: "Standardmäßig Seitenmodus",
     save_as_template: "Als Vorlage speichern",
@@ -126,9 +133,9 @@ static DE: HeaderMenuStrings = HeaderMenuStrings {
     view_toc: "Inhaltsverzeichnis anzeigen",
     view_all_frames: "Alle Frames anzeigen",
     page_information: "Seiteninformationen",
-};
+});
 
-static FR: HeaderMenuStrings = HeaderMenuStrings {
+const FR: &str = compact_pool!(HeaderMenuStrings {
     default_to_edgeless: "Par défaut en mode sans bord",
     default_to_page: "Par défaut en mode Page",
     save_as_template: "Enregistrer comme modèle",
@@ -139,9 +146,9 @@ static FR: HeaderMenuStrings = HeaderMenuStrings {
     view_toc: "Voir le sommaire",
     view_all_frames: "Voir tous les cadres",
     page_information: "Informations de la page",
-};
+});
 
-static ES: HeaderMenuStrings = HeaderMenuStrings {
+const ES: &str = compact_pool!(HeaderMenuStrings {
     default_to_edgeless: "Por defecto en modo Edgeless",
     default_to_page: "Por defecto en modo Página",
     save_as_template: "Guardar como plantilla",
@@ -152,9 +159,9 @@ static ES: HeaderMenuStrings = HeaderMenuStrings {
     view_toc: "Ver tabla de contenidos",
     view_all_frames: "Ver todos los marcos",
     page_information: "Información de la página",
-};
+});
 
-static PT_BR: HeaderMenuStrings = HeaderMenuStrings {
+const PT_BR: &str = compact_pool!(HeaderMenuStrings {
     default_to_edgeless: "Padrão para o modo Sem Bordas",
     default_to_page: "Padrão para o modo Página",
     save_as_template: "Salvar como modelo",
@@ -165,9 +172,9 @@ static PT_BR: HeaderMenuStrings = HeaderMenuStrings {
     view_toc: "Ver sumário",
     view_all_frames: "Ver todos os quadros",
     page_information: "Informações da página",
-};
+});
 
-static RU: HeaderMenuStrings = HeaderMenuStrings {
+const RU: &str = compact_pool!(HeaderMenuStrings {
     default_to_edgeless: "Использовать режим холста по умолчанию",
     default_to_page: "По умолчанию в режиме страницы",
     save_as_template: "Сохранить как шаблон",
@@ -178,9 +185,9 @@ static RU: HeaderMenuStrings = HeaderMenuStrings {
     view_toc: "Посмотреть оглавление",
     view_all_frames: "Просмотреть все кадры",
     page_information: "Информация о странице",
-};
+});
 
-static PL: HeaderMenuStrings = HeaderMenuStrings {
+const PL: &str = compact_pool!(HeaderMenuStrings {
     default_to_edgeless: "Domyślnie tryb Edgeless",
     default_to_page: "Domyślnie tryb Strony",
     save_as_template: "Zapisz jako szablon",
@@ -191,9 +198,9 @@ static PL: HeaderMenuStrings = HeaderMenuStrings {
     view_toc: "Zobacz spis treści",
     view_all_frames: "Zobacz wszystkie ramki",
     page_information: "Informacje o stronie",
-};
+});
 
-static UK: HeaderMenuStrings = HeaderMenuStrings {
+const UK: &str = compact_pool!(HeaderMenuStrings {
     default_to_edgeless: "Режим Edgeless за замовчуванням",
     default_to_page: "Режим сторінки за замовчуванням",
     save_as_template: "Зберегти як шаблон",
@@ -204,9 +211,9 @@ static UK: HeaderMenuStrings = HeaderMenuStrings {
     view_toc: "Переглянути зміст",
     view_all_frames: "Переглянути всі фрейми",
     page_information: "Інформація про сторінку",
-};
+});
 
-static IT: HeaderMenuStrings = HeaderMenuStrings {
+const IT: &str = compact_pool!(HeaderMenuStrings {
     default_to_edgeless: "Predefinito a modalità senza bordi",
     default_to_page: "Predefinito a modalità Pagina",
     save_as_template: "Salva come modello",
@@ -217,9 +224,9 @@ static IT: HeaderMenuStrings = HeaderMenuStrings {
     view_toc: "Visualizza indice dei contenuti",
     view_all_frames: "Visualizza tutti i frame",
     page_information: "Informazioni pagina",
-};
+});
 
-static CA: HeaderMenuStrings = HeaderMenuStrings {
+const CA: &str = compact_pool!(HeaderMenuStrings {
     default_to_edgeless: "Per defecte en mode edgeless",
     default_to_page: "Per defecte en mode pàgina",
     save_as_template: "Desa com a plantilla",
@@ -230,9 +237,9 @@ static CA: HeaderMenuStrings = HeaderMenuStrings {
     view_toc: "Veure taula de continguts",
     view_all_frames: "Veure tots els marcs",
     page_information: "Informació de la pàgina",
-};
+});
 
-static DA: HeaderMenuStrings = HeaderMenuStrings {
+const DA: &str = compact_pool!(HeaderMenuStrings {
     default_to_edgeless: "Default to Edgeless mode",
     default_to_page: "Default to Page mode",
     save_as_template: "Gem som skabelon",
@@ -243,9 +250,9 @@ static DA: HeaderMenuStrings = HeaderMenuStrings {
     view_toc: "View table of contents",
     view_all_frames: "View all frames",
     page_information: "Sideinformation",
-};
+});
 
-static NB_NO: HeaderMenuStrings = HeaderMenuStrings {
+const NB_NO: &str = compact_pool!(HeaderMenuStrings {
     default_to_edgeless: "Default to Edgeless mode",
     default_to_page: "Default to Page mode",
     save_as_template: "Lagre som mal",
@@ -256,9 +263,9 @@ static NB_NO: HeaderMenuStrings = HeaderMenuStrings {
     view_toc: "View table of contents",
     view_all_frames: "View all frames",
     page_information: "Sideinformasjon",
-};
+});
 
-static SV_SE: HeaderMenuStrings = HeaderMenuStrings {
+const SV_SE: &str = compact_pool!(HeaderMenuStrings {
     default_to_edgeless: "Standard till kantlös läge",
     default_to_page: "Standard till sidläge",
     save_as_template: "Spara som mall",
@@ -269,9 +276,9 @@ static SV_SE: HeaderMenuStrings = HeaderMenuStrings {
     view_toc: "Visa innehållsförteckning",
     view_all_frames: "Visa alla ramar",
     page_information: "Sidinformation",
-};
+});
 
-static AR: HeaderMenuStrings = HeaderMenuStrings {
+const AR: &str = compact_pool!(HeaderMenuStrings {
     default_to_edgeless: "الوضع الافتراضي إلى وضع بلا حدود",
     default_to_page: "الوضع الافتراضي إلى وضع الصفحة",
     save_as_template: "حفظ كقالب",
@@ -282,9 +289,9 @@ static AR: HeaderMenuStrings = HeaderMenuStrings {
     view_toc: "عرض جدول المحتويات",
     view_all_frames: "عرض جميع الإطارات",
     page_information: "معلومات الصفحة",
-};
+});
 
-static FA: HeaderMenuStrings = HeaderMenuStrings {
+const FA: &str = compact_pool!(HeaderMenuStrings {
     default_to_edgeless: "به‌طور پیش‌فرض به حالت بدون لبه",
     default_to_page: "به‌طور پیش‌فرض به حالت صفحه",
     save_as_template: "ذخیره به عنوان الگو",
@@ -295,9 +302,9 @@ static FA: HeaderMenuStrings = HeaderMenuStrings {
     view_toc: "مشاهده فهرست مطالب",
     view_all_frames: "مشاهده همه فریم‌ها",
     page_information: "اطلاعات صفحه",
-};
+});
 
-static TR: HeaderMenuStrings = HeaderMenuStrings {
+const TR: &str = compact_pool!(HeaderMenuStrings {
     default_to_edgeless: "Varsayılan olarak sonsuz tuval modunu kullan",
     default_to_page: "Varsayılan olarak Sayfa modu",
     save_as_template: "Şablon olarak kaydet",
@@ -308,9 +315,9 @@ static TR: HeaderMenuStrings = HeaderMenuStrings {
     view_toc: "İçindekileri görüntüle",
     view_all_frames: "Tüm kareleri görüntüle",
     page_information: "Sayfa bilgileri",
-};
+});
 
-static HI: HeaderMenuStrings = HeaderMenuStrings {
+const HI: &str = compact_pool!(HeaderMenuStrings {
     default_to_edgeless: "Default to Edgeless mode",
     default_to_page: "Default to Page mode",
     save_as_template: "टेम्पलेट के रूप में सहेजें",
@@ -321,9 +328,9 @@ static HI: HeaderMenuStrings = HeaderMenuStrings {
     view_toc: "View table of contents",
     view_all_frames: "View all frames",
     page_information: "पेज जानकारी",
-};
+});
 
-static KK: HeaderMenuStrings = HeaderMenuStrings {
+const KK: &str = compact_pool!(HeaderMenuStrings {
     default_to_edgeless: "Әдепкі бойынша Кенеп режимі",
     default_to_page: "Әдепкі бойынша Бет режимі",
     save_as_template: "Үлгі ретінде сақтау",
@@ -334,9 +341,9 @@ static KK: HeaderMenuStrings = HeaderMenuStrings {
     view_toc: "Мазмұнын қара",
     view_all_frames: "Барлық фреймдерді қара",
     page_information: "Бет туралы ақпарат",
-};
+});
 
-static UR: HeaderMenuStrings = HeaderMenuStrings {
+const UR: &str = compact_pool!(HeaderMenuStrings {
     default_to_edgeless: "ایج لیس موڈ پر ڈیفالٹ",
     default_to_page: "صفحہ موڈ پر ڈیفالٹ",
     save_as_template: "ٹیمپلیٹ کے طور پر محفوظ کریں",
@@ -347,4 +354,21 @@ static UR: HeaderMenuStrings = HeaderMenuStrings {
     view_toc: "مشمولات کا جدول دیکھیں",
     view_all_frames: "تمام فریم دیکھیں",
     page_information: "صفحہ کی معلومات",
-};
+});
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::assert_pools;
+
+    #[test]
+    fn compact_pools_round_trip_in_every_locale() {
+        assert_pools(
+            HeaderMenuStrings::named_texts,
+            header_menu_pool,
+            HeaderMenuStrings::decode,
+            header_menu_for,
+            &[],
+        );
+    }
+}

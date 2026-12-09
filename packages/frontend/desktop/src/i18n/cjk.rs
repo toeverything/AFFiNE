@@ -1,8 +1,8 @@
 //! CJK static workbench translation tables.
 
-use super::WorkbenchStrings;
+use super::{WorkbenchStrings, compact_pool};
 
-pub(super) static ZH_HANS: WorkbenchStrings = WorkbenchStrings {
+pub(super) const ZH_HANS: &str = compact_pool!(WorkbenchStrings {
     search: "快速搜索",
     all_docs: "全部文档",
     all_docs_header: "全部文档",
@@ -159,9 +159,9 @@ pub(super) static ZH_HANS: WorkbenchStrings = WorkbenchStrings {
     create_folder_default: "新建文件夹",
     add_tags: "添加标签",
     add_collections: "添加精选",
-};
+});
 
-pub(super) static ZH_HANT: WorkbenchStrings = WorkbenchStrings {
+pub(super) const ZH_HANT: &str = compact_pool!(WorkbenchStrings {
     search: "快速搜尋",
     all_docs: "所有頁面",
     all_docs_header: "所有頁面",
@@ -318,9 +318,9 @@ pub(super) static ZH_HANT: WorkbenchStrings = WorkbenchStrings {
     create_folder_default: "新增資料夾",
     add_tags: "添加標籤",
     add_collections: "添加收藏集",
-};
+});
 
-pub(super) static JA: WorkbenchStrings = WorkbenchStrings {
+pub(super) const JA: &str = compact_pool!(WorkbenchStrings {
     search: "クイック検索",
     all_docs: "すべてのドキュメント",
     all_docs_header: "すべてのドキュメント",
@@ -477,9 +477,9 @@ pub(super) static JA: WorkbenchStrings = WorkbenchStrings {
     create_folder_default: "新規フォルダー",
     add_tags: "タグの追加",
     add_collections: "コレクションを追加",
-};
+});
 
-pub(super) static KO: WorkbenchStrings = WorkbenchStrings {
+pub(super) const KO: &str = compact_pool!(WorkbenchStrings {
     search: "검색",
     all_docs: "모든 문서",
     all_docs_header: "모든 문서",
@@ -636,4 +636,4 @@ pub(super) static KO: WorkbenchStrings = WorkbenchStrings {
     create_folder_default: "새 폴더",
     add_tags: "태그 추가",
     add_collections: "컬렉션 추가",
-};
+});

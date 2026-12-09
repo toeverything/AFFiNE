@@ -1,8 +1,8 @@
 //! Static comments and notifications translation tables (Mediterranean, Nordic, RTL, South & Central Asian).
 
-use super::comments_notifications::CommentsNotificationsStrings;
+use super::{comments_notifications::CommentsNotificationsStrings, compact_pool};
 
-pub(super) static IT: CommentsNotificationsStrings = CommentsNotificationsStrings {
+pub(super) const IT: &str = compact_pool!(CommentsNotificationsStrings {
     filter_all: "Tutti",
     filter_open: "Aperti",
     filter_resolved: "Risolti",
@@ -39,9 +39,9 @@ pub(super) static IT: CommentsNotificationsStrings = CommentsNotificationsString
     kind_review_declined: "Invito rifiutato",
     kind_review_request: "L'invito richiede revisione",
     kind_other: "Notifica",
-};
+});
 
-pub(super) static CA: CommentsNotificationsStrings = CommentsNotificationsStrings {
+pub(super) const CA: &str = compact_pool!(CommentsNotificationsStrings {
     filter_all: "Tots",
     filter_open: "Oberts",
     filter_resolved: "Resolts",
@@ -78,9 +78,9 @@ pub(super) static CA: CommentsNotificationsStrings = CommentsNotificationsString
     kind_review_declined: "Invitació declinada",
     kind_review_request: "La invitació requereix revisió",
     kind_other: "Notificació",
-};
+});
 
-pub(super) static DA: CommentsNotificationsStrings = CommentsNotificationsStrings {
+pub(super) const DA: &str = compact_pool!(CommentsNotificationsStrings {
     filter_all: "Alle",
     filter_open: "Åbne",
     filter_resolved: "Løste",
@@ -117,9 +117,9 @@ pub(super) static DA: CommentsNotificationsStrings = CommentsNotificationsString
     kind_review_declined: "Invitation afslået",
     kind_review_request: "Invitation kræver gennemgang",
     kind_other: "Notifikation",
-};
+});
 
-pub(super) static NB_NO: CommentsNotificationsStrings = CommentsNotificationsStrings {
+pub(super) const NB_NO: &str = compact_pool!(CommentsNotificationsStrings {
     filter_all: "Alle",
     filter_open: "Åpne",
     filter_resolved: "Løste",
@@ -156,9 +156,9 @@ pub(super) static NB_NO: CommentsNotificationsStrings = CommentsNotificationsStr
     kind_review_declined: "Invitasjon avslått",
     kind_review_request: "Invitasjon må vurderes",
     kind_other: "Varsel",
-};
+});
 
-pub(super) static SV_SE: CommentsNotificationsStrings = CommentsNotificationsStrings {
+pub(super) const SV_SE: &str = compact_pool!(CommentsNotificationsStrings {
     filter_all: "Alla",
     filter_open: "Öppna",
     filter_resolved: "Lösta",
@@ -195,9 +195,9 @@ pub(super) static SV_SE: CommentsNotificationsStrings = CommentsNotificationsStr
     kind_review_declined: "Inbjudan avböjd",
     kind_review_request: "Inbjudan behöver granskas",
     kind_other: "Avisering",
-};
+});
 
-pub(super) static AR: CommentsNotificationsStrings = CommentsNotificationsStrings {
+pub(super) const AR: &str = compact_pool!(CommentsNotificationsStrings {
     filter_all: "الكل",
     filter_open: "مفتوحة",
     filter_resolved: "محلولة",
@@ -234,9 +234,9 @@ pub(super) static AR: CommentsNotificationsStrings = CommentsNotificationsString
     kind_review_declined: "تم رفض الدعوة",
     kind_review_request: "الدعوة بحاجة إلى مراجعة",
     kind_other: "إشعار",
-};
+});
 
-pub(super) static FA: CommentsNotificationsStrings = CommentsNotificationsStrings {
+pub(super) const FA: &str = compact_pool!(CommentsNotificationsStrings {
     filter_all: "همه",
     filter_open: "باز",
     filter_resolved: "حل شده",
@@ -273,9 +273,9 @@ pub(super) static FA: CommentsNotificationsStrings = CommentsNotificationsString
     kind_review_declined: "دعوت رد شد",
     kind_review_request: "دعوت نیاز به بررسی دارد",
     kind_other: "اطلاعیه",
-};
+});
 
-pub(super) static TR: CommentsNotificationsStrings = CommentsNotificationsStrings {
+pub(super) const TR: &str = compact_pool!(CommentsNotificationsStrings {
     filter_all: "Tüm",
     filter_open: "Açık",
     filter_resolved: "Çözümlenen",
@@ -312,9 +312,9 @@ pub(super) static TR: CommentsNotificationsStrings = CommentsNotificationsString
     kind_review_declined: "Davet geri çevrildi",
     kind_review_request: "Davet inceleme bekliyor",
     kind_other: "Bildirim",
-};
+});
 
-pub(super) static HI: CommentsNotificationsStrings = CommentsNotificationsStrings {
+pub(super) const HI: &str = compact_pool!(CommentsNotificationsStrings {
     filter_all: "सभी",
     filter_open: "खुले",
     filter_resolved: "सुलझाए गए",
@@ -351,9 +351,9 @@ pub(super) static HI: CommentsNotificationsStrings = CommentsNotificationsString
     kind_review_declined: "निमंत्रण अस्वीकार किया गया",
     kind_review_request: "निमंत्रण की समीक्षा आवश्यक है",
     kind_other: "सूचना",
-};
+});
 
-pub(super) static KK: CommentsNotificationsStrings = CommentsNotificationsStrings {
+pub(super) const KK: &str = compact_pool!(CommentsNotificationsStrings {
     filter_all: "Барлығы",
     filter_open: "Ашық",
     filter_resolved: "Шешілген",
@@ -390,9 +390,9 @@ pub(super) static KK: CommentsNotificationsStrings = CommentsNotificationsString
     kind_review_declined: "Шақыру кері қайтарылды",
     kind_review_request: "Шақыру тексеруді қажет етеді",
     kind_other: "Хабарландыру",
-};
+});
 
-pub(super) static UR: CommentsNotificationsStrings = CommentsNotificationsStrings {
+pub(super) const UR: &str = compact_pool!(CommentsNotificationsStrings {
     filter_all: "تمام",
     filter_open: "کھلے",
     filter_resolved: "حل شدہ",
@@ -429,4 +429,4 @@ pub(super) static UR: CommentsNotificationsStrings = CommentsNotificationsString
     kind_review_declined: "دعوت مسترد کر دی گئی",
     kind_review_request: "دعوت کو نظرثانی درکار ہے",
     kind_other: "اطلاع",
-};
+});

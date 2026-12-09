@@ -1,6 +1,6 @@
 //! Static document history translation tables (English, CJK, Western & Eastern European).
 
-use super::history::HistoryStrings;
+use super::{compact_pool, history::HistoryStrings};
 
 pub(super) static EN: HistoryStrings = HistoryStrings {
     unnamed: "unnamed",
@@ -13,7 +13,7 @@ pub(super) static EN: HistoryStrings = HistoryStrings {
     restoring: "Restoring...",
 };
 
-pub(super) static ZH_HANS: HistoryStrings = HistoryStrings {
+pub(super) const ZH_HANS: &str = compact_pool!(HistoryStrings {
     unnamed: "未命名",
     loading: "加载中...",
     loading_list: "正在加载历史版本...",
@@ -22,9 +22,9 @@ pub(super) static ZH_HANS: HistoryStrings = HistoryStrings {
     restore_prompt: "确定恢复此版本？当前页面状态会先被归档。",
     confirm_restore: "确认恢复",
     restoring: "正在恢复...",
-};
+});
 
-pub(super) static ZH_HANT: HistoryStrings = HistoryStrings {
+pub(super) const ZH_HANT: &str = compact_pool!(HistoryStrings {
     unnamed: "未命名",
     loading: "載入中⋯⋯",
     loading_list: "正在載入歷史版本⋯⋯",
@@ -33,9 +33,9 @@ pub(super) static ZH_HANT: HistoryStrings = HistoryStrings {
     restore_prompt: "確定恢復此版本？目前頁面狀態將先被歸檔。",
     confirm_restore: "確認恢復",
     restoring: "正在恢復⋯⋯",
-};
+});
 
-pub(super) static JA: HistoryStrings = HistoryStrings {
+pub(super) const JA: &str = compact_pool!(HistoryStrings {
     unnamed: "無名",
     loading: "読み込み中...",
     loading_list: "バージョン履歴を読み込み中...",
@@ -44,9 +44,9 @@ pub(super) static JA: HistoryStrings = HistoryStrings {
     restore_prompt: "このバージョンを復元しますか？現在のページ状態は先にアーカイブされます。",
     confirm_restore: "復元を確認",
     restoring: "復元中...",
-};
+});
 
-pub(super) static KO: HistoryStrings = HistoryStrings {
+pub(super) const KO: &str = compact_pool!(HistoryStrings {
     unnamed: "이름 없음",
     loading: "로딩 중...",
     loading_list: "버전 기록 불러오는 중...",
@@ -55,9 +55,9 @@ pub(super) static KO: HistoryStrings = HistoryStrings {
     restore_prompt: "이 버전을 복원할까요? 현재 페이지 상태가 먼저 보관됩니다.",
     confirm_restore: "복원 확인",
     restoring: "복원 중...",
-};
+});
 
-pub(super) static DE: HistoryStrings = HistoryStrings {
+pub(super) const DE: &str = compact_pool!(HistoryStrings {
     unnamed: "unbenannt",
     loading: "Lade...",
     loading_list: "Versionsverlauf wird geladen...",
@@ -66,9 +66,9 @@ pub(super) static DE: HistoryStrings = HistoryStrings {
     restore_prompt: "Diese Version wiederherstellen? Dein aktueller Seitenstand wird zuerst archiviert.",
     confirm_restore: "Wiederherstellung bestätigen",
     restoring: "Wird wiederhergestellt...",
-};
+});
 
-pub(super) static FR: HistoryStrings = HistoryStrings {
+pub(super) const FR: &str = compact_pool!(HistoryStrings {
     unnamed: "non nommé",
     loading: "Chargement...",
     loading_list: "Chargement de l'historique des versions...",
@@ -77,9 +77,9 @@ pub(super) static FR: HistoryStrings = HistoryStrings {
     restore_prompt: "Restaurer cette version ? L'état actuel de votre page sera d'abord archivé.",
     confirm_restore: "Confirmer la restauration",
     restoring: "Restauration...",
-};
+});
 
-pub(super) static ES: HistoryStrings = HistoryStrings {
+pub(super) const ES: &str = compact_pool!(HistoryStrings {
     unnamed: "sin nombre",
     loading: "Cargando...",
     loading_list: "Cargando historial de versiones...",
@@ -88,9 +88,9 @@ pub(super) static ES: HistoryStrings = HistoryStrings {
     restore_prompt: "¿Restaurar esta versión? El estado actual de tu página se archivará primero.",
     confirm_restore: "Confirmar restauración",
     restoring: "Restaurando...",
-};
+});
 
-pub(super) static PT_BR: HistoryStrings = HistoryStrings {
+pub(super) const PT_BR: &str = compact_pool!(HistoryStrings {
     unnamed: "sem nome",
     loading: "Carregando...",
     loading_list: "Carregando histórico de versões...",
@@ -99,9 +99,9 @@ pub(super) static PT_BR: HistoryStrings = HistoryStrings {
     restore_prompt: "Restaurar esta versão? O estado atual da sua página será arquivado primeiro.",
     confirm_restore: "Confirmar restauração",
     restoring: "Restaurando...",
-};
+});
 
-pub(super) static RU: HistoryStrings = HistoryStrings {
+pub(super) const RU: &str = compact_pool!(HistoryStrings {
     unnamed: "безымянный",
     loading: "Загрузка...",
     loading_list: "Загрузка истории версий...",
@@ -110,9 +110,9 @@ pub(super) static RU: HistoryStrings = HistoryStrings {
     restore_prompt: "Восстановить эту версию? Текущее состояние страницы сначала будет архивировано.",
     confirm_restore: "Подтвердить восстановление",
     restoring: "Восстановление...",
-};
+});
 
-pub(super) static PL: HistoryStrings = HistoryStrings {
+pub(super) const PL: &str = compact_pool!(HistoryStrings {
     unnamed: "bez nazwy",
     loading: "Ładowanie...",
     loading_list: "Ładowanie historii wersji...",
@@ -121,9 +121,9 @@ pub(super) static PL: HistoryStrings = HistoryStrings {
     restore_prompt: "Przywrócić tę wersję? Bieżący stan strony zostanie najpierw zarchiwizowany.",
     confirm_restore: "Potwierdź przywracanie",
     restoring: "Przywracanie...",
-};
+});
 
-pub(super) static UK: HistoryStrings = HistoryStrings {
+pub(super) const UK: &str = compact_pool!(HistoryStrings {
     unnamed: "без назви",
     loading: "Завантаження...",
     loading_list: "Завантаження історії версій...",
@@ -132,4 +132,4 @@ pub(super) static UK: HistoryStrings = HistoryStrings {
     restore_prompt: "Відновити цю версію? Поточний стан сторінки спочатку буде заархівовано.",
     confirm_restore: "Підтвердити відновлення",
     restoring: "Відновлення...",
-};
+});

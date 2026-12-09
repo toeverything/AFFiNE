@@ -1,8 +1,8 @@
 //! Middle Eastern and Turkish static workbench translation tables.
 
-use super::WorkbenchStrings;
+use super::{WorkbenchStrings, compact_pool};
 
-pub(super) static AR: WorkbenchStrings = WorkbenchStrings {
+pub(super) const AR: &str = compact_pool!(WorkbenchStrings {
     search: "بحث",
     all_docs: "كل المستندات",
     all_docs_header: "جميع المستندات",
@@ -159,9 +159,9 @@ pub(super) static AR: WorkbenchStrings = WorkbenchStrings {
     create_folder_default: "مجلد جديد",
     add_tags: "إضافة علامات",
     add_collections: "إضافة مجموعات",
-};
+});
 
-pub(super) static FA: WorkbenchStrings = WorkbenchStrings {
+pub(super) const FA: &str = compact_pool!(WorkbenchStrings {
     search: "جستجو",
     all_docs: "تمام اسناد",
     all_docs_header: "تمام اسناد",
@@ -318,9 +318,9 @@ pub(super) static FA: WorkbenchStrings = WorkbenchStrings {
     create_folder_default: "پوشه جدید",
     add_tags: "برچسب‌ها را اضافه کنید",
     add_collections: "مجموعه‌ها را اضافه کنید",
-};
+});
 
-pub(super) static TR: WorkbenchStrings = WorkbenchStrings {
+pub(super) const TR: &str = compact_pool!(WorkbenchStrings {
     search: "Ara",
     all_docs: "Tüm dokümanlar",
     all_docs_header: "Tüm belgeler",
@@ -477,4 +477,4 @@ pub(super) static TR: WorkbenchStrings = WorkbenchStrings {
     create_folder_default: "Yeni klasör",
     add_tags: "Etiket ekle",
     add_collections: "Koleksiyon Ekle",
-};
+});

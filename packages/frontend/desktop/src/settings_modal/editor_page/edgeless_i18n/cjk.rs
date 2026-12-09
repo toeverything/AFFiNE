@@ -1,8 +1,8 @@
 //! CJK translations (zh-Hans, zh-Hant, ja, ko) for Edgeless default property settings.
 
-use super::EdgelessStrings;
+use super::{EdgelessStrings, compact_pool};
 
-pub(super) const ZH_HANS: EdgelessStrings = EdgelessStrings {
+pub(super) const ZH_HANS: &str = compact_pool!(EdgelessStrings {
     section_title: "无界",
     reset_all: "重置所有",
     reset: "重置",
@@ -81,9 +81,9 @@ pub(super) const ZH_HANS: EdgelessStrings = EdgelessStrings {
     preview_sample_text: "无界文本",
     preview_note_title: "笔记",
     preview_frame_label: "框架",
-};
+});
 
-pub(super) const ZH_HANT: EdgelessStrings = EdgelessStrings {
+pub(super) const ZH_HANT: &str = compact_pool!(EdgelessStrings {
     section_title: "無界",
     reset_all: "重置所有",
     reset: "重置",
@@ -162,9 +162,9 @@ pub(super) const ZH_HANT: EdgelessStrings = EdgelessStrings {
     preview_sample_text: "無界文字",
     preview_note_title: "筆記",
     preview_frame_label: "框架",
-};
+});
 
-pub(super) const JA: EdgelessStrings = EdgelessStrings {
+pub(super) const JA: &str = compact_pool!(EdgelessStrings {
     section_title: "エッジレス",
     reset_all: "すべてリセット",
     reset: "リセット",
@@ -250,9 +250,9 @@ pub(super) const JA: EdgelessStrings = EdgelessStrings {
     preview_sample_text: "エッジレス",
     preview_note_title: "ノート",
     preview_frame_label: "フレーム",
-};
+});
 
-pub(super) const KO: EdgelessStrings = EdgelessStrings {
+pub(super) const KO: &str = compact_pool!(EdgelessStrings {
     section_title: "엣지리스",
     reset_all: "모두 재설정",
     reset: "재설정",
@@ -331,4 +331,4 @@ pub(super) const KO: EdgelessStrings = EdgelessStrings {
     preview_sample_text: "엣지리스 텍스트",
     preview_note_title: "노트",
     preview_frame_label: "프레임",
-};
+});
