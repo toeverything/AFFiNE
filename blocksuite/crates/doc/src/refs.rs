@@ -16,6 +16,9 @@ use crate::read::{BlockContent, BlockNode, PageSnapshot, RichText};
 /// Read-only document snapshot alias accepted by [`extract_outbound_doc_refs`].
 pub type DocSnapshot = PageSnapshot;
 
+/// Edge keys already emitted, borrowed from the snapshot.
+type Seen<'a> = HashSet<(&'a str, &'a str, OutboundRefKind)>;
+
 /// Structural source of an outbound document reference edge.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,10 +44,10 @@ pub struct DocRefEdge {
 /// Self-references (`target_doc_id == source_doc_id`), empty `pageId` values, and
 /// `affine:surface-ref` blocks are excluded. Duplicate `(source_block_id, target_doc_id, kind)`
 /// edges are removed while preserving first-seen document traversal order.
-pub fn extract_outbound_doc_refs(snapshot: &DocSnapshot) -> Vec<DocRefEdge> {
+pub fn extract_outbound_doc_refs<'a>(snapshot: &'a DocSnapshot) -> Vec<DocRefEdge> {
     let source_doc_id = snapshot.doc_id.as_str();
     let mut edges = Vec::new();
-    let mut seen: HashSet<(String, String, OutboundRefKind)> = HashSet::new();
+    let mut seen: Seen<'a> = HashSet::new();
 
     for root in snapshot.root.iter().chain(snapshot.detached.iter()) {
         for node in root.walk() {
@@ -55,20 +58,19 @@ pub fn extract_outbound_doc_refs(snapshot: &DocSnapshot) -> Vec<DocRefEdge> {
     edges
 }
 
-fn push_edge(
+fn push_edge<'a>(
     source_doc_id: &str,
-    source_block_id: &str,
-    target_doc_id: &str,
+    source_block_id: &'a str,
+    target_doc_id: &'a str,
     kind: OutboundRefKind,
     edges: &mut Vec<DocRefEdge>,
-    seen: &mut HashSet<(String, String, OutboundRefKind)>,
+    seen: &mut Seen<'a>,
 ) {
     let target = target_doc_id.trim();
     if target.is_empty() || target == source_doc_id {
         return;
     }
-    let key = (source_block_id.to_string(), target.to_string(), kind);
-    if seen.insert(key) {
+    if seen.insert((source_block_id, target, kind)) {
         edges.push(DocRefEdge {
             source_doc_id: source_doc_id.to_string(),
             target_doc_id: target.to_string(),
@@ -78,11 +80,11 @@ fn push_edge(
     }
 }
 
-fn extract_block_refs(
+fn extract_block_refs<'a>(
     source_doc_id: &str,
-    node: &BlockNode,
+    node: &'a BlockNode,
     edges: &mut Vec<DocRefEdge>,
-    seen: &mut HashSet<(String, String, OutboundRefKind)>,
+    seen: &mut Seen<'a>,
 ) {
     match node.flavour.as_str() {
         // In-page canvas element reference, never an inter-document link.
@@ -172,13 +174,13 @@ fn extract_block_refs(
     }
 }
 
-fn extract_rich_text_refs(
+fn extract_rich_text_refs<'a>(
     source_doc_id: &str,
-    source_block_id: &str,
-    rich: &RichText,
+    source_block_id: &'a str,
+    rich: &'a RichText,
     kind: OutboundRefKind,
     edges: &mut Vec<DocRefEdge>,
-    seen: &mut HashSet<(String, String, OutboundRefKind)>,
+    seen: &mut Seen<'a>,
 ) {
     for op in &rich.delta {
         let TextDeltaOp::Insert {
@@ -197,12 +199,12 @@ fn extract_rich_text_refs(
     }
 }
 
-fn extract_database_cells_refs(
+fn extract_database_cells_refs<'a>(
     source_doc_id: &str,
-    source_block_id: &str,
-    cells_val: &JsonValue,
+    source_block_id: &'a str,
+    cells_val: &'a JsonValue,
     edges: &mut Vec<DocRefEdge>,
-    seen: &mut HashSet<(String, String, OutboundRefKind)>,
+    seen: &mut Seen<'a>,
 ) {
     let Some(rows) = cells_val.as_object() else {
         return;
@@ -235,13 +237,13 @@ fn extract_database_cells_refs(
     }
 }
 
-fn extract_json_text_refs(
+fn extract_json_text_refs<'a>(
     source_doc_id: &str,
-    source_block_id: &str,
-    value: &JsonValue,
+    source_block_id: &'a str,
+    value: &'a JsonValue,
     kind: OutboundRefKind,
     edges: &mut Vec<DocRefEdge>,
-    seen: &mut HashSet<(String, String, OutboundRefKind)>,
+    seen: &mut Seen<'a>,
 ) {
     match value {
         JsonValue::Array(ops) => {
@@ -261,13 +263,13 @@ fn extract_json_text_refs(
     }
 }
 
-fn extract_json_delta_op_ref(
+fn extract_json_delta_op_ref<'a>(
     source_doc_id: &str,
-    source_block_id: &str,
-    op: &JsonValue,
+    source_block_id: &'a str,
+    op: &'a JsonValue,
     kind: OutboundRefKind,
     edges: &mut Vec<DocRefEdge>,
-    seen: &mut HashSet<(String, String, OutboundRefKind)>,
+    seen: &mut Seen<'a>,
 ) {
     let Some(reference) = op
         .get("attributes")
@@ -278,5 +280,106 @@ fn extract_json_delta_op_ref(
     };
     if let Some(page_id) = reference.get("pageId").and_then(JsonValue::as_str) {
         push_edge(source_doc_id, source_block_id, page_id, kind, edges, seen);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use serde_json::{Value as JsonValue, json};
+
+    use super::{DocRefEdge, DocSnapshot, OutboundRefKind, extract_outbound_doc_refs};
+    use crate::read::{BlockContent, BlockNode, RichText};
+    use crate::schema::UnknownBlock;
+
+    fn block(id: &str, flavour: &str, props: JsonValue, children: Vec<BlockNode>) -> BlockNode {
+        let props: BTreeMap<String, JsonValue> = serde_json::from_value(props).unwrap_or_default();
+        BlockNode {
+            id: id.into(),
+            flavour: flavour.into(),
+            version: Some(1),
+            content: BlockContent::Unknown(UnknownBlock {
+                id: id.into(),
+                flavour: flavour.into(),
+                version: Some(1),
+                children: Vec::new(),
+                prop_keys: props.keys().cloned().collect(),
+            }),
+            props,
+            children,
+        }
+    }
+
+    fn mentions(targets: &[&str]) -> JsonValue {
+        let ops: Vec<JsonValue> = targets
+            .iter()
+            .map(|id| json!({ "insert": " ", "attributes": { "reference": { "pageId": id } } }))
+            .collect();
+        json!({ "prop:text": ops })
+    }
+
+    #[test]
+    fn repeated_self_and_cross_block_refs_dedup_by_block_target_and_kind() {
+        let embed = |id: &str, target: &str| {
+            block(
+                id,
+                "affine:embed-linked-doc",
+                json!({ "prop:pageId": target }),
+                Vec::new(),
+            )
+        };
+        let snapshot = DocSnapshot {
+            doc_id: "src".into(),
+            surface_ref_registration: Default::default(),
+            root: Some(BlockNode {
+                content: BlockContent::Page {
+                    title: RichText::default(),
+                },
+                ..block(
+                    "page",
+                    "affine:page",
+                    json!({}),
+                    vec![
+                        block(
+                            "a",
+                            "affine:callout",
+                            mentions(&["x", " x ", "src", " ", "x", "y", "x"]),
+                            vec![embed("a-embed", "x"), embed("a-self", " src ")],
+                        ),
+                        block(
+                            "b",
+                            "affine:callout",
+                            mentions(&["x", "y", "y"]),
+                            Vec::new(),
+                        ),
+                        embed("a-embed", "x"),
+                    ],
+                )
+            }),
+            detached: vec![block(
+                "d",
+                "affine:callout",
+                mentions(&["y", "src"]),
+                Vec::new(),
+            )],
+        };
+        let edge = |block: &str, target: &str, kind| DocRefEdge {
+            source_doc_id: "src".into(),
+            target_doc_id: target.into(),
+            source_block_id: block.into(),
+            kind,
+        };
+        assert_eq!(
+            extract_outbound_doc_refs(&snapshot),
+            vec![
+                edge("a", "x", OutboundRefKind::InlineMention),
+                edge("a", "y", OutboundRefKind::InlineMention),
+                edge("a-embed", "x", OutboundRefKind::EmbedLinkedDoc),
+                edge("b", "x", OutboundRefKind::InlineMention),
+                edge("b", "y", OutboundRefKind::InlineMention),
+                edge("d", "y", OutboundRefKind::InlineMention),
+            ]
+        );
     }
 }

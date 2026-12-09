@@ -8,6 +8,7 @@
 const BASE_62_DIGITS: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 const SMALLEST_INTEGER: &str = "A00000000000000000000000000";
 const INTEGER_ZERO: &str = "a0";
+const LAST_BASE_62_DIGIT: u8 = b'z';
 
 fn digit_index(ch: u8) -> Option<usize> {
     BASE_62_DIGITS.iter().position(|&b| b == ch)
@@ -74,20 +75,17 @@ pub fn validate_order_key(key: &str) -> Result<(), String> {
 
 fn increment_integer(x: &str) -> Result<Option<String>, String> {
     validate_integer(x)?;
-    let bytes = x.as_bytes();
-    let head = bytes[0];
-    let mut digs = bytes[1..].to_vec();
+    let mut key = x.as_bytes().to_vec();
+    let head = key[0];
     let mut carry = true;
-    for d in digs.iter_mut().rev() {
-        if !carry {
-            break;
-        }
-        let idx = digit_index(*d).unwrap() + 1;
+    for d in key[1..].iter_mut().rev() {
+        let idx = digit_index(*d).ok_or_else(|| invalid_digit(x))? + 1;
         if idx == BASE_62_DIGITS.len() {
             *d = BASE_62_DIGITS[0];
         } else {
             *d = BASE_62_DIGITS[idx];
             carry = false;
+            break;
         }
     }
     if carry {
@@ -97,68 +95,54 @@ fn increment_integer(x: &str) -> Result<Option<String>, String> {
         if head == b'z' {
             return Ok(None);
         }
-        let next_head = head + 1;
-        if next_head > b'a' {
-            digs.push(BASE_62_DIGITS[0]);
+        key[0] = head + 1;
+        if key[0] > b'a' {
+            key.push(BASE_62_DIGITS[0]);
         } else {
-            digs.pop();
+            key.pop();
         }
-        let mut out = String::with_capacity(1 + digs.len());
-        out.push(next_head as char);
-        out.push_str(std::str::from_utf8(&digs).unwrap());
-        Ok(Some(out))
-    } else {
-        let mut out = String::with_capacity(1 + digs.len());
-        out.push(head as char);
-        out.push_str(std::str::from_utf8(&digs).unwrap());
-        Ok(Some(out))
     }
+    into_key(key).map(Some)
 }
 
 fn decrement_integer(x: &str) -> Result<Option<String>, String> {
     validate_integer(x)?;
-    let bytes = x.as_bytes();
-    let head = bytes[0];
-    let mut digs = bytes[1..].to_vec();
+    let mut key = x.as_bytes().to_vec();
+    let head = key[0];
     let mut borrow = true;
-    for d in digs.iter_mut().rev() {
-        if !borrow {
-            break;
-        }
-        let idx = digit_index(*d).unwrap();
+    for d in key[1..].iter_mut().rev() {
+        let idx = digit_index(*d).ok_or_else(|| invalid_digit(x))?;
         if idx == 0 {
-            *d = *BASE_62_DIGITS.last().unwrap();
+            *d = LAST_BASE_62_DIGIT;
         } else {
             *d = BASE_62_DIGITS[idx - 1];
             borrow = false;
+            break;
         }
     }
     if borrow {
         if head == b'a' {
-            return Ok(Some(format!(
-                "Z{}",
-                *BASE_62_DIGITS.last().unwrap() as char
-            )));
+            return into_key(vec![b'Z', LAST_BASE_62_DIGIT]).map(Some);
         }
         if head == b'A' {
             return Ok(None);
         }
-        let prev_head = head - 1;
-        if prev_head < b'Z' {
-            digs.push(*BASE_62_DIGITS.last().unwrap());
+        key[0] = head - 1;
+        if key[0] < b'Z' {
+            key.push(LAST_BASE_62_DIGIT);
         } else {
-            digs.pop();
+            key.pop();
         }
-        let mut out = String::with_capacity(1 + digs.len());
-        out.push(prev_head as char);
-        out.push_str(std::str::from_utf8(&digs).unwrap());
-        Ok(Some(out))
-    } else {
-        let mut out = String::with_capacity(1 + digs.len());
-        out.push(head as char);
-        out.push_str(std::str::from_utf8(&digs).unwrap());
-        Ok(Some(out))
     }
+    into_key(key).map(Some)
+}
+
+fn invalid_digit(key: &str) -> String {
+    format!("invalid base-62 digit in order key: {key}")
+}
+
+fn into_key(bytes: Vec<u8>) -> Result<String, String> {
+    String::from_utf8(bytes).map_err(|err| err.to_string())
 }
 
 fn midpoint(a: &str, b: Option<&str>) -> Result<String, String> {
@@ -220,44 +204,43 @@ pub fn generate_key_between(a: Option<&str>, b: Option<&str>) -> Result<String, 
     {
         return Err(format!("{a} >= {b}"));
     }
-    if a.is_none() {
-        let Some(b) = b else {
-            return Ok(INTEGER_ZERO.to_string());
-        };
-        let ib = get_integer_part(b)?;
-        let fb = &b[ib.len()..];
-        if ib == SMALLEST_INTEGER {
-            return Ok(format!("{ib}{}", midpoint("", Some(fb))?));
+    match (a, b) {
+        (None, None) => Ok(INTEGER_ZERO.to_string()),
+        (None, Some(b)) => {
+            let ib = get_integer_part(b)?;
+            let fb = &b[ib.len()..];
+            if ib == SMALLEST_INTEGER {
+                return Ok(format!("{ib}{}", midpoint("", Some(fb))?));
+            }
+            if ib < b {
+                return Ok(ib.to_string());
+            }
+            decrement_integer(ib)?.ok_or_else(|| "cannot decrement smallest integer".to_string())
         }
-        if ib < b {
-            return Ok(ib.to_string());
+        (Some(a), None) => {
+            let ia = get_integer_part(a)?;
+            let fa = &a[ia.len()..];
+            match increment_integer(ia)? {
+                Some(i) => Ok(i),
+                None => Ok(format!("{ia}{}", midpoint(fa, None)?)),
+            }
         }
-        let res = decrement_integer(ib)?
-            .ok_or_else(|| "cannot decrement smallest integer".to_string())?;
-        return Ok(res);
-    }
-    let a = a.unwrap();
-    if b.is_none() {
-        let ia = get_integer_part(a)?;
-        let fa = &a[ia.len()..];
-        return match increment_integer(ia)? {
-            Some(i) => Ok(i),
-            None => Ok(format!("{ia}{}", midpoint(fa, None)?)),
-        };
-    }
-    let b = b.unwrap();
-    let ia = get_integer_part(a)?;
-    let fa = &a[ia.len()..];
-    let ib = get_integer_part(b)?;
-    let fb = &b[ib.len()..];
-    if ia == ib {
-        return Ok(format!("{ia}{}", midpoint(fa, Some(fb))?));
-    }
-    let i = increment_integer(ia)?.ok_or_else(|| "cannot increment largest integer".to_string())?;
-    if i.as_str() < b {
-        Ok(i)
-    } else {
-        Ok(format!("{ia}{}", midpoint(fa, None)?))
+        (Some(a), Some(b)) => {
+            let ia = get_integer_part(a)?;
+            let fa = &a[ia.len()..];
+            let ib = get_integer_part(b)?;
+            let fb = &b[ib.len()..];
+            if ia == ib {
+                return Ok(format!("{ia}{}", midpoint(fa, Some(fb))?));
+            }
+            let i = increment_integer(ia)?
+                .ok_or_else(|| "cannot increment largest integer".to_string())?;
+            if i.as_str() < b {
+                Ok(i)
+            } else {
+                Ok(format!("{ia}{}", midpoint(fa, None)?))
+            }
+        }
     }
 }
 
@@ -376,5 +359,53 @@ mod tests {
         let tight = generate_jittered_key_between(None, Some("a001"), 101, 1).unwrap();
         assert!(validate_order_key(&tight).is_ok());
         assert!(tight.as_str() < "a001");
+    }
+
+    #[test]
+    fn carry_borrow_and_boundary_keys_match_fractional_indexing_3_2_0() {
+        let largest = format!("z{}", "z".repeat(26));
+        let after_largest = format!("{largest}V");
+        let smallest_frac = format!("A{}1", "0".repeat(26));
+        let before_smallest_frac = format!("A{}0V", "0".repeat(26));
+        for (a, b, expected) in [
+            (Some("az"), None, "b00"),
+            (Some("bzz"), None, "c000"),
+            (Some("Zz"), None, "a0"),
+            (Some("Yzz"), None, "Z0"),
+            (Some("a0V"), None, "a1"),
+            (Some(largest.as_str()), None, after_largest.as_str()),
+            (None, Some("b00"), "az"),
+            (None, Some("c000"), "bzz"),
+            (None, Some("Y00"), "Xzzz"),
+            (None, Some("a0V"), "a0"),
+            (
+                None,
+                Some(smallest_frac.as_str()),
+                before_smallest_frac.as_str(),
+            ),
+            (Some("az"), Some("b01"), "b00"),
+            (Some("Zz"), Some("a1"), "a0"),
+            (Some("az"), Some("b00"), "azV"),
+        ] {
+            assert_eq!(
+                generate_key_between(a, b).as_deref(),
+                Ok(expected),
+                "{a:?} {b:?}"
+            );
+        }
+        for (a, b) in [
+            (Some("a1"), Some("a0")),
+            (Some("a0"), Some("a0")),
+            (Some("b0"), None),
+            (None, Some("a10")),
+            (Some(SMALLEST_INTEGER), None),
+            (Some("a!"), None),
+        ] {
+            assert!(generate_key_between(a, b).is_err(), "{a:?} {b:?}");
+        }
+        assert_eq!(
+            generate_n_keys_between(Some("az"), Some("b01"), 3).as_deref(),
+            Ok(&["azV".to_string(), "b00".to_string(), "b00V".to_string()][..])
+        );
     }
 }
