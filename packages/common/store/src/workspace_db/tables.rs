@@ -1,17 +1,17 @@
 use std::collections::BTreeMap;
+use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
-use y_octo::{AHashMap, Any, Doc, DocOptions, HashMapExt, StateVector, Value};
+use y_octo::{AHashMap, Any, Doc, DocOptions, HashMapExt, Map, MapRead, StateVector, Value};
 
+use super::table_serde::{
+    deserialize_map_read, is_row_deleted, json_to_any, map_read_to_json_object,
+};
 use crate::error::{StoreError, StoreResult};
 
 /// Soft-delete marker written by `YjsTableAdapter` (`packages/common/infra/src/orm/core/adapters/yjs/table.ts`).
 pub const DELETED_FLAG_KEY: &str = "$$DELETED";
-
-/// JavaScript safe integer bounds (`Number.MAX_SAFE_INTEGER` / `Number.MIN_SAFE_INTEGER`).
-const JS_MAX_SAFE_INTEGER: i64 = (1i64 << 53) - 1;
-const JS_MIN_SAFE_INTEGER: i64 = -JS_MAX_SAFE_INTEGER;
 
 /// All 5 workspace `db$` table names.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -265,9 +265,14 @@ pub struct YjsTableDoc {
     known_fields: &'static [&'static str],
     client_id: u64,
     doc: Doc,
+    row_maps: RwLock<AHashMap<String, Map>>,
     baseline_sv: StateVector,
     local_writeback: bool,
     revision: u64,
+}
+
+fn y_octo_err(err: impl std::fmt::Display) -> StoreError {
+    StoreError::YOcto(err.to_string())
 }
 
 impl YjsTableDoc {
@@ -276,8 +281,8 @@ impl YjsTableDoc {
         let after_own_clock = sv.get(&self.client_id);
         if after_own_clock > prev_own_clock {
             for _ in 0..16 {
-                let next_id = blocksuite_playground_doc::try_random_client_id()
-                    .map_err(|err| StoreError::YOcto(err.to_string()))?;
+                let next_id =
+                    blocksuite_playground_doc::try_random_client_id().map_err(y_octo_err)?;
                 if next_id != self.client_id && !sv.contains_key(&next_id) {
                     self.client_id = next_id;
                     self.doc.set_client(next_id);
@@ -303,6 +308,7 @@ impl YjsTableDoc {
             known_fields,
             client_id,
             doc,
+            row_maps: RwLock::new(AHashMap::new()),
             baseline_sv,
             local_writeback: false,
             revision: 0,
@@ -360,24 +366,16 @@ impl YjsTableDoc {
     }
 
     pub fn encode_update_v1(&self) -> StoreResult<Vec<u8>> {
-        self.doc
-            .encode_update_v1()
-            .map_err(|err| StoreError::YOcto(err.to_string()))
+        self.doc.encode_update_v1().map_err(y_octo_err)
     }
 
     pub fn encode_state_vector_v1(&self) -> StoreResult<Vec<u8>> {
-        self.doc
-            .get_state_vector()
-            .encode_v1()
-            .map_err(|err| StoreError::YOcto(err.to_string()))
+        self.doc.get_state_vector().encode_v1().map_err(y_octo_err)
     }
 
     pub fn encode_diff_v1(&self, remote_sv: &[u8]) -> StoreResult<Vec<u8>> {
-        let sv =
-            StateVector::decode_v1(remote_sv).map_err(|err| StoreError::YOcto(err.to_string()))?;
-        self.doc
-            .encode_state_as_update_v1(&sv)
-            .map_err(|err| StoreError::YOcto(err.to_string()))
+        let sv = StateVector::decode_v1(remote_sv).map_err(y_octo_err)?;
+        self.doc.encode_state_as_update_v1(&sv).map_err(y_octo_err)
     }
 
     /// Capture only the incremental Yjs V1 update emitted by `f` (without re-encoding the
@@ -441,10 +439,10 @@ impl YjsTableDoc {
             )));
         };
 
+        let mut created_map = None;
         let delta = self.capture_local_mutation(|doc| {
-            let map = doc
-                .get_or_create_map(&key)
-                .map_err(|err| StoreError::YOcto(err.to_string()))?;
+            let map = doc.get_or_create_map(&key).map_err(y_octo_err)?;
+            created_map = Some(map.clone());
             doc.transact_mut(None, |tx| {
                 let mut mw = tx.map(&map)?;
                 for (field, val) in &obj {
@@ -453,9 +451,12 @@ impl YjsTableDoc {
                 mw.remove(DELETED_FLAG_KEY);
                 Ok(())
             })
-            .map_err(|err| StoreError::YOcto(err.to_string()))?;
+            .map_err(y_octo_err)?;
             Ok(true)
         })?;
+        if let Some(map) = created_map {
+            self.write_cache().insert(key, map);
+        }
         delta.ok_or_else(|| {
             StoreError::YOcto("table upsert reported changes but emitted no CRDT update".into())
         })
@@ -478,13 +479,22 @@ impl YjsTableDoc {
         &mut self,
         rows: impl IntoIterator<Item = (&'a str, &'a [(&'a str, Option<JsonValue>)])>,
     ) -> StoreResult<Option<Vec<u8>>> {
-        let rows: Vec<_> = rows
+        let candidates: Vec<_> = rows
             .into_iter()
-            .filter_map(|(key, patches)| {
-                let map = self.doc.get_map(key).ok()?;
-                (!is_map_deleted(&map)).then_some((map, patches))
-            })
+            .filter_map(|(key, patches)| Some((self.cached_get_map(key)?, patches)))
             .collect();
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        let rows: Vec<_> = self
+            .doc
+            .transact(|tx| {
+                candidates
+                    .into_iter()
+                    .filter(|(map, _)| tx.map(map).ok().is_some_and(|row| !is_row_deleted(&row)))
+                    .collect()
+            })
+            .map_err(y_octo_err)?;
         if rows.is_empty() {
             return Ok(None);
         }
@@ -514,7 +524,7 @@ impl YjsTableDoc {
                 }
                 Ok(())
             })
-            .map_err(|err| StoreError::YOcto(err.to_string()))?;
+            .map_err(y_octo_err)?;
             Ok(mutated)
         })
     }
@@ -522,10 +532,14 @@ impl YjsTableDoc {
     /// Soft-delete a row matching `YjsTableAdapter.deleteTy` (`table.ts:288-295`): remove only
     /// known non-key schema fields and set `$$DELETED = true`, preserving unknown extension keys.
     pub fn soft_delete(&mut self, primary_key: &str) -> StoreResult<Option<Vec<u8>>> {
-        let Ok(map) = self.doc.get_map(primary_key) else {
+        let Some(map) = self.cached_get_map(primary_key) else {
             return Ok(None);
         };
-        if is_map_deleted(&map) {
+        if self
+            .doc
+            .transact(|tx| tx.map(&map).ok().is_none_or(|row| is_row_deleted(&row)))
+            .map_err(y_octo_err)?
+        {
             return Ok(None);
         }
 
@@ -542,24 +556,109 @@ impl YjsTableDoc {
                 mw.insert(DELETED_FLAG_KEY.to_string(), Value::Any(Any::True))?;
                 Ok(())
             })
-            .map_err(|err| StoreError::YOcto(err.to_string()))?;
+            .map_err(y_octo_err)?;
             Ok(true)
         })
     }
 
-    /// Read a single non-deleted row by primary key via direct root map lookup.
+    fn read_cache(&self) -> RwLockReadGuard<'_, AHashMap<String, Map>> {
+        self.row_maps.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn write_cache(&self) -> RwLockWriteGuard<'_, AHashMap<String, Map>> {
+        self.row_maps.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Look up a root row `Map` handle using the positive-only `row_maps` cache.
+    /// Never caches misses, so later local upserts or remote updates remain visible.
+    fn cached_get_map(&self, key: &str) -> Option<Map> {
+        if let Some(map) = self.read_cache().get(key) {
+            return Some(map.clone());
+        }
+        let map = self.doc.get_map(key).ok()?;
+        self.write_cache().insert(key.to_owned(), map.clone());
+        Some(map)
+    }
+
+    /// Resolve cached root `Map` handles in index order outside any `Doc` transaction.
+    fn resolve_row_maps<'a>(
+        &self,
+        count: usize,
+        mut key_at: impl FnMut(usize) -> &'a str,
+    ) -> Vec<Option<Map>> {
+        let mut missing = Vec::new();
+        let mut resolved: Vec<Option<Map>> = {
+            let cache = self.read_cache();
+            (0..count)
+                .map(|idx| {
+                    cache.get(key_at(idx)).cloned().or_else(|| {
+                        missing.push(idx);
+                        None
+                    })
+                })
+                .collect()
+        };
+        if !missing.is_empty() {
+            let newly_found: Vec<_> = missing
+                .into_iter()
+                .filter_map(|idx| {
+                    let key = key_at(idx);
+                    let map = self.doc.get_map(key).ok()?;
+                    resolved[idx] = Some(map.clone());
+                    Some((key.to_owned(), map))
+                })
+                .collect();
+            if !newly_found.is_empty() {
+                self.write_cache().extend(newly_found);
+            }
+        }
+        resolved
+    }
+
+    /// Resolve cached root `Map` handles for `items` outside a transaction, then visit every
+    /// resolved `MapRead` inside a single read transaction.
+    pub(crate) fn visit_rows_for_items<T>(
+        &self,
+        items: &mut [T],
+        mut key_of: impl FnMut(&T) -> &str,
+        mut visit: impl FnMut(&mut T, &MapRead<'_>),
+    ) {
+        let resolved = self.resolve_row_maps(items.len(), |idx| key_of(&items[idx]));
+        if resolved.iter().all(Option::is_none) {
+            return;
+        }
+        let _ = self.doc.transact(|tx| {
+            for (item, map) in items.iter_mut().zip(&resolved) {
+                if let Some(map) = map
+                    && let Ok(row) = tx.map(map)
+                {
+                    visit(item, &row);
+                }
+            }
+        });
+    }
+
+    fn try_read_row<R>(
+        &self,
+        primary_key: &str,
+        f: impl FnOnce(&MapRead<'_>) -> StoreResult<R>,
+    ) -> StoreResult<Option<R>> {
+        let Some(map) = self.cached_get_map(primary_key) else {
+            return Ok(None);
+        };
+        self.doc
+            .transact(|tx| f(&tx.map(&map).map_err(y_octo_err)?).map(Some))
+            .map_err(y_octo_err)?
+    }
+
+    /// Read a single non-deleted row by primary key via direct serde deserialization.
     pub fn get_row<T: for<'de> Deserialize<'de>>(
         &self,
         primary_key: &str,
     ) -> StoreResult<Option<T>> {
-        let Ok(map) = self.doc.get_map(primary_key) else {
-            return Ok(None);
-        };
-        if is_map_deleted(&map) {
-            return Ok(None);
-        }
-        let json = map_to_json_object(&map);
-        Ok(Some(serde_json::from_value(json)?))
+        Ok(self
+            .try_read_row(primary_key, deserialize_map_read::<T>)?
+            .flatten())
     }
 
     /// Read a boolean field of a live row.
@@ -567,30 +666,26 @@ impl YjsTableDoc {
         if field == DELETED_FLAG_KEY {
             return None;
         }
-        let map = self.doc.get_map(primary_key).ok()?;
-        self.doc
-            .transact(|tx| {
-                let row = tx.map(&map).ok()?;
-                if matches!(row.get(DELETED_FLAG_KEY), Some(Value::Any(Any::True))) {
-                    return None;
-                }
-                match row.get(field) {
+        self.try_read_row(primary_key, |row| {
+            Ok((!is_row_deleted(row))
+                .then(|| match row.get(field) {
                     Some(Value::Any(Any::True)) => Some(true),
                     Some(Value::Any(Any::False)) => Some(false),
                     _ => None,
-                }
-            })
-            .ok()
-            .flatten()
+                })
+                .flatten())
+        })
+        .ok()
+        .flatten()
+        .flatten()
     }
 
     /// Read raw JSON fields of a non-deleted row (including unknown extension keys).
     pub fn get_raw_row(&self, primary_key: &str) -> Option<JsonValue> {
-        let map = self.doc.get_map(primary_key).ok()?;
-        if is_map_deleted(&map) {
-            return None;
-        }
-        Some(map_to_json_object(&map))
+        self.try_read_row(primary_key, |row| Ok(map_read_to_json_object(row)))
+            .ok()
+            .flatten()
+            .flatten()
     }
 
     /// List all valid non-deleted rows in deterministic key order, skipping corrupt rows instead
@@ -598,12 +693,19 @@ impl YjsTableDoc {
     pub fn list_rows<T: for<'de> Deserialize<'de>>(&self) -> StoreResult<Vec<T>> {
         let mut keys = self.doc.keys();
         keys.sort();
-        let mut rows = Vec::new();
-        for key in keys {
-            if let Ok(Some(row)) = self.get_row::<T>(&key) {
-                rows.push(row);
-            }
-        }
+        let maps = self.resolve_row_maps(keys.len(), |idx| &keys[idx]);
+        let mut rows = Vec::with_capacity(maps.len());
+        self.doc
+            .transact(|tx| {
+                for map in maps.iter().flatten() {
+                    if let Ok(row) = tx.map(map)
+                        && let Ok(Some(parsed)) = deserialize_map_read::<T>(&row)
+                    {
+                        rows.push(parsed);
+                    }
+                }
+            })
+            .map_err(y_octo_err)?;
         Ok(rows)
     }
 
@@ -614,131 +716,33 @@ impl YjsTableDoc {
         &self,
         mut visit: impl FnMut(&str, &str, &dyn Fn() -> Option<String>),
     ) {
-        for key in self.doc.keys() {
-            let Ok(map) = self.doc.get_map(&key) else {
-                continue;
-            };
-            let _ = self.doc.transact(|tx| {
-                let Ok(row) = tx.map(&map) else {
-                    return;
-                };
-                if matches!(row.get(DELETED_FLAG_KEY), Some(Value::Any(Any::True))) {
+        let mut keys = self.doc.keys();
+        self.visit_rows_for_items(
+            &mut keys,
+            |key| key.as_str(),
+            |key, row| {
+                if is_row_deleted(row) {
                     return;
                 }
                 for field in row.keys() {
-                    visit(&key, field, &|| match row.get(field) {
+                    visit(key, field, &|| match row.get(field) {
                         Some(Value::Any(Any::String(text))) => Some(text),
                         _ => None,
                     });
                 }
-            });
-        }
+            },
+        );
     }
 
     /// Return `true` if `primary_key` exists in the underlying YDoc with `$$DELETED = true`.
     pub fn is_soft_deleted(&self, primary_key: &str) -> StoreResult<bool> {
-        let Ok(map) = self.doc.get_map(primary_key) else {
-            return Ok(false);
-        };
-        Ok(matches!(
-            map.get(DELETED_FLAG_KEY),
-            Some(Value::Any(Any::True))
-        ))
-    }
-}
-
-fn is_map_deleted(map: &y_octo::Map) -> bool {
-    if map.is_empty() {
-        return true;
-    }
-    matches!(map.get(DELETED_FLAG_KEY), Some(Value::Any(Any::True)))
-}
-
-fn map_to_json_object(map: &y_octo::Map) -> JsonValue {
-    let mut obj = serde_json::Map::new();
-    for (k, v) in map.iter() {
-        if k == DELETED_FLAG_KEY {
-            continue;
-        }
-        if let Value::Any(any) = v {
-            obj.insert(k.to_string(), any_to_json(&any));
-        }
-    }
-    JsonValue::Object(obj)
-}
-
-fn any_to_json(any: &Any) -> JsonValue {
-    match any {
-        Any::Null | Any::Undefined => JsonValue::Null,
-        Any::False => JsonValue::Bool(false),
-        Any::True => JsonValue::Bool(true),
-        Any::Integer(n) => JsonValue::Number((*n).into()),
-        Any::BigInt64(n) => JsonValue::Number((*n).into()),
-        Any::Float32(f) => serde_json::Number::from_f64(f64::from(f.0))
-            .map(JsonValue::Number)
-            .unwrap_or(JsonValue::Null),
-        Any::Float64(f) => {
-            let v = f.0;
-            if v.is_finite()
-                && v.fract() == 0.0
-                && v >= (JS_MIN_SAFE_INTEGER as f64)
-                && v <= (JS_MAX_SAFE_INTEGER as f64)
-            {
-                JsonValue::Number((v as i64).into())
-            } else {
-                serde_json::Number::from_f64(v)
-                    .map(JsonValue::Number)
-                    .unwrap_or(JsonValue::Null)
-            }
-        }
-        Any::String(s) => JsonValue::String(s.clone()),
-        Any::Array(arr) => JsonValue::Array(arr.iter().map(any_to_json).collect()),
-        Any::Object(map) => {
-            let mut obj = serde_json::Map::new();
-            for (k, v) in map.iter() {
-                obj.insert(k.clone(), any_to_json(v));
-            }
-            JsonValue::Object(obj)
-        }
-        Any::Binary(bytes) => JsonValue::Array(bytes.iter().map(|b| (*b).into()).collect()),
-    }
-}
-
-/// Convert JSON values to `y-octo::Any` without ever producing lib0 `BigInt64` (tag `0x7a`),
-/// matching JS `YjsTableAdapter` where integers above `i32` serialize as IEEE 754 `Float64`.
-fn json_to_any(value: &JsonValue) -> Any {
-    match value {
-        JsonValue::Null => Any::Null,
-        JsonValue::Bool(true) => Any::True,
-        JsonValue::Bool(false) => Any::False,
-        JsonValue::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                if let Ok(i32_val) = i32::try_from(i) {
-                    Any::Integer(i32_val)
-                } else {
-                    Any::Float64((i as f64).into())
-                }
-            } else if let Some(u) = n.as_u64() {
-                if let Ok(i32_val) = i32::try_from(u) {
-                    Any::Integer(i32_val)
-                } else {
-                    Any::Float64((u as f64).into())
-                }
-            } else if let Some(f) = n.as_f64() {
-                Any::Float64(f.into())
-            } else {
-                Any::Null
-            }
-        }
-        JsonValue::String(s) => Any::String(s.clone()),
-        JsonValue::Array(arr) => Any::Array(arr.iter().map(json_to_any).collect()),
-        JsonValue::Object(obj) => {
-            let mut map = AHashMap::with_capacity(obj.len());
-            for (k, v) in obj {
-                map.insert(k.clone(), json_to_any(v));
-            }
-            Any::Object(Box::new(map))
-        }
+        let deleted = self.try_read_row(primary_key, |row| {
+            Ok(matches!(
+                row.get(DELETED_FLAG_KEY),
+                Some(Value::Any(Any::True))
+            ))
+        })?;
+        Ok(deleted.unwrap_or(false))
     }
 }
 
@@ -1420,5 +1424,82 @@ mod tests {
                 "expected error for corrupt remote SV {bad_sv:?}"
             );
         }
+    }
+
+    #[test]
+    fn row_maps_cache_never_caches_misses_across_upsert_and_remote_updates() {
+        let mut table = YjsTableDoc::new(
+            WorkspaceDbTableName::DocProperties.local_doc_id(),
+            WorkspaceDbTableName::DocProperties.primary_key_field(),
+            WorkspaceDbTableName::DocProperties.known_fields(),
+            1,
+        );
+
+        // Missing lookups must return None/false without populating the positive-only cache.
+        assert!(
+            table
+                .get_row::<DocPropertiesRow>("doc-local")
+                .unwrap()
+                .is_none()
+        );
+        assert!(table.get_raw_row("doc-remote").is_none());
+        assert_eq!(table.get_row_bool("doc-remote", "isTemplate"), None);
+        assert!(!table.is_soft_deleted("doc-remote").unwrap());
+        assert!(
+            table.row_maps.read().unwrap().is_empty(),
+            "missing keys must never be cached in row_maps"
+        );
+
+        // Local upsert populates the row and makes it immediately readable and cached.
+        table
+            .upsert_row(&json!({
+                "id": "doc-local",
+                "primaryMode": "edgeless",
+                "isTemplate": true,
+            }))
+            .unwrap();
+        assert!(table.row_maps.read().unwrap().contains_key("doc-local"));
+        assert_eq!(
+            table
+                .get_row::<DocPropertiesRow>("doc-local")
+                .unwrap()
+                .unwrap()
+                .primary_mode
+                .as_deref(),
+            Some("edgeless")
+        );
+
+        // Remote apply_update_v1 adding a previously-missed key becomes visible immediately.
+        let mut peer = YjsTableDoc::new(
+            WorkspaceDbTableName::DocProperties.local_doc_id(),
+            WorkspaceDbTableName::DocProperties.primary_key_field(),
+            WorkspaceDbTableName::DocProperties.known_fields(),
+            2,
+        );
+        let remote_delta = peer
+            .upsert_row(&json!({
+                "id": "doc-remote",
+                "primaryMode": "page",
+                "isTemplate": false,
+            }))
+            .unwrap();
+        table.apply_update_v1(&remote_delta).unwrap();
+        assert_eq!(
+            table
+                .get_row::<DocPropertiesRow>("doc-remote")
+                .unwrap()
+                .unwrap()
+                .primary_mode
+                .as_deref(),
+            Some("page")
+        );
+        assert_eq!(table.get_row_bool("doc-remote", "isTemplate"), Some(false));
+        assert!(table.row_maps.read().unwrap().contains_key("doc-remote"));
+
+        let listed_cold = table.list_rows::<DocPropertiesRow>().unwrap();
+        let listed_hot = table.list_rows::<DocPropertiesRow>().unwrap();
+        assert_eq!(listed_cold, listed_hot);
+        let ids: Vec<&str> = listed_hot.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(ids, ["doc-local", "doc-remote"]);
     }
 }

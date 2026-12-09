@@ -2,6 +2,7 @@ mod favorites;
 pub mod root_doc;
 mod root_doc_page_tags;
 pub mod share_destinations;
+mod table_serde;
 pub mod tables;
 
 pub use crate::LOCAL_USER_ID;

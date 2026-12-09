@@ -6,10 +6,13 @@ use std::{
     },
 };
 
+use y_octo::{Any, Value};
+
 use crate::{
     error::{StoreError, StoreResult},
     workspace_db::{
-        DocPropertiesRow, PageIdSource, PendingDocUpdate, WorkspaceDb, WorkspaceDbTableName,
+        DELETED_FLAG_KEY, DocPropertiesRow, PageIdSource, PendingDocUpdate, WorkspaceDb,
+        WorkspaceDbTableName,
     },
 };
 
@@ -453,32 +456,39 @@ impl WorkspaceDirectory {
 
     fn build_projection(&self) -> StoreResult<Vec<DocDirectoryEntry>> {
         let pages = self.db.root().list_pages()?;
-        let props_table = self.db.db_table(WorkspaceDbTableName::DocProperties);
         let mut entries = Vec::with_capacity(pages.len());
 
         for page in pages {
             let Ok(doc_id) = DocId::new(page.id) else {
                 continue;
             };
-            let mode = match props_table {
-                Some(table) => table
-                    .get_row::<DocPropertiesRow>(doc_id.as_str())
-                    .ok()
-                    .flatten()
-                    .map(|row| DocMode::from_wire(row.primary_mode.as_deref()))
-                    .unwrap_or(DocMode::Page),
-                None => DocMode::Page,
-            };
             entries.push(DocDirectoryEntry {
                 id: doc_id,
                 title: page.title,
-                mode,
+                mode: DocMode::Page,
                 create_date_ms: page.create_date_ms,
                 updated_date_ms: page.updated_date_ms,
                 trashed: page.trashed,
                 tags: page.tags,
             });
         }
+
+        if let Some(table) = self.db.db_table(WorkspaceDbTableName::DocProperties) {
+            table.visit_rows_for_items(
+                &mut entries,
+                |entry| entry.id.as_str(),
+                |entry, row| {
+                    if !row.is_empty()
+                        && !matches!(row.get(DELETED_FLAG_KEY), Some(Value::Any(Any::True)))
+                        && matches!(row.get("id"), Some(Value::Any(Any::String(_))))
+                        && let Some(Value::Any(Any::String(mode))) = row.get("primaryMode")
+                    {
+                        entry.mode = DocMode::from_wire(Some(&mode));
+                    }
+                },
+            );
+        }
+
         entries.sort_by(|a, b| {
             a.create_date_ms
                 .cmp(&b.create_date_ms)
@@ -1006,5 +1016,161 @@ mod tests {
             .unwrap();
         assert_eq!(updated_title.as_deref(), Some("Beta Updated"));
         assert_eq!(dir.projection_rebuilds(), 2);
+    }
+
+    #[test]
+    fn build_projection_fast_path_matches_get_row_across_row_edge_cases() {
+        let mut dir = new_initialized_directory();
+        let doc_specs = [
+            ("doc-edgeless", "Edgeless", 100),
+            ("doc-page", "Page", 200),
+            ("doc-no-mode", "No Mode", 300),
+            ("doc-deleted", "Deleted Props", 400),
+            ("doc-empty", "Empty Map", 500),
+            ("doc-missing-id", "Missing Id", 600),
+            ("doc-bad-id", "Bad Id", 700),
+            ("doc-bad-mode", "Bad Mode", 800),
+            ("doc-absent", "Absent Row", 900),
+        ];
+        for (id, title, now_ms) in doc_specs {
+            dir.create_doc(CreateDocRequest {
+                id: CreateDocId::explicit(DocId::new(id).unwrap()),
+                title: title.into(),
+                mode: DocMode::Page,
+                now_ms,
+            })
+            .unwrap();
+        }
+
+        let raw_props = y_octo::DocOptions::from_identity(7, "db$docProperties".into()).build();
+        {
+            let mut m = raw_props.get_or_create_map("doc-edgeless").unwrap();
+            m.insert("id".into(), Value::Any(Any::String("doc-edgeless".into())))
+                .unwrap();
+            m.insert(
+                "primaryMode".into(),
+                Value::Any(Any::String("edgeless".into())),
+            )
+            .unwrap();
+            m.insert(
+                "custom:note".into(),
+                Value::Any(Any::String("extra".into())),
+            )
+            .unwrap();
+
+            let mut m = raw_props.get_or_create_map("doc-page").unwrap();
+            m.insert("id".into(), Value::Any(Any::String("doc-page".into())))
+                .unwrap();
+            m.insert("primaryMode".into(), Value::Any(Any::String("page".into())))
+                .unwrap();
+
+            let mut m = raw_props.get_or_create_map("doc-no-mode").unwrap();
+            m.insert("id".into(), Value::Any(Any::String("doc-no-mode".into())))
+                .unwrap();
+
+            let mut m = raw_props.get_or_create_map("doc-deleted").unwrap();
+            m.insert("id".into(), Value::Any(Any::String("doc-deleted".into())))
+                .unwrap();
+            m.insert(
+                "primaryMode".into(),
+                Value::Any(Any::String("edgeless".into())),
+            )
+            .unwrap();
+            m.insert(DELETED_FLAG_KEY.into(), Value::Any(Any::True))
+                .unwrap();
+
+            let _empty = raw_props.get_or_create_map("doc-empty").unwrap();
+
+            let mut m = raw_props.get_or_create_map("doc-missing-id").unwrap();
+            m.insert(
+                "primaryMode".into(),
+                Value::Any(Any::String("edgeless".into())),
+            )
+            .unwrap();
+
+            let mut m = raw_props.get_or_create_map("doc-bad-id").unwrap();
+            m.insert("id".into(), Value::Any(Any::Integer(42))).unwrap();
+            m.insert(
+                "primaryMode".into(),
+                Value::Any(Any::String("edgeless".into())),
+            )
+            .unwrap();
+
+            let mut m = raw_props.get_or_create_map("doc-bad-mode").unwrap();
+            m.insert("id".into(), Value::Any(Any::String("doc-bad-mode".into())))
+                .unwrap();
+            m.insert("primaryMode".into(), Value::Any(Any::Integer(1)))
+                .unwrap();
+        }
+        let props_bytes = raw_props.encode_update_v1().unwrap();
+        dir.db_mut()
+            .load_db_table(WorkspaceDbTableName::DocProperties, &props_bytes)
+            .unwrap();
+
+        let projected_cold = dir.build_projection().unwrap();
+        let projected_hot = dir.build_projection().unwrap();
+        assert_eq!(projected_cold, projected_hot);
+
+        let table = dir
+            .db()
+            .db_table(WorkspaceDbTableName::DocProperties)
+            .unwrap();
+        let expected_modes: Vec<(String, DocMode)> = projected_hot
+            .iter()
+            .map(|entry| {
+                let mode = table
+                    .get_row::<DocPropertiesRow>(entry.id.as_str())
+                    .ok()
+                    .flatten()
+                    .map(|row| DocMode::from_wire(row.primary_mode.as_deref()))
+                    .unwrap_or(DocMode::Page);
+                (entry.id.as_str().to_owned(), mode)
+            })
+            .collect();
+        let actual_modes: Vec<(String, DocMode)> = projected_hot
+            .iter()
+            .map(|entry| (entry.id.as_str().to_owned(), entry.mode))
+            .collect();
+        assert_eq!(actual_modes, expected_modes);
+        assert_eq!(
+            actual_modes,
+            vec![
+                ("doc-edgeless".into(), DocMode::Edgeless),
+                ("doc-page".into(), DocMode::Page),
+                ("doc-no-mode".into(), DocMode::Page),
+                ("doc-deleted".into(), DocMode::Page),
+                ("doc-empty".into(), DocMode::Page),
+                ("doc-missing-id".into(), DocMode::Page),
+                ("doc-bad-id".into(), DocMode::Page),
+                ("doc-bad-mode".into(), DocMode::Page),
+                ("doc-absent".into(), DocMode::Page),
+            ]
+        );
+
+        // Adding a row later for a previously-absent doc must become visible immediately.
+        let peer = y_octo::DocOptions::from_identity(9, "db$docProperties".into()).build();
+        let mut added = peer.get_or_create_map("doc-absent").unwrap();
+        added
+            .insert("id".into(), Value::Any(Any::String("doc-absent".into())))
+            .unwrap();
+        added
+            .insert(
+                "primaryMode".into(),
+                Value::Any(Any::String("edgeless".into())),
+            )
+            .unwrap();
+        dir.db_mut()
+            .load_db_table(
+                WorkspaceDbTableName::DocProperties,
+                &peer.encode_update_v1().unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            dir.get_doc(&DocId::new("doc-absent").unwrap())
+                .unwrap()
+                .unwrap()
+                .mode,
+            DocMode::Edgeless
+        );
     }
 }
