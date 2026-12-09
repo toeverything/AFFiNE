@@ -3,13 +3,12 @@
 //! activates.
 
 use affine_client::AccessibilityRole;
+use affine_i18n::Key;
+use ui_i18n::Locale;
 
-use crate::{
-    state::{
-        INVITE_LINK_TTLS, LeaveStep, MobileAppState, MobileSheet, RestoreStep, member_display_name,
-        role_label, ttl_key, ttl_label,
-    },
-    strings::MobileStrings,
+use crate::state::{
+    INVITE_LINK_TTLS, LeaveStep, MobileAppState, MobileSheet, RestoreStep, member_display_name,
+    role_label, ttl_key, ttl_label,
 };
 
 type Row = (String, String, bool, f32);
@@ -20,11 +19,10 @@ fn row(id: impl Into<String>, name: impl Into<String>, selected: bool) -> Row {
 
 pub(super) fn append_collab_sheet_a11y_nodes(
     state: &MobileAppState,
-    strings: &MobileStrings,
+    locale: Locale,
     intro_nodes: &mut Vec<(String, AccessibilityRole, String, f32)>,
     cols: &mut Vec<Vec<Row>>,
 ) -> Vec<String> {
-    let c = strings.collab;
     let busy = state.collab.is_busy();
     let mut rows = Vec::new();
     let mut disabled = Vec::new();
@@ -37,32 +35,36 @@ pub(super) fn append_collab_sheet_a11y_nodes(
                 intro_nodes.push((
                     "mobile.sheet.members.invite_field".into(),
                     AccessibilityRole::TextField,
-                    c.invite_email_placeholder.into(),
+                    Key::MobileCollabInviteEmailPlaceholder.t(locale).into(),
                     44.0,
                 ));
-                rows.push(row("mobile.sheet.members.invite_btn", c.invite_send, false));
+                rows.push(row(
+                    "mobile.sheet.members.invite_btn",
+                    Key::MobileCollabInviteSend.t(locale),
+                    false,
+                ));
                 if panel.invite_link.is_some() {
                     rows.push(row(
                         "mobile.sheet.members.link_copy",
-                        c.invite_link_copy,
+                        Key::MobileCollabInviteLinkCopy.t(locale),
                         false,
                     ));
                     rows.push(row(
                         "mobile.sheet.members.link_revoke",
-                        c.invite_link_revoke,
+                        Key::MobileCollabInviteLinkRevoke.t(locale),
                         false,
                     ));
                 } else {
                     for ttl in INVITE_LINK_TTLS {
                         rows.push(row(
                             format!("mobile.sheet.members.ttl.{}", ttl_key(ttl)),
-                            ttl_label(ttl, c),
+                            ttl_label(ttl, locale),
                             ttl == panel.link_ttl,
                         ));
                     }
                     rows.push(row(
                         "mobile.sheet.members.link_create",
-                        c.invite_link_create,
+                        Key::MobileCollabInviteLinkCreate.t(locale),
                         false,
                     ));
                 }
@@ -71,8 +73,8 @@ pub(super) fn append_collab_sheet_a11y_nodes(
             rows.reserve_exact(panel.members.len() + 8);
             for (idx, member) in panel.members.iter().enumerate() {
                 let id = format!("mobile.sheet.members.member.{idx}");
-                let name = member_display_name(member, c);
-                let role = role_label(member.role, c);
+                let name = member_display_name(member, locale);
+                let role = role_label(member.role, locale);
                 let selected = panel.selected == Some(idx);
                 let mut label = String::with_capacity(name.len() + " · ".len() + role.len());
                 label.push_str(name);
@@ -83,44 +85,52 @@ pub(super) fn append_collab_sheet_a11y_nodes(
                     for action in panel.actions(idx) {
                         rows.push(row(
                             format!("mobile.sheet.members.member.{idx}.{}", action.key()),
-                            action.label(c),
+                            action.label(locale),
                             false,
                         ));
                     }
                 }
             }
             if panel.has_more {
-                rows.push(row("mobile.sheet.members.load_more", c.load_more, false));
+                rows.push(row(
+                    "mobile.sheet.members.load_more",
+                    Key::MobileCollabLoadMore.t(locale),
+                    false,
+                ));
             }
             if panel.can_leave() {
                 match panel.leave {
                     None => rows.push(row(
                         "mobile.sheet.members.leave_btn",
-                        c.leave_workspace,
+                        Key::MobileCollabLeaveWorkspace.t(locale),
                         false,
                     )),
                     Some(LeaveStep::Confirm) => {
                         rows.push(row(
                             "mobile.sheet.members.leave.confirm",
-                            c.confirm_action,
+                            Key::MobileCollabConfirmAction.t(locale),
                             false,
                         ));
                         rows.push(row(
                             "mobile.sheet.members.leave_btn",
-                            strings.cancel_label,
+                            Key::MobileShellCancelLabel.t(locale),
                             false,
                         ));
                     }
                     Some(LeaveStep::Unsynced { .. }) => {
-                        rows.push(row("mobile.sheet.members.leave.wait", c.leave_wait, false));
+                        rows.push(row(
+                            "mobile.sheet.members.leave.wait",
+                            Key::MobileCollabLeaveWait.t(locale),
+                            false,
+                        ));
                         rows.push(row(
                             "mobile.sheet.members.leave.save_local",
-                            c.leave_save_local,
+                            Key::MobileCollabLeaveSaveLocal.t(locale),
                             false,
                         ));
                         rows.push(row(
                             "mobile.sheet.members.leave.discard",
-                            c.leave_discard,
+                            Key::MobileCollabLeaveDiscard.t(locale),
                             false,
                         ));
                     }
@@ -135,15 +145,15 @@ pub(super) fn append_collab_sheet_a11y_nodes(
                 intro_nodes.push((
                     "mobile.sheet.invite.result".into(),
                     AccessibilityRole::Status,
-                    result.text(c, &panel.workspace_label()),
+                    result.text(locale, &panel.workspace_label()),
                     40.0,
                 ));
             }
             if panel.result.as_ref().is_none_or(|r| !r.is_final()) {
                 let label = if state.account_for_origin(&panel.origin).is_some() {
-                    c.invite_accept
+                    Key::MobileCollabInviteAccept.t(locale)
                 } else {
-                    c.invite_sign_in
+                    Key::MobileCollabInviteSignIn.t(locale)
                 };
                 rows.push(row("mobile.sheet.invite.accept_btn", label, false));
             }
@@ -176,11 +186,11 @@ pub(super) fn append_collab_sheet_a11y_nodes(
                 "mobile.sheet.share.access_trigger".into(),
                 format!(
                     "{}: {}",
-                    c.anyone_with_link,
+                    Key::MobileCollabAnyoneWithLink.t(locale),
                     if share.public {
-                        c.access_read_only
+                        Key::MobileCollabAccessReadOnly.t(locale)
                     } else {
-                        c.access_no_access
+                        Key::MobileCollabAccessNoAccess.t(locale)
                     }
                 ),
                 panel.access_menu_open,
@@ -189,16 +199,20 @@ pub(super) fn append_collab_sheet_a11y_nodes(
             if panel.access_menu_open {
                 rows.push(row(
                     "mobile.sheet.share.access.no_access",
-                    c.access_no_access,
+                    Key::MobileCollabAccessNoAccess.t(locale),
                     !share.public,
                 ));
                 rows.push(row(
                     "mobile.sheet.share.access.read_only",
-                    c.access_read_only,
+                    Key::MobileCollabAccessReadOnly.t(locale),
                     share.public,
                 ));
             }
-            rows.push(row("mobile.sheet.share.copy_link", c.copy_link, false));
+            rows.push(row(
+                "mobile.sheet.share.copy_link",
+                Key::MobileCollabCopyLink.t(locale),
+                false,
+            ));
         }
         MobileSheet::History => {
             let Some(panel) = &state.collab.history else {
@@ -223,34 +237,38 @@ pub(super) fn append_collab_sheet_a11y_nodes(
                 ));
             }
             if panel.has_more {
-                rows.push(row("mobile.sheet.history.load_more", c.load_more, false));
+                rows.push(row(
+                    "mobile.sheet.history.load_more",
+                    Key::MobileCollabLoadMore.t(locale),
+                    false,
+                ));
             }
             if panel.preview.current().is_some() {
                 rows.push(row(
                     "mobile.sheet.history.tab.preview",
-                    c.history_preview,
+                    Key::MobileCollabHistoryPreview.t(locale),
                     panel.tab == crate::state::HistoryTab::Preview,
                 ));
                 rows.push(row(
                     "mobile.sheet.history.tab.changes",
-                    c.history_changes,
+                    Key::MobileCollabHistoryChanges.t(locale),
                     panel.tab == crate::state::HistoryTab::Changes,
                 ));
                 match panel.restore {
                     RestoreStep::Idle => rows.push(row(
                         "mobile.sheet.history.restore_btn",
-                        c.history_restore,
+                        Key::MobileCollabHistoryRestore.t(locale),
                         false,
                     )),
                     RestoreStep::Confirm | RestoreStep::Restoring => {
                         rows.push(row(
                             "mobile.sheet.history.restore_cancel",
-                            strings.cancel_label,
+                            Key::MobileShellCancelLabel.t(locale),
                             false,
                         ));
                         rows.push(row(
                             "mobile.sheet.history.restore_confirm",
-                            c.history_restore,
+                            Key::MobileCollabHistoryRestore.t(locale),
                             false,
                         ));
                     }

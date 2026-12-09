@@ -27,7 +27,7 @@ use affine_client::{
     },
 };
 use affine_mobile::{
-    MobileA11yAction, MobileLocale, MobileRoute, MobileSheet, MobileShellView, SettingsGroupId,
+    Locale, MobileA11yAction, MobileRoute, MobileSheet, MobileShellView, SettingsGroupId,
     WorkspaceData, WorkspaceSummary,
     a11y::perform_a11y_action,
     build_accessibility_tree, register_mobile_fonts, seed_showcase_state,
@@ -285,7 +285,7 @@ impl CatalogPort for AmbiguousCatalog {
 
 #[test]
 fn cold_start_is_pure_local_first_without_login_wall_or_fake_sync() {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     assert_eq!(state.active_workspace().scope.account_id, LOCAL_USER_ID);
     assert!(!state.active_workspace().summary.is_cloud);
     assert_eq!(
@@ -303,7 +303,7 @@ fn cold_start_is_pure_local_first_without_login_wall_or_fake_sync() {
 
 #[test]
 fn server_registry_enforces_f3_on_web_and_android_https_rules() {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     // Web forbids adding self-hosted endpoints and hides the add button in UI/a11y tree.
     state.cloud.set_platform(PlatformKind::Web);
     assert!(!state.open_add_server_sheet(None, 10.0));
@@ -320,17 +320,12 @@ fn server_registry_enforces_f3_on_web_and_android_https_rules() {
     // Android rejects cleartext public http:// while permitting RFC 1918 LAN http:// and https://.
     state.cloud.set_platform(PlatformKind::Android);
     state.cloud.server_url_field.set("http://sync.example.com");
-    let android_err = state.cloud.validate_server_url_error(MobileLocale::En);
+    let android_err = state.cloud.validate_server_url_error(Locale::En);
     assert!(android_err.as_deref().is_some_and(|e| e.contains("HTTPS")));
     assert!(state.submit_add_server_local(30.0).is_err());
 
     state.cloud.server_url_field.set("http://192.168.1.20:3010");
-    assert!(
-        state
-            .cloud
-            .validate_server_url_error(MobileLocale::En)
-            .is_none()
-    );
+    assert!(state.cloud.validate_server_url_error(Locale::En).is_none());
     let mut probe = MockProbePort;
     let added_id = block_on(state.probe_and_add_server_with_port(&mut probe, 40.0)).unwrap();
     assert_eq!(state.cloud.selected_server_id, added_id);
@@ -345,7 +340,7 @@ fn server_registry_enforces_f3_on_web_and_android_https_rules() {
 
 #[test]
 fn set_platform_and_channel_and_ensure_sign_in_flow_preserve_typed_probe_fields() {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-08");
     state
         .cloud
         .set_platform_and_channel(PlatformKind::Desktop, MobileReleaseChannel::Stable);
@@ -494,7 +489,7 @@ fn oauth_providers_and_post_probe_sign_in_flow_refresh_follow_typed_entry_state(
     );
 
     // Pre-probe idle SignInFlow with captcha=false refreshes after record_probe sets captcha=true.
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-08");
     state.open_sign_in_sheet(None, None, None, 0.0);
     assert!(state.cloud.sign_in_flow.is_some());
     assert!(state.cloud.registry.record_probe(
@@ -529,7 +524,7 @@ fn oauth_providers_and_post_probe_sign_in_flow_refresh_follow_typed_entry_state(
 
 #[test]
 fn all_four_sign_in_entries_and_verification_code_cooldown_work() {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     let mut port = MockSessionPort {
         methods: vec![LoginMethod::VerificationCode],
         ..Default::default()
@@ -589,7 +584,7 @@ fn all_four_sign_in_entries_and_verification_code_cooldown_work() {
 
 #[test]
 fn vault_locked_reauth_banner_sign_out_three_choices_and_sealed_evacuation() {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     let origin = CanonicalOrigin::parse("https://app.affine.pro").unwrap();
     let scope = AccountScope {
         origin: origin.clone(),
@@ -604,7 +599,7 @@ fn vault_locked_reauth_banner_sign_out_three_choices_and_sealed_evacuation() {
             doc_count: 1,
             is_cloud: true,
         },
-        MobileLocale::En,
+        Locale::En,
     );
     cloud_ws.sync_status = WorkspaceSyncStatus::Syncing { pending_updates: 2 };
     state.workspace_store.push(cloud_ws);
@@ -660,7 +655,7 @@ fn vault_locked_reauth_banner_sign_out_three_choices_and_sealed_evacuation() {
             doc_count: 0,
             is_cloud: true,
         },
-        MobileLocale::En,
+        Locale::En,
     ));
     state.request_sign_out(&scope, 4, 40.0);
     assert_eq!(state.active_sheet, MobileSheet::ConfirmSignOut);
@@ -680,7 +675,7 @@ fn vault_locked_reauth_banner_sign_out_three_choices_and_sealed_evacuation() {
 
 #[test]
 fn enable_cloud_pending_confirmation_and_awareness_pill_mount_in_shell() {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     let scope = AccountScope {
         origin: CanonicalOrigin::parse("https://app.affine.pro").unwrap(),
         user_id: "alice".to_string(),
@@ -872,7 +867,7 @@ impl MobileCloudHost for StateSignOutHost {
 
 #[test]
 fn two_phase_sign_out_saving_local_copy_keeps_session_until_copy_stored() {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     let scope = AccountScope {
         origin: CanonicalOrigin::parse("https://app.affine.pro").unwrap(),
         user_id: "alice".to_string(),
@@ -905,7 +900,7 @@ fn two_phase_sign_out_saving_local_copy_keeps_session_until_copy_stored() {
             doc_count: 1,
             is_cloud: true,
         },
-        MobileLocale::En,
+        Locale::En,
     );
     cloud_ws.sync_status = WorkspaceSyncStatus::Synced;
     state.workspace_store.push(cloud_ws);
@@ -1010,7 +1005,7 @@ fn advance_enable_cloud_prepare_runs_prepare_and_create_in_one_step() {
         }
     }
 
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     let scope = AccountScope {
         origin: CanonicalOrigin::parse("https://app.affine.pro").unwrap(),
         user_id: "alice".to_string(),
@@ -1760,7 +1755,7 @@ fn mobile_shell_view_async_cloud_flow_survives_poll_pending_across_sign_in_enabl
         ..Default::default()
     }));
 
-    let mut initial_state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut initial_state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     let official_url = initial_state.cloud.official_cloud_url();
     initial_state.cloud.email_field.set("alice@example.com");
     initial_state.open_sign_in_sheet(None, None, None, 0.0);
@@ -1912,7 +1907,7 @@ fn mobile_shell_view_async_cloud_flow_survives_poll_pending_across_sign_in_enabl
                     doc_count: 1,
                     is_cloud: true,
                 },
-                MobileLocale::En,
+                Locale::En,
             );
             cloud_ws.sync_status = WorkspaceSyncStatus::Syncing { pending_updates: 2 };
             v.state.workspace_store.push(cloud_ws);
@@ -1981,7 +1976,7 @@ fn enable_cloud_snapshot_persistence_failure_aborts_before_create_workspace() {
         snapshot_persist_gate: Some(snap_gate.clone()),
         ..Default::default()
     }));
-    let mut initial_state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut initial_state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     let scope = AccountScope {
         origin: CanonicalOrigin::parse(initial_state.cloud.official_cloud_url()).unwrap(),
         user_id: "alice".into(),
@@ -2018,7 +2013,7 @@ fn sign_out_local_copy_failure_keeps_session_and_success_reopens_unsynced_conten
         local_copy_persist_gate: Some(copy_gate.clone()),
         ..Default::default()
     }));
-    let mut initial_state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut initial_state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     let official_url = initial_state.cloud.official_cloud_url().to_string();
     let scope = AccountScope {
         origin: CanonicalOrigin::parse(&official_url).unwrap(),
@@ -2055,7 +2050,7 @@ fn sign_out_local_copy_failure_keeps_session_and_success_reopens_unsynced_conten
             doc_count: 1,
             is_cloud: true,
         },
-        MobileLocale::En,
+        Locale::En,
     );
     cloud_ws.docs_mut().push(affine_mobile::MobileDocRecord {
         id: "doc-unsynced-1".into(),
@@ -2117,7 +2112,7 @@ fn sign_out_local_copy_failure_keeps_session_and_success_reopens_unsynced_conten
     assert!(!ctrl.lock().unwrap().vault.contains_key(&scope));
 
     let persisted = ctrl.lock().unwrap().persisted_local_copies.clone();
-    let mut reopened = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut reopened = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     reopened.workspace_store = persisted;
     reopened.active_workspace_idx = 0;
     let copy_ws = reopened
@@ -2161,7 +2156,7 @@ fn add_server_and_sign_in_enforce_version_0275_and_preserve_registry_and_platfor
         ..Default::default()
     }));
 
-    let mut initial_state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut initial_state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     initial_state.cloud.set_platform(PlatformKind::Android);
     initial_state
         .cloud
@@ -2263,7 +2258,7 @@ fn concurrent_revoke_and_generation_bump_never_hollow_auth_or_split_brain_vault(
         vault_cas_gate: Some(vault_cas_gate.clone()),
         ..Default::default()
     }));
-    let mut initial_state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut initial_state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     let official_url = initial_state.cloud.official_cloud_url().to_string();
     let scope_signed_in = AccountScope {
         origin: CanonicalOrigin::parse(&official_url).unwrap(),
@@ -2345,7 +2340,7 @@ fn concurrent_revoke_and_generation_bump_never_hollow_auth_or_split_brain_vault(
                     doc_count: 0,
                     is_cloud: true,
                 },
-                MobileLocale::En,
+                Locale::En,
             );
             cloud_ws.sync_status = WorkspaceSyncStatus::Syncing { pending_updates: 1 };
             v.state.workspace_store.push(cloud_ws);
@@ -2382,7 +2377,7 @@ fn enable_cloud_rate_limit_terminal_failure_adopt_and_cancel_release() {
         }),
         ..Default::default()
     }));
-    let mut initial_state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut initial_state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     let official_url = initial_state.cloud.official_cloud_url().to_string();
     let scope = AccountScope {
         origin: CanonicalOrigin::parse(&official_url).unwrap(),
@@ -2423,7 +2418,7 @@ fn enable_cloud_rate_limit_terminal_failure_adopt_and_cancel_release() {
         create_error: Some(RemoteError::QuotaExceeded),
         ..Default::default()
     }));
-    let mut state2 = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut state2 = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     let scope2 = AccountScope {
         origin: CanonicalOrigin::parse(state2.cloud.official_cloud_url()).unwrap(),
         user_id: "alice".into(),
@@ -2477,7 +2472,7 @@ fn enable_cloud_rate_limit_terminal_failure_adopt_and_cancel_release() {
         }],
         ..Default::default()
     }));
-    let mut state3 = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut state3 = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     let scope3 = AccountScope {
         origin: CanonicalOrigin::parse(state3.cloud.official_cloud_url()).unwrap(),
         user_id: "alice".into(),
@@ -2543,7 +2538,7 @@ fn pending_updates_for_scope_index_retention_and_channel_urls() {
     }
 
     // 2. [Cloud_A(0), Local_1(1), Cloud_B(2)] stability & scope-wide pending count aggregation
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     state.workspace_store.clear();
 
     let scope_a = AccountScope {
@@ -2565,7 +2560,7 @@ fn pending_updates_for_scope_index_retention_and_channel_urls() {
             doc_count: 1,
             is_cloud: true,
         },
-        MobileLocale::En,
+        Locale::En,
     );
     cloud_a.sync_status = WorkspaceSyncStatus::Syncing { pending_updates: 5 };
 
@@ -2577,7 +2572,7 @@ fn pending_updates_for_scope_index_retention_and_channel_urls() {
             doc_count: 1,
             is_cloud: false,
         },
-        MobileLocale::En,
+        Locale::En,
     );
 
     let mut cloud_b = WorkspaceData::empty(
@@ -2588,7 +2583,7 @@ fn pending_updates_for_scope_index_retention_and_channel_urls() {
             doc_count: 1,
             is_cloud: true,
         },
-        MobileLocale::En,
+        Locale::En,
     );
     cloud_b.sync_status = WorkspaceSyncStatus::ReconnectScheduled {
         pending_updates: 2,
@@ -2633,7 +2628,7 @@ fn pending_updates_for_scope_index_retention_and_channel_urls() {
             doc_count: 0,
             is_cloud: true,
         },
-        MobileLocale::En,
+        Locale::En,
     );
     cloud_a2.sync_status = WorkspaceSyncStatus::Synced;
     state.workspace_store.insert(0, cloud_a2);
@@ -2678,7 +2673,7 @@ fn mobile_shell_view_a11y_activate_drives_async_sign_in_enable_cloud_and_sign_ou
         ..Default::default()
     }));
 
-    let mut initial_state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut initial_state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     let official_url = initial_state.cloud.official_cloud_url().to_string();
     initial_state.cloud.email_field.set("alice@example.com");
     initial_state.open_sheet_from(MobileSheet::WorkspaceSelector, None, 0.0);
@@ -2780,7 +2775,7 @@ fn mobile_shell_view_a11y_activate_drives_async_sign_in_enable_cloud_and_sign_ou
                     doc_count: 1,
                     is_cloud: true,
                 },
-                MobileLocale::En,
+                Locale::En,
             );
             cloud_ws.docs_mut().push(affine_mobile::MobileDocRecord {
                 id: "doc-a11y".into(),
@@ -2843,7 +2838,7 @@ fn mobile_shell_view_a11y_activate_drives_async_sign_in_enable_cloud_and_sign_ou
         })
     })
     .unwrap();
-    let mut reopened = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut reopened = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     reopened.workspace_store = persisted;
     let copy_ws = reopened
         .workspace_store
@@ -2878,7 +2873,7 @@ fn enable_cloud_fences_real_workspace_and_requires_midflight_edit_coverage_befor
         ..Default::default()
     }));
 
-    let mut initial_state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut initial_state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     let official_url = initial_state.cloud.official_cloud_url().to_string();
     let scope = AccountScope {
         origin: CanonicalOrigin::parse(&official_url).unwrap(),
@@ -2900,7 +2895,7 @@ fn enable_cloud_fences_real_workspace_and_requires_midflight_edit_coverage_befor
             doc_count: 0,
             is_cloud: false,
         },
-        MobileLocale::En,
+        Locale::En,
     ));
     initial_state.open_document("doc-arch", 1.0);
     initial_state.register_signed_in_account(scope, "alice@example.com", "Cloud", 0.0);
@@ -3078,7 +3073,7 @@ fn enable_cloud_fences_real_workspace_and_requires_midflight_edit_coverage_befor
         drive_target_gate: Some(err_switch_gate.clone()),
         ..Default::default()
     }));
-    let mut err_state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut err_state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     let err_scope = AccountScope {
         origin: CanonicalOrigin::parse(err_state.cloud.official_cloud_url()).unwrap(),
         user_id: "alice".into(),
@@ -3196,7 +3191,7 @@ fn enable_cloud_write_fence_blocks_editor_and_workspace_writes_until_switch_ends
             drive_target_queue: VecDeque::from([(drive_target_gate.clone(), omitted)]),
             ..Default::default()
         }));
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
         let scope = AccountScope {
             origin: CanonicalOrigin::parse(state.cloud.official_cloud_url()).unwrap(),
             user_id: "alice".into(),
@@ -3465,7 +3460,7 @@ fn enable_cloud_uploads_imported_media_and_keeps_the_workspace_local_without_it(
                 .then_some(RemoteError::QuotaExceeded),
             ..Default::default()
         }));
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
         let scope = AccountScope {
             origin: CanonicalOrigin::parse(state.cloud.official_cloud_url()).unwrap(),
             user_id: "alice".into(),
@@ -3618,7 +3613,7 @@ async fn enable_cloud_copies_an_unopened_page_and_png_after_busy_detach() {
                 ))
                 .unwrap();
             let mut bridge = MobileWorkspaceBridge::new(session);
-            let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01");
+            let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01");
             bridge.sync_into_state(&mut state, 1_000);
             let summary = bridge
                 .create_and_open_document_in_folder(&mut state, "Cold page", None, None, 1_100)
@@ -3736,7 +3731,7 @@ async fn enable_cloud_copies_an_unopened_page_and_png_after_busy_detach() {
             blob_upload_error: upload_fails.then_some(RemoteError::QuotaExceeded),
             ..Default::default()
         }));
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01");
         let scope = AccountScope {
             origin: CanonicalOrigin::parse(state.cloud.official_cloud_url()).unwrap(),
             user_id: "alice".into(),
@@ -3876,7 +3871,7 @@ fn busy_tick_keeps_the_workspace_mounted_and_switch_retry_saves_it() {
     );
     let completed = Rc::new(std::cell::Cell::new(0));
     let (platform, app, view, _) = spawn_test_shell(
-        seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01"),
+        seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01"),
         None,
     );
     app.update(|cx| {
@@ -4004,7 +3999,7 @@ fn verify_peer_projection_before_detach(switch_workspace: bool) {
     let peer = memory_peer::MemoryDocumentPeer::default();
     session.bind_document_peer(Box::new(peer.clone())).unwrap();
 
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01");
     let other = state.workspace_store[1].scope.workspace_id.clone();
     let mut bridge = MobileWorkspaceBridge::new(session);
     bridge.sync_into_state(&mut state, 1_000);
@@ -4200,7 +4195,7 @@ async fn take_bridge_writes_while_transport_is_held() {
         tokio::runtime::Handle::current(),
     );
     let (_, app, view, _) = spawn_test_shell(
-        seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01"),
+        seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01"),
         None,
     );
     app.update(|cx| {
@@ -4282,7 +4277,7 @@ async fn disconnect_returns_a_blob_write_error_and_keeps_the_blob_for_retry() {
         WS_URL.into(),
         tokio::runtime::Handle::current(),
     );
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01");
     state.open_document("doc-arch", 1.0);
     let (platform, app, view, _) = spawn_test_shell(state, None);
     app.update(|cx| {
@@ -4383,7 +4378,7 @@ async fn enable_cloud_keeps_reading_the_store_after_a_switch_and_copies_imported
                 .unwrap(),
         );
         let mut bridge = open_session(store.clone(), 51).await;
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01");
         bridge.sync_into_state(&mut state, 2_000);
         let doc_id = bridge
             .create_and_open_document_in_folder(&mut state, "Media page", None, None, 2_001)
@@ -4462,7 +4457,7 @@ async fn enable_cloud_keeps_reading_the_store_after_a_switch_and_copies_imported
             create_ws_gate: Some(create_ws_gate.clone()),
             ..Default::default()
         }));
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01");
         let scope = AccountScope {
             origin: CanonicalOrigin::parse(state.cloud.official_cloud_url()).unwrap(),
             user_id: "alice".into(),
@@ -4476,7 +4471,7 @@ async fn enable_cloud_keeps_reading_the_store_after_a_switch_and_copies_imported
                 doc_count: 0,
                 is_cloud: false,
             },
-            MobileLocale::En,
+            Locale::En,
         ));
         state.register_signed_in_account(scope, "alice@example.com", "Cloud", 0.0);
         let (platform, app, view, _) = spawn_test_shell(state, Some(ctrl.clone()));
@@ -4629,7 +4624,7 @@ fn enable_cloud_stops_for_a_missing_file_of_a_page_whatever_its_id() {
             populate_target_doc_updates: true,
             ..Default::default()
         }));
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
         let scope = AccountScope {
             origin: CanonicalOrigin::parse(state.cloud.official_cloud_url()).unwrap(),
             user_id: "alice".into(),
@@ -4678,8 +4673,7 @@ fn oauth_probe_captcha_required_applies_to_subsequent_email_sign_in() {
             probe_gate: Some(probe_gate.clone()),
             ..Default::default()
         }));
-        let mut initial_state =
-            seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+        let mut initial_state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-08");
         initial_state.open_sign_in_sheet(None, None, None, 10.0);
 
         let (platform, app, view, click_el) = spawn_test_shell(initial_state, Some(ctrl.clone()));
@@ -4739,7 +4733,7 @@ fn oauth_probe_captcha_required_applies_to_subsequent_email_sign_in() {
 
 #[test]
 fn set_platform_and_channel_invalidates_server_versions_and_sign_in_session() {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-08");
     state
         .cloud
         .set_platform_and_channel(PlatformKind::Android, MobileReleaseChannel::Stable);
@@ -4790,7 +4784,7 @@ fn set_platform_and_channel_invalidates_server_versions_and_sign_in_session() {
         preflight_gate: Some(preflight_gate.clone()),
         ..Default::default()
     }));
-    let mut in_flight_state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+    let mut in_flight_state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-08");
     in_flight_state
         .cloud
         .set_platform_and_channel(PlatformKind::Android, MobileReleaseChannel::Stable);
@@ -4833,10 +4827,22 @@ fn set_platform_and_channel_invalidates_server_versions_and_sign_in_session() {
 fn account_devices_current_badge_and_revoke_flows() {
     use affine_mobile::state::{PendingDeviceRevoke, is_current_device_session};
 
-    assert_eq!(MobileLocale::En.strings().device_current_label, "Current");
-    assert_eq!(MobileLocale::ZhHans.strings().devices_heading, "设备");
-    assert_eq!(MobileLocale::ZhHans.strings().device_current_label, "当前");
-    assert_eq!(MobileLocale::Ar.strings().device_current_label, "الحالي");
+    assert_eq!(
+        affine_i18n::Key::MobileShellDeviceCurrentLabel.t(Locale::En),
+        "Current"
+    );
+    assert_eq!(
+        affine_i18n::Key::MobileShellDevicesHeading.t(Locale::ZhHans),
+        "设备"
+    );
+    assert_eq!(
+        affine_i18n::Key::MobileShellDeviceCurrentLabel.t(Locale::ZhHans),
+        "当前"
+    );
+    assert_eq!(
+        affine_i18n::Key::MobileShellDeviceCurrentLabel.t(Locale::Ar),
+        "الحالي"
+    );
 
     #[derive(Default)]
     struct SharedDevicePortState {
@@ -5032,7 +5038,7 @@ fn account_devices_current_badge_and_revoke_flows() {
         vault: MemoryVault::default(),
         fail_next_sign_out: false,
     }));
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     block_on(state.complete_sign_in_grant(
         &mut LiveVault(Arc::clone(&shared)),
         SessionGrant {
@@ -5237,7 +5243,7 @@ fn device_revoke_pending_state_clears_across_sheet_account_signout_and_scope_mis
             ..Default::default()
         },
     ];
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     state.cloud.device_revoke_supported = true;
     state.register_signed_in_account(scope_a.clone(), "alice@example.com", "Alice", 0.0);
     state
@@ -5407,7 +5413,7 @@ fn stale_logged_out_or_sealed_device_revoke_callback_and_in_flight_a11y_guards()
             ..Default::default()
         },
     ];
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     state.cloud.device_revoke_supported = true;
     state.register_signed_in_account(scope.clone(), "alice@example.com", "Alice", 0.0);
     state
@@ -5532,7 +5538,7 @@ fn device_revoke_failure_keeps_session_for_retry_and_no_host_refuses_remote_revo
             ..Default::default()
         },
     ];
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     state.register_signed_in_account(scope.clone(), "alice@example.com", "Alice", 0.0);
     state.cloud.device_revoke_supported = true;
     state
@@ -5620,7 +5626,7 @@ fn device_revoke_success_with_refresh_failure_removes_session_and_clears_error()
             ..Default::default()
         },
     ];
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     state.register_signed_in_account(scope.clone(), "alice@example.com", "Alice", 0.0);
     state.cloud.active_sessions.insert(scope.clone(), sessions);
     state.cloud.sign_out_error = Some("Stale prior error".into());
@@ -5835,7 +5841,7 @@ fn account_devices_revoke_all_guards_unsynced_changes_and_preserves_login_on_tra
         fail_next_revoke_all: true,
         ..Default::default()
     }));
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     block_on(state.complete_sign_in_grant(
         &mut RevokeAllVault(Arc::clone(&shared)),
         SessionGrant {
@@ -5859,7 +5865,7 @@ fn account_devices_revoke_all_guards_unsynced_changes_and_preserves_login_on_tra
             doc_count: 1,
             is_cloud: true,
         },
-        MobileLocale::En,
+        Locale::En,
     );
     cloud_ws.sync_status = WorkspaceSyncStatus::Syncing { pending_updates: 2 };
     state.workspace_store.push(cloud_ws);
@@ -6199,7 +6205,7 @@ fn mobile_r2_wait_until_synced_session_expired_current_revoke_and_cleanup_retry(
         sessions: sessions.clone(),
         ..Default::default()
     }));
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     block_on(state.complete_sign_in_grant(
         &mut R2Vault(Arc::clone(&shared)),
         SessionGrant {
@@ -6223,7 +6229,7 @@ fn mobile_r2_wait_until_synced_session_expired_current_revoke_and_cleanup_retry(
             doc_count: 1,
             is_cloud: true,
         },
-        MobileLocale::En,
+        Locale::En,
     );
     cloud_ws.sync_status = WorkspaceSyncStatus::Syncing { pending_updates: 2 };
     state.workspace_store.push(cloud_ws);

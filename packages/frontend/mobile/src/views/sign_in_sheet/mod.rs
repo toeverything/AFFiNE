@@ -6,16 +6,15 @@ mod server;
 pub(crate) mod validation;
 
 use affine_client::SignInStep;
+use affine_i18n::Key;
 use ui::{
     Context, Direction, ElementInputHandler, FocusHandle, InteractiveElement, IntoElement,
     ParentElement, StatefulInteractiveElement, Styled, Window, canvas, div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::icons;
 
-use crate::{
-    state::{CLOUD_FIELD_TEXT_SIZE, FieldScroll, MobileAppState, SignInField},
-    strings::{MobileStrings, auth_settings::AuthSettingsStrings},
-};
+use crate::state::{CLOUD_FIELD_TEXT_SIZE, FieldScroll, MobileAppState, SignInField};
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe,
@@ -202,13 +201,11 @@ pub(in crate::views) fn render_sign_in_content(
     (text_focus, window_focused): (&FocusHandle, bool),
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     window: &Window,
     cx: &mut Context<MobileShellView>,
 ) -> ui::Div {
-    let locale = state.locale();
-    let auth_strings = AuthSettingsStrings::for_locale(locale);
     let vp_h: f32 = window.viewport_size().height.into();
     let full_width_oauth = !compact && vp_h >= 680.0;
 
@@ -217,7 +214,7 @@ pub(in crate::views) fn render_sign_in_content(
 
     // Server selector card (official cloud + self-hosted entry always reachable on native).
     let server_list =
-        render_server_selector(state, accepts_input, palette, dir, strings, a11y_bounds, cx);
+        render_server_selector(state, accepts_input, palette, dir, locale, a11y_bounds, cx);
     left_items.push(server_list.into_any_element());
 
     let step = state
@@ -241,7 +238,6 @@ pub(in crate::views) fn render_sign_in_content(
                 locale,
                 palette,
                 dir,
-                auth_strings,
                 a11y_bounds,
                 cx,
             ));
@@ -250,7 +246,7 @@ pub(in crate::views) fn render_sign_in_content(
                 CloudFieldSpec {
                     id: "mobile.sheet.sign_in.email_field",
                     which: SignInField::Email,
-                    placeholder: strings.email_placeholder,
+                    placeholder: Key::MobileShellEmailPlaceholder.t(locale),
                     focused: window_focused && focused_field == SignInField::Email,
                     line: LineText::from_field_state(
                         &state.cloud.email_field,
@@ -272,7 +268,7 @@ pub(in crate::views) fn render_sign_in_content(
             );
             let mut cont_btn = action_button(
                 "mobile.sheet.sign_in.continue_btn",
-                strings.continue_with_email,
+                Key::MobileShellContinueWithEmail.t(locale),
                 true,
                 sign_in_busy,
                 palette,
@@ -292,23 +288,15 @@ pub(in crate::views) fn render_sign_in_content(
         }
         SignInStep::EnteringPassword { email } => {
             left_items.push(
-                email_banner(
-                    &email,
-                    accepts_input,
-                    palette,
-                    dir,
-                    strings,
-                    a11y_bounds,
-                    cx,
-                )
-                .into_any_element(),
+                email_banner(&email, accepts_input, palette, dir, locale, a11y_bounds, cx)
+                    .into_any_element(),
             );
             let pw_visible = state.cloud.sign_in_password_visible;
             let pw_field = render_cloud_field_styled(
                 CloudFieldSpec {
                     id: "mobile.sheet.sign_in.password_field",
                     which: SignInField::Password,
-                    placeholder: strings.password_placeholder,
+                    placeholder: Key::MobileShellPasswordPlaceholder.t(locale),
                     focused: window_focused && focused_field == SignInField::Password,
                     line: LineText::from_field_state(
                         &state.cloud.password_field,
@@ -375,7 +363,7 @@ pub(in crate::views) fn render_sign_in_content(
 
             let mut submit = action_button(
                 "mobile.sheet.sign_in.submit_btn",
-                strings.sign_in_submit,
+                Key::MobileShellSignInSubmit.t(locale),
                 true,
                 sign_in_busy,
                 palette,
@@ -413,7 +401,7 @@ pub(in crate::views) fn render_sign_in_content(
                         } else {
                             palette.accent
                         })
-                        .child(auth_strings.forgot_password_code),
+                        .child(Key::MobileAuthForgotPasswordCode.t(locale)),
                 );
             if accepts_input && !sign_in_busy {
                 forgot_btn = forgot_btn.on_click(cx.listener(|this, _, _, cx| {
@@ -431,22 +419,14 @@ pub(in crate::views) fn render_sign_in_content(
         }
         SignInStep::EnteringCode { email, .. } => {
             left_items.push(
-                email_banner(
-                    &email,
-                    accepts_input,
-                    palette,
-                    dir,
-                    strings,
-                    a11y_bounds,
-                    cx,
-                )
-                .into_any_element(),
+                email_banner(&email, accepts_input, palette, dir, locale, a11y_bounds, cx)
+                    .into_any_element(),
             );
             let code_field = render_cloud_field_styled(
                 CloudFieldSpec {
                     id: "mobile.sheet.sign_in.code_field",
                     which: SignInField::Code,
-                    placeholder: strings.verification_code_placeholder,
+                    placeholder: Key::MobileShellVerificationCodePlaceholder.t(locale),
                     focused: window_focused && focused_field == SignInField::Code,
                     line: LineText::from_field_state(
                         &state.cloud.code_field,
@@ -468,7 +448,7 @@ pub(in crate::views) fn render_sign_in_content(
             );
             let mut submit = action_button(
                 "mobile.sheet.sign_in.submit_btn",
-                strings.verify_code_submit,
+                Key::MobileShellVerifyCodeSubmit.t(locale),
                 true,
                 sign_in_busy,
                 palette,
@@ -483,8 +463,8 @@ pub(in crate::views) fn render_sign_in_content(
             let cooldown = state.cloud.resend_cooldown_secs(now_ms as i64);
             let resend_disabled = sign_in_busy || cooldown.is_some();
             let resend_label = match cooldown {
-                Some(secs) => strings.resend_wait_label(secs),
-                None => strings.resend_code_action.to_string(),
+                Some(secs) => affine_i18n::mobile_auth_resend_wait(locale, &secs),
+                None => Key::MobileShellResendCodeAction.t(locale).to_string(),
             };
             let mut resend = action_button(
                 "mobile.sheet.sign_in.resend_btn",
@@ -523,16 +503,8 @@ pub(in crate::views) fn render_sign_in_content(
         }
         SignInStep::WaitingMagicLink { email, .. } => {
             left_items.push(
-                email_banner(
-                    &email,
-                    accepts_input,
-                    palette,
-                    dir,
-                    strings,
-                    a11y_bounds,
-                    cx,
-                )
-                .into_any_element(),
+                email_banner(&email, accepts_input, palette, dir, locale, a11y_bounds, cx)
+                    .into_any_element(),
             );
             right_items.push(
                 div()
@@ -543,14 +515,14 @@ pub(in crate::views) fn render_sign_in_content(
                     .text_size(px(13.0))
                     .text_color(palette.text_primary)
                     .align_start_for(dir)
-                    .child(strings.magic_link_sent_hint)
+                    .child(Key::MobileShellMagicLinkSentHint.t(locale))
                     .into_any_element(),
             );
             let cooldown = state.cloud.resend_cooldown_secs(now_ms as i64);
             let resend_disabled = sign_in_busy || cooldown.is_some();
             let resend_label = match cooldown {
-                Some(secs) => strings.resend_wait_label(secs),
-                None => strings.resend_code_action.to_string(),
+                Some(secs) => affine_i18n::mobile_auth_resend_wait(locale, &secs),
+                None => Key::MobileShellResendCodeAction.t(locale).to_string(),
             };
             let mut resend = action_button(
                 "mobile.sheet.sign_in.resend_btn",
@@ -576,16 +548,8 @@ pub(in crate::views) fn render_sign_in_content(
         }
         SignInStep::SolvingCaptcha { email, .. } => {
             left_items.push(
-                email_banner(
-                    &email,
-                    accepts_input,
-                    palette,
-                    dir,
-                    strings,
-                    a11y_bounds,
-                    cx,
-                )
-                .into_any_element(),
+                email_banner(&email, accepts_input, palette, dir, locale, a11y_bounds, cx)
+                    .into_any_element(),
             );
             right_items.push(
                 div()
@@ -598,14 +562,14 @@ pub(in crate::views) fn render_sign_in_content(
                     .text_size(px(12.0))
                     .text_color(palette.text_secondary)
                     .align_start_for(dir)
-                    .child(strings.captcha_required_hint)
+                    .child(Key::MobileShellCaptchaRequiredHint.t(locale))
                     .into_any_element(),
             );
             let cap_field = render_cloud_field_styled(
                 CloudFieldSpec {
                     id: "mobile.sheet.sign_in.captcha_field",
                     which: SignInField::Captcha,
-                    placeholder: strings.captcha_placeholder,
+                    placeholder: Key::MobileShellCaptchaPlaceholder.t(locale),
                     focused: window_focused && focused_field == SignInField::Captcha,
                     line: LineText::from_field_state(
                         &state.cloud.captcha_field,
@@ -627,7 +591,7 @@ pub(in crate::views) fn render_sign_in_content(
             );
             let mut submit = action_button(
                 "mobile.sheet.sign_in.submit_btn",
-                strings.verify_code_submit,
+                Key::MobileShellVerifyCodeSubmit.t(locale),
                 true,
                 sign_in_busy,
                 palette,

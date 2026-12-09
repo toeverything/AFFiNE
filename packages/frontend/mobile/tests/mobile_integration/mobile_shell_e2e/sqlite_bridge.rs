@@ -2,7 +2,7 @@
 
 use affine_client::HostKind;
 use affine_mobile::{
-    MobileLocale, MobileRoute, MobileShellView, MobileWorkspaceBridge, register_mobile_fonts,
+    Locale, MobileRoute, MobileShellView, MobileWorkspaceBridge, register_mobile_fonts,
     seed_showcase_state,
 };
 use ui::{
@@ -45,7 +45,7 @@ async fn bridge_open_document_preserves_embedded_editor_edits_and_persists_to_sq
         .await
         .unwrap();
     let mut bridge = MobileWorkspaceBridge::new(session);
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
 
     let (doc_a, pending_a) = bridge
         .create_and_open_document(&mut state, "Doc A", None, 1_100)
@@ -245,7 +245,7 @@ async fn bridge_open_document_preserves_embedded_editor_edits_and_persists_to_sq
         .await
         .unwrap();
     let mut bridge2 = MobileWorkspaceBridge::new(session2);
-    let mut state2 = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut state2 = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     bridge2
         .open_document(&mut state2, &doc_a_id, 4_050)
         .unwrap();
@@ -367,7 +367,7 @@ async fn mobile_shell_home_new_document_button_persists_to_sqlite_and_reopens() 
         .await
         .expect("load session");
     let bridge = MobileWorkspaceBridge::new(session);
-    let state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
 
     let platform = HeadlessPlatform::new(390, 844, 1.0);
     let handle_cell: std::rc::Rc<std::cell::RefCell<Option<WindowHandle<MobileShellView>>>> =
@@ -495,7 +495,7 @@ async fn mobile_shell_home_new_document_button_persists_to_sqlite_and_reopens() 
         .await
         .unwrap();
     let bridge2 = MobileWorkspaceBridge::new(session2);
-    let state2 = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let state2 = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
 
     let platform2 = HeadlessPlatform::new(390, 844, 1.0);
     let handle_cell2: std::rc::Rc<std::cell::RefCell<Option<WindowHandle<MobileShellView>>>> =
@@ -652,7 +652,7 @@ async fn shell_created_linked_docs_stay_listed_with_their_content_across_trash_a
     ] {
         let (store, session) = open(&base_dir, ws_id, now).await;
         let mut bridge = MobileWorkspaceBridge::new(session);
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-04");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-04");
         bridge.sync_into_state(&mut state, now + 10);
         if let Some(trashed) = trash_before {
             assert!(

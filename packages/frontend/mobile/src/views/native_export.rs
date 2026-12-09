@@ -2,12 +2,12 @@ use ui::{
     Context, Direction, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
     Styled, div, px,
 };
+use ui_i18n::Locale;
 use ui_tokens::icons;
 
 use crate::{
     ExportFormat, ExportPayload, MobileAppState, MobileSheet,
     export::{ExportError, ExportScope},
-    strings::MobileStrings,
 };
 
 use super::{
@@ -204,7 +204,7 @@ pub(super) fn render_sheet(
     accepts_input: bool,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::AnyElement {
@@ -241,7 +241,7 @@ pub(super) fn render_sheet(
         rows = rows.child(row);
     }
     let mut content = div().w_full().flex().flex_col().gap(px(10.0));
-    if let Some(message) = state.export_status(strings) {
+    if let Some(message) = state.export_status(locale) {
         content = content.child(
             div()
                 .id("mobile.sheet.export.status")

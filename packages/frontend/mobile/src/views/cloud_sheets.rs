@@ -2,17 +2,16 @@
 //! non-blocking banner, plus re-exports of account and sign-out sheet views.
 
 use affine_client::EnableCloudPhase;
+use affine_i18n::Key;
 use ui::{
     Context, Direction, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div,
     px, svg,
 };
+use ui_i18n::Locale;
 use ui_kit::LogicalStyled;
 use ui_tokens::icons;
 
-use crate::{
-    state::{MobileAppState, enable_cloud_phase_step},
-    strings::MobileStrings,
-};
+use crate::state::{MobileAppState, enable_cloud_phase_step};
 
 pub(super) use super::account_sheet::{render_account_content, render_confirm_sign_out_content};
 use super::{
@@ -28,7 +27,7 @@ pub(super) fn render_enable_cloud_content(
     accepts_input: bool,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::Div {
@@ -43,7 +42,7 @@ pub(super) fn render_enable_cloud_content(
                 .text_size(px(13.0))
                 .text_color(palette.accent)
                 .align_start_for(dir)
-                .child(strings.enable_cloud_done),
+                .child(Key::MobileShellEnableCloudDone.t(locale)),
         );
     };
 
@@ -76,7 +75,7 @@ pub(super) fn render_enable_cloud_content(
                 .text_size(px(13.0))
                 .text_color(palette.text_primary)
                 .align_start_for(dir)
-                .child(strings.enable_cloud_description),
+                .child(Key::MobileShellEnableCloudDescription.t(locale)),
         )
         .child(step_bar);
 
@@ -113,7 +112,7 @@ pub(super) fn render_enable_cloud_content(
                 .text_size(px(12.0))
                 .text_color(palette.text_secondary)
                 .align_start_for(dir)
-                .child(strings.enable_cloud_conflict_hint),
+                .child(Key::MobileShellEnableCloudConflictHint.t(locale)),
         );
         let mut list = div()
             .w_full()
@@ -174,7 +173,7 @@ pub(super) fn render_enable_cloud_content(
 
         let mut adopt_btn = sheet_pill_button(
             "mobile.sheet.enable_cloud.adopt_btn",
-            strings.enable_cloud_adopt_action,
+            Key::MobileShellEnableCloudAdoptAction.t(locale),
             ui::white(),
             palette.accent,
             false,
@@ -197,9 +196,9 @@ pub(super) fn render_enable_cloud_content(
         )
     {
         let label = if matches!(phase, EnableCloudPhase::Local) {
-            strings.enable_cloud_start
+            Key::MobileShellEnableCloudStart.t(locale)
         } else {
-            strings.enable_cloud_resume
+            Key::MobileShellEnableCloudResume.t(locale)
         };
         let mut start_btn = sheet_pill_button(
             "mobile.sheet.enable_cloud.start_btn",
@@ -223,7 +222,7 @@ pub(super) fn render_enable_cloud_content(
     if !matches!(phase, EnableCloudPhase::Cloud) {
         let mut cancel_btn = sheet_pill_button(
             "mobile.sheet.enable_cloud.cancel_btn",
-            strings.enable_cloud_cancel,
+            Key::MobileShellEnableCloudCancel.t(locale),
             palette.text_primary,
             palette.bg_pill,
             true,
@@ -290,7 +289,7 @@ pub(super) fn render_reauth_banner(
     scope: affine_store::AccountScope,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::Stateful<ui::Div> {
@@ -339,7 +338,7 @@ pub(super) fn render_reauth_banner(
                                 .font_weight(ui::FontWeight::SEMIBOLD)
                                 .text_color(palette.text_primary)
                                 .align_start_for(dir)
-                                .child(strings.session_expired_banner),
+                                .child(Key::MobileShellSessionExpiredBanner.t(locale)),
                         )
                         .child(
                             div()
@@ -384,7 +383,7 @@ pub(super) fn render_reauth_banner(
                                 .text_size(px(12.0))
                                 .font_weight(ui::FontWeight::SEMIBOLD)
                                 .text_color(ui::white())
-                                .child(strings.sign_in_label),
+                                .child(Key::MobileShellSignInLabel.t(locale)),
                         ),
                 ),
         )

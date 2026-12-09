@@ -2,8 +2,10 @@
 //! against the live page, and a restore that archives the live state first.
 
 use affine_client::{HistoryDiff, HistoryRevertError, prepare_revert, remote::DocHistorySnapshot};
+use affine_i18n::Key;
 use blocksuite_playground_doc::session::PageDocSession;
 use ui::Context;
+use ui_i18n::Locale;
 
 use super::{CollabReply, CollabResult, HostHistoryPort, history_port};
 use crate::{
@@ -173,7 +175,7 @@ impl MobileShellView {
 
     /// Parse `snapshot` into the one preview of the sheet and compare it to the live page.
     pub(crate) fn open_history_preview(&mut self, idx: usize, snapshot: DocHistorySnapshot) {
-        let failed = self.state.locale().strings().collab.request_failed;
+        let failed = Key::MobileCollabRequestFailed.t(self.state.locale());
         let diff = {
             let Some(panel) = &mut self.state.collab.history else {
                 return;
@@ -224,7 +226,7 @@ impl MobileShellView {
     /// `Restore this version`, then its confirmation.
     pub(crate) fn restore_history_action(&mut self, cx: &mut Context<Self>) {
         self.refresh_history_revert_context();
-        let strings = self.state.locale().strings().collab;
+        let locale = self.state.locale();
         let now_ms = self.now_ms(cx) as i64;
         if self.state.collab.is_busy() {
             return;
@@ -262,20 +264,22 @@ impl MobileShellView {
         let scope = panel.scope.clone();
         let Some(generation) = self.state.cloud.auth.generation(&scope) else {
             panel.restore = RestoreStep::Idle;
-            panel.message = Some(CollabMessage::error(strings.history_auth_changed));
+            panel.message = Some(CollabMessage::error(
+                Key::MobileCollabHistoryAuthChanged.t(locale),
+            ));
             return;
         };
         // Fail closed before the archive request: the server archives only what it has, so a
         // page with local changes that have not reached it waits for sync.
         let prepared = match &self.workspace_bridge {
-            _ if fenced => Err(strings.history_unsynced),
+            _ if fenced => Err(Key::MobileCollabHistoryUnsynced.t(locale)),
             Some(bridge) => {
                 let mut bridge = bridge.lock().unwrap_or_else(|e| e.into_inner());
                 let session = bridge.session_mut();
                 if session.space_id() != ws {
-                    Err(strings.not_connected)
+                    Err(Key::MobileCollabNotConnected.t(locale))
                 } else if session.has_pending_push(&doc) {
-                    Err(strings.history_unsynced)
+                    Err(Key::MobileCollabHistoryUnsynced.t(locale))
                 } else {
                     match session.open_document(&doc) {
                         Ok(live) => prepare_revert(
@@ -287,19 +291,19 @@ impl MobileShellView {
                             &entry,
                             snapshot,
                         )
-                        .map_err(|e| revert_message(&e, false, strings)),
-                        Err(_) => Err(strings.history_open_page),
+                        .map_err(|e| revert_message(&e, false, locale)),
+                        Err(_) => Err(Key::MobileCollabHistoryOpenPage.t(locale)),
                     }
                 }
             }
-            None => Err(strings.not_connected),
+            None => Err(Key::MobileCollabNotConnected.t(locale)),
         };
         let prepared = match prepared {
             Ok(Some(prepared)) => prepared,
             Ok(None) => {
                 panel.clear_preview();
                 panel.selected = None;
-                panel.message = Some(CollabMessage::info(strings.history_same));
+                panel.message = Some(CollabMessage::info(Key::MobileCollabHistorySame.t(locale)));
                 return;
             }
             Err(text) => {
@@ -326,7 +330,7 @@ impl MobileShellView {
     /// Commit an archived restore under one write borrow of the connected session.
     fn commit_history_restore(&mut self, result: CollabResult, now_ms: i64) {
         self.refresh_history_revert_context();
-        let strings = self.state.locale().strings().collab;
+        let locale = self.state.locale();
         let archived = match result {
             Ok(CollabReply::Archived(archived)) => archived,
             Ok(_) => return,
@@ -372,13 +376,13 @@ impl MobileShellView {
                     bridge.sync_into_state(&mut self.state, now_ms);
                 }
                 match result {
-                    Ok(true) => Ok(strings.history_restored),
-                    Ok(false) => Ok(strings.history_same),
-                    Err(error) => Err(revert_message(&error, deleted, strings)),
+                    Ok(true) => Ok(Key::MobileCollabHistoryRestored.t(locale)),
+                    Ok(false) => Ok(Key::MobileCollabHistorySame.t(locale)),
+                    Err(error) => Err(revert_message(&error, deleted, locale)),
                 }
             }
-            (None, _) => Err(strings.not_connected),
-            (Some(_), None) => Err(strings.history_auth_changed),
+            (None, _) => Err(Key::MobileCollabNotConnected.t(locale)),
+            (Some(_), None) => Err(Key::MobileCollabHistoryAuthChanged.t(locale)),
         };
         if let Some(panel) = &mut self.state.collab.history {
             panel.restore = RestoreStep::Idle;
@@ -425,17 +429,15 @@ impl MobileShellView {
 }
 
 /// The message of a restore that stopped with `error`.
-fn revert_message(
-    error: &HistoryRevertError,
-    deleted: bool,
-    strings: &'static crate::strings::CollabStrings,
-) -> &'static str {
+fn revert_message(error: &HistoryRevertError, deleted: bool, locale: Locale) -> &'static str {
     match error {
-        HistoryRevertError::ConcurrentModification if deleted => strings.history_deleted,
-        HistoryRevertError::ConcurrentModification => strings.history_conflict,
-        HistoryRevertError::AuthChanged => strings.history_auth_changed,
-        HistoryRevertError::QueuedRecovery(_) => strings.history_queued,
-        _ => strings.request_failed,
+        HistoryRevertError::ConcurrentModification if deleted => {
+            Key::MobileCollabHistoryDeleted.t(locale)
+        }
+        HistoryRevertError::ConcurrentModification => Key::MobileCollabHistoryConflict.t(locale),
+        HistoryRevertError::AuthChanged => Key::MobileCollabHistoryAuthChanged.t(locale),
+        HistoryRevertError::QueuedRecovery(_) => Key::MobileCollabHistoryQueued.t(locale),
+        _ => Key::MobileCollabRequestFailed.t(locale),
     }
 }
 
@@ -447,32 +449,32 @@ mod tests {
 
     #[test]
     fn restore_errors_map_to_their_messages() {
-        let strings = crate::strings::MobileLocale::En.strings().collab;
+        let locale = crate::Locale::En;
         let queued = || HistoryRevertError::QueuedRecovery(ClientError::DocNotFound("d".into()));
         for (error, deleted, text) in [
             (
                 HistoryRevertError::ConcurrentModification,
                 false,
-                strings.history_conflict,
+                Key::MobileCollabHistoryConflict.t(locale),
             ),
             (
                 HistoryRevertError::ConcurrentModification,
                 true,
-                strings.history_deleted,
+                Key::MobileCollabHistoryDeleted.t(locale),
             ),
             (
                 HistoryRevertError::AuthChanged,
                 false,
-                strings.history_auth_changed,
+                Key::MobileCollabHistoryAuthChanged.t(locale),
             ),
-            (queued(), false, strings.history_queued),
+            (queued(), false, Key::MobileCollabHistoryQueued.t(locale)),
             (
                 HistoryRevertError::VersionMismatch,
                 false,
-                strings.request_failed,
+                Key::MobileCollabRequestFailed.t(locale),
             ),
         ] {
-            assert_eq!(revert_message(&error, deleted, strings), text, "{error:?}");
+            assert_eq!(revert_message(&error, deleted, locale), text, "{error:?}");
         }
     }
 }

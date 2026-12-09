@@ -1,12 +1,14 @@
 //! Bottom sheets for `Account` (including active Devices / sessions) and `ConfirmSignOut`.
 
 use affine_client::{AccountAccess, SignOutChoice, SignOutGuard};
+use affine_i18n::Key;
 use ui::{
     Context, Direction, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div,
     px,
 };
+use ui_i18n::Locale;
 
-use crate::{state::MobileAppState, strings::MobileStrings};
+use crate::state::MobileAppState;
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe,
@@ -87,16 +89,15 @@ pub(super) fn render_account_content(
     accepts_input: bool,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::Div {
     let mut root = div().w_full().flex().flex_col().gap(px(10.0));
-    let locale = state.locale();
     let Some(info) = state.cloud.active_account_info().cloned() else {
         let mut sign_in_btn = sheet_pill_button(
             "mobile.sheet.account.sign_in_btn",
-            strings.sign_in_label,
+            Key::MobileShellSignInLabel.t(locale),
             ui::white(),
             palette.accent,
             false,
@@ -121,12 +122,22 @@ pub(super) fn render_account_content(
     let access = state.cloud.effective_access(&info.scope);
     let server_label = state.cloud.server_label(&info.scope.origin, locale);
     let (status_text, dot_color) = match access {
-        AccountAccess::Active => (strings.account_status_active, hsla_rgb(16, 185, 129)),
-        AccountAccess::ReauthRequired => (strings.account_status_reauth, hsla_rgb(245, 158, 11)),
-        AccountAccess::VaultLocked => (strings.account_status_vault_locked, palette.danger),
-        AccountAccess::Sealed | AccountAccess::SignedOut => {
-            (strings.account_signed_out, palette.text_secondary)
-        }
+        AccountAccess::Active => (
+            Key::MobileShellAccountStatusActive.t(locale),
+            hsla_rgb(16, 185, 129),
+        ),
+        AccountAccess::ReauthRequired => (
+            Key::MobileShellAccountStatusReauth.t(locale),
+            hsla_rgb(245, 158, 11),
+        ),
+        AccountAccess::VaultLocked => (
+            Key::MobileShellAccountStatusVaultLocked.t(locale),
+            palette.danger,
+        ),
+        AccountAccess::Sealed | AccountAccess::SignedOut => (
+            Key::MobileShellAccountSignedOut.t(locale),
+            palette.text_secondary,
+        ),
     };
 
     let mut status_row = row_dir(dir)
@@ -161,7 +172,7 @@ pub(super) fn render_account_content(
                 .text_size(px(11.0))
                 .text_color(palette.text_secondary)
                 .align_start_for(dir)
-                .child(strings.vault_locked_detail),
+                .child(Key::MobileShellVaultLockedDetail.t(locale)),
         );
     }
 
@@ -270,7 +281,7 @@ pub(super) fn render_account_content(
         let scope_for_reauth = info.scope.clone();
         let mut reauth_btn = sheet_pill_button_opts(
             "mobile.sheet.account.reauth_btn",
-            strings.sign_in_to_resume,
+            Key::MobileShellSignInToResume.t(locale),
             ui::white(),
             palette.accent,
             false,
@@ -298,7 +309,7 @@ pub(super) fn render_account_content(
         let ws_id = ws.summary.id.clone();
         let mut enable_btn = sheet_pill_button_opts(
             "mobile.sheet.account.enable_cloud_btn",
-            strings.enable_cloud_start,
+            Key::MobileShellEnableCloudStart.t(locale),
             palette.accent,
             palette.accent_soft,
             false,
@@ -324,7 +335,7 @@ pub(super) fn render_account_content(
     let sign_out_scope = info.scope.clone();
     let mut sign_out_btn = sheet_pill_button_opts(
         "mobile.sheet.account.sign_out_btn",
-        strings.sign_out_label,
+        Key::MobileShellSignOutLabel.t(locale),
         palette.danger,
         palette.danger_soft,
         false,
@@ -348,7 +359,7 @@ pub(super) fn render_account_content(
             accepts_input,
             palette,
             dir,
-            strings,
+            locale,
             a11y_bounds,
             cx,
         )
@@ -406,16 +417,15 @@ pub(super) fn render_confirm_sign_out_content(
     accepts_input: bool,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::Div {
-    let locale = state.locale();
     let pending_count = match state.cloud.pending_sign_out_guard {
         Some(SignOutGuard::UnsyncedChanges { pending_count, .. }) => pending_count,
         _ => 1,
     };
-    let warning = strings.unsynced_sign_out_warning(locale, pending_count);
+    let warning = affine_i18n::mobile_auth_unsynced_sign_out_warning(locale, &pending_count);
 
     let mut root = div().w_full().flex().flex_col().gap(px(10.0)).child(
         row_dir(dir)
@@ -462,7 +472,7 @@ pub(super) fn render_confirm_sign_out_content(
     let choices = [
         (
             "mobile.sheet.sign_out.wait_btn",
-            strings.sign_out_wait_sync,
+            Key::MobileShellSignOutWaitSync.t(locale),
             SignOutChoice::WaitUntilSynced,
             ui::white(),
             palette.accent,
@@ -470,7 +480,7 @@ pub(super) fn render_confirm_sign_out_content(
         ),
         (
             "mobile.sheet.sign_out.save_local_btn",
-            strings.sign_out_save_local,
+            Key::MobileShellSignOutSaveLocal.t(locale),
             SignOutChoice::SaveLocalCopyThenSignOut,
             palette.text_primary,
             palette.bg_canvas,
@@ -478,7 +488,7 @@ pub(super) fn render_confirm_sign_out_content(
         ),
         (
             "mobile.sheet.sign_out.discard_btn",
-            strings.sign_out_discard,
+            Key::MobileShellSignOutDiscard.t(locale),
             SignOutChoice::DiscardUnsyncedAndSignOut,
             palette.danger,
             palette.danger_soft,

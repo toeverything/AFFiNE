@@ -217,7 +217,7 @@ impl WorkspaceDocDirectory for MobileShellDocDirectory {
 
 fn directory_entry(
     doc: &MobileDocRecord,
-    locale: crate::strings::MobileLocale,
+    locale: crate::Locale,
     today: Option<CivilDate>,
 ) -> (EditorDocSummary, EditorDocPreview, EditorDocDisplay) {
     let title = doc.display_title(locale);
@@ -391,11 +391,11 @@ mod tests {
     use ui_tokens::ThemeMode;
 
     use super::{MobileDirShared, sync_directory_snapshot};
-    use crate::{MobileLocale, seed_showcase_state};
+    use crate::{Locale, seed_showcase_state};
 
     #[test]
     fn directory_sync_rebuilds_when_since_comes_from_another_workspace() {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01");
         state.workspace_store[1]
             .doc_mut("doc-personal-2")
             .expect("doc")
@@ -430,7 +430,7 @@ mod tests {
 
         use super::{MobileShellDocDirectory, drain_editor_events};
 
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-04");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-04");
         let shared = Rc::new(RefCell::new(MobileDirShared::default()));
         let mut directory = MobileShellDocDirectory::new(shared.clone());
         let created = directory
@@ -460,7 +460,7 @@ mod tests {
 
         use super::{MobileShellDocDirectory, drain_editor_events};
 
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-04");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-04");
         let mut ids = Vec::new();
         for (title, seed) in [("First", vec![1]), ("Second", vec![2])] {
             let shared = Rc::new(RefCell::new(MobileDirShared::default()));

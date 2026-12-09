@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use affine_client::domain::PropertyKind;
 use affine_mobile::{
-    MobileLocale, MobileSheet, MobileShellView, seed_showcase_state,
+    Locale, MobileSheet, MobileShellView, seed_showcase_state,
     state::{DocMode, MobileDocProperty},
 };
 use anyhow::{Context as _, Result, ensure};
@@ -330,7 +330,7 @@ fn keyboard_shots(args: &GalleryArgs) -> Result<()> {
             continue;
         }
         for (theme, suffix) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
-            let state = seed_showcase_state(MobileLocale::En, theme, "2026-12-06");
+            let state = seed_showcase_state(Locale::En, theme, "2026-12-06");
             let session = start_session(390, 844, 2.0, state)?;
             session.update_state(|state| state.open_document("doc-arch", 0.0))?;
             set_keyboard(&session, 0.0)?;
@@ -378,7 +378,7 @@ pub(super) fn run_page_chrome_gallery(args: GalleryArgs) -> Result<()> {
             continue;
         }
         for (theme, suffix) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
-            let state = seed_showcase_state(MobileLocale::En, theme, date);
+            let state = seed_showcase_state(Locale::En, theme, date);
             let session = start_session(width, height, 2.0, state)?;
             session.update_view(setup)??;
             session.draw();

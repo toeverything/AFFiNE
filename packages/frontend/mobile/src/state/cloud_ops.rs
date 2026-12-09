@@ -8,6 +8,7 @@ use affine_client::{
     WorkspaceSyncStatus,
     remote::{CaptchaProof, ServerProbe, ServerProbePort, SessionGrant, SessionInfo, SessionPort},
 };
+use affine_i18n::Key;
 use affine_store::{AccountScope, CanonicalOrigin};
 
 use super::{
@@ -145,7 +146,7 @@ impl MobileAppState {
         if let Some(info) = self.cloud.active_account_info().cloned() {
             if self.cloud.effective_access(&info.scope) == AccountAccess::Sealed {
                 self.settings.account_email.clear();
-                self.settings.account_plan = locale.strings().account_signed_out.to_string();
+                self.settings.account_plan = Key::MobileShellAccountSignedOut.t(locale).to_string();
             } else {
                 self.settings.account_email = info.email;
                 self.settings.account_plan = info.plan_label;
@@ -298,7 +299,7 @@ impl MobileAppState {
         let locale = self.locale();
         let raw = self.cloud.server_url_field.text.trim().to_string();
         if !self.cloud.can_add_self_hosted() {
-            let msg = locale.strings().self_hosted_web_forbidden.to_string();
+            let msg = Key::MobileShellSelfHostedWebForbidden.t(locale).to_string();
             self.cloud.add_server_error = Some(msg.clone());
             return Err(msg);
         }
@@ -399,7 +400,7 @@ impl MobileAppState {
         }
         let email = self.cloud.email_field.text.trim().to_string();
         if !email.contains('@') {
-            let msg = locale.strings().invalid_email_error.to_string();
+            let msg = Key::MobileShellInvalidEmailError.t(locale).to_string();
             self.cloud.sign_in_error = Some(msg.clone());
             return Err(msg);
         }

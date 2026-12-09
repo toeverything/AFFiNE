@@ -6,7 +6,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use affine_client::{DirectKind, Origin};
 use affine_mobile::{
-    ContextAction, DocScope, MobileA11yAction, MobileLocale, MobileSheet, MobileShellView,
+    ContextAction, DocScope, Locale, MobileA11yAction, MobileSheet, MobileShellView,
     WindowContributions, register_mobile_fonts, seed_showcase_state, state::DocAction,
 };
 use ui::{
@@ -43,7 +43,7 @@ fn contributed_doc_actions_need_the_prefix_list_before_export_and_run_after_the_
         let handle_out = handle.clone();
         let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {
             register_mobile_fonts(cx).expect("fonts");
-            let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+            let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
             state.open_doc(DOC, Origin::Direct(DirectKind::Home));
             state.open_sheet_from(MobileSheet::DocActions, Some("mobile.page.more_btn"), 0.0);
             let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(390.0), px(844.0)));
@@ -106,7 +106,7 @@ fn contributed_doc_actions_need_the_prefix_list_before_export_and_run_after_the_
     }
     let expected = DocScope {
         account: None,
-        workspace_id: seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25")
+        workspace_id: seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25")
             .active_workspace_id()
             .to_owned(),
         doc_id: DOC.to_owned(),

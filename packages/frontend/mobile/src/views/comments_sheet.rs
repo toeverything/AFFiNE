@@ -6,17 +6,18 @@
 use affine_client::remote::{
     Comment, CommentAuthor, CommentDraftTarget, CommentEntry, comment_quote, comment_text,
 };
+use affine_i18n::Key;
 use ui::{
     Context, Direction, FocusHandle, IntoElement, ParentElement, SharedString, Styled, Window, div,
     px,
 };
+use ui_i18n::Locale;
 use ui_kit::LogicalStyled;
 
 use crate::state::{
     CLOUD_FIELD_TEXT_SIZE, CommentComposer, CommentFilter, CommentsPanel, MobileAppState,
     SignInField, avatar_initials,
 };
-use crate::strings::MobileStrings;
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView,
@@ -44,12 +45,11 @@ pub(super) fn render_comments_content(
     (text_focus, focused): (&FocusHandle, bool),
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     window: &Window,
     cx: &mut Context<MobileShellView>,
 ) -> ui::AnyElement {
-    let d = strings.discussion;
     let panel = &state.discussion.comments;
     let rights = Rights {
         writable: state.comment_field_shown(),
@@ -57,8 +57,14 @@ pub(super) fn render_comments_content(
     };
     let open_count = panel.rows.threads.iter().filter(|t| !t.resolved).count();
     let resolved_count = panel.rows.threads.len() - open_count;
-    let open_label = format!("{} · {open_count}", d.filter_open);
-    let resolved_label = format!("{} · {resolved_count}", d.filter_resolved);
+    let open_label = format!(
+        "{} · {open_count}",
+        Key::MobileDiscussionFilterOpen.t(locale)
+    );
+    let resolved_label = format!(
+        "{} · {resolved_count}",
+        Key::MobileDiscussionFilterResolved.t(locale)
+    );
     let mut body = column().child(segmented(
         vec![
             Segment {
@@ -95,7 +101,7 @@ pub(super) fn render_comments_content(
             (text_focus, focused),
             palette,
             dir,
-            strings,
+            locale,
             a11y_bounds,
             window,
             cx,
@@ -111,7 +117,7 @@ pub(super) fn render_comments_content(
             &rights,
             palette,
             dir,
-            strings,
+            locale,
             a11y_bounds,
             cx,
         ));
@@ -120,7 +126,7 @@ pub(super) fn render_comments_content(
     if !panel.loaded && panel.message.is_some() {
         body = body.child(button(
             "mobile.sheet.comments.retry",
-            d.retry,
+            Key::MobileDiscussionRetry.t(locale),
             ButtonKind::Secondary,
             panel.busy,
             accepts_input,
@@ -130,18 +136,18 @@ pub(super) fn render_comments_content(
         ));
     } else if shown == 0 {
         let text = if !panel.loaded {
-            strings.collab.reader_loading
+            Key::MobileCollabReaderLoading.t(locale)
         } else if panel.filter == CommentFilter::Open {
-            d.comments_empty
+            Key::MobileDiscussionCommentsEmpty.t(locale)
         } else {
-            d.resolved_empty
+            Key::MobileDiscussionResolvedEmpty.t(locale)
         };
         body = body.child(div().w_full().py(px(16.0)).child(note(text, palette, dir)));
     }
     if panel.has_more() {
         body = body.child(button(
             "mobile.sheet.comments.load_more",
-            strings.collab.load_more,
+            Key::MobileCollabLoadMore.t(locale),
             ButtonKind::Secondary,
             panel.busy,
             accepts_input,
@@ -153,11 +159,11 @@ pub(super) fn render_comments_content(
     body.into_any_element()
 }
 
-fn author_name<'a>(author: Option<&'a CommentAuthor>, strings: &'a MobileStrings) -> &'a str {
+fn author_name(author: Option<&CommentAuthor>, locale: Locale) -> &str {
     author
         .map(|author| author.name.as_str())
         .filter(|name| !name.trim().is_empty())
-        .unwrap_or(strings.collab.unknown_editor)
+        .unwrap_or(Key::MobileCollabUnknownEditor.t(locale))
 }
 
 /// The avatar, name, time, and text of a comment or a reply.
@@ -166,9 +172,9 @@ fn entry_block(
     quote: Option<&str>,
     palette: MobilePalette,
     dir: Direction,
-    strings: &MobileStrings,
+    locale: Locale,
 ) -> ui::Div {
-    let name = author_name(entry.author.as_ref(), strings);
+    let name = author_name(entry.author.as_ref(), locale);
     let mut text = column().gap(px(4.0)).flex_1().min_w(px(0.0)).child(
         row_dir(dir)
             .w_full()
@@ -255,11 +261,10 @@ fn confirm_row(
     rights: &Rights,
     palette: MobilePalette,
     dir: Direction,
-    strings: &MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::Div {
-    let d = strings.discussion;
     column()
         .gap(px(8.0))
         .p(px(10.0))
@@ -279,7 +284,7 @@ fn confirm_row(
                 .gap(px(8.0))
                 .child(cell(button(
                     "mobile.sheet.comments.delete_cancel",
-                    strings.cancel_label,
+                    Key::MobileShellCancelLabel.t(locale),
                     ButtonKind::Secondary,
                     false,
                     rights.accepts_input,
@@ -289,7 +294,7 @@ fn confirm_row(
                 )))
                 .child(cell(button(
                     "mobile.sheet.comments.delete_confirm",
-                    d.delete,
+                    Key::MobileDiscussionDelete.t(locale),
                     ButtonKind::Danger,
                     false,
                     rights.accepts_input,
@@ -316,22 +321,21 @@ fn thread_card(
     rights: &Rights,
     palette: MobilePalette,
     dir: Direction,
-    strings: &MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::Div {
-    let d = strings.discussion;
     let id = SharedString::from(format!("{ROOT}.thread.{idx}"));
     let mut head = column().gap(px(6.0)).p(px(12.0)).child(entry_block(
         &thread.entry,
         comment_quote(&thread.entry.content),
         palette,
         dir,
-        strings,
+        locale,
     ));
     if thread.resolved {
         head = head.child(row_dir(dir).w_full().child(badge(
-            d.resolved_badge,
+            Key::MobileDiscussionResolvedBadge.t(locale),
             palette.accent,
             palette.accent_soft,
         )));
@@ -356,14 +360,14 @@ fn thread_card(
             .py(px(8.0))
             .border_t(px(1.0))
             .border_color(palette.border)
-            .child(entry_block(&reply.entry, None, palette, dir, strings));
+            .child(entry_block(&reply.entry, None, palette, dir, locale));
         let mut controls = row_dir(dir).w_full().gap(px(4.0)).justify_end();
         let mut has_controls = false;
         if rights.writable && panel.editable(entry) {
             has_controls = true;
             controls = controls.child(chip(
                 format!("{rid}.edit"),
-                d.edit,
+                Key::MobileDiscussionEdit.t(locale),
                 false,
                 rights.accepts_input,
                 palette,
@@ -375,7 +379,7 @@ fn thread_card(
             has_controls = true;
             controls = controls.child(chip(
                 format!("{rid}.delete"),
-                d.delete,
+                Key::MobileDiscussionDelete.t(locale),
                 true,
                 rights.accepts_input,
                 palette,
@@ -388,11 +392,11 @@ fn thread_card(
         }
         if confirms_delete(panel, entry) {
             row = row.child(confirm_row(
-                d.delete_reply_confirm,
+                Key::MobileDiscussionDeleteReplyConfirm.t(locale),
                 rights,
                 palette,
                 dir,
-                strings,
+                locale,
                 a11y_bounds,
                 cx,
             ));
@@ -411,7 +415,7 @@ fn thread_card(
         if !thread.resolved {
             controls = controls.child(chip(
                 format!("{id}.reply"),
-                d.reply,
+                Key::MobileDiscussionReply.t(locale),
                 false,
                 rights.accepts_input,
                 palette,
@@ -421,7 +425,11 @@ fn thread_card(
         }
         controls = controls.child(chip(
             format!("{id}.resolve"),
-            if thread.resolved { d.reopen } else { d.resolve },
+            if thread.resolved {
+                Key::MobileDiscussionReopen.t(locale)
+            } else {
+                Key::MobileDiscussionResolve.t(locale)
+            },
             false,
             rights.accepts_input,
             palette,
@@ -431,7 +439,7 @@ fn thread_card(
         if panel.editable(entry) {
             controls = controls.child(chip(
                 format!("{id}.edit"),
-                d.edit,
+                Key::MobileDiscussionEdit.t(locale),
                 false,
                 rights.accepts_input,
                 palette,
@@ -442,7 +450,7 @@ fn thread_card(
         if panel.owns(entry) {
             controls = controls.child(chip(
                 format!("{id}.delete"),
-                d.delete,
+                Key::MobileDiscussionDelete.t(locale),
                 true,
                 rights.accepts_input,
                 palette,
@@ -453,11 +461,11 @@ fn thread_card(
         card = card.child(controls);
         if confirms_delete(panel, entry) {
             card = card.child(div().p(px(8.0)).child(confirm_row(
-                d.delete_comment_confirm,
+                Key::MobileDiscussionDeleteCommentConfirm.t(locale),
                 rights,
                 palette,
                 dir,
-                strings,
+                locale,
                 a11y_bounds,
                 cx,
             )));
@@ -474,32 +482,35 @@ fn composer(
     (text_focus, focused): (&FocusHandle, bool),
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     window: &Window,
     cx: &mut Context<MobileShellView>,
 ) -> ui::Div {
-    let d = strings.discussion;
     let panel = &state.discussion.comments;
     let field = &state.discussion.comment_field;
     let (context, placeholder, send) = match &panel.composer {
         CommentComposer::New(CommentDraftTarget::Root) => (
             panel.quote().map(str::to_owned),
-            d.comment_placeholder,
-            d.send,
+            Key::MobileDiscussionCommentPlaceholder.t(locale),
+            Key::MobileDiscussionSend.t(locale),
         ),
         CommentComposer::New(CommentDraftTarget::Reply(thread)) => {
             let name = panel
                 .thread(thread)
-                .map(|t| author_name(t.entry.author.as_ref(), strings))
-                .unwrap_or(strings.collab.unknown_editor);
+                .map(|t| author_name(t.entry.author.as_ref(), locale))
+                .unwrap_or(Key::MobileCollabUnknownEditor.t(locale));
             (
-                Some(d.replying_to.replace("{name}", name)),
-                d.reply_placeholder,
-                d.send,
+                Some(affine_i18n::mobile_discussion_replying_to(locale, &name)),
+                Key::MobileDiscussionReplyPlaceholder.t(locale),
+                Key::MobileDiscussionSend.t(locale),
             )
         }
-        CommentComposer::Edit { .. } => (Some(d.editing.to_owned()), d.comment_placeholder, d.save),
+        CommentComposer::Edit { .. } => (
+            Some(Key::MobileDiscussionEditing.t(locale).to_owned()),
+            Key::MobileDiscussionCommentPlaceholder.t(locale),
+            Key::MobileDiscussionSave.t(locale),
+        ),
     };
     let mut body = column().gap(px(8.0));
     if let Some(context) = context {
@@ -519,7 +530,7 @@ fn composer(
                 )
                 .child(chip(
                     "mobile.sheet.comments.composer_cancel",
-                    strings.cancel_label,
+                    Key::MobileShellCancelLabel.t(locale),
                     false,
                     accepts_input,
                     palette,

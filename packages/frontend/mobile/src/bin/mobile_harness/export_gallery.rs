@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use affine_client::{DirectKind, Origin};
-use affine_mobile::{ExportFormat, MobileA11yAction, MobileLocale, seed_showcase_state};
+use affine_mobile::{ExportFormat, Locale, MobileA11yAction, seed_showcase_state};
 use anyhow::{Context, Result, ensure};
 use ui::{Edges, WindowInsets, px};
 use ui_tokens::ThemeMode;
@@ -10,7 +10,7 @@ use super::{shell_gallery::GalleryArgs, start_session};
 
 pub(super) fn run(args: GalleryArgs) -> Result<()> {
     for (theme, name) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
-        let mut state = seed_showcase_state(MobileLocale::En, theme, "2026-11-28");
+        let mut state = seed_showcase_state(Locale::En, theme, "2026-11-28");
         state.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
         let session = start_session(390, 844, 1.0, state)?;
         session.update_view(|shell, _| {

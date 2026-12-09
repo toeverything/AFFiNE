@@ -1,5 +1,6 @@
 //! Fixed Home actions and the workspace and search controls in the scroll area.
 
+use affine_i18n::Key;
 use ui::prelude::FluentBuilder;
 use ui::{
     Context, Direction, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
@@ -11,7 +12,7 @@ use ui_tokens::icons;
 use crate::{
     contributions::{DocScope, HeaderAction, HeaderActionSurface},
     home_model::{HEADER_H, HomeGeometry, TOP_H},
-    state::{MobileAppState, MobileSheet, home_copy},
+    state::{MobileAppState, MobileSheet},
 };
 
 use super::{
@@ -206,7 +207,7 @@ pub(super) fn scrolling_header(
             .child(
                 div()
                     .text_size(px(16.0))
-                    .child(home_copy(state.locale()).quick_search),
+                    .child(Key::MobileHomeQuickSearch.t(state.locale())),
             ),
     )
 }

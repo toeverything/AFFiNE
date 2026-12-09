@@ -32,7 +32,7 @@ mod tests {
     use ui_kit::colorful_avatar_image;
     use ui_tokens::ThemeMode;
 
-    use crate::{MobileLocale, register_mobile_fonts, seed_showcase_state, views::MobileShellView};
+    use crate::{Locale, register_mobile_fonts, seed_showcase_state, views::MobileShellView};
 
     #[test]
     fn empty_name_portrait_has_distinct_silhouette_and_bright_dark_foreground() {
@@ -77,7 +77,7 @@ mod tests {
                 );
             }
 
-            let mut state = seed_showcase_state(MobileLocale::En, mode, "2026-11-25");
+            let mut state = seed_showcase_state(Locale::En, mode, "2026-11-25");
             state.active_workspace_mut().summary.name.clear();
             let platform = HeadlessPlatform::new(390, 844, 1.0);
             let slot = Rc::new(RefCell::new(None));

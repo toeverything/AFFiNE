@@ -81,6 +81,7 @@ use ui_tokens::FONT_SANS;
 pub(super) use crate::a11y::{
     A11yBoundsMap, a11y_bounds_probe, a11y_bounds_probe_border, apply_measured_bounds,
 };
+use crate::locale_format;
 pub(super) use crate::state::utf16_to_byte;
 use crate::{
     a11y::SafeAreaMetrics,
@@ -285,7 +286,7 @@ impl MobileShellView {
         {
             return cx.notify();
         }
-        let rtl = self.state.locale().direction().is_rtl();
+        let rtl = self.state.locale().is_rtl();
         let Some(mut field) = self.state.active_text_field() else {
             return;
         };
@@ -355,8 +356,7 @@ impl Render for MobileShellView {
         self.sync_contributions(cx);
 
         let locale = self.state.locale();
-        let dir = locale.direction();
-        let strings = locale.strings();
+        let dir = locale_format::direction(locale);
         let palette = palette_for(self.state.resolved_theme());
         let (viewport_w, viewport_h, raw_insets, safe_metrics) = self.resolve_frame_metrics(window);
         let keyboard = safe_metrics.keyboard;
@@ -429,7 +429,7 @@ impl Render for MobileShellView {
                 avail_h,
                 palette,
                 dir,
-                strings,
+                locale,
                 &a11y_bounds,
                 cx,
             )
@@ -440,7 +440,7 @@ impl Render for MobileShellView {
                 avail_h,
                 palette,
                 dir,
-                strings,
+                locale,
                 &a11y_bounds,
                 cx,
             )
@@ -453,7 +453,7 @@ impl Render for MobileShellView {
                 avail_h,
                 palette,
                 dir,
-                strings,
+                locale,
                 &a11y_bounds,
                 window,
                 cx,
@@ -464,7 +464,7 @@ impl Render for MobileShellView {
                 avail_h,
                 palette,
                 dir,
-                strings,
+                locale,
                 &a11y_bounds,
                 cx,
             )
@@ -487,7 +487,7 @@ impl Render for MobileShellView {
                     editor_entity,
                     palette,
                     dir,
-                    strings,
+                    locale,
                     &a11y_bounds,
                     cx,
                 )
@@ -542,7 +542,7 @@ impl Render for MobileShellView {
                 info.scope,
                 palette,
                 dir,
-                strings,
+                locale,
                 &a11y_bounds,
                 cx,
             ));
@@ -596,7 +596,7 @@ impl Render for MobileShellView {
                 (&self.search_focus, search_focused),
                 palette,
                 dir,
-                strings,
+                locale,
                 &a11y_bounds,
                 window,
                 cx,

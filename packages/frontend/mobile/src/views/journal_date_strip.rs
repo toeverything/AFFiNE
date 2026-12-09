@@ -1,15 +1,18 @@
 //! Week strip below the header of a journal page, after the `0.27.5` `JournalDatePicker` week
 //! view: seven day cells with journal dots, previous and next week, and `Today`.
 
+use affine_i18n::Key;
 use ui::prelude::FluentBuilder;
 use ui::{
     Context, Direction, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
     Styled, div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_kit::LogicalStyled;
 use ui_tokens::{IconDef, icons};
 
-use crate::{state::MobileAppState, strings::MobileStrings};
+use crate::locale_format::{self, WEEKDAY_SHORT};
+use crate::state::MobileAppState;
 
 use super::{
     A11yBoundsMap, MobilePalette, MobileShellView, a11y_bounds_probe, row_dir, week_days_for_date,
@@ -37,7 +40,7 @@ pub(super) fn render_journal_date_strip(
     viewport_h: f32,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> Option<impl IntoElement> {
@@ -46,7 +49,7 @@ pub(super) fn render_journal_date_strip(
     let week = week_days_for_date(&date);
     let expanded = state.page_session.journal_month_expanded;
     let month = super::shift_iso_month(if expanded { &date } else { &week[3].2 }, 0);
-    let month_label = strings.journal_month_title(state.locale(), &month);
+    let month_label = locale_format::journal_month_title(state.locale(), &month);
     let weeks = if expanded {
         super::month_weeks(&date)
     } else {
@@ -144,7 +147,7 @@ pub(super) fn render_journal_date_strip(
                     cx.notify();
                 }))
                 .child(a11y_bounds_probe(id, a11y_bounds.clone()))
-                .child(strings.today_btn_label),
+                .child(Key::MobileShellTodayBtnLabel.t(locale)),
         );
     }
     title_row = title_row.child(week_button(WEEK_BUTTONS[1], cx));
@@ -152,7 +155,8 @@ pub(super) fn render_journal_date_strip(
     let mut grid = div().w_full().flex().flex_col();
     if expanded {
         grid = grid.child(row_dir(dir).w_full().h(px(20.0)).gap(px(0.5)).children(
-            strings.weekday_short.iter().map(|label| {
+            WEEKDAY_SHORT.iter().map(|key| {
+                let label = key.t(locale);
                 div()
                     .flex_1()
                     .min_w(px(0.0))
@@ -160,7 +164,7 @@ pub(super) fn render_journal_date_strip(
                     .justify_center()
                     .text_size(px(11.0))
                     .text_color(palette.text_secondary)
-                    .child(*label)
+                    .child(label)
             }),
         ));
     }
@@ -217,7 +221,7 @@ pub(super) fn render_journal_date_strip(
                         } else {
                             palette.text_secondary
                         })
-                        .child(strings.weekday_short[idx])
+                        .child(WEEKDAY_SHORT[idx].t(locale))
                 }))
                 .child(
                     div()

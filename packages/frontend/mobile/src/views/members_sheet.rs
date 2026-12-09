@@ -8,10 +8,12 @@
 
 use std::collections::HashMap;
 
+use affine_i18n::Key;
 use ui::{
     Context, Direction, EntityId, FocusHandle, IntoElement, ParentElement, Styled, Window, canvas,
     div, px,
 };
+use ui_i18n::Locale;
 use ui_kit::{LogicalStyled, VirtualList};
 
 use crate::state::{
@@ -19,7 +21,6 @@ use crate::state::{
     SignInField, avatar_initials, member_display_name, role_label, status_label, ttl_key,
     ttl_label,
 };
-use crate::strings::MobileStrings;
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView,
@@ -41,12 +42,11 @@ pub(super) fn render_members_content(
     (text_focus, focused): (&FocusHandle, bool),
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     window: &Window,
     cx: &mut Context<MobileShellView>,
 ) -> ui::AnyElement {
-    let c = strings.collab;
     let Some(panel) = &state.collab.members else {
         return column().into_any_element();
     };
@@ -72,7 +72,7 @@ pub(super) fn render_members_content(
                     .flex_shrink(0.0)
                     .text_size(px(13.0))
                     .text_color(palette.text_secondary)
-                    .child(panel.count_label(c)),
+                    .child(panel.count_label(locale)),
             ),
     );
 
@@ -81,7 +81,7 @@ pub(super) fn render_members_content(
             CloudFieldSpec {
                 id: "mobile.sheet.members.invite_field",
                 which: SignInField::Email,
-                placeholder: c.invite_email_placeholder,
+                placeholder: Key::MobileCollabInviteEmailPlaceholder.t(locale),
                 focused,
                 line: LineText::from_field_state(
                     &state.collab.invite_email,
@@ -102,7 +102,7 @@ pub(super) fn render_members_content(
         );
         let invite = button(
             format!("{MEMBERS}.invite_btn"),
-            c.invite_send,
+            Key::MobileCollabInviteSend.t(locale),
             ButtonKind::Primary,
             state.collab.invite_email.text.trim().is_empty(),
             accepts_input,
@@ -112,7 +112,11 @@ pub(super) fn render_members_content(
         )
         .w(px(88.0));
         body = body
-            .child(heading(c.invite_heading, palette, dir))
+            .child(heading(
+                Key::MobileCollabInviteHeading.t(locale),
+                palette,
+                dir,
+            ))
             .child(
                 row_dir(dir)
                     .w_full()
@@ -120,19 +124,27 @@ pub(super) fn render_members_content(
                     .child(div().flex_1().min_w(px(0.0)).child(field))
                     .child(invite),
             )
-            .child(heading(c.invite_link_heading, palette, dir))
+            .child(heading(
+                Key::MobileCollabInviteLinkHeading.t(locale),
+                palette,
+                dir,
+            ))
             .child(invite_link_card(
                 panel,
                 accepts_input,
                 palette,
                 dir,
-                strings,
+                locale,
                 a11y_bounds,
                 cx,
             ));
     }
 
-    body = body.child(heading(c.members_title, palette, dir));
+    body = body.child(heading(
+        Key::MobileCollabMembersTitle.t(locale),
+        palette,
+        dir,
+    ));
     let shell = cx.entity_id();
     let placements = &mut cx.default_global::<MemberRowsPlacement>().0;
     let used = if let Some(placement) = placements.get(&shell) {
@@ -159,7 +171,7 @@ pub(super) fn render_members_content(
         (0..panel.members.len())
             .map(|idx| match measured {
                 Some((row, height)) if row.index == idx => height,
-                _ => member_row_height(panel, idx, strings),
+                _ => member_row_height(panel, idx, locale),
             })
             .collect(),
     );
@@ -193,7 +205,7 @@ pub(super) fn render_members_content(
             accepts_input,
             palette,
             dir,
-            strings,
+            locale,
             a11y_bounds,
             cx,
         );
@@ -233,7 +245,7 @@ pub(super) fn render_members_content(
                 .justify_center()
                 .text_size(px(14.0))
                 .text_color(palette.accent)
-                .child(c.load_more),
+                .child(Key::MobileCollabLoadMore.t(locale)),
             format!("{MEMBERS}.load_more"),
             accepts_input,
             a11y_bounds,
@@ -286,7 +298,7 @@ pub(super) fn render_members_content(
             accepts_input,
             palette,
             dir,
-            strings,
+            locale,
             a11y_bounds,
             cx,
         ));
@@ -300,11 +312,10 @@ fn invite_link_card(
     accepts_input: bool,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::Div {
-    let c = strings.collab;
     let mut body = card(palette).p(px(12.0)).gap(px(10.0));
     match &panel.invite_link {
         Some(link) => {
@@ -319,8 +330,10 @@ fn invite_link_card(
                         .child(link.link.clone()),
                 )
                 .child(note(
-                    &c.invite_link_expires
-                        .replace("{date}", &format_utc_ms(link.expire_at_ms)),
+                    &affine_i18n::mobile_collab_invite_link_expires(
+                        locale,
+                        &format_utc_ms(link.expire_at_ms),
+                    ),
                     palette,
                     dir,
                 ))
@@ -330,7 +343,7 @@ fn invite_link_card(
                         .gap(px(8.0))
                         .child(cell(button(
                             format!("{MEMBERS}.link_copy"),
-                            c.invite_link_copy,
+                            Key::MobileCollabInviteLinkCopy.t(locale),
                             ButtonKind::Primary,
                             false,
                             accepts_input,
@@ -340,7 +353,7 @@ fn invite_link_card(
                         )))
                         .child(cell(button(
                             format!("{MEMBERS}.link_revoke"),
-                            c.invite_link_revoke,
+                            Key::MobileCollabInviteLinkRevoke.t(locale),
                             ButtonKind::Danger,
                             false,
                             accepts_input,
@@ -355,7 +368,7 @@ fn invite_link_card(
                 .into_iter()
                 .map(|ttl| Segment {
                     id: format!("{MEMBERS}.ttl.{}", ttl_key(ttl)),
-                    label: ttl_label(ttl, c),
+                    label: ttl_label(ttl, locale),
                     selected: ttl == panel.link_ttl,
                 })
                 .collect();
@@ -370,7 +383,7 @@ fn invite_link_card(
                 ))
                 .child(button(
                     format!("{MEMBERS}.link_create"),
-                    c.invite_link_create,
+                    Key::MobileCollabInviteLinkCreate.t(locale),
                     ButtonKind::Secondary,
                     false,
                     accepts_input,
@@ -410,13 +423,13 @@ fn spacer(height: f32) -> ui::Div {
 /// Height of the row that `member_row` builds: 8 px padding around the avatar, the name line,
 /// the email line when it differs from the name, and the badges, at least 56 px.
 /// Every row after the first has a 1 px top border. The selected row measures its action strip.
-fn member_row_height(panel: &MembersPanel, idx: usize, strings: &'static MobileStrings) -> f32 {
+fn member_row_height(panel: &MembersPanel, idx: usize, locale: Locale) -> f32 {
     const NAME_LINE: f32 = 23.0;
     const EMAIL_LINE: f32 = 2.0 + 19.0;
     const BADGES: f32 = 1.0 + 4.0 + 18.0;
     const AVATAR: f32 = 32.0;
     let member = &panel.members[idx];
-    let name = member_display_name(member, strings.collab);
+    let name = member_display_name(member, locale);
     let email = member.email.as_deref().is_some_and(|e| e != name);
     let text = NAME_LINE + if email { EMAIL_LINE } else { 0.0 };
     let row = (16.0 + text.max(AVATAR).max(BADGES)).max(56.0);
@@ -431,24 +444,23 @@ fn member_row(
     accepts_input: bool,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::Div {
-    let c = strings.collab;
     let member = &panel.members[idx];
-    let name = member_display_name(member, c);
+    let name = member_display_name(member, locale);
     let id = format!("{MEMBERS}.member.{idx}");
     let mut badges = row_dir(dir)
         .flex_shrink(0.0)
         .pt(px(1.0))
         .gap(px(4.0))
         .child(badge(
-            role_label(member.role, c),
+            role_label(member.role, locale),
             palette.text_secondary,
             palette.bg_pill,
         ));
-    if let Some(status) = status_label(member.status, c) {
+    if let Some(status) = status_label(member.status, locale) {
         badges = badges.child(badge(status, palette.accent, palette.accent_soft));
     }
     let mut text = div()
@@ -512,21 +524,21 @@ fn member_row(
         .gap(px(8.0));
     if let Some((_, action)) = panel.confirm.filter(|(i, _)| *i == idx) {
         let text = match action {
-            crate::state::MemberAction::TransferOwner => c.confirm_transfer,
-            _ => c.confirm_remove,
+            crate::state::MemberAction::TransferOwner => {
+                affine_i18n::mobile_collab_confirm_transfer(locale, &name)
+            }
+            _ => affine_i18n::mobile_collab_confirm_remove(locale, &name),
         };
-        strip = strip
-            .child(note(&text.replace("{name}", name), palette, dir))
-            .child(button(
-                format!("{id}.{}", action.key()),
-                c.confirm_action,
-                ButtonKind::Danger,
-                false,
-                accepts_input,
-                palette,
-                a11y_bounds,
-                cx,
-            ));
+        strip = strip.child(note(&text, palette, dir)).child(button(
+            format!("{id}.{}", action.key()),
+            Key::MobileCollabConfirmAction.t(locale),
+            ButtonKind::Danger,
+            false,
+            accepts_input,
+            palette,
+            a11y_bounds,
+            cx,
+        ));
     } else {
         for action in panel.actions(idx) {
             let kind = if action.danger() {
@@ -536,7 +548,7 @@ fn member_row(
             };
             strip = strip.child(button(
                 format!("{id}.{}", action.key()),
-                action.label(c),
+                action.label(locale),
                 kind,
                 false,
                 accepts_input,
@@ -554,11 +566,10 @@ fn leave_section(
     accepts_input: bool,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::Div {
-    let c = strings.collab;
     let leave = |id: &str, label: &str, kind, cx: &mut Context<MobileShellView>| {
         button(
             format!("{MEMBERS}.{id}"),
@@ -576,7 +587,7 @@ fn leave_section(
         None => {
             section = section.child(leave(
                 "leave_btn",
-                c.leave_workspace,
+                Key::MobileCollabLeaveWorkspace.t(locale),
                 ButtonKind::Danger,
                 cx,
             ))
@@ -584,20 +595,19 @@ fn leave_section(
         Some(LeaveStep::Confirm) => {
             section = section
                 .child(note(
-                    &c.leave_confirm
-                        .replace("{workspace}", &panel.workspace_name),
+                    &affine_i18n::mobile_collab_leave_confirm(locale, &panel.workspace_name),
                     palette,
                     dir,
                 ))
                 .child(leave(
                     "leave.confirm",
-                    strings.collab.confirm_action,
+                    Key::MobileCollabConfirmAction.t(locale),
                     ButtonKind::Danger,
                     cx,
                 ))
                 .child(leave(
                     "leave_btn",
-                    strings.cancel_label,
+                    Key::MobileShellCancelLabel.t(locale),
                     ButtonKind::Secondary,
                     cx,
                 ));
@@ -605,20 +615,25 @@ fn leave_section(
         Some(LeaveStep::Unsynced { pending }) => {
             section = section
                 .child(note(
-                    &c.leave_unsynced.replace("{count}", &pending.to_string()),
+                    &affine_i18n::mobile_collab_leave_unsynced(locale, &pending),
                     palette,
                     dir,
                 ))
-                .child(leave("leave.wait", c.leave_wait, ButtonKind::Primary, cx))
+                .child(leave(
+                    "leave.wait",
+                    Key::MobileCollabLeaveWait.t(locale),
+                    ButtonKind::Primary,
+                    cx,
+                ))
                 .child(leave(
                     "leave.save_local",
-                    c.leave_save_local,
+                    Key::MobileCollabLeaveSaveLocal.t(locale),
                     ButtonKind::Secondary,
                     cx,
                 ))
                 .child(leave(
                     "leave.discard",
-                    c.leave_discard,
+                    Key::MobileCollabLeaveDiscard.t(locale),
                     ButtonKind::Danger,
                     cx,
                 ));
@@ -633,11 +648,10 @@ pub(super) fn render_invite_content(
     accepts_input: bool,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::AnyElement {
-    let c = strings.collab;
     let Some(panel) = &state.collab.invite else {
         return column().into_any_element();
     };
@@ -648,19 +662,19 @@ pub(super) fn render_invite_content(
     let heading = if !workspace.is_empty() {
         workspace.clone()
     } else if signed_in && state.collab.is_busy() && panel.preview.is_none() {
-        c.reader_loading.to_string()
+        Key::MobileCollabReaderLoading.t(locale).to_string()
     } else {
         let origin = panel.origin.as_str();
         let host = origin.split_once("://").map_or(origin, |(_, host)| host);
-        c.invite_server.replace("{server}", host)
+        affine_i18n::mobile_collab_invite_server(locale, &host)
     };
     let inviter = panel
         .preview
         .as_ref()
         .and_then(|p| p.inviter_name.clone())
         .map_or_else(
-            || c.invite_join.to_string(),
-            |name| c.invite_from.replace("{inviter}", &name),
+            || Key::MobileCollabInviteJoin.t(locale).to_string(),
+            |name| affine_i18n::mobile_collab_invite_from(locale, &name),
         );
     let summary = card(palette)
         .p(px(16.0))
@@ -679,7 +693,7 @@ pub(super) fn render_invite_content(
                 .child(if panel.preview.is_some() {
                     inviter
                 } else {
-                    c.invite_join.to_string()
+                    Key::MobileCollabInviteJoin.t(locale).to_string()
                 }),
         )
         .child(
@@ -692,7 +706,7 @@ pub(super) fn render_invite_content(
     let mut body = column().child(summary);
     if let Some(result) = &panel.result {
         let message = crate::state::CollabMessage {
-            text: result.text(c, &workspace),
+            text: result.text(locale, &workspace),
             error: !matches!(
                 result,
                 InviteResult::Accepted | InviteResult::UnderReview | InviteResult::AlreadyMember
@@ -708,9 +722,9 @@ pub(super) fn render_invite_content(
     }
     if panel.result.as_ref().is_none_or(|r| !r.is_final()) {
         let label = if signed_in {
-            c.invite_accept
+            Key::MobileCollabInviteAccept.t(locale)
         } else {
-            c.invite_sign_in
+            Key::MobileCollabInviteSignIn.t(locale)
         };
         body = body.child(button(
             "mobile.sheet.invite.accept_btn".to_string(),

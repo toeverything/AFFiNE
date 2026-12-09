@@ -13,10 +13,11 @@ use affine_client::{
         WorkspaceRole, member_action_permissions,
     },
 };
+use affine_i18n::Key;
 use affine_store::{AccountScope, CanonicalOrigin};
+use ui_i18n::Locale;
 
 use super::{MobileAppState, MobileSheet, TextFieldState, workspace_account_scope};
-use crate::strings::{CollabStrings, MobileStrings};
 
 /// Members that one request lists.
 pub const MEMBER_PAGE_SIZE: u32 = 20;
@@ -67,13 +68,13 @@ impl MemberAction {
         }
     }
 
-    pub const fn label(self, strings: &CollabStrings) -> &'static str {
+    pub fn label(self, locale: Locale) -> &'static str {
         match self {
-            Self::Approve => strings.member_approve,
-            Self::MakeAdmin => strings.member_make_admin,
-            Self::MakeCollaborator => strings.member_make_collaborator,
-            Self::TransferOwner => strings.member_transfer_owner,
-            Self::Remove => strings.member_remove,
+            Self::Approve => Key::MobileCollabMemberApprove.t(locale),
+            Self::MakeAdmin => Key::MobileCollabMemberMakeAdmin.t(locale),
+            Self::MakeCollaborator => Key::MobileCollabMemberMakeCollaborator.t(locale),
+            Self::TransferOwner => Key::MobileCollabMemberTransferOwner.t(locale),
+            Self::Remove => Key::MobileCollabMemberRemove.t(locale),
         }
     }
 
@@ -163,52 +164,46 @@ impl MembersPanel {
     }
 
     /// `{count} members`, or `{count} of {limit} seats` when the server reports a seat limit.
-    pub fn count_label(&self, strings: &CollabStrings) -> String {
+    pub fn count_label(&self, locale: Locale) -> String {
         let count = self
             .capabilities
             .as_ref()
             .map_or(self.total_count, |c| c.member_count.max(self.total_count));
         match self.capabilities.as_ref().and_then(|c| c.seat_limit) {
-            Some(limit) => strings
-                .members_seats
-                .replace("{count}", &count.to_string())
-                .replace("{limit}", &limit.to_string()),
-            None => strings.members_count.replace("{count}", &count.to_string()),
+            Some(limit) => affine_i18n::mobile_collab_members_seats(locale, &count, &limit),
+            None => affine_i18n::mobile_collab_members_count(locale, &count),
         }
     }
 }
 
-pub fn member_display_name<'a>(member: &'a WorkspaceMember, strings: &'a CollabStrings) -> &'a str {
+pub fn member_display_name(member: &WorkspaceMember, locale: Locale) -> &str {
     member
         .name
         .as_deref()
         .filter(|name| !name.trim().is_empty())
         .or(member.email.as_deref())
-        .unwrap_or(strings.unknown_editor)
+        .unwrap_or(Key::MobileCollabUnknownEditor.t(locale))
 }
 
-pub const fn role_label(role: WorkspaceRole, strings: &CollabStrings) -> &'static str {
+pub fn role_label(role: WorkspaceRole, locale: Locale) -> &'static str {
     match role {
-        WorkspaceRole::Owner => strings.role_owner,
-        WorkspaceRole::Admin => strings.role_admin,
-        WorkspaceRole::Collaborator => strings.role_collaborator,
-        WorkspaceRole::External => strings.role_external,
+        WorkspaceRole::Owner => Key::MobileCollabRoleOwner.t(locale),
+        WorkspaceRole::Admin => Key::MobileCollabRoleAdmin.t(locale),
+        WorkspaceRole::Collaborator => Key::MobileCollabRoleCollaborator.t(locale),
+        WorkspaceRole::External => Key::MobileCollabRoleExternal.t(locale),
     }
 }
 
 /// The label of a membership that is not accepted yet.
-pub const fn status_label(
-    status: MemberInviteStatus,
-    strings: &CollabStrings,
-) -> Option<&'static str> {
+pub fn status_label(status: MemberInviteStatus, locale: Locale) -> Option<&'static str> {
     match status {
         MemberInviteStatus::Accepted => None,
-        MemberInviteStatus::Pending => Some(strings.status_pending),
+        MemberInviteStatus::Pending => Some(Key::MobileCollabStatusPending.t(locale)),
         MemberInviteStatus::UnderReview | MemberInviteStatus::NeedMoreSeatAndReview => {
-            Some(strings.status_under_review)
+            Some(Key::MobileCollabStatusUnderReview.t(locale))
         }
-        MemberInviteStatus::NeedMoreSeat => Some(strings.status_need_seat),
-        MemberInviteStatus::AllocatingSeat => Some(strings.status_allocating_seat),
+        MemberInviteStatus::NeedMoreSeat => Some(Key::MobileCollabStatusNeedSeat.t(locale)),
+        MemberInviteStatus::AllocatingSeat => Some(Key::MobileCollabStatusAllocatingSeat.t(locale)),
     }
 }
 
@@ -219,12 +214,12 @@ pub const INVITE_LINK_TTLS: [InviteLinkTtl; 4] = [
     InviteLinkTtl::OneMonth,
 ];
 
-pub const fn ttl_label(ttl: InviteLinkTtl, strings: &CollabStrings) -> &'static str {
+pub fn ttl_label(ttl: InviteLinkTtl, locale: Locale) -> &'static str {
     match ttl {
-        InviteLinkTtl::OneDay => strings.ttl_one_day,
-        InviteLinkTtl::ThreeDays => strings.ttl_three_days,
-        InviteLinkTtl::OneWeek => strings.ttl_one_week,
-        InviteLinkTtl::OneMonth => strings.ttl_one_month,
+        InviteLinkTtl::OneDay => Key::MobileCollabTtlOneDay.t(locale),
+        InviteLinkTtl::ThreeDays => Key::MobileCollabTtlThreeDays.t(locale),
+        InviteLinkTtl::OneWeek => Key::MobileCollabTtlOneWeek.t(locale),
+        InviteLinkTtl::OneMonth => Key::MobileCollabTtlOneMonth.t(locale),
     }
 }
 
@@ -291,16 +286,20 @@ impl InviteResult {
         }
     }
 
-    pub fn text(&self, strings: &CollabStrings, workspace: &str) -> String {
+    pub fn text(&self, locale: Locale, workspace: &str) -> String {
         match self {
-            Self::Accepted if workspace.trim().is_empty() => strings.invite_joined.into(),
-            Self::Accepted => strings.invite_accepted.replace("{workspace}", workspace),
-            Self::UnderReview => strings.invite_under_review.into(),
-            Self::AlreadyMember => strings.invite_already_member.into(),
-            Self::SeatLimitReached => strings.invite_seat_limit.into(),
-            Self::ExpiredOrRevoked => strings.invite_expired.into(),
-            Self::OtherAccount => strings.invite_other_account.into(),
-            Self::PendingConfirmation { .. } | Self::Failed => strings.request_failed.into(),
+            Self::Accepted if workspace.trim().is_empty() => {
+                Key::MobileCollabInviteJoined.t(locale).into()
+            }
+            Self::Accepted => affine_i18n::mobile_collab_invite_accepted(locale, &workspace),
+            Self::UnderReview => Key::MobileCollabInviteUnderReview.t(locale).into(),
+            Self::AlreadyMember => Key::MobileCollabInviteAlreadyMember.t(locale).into(),
+            Self::SeatLimitReached => Key::MobileCollabInviteSeatLimit.t(locale).into(),
+            Self::ExpiredOrRevoked => Key::MobileCollabInviteExpired.t(locale).into(),
+            Self::OtherAccount => Key::MobileCollabInviteOtherAccount.t(locale).into(),
+            Self::PendingConfirmation { .. } | Self::Failed => {
+                Key::MobileCollabRequestFailed.t(locale).into()
+            }
         }
     }
 
@@ -641,17 +640,18 @@ impl MobileAppState {
 }
 
 /// Text of the error `error` in the collaboration sheets.
-pub fn collab_error_text(error: &RemoteError, strings: &MobileStrings) -> String {
-    let c = strings.collab;
+pub fn collab_error_text(error: &RemoteError, locale: Locale) -> String {
     match error {
-        RemoteError::SeatLimitExceeded => c.invite_seat_limit.into(),
-        RemoteError::OwnerCannotLeave => c.owner_cannot_leave.into(),
-        RemoteError::InvalidOrExpiredInvite => c.invite_expired.into(),
-        RemoteError::InviteAccountMismatch => c.invite_other_account.into(),
-        RemoteError::AlreadyMember => c.invite_already_member.into(),
-        RemoteError::PermissionRevoked | RemoteError::ReadOnly => c.publish_no_permission.into(),
-        RemoteError::SessionExpired => strings.sign_in_to_resume.into(),
-        _ => c.request_failed.into(),
+        RemoteError::SeatLimitExceeded => Key::MobileCollabInviteSeatLimit.t(locale).into(),
+        RemoteError::OwnerCannotLeave => Key::MobileCollabOwnerCannotLeave.t(locale).into(),
+        RemoteError::InvalidOrExpiredInvite => Key::MobileCollabInviteExpired.t(locale).into(),
+        RemoteError::InviteAccountMismatch => Key::MobileCollabInviteOtherAccount.t(locale).into(),
+        RemoteError::AlreadyMember => Key::MobileCollabInviteAlreadyMember.t(locale).into(),
+        RemoteError::PermissionRevoked | RemoteError::ReadOnly => {
+            Key::MobileCollabPublishNoPermission.t(locale).into()
+        }
+        RemoteError::SessionExpired => Key::MobileShellSignInToResume.t(locale).into(),
+        _ => Key::MobileCollabRequestFailed.t(locale).into(),
     }
 }
 
@@ -719,7 +719,7 @@ mod tests {
             member("bo", Admin, Accepted),
             member("cy", Collaborator, UnderReview),
         ];
-        let strings = crate::strings::MobileLocale::En.strings().collab;
+        let locale = crate::Locale::En;
         let cases: [(WorkspaceCapabilities, [&[MemberAction]; 4], &str); 3] = [
             (
                 caps(true, false, None),
@@ -743,7 +743,7 @@ mod tests {
             for (idx, actions) in expected.iter().enumerate() {
                 assert_eq!(panel.actions(idx), actions.to_vec(), "{idx}");
             }
-            assert_eq!(panel.count_label(strings), count);
+            assert_eq!(panel.count_label(locale), count);
         }
     }
 

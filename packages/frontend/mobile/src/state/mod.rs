@@ -24,6 +24,7 @@ use affine_client::{
     FolderForestState, LocationChoice, NavHistory, NavTarget, Origin, WeightedSearchEngine,
     WorkspaceBreadcrumbSnapshot, WorkspaceSyncStatus, nav::breadcrumb,
 };
+use affine_i18n::Key;
 use serde::{Deserialize, Serialize};
 use ui_kit::{MicroIconKind, Sheet};
 use ui_tokens::ThemeMode;
@@ -65,7 +66,7 @@ pub use discussion::{
     NOTIFICATION_PAGE_SIZE, NotificationEmptyStatus, NotificationInbox, NotificationJump,
 };
 use home::HomeState;
-pub(crate) use home::{NEW_PAGE_ID, TAB_BAR_HEIGHT, home_copy};
+pub(crate) use home::{NEW_PAGE_ID, TAB_BAR_HEIGHT};
 pub use page_chrome::{
     IMMERSIVE_CHROME_HIDE_MS, IMMERSIVE_TAP_SLOP, ImmersiveTap, JournalActivity,
     PAGE_TITLE_SCROLL_Y,
@@ -83,9 +84,9 @@ pub use workspace::{
 };
 pub(crate) use workspace::{NavigationTargets, stored_doc_time};
 
-use crate::strings::{MobileLocale, MobileStrings};
 pub(crate) use block_search::BlockRow;
 pub use block_search::{BLOCK_HIT_LIMIT, BlockSearch, BlockSearchFuture, BlockSearchState};
+use ui_i18n::Locale;
 
 /// Top-level bottom tab bar slots (4-TabBar).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
@@ -176,30 +177,34 @@ pub enum MobileSheet {
 
 impl MobileSheet {
     /// Title of the sheet header and its accessibility dialog.
-    pub const fn title(self, strings: &MobileStrings) -> &'static str {
+    pub fn title(self, locale: Locale) -> &'static str {
         match self {
-            Self::WorkspaceSelector => strings.switch_workspace,
-            Self::ExplorerDocActions | Self::DocActions => strings.doc_actions_title,
-            Self::LocationAndTrail => strings.location_trail_title,
-            Self::ConfirmDeleteDoc => strings.confirm_delete_title,
-            Self::ConfirmTrashDoc => strings.confirm_trash_title,
-            Self::Toc => strings.toc_title,
-            Self::JournalConflicts | Self::JournalConflictOps => strings.journal_conflicts,
-            Self::Experimental => strings.experimental_features,
-            Self::DocInfo => strings.view_info,
-            Self::SignIn => strings.sign_in_title,
-            Self::AddServer => strings.add_server_title,
-            Self::Account => strings.account_title,
-            Self::ConfirmSignOut => strings.confirm_sign_out_title,
-            Self::EnableCloud => strings.enable_cloud_title,
-            Self::Members => strings.collab.members_title,
-            Self::InviteAccept => strings.collab.invite_accept_title,
-            Self::Share => strings.collab.share_title,
-            Self::History => strings.collab.history_title,
-            Self::Export => strings.export_title,
-            Self::Comments => strings.discussion.comments_title,
-            Self::Notifications => strings.discussion.notifications_title,
-            Self::JournalActivity => strings.today_activity,
+            Self::WorkspaceSelector => Key::MobileShellSwitchWorkspace.t(locale),
+            Self::ExplorerDocActions | Self::DocActions => {
+                Key::MobileShellDocActionsTitle.t(locale)
+            }
+            Self::LocationAndTrail => Key::MobileShellLocationTrailTitle.t(locale),
+            Self::ConfirmDeleteDoc => Key::MobileShellConfirmDeleteTitle.t(locale),
+            Self::ConfirmTrashDoc => Key::MobileShellConfirmTrashTitle.t(locale),
+            Self::Toc => Key::MobileShellTocTitle.t(locale),
+            Self::JournalConflicts | Self::JournalConflictOps => {
+                Key::MobileShellJournalConflicts.t(locale)
+            }
+            Self::Experimental => Key::MobileShellExperimentalFeatures.t(locale),
+            Self::DocInfo => Key::MobileShellViewInfo.t(locale),
+            Self::SignIn => Key::MobileShellSignInTitle.t(locale),
+            Self::AddServer => Key::MobileShellAddServerTitle.t(locale),
+            Self::Account => Key::MobileShellAccountTitle.t(locale),
+            Self::ConfirmSignOut => Key::MobileShellConfirmSignOutTitle.t(locale),
+            Self::EnableCloud => Key::MobileShellEnableCloudTitle.t(locale),
+            Self::Members => Key::MobileCollabMembersTitle.t(locale),
+            Self::InviteAccept => Key::MobileCollabInviteAcceptTitle.t(locale),
+            Self::Share => Key::MobileCollabShareTitle.t(locale),
+            Self::History => Key::MobileCollabHistoryTitle.t(locale),
+            Self::Export => Key::MobileShellExportTitle.t(locale),
+            Self::Comments => Key::MobileDiscussionCommentsTitle.t(locale),
+            Self::Notifications => Key::MobileDiscussionNotificationsTitle.t(locale),
+            Self::JournalActivity => Key::MobileShellTodayActivity.t(locale),
             Self::Contributed | Self::None => "",
         }
     }
@@ -342,7 +347,7 @@ impl MobileAppState {
         self.settings.theme_preference.resolve(self.system_dark)
     }
 
-    pub fn locale(&self) -> MobileLocale {
+    pub fn locale(&self) -> Locale {
         self.settings.locale
     }
 
@@ -719,7 +724,7 @@ mod tests {
 
     #[test]
     fn back_coordinator_follows_strict_consumption_priority() {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         state.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
         state.page_overlay_active = true;
         state.open_sheet(MobileSheet::LocationAndTrail, 100.0);
@@ -767,7 +772,7 @@ mod tests {
     fn settings_rows_show_honest_values_and_open_their_sheets() {
         use affine_client::WorkspaceSyncStatus;
 
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         state.open_settings();
         let rows: [(SettingsGroupId, &str, &str, Option<MobileSheet>); 6] = [
             (
@@ -838,7 +843,7 @@ mod tests {
 
     #[test]
     fn switching_workspaces_isolates_docs_backlinks_and_history() {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         state.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
         assert_eq!(state.active_workspace_id(), "ws-mobile-rust");
         assert_eq!(state.backlinks_for("doc-arch").items.len(), 2);

@@ -8,15 +8,14 @@ use std::{
 
 use affine_client::{ClientError, ClientResult, HostBridge, SqliteSyncHost, SqliteWorkspaceStore};
 use affine_mobile::{
-    MobileAppState, MobileLocale, ThemePreference, host_sync_bridge::StoreRuntime,
-    seed_showcase_state,
+    Locale, MobileAppState, ThemePreference, host_sync_bridge::StoreRuntime, seed_showcase_state,
 };
 use ui_tokens::ThemeMode;
 
 /// Locale, date, and appearance that the platform gives the shell at launch.
 #[derive(Clone, Debug)]
 pub(crate) struct ShellLaunch {
-    pub(crate) locale: MobileLocale,
+    pub(crate) locale: Locale,
     pub(crate) today: String,
     /// Local UTC offset in minutes, which places times on local calendar days.
     pub(crate) utc_offset_minutes: i32,
@@ -38,9 +37,8 @@ impl ShellLaunch {
         let today = chrono::DateTime::from_timestamp_millis(local_ms)
             .map(|t| t.format("%Y-%m-%d").to_string())
             .unwrap_or_else(|| "1970-01-01".to_string());
-        let code = language_tag.split(['-', '_']).next().unwrap_or("en");
         Self {
-            locale: MobileLocale::parse(&code.to_ascii_lowercase()),
+            locale: Locale::parse(language_tag),
             today,
             utc_offset_minutes,
             dark,

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use affine_i18n::Key;
 use blocksuite_playground_doc::{
     read::{
         BlockContent, BlockNode, NoteDisplayMode, PageSnapshot, RichText, TableCell, TableColumn,
@@ -11,7 +12,7 @@ use playground::{
     clipboard::markdown::parse_inline_markdown, rich_text::RichParagraph, room_client::BlobMap,
 };
 
-use crate::{MobileLocale, seed_showcase_state, state::DocMode};
+use crate::{Locale, seed_showcase_state, state::DocMode};
 use affine_client::{DirectKind, Origin};
 
 use super::{ExportFormat, ExportScope, ExportState, document_bytes, filename};
@@ -364,8 +365,7 @@ fn filenames_keep_utf8_and_reject_traversal_control_chars_and_hidden_names() {
 
 #[test]
 fn export_generation_rejects_reentry_and_results_from_old_pages_modes_or_accounts() {
-    let mut state =
-        seed_showcase_state(MobileLocale::En, ui_tokens::ThemeMode::Light, "2026-11-28");
+    let mut state = seed_showcase_state(Locale::En, ui_tokens::ThemeMode::Light, "2026-11-28");
     state.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
     state.open_sheet(crate::MobileSheet::Export, 0.0);
     let scope = ExportScope::current(&state).expect("open document");
@@ -421,8 +421,7 @@ fn export_format_png_metadata_gate_and_capture_error_labels() {
     assert_eq!(&wire[9..16], b"doc.png");
     assert_eq!(&wire[16..], b"\x89PNG\r\n\x1a\n");
 
-    let mut state =
-        seed_showcase_state(MobileLocale::En, ui_tokens::ThemeMode::Light, "2026-11-28");
+    let mut state = seed_showcase_state(Locale::En, ui_tokens::ThemeMode::Light, "2026-11-28");
     assert_eq!(
         state.export_formats().collect::<Vec<_>>(),
         [ExportFormat::Markdown, ExportFormat::Pdf]
@@ -433,30 +432,30 @@ fn export_format_png_metadata_gate_and_capture_error_labels() {
         [ExportFormat::Markdown, ExportFormat::Png, ExportFormat::Pdf]
     );
 
-    let strings = MobileLocale::En.strings();
+    let locale = Locale::En;
     for (capture_err, expected_label) in [
         (
             playground::CaptureError::EmptyDocument,
-            strings.export_empty,
+            Key::MobileShellExportEmpty.t(locale),
         ),
         (
             playground::CaptureError::EmptyCanvas,
-            strings.export_canvas_empty,
+            Key::MobileShellExportCanvasEmpty.t(locale),
         ),
         (
             playground::CaptureError::DragInProgress,
-            strings.export_drag_in_progress,
+            Key::MobileShellExportDragInProgress.t(locale),
         ),
         (
             playground::CaptureError::CaptureLimitExceeded,
-            strings.export_capture_limit,
+            Key::MobileShellExportCaptureLimit.t(locale),
         ),
         (
             playground::CaptureError::Unsupported,
-            strings.export_capture_unavailable,
+            Key::MobileShellExportCaptureUnavailable.t(locale),
         ),
     ] {
         let export_err = super::ExportError::from(capture_err);
-        assert_eq!(export_err.label(strings), expected_label);
+        assert_eq!(export_err.label(locale), expected_label);
     }
 }

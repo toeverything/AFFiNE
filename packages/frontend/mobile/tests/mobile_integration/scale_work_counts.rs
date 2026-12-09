@@ -7,7 +7,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use affine_client::{DirectKind, EditorDocMode, HostKind, NavTarget, Origin, WorkspaceSession};
 use affine_mobile::{
-    MobileAppState, MobileDocRecord, MobileLocale, MobileSheet, MobileShellView, MobileTab,
+    Locale, MobileAppState, MobileDocRecord, MobileSheet, MobileShellView, MobileTab,
     MobileWorkspaceBridge, WorkStats, build_accessibility_tree, register_mobile_fonts,
     seed_showcase_state,
 };
@@ -88,7 +88,7 @@ impl Shell {
 }
 
 fn scale_state(n: usize) -> MobileAppState {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     let ws = state.active_workspace_mut();
     ws.folder_rows.push(FolderRow {
         id: "f-scale".into(),
@@ -333,7 +333,7 @@ fn steady_bridge_sync_reads_no_cached_crdt_bytes_and_reports_no_change() {
         )
         .unwrap();
         let mut bridge = MobileWorkspaceBridge::new(session);
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         bridge.sync_into_state(&mut state, 1_000);
         let mut last = String::new();
         for i in 0..n {

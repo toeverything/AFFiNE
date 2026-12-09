@@ -30,12 +30,12 @@ pub use export::{ExportFormat, ExportPayload};
 mod home_model;
 #[cfg(not(target_family = "wasm"))]
 pub mod host_sync_bridge;
+pub mod locale_format;
 pub mod public_reader;
 mod shell_actions;
 pub mod showcase;
 pub mod state;
 mod state_ops;
-pub mod strings;
 pub mod views;
 pub mod workspace_bridge;
 
@@ -56,7 +56,7 @@ pub use state::{
     SettingsGroupId, SettingsState, ThemePreference, WorkStats, WorkspaceData, WorkspaceSummary,
 };
 pub use state_ops::{decode_scoped_doc_target, encode_scoped_doc_target};
-pub use strings::{MobileLocale, MobileStrings};
+pub use ui_i18n::Locale;
 pub use views::{MobileShellView, NativeSelectionUi};
 pub use workspace_bridge::{MobileWorkspaceBridge, blocks_from_snapshot};
 

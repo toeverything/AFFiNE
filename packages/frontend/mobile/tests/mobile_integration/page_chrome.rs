@@ -6,7 +6,7 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use affine_client::{AccessibilityRole, AccessibilityTree, Scope, domain::PropertyKind};
 use affine_mobile::{
-    MobileA11yAction, MobileAppState, MobileDocRecord, MobileLocale, MobileRoute, MobileSheet,
+    Locale, MobileA11yAction, MobileAppState, MobileDocRecord, MobileRoute, MobileSheet,
     MobileShellView, WorkspaceData, WorkspaceSummary, register_mobile_fonts, seed_showcase_state,
     state::{DocMode, MobileDocProperty},
     validate_accessibility_tree,
@@ -120,7 +120,7 @@ const CLOUD_DOC: &str = "team-doc";
 
 /// The showcase with a signed-in account and its cloud workspace open on one page.
 fn cloud_page() -> MobileAppState {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-06");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-06");
     let scope = AccountScope {
         origin: CanonicalOrigin::parse("https://app.affine.pro").expect("origin"),
         user_id: "alice".into(),
@@ -135,7 +135,7 @@ fn cloud_page() -> MobileAppState {
             doc_count: 1,
             is_cloud: true,
         },
-        MobileLocale::En,
+        Locale::En,
     );
     ws.docs_mut().push(MobileDocRecord {
         id: CLOUD_DOC.into(),
@@ -161,7 +161,7 @@ fn cloud_page() -> MobileAppState {
 
 /// `Doc Info` of `doc-arch`: its two backlinks, one outgoing link, and three properties.
 fn doc_info_with_links_and_properties() -> MobileAppState {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-06");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-06");
     let property = |id: &str, kind, show: &str, value: Option<&str>| MobileDocProperty {
         id: id.into(),
         name: id.into(),
@@ -286,7 +286,7 @@ fn doc_info_renders_date_reference_glyphs_and_workspace_tag_color() {
 /// `Today's activity` of a journal whose day has `extra` more updated documents.
 fn journal_activity_with(extra: usize) -> MobileAppState {
     // The showcase stores update times of 2025-11-24 UTC.
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2025-11-24");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2025-11-24");
     let ws = state.active_workspace_mut();
     let source = ws.doc("doc-sync").expect("doc-sync").clone();
     for index in 0..extra {
@@ -368,7 +368,7 @@ fn header_share_opens_share_and_the_read_only_toggle_switches_its_state() {
     assert_eq!(shell.read(|v| v.state.active_sheet), MobileSheet::Share);
 
     let local = Shell::launch(390, 844, {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-06");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-06");
         state.open_document("doc-arch", 0.0);
         state
     });
@@ -443,7 +443,7 @@ fn doc_info_lists_links_once_in_collapsible_rows_and_toggles_a_checkbox_property
     );
 
     // A document without links hides both empty Backlinks and Outgoing links cards.
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-06");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-06");
     state.open_document("doc-trash", 0.0);
     state.open_sheet(MobileSheet::DocInfo, 0.0);
     state.settle_animations(500.0);
@@ -512,7 +512,7 @@ fn journal_activity_clips_rows_to_the_scrolled_sheet() {
 
 #[test]
 fn header_title_shows_once_the_page_scrolls_past_its_title() {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-06");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-06");
     let mut page = PageDocSession::new("doc-arch", 7).expect("page");
     let title = BlockSpec::Page {
         title: "Long page".into(),
@@ -566,7 +566,7 @@ fn header_title_shows_once_the_page_scrolls_past_its_title() {
 
 #[test]
 fn immersive_edgeless_chrome_follows_canvas_taps_and_hides_after_three_seconds() {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-06");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-06");
     state.open_document("doc-arch", 0.0);
     state.set_page_view_mode("doc-arch", DocMode::Edgeless, 0.0);
     let shell = Shell::launch(844, 390, state);

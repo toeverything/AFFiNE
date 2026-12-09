@@ -7,6 +7,7 @@ use ui::{
 };
 
 use super::{MobileShellView, field_text};
+use crate::locale_format;
 
 impl EntityInputHandler for MobileShellView {
     fn text_for_range(
@@ -103,7 +104,7 @@ impl EntityInputHandler for MobileShellView {
         window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let dir = self.state.locale().direction();
+        let dir = locale_format::direction(self.state.locale());
         let masked = self.state.is_active_field_masked();
         let field = self.state.active_text_field()?;
         let mut input = field_text::LineText::of_input(&field);
@@ -125,7 +126,7 @@ impl EntityInputHandler for MobileShellView {
         window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        let dir = self.state.locale().direction();
+        let dir = locale_format::direction(self.state.locale());
         let masked = self.state.is_active_field_masked();
         let field = self.state.active_text_field()?;
         let mut input = field_text::LineText::of_input(&field);

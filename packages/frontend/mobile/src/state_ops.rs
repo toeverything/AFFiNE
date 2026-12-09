@@ -4,15 +4,17 @@
 use std::collections::BTreeSet;
 
 use affine_client::{DirectKind, NavTarget, Origin};
+use affine_i18n::Key;
 use affine_store::workspace_db::{FavoriteKind, FavoriteRecord, FavoriteRef, FolderRow};
 use blocksuite_playground_doc::fractional_index::generate_key_between;
 
+use crate::locale_format;
 use crate::{
+    Locale,
     state::{
         ExperimentalFlag, MobileAppState, MobileDocRecord, MobileSheet, SettingRowInteraction,
         SettingsGroupId, ThemePreference,
     },
-    strings::MobileLocale,
 };
 
 /// Encode `(ws_id, doc_id)` with an unambiguous byte-length prefix (`"{ws_len}:{ws_id}{doc_id}"`)
@@ -170,7 +172,6 @@ impl MobileAppState {
             return trashed_id;
         }
         let locale = self.locale();
-        let strings = locale.strings();
         let doc_id = {
             let ws = self.active_workspace_mut();
             let seq = ws.next_doc_seq;
@@ -182,7 +183,7 @@ impl MobileAppState {
                 0,
                 MobileDocRecord {
                     id: doc_id.clone(),
-                    title: strings.journal_title(locale, date),
+                    title: affine_i18n::mobile_journal_title(locale, &date),
                     body_preview: String::new(),
                     tags: vec!["daily".to_string()],
                     updated_at_ms,
@@ -541,9 +542,9 @@ impl MobileAppState {
             }
             SettingsGroupId::Language => {
                 self.settings.locale = match self.settings.locale {
-                    MobileLocale::En | MobileLocale::RtlFallback => MobileLocale::ZhHans,
-                    MobileLocale::ZhHans => MobileLocale::Ar,
-                    MobileLocale::Ar => MobileLocale::En,
+                    Locale::ZhHans => Locale::Ar,
+                    Locale::Ar => Locale::En,
+                    _ => Locale::ZhHans,
                 };
                 self.search_query.clear();
                 self.search_selection = 0..0;
@@ -586,17 +587,24 @@ impl MobileAppState {
     /// the device does instead of a switch that changes nothing.
     pub fn setting_value(&self, group: SettingsGroupId) -> String {
         let locale = self.locale();
-        let strings = locale.strings();
         let ws = self.active_workspace();
         match group {
             SettingsGroupId::Account => {
                 if let Some(info) = self.cloud.active_account_info() {
                     let access = self.cloud.effective_access(&info.scope);
                     if access == affine_client::AccountAccess::VaultLocked {
-                        return format!("{} ({})", info.email, strings.vault_locked_short);
+                        return format!(
+                            "{} ({})",
+                            info.email,
+                            Key::MobileShellVaultLockedShort.t(locale)
+                        );
                     }
                     if access == affine_client::AccountAccess::ReauthRequired {
-                        return format!("{} ({})", info.email, strings.reauth_required_short);
+                        return format!(
+                            "{} ({})",
+                            info.email,
+                            Key::MobileShellReauthRequiredShort.t(locale)
+                        );
                     }
                     if access != affine_client::AccountAccess::Sealed {
                         return info.email.clone();
@@ -605,40 +613,47 @@ impl MobileAppState {
                 if !self.settings.account_email.trim().is_empty() {
                     self.settings.account_email.clone()
                 } else {
-                    strings.sign_in_label.to_string()
+                    Key::MobileShellSignInLabel.t(locale).to_string()
                 }
             }
             SettingsGroupId::Workspace => ws.summary.name.clone(),
             SettingsGroupId::Appearance => match self.settings.theme_preference {
-                ThemePreference::Light => strings.theme_light,
-                ThemePreference::Dark => strings.theme_dark,
-                ThemePreference::System => strings.theme_system,
+                ThemePreference::Light => Key::MobileShellThemeLight.t(locale),
+                ThemePreference::Dark => Key::MobileShellThemeDark.t(locale),
+                ThemePreference::System => Key::MobileShellThemeSystem.t(locale),
             }
             .to_string(),
             SettingsGroupId::FontStyle => {
                 use playground::EditorFontStyle::{Mono, Sans, Serif};
-                let auth = crate::strings::auth_settings::AuthSettingsStrings::for_locale(locale);
                 match self.settings.editor_font_style {
-                    Sans => auth.font_style_sans,
-                    Serif => auth.font_style_serif,
-                    Mono => auth.font_style_mono,
+                    Sans => Key::MobileAuthFontStyleSans.t(locale),
+                    Serif => Key::MobileAuthFontStyleSerif.t(locale),
+                    Mono => Key::MobileAuthFontStyleMono.t(locale),
                 }
                 .to_string()
             }
-            SettingsGroupId::Language => self.settings.locale.display_name().to_string(),
+            SettingsGroupId::Language => self.settings.locale.original_name().to_string(),
             SettingsGroupId::Editor => format!("{}%", self.settings.editor_font_scale_pct),
-            SettingsGroupId::SyncOffline => strings.sync_status_label(ws.sync_status),
-            SettingsGroupId::Storage if ws.summary.is_cloud => strings.storage_cloud.to_string(),
-            SettingsGroupId::Storage => strings.storage_local.to_string(),
-            SettingsGroupId::Notifications => strings.toggle_off.to_string(),
+            SettingsGroupId::SyncOffline => {
+                locale_format::sync_status_label(locale, ws.sync_status)
+            }
+            SettingsGroupId::Storage if ws.summary.is_cloud => {
+                Key::MobileShellStorageCloud.t(locale).to_string()
+            }
+            SettingsGroupId::Storage => Key::MobileShellStorageLocal.t(locale).to_string(),
+            SettingsGroupId::Notifications => Key::MobileShellToggleOff.t(locale).to_string(),
             SettingsGroupId::Experimental => {
                 let enabled = ExperimentalFlag::ALL
                     .iter()
                     .filter(|flag| self.settings.flag(**flag))
                     .count();
-                strings.flags_enabled(locale, enabled, ExperimentalFlag::ALL.len())
+                affine_i18n::mobile_settings_flags_enabled(
+                    locale,
+                    &enabled,
+                    &ExperimentalFlag::ALL.len(),
+                )
             }
-            SettingsGroupId::About => strings.about_version_label.to_string(),
+            SettingsGroupId::About => Key::MobileShellAboutVersionLabel.t(locale).to_string(),
         }
     }
 

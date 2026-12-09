@@ -9,7 +9,7 @@ use affine_client::remote::{
     PublicDocViewMode, RemoteError, RemoteFuture,
 };
 use affine_mobile::{
-    MobileLocale, MobileShellView, PublicReaderPhase, register_mobile_fonts, seed_showcase_state,
+    Locale, MobileShellView, PublicReaderPhase, register_mobile_fonts, seed_showcase_state,
 };
 use affine_store::CanonicalOrigin;
 use blocksuite_playground_doc::{
@@ -165,8 +165,7 @@ impl Shell {
                 },
                 |_, cx| {
                     cx.new(|cx| {
-                        let state =
-                            seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-06");
+                        let state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-06");
                         let mut shell = MobileShellView::new(state, cx);
                         shell.set_public_reader(Box::new(gallery));
                         shell.open_public_doc(address(doc_id), cx);

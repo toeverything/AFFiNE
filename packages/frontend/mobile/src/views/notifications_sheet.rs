@@ -3,11 +3,13 @@
 //! and `Load more`. A tap on a row leads to the workspace, document, comment thread, or invitation of its typed target.
 
 use affine_client::remote::Notification;
+use affine_i18n::Key;
 use ui::{Context, Direction, IntoElement, ParentElement, Styled, div, px, svg};
+use ui_i18n::Locale;
 use ui_tokens::icons;
 
+use crate::locale_format;
 use crate::state::{MobileAppState, NotificationEmptyStatus};
-use crate::strings::MobileStrings;
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe,
@@ -23,17 +25,16 @@ pub(super) fn render_notifications_content(
     accepts_input: bool,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::AnyElement {
-    let d = strings.discussion;
     let inbox = &state.discussion.inbox;
     if inbox.scope().is_none() {
-        return sign_in_prompt(accepts_input, palette, strings, a11y_bounds, cx);
+        return sign_in_prompt(accepts_input, palette, locale, a11y_bounds, cx);
     }
     if !inbox.available() {
-        let status = NotificationEmptyStatus::Unavailable.label(strings);
+        let status = NotificationEmptyStatus::Unavailable.label(locale);
         return div()
             .relative()
             .w_full()
@@ -105,7 +106,7 @@ pub(super) fn render_notifications_content(
                         .font_weight(ui::FontWeight::MEDIUM)
                         .text_color(palette.danger)
                         .align_start_for(dir)
-                        .child(d.delete_all_notifications),
+                        .child(Key::MobileDiscussionDeleteAllNotifications.t(locale)),
                 );
             body = body.child(card(palette).child(tappable(
                 delete_all_row,
@@ -136,7 +137,7 @@ pub(super) fn render_notifications_content(
                         format!("{ROOT}.status"),
                         a11y_bounds.clone(),
                     ))
-                    .child(note(status.label(strings), palette, dir)),
+                    .child(note(status.label(locale), palette, dir)),
             );
         }
     } else {
@@ -149,7 +150,7 @@ pub(super) fn render_notifications_content(
                 accepts_input && !inbox.busy,
                 palette,
                 dir,
-                strings,
+                locale,
                 a11y_bounds,
                 cx,
             ));
@@ -159,7 +160,7 @@ pub(super) fn render_notifications_content(
     if inbox.shows_load_more() {
         body = body.child(button(
             "mobile.sheet.notifications.load_more",
-            strings.collab.load_more,
+            Key::MobileCollabLoadMore.t(locale),
             ButtonKind::Secondary,
             inbox.busy,
             accepts_input,
@@ -175,11 +176,10 @@ pub(super) fn render_notifications_content(
 fn sign_in_prompt(
     accepts_input: bool,
     palette: MobilePalette,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::AnyElement {
-    let d = strings.discussion;
     column()
         .items_center()
         .gap(px(8.0))
@@ -204,7 +204,7 @@ fn sign_in_prompt(
                 .text_size(px(15.0))
                 .font_weight(ui::FontWeight::SEMIBOLD)
                 .text_color(palette.text_primary)
-                .child(d.notifications_sign_in_title),
+                .child(Key::MobileDiscussionNotificationsSignInTitle.t(locale)),
         )
         .child(
             div()
@@ -212,13 +212,13 @@ fn sign_in_prompt(
                 .text_size(px(13.0))
                 .text_color(palette.text_secondary)
                 .text_align(ui::TextAlign::Center)
-                .child(d.notifications_sign_in_text),
+                .child(Key::MobileDiscussionNotificationsSignInText.t(locale)),
         )
         .child(
             div().pt(px(8.0)).child(
                 button(
                     SIGN_IN_ID,
-                    d.notifications_sign_in,
+                    Key::MobileDiscussionNotificationsSignIn.t(locale),
                     ButtonKind::Primary,
                     false,
                     accepts_input,
@@ -255,11 +255,10 @@ fn row(
     accepts_input: bool,
     palette: MobilePalette,
     dir: Direction,
-    strings: &MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::Div {
-    let d = strings.discussion;
     let mut text = column().gap(px(2.0)).flex_1().min_w(px(0.0)).child(
         div()
             .w_full()
@@ -268,7 +267,7 @@ fn row(
             .font_weight(ui::FontWeight::SEMIBOLD)
             .text_color(palette.text_primary)
             .align_start_for(dir)
-            .child(d.kind_title(&entry.kind)),
+            .child(locale_format::notification_kind_title(locale, &entry.kind)),
     );
     if let Some(subject) = subject(entry) {
         text = text.child(
@@ -337,16 +336,17 @@ mod tests {
     use affine_client::remote::{
         Notification, NotificationKind, NotificationLevel, NotificationTarget, Page,
     };
+    use affine_i18n::Key;
     use affine_store::{AccountScope, CanonicalOrigin};
 
     use crate::{
-        MobileLocale,
+        Locale,
         state::{CollabMessage, NotificationEmptyStatus, NotificationInbox},
     };
 
     #[test]
     fn empty_inbox_status_tracks_unavailable_loading_failure_pagination_and_empty() {
-        let strings = MobileLocale::En.strings();
+        let locale = Locale::En;
         let scope = AccountScope {
             origin: CanonicalOrigin::parse("https://app.affine.pro").unwrap(),
             user_id: "alice".into(),
@@ -356,8 +356,8 @@ mod tests {
             ..NotificationInbox::default()
         };
         assert_eq!(
-            inbox.empty_status().map(|s| s.label(strings)),
-            Some(strings.discussion.notifications_unavailable)
+            inbox.empty_status().map(|s| s.label(locale)),
+            Some(Key::MobileDiscussionNotificationsUnavailable.t(locale))
         );
         assert!(!inbox.shows_load_more());
 

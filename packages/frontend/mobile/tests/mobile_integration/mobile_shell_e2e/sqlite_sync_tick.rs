@@ -15,7 +15,7 @@ use affine_client::{
     ClientError, HostKind, MemoryHostBridge, SqliteSyncHost, SqliteWorkspaceStore,
 };
 use affine_mobile::{
-    MobileAppState, MobileLocale, MobileShellView, MobileWorkspaceBridge, seed_showcase_state,
+    Locale, MobileAppState, MobileShellView, MobileWorkspaceBridge, seed_showcase_state,
 };
 use affine_store::{AccountScope, CanonicalOrigin, DocRoute, WorkspaceResource};
 use ui_tokens::ThemeMode;
@@ -107,7 +107,7 @@ async fn mobile_cloud_connect_requires_peer_and_ticks_advance_unopened_docs() {
             .await
             .unwrap();
         let mut bridge = MobileWorkspaceBridge::new(session);
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01");
         bridge.sync_into_state(&mut state, 1_000);
         let mut ids = Vec::new();
         for i in 0..DOCS {
@@ -177,7 +177,7 @@ async fn mobile_cloud_connect_requires_peer_and_ticks_advance_unopened_docs() {
         WS_URL.into(),
         tokio::runtime::Handle::current(),
     );
-    let state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01");
+    let state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01");
     let (app, platform, window, completed) = mount_connected_shell(
         state,
         MobileWorkspaceBridge::new(session),
@@ -295,7 +295,7 @@ async fn tick_projects_interleaved_peer_and_shell_edits_to_the_same_page() {
         .await
         .unwrap();
     let mut bridge = MobileWorkspaceBridge::new(session);
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01");
     bridge.sync_into_state(&mut state, 1_000);
     let (doc, _) = bridge
         .create_and_open_document(&mut state, "Shared", None, 1_010)
@@ -446,7 +446,7 @@ async fn switching_before_the_first_tick_saves_the_new_page_and_title() {
         WS_URL.into(),
         tokio::runtime::Handle::current(),
     );
-    let state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01");
+    let state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01");
     let (app, platform, window, ticks) =
         mount_connected_shell(state, MobileWorkspaceBridge::new(session), None, host);
     let id = app.update(|cx| {

@@ -3,12 +3,13 @@
 //! conflicts.
 
 use affine_client::{NavTarget, Origin};
+use affine_i18n::Key;
 use affine_store::directory::DocMode;
 use playground::PlaygroundView;
+use ui_i18n::Locale;
 use ui_tokens::IconDef;
 
 use super::{MobileAppState, MobileDocRecord, MobileRoute, MobileSheet, MobileTab};
-use crate::strings::MobileStrings;
 
 /// One row of the `Table of contents` sheet.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -89,21 +90,21 @@ impl DocAction {
         }
     }
 
-    pub const fn label(self, strings: &MobileStrings) -> &'static str {
+    pub fn label(self, locale: Locale) -> &'static str {
         match self {
-            Self::JournalActivity => strings.today_activity,
-            Self::DefaultMode(DocMode::Edgeless) => strings.default_to_edgeless,
-            Self::DefaultMode(DocMode::Page) => strings.default_to_page,
-            Self::Favorite { favorited: true } => strings.remove_from_favorites,
-            Self::Favorite { favorited: false } => strings.add_to_favorites,
-            Self::ViewInfo => strings.view_info,
-            Self::Toc => strings.view_toc,
-            Self::Share => strings.collab.share_title,
-            Self::History => strings.collab.history_title,
-            Self::Comments => strings.discussion.comments_title,
-            Self::Export => strings.export_title,
-            Self::JournalConflicts => strings.journal_conflicts,
-            Self::Trash => strings.move_to_trash,
+            Self::JournalActivity => Key::MobileShellTodayActivity.t(locale),
+            Self::DefaultMode(DocMode::Edgeless) => Key::MobileShellDefaultToEdgeless.t(locale),
+            Self::DefaultMode(DocMode::Page) => Key::MobileShellDefaultToPage.t(locale),
+            Self::Favorite { favorited: true } => Key::MobileShellRemoveFromFavorites.t(locale),
+            Self::Favorite { favorited: false } => Key::MobileShellAddToFavorites.t(locale),
+            Self::ViewInfo => Key::MobileShellViewInfo.t(locale),
+            Self::Toc => Key::MobileShellViewToc.t(locale),
+            Self::Share => Key::MobileCollabShareTitle.t(locale),
+            Self::History => Key::MobileCollabHistoryTitle.t(locale),
+            Self::Comments => Key::MobileDiscussionCommentsTitle.t(locale),
+            Self::Export => Key::MobileShellExportTitle.t(locale),
+            Self::JournalConflicts => Key::MobileShellJournalConflicts.t(locale),
+            Self::Trash => Key::MobileShellMoveToTrash.t(locale),
             Self::Contributed { label, .. } => label,
         }
     }
@@ -113,18 +114,18 @@ impl DocAction {
     }
 }
 
-type ViewModeSegment = (DocMode, fn(&MobileStrings) -> &'static str, &'static str);
+type ViewModeSegment = (DocMode, Key, &'static str);
 
 /// View modes of the `Page | Edgeless` switch at the top of the `DocActions` sheet.
 pub const VIEW_MODE_SWITCH: [ViewModeSegment; 2] = [
     (
         DocMode::Page,
-        |s| s.mode_page,
+        Key::MobileShellModePage,
         "mobile.sheet.doc_action.mode.page",
     ),
     (
         DocMode::Edgeless,
-        |s| s.mode_edgeless,
+        Key::MobileShellModeEdgeless,
         "mobile.sheet.doc_action.mode.edgeless",
     ),
 ];
@@ -642,7 +643,7 @@ mod tests {
     use ui_tokens::ThemeMode;
 
     use super::*;
-    use crate::{MobileLocale, showcase::seed_showcase_state};
+    use crate::{Locale, showcase::seed_showcase_state};
 
     #[test]
     fn a_block_reveal_opens_page_mode_waits_for_stored_content_and_leaves_with_its_page() {
@@ -650,7 +651,7 @@ mod tests {
             doc_id: doc.into(),
             block_id: "b1".into(),
         };
-        let mut s = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut s = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         let search = Origin::Direct(DirectKind::Search);
         s.open_doc_block("doc-arch", "b1", search.clone());
         assert_eq!(s.route, MobileRoute::Page("doc-arch".into()));
@@ -697,7 +698,7 @@ mod tests {
 
     #[test]
     fn view_mode_primary_mode_and_readonly_toggle_follow_the_open_doc_and_edgeless_flag() {
-        let mut s = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut s = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         let ws = s.active_workspace_id().to_string();
         s.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
         assert_eq!(s.page_view_mode("doc-arch"), DocMode::Page);

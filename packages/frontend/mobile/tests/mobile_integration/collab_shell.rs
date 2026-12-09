@@ -25,9 +25,10 @@ use affine_client::{
         WorkspaceRole,
     },
 };
+use affine_i18n::Key;
 use affine_mobile::{
-    MobileA11yAction, MobileAppState, MobileLocale, MobileSheet, MobileShellView,
-    PublicReaderPhase, WorkspaceData, WorkspaceSummary, register_mobile_fonts, seed_showcase_state,
+    Locale, MobileA11yAction, MobileAppState, MobileSheet, MobileShellView, PublicReaderPhase,
+    WorkspaceData, WorkspaceSummary, register_mobile_fonts, seed_showcase_state,
     state::{HostFuture, InviteResult, LeaveStep, MobileCloudHost},
 };
 use affine_store::{AccountScope, CanonicalOrigin};
@@ -688,7 +689,7 @@ fn scope() -> AccountScope {
 
 /// The showcase with Alice signed in and her cloud workspace `ws-team` open.
 fn cloud_state(pending_updates: usize) -> MobileAppState {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-06");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-06");
     let scope = scope();
     state.register_signed_in_account(scope.clone(), "alice@example.com", "Cloud", 0.0);
     state.close_sheet(0.0);
@@ -700,7 +701,7 @@ fn cloud_state(pending_updates: usize) -> MobileAppState {
             doc_count: 0,
             is_cloud: true,
         },
-        MobileLocale::En,
+        Locale::En,
     );
     ws.sync_status = if pending_updates > 0 {
         WorkspaceSyncStatus::Syncing { pending_updates }
@@ -785,11 +786,7 @@ fn members_sheet_pages_invites_manages_links_and_members_from_capabilities() {
     let panel = |shell: &Shell| {
         shell.read(|v| {
             let p = v.state.collab.members.as_ref().unwrap();
-            (
-                p.members.len(),
-                p.has_more,
-                p.count_label(MobileLocale::En.strings().collab),
-            )
+            (p.members.len(), p.has_more, p.count_label(Locale::En))
         })
     };
     assert_eq!(shell.read(|v| v.state.active_sheet), MobileSheet::Members);
@@ -897,7 +894,7 @@ fn owner_with_a_seat_limit_sees_seats_and_role_and_ownership_actions() {
             .members
             .as_ref()
             .unwrap()
-            .count_label(MobileLocale::En.strings().collab)
+            .count_label(Locale::En)
     });
     assert_eq!(label, "4 of 10 seats");
     shell.activate("mobile.sheet.members.member.2");
@@ -1135,7 +1132,7 @@ fn share_sheet_publishes_switches_mode_and_revokes_only_in_cloud_workspaces() {
     }));
 
     // A local workspace offers neither `Share` nor `History`.
-    let mut local = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-06");
+    let mut local = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-06");
     local.open_document("doc-arch", 0.0);
     let actions: Vec<_> = local
         .doc_actions("doc-arch")
@@ -1292,7 +1289,7 @@ fn public_reader_shows_published_text_read_only_to_screen_readers_and_an_empty_s
     for published in [true, false] {
         let blob_reads = Arc::new(Mutex::new(Vec::new()));
         // A local workspace and no account: the reader needs neither.
-        let state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-06");
+        let state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-06");
         let workspaces = state.workspace_store.len();
         let shell = Shell::new(state, None);
         shell.update(|v, _| {
@@ -1743,7 +1740,7 @@ async fn history_previews_restores_once_and_rejects_conflicts_or_unsynced_edits(
                     assert!(panel.preview.current().is_none());
                     let message = panel.message.as_ref().unwrap();
                     assert!(!message.error);
-                    assert_eq!(message.text, MobileLocale::En.strings().collab.history_same);
+                    assert_eq!(message.text, Key::MobileCollabHistorySame.t(Locale::En));
                 });
                 assert!(
                     !ports
@@ -1866,7 +1863,7 @@ fn leaving_a_workspace_keeps_another_account_with_the_same_workspace_id() {
                 doc_count: 0,
                 is_cloud: true,
             },
-            MobileLocale::En,
+            Locale::En,
         );
         // Bob's copy has no unsynced changes; Alice's has three.
         other.sync_status = WorkspaceSyncStatus::Synced;
@@ -1961,7 +1958,7 @@ fn an_invitation_opened_before_sign_in_previews_after_the_sign_in_and_joins() {
         accept: Some(Ok(MemberInviteStatus::Accepted)),
         ..Default::default()
     })));
-    let state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-06");
+    let state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-06");
     let shell = Shell::new(state, Some(&ports));
     shell.update(|v, cx| v.open_invite(scope().origin, InviteToken::new("tok-2"), cx));
     shell.settle();
@@ -2006,7 +2003,7 @@ fn an_invitation_opened_before_sign_in_previews_after_the_sign_in_and_joins() {
 fn public_reader_fails_closed_on_broken_bytes_and_loads_the_last_link_opened() {
     // Bytes that do not decode show the error state, never an empty page.
     let shell = Shell::new(
-        seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-06"),
+        seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-06"),
         None,
     );
     let mut broken = published_bundle();
@@ -2097,7 +2094,7 @@ fn two_accounts_save_separate_local_copies_of_the_same_workspace() {
             doc_count: 1,
             is_cloud: true,
         },
-        MobileLocale::En,
+        Locale::En,
     );
     other.docs_mut().push(draft("Bob draft"));
     other.sync_status = WorkspaceSyncStatus::Syncing { pending_updates: 2 };
@@ -2197,7 +2194,7 @@ fn public_reader_pages_long_documents_for_screen_readers() {
         public_root_update_v1: None,
     };
     let shell = Shell::new(
-        seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-06"),
+        seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-06"),
         None,
     );
     shell.update(|v, _| {
@@ -2290,7 +2287,7 @@ fn add_bob_workspace(state: &mut MobileAppState) -> usize {
             doc_count: 0,
             is_cloud: true,
         },
-        MobileLocale::En,
+        Locale::En,
     ));
     idx
 }

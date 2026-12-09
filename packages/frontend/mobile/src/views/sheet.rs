@@ -3,17 +3,16 @@
 //! and journal conflict sheets) with closing-transition content retention and input release.
 
 use affine_client::{BreadcrumbAction, ContextState, LocationChoice};
+use affine_i18n::Key;
 use ui::{
     Context, Direction, FocusHandle, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_kit::LogicalStyled;
 use ui_tokens::icons;
 
-use crate::{
-    state::{MobileAppState, MobileRoute, MobileSheet},
-    strings::MobileStrings,
-};
+use crate::state::{MobileAppState, MobileRoute, MobileSheet};
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe, row_dir,
@@ -33,7 +32,7 @@ pub(super) fn render_active_sheet(
     text_focus: (&FocusHandle, bool),
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     window: &Window,
     cx: &mut Context<MobileShellView>,
@@ -172,7 +171,7 @@ pub(super) fn render_active_sheet(
                     .text_size(px(13.0))
                     .text_color(palette.text_secondary)
                     .align_start_for(dir)
-                    .child(strings.no_locations_label)
+                    .child(Key::MobileShellNoLocationsLabel.t(locale))
             } else {
                 let mut loc_box = div()
                     .w_full()
@@ -247,7 +246,7 @@ pub(super) fn render_active_sheet(
                         .text_size(px(12.0))
                         .text_color(palette.text_secondary)
                         .align_start_for(dir)
-                        .child(strings.current_trail_heading),
+                        .child(Key::MobileShellCurrentTrailHeading.t(locale)),
                 )
                 .child(trail_box);
 
@@ -341,7 +340,7 @@ pub(super) fn render_active_sheet(
                         .text_size(px(12.0))
                         .text_color(palette.text_secondary)
                         .align_start_for(dir)
-                        .child(strings.doc_locations_heading),
+                        .child(Key::MobileShellDocLocationsHeading.t(locale)),
                 )
                 .child(loc_box);
 
@@ -364,7 +363,7 @@ pub(super) fn render_active_sheet(
                         "mobile.sheet.use_trail_btn",
                         a11y_bounds.clone(),
                     ))
-                    .child(strings.use_trail_action);
+                    .child(Key::MobileShellUseTrailAction.t(locale));
                 if accepts_input {
                     btn = btn.on_click(cx.listener(move |this, _, _, cx| {
                         let t = this.now_ms(cx);
@@ -399,7 +398,7 @@ pub(super) fn render_active_sheet(
                     accepts_input,
                     palette,
                     dir,
-                    strings,
+                    locale,
                     a11y_bounds,
                     cx,
                 ),
@@ -411,7 +410,7 @@ pub(super) fn render_active_sheet(
                 super::explorer_rows::ExplorerEnv {
                     palette,
                     dir,
-                    strings,
+                    locale,
                     a11y_bounds,
                 },
                 accepts_input,
@@ -424,7 +423,7 @@ pub(super) fn render_active_sheet(
                 accepts_input,
                 palette,
                 dir,
-                strings,
+                locale,
                 a11y_bounds,
                 cx,
             ));
@@ -435,7 +434,7 @@ pub(super) fn render_active_sheet(
                 accepts_input,
                 palette,
                 dir,
-                strings,
+                locale,
                 a11y_bounds,
                 cx,
             ));
@@ -447,7 +446,7 @@ pub(super) fn render_active_sheet(
                 accepts_input,
                 palette,
                 dir,
-                strings,
+                locale,
                 a11y_bounds,
                 cx,
             ));
@@ -474,7 +473,7 @@ pub(super) fn render_active_sheet(
                 accepts_input,
                 palette,
                 dir,
-                strings,
+                locale,
                 a11y_bounds,
                 cx,
             ));
@@ -486,7 +485,7 @@ pub(super) fn render_active_sheet(
                     accepts_input,
                     palette,
                     dir,
-                    strings,
+                    locale,
                     a11y_bounds,
                     cx,
                 ),
@@ -498,7 +497,7 @@ pub(super) fn render_active_sheet(
                 accepts_input,
                 palette,
                 dir,
-                strings,
+                locale,
                 a11y_bounds,
                 cx,
             ));
@@ -510,7 +509,7 @@ pub(super) fn render_active_sheet(
                 accepts_input,
                 palette,
                 dir,
-                strings,
+                locale,
                 a11y_bounds,
                 cx,
             ));
@@ -523,7 +522,7 @@ pub(super) fn render_active_sheet(
                     accepts_input,
                     palette,
                     dir,
-                    strings,
+                    locale,
                     a11y_bounds,
                     cx,
                 ),
@@ -538,7 +537,7 @@ pub(super) fn render_active_sheet(
                 text_focus,
                 palette,
                 dir,
-                strings,
+                locale,
                 a11y_bounds,
                 window,
                 cx,
@@ -551,7 +550,7 @@ pub(super) fn render_active_sheet(
                 text_focus,
                 palette,
                 dir,
-                strings,
+                locale,
                 a11y_bounds,
                 window,
                 cx,
@@ -565,7 +564,7 @@ pub(super) fn render_active_sheet(
                 accepts_input,
                 palette,
                 dir,
-                strings,
+                locale,
                 a11y_bounds,
                 cx,
             ));
@@ -576,7 +575,7 @@ pub(super) fn render_active_sheet(
                 accepts_input,
                 palette,
                 dir,
-                strings,
+                locale,
                 a11y_bounds,
                 cx,
             ));
@@ -588,7 +587,7 @@ pub(super) fn render_active_sheet(
                 accepts_input,
                 palette,
                 dir,
-                strings,
+                locale,
                 a11y_bounds,
                 cx,
             ));
@@ -600,7 +599,7 @@ pub(super) fn render_active_sheet(
                 text_focus,
                 palette,
                 dir,
-                strings,
+                locale,
                 a11y_bounds,
                 window,
                 cx,
@@ -612,7 +611,7 @@ pub(super) fn render_active_sheet(
                 accepts_input,
                 palette,
                 dir,
-                strings,
+                locale,
                 a11y_bounds,
                 cx,
             ));
@@ -623,7 +622,7 @@ pub(super) fn render_active_sheet(
                 accepts_input,
                 palette,
                 dir,
-                strings,
+                locale,
                 a11y_bounds,
                 cx,
             ));
@@ -634,7 +633,7 @@ pub(super) fn render_active_sheet(
                 accepts_input,
                 palette,
                 dir,
-                strings,
+                locale,
                 a11y_bounds,
                 cx,
             ));
@@ -646,7 +645,7 @@ pub(super) fn render_active_sheet(
                 text_focus,
                 palette,
                 dir,
-                strings,
+                locale,
                 a11y_bounds,
                 window,
                 cx,
@@ -658,7 +657,7 @@ pub(super) fn render_active_sheet(
                 accepts_input,
                 palette,
                 dir,
-                strings,
+                locale,
                 a11y_bounds,
                 cx,
             ));
@@ -686,7 +685,7 @@ pub(super) fn render_active_sheet(
         palette,
         panel_bg,
         dir,
-        strings,
+        locale,
         a11y_bounds,
         content,
         cx,

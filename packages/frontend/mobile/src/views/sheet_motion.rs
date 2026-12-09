@@ -2,17 +2,16 @@
 
 use std::{cell::Cell, rc::Rc};
 
+use affine_i18n::Key;
 use ui::{
     Context, Direction, Hsla, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, canvas, div, px,
 };
+use ui_i18n::Locale;
 use ui_kit::{LogicalStyled, SwipeDialogState};
 
 use super::{A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe};
-use crate::{
-    state::{MobileAppState, MobileSheet, SheetScrollExtent},
-    strings::MobileStrings,
-};
+use crate::state::{MobileAppState, MobileSheet, SheetScrollExtent};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_sheet_frame(
@@ -26,14 +25,14 @@ pub(super) fn render_sheet_frame(
     palette: MobilePalette,
     panel_bg: Hsla,
     dir: Direction,
-    strings: &MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     content: ui::Div,
     cx: &mut Context<MobileShellView>,
 ) -> ui::AnyElement {
     let p = progress.clamp(0.0, 1.0);
     let compact = viewport_h < 460.0;
-    let title = title_override.unwrap_or_else(|| sheet_kind.title(strings));
+    let title = title_override.unwrap_or_else(|| sheet_kind.title(locale));
     let scrim_bg = Hsla {
         a: palette.scrim.a * p,
         ..palette.scrim
@@ -65,9 +64,9 @@ pub(super) fn render_sheet_frame(
             sheet_kind,
             MobileSheet::ConfirmSignOut | MobileSheet::Export
         ) {
-            strings.cancel_label
+            Key::MobileShellCancelLabel.t(locale)
         } else {
-            strings.close_label
+            Key::MobileShellCloseLabel.t(locale)
         };
         let mut done_btn = div()
             .id("mobile.sheet.done_btn")

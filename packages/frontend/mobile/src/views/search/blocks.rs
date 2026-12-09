@@ -256,7 +256,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        MobileLocale, MobileTab, register_mobile_fonts, seed_showcase_state,
+        Locale, MobileTab, register_mobile_fonts, seed_showcase_state,
         state::{BLOCK_HIT_LIMIT, BlockSearchFuture},
     };
 
@@ -300,7 +300,7 @@ mod tests {
             }],
         };
 
-        let mut first = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+        let mut first = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-08");
         let ws_first = first.active_workspace().scope.workspace_id.clone();
         first.search_query = "quasar".into();
         first
@@ -308,7 +308,7 @@ mod tests {
             .apply_answer(ws_first, "quasar".into(), vec![hit("alpha quasar")]);
         let rows_first = first.search_block_rows("Untitled");
 
-        let mut second = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+        let mut second = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-08");
         let ws_second = second.active_workspace().scope.workspace_id.clone();
         second.search_query = "quasar".into();
         second
@@ -359,7 +359,7 @@ mod tests {
 
     #[test]
     fn query_search_blocks_retries_canceled_queries_without_looping_on_store_errors() {
-        let state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+        let state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-08");
         let platform = HeadlessPlatform::new(390, 844, 1.0);
         let window_slot = Rc::new(RefCell::new(None));
         let slot = window_slot.clone();

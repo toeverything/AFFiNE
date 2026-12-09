@@ -5,17 +5,17 @@ use affine_client::{
     AccessibilityBounds, AccessibilityNode, AccessibilityRole, AccessibilityState,
     AccessibilityTree,
 };
+use affine_i18n::Key;
 use ui::{
     Context, Direction, InteractiveElement, IntoElement, ParentElement, Styled, Window, canvas,
     div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_kit::{LogicalEdges, LogicalStyled, SafeArea, SafeAreaEdges};
 use ui_tokens::{FONT_SANS, icons};
 
-use crate::{
-    public_reader::{OUTLINE_PAGE, PublicDocViewer, PublicReaderPhase},
-    strings::MobileStrings,
-};
+use crate::locale_format;
+use crate::public_reader::{OUTLINE_PAGE, PublicDocViewer, PublicReaderPhase};
 
 use super::{
     A11yBoundsMap, MobilePalette, MobileShellView, apply_measured_bounds,
@@ -31,15 +31,14 @@ pub(super) fn render_public_doc(
     safe: &LogicalEdges<ui::Pixels>,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::Stateful<ui::Div> {
-    let c = strings.collab;
     let title = match &viewer.phase {
         PublicReaderPhase::Ready { title, .. } if !title.trim().is_empty() => title.clone(),
-        PublicReaderPhase::Ready { .. } => strings.untitled_doc.to_string(),
-        PublicReaderPhase::Loading => c.reader_loading.to_string(),
+        PublicReaderPhase::Ready { .. } => Key::MobileShellUntitledDoc.t(locale).to_string(),
+        PublicReaderPhase::Loading => Key::MobileCollabReaderLoading.t(locale).to_string(),
         PublicReaderPhase::Unavailable { .. } => String::new(),
     };
     let back = tappable(
@@ -85,7 +84,7 @@ pub(super) fn render_public_doc(
         .children(
             matches!(viewer.phase, PublicReaderPhase::Ready { .. }).then(|| {
                 div().pe(px(12.0), dir).child(badge(
-                    c.reader_badge,
+                    Key::MobileCollabReaderBadge.t(locale),
                     palette.text_secondary,
                     palette.bg_pill,
                 ))
@@ -135,9 +134,9 @@ pub(super) fn render_public_doc(
         }
         (PublicReaderPhase::Unavailable { not_public }, _) => {
             let body = if *not_public {
-                c.reader_unavailable_body
+                Key::MobileCollabReaderUnavailableBody.t(locale)
             } else {
-                c.request_failed
+                Key::MobileCollabRequestFailed.t(locale)
             };
             div()
                 .id("mobile.public_doc.unavailable")
@@ -161,7 +160,7 @@ pub(super) fn render_public_doc(
                         .text_size(px(17.0))
                         .font_weight(ui::FontWeight::SEMIBOLD)
                         .text_color(palette.text_primary)
-                        .child(c.reader_unavailable_title),
+                        .child(Key::MobileCollabReaderUnavailableTitle.t(locale)),
                 )
                 .child(
                     div()
@@ -172,7 +171,7 @@ pub(super) fn render_public_doc(
                 )
                 .child(div().w(px(200.0)).child(button(
                     "mobile.public_doc.unavailable_back",
-                    strings.back_label,
+                    Key::MobileShellBackLabel.t(locale),
                     ButtonKind::Secondary,
                     false,
                     true,
@@ -190,7 +189,7 @@ pub(super) fn render_public_doc(
             .justify_center()
             .text_size(px(14.0))
             .text_color(palette.text_secondary)
-            .child(c.reader_loading),
+            .child(Key::MobileCollabReaderLoading.t(locale)),
     };
 
     let mut root = div()
@@ -220,11 +219,10 @@ pub(super) fn render_public_doc(
 /// Semantic tree of the reader: the back button and the document.
 fn reader_a11y_tree(
     viewer: &PublicDocViewer,
-    strings: &'static MobileStrings,
+    locale: Locale,
     width: f32,
     height: f32,
 ) -> AccessibilityTree {
-    let c = strings.collab;
     let node = |id: &str, role, name: String, children: Vec<String>| AccessibilityNode {
         id: id.to_string(),
         role,
@@ -244,17 +242,19 @@ fn reader_a11y_tree(
         PublicReaderPhase::Ready { title, .. } => (
             "mobile.public_doc.content",
             AccessibilityRole::Document,
-            format!("{title}, {}", c.reader_badge),
+            format!("{title}, {}", Key::MobileCollabReaderBadge.t(locale)),
         ),
         PublicReaderPhase::Loading => (
             "mobile.public_doc.loading",
             AccessibilityRole::Status,
-            c.reader_loading.to_string(),
+            Key::MobileCollabReaderLoading.t(locale).to_string(),
         ),
         PublicReaderPhase::Unavailable { .. } => (
             "mobile.public_doc.unavailable",
             AccessibilityRole::Alert,
-            c.reader_unavailable_title.to_string(),
+            Key::MobileCollabReaderUnavailableTitle
+                .t(locale)
+                .to_string(),
         ),
     };
     let root = "mobile.public_doc.root";
@@ -279,7 +279,7 @@ fn reader_a11y_tree(
             lines.push(node(
                 "mobile.public_doc.previous_section",
                 AccessibilityRole::Button,
-                c.reader_previous_section.to_string(),
+                Key::MobileCollabReaderPreviousSection.t(locale).to_string(),
                 Vec::new(),
             ));
         }
@@ -301,7 +301,7 @@ fn reader_a11y_tree(
         lines.push(node(
             "mobile.public_doc.next_section",
             AccessibilityRole::Button,
-            c.reader_next_section.to_string(),
+            Key::MobileCollabReaderNextSection.t(locale).to_string(),
             Vec::new(),
         ));
     }
@@ -316,7 +316,7 @@ fn reader_a11y_tree(
         node(
             BACK_ID,
             AccessibilityRole::Button,
-            strings.back_label.to_string(),
+            Key::MobileShellBackLabel.t(locale).to_string(),
             Vec::new(),
         ),
         node(content_id, role, name, content_children),
@@ -342,7 +342,7 @@ impl MobileShellView {
             return div().into_any_element();
         };
         let locale = self.state.locale();
-        let (dir, strings) = (locale.direction(), locale.strings());
+        let dir = locale_format::direction(locale);
         let theme = self.state.resolved_theme();
         let palette = super::palette_for(theme);
         if let Some(editor) = &viewer.editor {
@@ -360,13 +360,13 @@ impl MobileShellView {
         let viewport = window.viewport_size();
         self.published_a11y_tree = reader_a11y_tree(
             viewer,
-            strings,
+            locale,
             viewport.width.into(),
             viewport.height.into(),
         );
         self.a11y_bounds.borrow_mut().clear();
         let a11y_bounds = self.a11y_bounds.clone();
-        let screen = render_public_doc(viewer, &safe, palette, dir, strings, &a11y_bounds, cx);
+        let screen = render_public_doc(viewer, &safe, palette, dir, locale, &a11y_bounds, cx);
         let view = cx.entity();
         screen
             .child(

@@ -5,11 +5,13 @@
 //! stand in for the rest so the content height and the pixels stay the same.
 
 use affine_client::{DirectKind, NavTarget, Origin};
+use affine_i18n::Key;
 use affine_store::workspace_db::{FavoriteKind, FavoriteRef};
 use ui::{
     Context, Direction, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
     Styled, div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_kit::{LogicalStyled, VirtualWindow};
 use ui_tokens::icons;
 
@@ -20,7 +22,6 @@ use crate::{
     },
     home_model::HomeDocIcon,
     state::MobileAppState,
-    strings::MobileStrings,
 };
 
 use super::{
@@ -45,14 +46,14 @@ pub(super) fn render_explorer(
     viewport_h: f32,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> impl IntoElement {
     let env = ExplorerEnv {
         palette,
         dir,
-        strings,
+        locale,
         a11y_bounds,
     };
     let model = explorer_model(state);
@@ -399,7 +400,7 @@ fn render_root(
     mounted: &mut usize,
     cx: &mut Context<MobileShellView>,
 ) -> ui::AnyElement {
-    let (palette, dir, strings) = (env.palette, env.dir, env.strings);
+    let (palette, dir, locale) = (env.palette, env.dir, env.locale);
     let g = RootGeometry::new(viewport_h, model.folders.len(), model.cards_height());
     let row_h = g.row_h;
     let is_visible = |top: f32, h: f32| fully_visible(top, h, vp.scroll_y, vp.avail_h);
@@ -425,7 +426,7 @@ fn render_root(
 
     let trash_card = list_card(palette).child(explorer_meta_row(
         "mobile.explorer.trash",
-        strings.trash,
+        Key::MobileShellTrash.t(locale),
         model.trash_count,
         NavTarget::Trash,
         row_h,
@@ -476,12 +477,12 @@ fn render_root(
             .flex()
             .flex_col()
             .gap(px(g.gap))
-            .child(heading(strings.folders))
+            .child(heading(Key::MobileShellFolders.t(locale)))
             .child(folder_card)
             .child(trash_card);
         if let Some(docs_card) = docs_card_opt {
             col = col
-                .child(heading(strings.documents_heading))
+                .child(heading(Key::MobileShellDocumentsHeading.t(locale)))
                 .child(docs_card);
         }
         col.into_any_element()
@@ -497,12 +498,12 @@ fn render_drilldown(
     mounted: &mut usize,
     cx: &mut Context<MobileShellView>,
 ) -> ui::AnyElement {
-    let (palette, strings) = (env.palette, env.strings);
+    let (palette, locale) = (env.palette, env.locale);
     if model.rows.is_empty() {
         let empty_text = if matches!(target, NavTarget::Trash) {
-            strings.empty_trash_label
+            Key::MobileShellEmptyTrashLabel.t(locale)
         } else {
-            strings.empty_list_label
+            Key::MobileShellEmptyListLabel.t(locale)
         };
         return div()
             .w_full()

@@ -8,16 +8,17 @@ mod cache;
 mod highlight;
 mod results;
 
+use affine_i18n::Key;
 use ui::{
     Context, Direction, ElementInputHandler, FocusHandle, InteractiveElement, IntoElement,
     ParentElement, StatefulInteractiveElement, Styled, Window, canvas, div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_kit::LogicalStyled;
 use ui_tokens::icons;
 
-use crate::{
-    state::{BackOutcome, MobileAppState, MobileBackCoordinator, MobileTab, SEARCH_TEXT_SIZE},
-    strings::{MobileStrings, auth_settings::AuthSettingsStrings},
+use crate::state::{
+    BackOutcome, MobileAppState, MobileBackCoordinator, MobileTab, SEARCH_TEXT_SIZE,
 };
 
 use super::{
@@ -44,16 +45,14 @@ pub(in crate::views) fn render_search(
     viewport_h: f32,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     window: &Window,
     cx: &mut Context<MobileShellView>,
 ) -> impl IntoElement {
-    let locale = state.locale();
-    let auth_strings = AuthSettingsStrings::for_locale(locale);
     query_search_blocks(state, cx);
     let hits = state.search_route_hits();
-    let block_rows = state.search_block_rows(strings.untitled_doc);
+    let block_rows = state.search_block_rows(Key::MobileShellUntitledDoc.t(locale));
     cache.resolve(state, &hits);
     let show_create_doc =
         !cache.trimmed_empty && !cache.has_exact_title_hit && !state.active_workspace_read_only();
@@ -72,7 +71,7 @@ pub(in crate::views) fn render_search(
                 text_size: SEARCH_TEXT_SIZE,
                 masked: false,
             },
-            placeholder: strings.search_placeholder,
+            placeholder: Key::MobileShellSearchPlaceholder.t(locale),
             scroll: state.search_scroll,
             scroll_slot: |state| &mut state.search_scroll,
         },
@@ -210,7 +209,7 @@ pub(in crate::views) fn render_search(
                 .text_size(px(14.0))
                 .font_weight(ui::FontWeight::MEDIUM)
                 .text_color(palette.accent)
-                .child(strings.cancel_label),
+                .child(Key::MobileShellCancelLabel.t(locale)),
         );
 
     let top_bar = row_dir(dir)
@@ -243,7 +242,6 @@ pub(in crate::views) fn render_search(
             show_create_doc,
             viewport_h,
             locale,
-            auth_strings,
             palette,
             dir,
             a11y_bounds,
@@ -275,13 +273,13 @@ pub(in crate::views) fn render_search(
                 div()
                     .text_size(px(14.0))
                     .text_color(palette.text_secondary)
-                    .child(strings.search_no_results),
+                    .child(Key::MobileShellSearchNoResults.t(locale)),
             );
         if show_create_doc {
             empty = empty.child(render_create_doc_row(
                 state.search_query.trim(),
                 true,
-                auth_strings,
+                locale,
                 palette,
                 dir,
                 a11y_bounds,

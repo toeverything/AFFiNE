@@ -22,7 +22,7 @@ use super::{
     MobileAppState, MobileCloudHost, MobileSheet, WorkspaceData,
     cloud::{format_auth_error, format_client_error},
 };
-use crate::strings::MobileLocale;
+use ui_i18n::Locale;
 
 /// In-memory [`CloudCopySource`] built from a mobile [`WorkspaceData`] snapshot.
 #[derive(Clone, Debug, Default)]
@@ -286,7 +286,7 @@ pub(crate) async fn prepare_and_create_on_host(
     host: &mut dyn MobileCloudHost,
     source: &mut dyn CloudCopySource,
     active_scope: Option<&AccountScope>,
-    locale: MobileLocale,
+    locale: Locale,
 ) -> Result<Option<(Vec<String>, BTreeMap<String, String>)>, String> {
     let was_unconfirmed = matches!(ec.phase(), EnableCloudPhase::PendingConfirmation);
     if !was_unconfirmed {
@@ -341,7 +341,7 @@ pub(crate) async fn drive_enable_cloud_initial_copy(
     ec: &mut EnableCloud,
     host: &mut dyn MobileCloudHost,
     source: &mut dyn CloudCopySource,
-    locale: MobileLocale,
+    locale: Locale,
     now_ms: i64,
 ) -> Result<(), String> {
     if matches!(ec.phase(), EnableCloudPhase::Copying) {
@@ -363,7 +363,7 @@ pub(crate) async fn drive_enable_cloud_fenced_switch(
     ec: &mut EnableCloud,
     host: &mut dyn MobileCloudHost,
     source: &mut dyn CloudCopySource,
-    locale: MobileLocale,
+    locale: Locale,
     now_ms: i64,
 ) -> Result<(), String> {
     if matches!(ec.phase(), EnableCloudPhase::CatchingUp) {
@@ -403,7 +403,7 @@ pub(crate) async fn poll_enable_cloud_switch_step(
     host: &mut dyn MobileCloudHost,
     source: &mut dyn CloudCopySource,
     scope: &AccountScope,
-    locale: MobileLocale,
+    locale: Locale,
 ) -> Result<Option<SwitchCommit>, String> {
     let Some(remote_id) = ec.remote_workspace_id().map(str::to_string) else {
         return Err("Missing remote workspace id during switch.".to_string());
@@ -503,7 +503,7 @@ pub(crate) async fn complete_saving_local_copy_sign_out_on_host(
     effects: &[AuthEffect],
     copies: Vec<WorkspaceData>,
     now_ms: i64,
-    locale: MobileLocale,
+    locale: Locale,
 ) -> Result<(Vec<WorkspaceData>, SignOutProgress), String> {
     let should_save = effects
         .iter()

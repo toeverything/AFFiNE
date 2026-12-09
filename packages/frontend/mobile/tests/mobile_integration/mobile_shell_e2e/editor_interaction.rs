@@ -16,8 +16,9 @@ use affine_client::{
     AccessibilityRole, DirectKind, DocQueryCancelToken, DocQueryRequest, HostKind, NavTarget,
     Origin, PickedMediaInput, WorkspaceSession, WorkspaceSyncStatus,
 };
+use affine_i18n::Key;
 use affine_mobile::{
-    InMemoryPlatformAccessibility, MobileA11yAction, MobileDocBlock, MobileLocale, MobileRoute,
+    InMemoryPlatformAccessibility, Locale, MobileA11yAction, MobileDocBlock, MobileRoute,
     MobileSheet, MobileShellView, MobileWorkspaceBridge, register_mobile_fonts,
     seed_showcase_state, validate_accessibility_tree,
 };
@@ -34,7 +35,7 @@ fn search_doc_switch_media_undo_and_production_a11y_tree() {
     let sink = InMemoryPlatformAccessibility::new();
     let sink_for_view = sink.clone();
 
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     let ws_session = WorkspaceSession::new(
         "ws-mobile-rust",
         affine_store::LOCAL_USER_ID,
@@ -328,15 +329,15 @@ fn mobile_shell_locale_back_doc_actions_journals_settings_search_and_backlinks()
         perform_a11y_action,
     };
 
-    // `fa` / `ur` map to RtlFallback (RTL direction + English strings, never Arabic).
-    let fa = MobileLocale::parse("fa-IR");
-    assert_eq!(fa, MobileLocale::RtlFallback);
-    assert!(fa.direction().is_rtl());
-    assert_eq!(fa.strings().tab_home, "Home");
-    assert_eq!(MobileLocale::parse("ur"), MobileLocale::RtlFallback);
+    // `fa` and `ur` are right-to-left locales; a text without a translation falls back to `en`.
+    let fa = Locale::parse("fa-IR");
+    assert_eq!(fa, Locale::Fa);
+    assert!(fa.is_rtl());
+    assert_eq!(Key::MobileShellTabHome.t(fa), "Home");
+    assert_eq!(Locale::parse("ur"), Locale::Ur);
 
     // Root tab switches reset history so Back at any root tab yields YieldToHostExit.
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     state.switch_tab(MobileTab::Explorer, 10.0);
     state.switch_tab(MobileTab::Journals, 20.0);
     state.switch_tab(MobileTab::Search, 30.0);
@@ -476,7 +477,7 @@ fn embedded_playground_screen_click_hits_body_block_and_types_accurately() {
 
     let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {
         register_mobile_fonts(cx).expect("register mobile fonts");
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
         state.open_doc(
             "doc-arch",
             affine_client::Origin::Direct(affine_client::DirectKind::Home),

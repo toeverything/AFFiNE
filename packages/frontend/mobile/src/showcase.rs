@@ -13,23 +13,23 @@ use ui_kit::Sheet;
 use ui_tokens::ThemeMode;
 
 use crate::{
+    Locale,
     state::{
         MobileAppState, MobileCollection, MobileDocBlock, MobileDocRecord, MobileRoute,
         MobileSheet, MobileTab, SettingsState, ThemePreference, WorkspaceData, WorkspaceSummary,
     },
-    strings::MobileLocale,
 };
 
-fn build_primary_workspace(locale: MobileLocale, today_date: &str) -> WorkspaceData {
+fn build_primary_workspace(locale: Locale, today_date: &str) -> WorkspaceData {
     let scope = Scope::new(affine_store::LOCAL_USER_ID, "", "ws-mobile-rust");
     let folder_rows = vec![
         FolderRow {
             id: "f-eng".into(),
             parent_id: None,
             data: match locale {
-                MobileLocale::En | MobileLocale::RtlFallback => "Engineering".into(),
-                MobileLocale::ZhHans => "工程研发".into(),
-                MobileLocale::Ar => "الهندسة".into(),
+                Locale::ZhHans => "工程研发".into(),
+                Locale::Ar => "الهندسة".into(),
+                _ => "Engineering".into(),
             },
             folder_type: "folder".into(),
             index: "a0".into(),
@@ -38,9 +38,9 @@ fn build_primary_workspace(locale: MobileLocale, today_date: &str) -> WorkspaceD
             id: "f-mobile".into(),
             parent_id: Some("f-eng".into()),
             data: match locale {
-                MobileLocale::En | MobileLocale::RtlFallback => "Mobile Rust".into(),
-                MobileLocale::ZhHans => "移动端架构".into(),
-                MobileLocale::Ar => "تطبيق الجوال".into(),
+                Locale::ZhHans => "移动端架构".into(),
+                Locale::Ar => "تطبيق الجوال".into(),
+                _ => "Mobile Rust".into(),
             },
             folder_type: "folder".into(),
             index: "a0".into(),
@@ -49,9 +49,9 @@ fn build_primary_workspace(locale: MobileLocale, today_date: &str) -> WorkspaceD
             id: "f-product".into(),
             parent_id: None,
             data: match locale {
-                MobileLocale::En | MobileLocale::RtlFallback => "Product Specs".into(),
-                MobileLocale::ZhHans => "产品规范".into(),
-                MobileLocale::Ar => "مواصفات المنتج".into(),
+                Locale::ZhHans => "产品规范".into(),
+                Locale::Ar => "مواصفات المنتج".into(),
+                _ => "Product Specs".into(),
             },
             folder_type: "folder".into(),
             index: "a1".into(),
@@ -83,16 +83,16 @@ fn build_primary_workspace(locale: MobileLocale, today_date: &str) -> WorkspaceD
         MobileDocRecord {
             id: "doc-arch".into(),
             title: match locale {
-                MobileLocale::En | MobileLocale::RtlFallback => {
+                Locale::ZhHans => "移动外壳与面包屑规范".into(),
+                Locale::Ar => "مواصفات واجهة الجوال ومسار التنقل".into(),
+                _ => {
                     "Mobile Shell & Breadcrumb Spec".into()
-                }
-                MobileLocale::ZhHans => "移动外壳与面包屑规范".into(),
-                MobileLocale::Ar => "مواصفات واجهة الجوال ومسار التنقل".into(),
+                },
             },
             body_preview: match locale {
-                MobileLocale::En | MobileLocale::RtlFallback => "Pure Rust mobile shell with logical RTL geometry, 4-tier breadcrumb collapse, and deterministic frame replay.".into(),
-                MobileLocale::ZhHans => "纯 Rust 移动外壳，采用逻辑 RTL 几何、四级窄屏面包屑折叠与多帧率确定性回放。".into(),
-                MobileLocale::Ar => "واجهة جوال بلغة Rust مع هندسة RTL منطقية وطي مسار التنقل وإعادة تشغيل حتمية.".into(),
+                Locale::ZhHans => "纯 Rust 移动外壳，采用逻辑 RTL 几何、四级窄屏面包屑折叠与多帧率确定性回放。".into(),
+                Locale::Ar => "واجهة جوال بلغة Rust مع هندسة RTL منطقية وطي مسار التنقل وإعادة تشغيل حتمية.".into(),
+                _ => "Pure Rust mobile shell with logical RTL geometry, 4-tier breadcrumb collapse, and deterministic frame replay.".into(),
             },
             tags: vec!["rust".into(), "mobile".into()],
             updated_at_ms: 1_764_000_900,
@@ -105,23 +105,23 @@ fn build_primary_workspace(locale: MobileLocale, today_date: &str) -> WorkspaceD
             blocks: vec![MobileDocBlock::Paragraph {
                 id: "b-arch-1".into(),
                 text: match locale {
-                    MobileLocale::En | MobileLocale::RtlFallback => "Pure Rust mobile shell with logical RTL geometry, 4-tier breadcrumb collapse, and deterministic frame replay.".into(),
-                    MobileLocale::ZhHans => "纯 Rust 移动外壳，采用逻辑 RTL 几何、四级窄屏面包屑折叠与多帧率确定性回放。".into(),
-                    MobileLocale::Ar => "واجهة جوال بلغة Rust مع هندسة RTL منطقية وطي مسار التنقل وإعادة تشغيل حتمية.".into(),
+                    Locale::ZhHans => "纯 Rust 移动外壳，采用逻辑 RTL 几何、四级窄屏面包屑折叠与多帧率确定性回放。".into(),
+                    Locale::Ar => "واجهة جوال بلغة Rust مع هندسة RTL منطقية وطي مسار التنقل وإعادة تشغيل حتمية.".into(),
+                    _ => "Pure Rust mobile shell with logical RTL geometry, 4-tier breadcrumb collapse, and deterministic frame replay.".into(),
                 },
             }],
         },
         MobileDocRecord {
             id: "doc-sync".into(),
             title: match locale {
-                MobileLocale::En | MobileLocale::RtlFallback => "Offline Sync Protocol v1".into(),
-                MobileLocale::ZhHans => "离线同步协议 v1".into(),
-                MobileLocale::Ar => "بروتوكول المزامنة دون اتصال v1".into(),
+                Locale::ZhHans => "离线同步协议 v1".into(),
+                Locale::Ar => "بروتوكول المزامنة دون اتصال v1".into(),
+                _ => "Offline Sync Protocol v1".into(),
             },
             body_preview: match locale {
-                MobileLocale::En | MobileLocale::RtlFallback => "SQLite 5-step shared storage and sans-I/O SpaceSync engine for zero-loss mobile upgrades.".into(),
-                MobileLocale::ZhHans => "SQLite 五步共库存储与无 I/O SpaceSync 引擎，保障零丢数据覆盖升级。".into(),
-                MobileLocale::Ar => "تخزين SQLite مشترك ومحرك SpaceSync لترقيات الجوال دون فقدان البيانات.".into(),
+                Locale::ZhHans => "SQLite 五步共库存储与无 I/O SpaceSync 引擎，保障零丢数据覆盖升级。".into(),
+                Locale::Ar => "تخزين SQLite مشترك ومحرك SpaceSync لترقيات الجوال دون فقدان البيانات.".into(),
+                _ => "SQLite 5-step shared storage and sans-I/O SpaceSync engine for zero-loss mobile upgrades.".into(),
             },
             tags: vec!["sync".into(), "rust".into()],
             updated_at_ms: 1_764_000_700,
@@ -139,19 +139,19 @@ fn build_primary_workspace(locale: MobileLocale, today_date: &str) -> WorkspaceD
             blocks: vec![MobileDocBlock::Paragraph {
                 id: "b-sync-1".into(),
                 text: match locale {
-                    MobileLocale::En | MobileLocale::RtlFallback => "SQLite 5-step shared storage and sans-I/O SpaceSync engine for zero-loss mobile upgrades.".into(),
-                    MobileLocale::ZhHans => "SQLite 五步共库存储与无 I/O SpaceSync 引擎，保障零丢数据覆盖升级。".into(),
-                    MobileLocale::Ar => "تخزين SQLite مشترك ومحرك SpaceSync لترقيات الجوال دون فقدان البيانات.".into(),
+                    Locale::ZhHans => "SQLite 五步共库存储与无 I/O SpaceSync 引擎，保障零丢数据覆盖升级。".into(),
+                    Locale::Ar => "تخزين SQLite مشترك ومحرك SpaceSync لترقيات الجوال دون فقدان البيانات.".into(),
+                    _ => "SQLite 5-step shared storage and sans-I/O SpaceSync engine for zero-loss mobile upgrades.".into(),
                 },
             }],
         },
         MobileDocRecord {
             id: "doc-journal".into(),
-            title: locale.strings().journal_title(locale, today_date),
+            title: affine_i18n::mobile_journal_title(locale, &today_date),
             body_preview: match locale {
-                MobileLocale::En | MobileLocale::RtlFallback => "Completed Mobile Shell breadcrumb layout, micro-icons, and accessibility landmarks.".into(),
-                MobileLocale::ZhHans => "完成移动端外壳面包屑布局、烘焙微动效图标与生产无障碍地标。".into(),
-                MobileLocale::Ar => "اكتمل تخطيط مسار التنقل والأيقونات المتحركة وإمكانية الوصول.".into(),
+                Locale::ZhHans => "完成移动端外壳面包屑布局、烘焙微动效图标与生产无障碍地标。".into(),
+                Locale::Ar => "اكتمل تخطيط مسار التنقل والأيقونات المتحركة وإمكانية الوصول.".into(),
+                _ => "Completed Mobile Shell breadcrumb layout, micro-icons, and accessibility landmarks.".into(),
             },
             tags: vec!["daily".into()],
             updated_at_ms: 1_764_000_800,
@@ -171,9 +171,9 @@ fn build_primary_workspace(locale: MobileLocale, today_date: &str) -> WorkspaceD
         MobileDocRecord {
             id: "doc-trash".into(),
             title: match locale {
-                MobileLocale::En | MobileLocale::RtlFallback => "Legacy Capacitor Notes".into(),
-                MobileLocale::ZhHans => "旧版 Capacitor 备忘".into(),
-                MobileLocale::Ar => "ملاحظات Capacitor القديمة".into(),
+                Locale::ZhHans => "旧版 Capacitor 备忘".into(),
+                Locale::Ar => "ملاحظات Capacitor القديمة".into(),
+                _ => "Legacy Capacitor Notes".into(),
             },
             body_preview: "Retired legacy wrapper notes.".into(),
             tags: vec![],
@@ -205,9 +205,9 @@ fn build_primary_workspace(locale: MobileLocale, today_date: &str) -> WorkspaceD
         summary: WorkspaceSummary {
             id: "ws-mobile-rust".into(),
             name: match locale {
-                MobileLocale::En | MobileLocale::RtlFallback => "AFFiNE Core".into(),
-                MobileLocale::ZhHans => "AFFiNE 核心研发".into(),
-                MobileLocale::Ar => "نواة AFFiNE".into(),
+                Locale::ZhHans => "AFFiNE 核心研发".into(),
+                Locale::Ar => "نواة AFFiNE".into(),
+                _ => "AFFiNE Core".into(),
             },
             doc_count: 3,
             is_cloud: false,
@@ -222,18 +222,18 @@ fn build_primary_workspace(locale: MobileLocale, today_date: &str) -> WorkspaceD
             MobileCollection {
                 id: "col-core".into(),
                 name: match locale {
-                    MobileLocale::En | MobileLocale::RtlFallback => "Core Architecture".into(),
-                    MobileLocale::ZhHans => "核心架构".into(),
-                    MobileLocale::Ar => "البنية الأساسية".into(),
+                    Locale::ZhHans => "核心架构".into(),
+                    Locale::Ar => "البنية الأساسية".into(),
+                    _ => "Core Architecture".into(),
                 },
                 doc_ids: vec!["doc-arch".into()],
             },
             MobileCollection {
                 id: "col-sync".into(),
                 name: match locale {
-                    MobileLocale::En | MobileLocale::RtlFallback => "Offline & Sync".into(),
-                    MobileLocale::ZhHans => "离线与同步".into(),
-                    MobileLocale::Ar => "المزامنة دون اتصال".into(),
+                    Locale::ZhHans => "离线与同步".into(),
+                    Locale::Ar => "المزامنة دون اتصال".into(),
+                    _ => "Offline & Sync".into(),
                 },
                 doc_ids: vec!["doc-sync".into(), "doc-journal".into()],
             },
@@ -271,16 +271,16 @@ fn build_primary_workspace(locale: MobileLocale, today_date: &str) -> WorkspaceD
     }
 }
 
-fn build_personal_workspace(locale: MobileLocale) -> WorkspaceData {
+fn build_personal_workspace(locale: Locale) -> WorkspaceData {
     let scope = Scope::new(affine_store::LOCAL_USER_ID, "", "ws-personal");
     let folder_rows = vec![
         FolderRow {
             id: "f-reading".into(),
             parent_id: None,
             data: match locale {
-                MobileLocale::En | MobileLocale::RtlFallback => "Reading List".into(),
-                MobileLocale::ZhHans => "阅读清单".into(),
-                MobileLocale::Ar => "قائمة القراءة".into(),
+                Locale::ZhHans => "阅读清单".into(),
+                Locale::Ar => "قائمة القراءة".into(),
+                _ => "Reading List".into(),
             },
             folder_type: "folder".into(),
             index: "a0".into(),
@@ -297,9 +297,9 @@ fn build_personal_workspace(locale: MobileLocale) -> WorkspaceData {
         MobileDocRecord {
             id: "doc-personal-1".into(),
             title: match locale {
-                MobileLocale::En | MobileLocale::RtlFallback => "Weekend Field Notes".into(),
-                MobileLocale::ZhHans => "周末随笔记录".into(),
-                MobileLocale::Ar => "ملاحظات نهاية الأسبوع".into(),
+                Locale::ZhHans => "周末随笔记录".into(),
+                Locale::Ar => "ملاحظات نهاية الأسبوع".into(),
+                _ => "Weekend Field Notes".into(),
             },
             body_preview: "Isolated personal workspace document with zero cross-workspace leakage."
                 .into(),
@@ -316,9 +316,9 @@ fn build_personal_workspace(locale: MobileLocale) -> WorkspaceData {
         MobileDocRecord {
             id: "doc-personal-2".into(),
             title: match locale {
-                MobileLocale::En | MobileLocale::RtlFallback => "Travel Checklist".into(),
-                MobileLocale::ZhHans => "出行清单".into(),
-                MobileLocale::Ar => "قائمة السفر".into(),
+                Locale::ZhHans => "出行清单".into(),
+                Locale::Ar => "قائمة السفر".into(),
+                _ => "Travel Checklist".into(),
             },
             body_preview: "Passport, charger, and offline maps.".into(),
             tags: vec!["personal".into()],
@@ -354,9 +354,9 @@ fn build_personal_workspace(locale: MobileLocale) -> WorkspaceData {
         summary: WorkspaceSummary {
             id: "ws-personal".into(),
             name: match locale {
-                MobileLocale::En | MobileLocale::RtlFallback => "Personal Notes".into(),
-                MobileLocale::ZhHans => "个人笔记".into(),
-                MobileLocale::Ar => "ملاحظات شخصية".into(),
+                Locale::ZhHans => "个人笔记".into(),
+                Locale::Ar => "ملاحظات شخصية".into(),
+                _ => "Personal Notes".into(),
             },
             doc_count: 2,
             is_cloud: false,
@@ -404,11 +404,7 @@ fn build_personal_workspace(locale: MobileLocale) -> WorkspaceData {
 
 /// Create a deterministic showcase state populated with two fully isolated workspaces, folders,
 /// multi-location documents, trails, journals, backlinks, and searchable content.
-pub fn seed_showcase_state(
-    locale: MobileLocale,
-    theme: ThemeMode,
-    today_date: &str,
-) -> MobileAppState {
+pub fn seed_showcase_state(locale: Locale, theme: ThemeMode, today_date: &str) -> MobileAppState {
     let primary = build_primary_workspace(locale, today_date);
     let personal = build_personal_workspace(locale);
 
@@ -450,9 +446,9 @@ pub fn seed_showcase_state(
         utc_offset_minutes: 0,
         selected_journal_date: today_date.to_string(),
         search_query: match locale {
-            MobileLocale::En | MobileLocale::RtlFallback => "Sync".into(),
-            MobileLocale::ZhHans => "同步".into(),
-            MobileLocale::Ar => "المزامنة".into(),
+            Locale::ZhHans => "同步".into(),
+            Locale::Ar => "المزامنة".into(),
+            _ => "Sync".into(),
         },
         search_selection: 0..0,
         search_reversed: false,

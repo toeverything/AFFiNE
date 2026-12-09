@@ -24,9 +24,10 @@ use affine_client::{
         RemoteFuture, Reply, comment_text,
     },
 };
+use affine_i18n::Key;
 use affine_mobile::{
-    BackOutcome, MobileA11yAction, MobileAppState, MobileBackCoordinator, MobileDocRecord,
-    MobileLocale, MobileRoute, MobileSheet, MobileShellView, WorkspaceData, WorkspaceSummary,
+    BackOutcome, Locale, MobileA11yAction, MobileAppState, MobileBackCoordinator, MobileDocRecord,
+    MobileRoute, MobileSheet, MobileShellView, WorkspaceData, WorkspaceSummary,
     register_mobile_fonts, seed_showcase_state,
     state::{CommentComposer, CommentFilter, DocMode, MobileCloudHost, NotificationInbox},
 };
@@ -461,7 +462,7 @@ fn doc(id: &str, title: &str) -> MobileDocRecord {
 
 /// The showcase with Alice signed in and her cloud workspace `ws-team` with two documents.
 fn cloud_state() -> MobileAppState {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-06");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-06");
     let scope = scope();
     state.register_signed_in_account(scope.clone(), "alice@example.com", "Cloud", 0.0);
     state.close_sheet(0.0);
@@ -473,7 +474,7 @@ fn cloud_state() -> MobileAppState {
             doc_count: 2,
             is_cloud: true,
         },
-        MobileLocale::En,
+        Locale::En,
     );
     ws.sync_status = WorkspaceSyncStatus::Synced;
     ws.docs_mut()
@@ -1019,10 +1020,8 @@ fn signed_in_unavailable_notifications_never_fall_back_to_empty_inbox_state() {
                 .map(|n| n.name.clone())
         }),
         Some(
-            MobileLocale::En
-                .strings()
-                .discussion
-                .notifications_unavailable
+            Key::MobileDiscussionNotificationsUnavailable
+                .t(Locale::En)
                 .to_owned()
         )
     );
@@ -1035,7 +1034,7 @@ fn signed_in_unavailable_notifications_never_fall_back_to_empty_inbox_state() {
         inbox.scope().is_some() && inbox.available() && inbox.loaded && inbox.entries.is_empty()
     }));
     assert_eq!(
-        MobileLocale::En.strings().discussion.notifications_empty,
+        Key::MobileDiscussionNotificationsEmpty.t(Locale::En),
         "No new notifications"
     );
     assert_eq!(
@@ -1045,10 +1044,8 @@ fn signed_in_unavailable_notifications_never_fall_back_to_empty_inbox_state() {
                 .map(|n| n.name.clone())
         }),
         Some(
-            MobileLocale::En
-                .strings()
-                .discussion
-                .notifications_empty
+            Key::MobileDiscussionNotificationsEmpty
+                .t(Locale::En)
                 .to_owned()
         )
     );

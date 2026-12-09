@@ -1,6 +1,7 @@
 //! Semantic accessibility actions on the nodes of the open modal bottom sheet.
 
 use affine_client::{BreadcrumbAction, ContextState, LocationChoice};
+use affine_i18n::Key;
 
 use crate::state::{DocAction, ExperimentalFlag, MobileAppState, MobileSheet, VIEW_MODE_SWITCH};
 
@@ -538,7 +539,7 @@ pub(super) fn perform_sheet_a11y_action(
                 else {
                     return false;
                 };
-                let fallback = state.locale().strings().device_fallback_name;
+                let fallback = Key::MobileShellDeviceFallbackName.t(state.locale());
                 state.cloud.trigger_device_sign_out_row(idx, fallback)
             }
             _ => false,

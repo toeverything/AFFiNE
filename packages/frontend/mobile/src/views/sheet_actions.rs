@@ -1,17 +1,16 @@
 //! Action-oriented mobile modal sheet bodies (`DocActions`, `ConfirmDeleteDoc`, and
 //! `ConfirmTrashDoc`).
 
+use affine_i18n::Key;
 use ui::{
     Context, Direction, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
     Styled, div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_kit::LogicalStyled;
 use ui_tokens::{IconDef, icons};
 
-use crate::{
-    state::{DocAction, DocMode, MobileAppState, MobileSheet, VIEW_MODE_SWITCH},
-    strings::MobileStrings,
-};
+use crate::state::{DocAction, DocMode, MobileAppState, MobileSheet, VIEW_MODE_SWITCH};
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe,
@@ -23,7 +22,7 @@ pub(super) fn render_doc_actions_content(
     accepts_input: bool,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::AnyElement {
@@ -56,7 +55,7 @@ pub(super) fn render_doc_actions_content(
             } else {
                 palette.text_subtle
             })
-            .child(label(strings));
+            .child(label.t(locale));
         if selected {
             pill = pill.bg(palette.bg_surface);
         }
@@ -123,7 +122,7 @@ pub(super) fn render_doc_actions_content(
         let mut row = action_row(
             id,
             icon,
-            action.label(strings),
+            action.label(locale),
             tone,
             palette,
             dir,
@@ -278,7 +277,7 @@ pub(super) fn render_confirm_delete_content(
     accepts_input: bool,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::AnyElement {
@@ -319,7 +318,7 @@ pub(super) fn render_confirm_delete_content(
             a11y_bounds.clone(),
             1.0,
         ))
-        .child(strings.cancel_label);
+        .child(Key::MobileShellCancelLabel.t(locale));
     if accepts_input {
         cancel_btn = cancel_btn.on_click(cx.listener(|this, _, _, cx| {
             let t = this.now_ms(cx);
@@ -344,9 +343,9 @@ pub(super) fn render_confirm_delete_content(
         .text_color(ui::white())
         .child(a11y_bounds_probe(confirm_probe_id, a11y_bounds.clone()))
         .child(if trash {
-            strings.confirm_trash_action
+            Key::MobileShellConfirmTrashAction.t(locale)
         } else {
-            strings.delete_permanently_label
+            Key::MobileShellDeletePermanentlyLabel.t(locale)
         });
     if accepts_input {
         confirm_btn = confirm_btn.on_click(cx.listener(move |this, _, _, cx| {
@@ -363,9 +362,9 @@ pub(super) fn render_confirm_delete_content(
         }));
     }
     let body = if trash {
-        strings.confirm_trash_body.replace("{title}", &doc_title)
+        affine_i18n::mobile_shell_confirm_trash_body(locale, &doc_title)
     } else {
-        strings.confirm_delete_body.to_string()
+        Key::MobileShellConfirmDeleteBody.t(locale).to_string()
     };
     let mut message = div()
         .w_full()

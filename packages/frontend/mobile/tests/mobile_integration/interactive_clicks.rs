@@ -13,10 +13,12 @@ use std::{
 };
 
 use affine_client::{ContextState, DirectKind, NavTarget, Origin};
+use affine_i18n::Key;
+use affine_mobile::locale_format;
 use affine_mobile::{
-    BackOutcome, InMemoryPlatformAccessibility, MobileA11yAction, MobileBackCoordinator,
-    MobileLocale, MobileRoute, MobileSheet, MobileShellView, NativeSelectionUi,
-    register_mobile_fonts, seed_showcase_state, validate_accessibility_tree,
+    BackOutcome, InMemoryPlatformAccessibility, Locale, MobileA11yAction, MobileBackCoordinator,
+    MobileRoute, MobileSheet, MobileShellView, NativeSelectionUi, register_mobile_fonts,
+    seed_showcase_state, validate_accessibility_tree,
 };
 use ui::{
     Application, Bounds, Edges, EntityInputHandler, HeadlessPlatform, KeyDownEvent, Keystroke,
@@ -33,7 +35,7 @@ struct TestApp {
 }
 
 impl TestApp {
-    fn launch(width: u32, height: u32, locale: MobileLocale) -> Self {
+    fn launch(width: u32, height: u32, locale: Locale) -> Self {
         Self::launch_with_state(
             width,
             height,
@@ -145,7 +147,7 @@ impl TestApp {
 
 #[test]
 fn headless_click_drives_tabs_doc_open_location_pick_and_back_navigation() {
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
 
     t.click_id("mobile.tab.explorer");
     let route = t
@@ -205,7 +207,7 @@ fn headless_click_drives_tabs_doc_open_location_pick_and_back_navigation() {
 
 #[test]
 fn workspace_switch_isolates_docs_backlinks_and_back_stack() {
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     t.click_id("mobile.home.workspace_btn");
     t.click_id("mobile.sheet.ws.ws-personal");
 
@@ -238,7 +240,7 @@ fn workspace_switch_isolates_docs_backlinks_and_back_stack() {
 
 #[test]
 fn explorer_drilldown_and_breadcrumb_folder_navigation_roundtrip() {
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     t.click_id("mobile.tab.explorer");
     t.click_id("mobile.explorer.folder.f-eng");
     t.click_id("mobile.explorer.folder.f-mobile");
@@ -275,7 +277,7 @@ fn explorer_drilldown_and_breadcrumb_folder_navigation_roundtrip() {
 
 #[test]
 fn doc_link_cur_location_pick_preserves_d0_and_return_to_trail_restores_without_push() {
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     t.app
         .update(|cx| {
             t.window_handle.update(cx, |v, _, cx| {
@@ -354,7 +356,7 @@ fn doc_link_cur_location_pick_preserves_d0_and_return_to_trail_restores_without_
 
 #[test]
 fn search_focus_ime_composition_and_commit_opens_matching_doc() {
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     t.click_id("mobile.home.quick_search");
     t.click_id("mobile.search.clear_btn");
     t.click_id("mobile.search.input");
@@ -382,7 +384,7 @@ fn search_focus_ime_composition_and_commit_opens_matching_doc() {
 
 #[test]
 fn published_a11y_tree_exposes_dialog_children_restores_focus_and_sheet_close_passes_clicks() {
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     t.click_id("mobile.home.doc.doc-arch");
     t.click_id("mobile.page.more_btn");
 
@@ -443,7 +445,7 @@ fn published_a11y_tree_exposes_dialog_children_restores_focus_and_sheet_close_pa
 
 #[test]
 fn compact_landscape_location_sheet_keeps_owner_locations_and_use_trail_reachable() {
-    let t = TestApp::launch(568, 320, MobileLocale::En);
+    let t = TestApp::launch(568, 320, Locale::En);
     t.app
         .update(|cx| {
             t.window_handle.update(cx, |v, _, cx| {
@@ -538,7 +540,7 @@ fn compact_landscape_location_sheet_keeps_owner_locations_and_use_trail_reachabl
 
 #[test]
 fn explorer_drilldown_back_pops_history_with_dynamic_parent_label() {
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     t.click_id("mobile.tab.explorer");
     t.click_id("mobile.explorer.folder.f-eng");
     t.click_id("mobile.explorer.folder.f-mobile");
@@ -611,7 +613,7 @@ fn explorer_drilldown_back_pops_history_with_dynamic_parent_label() {
 
 #[test]
 fn explorer_collections_and_tags_index_filter_exact_members() {
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     t.click_id("mobile.tab.explorer");
     t.click_id("mobile.explorer.tab.collections");
     t.click_id("mobile.explorer.collection.col-sync");
@@ -677,7 +679,7 @@ fn explorer_collections_and_tags_index_filter_exact_members() {
 
 #[test]
 fn search_single_channel_input_and_reversed_range_clamping() {
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     t.click_id("mobile.home.quick_search");
     t.click_id("mobile.search.clear_btn");
     t.click_id("mobile.search.input");
@@ -737,7 +739,7 @@ fn host_a11y_sink_receives_published_tree_with_contained_dialog_bounds_and_actio
     let handle_out = handle_cell.clone();
     let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {
         register_mobile_fonts(cx).expect("register mobile fonts");
-        let state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         let win = cx
             .open_window(
                 WindowOptions {
@@ -827,7 +829,7 @@ fn host_a11y_sink_receives_published_tree_with_contained_dialog_bounds_and_actio
 
 #[test]
 fn single_click_sheet_animation_completes_via_request_animation_frame_without_extra_input() {
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     t.click_id("mobile.home.doc.doc-arch");
 
     t.click_id_with_advance("mobile.page.more_btn", 0);
@@ -875,7 +877,7 @@ fn single_click_sheet_animation_completes_via_request_animation_frame_without_ex
 
 #[test]
 fn create_doc_from_home_explorer_root_and_folder_opens_with_expected_origin() {
-    let t = TestApp::launch(390, 844, MobileLocale::ZhHans);
+    let t = TestApp::launch(390, 844, Locale::ZhHans);
 
     // 1. Create doc from Home `+` button -> empty stored title, localized display_title,
     //    workspace-scoped id, Origin::Direct(AllDocs).
@@ -900,8 +902,8 @@ fn create_doc_from_home_explorer_root_and_folder_opens_with_expected_origin() {
                 (
                     id,
                     doc.title.clone(),
-                    doc.display_title(MobileLocale::ZhHans),
-                    doc.display_title(MobileLocale::En),
+                    doc.display_title(Locale::ZhHans),
+                    doc.display_title(Locale::En),
                     origin,
                 )
             })
@@ -1014,7 +1016,7 @@ fn create_doc_from_home_explorer_root_and_folder_opens_with_expected_origin() {
 
 #[test]
 fn search_no_results_omits_bordered_list_and_shows_empty_state() {
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     t.click_id("mobile.home.quick_search");
     t.app
         .update(|cx| {
@@ -1045,7 +1047,7 @@ fn search_no_results_omits_bordered_list_and_shows_empty_state() {
 
 #[test]
 fn journal_tab_opens_today_and_the_month_picker_creates_an_empty_day() {
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     let count = t.read(|v, _| v.state.active_workspace().docs().len());
     t.click_id("mobile.tab.journals");
     assert_eq!(
@@ -1096,7 +1098,7 @@ fn journal_tab_opens_today_and_the_month_picker_creates_an_empty_day() {
 fn trashed_doc_supports_restore_ready_backlinks_two_step_delete_and_history_purge() {
     // 1. Restore clears trashed flag, hides banner, keeps backlinks `Ready` workspace-wide,
     //    and rejects late/stale delete or restore calls on non-trashed or wrong-workspace docs.
-    let t1 = TestApp::launch(390, 844, MobileLocale::En);
+    let t1 = TestApp::launch(390, 844, Locale::En);
     t1.click_id("mobile.tab.explorer");
     t1.click_id("mobile.explorer.trash");
     t1.click_id("mobile.explorer.doc.14:ws-mobile-rustdoc-trash");
@@ -1140,7 +1142,7 @@ fn trashed_doc_supports_restore_ready_backlinks_two_step_delete_and_history_purg
 
     // 2. Delete permanently requires two-step confirmation; Cancel preserves doc; Confirm purges
     //    all history entries pointing to `doc-trash` (`Home -> doc-trash -> doc-arch -> doc-trash`).
-    let t2 = TestApp::launch(390, 844, MobileLocale::En);
+    let t2 = TestApp::launch(390, 844, Locale::En);
     t2.app
         .update(|cx| {
             t2.window_handle.update(cx, |v, _, cx| {
@@ -1235,7 +1237,7 @@ fn trashed_doc_supports_restore_ready_backlinks_two_step_delete_and_history_purg
 
 #[test]
 fn explorer_scrolls_30_docs_keeps_tabbar_fixed_and_opens_30th_doc() {
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     t.app
         .update(|cx| {
             t.window_handle.update(cx, |v, _, cx| {
@@ -1338,7 +1340,7 @@ fn explorer_scrolls_30_docs_keeps_tabbar_fixed_and_opens_30th_doc() {
 
 #[test]
 fn touch_swipe_scrolls_30_docs_without_accidental_click_and_back_restores_scroll() {
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     t.app
         .update(|cx| {
             t.window_handle.update(cx, |v, _, cx| {
@@ -1493,7 +1495,7 @@ fn touch_swipe_scrolls_30_docs_without_accidental_click_and_back_restores_scroll
 
 #[test]
 fn mouse_drag_off_list_and_hover_does_not_scroll_or_open_doc() {
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     t.app
         .update(|cx| {
             t.window_handle.update(cx, |v, _, cx| {
@@ -1576,7 +1578,7 @@ fn doc_actions_view_switch_default_mode_and_header_readonly_toggle_drive_the_edi
     use affine_mobile::state::DocMode;
     use playground::PlaygroundMode;
 
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     t.click_id("mobile.home.doc.doc-arch");
     let editor = |t: &TestApp| {
         t.read(|v, cx| {
@@ -1625,7 +1627,7 @@ fn doc_actions_view_switch_default_mode_and_header_readonly_toggle_drive_the_edi
 fn toc_sheet_refreshes_headings_after_an_edit_and_reveals_the_tapped_heading() {
     use blocksuite_playground_doc::schema::ParagraphType;
 
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     t.click_id("mobile.home.doc.doc-arch");
     add_headings(
         &t,
@@ -1765,7 +1767,7 @@ fn add_headings(
 
 /// The shell on `doc-journal` with a second untrashed journal of the same date.
 fn launch_on_journal_with_twin() -> TestApp {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     let ws = state.active_workspace_mut();
     let mut twin = ws.doc("doc-journal").expect("journal").clone();
     twin.id = "doc-journal-twin".into();
@@ -1788,7 +1790,7 @@ fn launch_on_journal_with_twin() -> TestApp {
 fn toc_sheet_virtualizes_rows_and_reveals_them_by_click_or_accessibility() {
     use blocksuite_playground_doc::schema::ParagraphType;
 
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     t.click_id("mobile.home.doc.doc-arch");
     add_headings(
         &t,
@@ -1905,9 +1907,9 @@ fn toc_sheet_virtualizes_rows_and_reveals_them_by_click_or_accessibility() {
 #[test]
 fn published_mode_switch_bounds_and_touch_targets_match_in_all_locales() {
     for (locale, labels) in [
-        (MobileLocale::En, ["Page", "Edgeless"]),
-        (MobileLocale::ZhHans, ["页面", "无界"]),
-        (MobileLocale::Ar, ["صفحة", "بدون حواف"]),
+        (Locale::En, ["Page", "Edgeless"]),
+        (Locale::ZhHans, ["页面", "无界"]),
+        (Locale::Ar, ["صفحة", "بدون حواف"]),
     ] {
         let t = TestApp::launch(390, 844, locale);
         t.click_id("mobile.home.doc.doc-arch");
@@ -1938,13 +1940,13 @@ fn published_mode_switch_bounds_and_touch_targets_match_in_all_locales() {
             .unwrap();
         assert_eq!([page.1.as_str(), edgeless.1.as_str()], labels);
         assert_eq!(page.0.y, edgeless.0.y);
-        let (left, right) = if locale == MobileLocale::Ar {
+        let (left, right) = if locale == Locale::Ar {
             (edgeless.0, page.0)
         } else {
             (page.0, edgeless.0)
         };
         assert!((left.x + left.width - right.x).abs() < 0.01);
-        let seam_edge = if locale == MobileLocale::Ar {
+        let seam_edge = if locale == Locale::Ar {
             edgeless.0.x + edgeless.0.width - 0.5
         } else {
             edgeless.0.x + 0.5
@@ -1978,7 +1980,7 @@ fn sheet_scroll(t: &TestApp, position: ui::Point<ui::Pixels>, dy: f32) {
 
 #[test]
 fn journal_conflict_list_clamps_after_shrinking_and_keeps_edit_bounds() {
-    for locale in [MobileLocale::En, MobileLocale::ZhHans, MobileLocale::Ar] {
+    for locale in [Locale::En, Locale::ZhHans, Locale::Ar] {
         let mut state = seed_showcase_state(locale, ThemeMode::Light, "2026-11-25");
         let ws = state.active_workspace_mut();
         let journal = ws.doc("doc-journal").unwrap().clone();
@@ -2005,7 +2007,7 @@ fn journal_conflict_list_clamps_after_shrinking_and_keeps_edit_bounds() {
                         "{locale:?}"
                     );
                     assert!(published.width >= 44.0 && published.height >= 44.0);
-                    if locale == MobileLocale::Ar {
+                    if locale == Locale::Ar {
                         assert!(published.x < 45.0);
                     } else {
                         assert!(published.x > 300.0);
@@ -2059,7 +2061,7 @@ fn journal_conflict_list_clamps_after_shrinking_and_keeps_edit_bounds() {
 
 #[test]
 fn compact_landscape_delete_confirmation_scrolls_the_full_button_into_view() {
-    for locale in [MobileLocale::En, MobileLocale::ZhHans, MobileLocale::Ar] {
+    for locale in [Locale::En, Locale::ZhHans, Locale::Ar] {
         let t = TestApp::launch(640, 204, locale);
         t.app
             .update(|cx| {
@@ -2200,7 +2202,7 @@ fn journals_tab_publishes_conflict_row_and_opens_a_same_day_journal() {
 fn editor_gates_follow_the_readonly_toggle_and_the_edgeless_editing_flag() {
     use playground::PlaygroundMode;
 
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     t.click_id("mobile.home.doc.doc-arch");
     // `(page, database, edgeless)` read-only gates of the embedded editor.
     let gates = |t: &TestApp| {
@@ -2259,7 +2261,7 @@ fn editor_gates_follow_the_readonly_toggle_and_the_edgeless_editing_flag() {
 
 #[test]
 fn view_info_sheet_toggles_doc_tags_and_lists_times_and_link_counts() {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     let ws = state.active_workspace_mut();
     ws.doc_created_ms
         .insert("doc-arch".into(), 1_763_712_000_000);
@@ -2308,7 +2310,7 @@ fn view_info_sheet_toggles_doc_tags_and_lists_times_and_link_counts() {
 
 #[test]
 fn journal_strip_returns_to_today_and_opens_a_dated_journal_in_place_or_creates_an_empty_day() {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     let ws = state.active_workspace_mut();
     let mut monday = ws.doc("doc-journal").expect("journal").clone();
     monday.id = "doc-journal-monday".into();
@@ -2457,7 +2459,7 @@ fn shell_has_focus(t: &TestApp) -> bool {
 
 #[test]
 fn page_editor_sits_above_the_tab_bar_or_places_its_toolbar_on_the_keyboard() {
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     t.click_id("mobile.home.doc.doc-arch");
     set_bottom_insets(&t, 34.0, 0.0);
     click_editor_body(&t);
@@ -2518,7 +2520,7 @@ fn overlay_sheets_over_a_page_take_the_editor_focus() {
         (MobileSheet::ConfirmTrashDoc, true),
         (MobileSheet::WorkspaceSelector, true),
     ] {
-        let t = TestApp::launch(390, 844, MobileLocale::En);
+        let t = TestApp::launch(390, 844, Locale::En);
         t.click_id("mobile.home.doc.doc-arch");
         click_editor_body(&t);
         assert!(
@@ -2541,7 +2543,7 @@ fn overlay_sheets_over_a_page_take_the_editor_focus() {
 
 #[test]
 fn tabbar_hides_while_the_software_keyboard_is_up() {
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     // `(tab, keyboard, TabBar shows)`
     for (tab, keyboard, shows) in [
         ("mobile.tab.home", 0.0, true),
@@ -2600,7 +2602,7 @@ fn shows_tabbar(t: &TestApp) -> bool {
 fn tabbar_stays_hidden_while_the_keyboard_toolbar_or_its_panel_holds_the_bottom_edge() {
     let bottom = |t: &TestApp, id: &str| element_bounds(t, id).map(|(_, y, _, h)| (y + h).round());
     let wants_keyboard = |t: &TestApp| with_page_editor(t, |pv, _, _| pv.wants_software_keyboard());
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     t.click_id("mobile.home.doc.doc-arch");
     set_bottom_insets(&t, 34.0, 0.0);
     assert!(shows_tabbar(&t));
@@ -2676,7 +2678,7 @@ fn tabbar_follows_the_keyboard_toolbar_in_the_same_frame_without_a_keyboard() {
         (drawn, published)
     };
     // A tap in the text shows the toolbar and hides the tab bar before any keyboard comes up.
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     t.click_id("mobile.home.doc.doc-arch");
     set_bottom_insets(&t, 34.0, 0.0);
     click_editor_body(&t);
@@ -2725,7 +2727,7 @@ fn tabbar_follows_the_keyboard_toolbar_in_the_same_frame_without_a_keyboard() {
         ("edgeless", &edgeless, true),
     ];
     for (step, action, published) in steps {
-        let t = TestApp::launch(390, 844, MobileLocale::En);
+        let t = TestApp::launch(390, 844, Locale::En);
         t.click_id("mobile.home.doc.doc-arch");
         set_bottom_insets(&t, 34.0, 0.0);
         click_editor_body(&t);
@@ -2759,7 +2761,7 @@ fn native_selection_ui_takes_the_caret_from_the_gpu_editor() {
             false,
         ),
     ] {
-        let t = TestApp::launch(390, 844, MobileLocale::En);
+        let t = TestApp::launch(390, 844, Locale::En);
         t.app
             .update(|cx| {
                 t.window_handle
@@ -2779,7 +2781,7 @@ fn native_selection_ui_takes_the_caret_from_the_gpu_editor() {
 #[test]
 fn long_field_text_scrolls_to_keep_the_caret_inside_the_field() {
     const QUERY: &str = "mobile shell breadcrumb architecture sync design note";
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     let key = |keystroke: &'static str| {
         t.headless_win
             .dispatch_input(PlatformInput::KeyDown(KeyDownEvent {
@@ -2845,7 +2847,7 @@ fn search_ime_rects_and_touch_offsets_follow_shaped_glyphs() {
     const QUERY: &str = "mobile shell breadcrumb architecture sync design note";
     assert_eq!(QUERY.len(), 53);
 
-    for locale in [MobileLocale::En, MobileLocale::Ar] {
+    for locale in [Locale::En, Locale::Ar] {
         let t = TestApp::launch(390, 844, locale);
         t.click_id("mobile.home.quick_search");
         t.click_id("mobile.search.clear_btn");
@@ -3035,7 +3037,7 @@ fn search_ime_rects_and_touch_offsets_follow_shaped_glyphs() {
 
 #[test]
 fn search_ime_underlines_are_visible_for_ltr_rtl_and_mixed_text() {
-    for locale in [MobileLocale::En, MobileLocale::Ar] {
+    for locale in [Locale::En, Locale::Ar] {
         let t = TestApp::launch(390, 844, locale);
         let field_id = "mobile.search.input";
         t.click_id("mobile.home.quick_search");
@@ -3114,7 +3116,7 @@ fn search_ime_underlines_are_visible_for_ltr_rtl_and_mixed_text() {
 
 #[test]
 fn field_pointer_clicks_stop_at_extended_grapheme_boundaries() {
-    for locale in [MobileLocale::En, MobileLocale::Ar] {
+    for locale in [Locale::En, Locale::Ar] {
         let t = TestApp::launch(390, 844, locale);
         t.click_id("mobile.home.quick_search");
         let field_id = "mobile.search.input";
@@ -3185,7 +3187,7 @@ fn field_pointer_clicks_stop_at_extended_grapheme_boundaries() {
 
 #[test]
 fn home_recent_favorite_and_section_controls_do_not_open_the_card() {
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     let favorite = "mobile.home.star.doc-arch";
     let before = t.read(|view, _| view.state.doc_by_id("doc-arch").unwrap().is_favorite);
     t.click_id(favorite);
@@ -3215,7 +3217,7 @@ fn sheet_header_drag_dismisses_or_returns_after_an_interruption() {
     use ui::TouchPhase::{Cancelled, Ended, Moved, Started};
 
     for interruption in [None, Some(Cancelled), Some(Started)] {
-        let t = TestApp::launch(390, 844, MobileLocale::En);
+        let t = TestApp::launch(390, 844, Locale::En);
         t.click_id("mobile.home.workspace_btn");
         let (x, y, w, h) = element_bounds(&t, "mobile.sheet.grabber").unwrap();
         let panel_y = element_bounds(&t, "mobile.sheet.panel").unwrap().1;
@@ -3289,7 +3291,7 @@ fn recent_accessibility_action(t: &TestApp, id: &str, action: MobileA11yAction) 
 
 #[test]
 fn recent_a11y_card_steps_open_all_five_documents_and_toggle_the_middle_star() {
-    for locale in [MobileLocale::En, MobileLocale::Ar] {
+    for locale in [Locale::En, Locale::Ar] {
         let mut state = seed_showcase_state(locale, ThemeMode::Light, "2026-11-25");
         let template = state.active_workspace().docs()[0].clone();
         let docs = state.active_workspace_mut().docs_mut();
@@ -3351,7 +3353,7 @@ fn recent_a11y_card_steps_open_all_five_documents_and_toggle_the_middle_star() {
 
 #[test]
 fn recent_a11y_exposes_clipped_card_and_star_above_the_landscape_safe_area() {
-    for locale in [MobileLocale::En, MobileLocale::Ar] {
+    for locale in [Locale::En, Locale::Ar] {
         let t = TestApp::launch(568, 320, locale);
         set_bottom_insets(&t, 20.0, 0.0);
         t.app
@@ -3390,7 +3392,7 @@ fn recent_a11y_exposes_clipped_card_and_star_above_the_landscape_safe_area() {
 fn edits_skip_backlink_lookups_until_doc_info_opens() {
     use blocksuite_playground_doc::schema::ParagraphType;
 
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     t.click_id("mobile.home.doc.doc-arch");
     let before = t.read(|view, _| view.state.work_stats());
     add_headings(
@@ -3428,7 +3430,7 @@ fn read_only_doc_role_closes_editor_and_semantic_write_actions() {
     use affine_mobile::state::DocRole;
 
     for role in [DocRole::Unknown, DocRole::Reader] {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         state.active_workspace_mut().set_doc_role("doc-arch", role);
         state.settings.enable_mobile_edgeless_editing = true;
         state.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
@@ -3475,7 +3477,7 @@ fn read_only_doc_role_closes_editor_and_semantic_write_actions() {
 
 #[test]
 fn empty_search_lists_recent_visits_in_order_and_opens_the_chosen_document() {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     for id in ["doc-arch", "doc-sync", "doc-arch"] {
         state.open_doc(id, Origin::Direct(DirectKind::Home));
     }
@@ -3501,21 +3503,16 @@ fn empty_search_lists_recent_visits_in_order_and_opens_the_chosen_document() {
 
 #[test]
 fn home_workspace_menu_preserves_local_switch_sync_and_cloud_setup_entries() {
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     t.click_id("mobile.home.workspace_btn");
     t.read(|view, _| {
         let nodes = &view.published_a11y_tree().nodes;
         let active = &nodes["mobile.sheet.ws.ws-mobile-rust"];
         assert!(active.state.selected);
-        assert!(
-            active.name.contains(
-                &view
-                    .state
-                    .locale()
-                    .strings()
-                    .sync_status_label(view.state.active_workspace().sync_status)
-            )
-        );
+        assert!(active.name.contains(&locale_format::sync_status_label(
+            Locale::En,
+            view.state.active_workspace().sync_status,
+        )));
         assert!(nodes.contains_key("mobile.sheet.ws.ws-personal"));
         assert!(nodes.contains_key("mobile.sheet.ws.enable_cloud_btn"));
         assert!(!nodes.contains_key("mobile.sheet.ws.members_btn"));
@@ -3531,7 +3528,7 @@ fn home_workspace_menu_preserves_local_switch_sync_and_cloud_setup_entries() {
 
 #[test]
 fn explorer_card_swipe_opens_actions_and_duplicate_keeps_document_content() {
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     t.click_id("mobile.tab.explorer");
     let row = "mobile.explorer.doc.14:ws-mobile-rustdoc-arch";
     let (x, y, width, height) = element_bounds(&t, row).unwrap();
@@ -3578,7 +3575,7 @@ fn explorer_card_swipe_opens_actions_and_duplicate_keeps_document_content() {
 
 #[test]
 fn compact_journal_month_scrolls_to_late_dates_for_accessibility() {
-    let t = TestApp::launch(568, 320, MobileLocale::En);
+    let t = TestApp::launch(568, 320, Locale::En);
     t.click_id("mobile.tab.journals");
     t.click_id("mobile.page.journal_strip.calendar_btn");
     let month = "mobile.page.journal_strip.month";
@@ -3681,7 +3678,7 @@ fn saved_collection_rules_and_allow_list_share_the_same_members_and_count() {
             .filters,
         [filter]
     );
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     t.app.update(|cx| {
         t.window_handle
             .update(cx, |view, _, cx| {
@@ -3734,7 +3731,7 @@ fn saved_collection_rules_and_allow_list_share_the_same_members_and_count() {
 
 #[test]
 fn tall_landscape_card_has_clipped_semantic_bounds_and_a_swipe_action() {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     state
         .active_workspace_mut()
         .docs_mut()
@@ -3818,7 +3815,7 @@ fn bridged_write_actions_reject_read_only_and_unknown_roles() {
         .set_doc_journal_date(&active, "2026-11-25", 140)
         .unwrap();
     assert!(session.trash_document(&trashed, 150).unwrap());
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     t.app.update(|cx| {
         t.window_handle
             .update(cx, |view, _, _| {
@@ -3874,7 +3871,7 @@ fn doc_info_backlink_window_matches_touch_and_accessibility_at_scale() {
     const DIALOG: &str = "app.sheet.dialog";
 
     for count in [0, 2, 1_002] {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         let source = state.doc_by_id("doc-sync").unwrap().clone();
         let workspace = state.active_workspace_mut();
         if count == 0 {
@@ -4033,7 +4030,7 @@ async fn page_body_semantics_focus_the_flushed_text_after_cold_reopen() {
         .load_workspace_session("user", 70, HostKind::Native, "local", server, 100)
         .await
         .unwrap();
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     mount_test_bridge(&t, MobileWorkspaceBridge::new(session));
     t.click_id("mobile.tab.new_page");
     let doc = t.read(|view, _| view.state.page_doc_id().unwrap().to_owned());
@@ -4068,7 +4065,7 @@ async fn page_body_semantics_focus_the_flushed_text_after_cold_reopen() {
         .open_or_hydrate_document(&mut session, &doc, 410)
         .await
         .unwrap();
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     mount_test_bridge(&t, MobileWorkspaceBridge::new(session));
     t.click_id(&format!("mobile.home.doc.{doc}"));
     tap_first_semantic_body(&t);
@@ -4097,7 +4094,7 @@ async fn copied_explorer_document_opens_and_accepts_edits_after_sqlite_reopen() 
         .load_workspace_session("user", 81, HostKind::Native, "local", server, 100)
         .await
         .unwrap();
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     mount_test_bridge(&t, MobileWorkspaceBridge::new(session));
 
     t.click_id("mobile.tab.new_page");
@@ -4156,7 +4153,7 @@ async fn copied_explorer_document_opens_and_accepts_edits_after_sqlite_reopen() 
         .await
         .unwrap();
     assert!(!session.is_doc_loaded(&copy));
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     mount_test_bridge(&t, MobileWorkspaceBridge::new(session));
     t.click_id("mobile.tab.explorer");
     t.click_id(&row);
@@ -4272,8 +4269,8 @@ fn journals_week_strip_touch_swipe_switches_weeks_in_ltr_and_rtl() {
     use affine_mobile::MobileTab;
 
     for (locale, swipe_right_date, swipe_left_date) in [
-        (MobileLocale::En, "2026-11-18", "2026-12-02"),
-        (MobileLocale::Ar, "2026-12-02", "2026-11-18"),
+        (Locale::En, "2026-11-18", "2026-12-02"),
+        (Locale::Ar, "2026-12-02", "2026-11-18"),
     ] {
         let mut state = seed_showcase_state(locale, ThemeMode::Light, "2026-11-25");
         state.switch_tab(MobileTab::Journals, 0.0);
@@ -4334,7 +4331,7 @@ fn journals_week_strip_touch_swipe_switches_weeks_in_ltr_and_rtl() {
     }
 
     // Stored CRDT/doc journal title remains canonical ISO while UI copy localizes by date.
-    let state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     let today_doc = state
         .active_workspace()
         .docs()
@@ -4345,9 +4342,7 @@ fn journals_week_strip_touch_swipe_switches_weeks_in_ltr_and_rtl() {
         Some("Journal 2026-11-25")
     );
     assert_eq!(
-        MobileLocale::En
-            .strings()
-            .journal_day_title(MobileLocale::En, "2026-12-05"),
+        locale_format::journal_day_title(Locale::En, "2026-12-05"),
         "Dec 5, 2026"
     );
 }
@@ -4356,7 +4351,7 @@ fn journals_week_strip_touch_swipe_switches_weeks_in_ltr_and_rtl() {
 #[test]
 fn journals_week_strip_pointer_drag_switches_week_without_selecting_day() {
     use affine_mobile::MobileTab;
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     state.switch_tab(MobileTab::Journals, 0.0);
     // Tablet width gives wide day cells (~138 px) so a 90 px drag ends inside the starting cell.
     let t = TestApp::launch_with_state(1024, 768, state);
@@ -4424,7 +4419,7 @@ fn journals_week_strip_pointer_drag_switches_week_without_selecting_day() {
 
 #[test]
 fn explorer_collection_and_tag_favorite_buttons_toggle_without_navigating_and_sync_a11y() {
-    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let t = TestApp::launch(390, 844, Locale::En);
     let render_frame = || {
         t.app
             .update(|cx| {
@@ -4509,7 +4504,7 @@ fn explorer_collection_and_tag_favorite_buttons_toggle_without_navigating_and_sy
     );
     assert!(star_bounds.width >= 36.0 && star_bounds.height >= 36.0);
     assert!(!star_selected);
-    assert_eq!(star_name, MobileLocale::En.strings().add_to_favorites);
+    assert_eq!(star_name, Key::MobileShellAddToFavorites.t(Locale::En));
     assert!(
         prefix_ink >= 35,
         "expected 24px ViewLayersIcon pixels on collection row; ink={prefix_ink}"
@@ -4547,7 +4542,7 @@ fn explorer_collection_and_tag_favorite_buttons_toggle_without_navigating_and_sy
     assert!(star_selected_after);
     assert_eq!(
         star_name_after,
-        MobileLocale::En.strings().remove_from_favorites
+        Key::MobileShellRemoveFromFavorites.t(Locale::En)
     );
     assert!(
         star_blue_after >= 40,
@@ -4668,7 +4663,7 @@ fn explorer_collection_and_tag_favorite_buttons_toggle_without_navigating_and_sy
 
 #[test]
 fn explorer_scoped_star_activation_ignores_stale_node_from_other_workspace() {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-09");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-09");
     let ws_b = &mut state.workspace_store[1];
     assert_eq!(ws_b.scope.workspace_id, "ws-personal");
     ws_b.tags.push(("rust".into(), "Rust".into()));

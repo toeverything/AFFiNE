@@ -5,6 +5,7 @@ use affine_client::{
     AccountAccess, DEFAULT_CLOUD_SERVER_ID, DirectKind, Origin, Scope, SwitchCommit,
     WorkspaceSyncStatus,
 };
+use affine_i18n::Key;
 use affine_store::{AccountScope, LOCAL_USER_ID};
 
 const LOCAL_PEER_DIR: &str = "local";
@@ -13,14 +14,14 @@ use super::{
     MobileAppState, MobileRoute, MobileSheet, PageSession, WorkspaceData, WorkspaceSummary,
     cloud::{PendingAuthMutation, workspace_account_scope},
 };
-use crate::strings::MobileLocale;
+use ui_i18n::Locale;
 
-fn fallback_local_workspace(locale: MobileLocale) -> WorkspaceData {
+fn fallback_local_workspace(locale: Locale) -> WorkspaceData {
     WorkspaceData::empty(
         Scope::new(LOCAL_USER_ID, "", "ws-local-fallback"),
         WorkspaceSummary {
             id: "ws-local-fallback".into(),
-            name: locale.strings().local_workspaces_heading.into(),
+            name: Key::MobileShellLocalWorkspacesHeading.t(locale).into(),
             doc_count: 0,
             is_cloud: false,
         },
@@ -29,14 +30,14 @@ fn fallback_local_workspace(locale: MobileLocale) -> WorkspaceData {
 }
 
 /// A decoupled offline local copy of the cloud workspace `ws` under the local ID `local_id`.
-fn local_copy_of(ws: &WorkspaceData, local_id: String, locale: MobileLocale) -> WorkspaceData {
+fn local_copy_of(ws: &WorkspaceData, local_id: String, locale: Locale) -> WorkspaceData {
     let mut copy = ws.clone();
     copy.summary.id = local_id.clone();
     copy.summary.is_cloud = false;
     copy.summary.name = format!(
         "{} ({})",
         ws.summary.name,
-        locale.strings().local_copy_suffix
+        Key::MobileShellLocalCopySuffix.t(locale)
     );
     copy.scope = Scope::new(LOCAL_USER_ID, "", &local_id);
     copy.sync_status = WorkspaceSyncStatus::Offline;
@@ -577,11 +578,11 @@ mod tests {
     use affine_store::{AccountScope, CanonicalOrigin};
     use ui_tokens::ThemeMode;
 
-    use crate::{MobileLocale, MobileSheet, WorkspaceData, WorkspaceSummary, seed_showcase_state};
+    use crate::{Locale, MobileSheet, WorkspaceData, WorkspaceSummary, seed_showcase_state};
 
     #[test]
     fn enable_cloud_commit_in_background_keeps_switched_workspace_active() {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
         let source_id = state.active_workspace_id().to_string();
         let other = WorkspaceData::empty(
             affine_client::Scope::new("local", "", "ws-local-other"),
@@ -591,7 +592,7 @@ mod tests {
                 doc_count: 1,
                 is_cloud: false,
             },
-            MobileLocale::En,
+            Locale::En,
         );
         state.workspace_store.push(other);
         let other_idx = state.workspace_store.len() - 1;

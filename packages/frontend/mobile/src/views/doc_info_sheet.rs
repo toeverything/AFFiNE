@@ -1,18 +1,20 @@
 //! Document dates, tags, breadcrumb, and backlinks.
 
 use affine_client::{BacklinkCompleteness, BreadcrumbAction, BreadcrumbCrumb, ContextState};
+use affine_i18n::Key;
 use ui::prelude::FluentBuilder;
 use ui::{
     Context, Direction, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
     Styled, div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_kit::{LogicalStyled, VirtualList, VirtualWindow};
 use ui_tokens::{IconDef, icons};
 
+use crate::locale_format;
 use crate::{
     a11y::a11y_bounds_probe_clipped,
     state::{DocMode, MobileAppState, MobileDocRecord, stored_doc_time},
-    strings::MobileStrings,
 };
 
 use super::{
@@ -69,7 +71,7 @@ pub(crate) type InfoRow = (&'static str, IconDef, &'static str, String);
 
 /// Time rows of the document info of `doc_id`, in display order.
 pub(crate) fn doc_info_times(state: &MobileAppState, doc_id: &str) -> Vec<InfoRow> {
-    let strings = state.locale().strings();
+    let locale = state.locale();
     let mut times = Vec::new();
     // Early workspaces stored Unix seconds in these millisecond fields.
     let created = state.active_workspace().doc_created_ms.get(doc_id).copied();
@@ -77,7 +79,7 @@ pub(crate) fn doc_info_times(state: &MobileAppState, doc_id: &str) -> Vec<InfoRo
         times.push((
             "mobile.sheet.doc_info.created",
             icons::DATE_TIME,
-            strings.doc_info_created,
+            Key::MobileShellDocInfoCreated.t(locale),
             format_local_ms(created, state.utc_offset_minutes),
         ));
     }
@@ -88,7 +90,7 @@ pub(crate) fn doc_info_times(state: &MobileAppState, doc_id: &str) -> Vec<InfoRo
         times.push((
             "mobile.sheet.doc_info.updated",
             icons::DATE_TIME,
-            strings.doc_info_updated,
+            Key::MobileShellDocInfoUpdated.t(locale),
             format_local_ms(updated, state.utc_offset_minutes),
         ));
     }
@@ -244,7 +246,7 @@ pub(super) fn render_doc_info_content(
     accepts_input: bool,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::AnyElement {
@@ -264,7 +266,11 @@ pub(super) fn render_doc_info_content(
     let mut content = div().w_full().flex().flex_col().gap(px(GAP));
     let mut top = 0.0;
     if let Some(info) = info {
-        content = content.child(heading(strings.current_trail_heading, palette, dir));
+        content = content.child(heading(
+            Key::MobileShellCurrentTrailHeading.t(locale),
+            palette,
+            dir,
+        ));
         top += HEADING_H + GAP + BORDER;
         let mut crumbs = group_box(palette);
         for (index, crumb) in info.breadcrumb.crumbs.iter().enumerate() {
@@ -295,7 +301,11 @@ pub(super) fn render_doc_info_content(
         if !info.breadcrumb.crumbs.iter().any(|crumb| crumb.is_switcher) {
             let mut row = info_row(
                 "mobile.sheet.doc_info.location_trail".to_string(),
-                (icons::FOLDER, strings.location_trail_title, String::new()),
+                (
+                    icons::FOLDER,
+                    Key::MobileShellLocationTrailTitle.t(locale),
+                    String::new(),
+                ),
                 false,
                 palette,
                 dir,
@@ -353,7 +363,7 @@ pub(super) fn render_doc_info_content(
         &mut top,
         palette,
         dir,
-        strings,
+        locale,
         a11y_bounds,
         cx,
     );
@@ -373,7 +383,7 @@ pub(super) fn render_doc_info_content(
         top += BORDER;
         let mut header = links_header(
             DOC_INFO_BACKLINKS_ID,
-            (icons::LINKED_PAGE, strings.backlinks_label),
+            (icons::LINKED_PAGE, Key::MobileShellBacklinksLabel.t(locale)),
             count,
             Some(!info.backlinks_collapsed),
             visible(top),
@@ -442,7 +452,7 @@ pub(super) fn render_doc_info_content(
         });
         top += window.trailing_spacer;
         if info.backlinks.completeness != BacklinkCompleteness::Ready {
-            let label = strings.backlinks_pill_label(state.locale(), count, false);
+            let label = locale_format::backlinks_pill_label(state.locale(), count, false);
             backlinks = backlinks.child(
                 div()
                     .w_full()
@@ -471,7 +481,7 @@ pub(super) fn render_doc_info_content(
         top += BORDER;
         let mut header = links_header(
             OUTGOING_LINKS_ID,
-            (icons::LINK, strings.outgoing_links),
+            (icons::LINK, Key::MobileShellOutgoingLinks.t(locale)),
             targets.len(),
             Some(!collapsed),
             visible(top),
@@ -548,9 +558,7 @@ pub(crate) fn doc_info_crumb_label(state: &MobileAppState, crumb: &BreadcrumbCru
         } = &info.breadcrumb.context
     {
         let locale = state.locale();
-        return locale
-            .strings()
-            .owner_multi_location_label(locale, owner_doc_title, *count);
+        return affine_i18n::mobile_doc_info_owner_multi_location(locale, &owner_doc_title, count);
     }
     crumb.label.clone()
 }
@@ -565,11 +573,11 @@ mod tests {
     use ui_tokens::ThemeMode;
 
     use super::{DocMode, doc_info_times, icons, reference_icon};
-    use crate::{MobileLocale, showcase::seed_showcase_state};
+    use crate::{Locale, showcase::seed_showcase_state};
 
     #[test]
     fn doc_info_dates_and_document_references_select_the_official_icons() {
-        let state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         let today = &state.today_date;
         assert!(
             doc_info_times(&state, "doc-arch")
@@ -595,7 +603,7 @@ mod tests {
 
     #[test]
     fn doc_info_times_read_unix_seconds_and_milliseconds_as_the_same_dates() {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         // (stored created time, stored updated time, shown created, shown updated)
         for (created, updated, shown_created, shown_updated) in [
             (
@@ -630,7 +638,7 @@ mod tests {
 
     #[test]
     fn doc_info_times_apply_positive_and_negative_utc_offsets_across_day_boundaries() {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         // 2025-11-21 02:30 UTC and 2025-11-24 21:45 UTC
         let created_utc = 1_763_692_200_000;
         let updated_utc = 1_764_020_700_000;

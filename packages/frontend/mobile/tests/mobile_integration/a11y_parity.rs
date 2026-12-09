@@ -19,10 +19,11 @@ use std::{
 use affine_client::{
     AccessibilityRole, AccessibilityTree, DirectKind, NavTarget, Origin, PlatformAccessibility,
 };
+use affine_i18n::Key;
 use affine_mobile::{
-    MobileA11yAction, MobileAppState, MobileBackCoordinator, MobileLocale, MobileRoute,
-    MobileSheet, MobileShellView, MobileTab, perform_a11y_action, register_mobile_fonts,
-    seed_showcase_state, validate_accessibility_tree,
+    Locale, MobileA11yAction, MobileAppState, MobileBackCoordinator, MobileRoute, MobileSheet,
+    MobileShellView, MobileTab, perform_a11y_action, register_mobile_fonts, seed_showcase_state,
+    validate_accessibility_tree,
 };
 use ui::{
     Application, Bounds, Edges, HeadlessPlatform, WindowBounds, WindowHandle, WindowInsets,
@@ -183,10 +184,10 @@ impl ParityApp {
 #[test]
 fn landscape_notch_a11y_bounds_match_rendered_snapshot_in_ltr_and_rtl() {
     let cases = [
-        ("left-notch-ltr", MobileLocale::En, 44.0_f32, 0.0_f32),
-        ("left-notch-rtl", MobileLocale::Ar, 44.0_f32, 0.0_f32),
-        ("right-notch-ltr", MobileLocale::En, 0.0_f32, 44.0_f32),
-        ("right-notch-rtl", MobileLocale::Ar, 0.0_f32, 44.0_f32),
+        ("left-notch-ltr", Locale::En, 44.0_f32, 0.0_f32),
+        ("left-notch-rtl", Locale::Ar, 44.0_f32, 0.0_f32),
+        ("right-notch-ltr", Locale::En, 0.0_f32, 44.0_f32),
+        ("right-notch-rtl", Locale::Ar, 0.0_f32, 44.0_f32),
     ];
 
     for (label, locale, safe_left, safe_right) in cases {
@@ -213,7 +214,7 @@ fn landscape_notch_a11y_bounds_match_rendered_snapshot_in_ltr_and_rtl() {
                     let tree = v.published_a11y_tree();
                     let home_x = tree.nodes["mobile.tab.home"].bounds.x;
                     let new_page_x = tree.nodes["mobile.tab.new_page"].bounds.x;
-                    if locale.direction().is_rtl() {
+                    if locale.is_rtl() {
                         assert!(
                             home_x > new_page_x,
                             "{label}: RTL home tab must sit right of New Page"
@@ -294,12 +295,12 @@ fn all_published_interactive_a11y_nodes_activate_and_modal_blocks_background() {
     let factories: Vec<(&'static str, StateFactory)> = vec![
         (
             "home",
-            Box::new(|| seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25")),
+            Box::new(|| seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25")),
         ),
         (
             "ws-sheet",
             Box::new(|| {
-                let mut s = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+                let mut s = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
                 s.open_sheet(MobileSheet::WorkspaceSelector, 0.0);
                 s.settle_animations(500.0);
                 s
@@ -308,7 +309,7 @@ fn all_published_interactive_a11y_nodes_activate_and_modal_blocks_background() {
         (
             "explorer-folder",
             Box::new(|| {
-                let mut s = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+                let mut s = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
                 s.switch_tab(MobileTab::Explorer, 0.0);
                 s.navigate_target(
                     NavTarget::Folder("f-eng".into()),
@@ -324,7 +325,7 @@ fn all_published_interactive_a11y_nodes_activate_and_modal_blocks_background() {
         (
             "page-multi",
             Box::new(|| {
-                let mut s = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+                let mut s = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
                 s.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
                 s
             }),
@@ -332,7 +333,7 @@ fn all_published_interactive_a11y_nodes_activate_and_modal_blocks_background() {
         (
             "loc-sheet",
             Box::new(|| {
-                let mut s = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+                let mut s = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
                 s.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
                 let arch_seq = s.active_workspace().history.current().unwrap().seq;
                 s.open_doc(
@@ -350,7 +351,7 @@ fn all_published_interactive_a11y_nodes_activate_and_modal_blocks_background() {
         (
             "backlinks-sheet",
             Box::new(|| {
-                let mut s = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+                let mut s = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
                 s.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
                 s.open_sheet(MobileSheet::DocInfo, 0.0);
                 s.settle_animations(500.0);
@@ -360,7 +361,7 @@ fn all_published_interactive_a11y_nodes_activate_and_modal_blocks_background() {
         (
             "settings",
             Box::new(|| {
-                let mut s = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+                let mut s = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
                 s.open_settings();
                 s
             }),
@@ -368,7 +369,7 @@ fn all_published_interactive_a11y_nodes_activate_and_modal_blocks_background() {
         (
             "explorer-root",
             Box::new(|| {
-                let mut s = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+                let mut s = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
                 s.switch_tab(MobileTab::Explorer, 0.0);
                 s
             }),
@@ -376,7 +377,7 @@ fn all_published_interactive_a11y_nodes_activate_and_modal_blocks_background() {
         (
             "journals",
             Box::new(|| {
-                let mut s = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+                let mut s = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
                 s.switch_tab(MobileTab::Journals, 0.0);
                 s
             }),
@@ -384,7 +385,7 @@ fn all_published_interactive_a11y_nodes_activate_and_modal_blocks_background() {
         (
             "page-trash",
             Box::new(|| {
-                let mut s = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+                let mut s = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
                 s.open_doc("doc-trash", Origin::Direct(DirectKind::AllDocs));
                 s
             }),
@@ -392,7 +393,7 @@ fn all_published_interactive_a11y_nodes_activate_and_modal_blocks_background() {
         (
             "confirm-delete-sheet",
             Box::new(|| {
-                let mut s = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+                let mut s = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
                 s.open_doc("doc-trash", Origin::Direct(DirectKind::AllDocs));
                 s.request_delete_doc_scoped(
                     "ws-mobile-rust",
@@ -483,7 +484,7 @@ fn a11y_actions_match_real_clicks_for_explorer_back_breadcrumb_and_backlink() {
     // 1. Explorer drill-down back button parity.
     {
         let make_state = || {
-            let mut init = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+            let mut init = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
             init.switch_tab(MobileTab::Explorer, 0.0);
             init.navigate_target(
                 NavTarget::Folder("f-eng".into()),
@@ -537,7 +538,7 @@ fn a11y_actions_match_real_clicks_for_explorer_back_breadcrumb_and_backlink() {
     // 2. Breadcrumb ancestor folder slot parity.
     {
         let make_state = || {
-            let mut init = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+            let mut init = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
             init.open_doc(
                 "doc-sync",
                 Origin::Placement {
@@ -591,7 +592,7 @@ fn a11y_actions_match_real_clicks_for_explorer_back_breadcrumb_and_backlink() {
     // 3. Backlinks sheet row parity.
     {
         let make_state = || {
-            let mut init = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+            let mut init = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
             init.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
             init.open_sheet(MobileSheet::DocInfo, 0.0);
             init.settle_animations(500.0);
@@ -631,7 +632,7 @@ fn a11y_actions_match_real_clicks_for_explorer_back_breadcrumb_and_backlink() {
 fn explorer_a11y_drilldown_and_origins_match_clicks_across_folder_collection_tag() {
     // 1. Full All Docs -> Engineering -> Mobile Rust -> doc-arch drilldown via a11y only.
     let make_root = || {
-        let mut s = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut s = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         s.switch_tab(MobileTab::Explorer, 0.0);
         s
     };
@@ -789,7 +790,7 @@ fn explorer_a11y_drilldown_and_origins_match_clicks_across_folder_collection_tag
 
 #[test]
 fn cross_sheet_stale_a11y_action_is_rejected() {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     state.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
     state.open_sheet(MobileSheet::DocInfo, 0.0);
     state.settle_animations(500.0);
@@ -809,7 +810,7 @@ fn cross_sheet_stale_a11y_action_is_rejected() {
 
 #[test]
 fn narrow_doc_info_close_restores_focus_to_more_button() {
-    let mut init = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let mut init = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     init.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
     let s1 = init.active_workspace().history.current().unwrap().seq;
     init.open_doc(
@@ -940,7 +941,7 @@ fn a11y_sink_publishes_once_per_frame_with_measured_bounds_including_rotation() 
 
     let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {
         register_mobile_fonts(cx).expect("register mobile fonts");
-        let state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         let win = cx
             .open_window(
                 WindowOptions {
@@ -1041,7 +1042,7 @@ fn a11y_sink_publishes_once_per_frame_with_measured_bounds_including_rotation() 
 
 #[test]
 fn stale_explorer_doc_action_from_previous_workspace_is_rejected() {
-    let mut init = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let mut init = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     init.switch_tab(MobileTab::Explorer, 0.0);
     init.navigate_target(
         NavTarget::Folder("f-eng".into()),
@@ -1143,7 +1144,7 @@ fn dotted_workspace_and_doc_ids_do_not_collide_in_scoped_actions() {
         Some(("team", "eu.notes"))
     );
 
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     state.workspace_store[0].summary.id = "team.eu".into();
     state.workspace_store[0].scope.workspace_id = "team.eu".into();
     state
@@ -1273,7 +1274,7 @@ fn dotted_workspace_and_doc_ids_do_not_collide_in_scoped_actions() {
 fn screen_reader_scroll_actions_reach_34th_doc_and_30th_collection_and_tag() {
     // 1. 34 docs across both 390x844 and 320x568 viewports reachable via ScrollForward + Activate.
     for (w, h) in [(390u32, 844u32), (320u32, 568u32)] {
-        let mut init = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut init = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         for i in 1..=34 {
             init.active_workspace_mut()
                 .docs_mut()
@@ -1413,7 +1414,7 @@ fn screen_reader_scroll_actions_reach_34th_doc_and_30th_collection_and_tag() {
     }
 
     // 2. 30 collections and 30 tags scroll to bottom and activate 30th item.
-    let mut init = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let mut init = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     init.active_workspace_mut().collections.clear();
     init.active_workspace_mut().tags.clear();
     for i in 1..=30 {
@@ -1560,7 +1561,7 @@ fn screen_reader_scroll_actions_reach_34th_doc_and_30th_collection_and_tag() {
 
 #[test]
 fn empty_title_uses_localized_untitled_in_main_landmark_and_backlinks_sheet() {
-    let mut init = seed_showcase_state(MobileLocale::ZhHans, ThemeMode::Light, "2026-11-25");
+    let mut init = seed_showcase_state(Locale::ZhHans, ThemeMode::Light, "2026-11-25");
     let new_doc_id = init.create_doc(None, 100.0);
     assert!(init.doc_by_id(&new_doc_id).unwrap().title.is_empty());
 
@@ -1641,9 +1642,8 @@ fn empty_title_uses_localized_untitled_in_main_landmark_and_backlinks_sheet() {
 #[test]
 fn confirm_trash_and_delete_sheets_expose_target_doc_title_and_localized_body() {
     for (vp_w, vp_h) in [(390u32, 844u32), (568u32, 320u32)] {
-        for locale in MobileLocale::ALL {
+        for locale in [Locale::En, Locale::ZhHans, Locale::Ar] {
             let tag = format!("{vp_w}x{vp_h}/{locale:?}");
-            let strings = locale.strings();
             let mut init = seed_showcase_state(locale, ThemeMode::Light, "2026-11-25");
             let ws = init.active_workspace_mut();
             let mut twin = ws.doc("doc-journal").expect("doc-journal exists").clone();
@@ -1680,9 +1680,8 @@ fn confirm_trash_and_delete_sheets_expose_target_doc_title_and_localized_body() 
             app.platform.run_until_parked();
             app.headless_win.request_frame();
 
-            let expected_trash_body = strings
-                .confirm_trash_body
-                .replace("{title}", "Journal twin");
+            let expected_trash_body =
+                affine_i18n::mobile_shell_confirm_trash_body(locale, &"Journal twin");
             let trash_body_id = format!("app.sheet.trash_body.{scoped}");
             let trash_cancel_id = format!("app.sheet.trash_cancel.{scoped}");
             let trash_confirm_id = format!("app.sheet.trash_confirm.{scoped}");
@@ -1697,7 +1696,7 @@ fn confirm_trash_and_delete_sheets_expose_target_doc_title_and_localized_body() 
                         );
                         let dialog = &tree.nodes["app.sheet.dialog"];
                         assert_eq!(dialog.role, AccessibilityRole::Dialog);
-                        assert_eq!(dialog.name, strings.confirm_trash_title);
+                        assert_eq!(dialog.name, Key::MobileShellConfirmTrashTitle.t(locale));
                         assert_eq!(dialog.value.as_deref(), Some(expected_trash_body.as_str()));
                         assert!(
                             dialog
@@ -1804,11 +1803,11 @@ fn confirm_trash_and_delete_sheets_expose_target_doc_title_and_localized_body() 
                         );
                         let dialog = &tree.nodes["app.sheet.dialog"];
                         assert_eq!(dialog.role, AccessibilityRole::Dialog);
-                        assert_eq!(dialog.name, strings.confirm_delete_title);
+                        assert_eq!(dialog.name, Key::MobileShellConfirmDeleteTitle.t(locale));
                         let dialog_val = dialog.value.as_deref().unwrap_or_default();
                         assert!(
                             dialog_val.contains("Journal twin")
-                                && dialog_val.contains(strings.confirm_delete_body),
+                                && dialog_val.contains(Key::MobileShellConfirmDeleteBody.t(locale)),
                             "{tag}: ConfirmDeleteDoc dialog value `{dialog_val}` must include title and body"
                         );
 
@@ -1824,7 +1823,7 @@ fn confirm_trash_and_delete_sheets_expose_target_doc_title_and_localized_body() 
                             .get(&delete_body_id)
                             .expect("delete body static a11y node");
                         assert_eq!(body_node.role, AccessibilityRole::Document);
-                        assert_eq!(body_node.name, strings.confirm_delete_body);
+                        assert_eq!(body_node.name, Key::MobileShellConfirmDeleteBody.t(locale));
 
                         let cancel_node = tree
                             .nodes

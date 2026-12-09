@@ -13,7 +13,7 @@ use std::{
 
 use affine_client::{DirectKind, HostKind, NavTarget, Origin, WorkspaceSession};
 use affine_mobile::{
-    MobileAppState, MobileDocRecord, MobileLocale, MobileSheet, MobileTab, MobileWorkspaceBridge,
+    Locale, MobileAppState, MobileDocRecord, MobileSheet, MobileTab, MobileWorkspaceBridge,
     seed_showcase_state,
 };
 use affine_store::workspace_db::FolderRow;
@@ -98,7 +98,7 @@ fn summary(samples: &[(f64, u64)]) -> Value {
 
 /// Showcase state with `n` extra documents, all linked from one root folder.
 fn scale_state(n: usize) -> MobileAppState {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     let ws = state.active_workspace_mut();
     ws.folder_rows.push(FolderRow {
         id: SCALE_FOLDER.into(),
@@ -225,7 +225,7 @@ fn bridge_case(n: usize) -> Result<Value> {
         1_000,
     )?;
     let mut bridge = MobileWorkspaceBridge::new(session);
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     bridge.sync_into_state(&mut state, 1_000);
     for i in 0..n {
         bridge.create_and_open_document(
@@ -266,9 +266,9 @@ fn bridge_case(n: usize) -> Result<Value> {
 /// and right-to-left states into `out_dir`.
 fn render_scale_pngs(out_dir: &std::path::Path) -> Result<()> {
     for (tag, locale, theme) in [
-        ("light", MobileLocale::En, ThemeMode::Light),
-        ("dark", MobileLocale::En, ThemeMode::Dark),
-        ("rtl", MobileLocale::Ar, ThemeMode::Light),
+        ("light", Locale::En, ThemeMode::Light),
+        ("dark", Locale::En, ThemeMode::Dark),
+        ("rtl", Locale::Ar, ThemeMode::Light),
     ] {
         let mut state = scale_state(1_000);
         state.settings.locale = locale;

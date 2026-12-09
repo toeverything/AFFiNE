@@ -1,0 +1,236 @@
+//! Locale formats that the text catalog cannot hold: dates of the journals, the layout
+//! direction, labels that join catalog texts, and the ordered text keys of fixed lists.
+//! A locale without its own date format uses the `en` format.
+
+use affine_client::{WorkspaceSyncStatus, remote::NotificationKind};
+use affine_i18n::Key;
+use ui::Direction;
+use ui_i18n::Locale;
+
+/// Short weekday names from Monday to Sunday.
+pub const WEEKDAY_SHORT: [Key; 7] = [
+    Key::MobileShellWeekdayShortMon,
+    Key::MobileShellWeekdayShortTue,
+    Key::MobileShellWeekdayShortWed,
+    Key::MobileShellWeekdayShortThu,
+    Key::MobileShellWeekdayShortFri,
+    Key::MobileShellWeekdayShortSat,
+    Key::MobileShellWeekdayShortSun,
+];
+
+/// Titles of the settings groups, in `SettingsGroupId` order.
+pub const SETTINGS_GROUPS: [Key; 11] = [
+    Key::MobileShellSettingsGroupsAccount,
+    Key::MobileShellSettingsGroupsWorkspace,
+    Key::MobileShellSettingsGroupsAppearance,
+    Key::MobileShellSettingsGroupsLanguage,
+    Key::MobileShellSettingsGroupsEditor,
+    Key::MobileShellSettingsGroupsSyncOffline,
+    Key::MobileShellSettingsGroupsStorage,
+    Key::MobileShellSettingsGroupsNotifications,
+    Key::MobileShellSettingsGroupsExperimental,
+    Key::MobileShellSettingsGroupsAbout,
+    Key::MobileShellSettingsGroupsFontStyle,
+];
+
+/// Inline direction of the shell layout for `locale`.
+pub const fn direction(locale: Locale) -> Direction {
+    if locale.is_rtl() {
+        Direction::Rtl
+    } else {
+        Direction::Ltr
+    }
+}
+
+/// Year and month of the ISO date `date`, as `Intl.DateTimeFormat` writes them with
+/// `{ year: 'numeric', month: 'short' }` (`i18nTime` with `accuracy: 'month'`).
+pub fn journal_month_title(locale: Locale, date: &str) -> String {
+    let Some((year, month, _)) = parse_iso_date_parts(date, false) else {
+        return date.to_owned();
+    };
+    let index = month - 1;
+    match locale {
+        Locale::ZhHans => format!("{year}年{month}月"),
+        Locale::Ar => format!("{} {}", AR_MONTHS[index], eastern_arabic_digits(year)),
+        _ => format!("{} {year}", EN_MONTHS[index]),
+    }
+}
+
+/// Calendar day of the ISO date `date`, matching `i18nTime` with `{ absolute: { accuracy: 'day' } }`.
+pub fn journal_day_title(locale: Locale, date: &str) -> String {
+    let Some((year, month, Some(day))) = parse_iso_date_parts(date, true) else {
+        return date.to_owned();
+    };
+    let index = month - 1;
+    match locale {
+        Locale::ZhHans => format!("{year}年{month}月{day}日"),
+        Locale::Ar => format!(
+            "{} {} {}",
+            eastern_arabic_digits(&day.to_string()),
+            AR_MONTHS[index],
+            eastern_arabic_digits(year),
+        ),
+        _ => format!("{} {day}, {year}", EN_MONTHS[index]),
+    }
+}
+
+/// Label of a workspace sync status, with the count of local updates still to push.
+pub fn sync_status_label(locale: Locale, status: WorkspaceSyncStatus) -> String {
+    let (key, pending) = match status {
+        WorkspaceSyncStatus::Synced => (Key::MobileShellSyncSynced, 0),
+        WorkspaceSyncStatus::Syncing { pending_updates } => {
+            (Key::MobileShellSyncSyncing, pending_updates)
+        }
+        WorkspaceSyncStatus::Connecting => (Key::MobileShellSyncConnecting, 0),
+        WorkspaceSyncStatus::ReconnectScheduled {
+            pending_updates, ..
+        } => (Key::MobileShellSyncOffline, pending_updates),
+        WorkspaceSyncStatus::Offline => (Key::MobileShellSyncOffline, 0),
+        WorkspaceSyncStatus::AuthRequired | WorkspaceSyncStatus::PermissionRevoked => {
+            (Key::MobileShellSyncAuthRequired, 0)
+        }
+    };
+    let label = key.t(locale);
+    if pending > 0 {
+        format!("{label} ({pending})")
+    } else {
+        label.to_string()
+    }
+}
+
+/// Label of the quick-create row of `Search` (`Create doc "<query>"`).
+pub fn create_doc_query_label(locale: Locale, query: &str) -> String {
+    format!(
+        "{} \"{query}\"",
+        Key::MobileAuthSearchCreateDocPrefix.t(locale)
+    )
+}
+
+/// Label of the backlinks pill: the count, or the count found so far while indexing.
+pub fn backlinks_pill_label(locale: Locale, count: usize, is_ready: bool) -> String {
+    match (is_ready, count) {
+        (true, 0) => Key::MobileShellBacklinksReadyZero.t(locale).to_string(),
+        (true, _) => affine_i18n::mobile_doc_info_backlinks_count(locale, &count),
+        (false, _) => affine_i18n::mobile_doc_info_backlinks_indexing(locale, &count),
+    }
+}
+
+/// Label of the button that shows the `count` hidden properties of `Doc Info`, or hides them
+/// again once shown.
+pub fn property_toggle_label(locale: Locale, count: usize, shown: bool) -> String {
+    let count = count as u64;
+    if shown {
+        affine_i18n::mobile_doc_info_hide_properties(locale, count)
+    } else {
+        affine_i18n::mobile_doc_info_more_properties(locale, count)
+    }
+}
+
+/// The title of a notification row.
+pub fn notification_kind_title(locale: Locale, kind: &NotificationKind) -> &'static str {
+    let key = match kind {
+        NotificationKind::Comment => Key::MobileDiscussionKindComment,
+        NotificationKind::CommentMention | NotificationKind::Mention => {
+            Key::MobileDiscussionKindMention
+        }
+        NotificationKind::Invitation => Key::MobileDiscussionKindInvitation,
+        NotificationKind::InvitationAccepted => Key::MobileDiscussionKindInvitationAccepted,
+        NotificationKind::InvitationBlocked => Key::MobileDiscussionKindInvitationBlocked,
+        NotificationKind::InvitationRejected => Key::MobileDiscussionKindInvitationRejected,
+        NotificationKind::InvitationReviewApproved => Key::MobileDiscussionKindReviewApproved,
+        NotificationKind::InvitationReviewDeclined => Key::MobileDiscussionKindReviewDeclined,
+        NotificationKind::InvitationReviewRequest => Key::MobileDiscussionKindReviewRequest,
+        NotificationKind::Other(_) => Key::MobileDiscussionKindOther,
+    };
+    key.t(locale)
+}
+
+const EN_MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+const AR_MONTHS: [&str; 12] = [
+    "يناير",
+    "فبراير",
+    "مارس",
+    "أبريل",
+    "مايو",
+    "يونيو",
+    "يوليو",
+    "أغسطس",
+    "سبتمبر",
+    "أكتوبر",
+    "نوفمبر",
+    "ديسمبر",
+];
+
+fn parse_iso_date_parts(date: &str, require_day: bool) -> Option<(&str, usize, Option<u32>)> {
+    let mut parts = date.split('-');
+    let year = parts.next().filter(|y| y.parse::<u32>().is_ok())?;
+    let month = parts
+        .next()
+        .and_then(|m| m.parse::<usize>().ok())
+        .filter(|m| (1..=12).contains(m))?;
+    if !require_day {
+        return Some((year, month, None));
+    }
+    let day = parts
+        .next()
+        .and_then(|d| d.parse::<u32>().ok())
+        .filter(|d| (1..=31).contains(d))?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((year, month, Some(day)))
+}
+
+fn eastern_arabic_digits(input: &str) -> String {
+    input
+        .chars()
+        .map(|ch| {
+            ch.to_digit(10)
+                .and_then(|d| char::from_u32(0x0660 + d))
+                .unwrap_or(ch)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use ui_i18n::Locale;
+
+    use super::{journal_day_title, journal_month_title};
+
+    #[test]
+    fn journal_month_title_follows_the_locale_month_format() {
+        for (locale, date, title) in [
+            (Locale::En, "2026-12-08", "Dec 2026"),
+            (Locale::Fa, "2024-02-29", "Feb 2024"),
+            (Locale::ZhHans, "2026-12-08", "2026年12月"),
+            (Locale::Ar, "2026-01-31", "يناير ٢٠٢٦"),
+            (Locale::En, "not-a-date", "not-a-date"),
+            (Locale::En, "2026-13-01", "2026-13-01"),
+        ] {
+            assert_eq!(
+                journal_month_title(locale, date),
+                title,
+                "{locale:?} {date}"
+            );
+        }
+    }
+
+    #[test]
+    fn journal_day_title_follows_the_locale_day_format() {
+        for (locale, date, title) in [
+            (Locale::En, "2026-11-27", "Nov 27, 2026"),
+            (Locale::En, "2026-12-05", "Dec 5, 2026"),
+            (Locale::Fa, "2024-02-29", "Feb 29, 2024"),
+            (Locale::ZhHans, "2026-11-27", "2026年11月27日"),
+            (Locale::Ar, "2026-11-27", "٢٧ نوفمبر ٢٠٢٦"),
+            (Locale::En, "2026-13-01", "2026-13-01"),
+            (Locale::En, "2026-11-32", "2026-11-32"),
+        ] {
+            assert_eq!(journal_day_title(locale, date), title, "{locale:?} {date}");
+        }
+    }
+}

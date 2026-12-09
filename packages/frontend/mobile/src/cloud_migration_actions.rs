@@ -8,6 +8,7 @@ use affine_client::{
     AccountAccess, AuthEffect, EnableCloud, EnableCloudPhase, Scope, SignInStep, SignOutChoice,
     SwitchCommit, auth::SignOutProgress,
 };
+use affine_i18n::Key;
 use affine_store::{AccountScope, CanonicalOrigin};
 
 use crate::{
@@ -538,7 +539,7 @@ impl MobileShellView {
     ) {
         let locale = self.state.locale();
         let next_idx = self.state.workspace_store.len() + 1;
-        let name = format!("{} {next_idx}", locale.strings().storage_cloud);
+        let name = format!("{} {next_idx}", Key::MobileShellStorageCloud.t(locale));
         let scope = scope.clone();
         let now_ms = self.now_ms(cx);
         let Some(shared) = self.cloud_host.clone() else {
@@ -595,7 +596,7 @@ async fn run_enable_cloud_steps(
     local_ws_id: &str,
     held_store: Option<&CopyStore>,
     active_scope: Option<&AccountScope>,
-    locale: crate::strings::MobileLocale,
+    locale: crate::Locale,
     now_ms: i64,
     run_prepare: bool,
     view: &ui::WeakEntity<MobileShellView>,

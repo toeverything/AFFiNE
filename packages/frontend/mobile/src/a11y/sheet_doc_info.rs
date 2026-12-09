@@ -9,7 +9,9 @@ use affine_client::{
     AccessibilityBounds, AccessibilityNode, AccessibilityRole, AccessibilityState,
     BacklinkCompleteness, domain::PropertyKind,
 };
+use affine_i18n::Key;
 
+use crate::locale_format;
 use crate::{
     state::MobileAppState,
     views::{
@@ -164,7 +166,7 @@ pub(super) fn insert_scroll_rows(
 
 /// Rows of `Doc Info`, as `render_doc_info_content` lays them out.
 pub(super) fn doc_info_rows(state: &MobileAppState, viewport_h: f32) -> ScrollRows {
-    let strings = state.locale().strings();
+    let locale = state.locale();
     let doc_id = state.page_doc_id().unwrap_or_default();
     let writable = state.can_write_doc(state.active_workspace_id(), doc_id);
     let info = state.page_session.doc_info.as_ref();
@@ -182,7 +184,7 @@ pub(super) fn doc_info_rows(state: &MobileAppState, viewport_h: f32) -> ScrollRo
         if !info.breadcrumb.crumbs.iter().any(|crumb| crumb.is_switcher) {
             rows.button(
                 "mobile.sheet.doc_info.location_trail".to_string(),
-                strings.location_trail_title.to_string(),
+                Key::MobileShellLocationTrailTitle.t(locale).to_string(),
                 false,
                 false,
             );
@@ -212,16 +214,16 @@ pub(super) fn doc_info_rows(state: &MobileAppState, viewport_h: f32) -> ScrollRo
     }
     for (property, value) in &properties {
         let id = format!("{DOC_INFO_PROPERTY_PREFIX}{}", property.id);
-        let name = property_name(property, strings);
+        let name = property_name(property, locale);
         if property.kind == PropertyKind::Checkbox {
             rows.switch(id, name, *value == "true", !writable);
         } else {
-            rows.region(id, format!("{name}: {}", property_value(value, strings)));
+            rows.region(id, format!("{name}: {}", property_value(value, locale)));
         }
     }
     if hidden > 0 {
         let shown = info.is_some_and(|info| info.properties_expanded);
-        let label = strings.property_toggle_label(state.locale(), hidden, shown);
+        let label = locale_format::property_toggle_label(state.locale(), hidden, shown);
         rows.button(DOC_INFO_PROPERTIES_TOGGLE.to_string(), label, false, false);
     }
     if tags.is_empty() && properties.is_empty() && hidden == 0 {
@@ -243,7 +245,7 @@ pub(super) fn doc_info_rows(state: &MobileAppState, viewport_h: f32) -> ScrollRo
         rows.skip(BORDER);
         rows.links_header(
             DOC_INFO_BACKLINKS_ID,
-            strings.backlinks_label,
+            Key::MobileShellBacklinksLabel.t(locale),
             backlinks.len(),
             !info.backlinks_collapsed,
         );
@@ -277,7 +279,7 @@ pub(super) fn doc_info_rows(state: &MobileAppState, viewport_h: f32) -> ScrollRo
         rows.skip(BORDER);
         rows.links_header(
             OUTGOING_LINKS_ID,
-            strings.outgoing_links,
+            Key::MobileShellOutgoingLinks.t(locale),
             targets.len(),
             expanded,
         );
@@ -328,7 +330,7 @@ mod tests {
 
     use super::{ROW_H, ScrollRows, doc_info_rows, journal_activity_rows};
     use crate::{
-        MobileLocale,
+        Locale,
         a11y::build_accessibility_tree,
         showcase::seed_showcase_state,
         state::{JournalActivity, MobileAppState, MobileSheet, SheetScrollExtent},
@@ -360,7 +362,7 @@ mod tests {
     /// `doc-arch` with `backlinks` backlinks and outgoing links to `outgoing` new documents,
     /// in an open `Doc Info` with a measured viewport.
     fn doc_info_state(backlinks: usize, outgoing: usize) -> MobileAppState {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         let template = state.doc_by_id("doc-sync").unwrap().clone();
         let edge = template.outgoing_edges[0].clone();
         let workspace = state.active_workspace_mut();
@@ -463,7 +465,7 @@ mod tests {
 
     #[test]
     fn outgoing_links_drop_repeats_in_link_order_and_clip_a_long_list_to_the_viewport() {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         let edge = state.doc_by_id("doc-sync").unwrap().outgoing_edges[0].clone();
         let workspace = state.active_workspace_mut();
         workspace.doc_mut("doc-trash").unwrap().trashed = true;
@@ -534,7 +536,7 @@ mod tests {
             (&["doc-arch", "doc-sync"], &[], &[]),
         ];
         for (trashed, created, updated) in cases {
-            let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+            let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
             let workspace = state.active_workspace_mut();
             for id in trashed {
                 workspace.doc_mut(id).unwrap().trashed = true;

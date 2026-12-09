@@ -16,8 +16,8 @@ use affine_client::{
     },
 };
 use affine_mobile::{
-    MAX_PICKED_MEDIA_BYTES, MobileLocale, MobileShellView, MobileWorkspaceBridge,
-    register_mobile_fonts, seed_showcase_state,
+    Locale, MAX_PICKED_MEDIA_BYTES, MobileShellView, MobileWorkspaceBridge, register_mobile_fonts,
+    seed_showcase_state,
     state::{LocalWorkspaceCopySource, MobileDocBlock, StoredWorkspace},
 };
 use affine_store::{
@@ -279,7 +279,7 @@ fn native_picker_bounds_replay_shared_previews_migration_and_cold_sqlite() {
         runtime.handle().clone(),
     );
     let mut bridge = MobileWorkspaceBridge::new(session);
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01");
     let (doc, _) = bridge
         .create_and_open_document(&mut state, "Media", Some("media"), 20)
         .unwrap();

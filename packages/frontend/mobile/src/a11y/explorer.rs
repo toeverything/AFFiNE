@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use affine_client::{
     AccessibilityBounds, AccessibilityNode, AccessibilityRole, AccessibilityState, NavTarget,
 };
+use affine_i18n::Key;
 use affine_store::workspace_db::{FavoriteKind, FavoriteRef};
 
 use crate::{
@@ -46,7 +47,7 @@ pub(super) fn insert_explorer_a11y_nodes(
     let content_w = (viewport_width - safe.left - safe.right).max(44.0);
     let safe_top = safe.top;
     let effective_h = (viewport_height - safe.top - safe.bottom).max(160.0);
-    let strings = state.locale().strings();
+    let locale = state.locale();
     let scroll_y = state.explorer_scroll_y.max(0.0);
     let model = explorer_model(state);
     let (avail_h, max_scroll) = model.scroll_metrics(effective_h);
@@ -122,7 +123,7 @@ pub(super) fn insert_explorer_a11y_nodes(
             AccessibilityNode {
                 id: new_doc_id.clone(),
                 role: AccessibilityRole::Button,
-                name: strings.new_doc_label.to_string(),
+                name: Key::MobileShellNewDocLabel.t(locale).to_string(),
                 value: None,
                 state: AccessibilityState::default(),
                 focused: false,
@@ -180,7 +181,7 @@ pub(super) fn insert_explorer_a11y_nodes(
         );
         publish(
             "mobile.explorer.trash",
-            strings.trash,
+            Key::MobileShellTrash.t(locale),
             Some(model.trash_count),
             g.org_top,
             g.row_h,
@@ -249,7 +250,7 @@ pub(super) fn insert_explorer_a11y_nodes(
             {
                 add(
                     format!("mobile.explorer.card_menu.{}", row.id),
-                    strings.doc_actions_title.to_string(),
+                    Key::MobileShellDocActionsTitle.t(locale).to_string(),
                     AccessibilityBounds {
                         x: if is_rtl { x } else { x + width - 44.0 },
                         y: menu_y,
@@ -311,9 +312,9 @@ pub(super) fn insert_explorer_a11y_nodes(
                         id: star_id.clone(),
                         role: AccessibilityRole::Button,
                         name: if is_favorite {
-                            strings.remove_from_favorites
+                            Key::MobileShellRemoveFromFavorites.t(locale)
                         } else {
-                            strings.add_to_favorites
+                            Key::MobileShellAddToFavorites.t(locale)
                         }
                         .to_string(),
                         value: None,
@@ -346,7 +347,7 @@ pub(super) fn insert_explorer_a11y_nodes(
         AccessibilityNode {
             id: viewport_id.clone(),
             role: AccessibilityRole::Region,
-            name: strings.tab_explorer.to_string(),
+            name: Key::MobileShellTabExplorer.t(locale).to_string(),
             value: (max_scroll > 0.5).then(|| format!("{clamped_scroll:.0}/{max_scroll:.0}")),
             state: AccessibilityState::default(),
             focused: false,

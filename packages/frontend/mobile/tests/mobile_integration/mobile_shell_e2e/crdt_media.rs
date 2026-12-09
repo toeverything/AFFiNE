@@ -1,6 +1,6 @@
 //! CRDT fidelity and media ingestion integration tests for the mobile shell.
 
-use affine_mobile::{MobileLocale, MobileShellView, register_mobile_fonts, seed_showcase_state};
+use affine_mobile::{Locale, MobileShellView, register_mobile_fonts, seed_showcase_state};
 use ui_tokens::ThemeMode;
 
 #[test]
@@ -22,7 +22,7 @@ fn nested_blocks_rich_text_survive_doc_switch_and_reopen_via_crdt_source_of_trut
 
     let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {
         register_mobile_fonts(cx).expect("register mobile fonts");
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
         state.open_doc(
             "doc-arch",
             affine_client::Origin::Direct(affine_client::DirectKind::Home),
@@ -240,7 +240,7 @@ fn ingest_media_into_workspace_session_created_doc_resolves_dynamic_note_parent(
     )
     .unwrap();
     let mut bridge = MobileWorkspaceBridge::new(session);
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     // `WorkspaceSession::create_document` creates `"note-1"` (NOT `"note-root"`).
     let (created_doc, _) = bridge
         .create_and_open_document(&mut state, "Dynamic Note Doc", None, 2_000)

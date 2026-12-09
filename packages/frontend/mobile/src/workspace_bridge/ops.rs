@@ -191,7 +191,7 @@ impl MobileWorkspaceBridge {
             return Ok(trashed_id);
         }
         let locale = state.locale();
-        let title = locale.strings().journal_title(locale, date);
+        let title = affine_i18n::mobile_journal_title(locale, &date);
         let (summary, pending) = self.create_and_open_document(state, &title, None, now_ms)?;
         let doc_id = summary.id.as_str().to_string();
         self.session.enqueue_pending_persist_updates(pending);

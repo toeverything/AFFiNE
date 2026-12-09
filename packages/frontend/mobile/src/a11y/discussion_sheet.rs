@@ -5,13 +5,13 @@ use affine_client::{
     AccessibilityRole,
     remote::{CommentDraftTarget, comment_text},
 };
+use affine_i18n::Key;
+use ui_i18n::Locale;
 
-use crate::{
-    state::{
-        CommentComposer, CommentFilter, CommentRef, MobileAppState, MobileSheet,
-        NotificationEmptyStatus,
-    },
-    strings::MobileStrings,
+use crate::locale_format;
+use crate::state::{
+    CommentComposer, CommentFilter, CommentRef, MobileAppState, MobileSheet,
+    NotificationEmptyStatus,
 };
 
 type Row = (String, String, bool, f32);
@@ -22,11 +22,10 @@ fn row(id: impl Into<String>, name: impl Into<String>, selected: bool) -> Row {
 
 pub(super) fn append_discussion_sheet_a11y_nodes(
     state: &MobileAppState,
-    strings: &MobileStrings,
+    locale: Locale,
     intro_nodes: &mut Vec<(String, AccessibilityRole, String, f32)>,
     cols: &mut Vec<Vec<Row>>,
 ) -> Vec<String> {
-    let d = strings.discussion;
     let mut rows = Vec::new();
     let mut disabled = Vec::new();
     match state.active_sheet {
@@ -36,12 +35,12 @@ pub(super) fn append_discussion_sheet_a11y_nodes(
             let writable = state.comment_field_shown();
             rows.push(row(
                 format!("{ROOT}.filter.open"),
-                d.filter_open,
+                Key::MobileDiscussionFilterOpen.t(locale),
                 panel.filter == CommentFilter::Open,
             ));
             rows.push(row(
                 format!("{ROOT}.filter.resolved"),
-                d.filter_resolved,
+                Key::MobileDiscussionFilterResolved.t(locale),
                 panel.filter == CommentFilter::Resolved,
             ));
             for (idx, thread) in panel.visible_threads().enumerate() {
@@ -50,7 +49,9 @@ pub(super) fn append_discussion_sheet_a11y_nodes(
                     .entry
                     .author
                     .as_ref()
-                    .map_or(strings.collab.unknown_editor, |a| a.name.as_str());
+                    .map_or(Key::MobileCollabUnknownEditor.t(locale), |a| {
+                        a.name.as_str()
+                    });
                 rows.push(row(
                     id.clone(),
                     format!("{author}: {}", comment_text(&thread.entry.content)),
@@ -61,49 +62,87 @@ pub(super) fn append_discussion_sheet_a11y_nodes(
                     let rid = format!("{id}.reply.{ridx}");
                     let entry = (reply.entry.id.as_str(), Some(thread.entry.id.as_str()));
                     if writable && panel.editable(entry) {
-                        rows.push(row(format!("{rid}.edit"), d.edit, false));
+                        rows.push(row(
+                            format!("{rid}.edit"),
+                            Key::MobileDiscussionEdit.t(locale),
+                            false,
+                        ));
                     }
                     if writable && panel.owns(entry) {
-                        rows.push(row(format!("{rid}.delete"), d.delete, false));
+                        rows.push(row(
+                            format!("{rid}.delete"),
+                            Key::MobileDiscussionDelete.t(locale),
+                            false,
+                        ));
                     }
                     let reply_ref: CommentRef =
                         (reply.entry.id.clone(), Some(thread.entry.id.clone()));
                     if panel.confirm_delete.as_ref() == Some(&reply_ref) {
-                        push_confirm(&mut rows, d.delete_reply_confirm, strings);
+                        push_confirm(
+                            &mut rows,
+                            Key::MobileDiscussionDeleteReplyConfirm.t(locale),
+                            locale,
+                        );
                     }
                 }
                 if !writable {
                     continue;
                 }
                 if !thread.resolved {
-                    rows.push(row(format!("{id}.reply"), d.reply, false));
+                    rows.push(row(
+                        format!("{id}.reply"),
+                        Key::MobileDiscussionReply.t(locale),
+                        false,
+                    ));
                 }
-                let resolve = if thread.resolved { d.reopen } else { d.resolve };
+                let resolve = if thread.resolved {
+                    Key::MobileDiscussionReopen.t(locale)
+                } else {
+                    Key::MobileDiscussionResolve.t(locale)
+                };
                 rows.push(row(format!("{id}.resolve"), resolve, false));
                 if panel.editable((root.0.as_str(), None)) {
-                    rows.push(row(format!("{id}.edit"), d.edit, false));
+                    rows.push(row(
+                        format!("{id}.edit"),
+                        Key::MobileDiscussionEdit.t(locale),
+                        false,
+                    ));
                 }
                 if panel.owns((root.0.as_str(), None)) {
-                    rows.push(row(format!("{id}.delete"), d.delete, false));
+                    rows.push(row(
+                        format!("{id}.delete"),
+                        Key::MobileDiscussionDelete.t(locale),
+                        false,
+                    ));
                 }
                 if panel.confirm_delete.as_ref() == Some(&root) {
-                    push_confirm(&mut rows, d.delete_comment_confirm, strings);
+                    push_confirm(
+                        &mut rows,
+                        Key::MobileDiscussionDeleteCommentConfirm.t(locale),
+                        locale,
+                    );
                 }
             }
             if !panel.loaded && panel.message.is_some() {
-                rows.push(row(format!("{ROOT}.retry"), d.retry, false));
+                rows.push(row(
+                    format!("{ROOT}.retry"),
+                    Key::MobileDiscussionRetry.t(locale),
+                    false,
+                ));
             }
             if panel.has_more() {
                 rows.push(row(
                     format!("{ROOT}.load_more"),
-                    strings.collab.load_more,
+                    Key::MobileCollabLoadMore.t(locale),
                     false,
                 ));
             }
             if writable {
                 let placeholder = match &panel.composer {
-                    CommentComposer::New(CommentDraftTarget::Reply(_)) => d.reply_placeholder,
-                    _ => d.comment_placeholder,
+                    CommentComposer::New(CommentDraftTarget::Reply(_)) => {
+                        Key::MobileDiscussionReplyPlaceholder.t(locale)
+                    }
+                    _ => Key::MobileDiscussionCommentPlaceholder.t(locale),
                 };
                 intro_nodes.push((
                     format!("{ROOT}.field"),
@@ -114,13 +153,13 @@ pub(super) fn append_discussion_sheet_a11y_nodes(
                 if panel.composer != CommentComposer::default() || panel.quote().is_some() {
                     rows.push(row(
                         format!("{ROOT}.composer_cancel"),
-                        strings.cancel_label,
+                        Key::MobileShellCancelLabel.t(locale),
                         false,
                     ));
                 }
                 let send = match panel.composer {
-                    CommentComposer::Edit { .. } => d.save,
-                    CommentComposer::New(_) => d.send,
+                    CommentComposer::Edit { .. } => Key::MobileDiscussionSave.t(locale),
+                    CommentComposer::New(_) => Key::MobileDiscussionSend.t(locale),
                 };
                 rows.push(row(format!("{ROOT}.send"), send, false));
                 if state.discussion.comment_field.text.trim().is_empty() {
@@ -141,7 +180,7 @@ pub(super) fn append_discussion_sheet_a11y_nodes(
             if inbox.scope().is_none() {
                 rows.push(row(
                     crate::views::NOTIFICATIONS_SIGN_IN_ID,
-                    d.notifications_sign_in,
+                    Key::MobileDiscussionNotificationsSignIn.t(locale),
                     false,
                 ));
                 cols.push(rows);
@@ -151,7 +190,7 @@ pub(super) fn append_discussion_sheet_a11y_nodes(
                 intro_nodes.push((
                     format!("{ROOT}.status"),
                     AccessibilityRole::Status,
-                    NotificationEmptyStatus::Unavailable.label(strings).into(),
+                    NotificationEmptyStatus::Unavailable.label(locale).into(),
                     36.0,
                 ));
                 return disabled;
@@ -159,13 +198,13 @@ pub(super) fn append_discussion_sheet_a11y_nodes(
             if inbox.unread() > 0 || inbox.may_have_more_unread() {
                 rows.push(row(
                     format!("{ROOT}.more"),
-                    d.notifications_menu,
+                    Key::MobileDiscussionNotificationsMenu.t(locale),
                     inbox.menu_open,
                 ));
                 if inbox.menu_open {
                     rows.push(row(
                         format!("{ROOT}.read_all"),
-                        d.delete_all_notifications,
+                        Key::MobileDiscussionDeleteAllNotifications.t(locale),
                         false,
                     ));
                 }
@@ -179,7 +218,7 @@ pub(super) fn append_discussion_sheet_a11y_nodes(
                 ));
             }
             for (idx, entry) in inbox.entries.iter().enumerate().filter(|(_, e)| !e.read) {
-                let title = d.kind_title(&entry.kind);
+                let title = locale_format::notification_kind_title(locale, &entry.kind);
                 let subject = entry
                     .target
                     .doc_title
@@ -191,20 +230,24 @@ pub(super) fn append_discussion_sheet_a11y_nodes(
                     format!("{title} {subject}").trim().to_owned(),
                     false,
                 ));
-                rows.push(row(format!("{ROOT}.read.{idx}"), d.delete, false));
+                rows.push(row(
+                    format!("{ROOT}.read.{idx}"),
+                    Key::MobileDiscussionDelete.t(locale),
+                    false,
+                ));
             }
             if let Some(status) = inbox.empty_status() {
                 intro_nodes.push((
                     format!("{ROOT}.status"),
                     AccessibilityRole::Status,
-                    status.label(strings).into(),
+                    status.label(locale).into(),
                     36.0,
                 ));
             }
             if inbox.shows_load_more() {
                 rows.push(row(
                     format!("{ROOT}.load_more"),
-                    strings.collab.load_more,
+                    Key::MobileCollabLoadMore.t(locale),
                     false,
                 ));
             }
@@ -218,15 +261,15 @@ pub(super) fn append_discussion_sheet_a11y_nodes(
     disabled
 }
 
-fn push_confirm(rows: &mut Vec<Row>, question: &str, strings: &MobileStrings) {
+fn push_confirm(rows: &mut Vec<Row>, question: &str, locale: Locale) {
     rows.push(row(
         "mobile.sheet.comments.delete_cancel",
-        format!("{question} {}", strings.cancel_label),
+        format!("{question} {}", Key::MobileShellCancelLabel.t(locale)),
         false,
     ));
     rows.push(row(
         "mobile.sheet.comments.delete_confirm",
-        format!("{question} {}", strings.discussion.delete),
+        format!("{question} {}", Key::MobileDiscussionDelete.t(locale)),
         false,
     ));
 }

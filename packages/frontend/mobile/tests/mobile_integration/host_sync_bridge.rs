@@ -13,7 +13,7 @@ use affine_client::{
     SqliteWorkspaceStore,
 };
 use affine_mobile::{
-    MobileAppState, MobileLocale, MobileRoute, MobileShellView, WorkspaceData, WorkspaceSummary,
+    Locale, MobileAppState, MobileRoute, MobileShellView, WorkspaceData, WorkspaceSummary,
     host_sync_bridge::{
         CloudBinding, CloudTarget, HostSyncBridge, LocalWorkspace, StoreRuntime, WorkspaceKey,
         parse_deep_link,
@@ -93,7 +93,7 @@ fn cloud_workspace(user: &str) -> WorkspaceData {
             doc_count: 0,
             is_cloud: true,
         },
-        MobileLocale::En,
+        Locale::En,
     )
 }
 
@@ -148,7 +148,7 @@ fn same_workspace_id_accounts_links_and_ticks_in_flight_never_cross_writes() {
             .build()
             .unwrap(),
     );
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01");
     state.register_signed_in_account(scope("bob"), "bob@example.com", "Cloud", 0.0);
     state.register_signed_in_account(scope("alice"), "lin@example.com", "Cloud", 0.0);
     for (user, _, dir) in ACCOUNTS {
@@ -395,7 +395,7 @@ fn a_store_that_failed_to_open_keeps_the_shown_workspace_until_a_new_selection_r
             .build()
             .unwrap(),
     );
-    let state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01");
+    let state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01");
     let (app, platform, window) = open_shell(state);
     let bridge = RefCell::new(HostSyncBridge::new(
         Box::new(TestRuntime(runtime.clone())),

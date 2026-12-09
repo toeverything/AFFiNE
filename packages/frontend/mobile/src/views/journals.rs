@@ -2,6 +2,7 @@
 //! strip below it (a horizontal swipe moves it by one week), `Today`, journal day dots, and pure
 //! Gregorian calendar week derivation.
 
+use affine_i18n::Key;
 use ui::{
     ClickEvent, Context, Direction, Hsla, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, MouseUpEvent, ParentElement, Pixels, Point, StatefulInteractiveElement, Styled,
@@ -11,8 +12,9 @@ use ui_kit::LogicalStyled;
 use ui_tokens::icons;
 
 use crate::{
+    Locale,
+    locale_format::{self, WEEKDAY_SHORT},
     state::{MobileAppState, MobileDocRecord, MobileSheet},
-    strings::{MobileLocale, MobileStrings},
 };
 
 use super::{
@@ -55,9 +57,9 @@ pub(crate) fn journal_day_dot_color(is_selected: bool, palette: MobilePalette) -
 
 fn is_default_journal_title(title: &str, date: &str) -> bool {
     title.trim().is_empty()
-        || [MobileLocale::En, MobileLocale::ZhHans, MobileLocale::Ar]
-            .iter()
-            .any(|locale| title == locale.strings().journal_title(*locale, date))
+        || Locale::ALL
+            .into_iter()
+            .any(|locale| title == affine_i18n::mobile_journal_title(locale, &date))
 }
 
 /// Localized eyebrow and title for the `Journals` card without altering stored CRDT doc titles.
@@ -65,19 +67,18 @@ pub(crate) fn journal_card_copy(
     selected_date: &str,
     today_date: &str,
     selected_doc: Option<&MobileDocRecord>,
-    locale: MobileLocale,
-    strings: &'static MobileStrings,
+    locale: Locale,
 ) -> (String, String) {
-    let day_label = strings.journal_day_title(locale, selected_date);
+    let day_label = locale_format::journal_day_title(locale, selected_date);
     let eyebrow = if selected_date == today_date {
-        strings.today_journal.to_string()
+        Key::MobileShellTodayJournal.t(locale).to_string()
     } else {
         day_label.clone()
     };
     let title = selected_doc
         .filter(|d| !is_default_journal_title(&d.title, selected_date))
         .map(|d| d.title.clone())
-        .unwrap_or_else(|| strings.journal_title(locale, &day_label));
+        .unwrap_or_else(|| affine_i18n::mobile_journal_title(locale, &day_label));
     (eyebrow, title)
 }
 
@@ -88,11 +89,10 @@ pub(super) fn render_journals(
     viewport_h: f32,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> impl IntoElement {
-    let locale = state.locale();
     let selected_date = state.selected_journal_date.clone();
 
     // `PageHeader` with the month of the selected date centered (`i18nTime`, month accuracy).
@@ -121,7 +121,7 @@ pub(super) fn render_journals(
                 .font_weight(ui::FontWeight::SEMIBOLD)
                 .text_color(palette.text_primary)
                 .truncate()
-                .child(strings.journal_month_title(locale, &selected_date)),
+                .child(locale_format::journal_month_title(locale, &selected_date)),
         );
     if selected_date != state.today_date {
         let today_target = state.today_date.clone();
@@ -146,7 +146,7 @@ pub(super) fn render_journals(
                     "mobile.journals.today_btn",
                     a11y_bounds.clone(),
                 ))
-                .child(strings.today_btn_label),
+                .child(Key::MobileShellTodayBtnLabel.t(locale)),
         );
     }
 
@@ -154,7 +154,7 @@ pub(super) fn render_journals(
     // which a horizontal swipe moves by one week.
     let compact = viewport_h < 460.0;
     let mut weekdays = row_dir(dir).w_full().px(px(16.0)).gap(px(4.0));
-    for label in strings.weekday_short {
+    for label in WEEKDAY_SHORT.map(|key| key.t(locale)) {
         weekdays = weekdays.child(
             div()
                 .flex_1()
@@ -284,20 +284,15 @@ pub(super) fn render_journals(
         .iter()
         .find(|d| !d.trashed && d.journal_date.as_deref() == Some(selected_date.as_str()));
     let has_entry = selected_doc.is_some();
-    let (card_eyebrow, card_title) = journal_card_copy(
-        &selected_date,
-        &state.today_date,
-        selected_doc,
-        locale,
-        strings,
-    );
+    let (card_eyebrow, card_title) =
+        journal_card_copy(&selected_date, &state.today_date, selected_doc, locale);
     let card_preview = selected_doc
         .map(|d| d.body_preview.clone())
-        .unwrap_or_else(|| strings.no_journal_for_date.to_string());
+        .unwrap_or_else(|| Key::MobileShellNoJournalForDate.t(locale).to_string());
     let cta_label = if has_entry {
-        strings.open_journal
+        Key::MobileShellOpenJournal.t(locale)
     } else {
-        strings.create_journal
+        Key::MobileShellCreateJournal.t(locale)
     };
     let card_date = selected_date.clone();
     let btn_conflict_date = selected_date.clone();
@@ -413,7 +408,7 @@ pub(super) fn render_journals(
                     .text_size(px(14.0))
                     .text_color(palette.danger)
                     .align_start_for(dir)
-                    .child(strings.journal_conflicts),
+                    .child(Key::MobileShellJournalConflicts.t(locale)),
             )
     });
 
@@ -456,7 +451,7 @@ impl MobileShellView {
         if delta_x.abs() <= WEEK_SWIPE_PX {
             return false;
         }
-        let rtl = self.state.locale().direction().is_rtl();
+        let rtl = self.state.locale().is_rtl();
         let toward_start = (delta_x > 0.0) != rtl;
         let date = shift_iso_date(
             &self.state.selected_journal_date,
@@ -730,33 +725,15 @@ mod tests {
             ..default_en.clone()
         };
         assert_eq!(
-            journal_card_copy(
-                "2026-12-05",
-                "2026-11-25",
-                Some(&default_en),
-                MobileLocale::En,
-                MobileLocale::En.strings(),
-            ),
+            journal_card_copy("2026-12-05", "2026-11-25", Some(&default_en), Locale::En,),
             ("Dec 5, 2026".into(), "Journal Dec 5, 2026".into())
         );
         assert_eq!(
-            journal_card_copy(
-                "2026-12-05",
-                "2026-11-25",
-                None,
-                MobileLocale::ZhHans,
-                MobileLocale::ZhHans.strings(),
-            ),
+            journal_card_copy("2026-12-05", "2026-11-25", None, Locale::ZhHans,),
             ("2026年12月5日".into(), "日记 2026年12月5日".into())
         );
         assert_eq!(
-            journal_card_copy(
-                "2026-12-05",
-                "2026-11-25",
-                Some(&default_en),
-                MobileLocale::Ar,
-                MobileLocale::Ar.strings(),
-            ),
+            journal_card_copy("2026-12-05", "2026-11-25", Some(&default_en), Locale::Ar,),
             ("٥ ديسمبر ٢٠٢٦".into(), "يومية ٥ ديسمبر ٢٠٢٦".into())
         );
         let blank = MobileDocRecord {
@@ -764,23 +741,11 @@ mod tests {
             ..default_en.clone()
         };
         assert_eq!(
-            journal_card_copy(
-                "2026-12-05",
-                "2026-11-25",
-                Some(&blank),
-                MobileLocale::En,
-                MobileLocale::En.strings(),
-            ),
+            journal_card_copy("2026-12-05", "2026-11-25", Some(&blank), Locale::En,),
             ("Dec 5, 2026".into(), "Journal Dec 5, 2026".into())
         );
         assert_eq!(
-            journal_card_copy(
-                "2026-12-05",
-                "2026-11-25",
-                Some(&custom),
-                MobileLocale::En,
-                MobileLocale::En.strings(),
-            ),
+            journal_card_copy("2026-12-05", "2026-11-25", Some(&custom), Locale::En,),
             ("Dec 5, 2026".into(), "Architecture Sync".into())
         );
     }

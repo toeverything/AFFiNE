@@ -716,2234 +716,2264 @@ pub enum Key {
     MobileAuthOthersWebsite = 376,
     /// `mobile.auth.password_label`: Password
     MobileAuthPasswordLabel = 377,
+    /// `mobile.auth.revoke_all_session_expired`: Your session has expired. Other devices may still be signed in. Please sign in again and retry.
+    MobileAuthRevokeAllSessionExpired = 379,
     /// `mobile.auth.search_create_doc_prefix`: Create doc
-    MobileAuthSearchCreateDocPrefix = 379,
+    MobileAuthSearchCreateDocPrefix = 380,
     /// `mobile.auth.search_group_blocks`: In Docs
-    MobileAuthSearchGroupBlocks = 380,
+    MobileAuthSearchGroupBlocks = 381,
     /// `mobile.auth.search_group_collections`: Collections
-    MobileAuthSearchGroupCollections = 381,
+    MobileAuthSearchGroupCollections = 382,
     /// `mobile.auth.search_group_docs`: Docs
-    MobileAuthSearchGroupDocs = 382,
+    MobileAuthSearchGroupDocs = 383,
     /// `mobile.auth.search_group_tags`: Tags
-    MobileAuthSearchGroupTags = 383,
+    MobileAuthSearchGroupTags = 384,
     /// `mobile.auth.section_about`: About
-    MobileAuthSectionAbout = 384,
+    MobileAuthSectionAbout = 385,
     /// `mobile.auth.section_account`: Account
-    MobileAuthSectionAccount = 385,
+    MobileAuthSectionAccount = 386,
     /// `mobile.auth.section_editor`: Editor
-    MobileAuthSectionEditor = 386,
+    MobileAuthSectionEditor = 387,
     /// `mobile.auth.section_general`: General
-    MobileAuthSectionGeneral = 387,
+    MobileAuthSectionGeneral = 388,
     /// `mobile.auth.section_others`: Privacy & others
-    MobileAuthSectionOthers = 388,
+    MobileAuthSectionOthers = 389,
     /// `mobile.auth.section_workspace`: Workspace
-    MobileAuthSectionWorkspace = 389,
+    MobileAuthSectionWorkspace = 390,
     /// `mobile.auth.server_section_label`: Server
-    MobileAuthServerSectionLabel = 390,
+    MobileAuthServerSectionLabel = 391,
     /// `mobile.auth.show_password_label`: Show
-    MobileAuthShowPasswordLabel = 391,
+    MobileAuthShowPasswordLabel = 392,
     /// `mobile.auth.sign_in_card_subtitle`: Sync your workspaces across devices
-    MobileAuthSignInCardSubtitle = 392,
+    MobileAuthSignInCardSubtitle = 393,
     /// `mobile.auth.sign_in_or_sign_up`: Sign in / Sign up
-    MobileAuthSignInOrSignUp = 393,
+    MobileAuthSignInOrSignUp = 394,
     /// `mobile.auth.workspace_cloud_badge`: Cloud
-    MobileAuthWorkspaceCloudBadge = 395,
+    MobileAuthWorkspaceCloudBadge = 396,
     /// `mobile.auth.workspace_local_badge`: Local
-    MobileAuthWorkspaceLocalBadge = 398,
+    MobileAuthWorkspaceLocalBadge = 399,
     /// `mobile.auth.workspace_members_action`: Manage
-    MobileAuthWorkspaceMembersAction = 399,
+    MobileAuthWorkspaceMembersAction = 400,
     /// `mobile.auth.workspace_members_label`: Members
-    MobileAuthWorkspaceMembersLabel = 400,
+    MobileAuthWorkspaceMembersLabel = 401,
     /// `mobile.collab.access_no_access`: No access
-    MobileCollabAccessNoAccess = 401,
+    MobileCollabAccessNoAccess = 402,
     /// `mobile.collab.access_no_access_desc`: Only workspace members can access this link
-    MobileCollabAccessNoAccessDesc = 402,
+    MobileCollabAccessNoAccessDesc = 403,
     /// `mobile.collab.access_read_only`: Read only
-    MobileCollabAccessReadOnly = 403,
+    MobileCollabAccessReadOnly = 404,
     /// `mobile.collab.access_read_only_desc`: Anyone can access this link
-    MobileCollabAccessReadOnlyDesc = 404,
+    MobileCollabAccessReadOnlyDesc = 405,
     /// `mobile.collab.anyone_with_link`: Anyone with the link
-    MobileCollabAnyoneWithLink = 405,
+    MobileCollabAnyoneWithLink = 406,
     /// `mobile.collab.confirm_action`: Confirm
-    MobileCollabConfirmAction = 406,
+    MobileCollabConfirmAction = 407,
     /// `mobile.collab.copy_link`: Copy link
-    MobileCollabCopyLink = 409,
+    MobileCollabCopyLink = 410,
     /// `mobile.collab.general_access`: General access
-    MobileCollabGeneralAccess = 410,
+    MobileCollabGeneralAccess = 411,
     /// `mobile.collab.history_added`: Added
-    MobileCollabHistoryAdded = 411,
+    MobileCollabHistoryAdded = 412,
     /// `mobile.collab.history_auth_changed`: Your account changed. Sign in again and try again.
-    MobileCollabHistoryAuthChanged = 412,
+    MobileCollabHistoryAuthChanged = 413,
     /// `mobile.collab.history_changes`: Changes
-    MobileCollabHistoryChanges = 413,
+    MobileCollabHistoryChanges = 414,
     /// `mobile.collab.history_conflict`: The document changed during the restore. Refresh and try again.
-    MobileCollabHistoryConflict = 414,
+    MobileCollabHistoryConflict = 415,
     /// `mobile.collab.history_deleted`: This document was deleted.
-    MobileCollabHistoryDeleted = 415,
+    MobileCollabHistoryDeleted = 416,
     /// `mobile.collab.history_empty`: No history for this document yet.
-    MobileCollabHistoryEmpty = 416,
+    MobileCollabHistoryEmpty = 417,
     /// `mobile.collab.history_modified`: Changed
-    MobileCollabHistoryModified = 417,
+    MobileCollabHistoryModified = 418,
     /// `mobile.collab.history_open_page`: Open the document to compare its versions.
-    MobileCollabHistoryOpenPage = 418,
+    MobileCollabHistoryOpenPage = 419,
     /// `mobile.collab.history_preview`: Preview
-    MobileCollabHistoryPreview = 419,
+    MobileCollabHistoryPreview = 420,
     /// `mobile.collab.history_properties`: Properties
-    MobileCollabHistoryProperties = 420,
+    MobileCollabHistoryProperties = 421,
     /// `mobile.collab.history_queued`: The restore is queued. The document reloads when it syncs.
-    MobileCollabHistoryQueued = 421,
+    MobileCollabHistoryQueued = 422,
     /// `mobile.collab.history_removed`: Removed
-    MobileCollabHistoryRemoved = 422,
+    MobileCollabHistoryRemoved = 423,
     /// `mobile.collab.history_restore`: Restore this version
-    MobileCollabHistoryRestore = 423,
+    MobileCollabHistoryRestore = 424,
     /// `mobile.collab.history_restore_confirm`: Restore this version? The server keeps the current content in history first.
-    MobileCollabHistoryRestoreConfirm = 424,
+    MobileCollabHistoryRestoreConfirm = 425,
     /// `mobile.collab.history_restored`: The document is restored.
-    MobileCollabHistoryRestored = 425,
+    MobileCollabHistoryRestored = 426,
     /// `mobile.collab.history_same`: This version is the same as the current document.
-    MobileCollabHistorySame = 426,
+    MobileCollabHistorySame = 427,
     /// `mobile.collab.history_select`: Select a version to preview it.
-    MobileCollabHistorySelect = 427,
+    MobileCollabHistorySelect = 428,
     /// `mobile.collab.history_title`: History
-    MobileCollabHistoryTitle = 428,
+    MobileCollabHistoryTitle = 429,
     /// `mobile.collab.history_unsynced`: Wait until your changes reach the server, then restore.
-    MobileCollabHistoryUnsynced = 429,
+    MobileCollabHistoryUnsynced = 430,
     /// `mobile.collab.invalid_email`: Enter a valid email address
-    MobileCollabInvalidEmail = 430,
+    MobileCollabInvalidEmail = 431,
     /// `mobile.collab.invite_accept`: Accept invitation
-    MobileCollabInviteAccept = 431,
+    MobileCollabInviteAccept = 432,
     /// `mobile.collab.invite_accept_title`: Invitation
-    MobileCollabInviteAcceptTitle = 432,
+    MobileCollabInviteAcceptTitle = 433,
     /// `mobile.collab.invite_already_member`: You are already a member of this workspace.
-    MobileCollabInviteAlreadyMember = 434,
+    MobileCollabInviteAlreadyMember = 435,
     /// `mobile.collab.invite_email_placeholder`: Email address
-    MobileCollabInviteEmailPlaceholder = 435,
+    MobileCollabInviteEmailPlaceholder = 436,
     /// `mobile.collab.invite_expired`: This invitation expired or was revoked.
-    MobileCollabInviteExpired = 436,
+    MobileCollabInviteExpired = 437,
     /// `mobile.collab.invite_heading`: Invite by email
-    MobileCollabInviteHeading = 439,
+    MobileCollabInviteHeading = 440,
     /// `mobile.collab.invite_join`: You are invited to join
-    MobileCollabInviteJoin = 440,
+    MobileCollabInviteJoin = 441,
     /// `mobile.collab.invite_joined`: You joined the workspace.
-    MobileCollabInviteJoined = 441,
+    MobileCollabInviteJoined = 442,
     /// `mobile.collab.invite_link_copy`: Copy link
-    MobileCollabInviteLinkCopy = 442,
+    MobileCollabInviteLinkCopy = 443,
     /// `mobile.collab.invite_link_create`: Create link
-    MobileCollabInviteLinkCreate = 443,
+    MobileCollabInviteLinkCreate = 444,
     /// `mobile.collab.invite_link_heading`: Invite link
-    MobileCollabInviteLinkHeading = 445,
+    MobileCollabInviteLinkHeading = 446,
     /// `mobile.collab.invite_link_revoke`: Revoke link
-    MobileCollabInviteLinkRevoke = 446,
+    MobileCollabInviteLinkRevoke = 447,
     /// `mobile.collab.invite_other_account`: This invitation is for another account.
-    MobileCollabInviteOtherAccount = 447,
+    MobileCollabInviteOtherAccount = 448,
     /// `mobile.collab.invite_seat_limit`: This workspace has no free seat. Ask its owner for a seat.
-    MobileCollabInviteSeatLimit = 448,
+    MobileCollabInviteSeatLimit = 449,
     /// `mobile.collab.invite_send`: Invite
-    MobileCollabInviteSend = 449,
+    MobileCollabInviteSend = 450,
     /// `mobile.collab.invite_sign_in`: Sign in to accept
-    MobileCollabInviteSignIn = 452,
+    MobileCollabInviteSignIn = 453,
     /// `mobile.collab.invite_under_review`: The workspace owner must approve your request.
-    MobileCollabInviteUnderReview = 453,
+    MobileCollabInviteUnderReview = 454,
     /// `mobile.collab.leave_discard`: Discard changes and leave
-    MobileCollabLeaveDiscard = 455,
+    MobileCollabLeaveDiscard = 456,
     /// `mobile.collab.leave_save_local`: Save a local copy and leave
-    MobileCollabLeaveSaveLocal = 456,
+    MobileCollabLeaveSaveLocal = 457,
     /// `mobile.collab.leave_wait`: Wait for sync
-    MobileCollabLeaveWait = 458,
+    MobileCollabLeaveWait = 459,
     /// `mobile.collab.leave_waiting`: Leave again after the changes reach the server.
-    MobileCollabLeaveWaiting = 459,
+    MobileCollabLeaveWaiting = 460,
     /// `mobile.collab.leave_workspace`: Leave workspace
-    MobileCollabLeaveWorkspace = 460,
+    MobileCollabLeaveWorkspace = 461,
     /// `mobile.collab.link_copied`: Link copied
-    MobileCollabLinkCopied = 461,
+    MobileCollabLinkCopied = 462,
     /// `mobile.collab.load_more`: Load more
-    MobileCollabLoadMore = 462,
+    MobileCollabLoadMore = 463,
     /// `mobile.collab.member_approve`: Approve
-    MobileCollabMemberApprove = 463,
+    MobileCollabMemberApprove = 464,
     /// `mobile.collab.member_make_admin`: Make admin
-    MobileCollabMemberMakeAdmin = 464,
+    MobileCollabMemberMakeAdmin = 465,
     /// `mobile.collab.member_make_collaborator`: Make collaborator
-    MobileCollabMemberMakeCollaborator = 465,
+    MobileCollabMemberMakeCollaborator = 466,
     /// `mobile.collab.member_remove`: Remove
-    MobileCollabMemberRemove = 466,
+    MobileCollabMemberRemove = 467,
     /// `mobile.collab.member_transfer_owner`: Transfer ownership
-    MobileCollabMemberTransferOwner = 467,
+    MobileCollabMemberTransferOwner = 468,
     /// `mobile.collab.members_title`: Members
-    MobileCollabMembersTitle = 470,
+    MobileCollabMembersTitle = 471,
     /// `mobile.collab.not_connected`: Connect to the server to use this.
-    MobileCollabNotConnected = 471,
+    MobileCollabNotConnected = 472,
     /// `mobile.collab.owner_cannot_leave`: Transfer ownership before you leave this workspace.
-    MobileCollabOwnerCannotLeave = 472,
+    MobileCollabOwnerCannotLeave = 473,
     /// `mobile.collab.publish_local_only`: Move this workspace to AFFiNE Cloud to publish its documents.
-    MobileCollabPublishLocalOnly = 473,
+    MobileCollabPublishLocalOnly = 474,
     /// `mobile.collab.publish_no_permission`: You do not have permission to publish this document.
-    MobileCollabPublishNoPermission = 474,
+    MobileCollabPublishNoPermission = 475,
     /// `mobile.collab.reader_badge`: Read-only
-    MobileCollabReaderBadge = 475,
+    MobileCollabReaderBadge = 476,
     /// `mobile.collab.reader_loading`: Loading…
-    MobileCollabReaderLoading = 476,
+    MobileCollabReaderLoading = 477,
     /// `mobile.collab.reader_next_section`: Next section
-    MobileCollabReaderNextSection = 477,
+    MobileCollabReaderNextSection = 478,
     /// `mobile.collab.reader_previous_section`: Previous section
-    MobileCollabReaderPreviousSection = 478,
+    MobileCollabReaderPreviousSection = 479,
     /// `mobile.collab.reader_unavailable_body`: The owner stopped sharing it, or the link is not correct.
-    MobileCollabReaderUnavailableBody = 479,
+    MobileCollabReaderUnavailableBody = 480,
     /// `mobile.collab.reader_unavailable_title`: This document is not available
-    MobileCollabReaderUnavailableTitle = 480,
+    MobileCollabReaderUnavailableTitle = 481,
     /// `mobile.collab.request_failed`: The request failed. Try again.
-    MobileCollabRequestFailed = 481,
+    MobileCollabRequestFailed = 482,
     /// `mobile.collab.role_admin`: Admin
-    MobileCollabRoleAdmin = 482,
+    MobileCollabRoleAdmin = 483,
     /// `mobile.collab.role_collaborator`: Collaborator
-    MobileCollabRoleCollaborator = 483,
+    MobileCollabRoleCollaborator = 484,
     /// `mobile.collab.role_external`: External
-    MobileCollabRoleExternal = 484,
+    MobileCollabRoleExternal = 485,
     /// `mobile.collab.role_owner`: Owner
-    MobileCollabRoleOwner = 485,
+    MobileCollabRoleOwner = 486,
     /// `mobile.collab.share_title`: Share
-    MobileCollabShareTitle = 486,
+    MobileCollabShareTitle = 487,
     /// `mobile.collab.status_allocating_seat`: Allocating a seat
-    MobileCollabStatusAllocatingSeat = 487,
+    MobileCollabStatusAllocatingSeat = 488,
     /// `mobile.collab.status_need_seat`: Needs a seat
-    MobileCollabStatusNeedSeat = 488,
+    MobileCollabStatusNeedSeat = 489,
     /// `mobile.collab.status_pending`: Pending
-    MobileCollabStatusPending = 489,
+    MobileCollabStatusPending = 490,
     /// `mobile.collab.status_under_review`: Awaiting approval
-    MobileCollabStatusUnderReview = 490,
+    MobileCollabStatusUnderReview = 491,
     /// `mobile.collab.ttl_one_day`: 1 day
-    MobileCollabTtlOneDay = 491,
+    MobileCollabTtlOneDay = 492,
     /// `mobile.collab.ttl_one_month`: 1 month
-    MobileCollabTtlOneMonth = 492,
+    MobileCollabTtlOneMonth = 493,
     /// `mobile.collab.ttl_one_week`: 1 week
-    MobileCollabTtlOneWeek = 493,
+    MobileCollabTtlOneWeek = 494,
     /// `mobile.collab.ttl_three_days`: 3 days
-    MobileCollabTtlThreeDays = 494,
+    MobileCollabTtlThreeDays = 495,
     /// `mobile.collab.unknown_editor`: Unknown
-    MobileCollabUnknownEditor = 495,
+    MobileCollabUnknownEditor = 496,
+    /// `mobile.devices.confirm_all_title`: Sign out every device?
+    MobileDevicesConfirmAllTitle = 497,
     /// `mobile.discussion.anchor_missing`: The commented text is no longer in this document.
-    MobileDiscussionAnchorMissing = 498,
+    MobileDiscussionAnchorMissing = 501,
     /// `mobile.discussion.comment_changed`: This comment changed after you started to edit it. Cancel and edit it again.
-    MobileDiscussionCommentChanged = 499,
+    MobileDiscussionCommentChanged = 502,
     /// `mobile.discussion.comment_placeholder`: Add a comment
-    MobileDiscussionCommentPlaceholder = 500,
+    MobileDiscussionCommentPlaceholder = 503,
     /// `mobile.discussion.comments_empty`: No comments yet
-    MobileDiscussionCommentsEmpty = 501,
+    MobileDiscussionCommentsEmpty = 504,
     /// `mobile.discussion.comments_title`: Comments
-    MobileDiscussionCommentsTitle = 502,
+    MobileDiscussionCommentsTitle = 505,
     /// `mobile.discussion.delete`: Delete
-    MobileDiscussionDelete = 503,
+    MobileDiscussionDelete = 506,
     /// `mobile.discussion.delete_all_notifications`: Delete all notifications
-    MobileDiscussionDeleteAllNotifications = 504,
+    MobileDiscussionDeleteAllNotifications = 507,
     /// `mobile.discussion.delete_comment_confirm`: Delete this comment and its replies?
-    MobileDiscussionDeleteCommentConfirm = 505,
+    MobileDiscussionDeleteCommentConfirm = 508,
     /// `mobile.discussion.delete_reply_confirm`: Delete this reply?
-    MobileDiscussionDeleteReplyConfirm = 506,
+    MobileDiscussionDeleteReplyConfirm = 509,
     /// `mobile.discussion.doc_unavailable`: This document is not in the workspace.
-    MobileDiscussionDocUnavailable = 507,
+    MobileDiscussionDocUnavailable = 510,
     /// `mobile.discussion.edit`: Edit
-    MobileDiscussionEdit = 508,
+    MobileDiscussionEdit = 511,
     /// `mobile.discussion.editing`: Editing
-    MobileDiscussionEditing = 509,
+    MobileDiscussionEditing = 512,
     /// `mobile.discussion.filter_open`: Open
-    MobileDiscussionFilterOpen = 510,
+    MobileDiscussionFilterOpen = 513,
     /// `mobile.discussion.filter_resolved`: Resolved
-    MobileDiscussionFilterResolved = 511,
+    MobileDiscussionFilterResolved = 514,
     /// `mobile.discussion.kind_comment`: New comment
-    MobileDiscussionKindComment = 512,
+    MobileDiscussionKindComment = 515,
     /// `mobile.discussion.kind_invitation`: Workspace invitation
-    MobileDiscussionKindInvitation = 513,
+    MobileDiscussionKindInvitation = 516,
     /// `mobile.discussion.kind_invitation_accepted`: Invitation accepted
-    MobileDiscussionKindInvitationAccepted = 514,
+    MobileDiscussionKindInvitationAccepted = 517,
     /// `mobile.discussion.kind_invitation_blocked`: Invitation blocked
-    MobileDiscussionKindInvitationBlocked = 515,
+    MobileDiscussionKindInvitationBlocked = 518,
     /// `mobile.discussion.kind_invitation_rejected`: Invitation rejected
-    MobileDiscussionKindInvitationRejected = 516,
+    MobileDiscussionKindInvitationRejected = 519,
     /// `mobile.discussion.kind_mention`: You were mentioned
-    MobileDiscussionKindMention = 517,
+    MobileDiscussionKindMention = 520,
     /// `mobile.discussion.kind_other`: Notification
-    MobileDiscussionKindOther = 518,
+    MobileDiscussionKindOther = 521,
     /// `mobile.discussion.kind_review_approved`: Invitation approved
-    MobileDiscussionKindReviewApproved = 519,
+    MobileDiscussionKindReviewApproved = 522,
     /// `mobile.discussion.kind_review_declined`: Invitation declined
-    MobileDiscussionKindReviewDeclined = 520,
+    MobileDiscussionKindReviewDeclined = 523,
     /// `mobile.discussion.kind_review_request`: Invitation needs review
-    MobileDiscussionKindReviewRequest = 521,
+    MobileDiscussionKindReviewRequest = 524,
     /// `mobile.discussion.notifications_empty`: No new notifications
-    MobileDiscussionNotificationsEmpty = 522,
+    MobileDiscussionNotificationsEmpty = 525,
     /// `mobile.discussion.notifications_menu`: Notifications actions
-    MobileDiscussionNotificationsMenu = 523,
+    MobileDiscussionNotificationsMenu = 526,
     /// `mobile.discussion.notifications_sign_in`: Sign in
-    MobileDiscussionNotificationsSignIn = 524,
+    MobileDiscussionNotificationsSignIn = 527,
     /// `mobile.discussion.notifications_sign_in_text`: You'll be notified here for @mentions and workspace invites.
-    MobileDiscussionNotificationsSignInText = 525,
+    MobileDiscussionNotificationsSignInText = 528,
     /// `mobile.discussion.notifications_sign_in_title`: Sign in to continue
-    MobileDiscussionNotificationsSignInTitle = 526,
+    MobileDiscussionNotificationsSignInTitle = 529,
     /// `mobile.discussion.notifications_title`: Notifications
-    MobileDiscussionNotificationsTitle = 527,
+    MobileDiscussionNotificationsTitle = 530,
     /// `mobile.discussion.notifications_unavailable`: Notifications are currently unavailable.
-    MobileDiscussionNotificationsUnavailable = 528,
+    MobileDiscussionNotificationsUnavailable = 531,
     /// `mobile.discussion.reopen`: Reopen
-    MobileDiscussionReopen = 529,
+    MobileDiscussionReopen = 532,
     /// `mobile.discussion.reply`: Reply
-    MobileDiscussionReply = 530,
+    MobileDiscussionReply = 533,
     /// `mobile.discussion.reply_placeholder`: Reply
-    MobileDiscussionReplyPlaceholder = 531,
+    MobileDiscussionReplyPlaceholder = 534,
     /// `mobile.discussion.resolve`: Resolve
-    MobileDiscussionResolve = 533,
+    MobileDiscussionResolve = 536,
     /// `mobile.discussion.resolved_badge`: Resolved
-    MobileDiscussionResolvedBadge = 534,
+    MobileDiscussionResolvedBadge = 537,
     /// `mobile.discussion.resolved_empty`: No resolved comments
-    MobileDiscussionResolvedEmpty = 535,
+    MobileDiscussionResolvedEmpty = 538,
     /// `mobile.discussion.retry`: Retry
-    MobileDiscussionRetry = 536,
+    MobileDiscussionRetry = 539,
     /// `mobile.discussion.save`: Save
-    MobileDiscussionSave = 537,
+    MobileDiscussionSave = 540,
     /// `mobile.discussion.send`: Send
-    MobileDiscussionSend = 538,
+    MobileDiscussionSend = 541,
     /// `mobile.discussion.workspace_unavailable`: This workspace is not on this device.
-    MobileDiscussionWorkspaceUnavailable = 540,
+    MobileDiscussionWorkspaceUnavailable = 543,
+    /// `mobile.home.empty_doc`: Empty
+    MobileHomeEmptyDoc = 553,
+    /// `mobile.home.loading_folders`: Loading folders…
+    MobileHomeLoadingFolders = 554,
+    /// `mobile.home.no_collections`: No collections yet
+    MobileHomeNoCollections = 555,
+    /// `mobile.home.no_favorites`: Star a page to add it here
+    MobileHomeNoFavorites = 556,
+    /// `mobile.home.no_folders`: No folders yet
+    MobileHomeNoFolders = 557,
+    /// `mobile.home.no_tags`: No tags yet
+    MobileHomeNoTags = 558,
+    /// `mobile.home.organize`: Organize
+    MobileHomeOrganize = 559,
+    /// `mobile.home.quick_search`: Quick search
+    MobileHomeQuickSearch = 560,
+    /// `mobile.home.recent`: Recent
+    MobileHomeRecent = 561,
     /// `mobile.shell.about_version_label`: Version 0.27.5
-    MobileShellAboutVersionLabel = 552,
+    MobileShellAboutVersionLabel = 564,
     /// `mobile.shell.account_signed_out`: Signed out
-    MobileShellAccountSignedOut = 553,
+    MobileShellAccountSignedOut = 565,
     /// `mobile.shell.account_status_active`: Active session
-    MobileShellAccountStatusActive = 554,
+    MobileShellAccountStatusActive = 566,
     /// `mobile.shell.account_status_reauth`: Re-authentication needed
-    MobileShellAccountStatusReauth = 555,
+    MobileShellAccountStatusReauth = 567,
     /// `mobile.shell.account_status_vault_locked`: Credential vault locked
-    MobileShellAccountStatusVaultLocked = 556,
+    MobileShellAccountStatusVaultLocked = 568,
     /// `mobile.shell.account_title`: Account
-    MobileShellAccountTitle = 557,
+    MobileShellAccountTitle = 569,
     /// `mobile.shell.add_self_hosted_server`: Add Self-Hosted Server
-    MobileShellAddSelfHostedServer = 558,
+    MobileShellAddSelfHostedServer = 570,
     /// `mobile.shell.add_server_title`: Add Server
-    MobileShellAddServerTitle = 559,
+    MobileShellAddServerTitle = 571,
     /// `mobile.shell.add_to_favorites`: Add to Favorites
-    MobileShellAddToFavorites = 560,
+    MobileShellAddToFavorites = 572,
     /// `mobile.shell.all_docs_heading`: All Docs
-    MobileShellAllDocsHeading = 561,
+    MobileShellAllDocsHeading = 573,
     /// `mobile.shell.back_label`: Back
-    MobileShellBackLabel = 562,
+    MobileShellBackLabel = 574,
     /// `mobile.shell.backlinks_label`: Backlinks
-    MobileShellBacklinksLabel = 563,
+    MobileShellBacklinksLabel = 575,
     /// `mobile.shell.backlinks_partial_suffix`: Indexing…
-    MobileShellBacklinksPartialSuffix = 564,
+    MobileShellBacklinksPartialSuffix = 576,
     /// `mobile.shell.backlinks_ready_zero`: No backlinks
-    MobileShellBacklinksReadyZero = 565,
+    MobileShellBacklinksReadyZero = 577,
     /// `mobile.shell.cancel_label`: Cancel
-    MobileShellCancelLabel = 566,
+    MobileShellCancelLabel = 578,
     /// `mobile.shell.captcha_placeholder`: Verification token
-    MobileShellCaptchaPlaceholder = 567,
+    MobileShellCaptchaPlaceholder = 579,
     /// `mobile.shell.captcha_required_hint`: Complete security check before requesting an email code.
-    MobileShellCaptchaRequiredHint = 568,
+    MobileShellCaptchaRequiredHint = 580,
     /// `mobile.shell.clear_label`: Clear
-    MobileShellClearLabel = 569,
+    MobileShellClearLabel = 581,
     /// `mobile.shell.close_label`: Done
-    MobileShellCloseLabel = 570,
+    MobileShellCloseLabel = 582,
     /// `mobile.shell.collaborators_label`: Online collaborators
-    MobileShellCollaboratorsLabel = 571,
+    MobileShellCollaboratorsLabel = 583,
     /// `mobile.shell.collections`: Collections
-    MobileShellCollections = 572,
+    MobileShellCollections = 584,
     /// `mobile.shell.confirm_delete_body`: This action cannot be undone. The document and its links will be removed from this workspace.
-    MobileShellConfirmDeleteBody = 573,
+    MobileShellConfirmDeleteBody = 585,
     /// `mobile.shell.confirm_delete_title`: Delete Permanently?
-    MobileShellConfirmDeleteTitle = 574,
+    MobileShellConfirmDeleteTitle = 586,
     /// `mobile.shell.confirm_sign_out_title`: Sign out?
-    MobileShellConfirmSignOutTitle = 575,
+    MobileShellConfirmSignOutTitle = 587,
     /// `mobile.shell.confirm_trash_action`: Delete
-    MobileShellConfirmTrashAction = 576,
+    MobileShellConfirmTrashAction = 588,
     /// `mobile.shell.confirm_trash_title`: Delete doc?
-    MobileShellConfirmTrashTitle = 578,
+    MobileShellConfirmTrashTitle = 590,
     /// `mobile.shell.continue_with_email`: Continue with email
-    MobileShellContinueWithEmail = 579,
+    MobileShellContinueWithEmail = 591,
     /// `mobile.shell.create_journal`: New Journal Entry
-    MobileShellCreateJournal = 581,
+    MobileShellCreateJournal = 593,
     /// `mobile.shell.current_trail_heading`: Current Trail
-    MobileShellCurrentTrailHeading = 582,
+    MobileShellCurrentTrailHeading = 594,
     /// `mobile.shell.default_to_edgeless`: Default to Edgeless mode
-    MobileShellDefaultToEdgeless = 583,
+    MobileShellDefaultToEdgeless = 595,
     /// `mobile.shell.default_to_page`: Default to Page mode
-    MobileShellDefaultToPage = 584,
+    MobileShellDefaultToPage = 596,
     /// `mobile.shell.delete_permanently_label`: Delete Permanently
-    MobileShellDeletePermanentlyLabel = 585,
+    MobileShellDeletePermanentlyLabel = 597,
     /// `mobile.shell.device_current_label`: Current
-    MobileShellDeviceCurrentLabel = 586,
+    MobileShellDeviceCurrentLabel = 598,
     /// `mobile.shell.device_fallback_name`: Mobile Device
-    MobileShellDeviceFallbackName = 587,
+    MobileShellDeviceFallbackName = 599,
+    /// `mobile.shell.device_sign_out_all_label`: Sign out all devices
+    MobileShellDeviceSignOutAllLabel = 600,
     /// `mobile.shell.device_sign_out_label`: Sign out
-    MobileShellDeviceSignOutLabel = 588,
+    MobileShellDeviceSignOutLabel = 601,
     /// `mobile.shell.devices_heading`: Devices
-    MobileShellDevicesHeading = 589,
+    MobileShellDevicesHeading = 602,
     /// `mobile.shell.doc_actions_title`: Document Actions
-    MobileShellDocActionsTitle = 590,
+    MobileShellDocActionsTitle = 603,
     /// `mobile.shell.doc_info_created`: Created
-    MobileShellDocInfoCreated = 591,
+    MobileShellDocInfoCreated = 604,
     /// `mobile.shell.doc_info_updated`: Updated
-    MobileShellDocInfoUpdated = 592,
+    MobileShellDocInfoUpdated = 605,
     /// `mobile.shell.doc_locations_heading`: All Locations of This Document
-    MobileShellDocLocationsHeading = 593,
+    MobileShellDocLocationsHeading = 606,
     /// `mobile.shell.doc_not_found_body`: This document was deleted or is no longer available in this workspace.
-    MobileShellDocNotFoundBody = 594,
+    MobileShellDocNotFoundBody = 607,
     /// `mobile.shell.doc_not_found_title`: Document not found
-    MobileShellDocNotFoundTitle = 595,
+    MobileShellDocNotFoundTitle = 608,
     /// `mobile.shell.documents_heading`: Documents
-    MobileShellDocumentsHeading = 596,
+    MobileShellDocumentsHeading = 609,
     /// `mobile.shell.duplicate_doc`: Duplicate
-    MobileShellDuplicateDoc = 597,
+    MobileShellDuplicateDoc = 610,
     /// `mobile.shell.edgeless_editing_description`: Once enabled, users can edit edgeless canvas.
-    MobileShellEdgelessEditingDescription = 598,
+    MobileShellEdgelessEditingDescription = 611,
     /// `mobile.shell.edgeless_editing_name`: Enable Edgeless Editing
-    MobileShellEdgelessEditingName = 599,
+    MobileShellEdgelessEditingName = 612,
     /// `mobile.shell.email_placeholder`: alice@example.com
-    MobileShellEmailPlaceholder = 600,
+    MobileShellEmailPlaceholder = 613,
     /// `mobile.shell.empty_list_label`: No items yet
-    MobileShellEmptyListLabel = 601,
+    MobileShellEmptyListLabel = 614,
     /// `mobile.shell.empty_trash_label`: Trash is empty
-    MobileShellEmptyTrashLabel = 602,
+    MobileShellEmptyTrashLabel = 615,
     /// `mobile.shell.enable_cloud_adopt_action`: Adopt Workspace
-    MobileShellEnableCloudAdoptAction = 603,
+    MobileShellEnableCloudAdoptAction = 616,
     /// `mobile.shell.enable_cloud_cancel`: Cancel Migration
-    MobileShellEnableCloudCancel = 604,
+    MobileShellEnableCloudCancel = 617,
     /// `mobile.shell.enable_cloud_conflict_hint`: Select the matching remote workspace to adopt, or cancel to keep working locally.
-    MobileShellEnableCloudConflictHint = 605,
+    MobileShellEnableCloudConflictHint = 618,
     /// `mobile.shell.enable_cloud_description`: Copy this local workspace into your AFFiNE Cloud account without interrupting editing.
-    MobileShellEnableCloudDescription = 606,
+    MobileShellEnableCloudDescription = 619,
     /// `mobile.shell.enable_cloud_done`: Cloud sync active
-    MobileShellEnableCloudDone = 607,
+    MobileShellEnableCloudDone = 620,
     /// `mobile.shell.enable_cloud_resume`: Retry Migration
-    MobileShellEnableCloudResume = 608,
+    MobileShellEnableCloudResume = 621,
     /// `mobile.shell.enable_cloud_start`: Enable AFFiNE Cloud
-    MobileShellEnableCloudStart = 609,
+    MobileShellEnableCloudStart = 622,
     /// `mobile.shell.enable_cloud_title`: Enable Cloud
-    MobileShellEnableCloudTitle = 610,
+    MobileShellEnableCloudTitle = 623,
     /// `mobile.shell.exact_match_badge`: Exact Match
-    MobileShellExactMatchBadge = 611,
+    MobileShellExactMatchBadge = 624,
     /// `mobile.shell.experimental_features`: Experimental features
-    MobileShellExperimentalFeatures = 612,
+    MobileShellExperimentalFeatures = 625,
     /// `mobile.shell.export_canvas_empty`: The canvas is empty.
-    MobileShellExportCanvasEmpty = 613,
+    MobileShellExportCanvasEmpty = 626,
     /// `mobile.shell.export_capture_limit`: The image exceeds 64 million pixels.
-    MobileShellExportCaptureLimit = 614,
+    MobileShellExportCaptureLimit = 627,
     /// `mobile.shell.export_capture_unavailable`: This app cannot capture the document.
-    MobileShellExportCaptureUnavailable = 615,
+    MobileShellExportCaptureUnavailable = 628,
     /// `mobile.shell.export_drag_in_progress`: End the drag before you export the image.
-    MobileShellExportDragInProgress = 616,
+    MobileShellExportDragInProgress = 629,
     /// `mobile.shell.export_empty`: The document is empty.
-    MobileShellExportEmpty = 617,
+    MobileShellExportEmpty = 630,
     /// `mobile.shell.export_host_unavailable`: Open this document in the AFFiNE app to share a file.
-    MobileShellExportHostUnavailable = 618,
+    MobileShellExportHostUnavailable = 631,
     /// `mobile.shell.export_progress`: Preparing export…
-    MobileShellExportProgress = 619,
+    MobileShellExportProgress = 632,
     /// `mobile.shell.export_share_failed`: Could not share the file. Try again.
-    MobileShellExportShareFailed = 620,
+    MobileShellExportShareFailed = 633,
     /// `mobile.shell.export_title`: Export
-    MobileShellExportTitle = 621,
+    MobileShellExportTitle = 634,
     /// `mobile.shell.favorites`: Favorites
-    MobileShellFavorites = 622,
+    MobileShellFavorites = 635,
     /// `mobile.shell.folders`: Folders
-    MobileShellFolders = 623,
+    MobileShellFolders = 636,
     /// `mobile.shell.in_trash_badge`: In Trash
-    MobileShellInTrashBadge = 624,
+    MobileShellInTrashBadge = 637,
     /// `mobile.shell.invalid_email_error`: Enter a valid email address.
-    MobileShellInvalidEmailError = 625,
+    MobileShellInvalidEmailError = 638,
     /// `mobile.shell.journal_calendar`: Journal calendar
-    MobileShellJournalCalendar = 626,
+    MobileShellJournalCalendar = 639,
     /// `mobile.shell.journal_conflicts`: Duplicate Entries in Today's Journal
-    MobileShellJournalConflicts = 627,
+    MobileShellJournalConflicts = 640,
     /// `mobile.shell.journal_created_empty`: You haven't created anything yet
-    MobileShellJournalCreatedEmpty = 628,
+    MobileShellJournalCreatedEmpty = 641,
     /// `mobile.shell.journal_created_today`: Created
-    MobileShellJournalCreatedToday = 629,
+    MobileShellJournalCreatedToday = 642,
     /// `mobile.shell.journal_duplicated`: Duplicated
-    MobileShellJournalDuplicated = 630,
+    MobileShellJournalDuplicated = 643,
     /// `mobile.shell.journal_remove_mark`: Remove journal mark
-    MobileShellJournalRemoveMark = 631,
+    MobileShellJournalRemoveMark = 644,
     /// `mobile.shell.journal_updated_empty`: You haven't updated anything yet
-    MobileShellJournalUpdatedEmpty = 632,
+    MobileShellJournalUpdatedEmpty = 645,
     /// `mobile.shell.journal_updated_today`: Updated
-    MobileShellJournalUpdatedToday = 633,
+    MobileShellJournalUpdatedToday = 646,
     /// `mobile.shell.local_copy_suffix`: Local Copy
-    MobileShellLocalCopySuffix = 634,
+    MobileShellLocalCopySuffix = 647,
     /// `mobile.shell.local_workspaces_heading`: Local Workspaces
-    MobileShellLocalWorkspacesHeading = 635,
+    MobileShellLocalWorkspacesHeading = 648,
     /// `mobile.shell.location_trail_title`: Location & Trail
-    MobileShellLocationTrailTitle = 636,
+    MobileShellLocationTrailTitle = 649,
     /// `mobile.shell.magic_link_sent_hint`: Check your inbox for the sign-in link.
-    MobileShellMagicLinkSentHint = 637,
+    MobileShellMagicLinkSentHint = 650,
     /// `mobile.shell.media_attachment_label`: Attachment
-    MobileShellMediaAttachmentLabel = 638,
+    MobileShellMediaAttachmentLabel = 651,
     /// `mobile.shell.media_image_label`: Image
-    MobileShellMediaImageLabel = 639,
+    MobileShellMediaImageLabel = 652,
     /// `mobile.shell.mode_edgeless`: Edgeless
-    MobileShellModeEdgeless = 640,
+    MobileShellModeEdgeless = 653,
     /// `mobile.shell.mode_page`: Page
-    MobileShellModePage = 641,
+    MobileShellModePage = 654,
     /// `mobile.shell.move_to_trash`: Move to Trash
-    MobileShellMoveToTrash = 642,
+    MobileShellMoveToTrash = 655,
     /// `mobile.shell.new_cloud_workspace`: New Cloud Workspace
-    MobileShellNewCloudWorkspace = 643,
+    MobileShellNewCloudWorkspace = 656,
     /// `mobile.shell.new_doc_label`: New Document
-    MobileShellNewDocLabel = 644,
+    MobileShellNewDocLabel = 657,
     /// `mobile.shell.next_month`: Next month
-    MobileShellNextMonth = 645,
+    MobileShellNextMonth = 658,
     /// `mobile.shell.next_week_label`: Next week
-    MobileShellNextWeekLabel = 646,
+    MobileShellNextWeekLabel = 659,
     /// `mobile.shell.no_journal_for_date`: No journal entry for this date yet.
-    MobileShellNoJournalForDate = 647,
+    MobileShellNoJournalForDate = 660,
     /// `mobile.shell.no_locations_label`: Not filed in any folder
-    MobileShellNoLocationsLabel = 648,
+    MobileShellNoLocationsLabel = 661,
     /// `mobile.shell.oauth_heading`: Continue with
-    MobileShellOauthHeading = 649,
+    MobileShellOauthHeading = 662,
     /// `mobile.shell.official_cloud_name`: AFFiNE Cloud
-    MobileShellOfficialCloudName = 650,
+    MobileShellOfficialCloudName = 663,
     /// `mobile.shell.open_journal`: Open Journal
-    MobileShellOpenJournal = 651,
+    MobileShellOpenJournal = 664,
     /// `mobile.shell.outgoing_links`: Outgoing links
-    MobileShellOutgoingLinks = 652,
+    MobileShellOutgoingLinks = 665,
     /// `mobile.shell.page_body_placeholder`: Empty document
-    MobileShellPageBodyPlaceholder = 653,
+    MobileShellPageBodyPlaceholder = 666,
     /// `mobile.shell.page_title_placeholder`: Title
-    MobileShellPageTitlePlaceholder = 654,
+    MobileShellPageTitlePlaceholder = 667,
     /// `mobile.shell.password_placeholder`: Password
-    MobileShellPasswordPlaceholder = 655,
+    MobileShellPasswordPlaceholder = 668,
     /// `mobile.shell.prev_month`: Previous month
-    MobileShellPrevMonth = 656,
+    MobileShellPrevMonth = 669,
     /// `mobile.shell.prev_week_label`: Previous week
-    MobileShellPrevWeekLabel = 657,
+    MobileShellPrevWeekLabel = 670,
     /// `mobile.shell.property_checkbox`: Checkbox
-    MobileShellPropertyCheckbox = 658,
+    MobileShellPropertyCheckbox = 671,
     /// `mobile.shell.property_date`: Date
-    MobileShellPropertyDate = 659,
+    MobileShellPropertyDate = 672,
     /// `mobile.shell.property_empty`: Empty
-    MobileShellPropertyEmpty = 660,
+    MobileShellPropertyEmpty = 673,
     /// `mobile.shell.property_number`: Number
-    MobileShellPropertyNumber = 661,
+    MobileShellPropertyNumber = 674,
     /// `mobile.shell.property_text`: Text
-    MobileShellPropertyText = 662,
+    MobileShellPropertyText = 675,
     /// `mobile.shell.readonly_toggle_editing`: Editing
-    MobileShellReadonlyToggleEditing = 663,
+    MobileShellReadonlyToggleEditing = 676,
     /// `mobile.shell.readonly_toggle_read_only`: Read only
-    MobileShellReadonlyToggleReadOnly = 664,
+    MobileShellReadonlyToggleReadOnly = 677,
     /// `mobile.shell.reauth_required_short`: Expired
-    MobileShellReauthRequiredShort = 665,
+    MobileShellReauthRequiredShort = 678,
     /// `mobile.shell.recent_docs`: Recent Documents
-    MobileShellRecentDocs = 666,
+    MobileShellRecentDocs = 679,
     /// `mobile.shell.remove_from_favorites`: Remove from Favorites
-    MobileShellRemoveFromFavorites = 667,
+    MobileShellRemoveFromFavorites = 680,
     /// `mobile.shell.resend_code_action`: Resend code
-    MobileShellResendCodeAction = 668,
+    MobileShellResendCodeAction = 681,
     /// `mobile.shell.restore_doc_label`: Restore
-    MobileShellRestoreDocLabel = 669,
+    MobileShellRestoreDocLabel = 682,
     /// `mobile.shell.search_no_results`: No matching documents
-    MobileShellSearchNoResults = 670,
+    MobileShellSearchNoResults = 683,
     /// `mobile.shell.search_placeholder`: Search docs…
-    MobileShellSearchPlaceholder = 671,
+    MobileShellSearchPlaceholder = 684,
     /// `mobile.shell.self_hosted_web_forbidden`: Self-hosted servers can only be added on native apps.
-    MobileShellSelfHostedWebForbidden = 672,
+    MobileShellSelfHostedWebForbidden = 685,
     /// `mobile.shell.server_add_action`: Connect Server
-    MobileShellServerAddAction = 673,
+    MobileShellServerAddAction = 686,
     /// `mobile.shell.server_duplicate_error`: This server URL is already added.
-    MobileShellServerDuplicateError = 674,
+    MobileShellServerDuplicateError = 687,
     /// `mobile.shell.server_https_required`: Android requires HTTPS for public hosts (plain HTTP is allowed only on LAN/localhost).
-    MobileShellServerHttpsRequired = 675,
+    MobileShellServerHttpsRequired = 688,
     /// `mobile.shell.server_invalid_url_error`: Enter a valid HTTP or HTTPS server URL without credentials.
-    MobileShellServerInvalidUrlError = 676,
+    MobileShellServerInvalidUrlError = 689,
     /// `mobile.shell.server_label`: Server
-    MobileShellServerLabel = 677,
+    MobileShellServerLabel = 690,
     /// `mobile.shell.server_unsupported_version_error`: Server version must be 0.27.5 or later.
-    MobileShellServerUnsupportedVersionError = 678,
+    MobileShellServerUnsupportedVersionError = 691,
     /// `mobile.shell.server_url_placeholder`: https://affine.example.com
-    MobileShellServerUrlPlaceholder = 679,
+    MobileShellServerUrlPlaceholder = 692,
     /// `mobile.shell.session_expired_banner`: Session expired
-    MobileShellSessionExpiredBanner = 680,
+    MobileShellSessionExpiredBanner = 693,
     /// `mobile.shell.settings_groups.about`: About
-    MobileShellSettingsGroupsAbout = 681,
+    MobileShellSettingsGroupsAbout = 694,
     /// `mobile.shell.settings_groups.account`: Account
-    MobileShellSettingsGroupsAccount = 682,
+    MobileShellSettingsGroupsAccount = 695,
     /// `mobile.shell.settings_groups.appearance`: Appearance
-    MobileShellSettingsGroupsAppearance = 683,
+    MobileShellSettingsGroupsAppearance = 696,
     /// `mobile.shell.settings_groups.editor`: Editor
-    MobileShellSettingsGroupsEditor = 684,
+    MobileShellSettingsGroupsEditor = 697,
     /// `mobile.shell.settings_groups.experimental`: Experimental
-    MobileShellSettingsGroupsExperimental = 685,
+    MobileShellSettingsGroupsExperimental = 698,
     /// `mobile.shell.settings_groups.font_style`: Font Style
-    MobileShellSettingsGroupsFontStyle = 686,
+    MobileShellSettingsGroupsFontStyle = 699,
     /// `mobile.shell.settings_groups.language`: Language
-    MobileShellSettingsGroupsLanguage = 687,
+    MobileShellSettingsGroupsLanguage = 700,
     /// `mobile.shell.settings_groups.notifications`: Notifications
-    MobileShellSettingsGroupsNotifications = 688,
+    MobileShellSettingsGroupsNotifications = 701,
     /// `mobile.shell.settings_groups.storage`: Storage
-    MobileShellSettingsGroupsStorage = 689,
+    MobileShellSettingsGroupsStorage = 702,
     /// `mobile.shell.settings_groups.sync_offline`: Sync & Offline
-    MobileShellSettingsGroupsSyncOffline = 690,
+    MobileShellSettingsGroupsSyncOffline = 703,
     /// `mobile.shell.settings_groups.workspace`: Workspace
-    MobileShellSettingsGroupsWorkspace = 691,
+    MobileShellSettingsGroupsWorkspace = 704,
     /// `mobile.shell.settings_title`: Settings
-    MobileShellSettingsTitle = 692,
+    MobileShellSettingsTitle = 705,
     /// `mobile.shell.show_page_chrome`: Show toolbars
-    MobileShellShowPageChrome = 693,
+    MobileShellShowPageChrome = 706,
     /// `mobile.shell.sign_in_label`: Sign in
-    MobileShellSignInLabel = 694,
+    MobileShellSignInLabel = 707,
     /// `mobile.shell.sign_in_submit`: Sign in
-    MobileShellSignInSubmit = 695,
+    MobileShellSignInSubmit = 708,
     /// `mobile.shell.sign_in_title`: Sign in
-    MobileShellSignInTitle = 696,
+    MobileShellSignInTitle = 709,
     /// `mobile.shell.sign_in_to_resume`: Sign in to resume sync
-    MobileShellSignInToResume = 697,
+    MobileShellSignInToResume = 710,
     /// `mobile.shell.sign_out_discard`: Discard unsynced changes
-    MobileShellSignOutDiscard = 698,
+    MobileShellSignOutDiscard = 711,
     /// `mobile.shell.sign_out_label`: Sign Out
-    MobileShellSignOutLabel = 699,
+    MobileShellSignOutLabel = 712,
     /// `mobile.shell.sign_out_save_local`: Save local copy then sign out
-    MobileShellSignOutSaveLocal = 700,
+    MobileShellSignOutSaveLocal = 713,
     /// `mobile.shell.sign_out_wait_sync`: Wait until synced
-    MobileShellSignOutWaitSync = 701,
+    MobileShellSignOutWaitSync = 714,
     /// `mobile.shell.storage_cloud`: Cloud
-    MobileShellStorageCloud = 702,
+    MobileShellStorageCloud = 715,
     /// `mobile.shell.storage_local`: On this device
-    MobileShellStorageLocal = 703,
+    MobileShellStorageLocal = 716,
     /// `mobile.shell.switch_workspace`: Workspaces
-    MobileShellSwitchWorkspace = 704,
+    MobileShellSwitchWorkspace = 717,
     /// `mobile.shell.sync_auth_required`: Sign in
-    MobileShellSyncAuthRequired = 705,
+    MobileShellSyncAuthRequired = 718,
     /// `mobile.shell.sync_connecting`: Connecting
-    MobileShellSyncConnecting = 706,
+    MobileShellSyncConnecting = 719,
     /// `mobile.shell.sync_offline`: Offline
-    MobileShellSyncOffline = 707,
+    MobileShellSyncOffline = 720,
     /// `mobile.shell.sync_synced`: Synced
-    MobileShellSyncSynced = 708,
+    MobileShellSyncSynced = 721,
     /// `mobile.shell.sync_syncing`: Syncing
-    MobileShellSyncSyncing = 709,
+    MobileShellSyncSyncing = 722,
     /// `mobile.shell.tab_explorer`: All Docs
-    MobileShellTabExplorer = 710,
+    MobileShellTabExplorer = 723,
     /// `mobile.shell.tab_home`: Home
-    MobileShellTabHome = 711,
+    MobileShellTabHome = 724,
     /// `mobile.shell.tab_journals`: Journals
-    MobileShellTabJournals = 712,
+    MobileShellTabJournals = 725,
     /// `mobile.shell.tab_search`: Search
-    MobileShellTabSearch = 713,
+    MobileShellTabSearch = 726,
     /// `mobile.shell.tags`: Tags
-    MobileShellTags = 714,
+    MobileShellTags = 727,
     /// `mobile.shell.theme_dark`: Dark
-    MobileShellThemeDark = 715,
+    MobileShellThemeDark = 728,
     /// `mobile.shell.theme_light`: Light
-    MobileShellThemeLight = 716,
+    MobileShellThemeLight = 729,
     /// `mobile.shell.theme_system`: System
-    MobileShellThemeSystem = 717,
+    MobileShellThemeSystem = 730,
     /// `mobile.shell.toc_title`: Table of contents
-    MobileShellTocTitle = 718,
+    MobileShellTocTitle = 731,
     /// `mobile.shell.today_activity`: Today's activity
-    MobileShellTodayActivity = 719,
+    MobileShellTodayActivity = 732,
     /// `mobile.shell.today_btn_label`: Today
-    MobileShellTodayBtnLabel = 720,
+    MobileShellTodayBtnLabel = 733,
     /// `mobile.shell.today_journal`: Today's Journal
-    MobileShellTodayJournal = 721,
+    MobileShellTodayJournal = 734,
     /// `mobile.shell.toggle_off`: Off
-    MobileShellToggleOff = 722,
+    MobileShellToggleOff = 735,
     /// `mobile.shell.toggle_on`: On
-    MobileShellToggleOn = 723,
+    MobileShellToggleOn = 736,
     /// `mobile.shell.trash`: Trash
-    MobileShellTrash = 724,
+    MobileShellTrash = 737,
     /// `mobile.shell.untitled_doc`: Untitled
-    MobileShellUntitledDoc = 725,
+    MobileShellUntitledDoc = 738,
     /// `mobile.shell.upload_queued`: Queued
-    MobileShellUploadQueued = 726,
+    MobileShellUploadQueued = 739,
     /// `mobile.shell.upload_uploaded`: Uploaded
-    MobileShellUploadUploaded = 727,
+    MobileShellUploadUploaded = 740,
     /// `mobile.shell.use_another_email`: Change email
-    MobileShellUseAnotherEmail = 728,
+    MobileShellUseAnotherEmail = 741,
     /// `mobile.shell.use_trail_action`: Return to Trail
-    MobileShellUseTrailAction = 729,
+    MobileShellUseTrailAction = 742,
     /// `mobile.shell.vault_locked_detail`: Unlock your device keychain to resume syncing while staying signed in.
-    MobileShellVaultLockedDetail = 730,
+    MobileShellVaultLockedDetail = 743,
     /// `mobile.shell.vault_locked_short`: Locked
-    MobileShellVaultLockedShort = 731,
+    MobileShellVaultLockedShort = 744,
     /// `mobile.shell.verification_code_placeholder`: 6-digit verification code
-    MobileShellVerificationCodePlaceholder = 732,
+    MobileShellVerificationCodePlaceholder = 745,
     /// `mobile.shell.verify_code_submit`: Verify & Sign in
-    MobileShellVerifyCodeSubmit = 733,
+    MobileShellVerifyCodeSubmit = 746,
     /// `mobile.shell.view_info`: Doc Info
-    MobileShellViewInfo = 734,
+    MobileShellViewInfo = 747,
     /// `mobile.shell.view_toc`: View table of contents
-    MobileShellViewToc = 735,
+    MobileShellViewToc = 748,
     /// `mobile.shell.weekday_short.fri`: F
-    MobileShellWeekdayShortFri = 736,
+    MobileShellWeekdayShortFri = 749,
     /// `mobile.shell.weekday_short.mon`: M
-    MobileShellWeekdayShortMon = 737,
+    MobileShellWeekdayShortMon = 750,
     /// `mobile.shell.weekday_short.sat`: S
-    MobileShellWeekdayShortSat = 738,
+    MobileShellWeekdayShortSat = 751,
     /// `mobile.shell.weekday_short.sun`: S
-    MobileShellWeekdayShortSun = 739,
+    MobileShellWeekdayShortSun = 752,
     /// `mobile.shell.weekday_short.thu`: T
-    MobileShellWeekdayShortThu = 740,
+    MobileShellWeekdayShortThu = 753,
     /// `mobile.shell.weekday_short.tue`: T
-    MobileShellWeekdayShortTue = 741,
+    MobileShellWeekdayShortTue = 754,
     /// `mobile.shell.weekday_short.wed`: W
-    MobileShellWeekdayShortWed = 742,
+    MobileShellWeekdayShortWed = 755,
     /// `mobile.shell.workspace_properties`: Workspace properties
-    MobileShellWorkspaceProperties = 743,
+    MobileShellWorkspaceProperties = 756,
     /// `settings.about.community_title`: Communities
-    SettingsAboutCommunityTitle = 744,
+    SettingsAboutCommunityTitle = 757,
     /// `settings.about.contact_community`: AFFiNE community
-    SettingsAboutContactCommunity = 745,
+    SettingsAboutContactCommunity = 758,
     /// `settings.about.contact_title`: Contact us
-    SettingsAboutContactTitle = 746,
+    SettingsAboutContactTitle = 759,
     /// `settings.about.contact_website`: Official website
-    SettingsAboutContactWebsite = 747,
+    SettingsAboutContactWebsite = 760,
     /// `settings.about.legal_privacy`: Privacy
-    SettingsAboutLegalPrivacy = 748,
+    SettingsAboutLegalPrivacy = 761,
     /// `settings.about.legal_title`: Legal Info
-    SettingsAboutLegalTitle = 749,
+    SettingsAboutLegalTitle = 762,
     /// `settings.about.legal_tos`: Terms of use
-    SettingsAboutLegalTos = 750,
+    SettingsAboutLegalTos = 763,
     /// `settings.backup.confirm`: Confirm
-    SettingsBackupConfirm = 752,
+    SettingsBackupConfirm = 765,
     /// `settings.backup.delete`: Delete
-    SettingsBackupDelete = 753,
+    SettingsBackupDelete = 766,
     /// `settings.backup.delete_title`: Delete archived workspace
-    SettingsBackupDeleteTitle = 755,
+    SettingsBackupDeleteTitle = 768,
     /// `settings.backup.deleting`: Deleting…
-    SettingsBackupDeleting = 759,
+    SettingsBackupDeleting = 772,
     /// `settings.backup.empty`: No archived workspace files found
-    SettingsBackupEmpty = 760,
+    SettingsBackupEmpty = 773,
     /// `settings.backup.enable_local_workspace`: Enable local workspace
-    SettingsBackupEnableLocalWorkspace = 761,
+    SettingsBackupEnableLocalWorkspace = 774,
     /// `settings.backup.loading`: Loading archived workspaces…
-    SettingsBackupLoading = 763,
+    SettingsBackupLoading = 776,
     /// `settings.backup.nav_backup`: Backup
-    SettingsBackupNavBackup = 764,
+    SettingsBackupNavBackup = 777,
     /// `settings.backup.next`: Next
-    SettingsBackupNext = 765,
+    SettingsBackupNext = 778,
     /// `settings.backup.previous`: Previous
-    SettingsBackupPrevious = 767,
+    SettingsBackupPrevious = 780,
     /// `settings.backup.restoring`: Restoring…
-    SettingsBackupRestoring = 770,
+    SettingsBackupRestoring = 783,
     /// `settings.backup.retry`: Retry
-    SettingsBackupRetry = 771,
+    SettingsBackupRetry = 784,
     /// `settings.backup.section_title`: Archived local workspaces
-    SettingsBackupSectionTitle = 772,
+    SettingsBackupSectionTitle = 785,
     /// `settings.backup.subtitle`: Manage archived local workspace files. Restore a workspace or delete it permanently.
-    SettingsBackupSubtitle = 773,
+    SettingsBackupSubtitle = 786,
     /// `settings.backup.title`: Archived workspaces
-    SettingsBackupTitle = 774,
+    SettingsBackupTitle = 787,
     /// `settings.backup.untitled`: Untitled Workspace
-    SettingsBackupUntitled = 775,
+    SettingsBackupUntitled = 788,
     /// `settings.cloud.avatar_empty`: The image file is empty.
-    SettingsCloudAvatarEmpty = 776,
+    SettingsCloudAvatarEmpty = 789,
     /// `settings.cloud.avatar_not_image`: Choose a GIF, JPEG, PNG, WebP, or SVG image.
-    SettingsCloudAvatarNotImage = 777,
+    SettingsCloudAvatarNotImage = 790,
     /// `settings.cloud.avatar_too_large`: Choose an image of 5 MB or less.
-    SettingsCloudAvatarTooLarge = 778,
+    SettingsCloudAvatarTooLarge = 791,
     /// `settings.cloud.avatar_unreadable`: Could not read the image file.
-    SettingsCloudAvatarUnreadable = 779,
+    SettingsCloudAvatarUnreadable = 792,
     /// `settings.cloud.change_email`: Change email
-    SettingsCloudChangeEmail = 780,
+    SettingsCloudChangeEmail = 793,
     /// `settings.cloud.change_password`: Change password
-    SettingsCloudChangePassword = 781,
+    SettingsCloudChangePassword = 794,
     /// `settings.cloud.checking_role`: Checking workspace role…
-    SettingsCloudCheckingRole = 782,
+    SettingsCloudCheckingRole = 795,
     /// `settings.cloud.checking_role_desc`: Loading workspace permissions…
-    SettingsCloudCheckingRoleDesc = 783,
+    SettingsCloudCheckingRoleDesc = 796,
     /// `settings.cloud.comments`: Comments
-    SettingsCloudComments = 784,
+    SettingsCloudComments = 797,
     /// `settings.cloud.comments_desc`: You will be notified through email when other members of the workspace comment on your docs.
-    SettingsCloudCommentsDesc = 785,
+    SettingsCloudCommentsDesc = 798,
     /// `settings.cloud.confirm`: Confirm
-    SettingsCloudConfirm = 786,
+    SettingsCloudConfirm = 799,
     /// `settings.cloud.delete_button`: Delete
-    SettingsCloudDeleteButton = 788,
+    SettingsCloudDeleteButton = 801,
     /// `settings.cloud.delete_confirm_warning`: Your account will be inaccessible, and your personal space on the server will be permanently deleted. You can remove local data by uninstalling the app or clearing your browser storage. This action is irreversible.
-    SettingsCloudDeleteConfirmWarning = 790,
+    SettingsCloudDeleteConfirmWarning = 803,
     /// `settings.cloud.delete_desc`: Once deleted, your account will no longer be accessible, and all data in your personal space on the server will be permanently deleted.
-    SettingsCloudDeleteDesc = 791,
+    SettingsCloudDeleteDesc = 804,
     /// `settings.cloud.delete_placeholder`: Please type your email to confirm
-    SettingsCloudDeletePlaceholder = 793,
+    SettingsCloudDeletePlaceholder = 806,
     /// `settings.cloud.delete_title`: Delete your account?
-    SettingsCloudDeleteTitle = 794,
+    SettingsCloudDeleteTitle = 807,
     /// `settings.cloud.deleted_local`: Local data can be deleted by uninstalling app and clearing browser data.
-    SettingsCloudDeletedLocal = 795,
+    SettingsCloudDeletedLocal = 808,
     /// `settings.cloud.deleted_server`: Your account and server-side data have been deleted.
-    SettingsCloudDeletedServer = 796,
+    SettingsCloudDeletedServer = 809,
     /// `settings.cloud.deleted_title`: Account deleted
-    SettingsCloudDeletedTitle = 797,
+    SettingsCloudDeletedTitle = 810,
     /// `settings.cloud.display_name`: Display name
-    SettingsCloudDisplayName = 798,
+    SettingsCloudDisplayName = 811,
     /// `settings.cloud.email`: Email
-    SettingsCloudEmail = 799,
+    SettingsCloudEmail = 812,
     /// `settings.cloud.email_link_sent`: Verification link has been sent.
-    SettingsCloudEmailLinkSent = 800,
+    SettingsCloudEmailLinkSent = 813,
     /// `settings.cloud.email_section`: Email notifications
-    SettingsCloudEmailSection = 801,
+    SettingsCloudEmailSection = 814,
     /// `settings.cloud.enable_cloud_desc`: AFFiNE Sync keeps your workspace backed up, available across devices, and ready for collaboration and publishing.
-    SettingsCloudEnableCloudDesc = 802,
+    SettingsCloudEnableCloudDesc = 815,
     /// `settings.cloud.err_busy`: Another account action is in progress. Try again in a moment.
-    SettingsCloudErrBusy = 803,
+    SettingsCloudErrBusy = 816,
     /// `settings.cloud.err_network`: Network temporarily unavailable. Please try again.
-    SettingsCloudErrNetwork = 804,
+    SettingsCloudErrNetwork = 817,
     /// `settings.cloud.err_permission`: You do not have permission to perform this action.
-    SettingsCloudErrPermission = 805,
+    SettingsCloudErrPermission = 818,
     /// `settings.cloud.err_rate_limited`: Too many requests. Please wait a moment and try again.
-    SettingsCloudErrRateLimited = 806,
+    SettingsCloudErrRateLimited = 819,
     /// `settings.cloud.err_session`: Your session has expired. Please sign in again.
-    SettingsCloudErrSession = 807,
+    SettingsCloudErrSession = 820,
     /// `settings.cloud.err_unexpected`: The server returned an unexpected response. Please try again.
-    SettingsCloudErrUnexpected = 808,
+    SettingsCloudErrUnexpected = 821,
     /// `settings.cloud.invites`: Invites
-    SettingsCloudInvites = 809,
+    SettingsCloudInvites = 822,
     /// `settings.cloud.invites_desc`: Invitation related messages will be sent through emails.
-    SettingsCloudInvitesDesc = 810,
+    SettingsCloudInvitesDesc = 823,
     /// `settings.cloud.leave`: Leave
-    SettingsCloudLeave = 811,
+    SettingsCloudLeave = 824,
     /// `settings.cloud.leave_title`: Leave workspace?
-    SettingsCloudLeaveTitle = 812,
+    SettingsCloudLeaveTitle = 825,
     /// `settings.cloud.leave_workspace`: Leave workspace
-    SettingsCloudLeaveWorkspace = 813,
+    SettingsCloudLeaveWorkspace = 826,
     /// `settings.cloud.leave_workspace_desc`: After you leave, you will not be able to access content within this workspace.
-    SettingsCloudLeaveWorkspaceDesc = 814,
+    SettingsCloudLeaveWorkspaceDesc = 827,
     /// `settings.cloud.loading`: Loading
-    SettingsCloudLoading = 815,
+    SettingsCloudLoading = 828,
     /// `settings.cloud.mail_failed`: The verification link failed to be sent, please try again later.
-    SettingsCloudMailFailed = 816,
+    SettingsCloudMailFailed = 829,
     /// `settings.cloud.members`: Members
-    SettingsCloudMembers = 817,
+    SettingsCloudMembers = 830,
     /// `settings.cloud.mention`: Mention
-    SettingsCloudMention = 818,
+    SettingsCloudMention = 831,
     /// `settings.cloud.mention_desc`: You will be notified through email when other members of the workspace @ you.
-    SettingsCloudMentionDesc = 819,
+    SettingsCloudMentionDesc = 832,
     /// `settings.cloud.name_placeholder`: Input account name
-    SettingsCloudNamePlaceholder = 820,
+    SettingsCloudNamePlaceholder = 833,
     /// `settings.cloud.name_required`: Enter a display name.
-    SettingsCloudNameRequired = 821,
+    SettingsCloudNameRequired = 834,
     /// `settings.cloud.nav_notifications`: Notifications
-    SettingsCloudNavNotifications = 822,
+    SettingsCloudNavNotifications = 835,
     /// `settings.cloud.notifications_desc`: Choose the types of updates you want to receive and where to get them.
-    SettingsCloudNotificationsDesc = 823,
+    SettingsCloudNotificationsDesc = 836,
     /// `settings.cloud.notifications_sign_in`: Sign in to AFFiNE Cloud to manage email notifications.
-    SettingsCloudNotificationsSignIn = 824,
+    SettingsCloudNotificationsSignIn = 837,
     /// `settings.cloud.password`: Password
-    SettingsCloudPassword = 825,
+    SettingsCloudPassword = 838,
     /// `settings.cloud.password_desc`: Set a password to sign in to your account
-    SettingsCloudPasswordDesc = 826,
+    SettingsCloudPasswordDesc = 839,
     /// `settings.cloud.profile`: My profile
-    SettingsCloudProfile = 827,
+    SettingsCloudProfile = 840,
     /// `settings.cloud.profile_desc`: Your account profile will be displayed to everyone.
-    SettingsCloudProfileDesc = 828,
+    SettingsCloudProfileDesc = 841,
     /// `settings.cloud.remove_photo`: Remove photo
-    SettingsCloudRemovePhoto = 829,
+    SettingsCloudRemovePhoto = 842,
     /// `settings.cloud.replace_photo`: Click to replace photo
-    SettingsCloudReplacePhoto = 830,
+    SettingsCloudReplacePhoto = 843,
     /// `settings.cloud.reset_password_sent`: Reset password link has been sent.
-    SettingsCloudResetPasswordSent = 831,
+    SettingsCloudResetPasswordSent = 844,
     /// `settings.cloud.reset_sync`: Reset sync
-    SettingsCloudResetSync = 832,
+    SettingsCloudResetSync = 845,
     /// `settings.cloud.reset_sync_desc`: This operation may fix some synchronization issues.
-    SettingsCloudResetSyncDesc = 833,
+    SettingsCloudResetSyncDesc = 846,
     /// `settings.cloud.retry`: Retry
-    SettingsCloudRetry = 834,
+    SettingsCloudRetry = 847,
     /// `settings.cloud.role_failed`: Could not check your role in this workspace.
-    SettingsCloudRoleFailed = 835,
+    SettingsCloudRoleFailed = 848,
     /// `settings.cloud.save`: Save
-    SettingsCloudSave = 836,
+    SettingsCloudSave = 849,
     /// `settings.cloud.saved`: Saved
-    SettingsCloudSaved = 837,
+    SettingsCloudSaved = 850,
     /// `settings.cloud.set_password`: Set password
-    SettingsCloudSetPassword = 838,
+    SettingsCloudSetPassword = 851,
     /// `settings.cloud.set_password_sent`: Set password link has been sent.
-    SettingsCloudSetPasswordSent = 839,
+    SettingsCloudSetPasswordSent = 852,
     /// `settings.cloud.sharing_section`: Sharing
-    SettingsCloudSharingSection = 840,
+    SettingsCloudSharingSection = 853,
     /// `settings.cloud.space_used`: Space used
-    SettingsCloudSpaceUsed = 841,
+    SettingsCloudSpaceUsed = 854,
     /// `settings.cloud.team_warning_desc`: You’re the owner of a team workspace. To delete your account, please delete the workspace or transfer ownership first.
-    SettingsCloudTeamWarningDesc = 842,
+    SettingsCloudTeamWarningDesc = 855,
     /// `settings.cloud.team_warning_title`: Cannot delete account
-    SettingsCloudTeamWarningTitle = 843,
+    SettingsCloudTeamWarningTitle = 856,
     /// `settings.cloud.url_preview`: Always enable url preview
-    SettingsCloudUrlPreview = 844,
+    SettingsCloudUrlPreview = 857,
     /// `settings.cloud.url_preview_desc`: Allow URL unfurling by Slack & other social apps, even if a doc is only accessible by workspace members.
-    SettingsCloudUrlPreviewDesc = 845,
+    SettingsCloudUrlPreviewDesc = 858,
     /// `settings.cloud.verify_email`: Verify email
-    SettingsCloudVerifyEmail = 846,
+    SettingsCloudVerifyEmail = 859,
     /// `settings.cloud.version_history`: Version history
-    SettingsCloudVersionHistory = 847,
+    SettingsCloudVersionHistory = 860,
     /// `settings.cloud.workspace_sharing`: Allow workspace page sharing
-    SettingsCloudWorkspaceSharing = 848,
+    SettingsCloudWorkspaceSharing = 861,
     /// `settings.cloud.workspace_sharing_desc`: Control whether pages in this workspace can be shared publicly. Turn off to block new shares and external access for existing shares.
-    SettingsCloudWorkspaceSharingDesc = 849,
+    SettingsCloudWorkspaceSharingDesc = 862,
     /// `settings.cloud.workspace_storage`: Workspace storage
-    SettingsCloudWorkspaceStorage = 850,
+    SettingsCloudWorkspaceStorage = 863,
     /// `settings.edgeless.align_center`: Center
-    SettingsEdgelessAlignCenter = 851,
+    SettingsEdgelessAlignCenter = 864,
     /// `settings.edgeless.align_left`: Left
-    SettingsEdgelessAlignLeft = 852,
+    SettingsEdgelessAlignLeft = 865,
     /// `settings.edgeless.align_right`: Right
-    SettingsEdgelessAlignRight = 853,
+    SettingsEdgelessAlignRight = 866,
     /// `settings.edgeless.border_dash`: Dash
-    SettingsEdgelessBorderDash = 854,
+    SettingsEdgelessBorderDash = 867,
     /// `settings.edgeless.border_none`: None
-    SettingsEdgelessBorderNone = 855,
+    SettingsEdgelessBorderNone = 868,
     /// `settings.edgeless.border_solid`: Solid
-    SettingsEdgelessBorderSolid = 856,
+    SettingsEdgelessBorderSolid = 869,
     /// `settings.edgeless.connector_color`: Color
-    SettingsEdgelessConnectorColor = 857,
+    SettingsEdgelessConnectorColor = 870,
     /// `settings.edgeless.connector_curve`: Curve
-    SettingsEdgelessConnectorCurve = 858,
+    SettingsEdgelessConnectorCurve = 871,
     /// `settings.edgeless.connector_elbowed`: Elbowed
-    SettingsEdgelessConnectorElbowed = 859,
+    SettingsEdgelessConnectorElbowed = 872,
     /// `settings.edgeless.connector_end_endpoint`: End endpoint
-    SettingsEdgelessConnectorEndEndpoint = 860,
+    SettingsEdgelessConnectorEndEndpoint = 873,
     /// `settings.edgeless.connector_label`: Label
-    SettingsEdgelessConnectorLabel = 861,
+    SettingsEdgelessConnectorLabel = 874,
     /// `settings.edgeless.connector_shape`: Connector shape
-    SettingsEdgelessConnectorShape = 862,
+    SettingsEdgelessConnectorShape = 875,
     /// `settings.edgeless.connector_start_endpoint`: Start endpoint
-    SettingsEdgelessConnectorStartEndpoint = 863,
+    SettingsEdgelessConnectorStartEndpoint = 876,
     /// `settings.edgeless.connector_straight`: Straight
-    SettingsEdgelessConnectorStraight = 864,
+    SettingsEdgelessConnectorStraight = 877,
     /// `settings.edgeless.connector_title`: Connector
-    SettingsEdgelessConnectorTitle = 865,
+    SettingsEdgelessConnectorTitle = 878,
     /// `settings.edgeless.corners.huge`: Huge
-    SettingsEdgelessCornersHuge = 866,
+    SettingsEdgelessCornersHuge = 879,
     /// `settings.edgeless.corners.large`: Large
-    SettingsEdgelessCornersLarge = 867,
+    SettingsEdgelessCornersLarge = 880,
     /// `settings.edgeless.corners.medium`: Medium
-    SettingsEdgelessCornersMedium = 868,
+    SettingsEdgelessCornersMedium = 881,
     /// `settings.edgeless.corners.none`: None
-    SettingsEdgelessCornersNone = 869,
+    SettingsEdgelessCornersNone = 882,
     /// `settings.edgeless.corners.small`: Small
-    SettingsEdgelessCornersSmall = 870,
+    SettingsEdgelessCornersSmall = 883,
     /// `settings.edgeless.default_theme_auto`: Auto
-    SettingsEdgelessDefaultThemeAuto = 871,
+    SettingsEdgelessDefaultThemeAuto = 884,
     /// `settings.edgeless.default_theme_dark`: Dark
-    SettingsEdgelessDefaultThemeDark = 872,
+    SettingsEdgelessDefaultThemeDark = 885,
     /// `settings.edgeless.default_theme_desc`: Set edgeless default color scheme.
-    SettingsEdgelessDefaultThemeDesc = 873,
+    SettingsEdgelessDefaultThemeDesc = 886,
     /// `settings.edgeless.default_theme_light`: Light
-    SettingsEdgelessDefaultThemeLight = 874,
+    SettingsEdgelessDefaultThemeLight = 887,
     /// `settings.edgeless.default_theme_specified`: Specified by current color mode
-    SettingsEdgelessDefaultThemeSpecified = 875,
+    SettingsEdgelessDefaultThemeSpecified = 888,
     /// `settings.edgeless.default_theme_title`: Edgeless default theme
-    SettingsEdgelessDefaultThemeTitle = 876,
+    SettingsEdgelessDefaultThemeTitle = 889,
     /// `settings.edgeless.endpoints.arrow`: Arrow
-    SettingsEdgelessEndpointsArrow = 877,
+    SettingsEdgelessEndpointsArrow = 890,
     /// `settings.edgeless.endpoints.circle`: Circle
-    SettingsEdgelessEndpointsCircle = 878,
+    SettingsEdgelessEndpointsCircle = 891,
     /// `settings.edgeless.endpoints.diamond`: Diamond
-    SettingsEdgelessEndpointsDiamond = 879,
+    SettingsEdgelessEndpointsDiamond = 892,
     /// `settings.edgeless.endpoints.none`: None
-    SettingsEdgelessEndpointsNone = 880,
+    SettingsEdgelessEndpointsNone = 893,
     /// `settings.edgeless.endpoints.triangle`: Triangle
-    SettingsEdgelessEndpointsTriangle = 881,
+    SettingsEdgelessEndpointsTriangle = 894,
     /// `settings.edgeless.frame_background`: Background
-    SettingsEdgelessFrameBackground = 882,
+    SettingsEdgelessFrameBackground = 895,
     /// `settings.edgeless.frame_title`: Frame
-    SettingsEdgelessFrameTitle = 883,
+    SettingsEdgelessFrameTitle = 896,
     /// `settings.edgeless.layout_left`: Left
-    SettingsEdgelessLayoutLeft = 884,
+    SettingsEdgelessLayoutLeft = 897,
     /// `settings.edgeless.layout_radial`: Radial
-    SettingsEdgelessLayoutRadial = 885,
+    SettingsEdgelessLayoutRadial = 898,
     /// `settings.edgeless.layout_right`: Right
-    SettingsEdgelessLayoutRight = 886,
+    SettingsEdgelessLayoutRight = 899,
     /// `settings.edgeless.mindmap_layout`: Layout
-    SettingsEdgelessMindmapLayout = 887,
+    SettingsEdgelessMindmapLayout = 900,
     /// `settings.edgeless.mindmap_style`: Style
-    SettingsEdgelessMindmapStyle = 888,
+    SettingsEdgelessMindmapStyle = 901,
     /// `settings.edgeless.mindmap_styles.style_1`: Style 1
-    SettingsEdgelessMindmapStylesStyle1 = 889,
+    SettingsEdgelessMindmapStylesStyle1 = 902,
     /// `settings.edgeless.mindmap_styles.style_2`: Style 2
-    SettingsEdgelessMindmapStylesStyle2 = 890,
+    SettingsEdgelessMindmapStylesStyle2 = 903,
     /// `settings.edgeless.mindmap_styles.style_3`: Style 3
-    SettingsEdgelessMindmapStylesStyle3 = 891,
+    SettingsEdgelessMindmapStylesStyle3 = 904,
     /// `settings.edgeless.mindmap_styles.style_4`: Style 4
-    SettingsEdgelessMindmapStylesStyle4 = 892,
+    SettingsEdgelessMindmapStylesStyle4 = 905,
     /// `settings.edgeless.mindmap_title`: Mind Map
-    SettingsEdgelessMindmapTitle = 893,
+    SettingsEdgelessMindmapTitle = 906,
     /// `settings.edgeless.note_background`: Background
-    SettingsEdgelessNoteBackground = 894,
+    SettingsEdgelessNoteBackground = 907,
     /// `settings.edgeless.note_border`: Border style
-    SettingsEdgelessNoteBorder = 895,
+    SettingsEdgelessNoteBorder = 908,
     /// `settings.edgeless.note_border_thickness`: Border thickness
-    SettingsEdgelessNoteBorderThickness = 896,
+    SettingsEdgelessNoteBorderThickness = 909,
     /// `settings.edgeless.note_corners`: Corners
-    SettingsEdgelessNoteCorners = 897,
+    SettingsEdgelessNoteCorners = 910,
     /// `settings.edgeless.note_shadow`: Shadow style
-    SettingsEdgelessNoteShadow = 898,
+    SettingsEdgelessNoteShadow = 911,
     /// `settings.edgeless.note_title`: Note
-    SettingsEdgelessNoteTitle = 899,
+    SettingsEdgelessNoteTitle = 912,
     /// `settings.edgeless.pen_color`: Color
-    SettingsEdgelessPenColor = 900,
+    SettingsEdgelessPenColor = 913,
     /// `settings.edgeless.pen_thickness`: Thickness
-    SettingsEdgelessPenThickness = 901,
+    SettingsEdgelessPenThickness = 914,
     /// `settings.edgeless.pen_title`: Pen
-    SettingsEdgelessPenTitle = 902,
+    SettingsEdgelessPenTitle = 915,
     /// `settings.edgeless.preview_frame_label`: Frame
-    SettingsEdgelessPreviewFrameLabel = 903,
+    SettingsEdgelessPreviewFrameLabel = 916,
     /// `settings.edgeless.preview_note_title`: Note
-    SettingsEdgelessPreviewNoteTitle = 904,
+    SettingsEdgelessPreviewNoteTitle = 917,
     /// `settings.edgeless.preview_sample_text`: Edgeless text
-    SettingsEdgelessPreviewSampleText = 905,
+    SettingsEdgelessPreviewSampleText = 918,
     /// `settings.edgeless.reset`: Reset
-    SettingsEdgelessReset = 906,
+    SettingsEdgelessReset = 919,
     /// `settings.edgeless.reset_all`: Reset all
-    SettingsEdgelessResetAll = 907,
+    SettingsEdgelessResetAll = 920,
     /// `settings.edgeless.scroll_zoom_desc`: Use the scroll wheel to zoom in and out.
-    SettingsEdgelessScrollZoomDesc = 908,
+    SettingsEdgelessScrollZoomDesc = 921,
     /// `settings.edgeless.scroll_zoom_title`: Scroll wheel zoom
-    SettingsEdgelessScrollZoomTitle = 909,
+    SettingsEdgelessScrollZoomTitle = 922,
     /// `settings.edgeless.section_title`: Edgeless
-    SettingsEdgelessSectionTitle = 910,
+    SettingsEdgelessSectionTitle = 923,
     /// `settings.edgeless.shadows.box`: Box
-    SettingsEdgelessShadowsBox = 911,
+    SettingsEdgelessShadowsBox = 924,
     /// `settings.edgeless.shadows.film`: Film
-    SettingsEdgelessShadowsFilm = 912,
+    SettingsEdgelessShadowsFilm = 925,
     /// `settings.edgeless.shadows.float`: Float
-    SettingsEdgelessShadowsFloat = 913,
+    SettingsEdgelessShadowsFloat = 926,
     /// `settings.edgeless.shadows.none`: None
-    SettingsEdgelessShadowsNone = 914,
+    SettingsEdgelessShadowsNone = 927,
     /// `settings.edgeless.shadows.paper`: Paper
-    SettingsEdgelessShadowsPaper = 915,
+    SettingsEdgelessShadowsPaper = 928,
     /// `settings.edgeless.shadows.sticker`: Sticker
-    SettingsEdgelessShadowsSticker = 916,
+    SettingsEdgelessShadowsSticker = 929,
     /// `settings.edgeless.shape_border_color`: Border color
-    SettingsEdgelessShapeBorderColor = 917,
+    SettingsEdgelessShapeBorderColor = 930,
     /// `settings.edgeless.shape_border_style`: Border style
-    SettingsEdgelessShapeBorderStyle = 918,
+    SettingsEdgelessShapeBorderStyle = 931,
     /// `settings.edgeless.shape_border_thickness`: Border thickness
-    SettingsEdgelessShapeBorderThickness = 919,
+    SettingsEdgelessShapeBorderThickness = 932,
     /// `settings.edgeless.shape_fill_color`: Fill color
-    SettingsEdgelessShapeFillColor = 920,
+    SettingsEdgelessShapeFillColor = 933,
     /// `settings.edgeless.shape_font_size`: Font size
-    SettingsEdgelessShapeFontSize = 921,
+    SettingsEdgelessShapeFontSize = 934,
     /// `settings.edgeless.shape_names.diamond`: Diamond
-    SettingsEdgelessShapeNamesDiamond = 922,
+    SettingsEdgelessShapeNamesDiamond = 935,
     /// `settings.edgeless.shape_names.ellipse`: Ellipse
-    SettingsEdgelessShapeNamesEllipse = 923,
+    SettingsEdgelessShapeNamesEllipse = 936,
     /// `settings.edgeless.shape_names.rounded_rectangle`: Rounded Rectangle
-    SettingsEdgelessShapeNamesRoundedRectangle = 924,
+    SettingsEdgelessShapeNamesRoundedRectangle = 937,
     /// `settings.edgeless.shape_names.square`: Square
-    SettingsEdgelessShapeNamesSquare = 925,
+    SettingsEdgelessShapeNamesSquare = 938,
     /// `settings.edgeless.shape_names.triangle`: Triangle
-    SettingsEdgelessShapeNamesTriangle = 926,
+    SettingsEdgelessShapeNamesTriangle = 939,
     /// `settings.edgeless.shape_style`: Style
-    SettingsEdgelessShapeStyle = 927,
+    SettingsEdgelessShapeStyle = 940,
     /// `settings.edgeless.shape_text_color`: Text color
-    SettingsEdgelessShapeTextColor = 928,
+    SettingsEdgelessShapeTextColor = 941,
     /// `settings.edgeless.shape_title`: Shape
-    SettingsEdgelessShapeTitle = 929,
+    SettingsEdgelessShapeTitle = 942,
     /// `settings.edgeless.style_general`: General
-    SettingsEdgelessStyleGeneral = 930,
+    SettingsEdgelessStyleGeneral = 943,
     /// `settings.edgeless.style_italic`: Italic
-    SettingsEdgelessStyleItalic = 931,
+    SettingsEdgelessStyleItalic = 944,
     /// `settings.edgeless.style_normal`: Normal
-    SettingsEdgelessStyleNormal = 932,
+    SettingsEdgelessStyleNormal = 945,
     /// `settings.edgeless.style_scribbled`: Scribbled
-    SettingsEdgelessStyleScribbled = 933,
+    SettingsEdgelessStyleScribbled = 946,
     /// `settings.edgeless.text_alignment`: Text alignment
-    SettingsEdgelessTextAlignment = 934,
+    SettingsEdgelessTextAlignment = 947,
     /// `settings.edgeless.text_color`: Text color
-    SettingsEdgelessTextColor = 935,
+    SettingsEdgelessTextColor = 948,
     /// `settings.edgeless.text_font_family`: Font family
-    SettingsEdgelessTextFontFamily = 936,
+    SettingsEdgelessTextFontFamily = 949,
     /// `settings.edgeless.text_font_style`: Font style
-    SettingsEdgelessTextFontStyle = 937,
+    SettingsEdgelessTextFontStyle = 950,
     /// `settings.edgeless.text_font_weight`: Font weight
-    SettingsEdgelessTextFontWeight = 938,
+    SettingsEdgelessTextFontWeight = 951,
     /// `settings.edgeless.text_title`: Text
-    SettingsEdgelessTextTitle = 939,
+    SettingsEdgelessTextTitle = 952,
     /// `settings.edgeless.weights.bold`: Bold
-    SettingsEdgelessWeightsBold = 940,
+    SettingsEdgelessWeightsBold = 953,
     /// `settings.edgeless.weights.light`: Light
-    SettingsEdgelessWeightsLight = 941,
+    SettingsEdgelessWeightsLight = 954,
     /// `settings.edgeless.weights.medium`: Medium
-    SettingsEdgelessWeightsMedium = 942,
+    SettingsEdgelessWeightsMedium = 955,
     /// `settings.edgeless.weights.regular`: Regular
-    SettingsEdgelessWeightsRegular = 943,
+    SettingsEdgelessWeightsRegular = 956,
     /// `settings.edgeless.weights.semibold`: SemiBold
-    SettingsEdgelessWeightsSemibold = 944,
+    SettingsEdgelessWeightsSemibold = 957,
     /// `settings.general.about_desc`: Information about AFFiNE
-    SettingsGeneralAboutDesc = 945,
+    SettingsGeneralAboutDesc = 958,
     /// `settings.general.about_title`: About AFFiNE
-    SettingsGeneralAboutTitle = 946,
+    SettingsGeneralAboutTitle = 959,
     /// `settings.general.account.description`: Manage your AFFiNE Cloud account.
-    SettingsGeneralAccountDescription = 947,
+    SettingsGeneralAccountDescription = 960,
     /// `settings.general.account.keychain_locked`: The system credential store is locked. Unlock it to resume sync.
-    SettingsGeneralAccountKeychainLocked = 948,
+    SettingsGeneralAccountKeychainLocked = 961,
     /// `settings.general.account.server`: Server
-    SettingsGeneralAccountServer = 949,
+    SettingsGeneralAccountServer = 962,
     /// `settings.general.account.session_expired`: Your session expired. Sign in to resume sync.
-    SettingsGeneralAccountSessionExpired = 950,
+    SettingsGeneralAccountSessionExpired = 963,
     /// `settings.general.account.sign_in`: Sign in
-    SettingsGeneralAccountSignIn = 951,
+    SettingsGeneralAccountSignIn = 964,
     /// `settings.general.account.sign_out`: Sign out
-    SettingsGeneralAccountSignOut = 952,
+    SettingsGeneralAccountSignOut = 965,
     /// `settings.general.account.signed_in`: Signed in
-    SettingsGeneralAccountSignedIn = 953,
+    SettingsGeneralAccountSignedIn = 966,
     /// `settings.general.account.signed_out_hint`: Sign in to sync your workspaces across devices.
-    SettingsGeneralAccountSignedOutHint = 954,
+    SettingsGeneralAccountSignedOutHint = 967,
     /// `settings.general.account.title`: Account
-    SettingsGeneralAccountTitle = 955,
+    SettingsGeneralAccountTitle = 968,
     /// `settings.general.appearance_desc`: Customize your AFFiNE appearance
-    SettingsGeneralAppearanceDesc = 956,
+    SettingsGeneralAppearanceDesc = 969,
     /// `settings.general.appearance_title`: Appearance settings
-    SettingsGeneralAppearanceTitle = 957,
+    SettingsGeneralAppearanceTitle = 970,
     /// `settings.general.backup_section`: Backup
-    SettingsGeneralBackupSection = 958,
+    SettingsGeneralBackupSection = 971,
     /// `settings.general.cancel`: Cancel
-    SettingsGeneralCancel = 959,
+    SettingsGeneralCancel = 972,
     /// `settings.general.close`: Close
-    SettingsGeneralClose = 960,
+    SettingsGeneralClose = 973,
     /// `settings.general.color_scheme`: Color Scheme
-    SettingsGeneralColorScheme = 961,
+    SettingsGeneralColorScheme = 974,
     /// `settings.general.color_scheme_desc`: Choose the color scheme used by AFFiNE.
-    SettingsGeneralColorSchemeDesc = 962,
+    SettingsGeneralColorSchemeDesc = 975,
     /// `settings.general.default_page_width`: Default page width
-    SettingsGeneralDefaultPageWidth = 963,
+    SettingsGeneralDefaultPageWidth = 976,
     /// `settings.general.default_page_width_desc`: Choose the default width for pages.
-    SettingsGeneralDefaultPageWidthDesc = 964,
+    SettingsGeneralDefaultPageWidthDesc = 977,
     /// `settings.general.delete`: Delete
-    SettingsGeneralDelete = 965,
+    SettingsGeneralDelete = 978,
     /// `settings.general.delete_workspace`: Delete workspace
-    SettingsGeneralDeleteWorkspace = 966,
+    SettingsGeneralDeleteWorkspace = 979,
     /// `settings.general.delete_workspace_confirm_prefix`: Deleting 
-    SettingsGeneralDeleteWorkspaceConfirmPrefix = 967,
+    SettingsGeneralDeleteWorkspaceConfirmPrefix = 980,
     /// `settings.general.delete_workspace_confirm_suffix`:  cannot be undone. All contents in this workspace will be lost.
-    SettingsGeneralDeleteWorkspaceConfirmSuffix = 968,
+    SettingsGeneralDeleteWorkspaceConfirmSuffix = 981,
     /// `settings.general.delete_workspace_desc`: Deleting this workspace removes its local data. This cannot be undone.
-    SettingsGeneralDeleteWorkspaceDesc = 969,
+    SettingsGeneralDeleteWorkspaceDesc = 982,
     /// `settings.general.delete_workspace_title`: Delete workspace?
-    SettingsGeneralDeleteWorkspaceTitle = 970,
+    SettingsGeneralDeleteWorkspaceTitle = 983,
     /// `settings.general.display_language`: Display language
-    SettingsGeneralDisplayLanguage = 971,
+    SettingsGeneralDisplayLanguage = 984,
     /// `settings.general.display_language_desc`: Select the language for the interface.
-    SettingsGeneralDisplayLanguageDesc = 972,
+    SettingsGeneralDisplayLanguageDesc = 985,
     /// `settings.general.editor_desc`: Preferences for creating and editing documents
-    SettingsGeneralEditorDesc = 973,
+    SettingsGeneralEditorDesc = 986,
     /// `settings.general.editor_general_section`: General
-    SettingsGeneralEditorGeneralSection = 974,
+    SettingsGeneralEditorGeneralSection = 987,
     /// `settings.general.editor_title`: Editor settings
-    SettingsGeneralEditorTitle = 975,
+    SettingsGeneralEditorTitle = 988,
     /// `settings.general.editor_version`: Editor version
-    SettingsGeneralEditorVersion = 976,
+    SettingsGeneralEditorVersion = 989,
     /// `settings.general.export_workspace`: Export Workspace
-    SettingsGeneralExportWorkspace = 977,
+    SettingsGeneralExportWorkspace = 990,
     /// `settings.general.font_size`: Font Size
-    SettingsGeneralFontSize = 978,
+    SettingsGeneralFontSize = 991,
     /// `settings.general.font_size_desc`: Choose the base size for document text.
-    SettingsGeneralFontSizeDesc = 979,
+    SettingsGeneralFontSizeDesc = 992,
     /// `settings.general.font_style`: Font Style
-    SettingsGeneralFontStyle = 980,
+    SettingsGeneralFontStyle = 993,
     /// `settings.general.font_style_desc`: Choose the typeface for document text.
-    SettingsGeneralFontStyleDesc = 981,
+    SettingsGeneralFontStyleDesc = 994,
     /// `settings.general.full_backup`: Full Backup
-    SettingsGeneralFullBackup = 982,
+    SettingsGeneralFullBackup = 995,
     /// `settings.general.full_backup_desc`: Export all workspace documents and local assets as an .affine backup file.
-    SettingsGeneralFullBackupDesc = 983,
+    SettingsGeneralFullBackupDesc = 996,
     /// `settings.general.general_group`: General
-    SettingsGeneralGeneralGroup = 984,
+    SettingsGeneralGeneralGroup = 997,
     /// `settings.general.info_section`: Info
-    SettingsGeneralInfoSection = 985,
+    SettingsGeneralInfoSection = 998,
     /// `settings.general.journal_template`: Journal Template
-    SettingsGeneralJournalTemplate = 986,
+    SettingsGeneralJournalTemplate = 999,
     /// `settings.general.journal_template_desc`: Template used when creating new journal entries.
-    SettingsGeneralJournalTemplateDesc = 987,
+    SettingsGeneralJournalTemplateDesc = 1000,
     /// `settings.general.mode_edgeless`: Edgeless
-    SettingsGeneralModeEdgeless = 988,
+    SettingsGeneralModeEdgeless = 1001,
     /// `settings.general.mode_page`: Page
-    SettingsGeneralModePage = 989,
+    SettingsGeneralModePage = 1002,
     /// `settings.general.nav_about`: About
-    SettingsGeneralNavAbout = 990,
+    SettingsGeneralNavAbout = 1003,
     /// `settings.general.nav_appearance`: Appearance
-    SettingsGeneralNavAppearance = 991,
+    SettingsGeneralNavAppearance = 1004,
     /// `settings.general.nav_editor`: Editor
-    SettingsGeneralNavEditor = 992,
+    SettingsGeneralNavEditor = 1005,
     /// `settings.general.nav_members`: Members
-    SettingsGeneralNavMembers = 993,
+    SettingsGeneralNavMembers = 1006,
     /// `settings.general.nav_preference`: Preference
-    SettingsGeneralNavPreference = 994,
+    SettingsGeneralNavPreference = 1007,
     /// `settings.general.nav_properties`: Properties
-    SettingsGeneralNavProperties = 995,
+    SettingsGeneralNavProperties = 1008,
     /// `settings.general.nav_shortcuts`: Shortcuts
-    SettingsGeneralNavShortcuts = 996,
+    SettingsGeneralNavShortcuts = 1009,
     /// `settings.general.nav_storage`: Storage
-    SettingsGeneralNavStorage = 997,
+    SettingsGeneralNavStorage = 1010,
     /// `settings.general.new_doc_default_mode`: New Doc Default Mode
-    SettingsGeneralNewDocDefaultMode = 998,
+    SettingsGeneralNewDocDefaultMode = 1011,
     /// `settings.general.new_doc_default_mode_desc`: Choose how new documents open.
-    SettingsGeneralNewDocDefaultModeDesc = 999,
+    SettingsGeneralNewDocDefaultModeDesc = 1012,
     /// `settings.general.no_templates_yet`: No template documents marked yet.
-    SettingsGeneralNoTemplatesYet = 1000,
+    SettingsGeneralNoTemplatesYet = 1013,
     /// `settings.general.none_option`: None
-    SettingsGeneralNoneOption = 1001,
+    SettingsGeneralNoneOption = 1014,
     /// `settings.general.page_section`: Page
-    SettingsGeneralPageSection = 1002,
+    SettingsGeneralPageSection = 1015,
     /// `settings.general.page_template`: Page Template
-    SettingsGeneralPageTemplate = 1003,
+    SettingsGeneralPageTemplate = 1016,
     /// `settings.general.page_template_desc`: Apply a default template to newly created pages.
-    SettingsGeneralPageTemplateDesc = 1004,
+    SettingsGeneralPageTemplateDesc = 1017,
     /// `settings.general.page_width_full`: Full width
-    SettingsGeneralPageWidthFull = 1005,
+    SettingsGeneralPageWidthFull = 1018,
     /// `settings.general.page_width_standard`: Standard
-    SettingsGeneralPageWidthStandard = 1006,
+    SettingsGeneralPageWidthStandard = 1019,
     /// `settings.general.preference_desc`: Customize workspace name, document templates, and lifecycle
-    SettingsGeneralPreferenceDesc = 1007,
+    SettingsGeneralPreferenceDesc = 1020,
     /// `settings.general.preference_title`: Workspace preference
-    SettingsGeneralPreferenceTitle = 1008,
+    SettingsGeneralPreferenceTitle = 1021,
     /// `settings.general.properties_desc`: Manage properties shown in documents across this workspace
-    SettingsGeneralPropertiesDesc = 1009,
+    SettingsGeneralPropertiesDesc = 1022,
     /// `settings.general.properties_title`: Workspace properties
-    SettingsGeneralPropertiesTitle = 1010,
+    SettingsGeneralPropertiesTitle = 1023,
     /// `settings.general.save`: Save
-    SettingsGeneralSave = 1011,
+    SettingsGeneralSave = 1024,
     /// `settings.general.select_page_template`: Select Page Template
-    SettingsGeneralSelectPageTemplate = 1012,
+    SettingsGeneralSelectPageTemplate = 1025,
     /// `settings.general.select_page_template_desc`: Choose which template document new pages copy.
-    SettingsGeneralSelectPageTemplateDesc = 1013,
+    SettingsGeneralSelectPageTemplateDesc = 1026,
     /// `settings.general.settings`: Settings
-    SettingsGeneralSettings = 1014,
+    SettingsGeneralSettings = 1027,
     /// `settings.general.shortcut_align_center`: Align center
-    SettingsGeneralShortcutAlignCenter = 1015,
+    SettingsGeneralShortcutAlignCenter = 1028,
     /// `settings.general.shortcut_align_left`: Align left
-    SettingsGeneralShortcutAlignLeft = 1016,
+    SettingsGeneralShortcutAlignLeft = 1029,
     /// `settings.general.shortcut_align_right`: Align right
-    SettingsGeneralShortcutAlignRight = 1017,
+    SettingsGeneralShortcutAlignRight = 1030,
     /// `settings.general.shortcut_body_text`: Body text
-    SettingsGeneralShortcutBodyText = 1018,
+    SettingsGeneralShortcutBodyText = 1031,
     /// `settings.general.shortcut_bold`: Bold
-    SettingsGeneralShortcutBold = 1019,
+    SettingsGeneralShortcutBold = 1032,
     /// `settings.general.shortcut_bring_forward`: Bring forward
-    SettingsGeneralShortcutBringForward = 1020,
+    SettingsGeneralShortcutBringForward = 1033,
     /// `settings.general.shortcut_bulleted_list`: Bulleted list
-    SettingsGeneralShortcutBulletedList = 1021,
+    SettingsGeneralShortcutBulletedList = 1034,
     /// `settings.general.shortcut_close_view`: Close view
-    SettingsGeneralShortcutCloseView = 1022,
+    SettingsGeneralShortcutCloseView = 1035,
     /// `settings.general.shortcut_code_block`: Code block
-    SettingsGeneralShortcutCodeBlock = 1023,
+    SettingsGeneralShortcutCodeBlock = 1036,
     /// `settings.general.shortcut_connector`: Connector
-    SettingsGeneralShortcutConnector = 1024,
+    SettingsGeneralShortcutConnector = 1037,
     /// `settings.general.shortcut_copy_private_link`: Copy private link
-    SettingsGeneralShortcutCopyPrivateLink = 1025,
+    SettingsGeneralShortcutCopyPrivateLink = 1038,
     /// `settings.general.shortcut_divider`: Divider
-    SettingsGeneralShortcutDivider = 1026,
+    SettingsGeneralShortcutDivider = 1039,
     /// `settings.general.shortcut_eraser`: Eraser
-    SettingsGeneralShortcutEraser = 1027,
+    SettingsGeneralShortcutEraser = 1040,
     /// `settings.general.shortcut_find`: Find
-    SettingsGeneralShortcutFind = 1028,
+    SettingsGeneralShortcutFind = 1041,
     /// `settings.general.shortcut_frame`: Frame
-    SettingsGeneralShortcutFrame = 1029,
+    SettingsGeneralShortcutFrame = 1042,
     /// `settings.general.shortcut_go_back`: Go back
-    SettingsGeneralShortcutGoBack = 1030,
+    SettingsGeneralShortcutGoBack = 1043,
     /// `settings.general.shortcut_go_forward`: Go forward
-    SettingsGeneralShortcutGoForward = 1031,
+    SettingsGeneralShortcutGoForward = 1044,
     /// `settings.general.shortcut_group`: Group
-    SettingsGeneralShortcutGroup = 1032,
+    SettingsGeneralShortcutGroup = 1045,
     /// `settings.general.shortcut_hand`: Hand
-    SettingsGeneralShortcutHand = 1033,
+    SettingsGeneralShortcutHand = 1046,
     /// `settings.general.shortcut_highlighter`: Highlighter
-    SettingsGeneralShortcutHighlighter = 1035,
+    SettingsGeneralShortcutHighlighter = 1048,
     /// `settings.general.shortcut_increase_indent`: Increase indent
-    SettingsGeneralShortcutIncreaseIndent = 1036,
+    SettingsGeneralShortcutIncreaseIndent = 1049,
     /// `settings.general.shortcut_inline_code`: Inline code
-    SettingsGeneralShortcutInlineCode = 1037,
+    SettingsGeneralShortcutInlineCode = 1050,
     /// `settings.general.shortcut_inline_equation`: Inline equation
-    SettingsGeneralShortcutInlineEquation = 1038,
+    SettingsGeneralShortcutInlineEquation = 1051,
     /// `settings.general.shortcut_italic`: Italic
-    SettingsGeneralShortcutItalic = 1039,
+    SettingsGeneralShortcutItalic = 1052,
     /// `settings.general.shortcut_link`: Hyperlink (with selected text)
-    SettingsGeneralShortcutLink = 1040,
+    SettingsGeneralShortcutLink = 1053,
     /// `settings.general.shortcut_move_block_down`: Move block down
-    SettingsGeneralShortcutMoveBlockDown = 1041,
+    SettingsGeneralShortcutMoveBlockDown = 1054,
     /// `settings.general.shortcut_move_block_up`: Move block up
-    SettingsGeneralShortcutMoveBlockUp = 1042,
+    SettingsGeneralShortcutMoveBlockUp = 1055,
     /// `settings.general.shortcut_new_page`: New doc
-    SettingsGeneralShortcutNewPage = 1043,
+    SettingsGeneralShortcutNewPage = 1056,
     /// `settings.general.shortcut_new_tab`: New tab
-    SettingsGeneralShortcutNewTab = 1044,
+    SettingsGeneralShortcutNewTab = 1057,
     /// `settings.general.shortcut_new_window`: New window
-    SettingsGeneralShortcutNewWindow = 1045,
+    SettingsGeneralShortcutNewWindow = 1058,
     /// `settings.general.shortcut_next_tab`: Next tab
-    SettingsGeneralShortcutNextTab = 1046,
+    SettingsGeneralShortcutNextTab = 1059,
     /// `settings.general.shortcut_note`: Note
-    SettingsGeneralShortcutNote = 1047,
+    SettingsGeneralShortcutNote = 1060,
     /// `settings.general.shortcut_numbered_list`: Numbered list
-    SettingsGeneralShortcutNumberedList = 1048,
+    SettingsGeneralShortcutNumberedList = 1061,
     /// `settings.general.shortcut_pen`: Pen
-    SettingsGeneralShortcutPen = 1049,
+    SettingsGeneralShortcutPen = 1062,
     /// `settings.general.shortcut_previous_tab`: Previous tab
-    SettingsGeneralShortcutPreviousTab = 1050,
+    SettingsGeneralShortcutPreviousTab = 1063,
     /// `settings.general.shortcut_quick_search`: Quick Search
-    SettingsGeneralShortcutQuickSearch = 1051,
+    SettingsGeneralShortcutQuickSearch = 1064,
     /// `settings.general.shortcut_quote`: Quote
-    SettingsGeneralShortcutQuote = 1052,
+    SettingsGeneralShortcutQuote = 1065,
     /// `settings.general.shortcut_redo`: Redo
-    SettingsGeneralShortcutRedo = 1053,
+    SettingsGeneralShortcutRedo = 1066,
     /// `settings.general.shortcut_reduce_indent`: Reduce indent
-    SettingsGeneralShortcutReduceIndent = 1054,
+    SettingsGeneralShortcutReduceIndent = 1067,
     /// `settings.general.shortcut_reopen_closed_tab`: Reopen closed tab
-    SettingsGeneralShortcutReopenClosedTab = 1055,
+    SettingsGeneralShortcutReopenClosedTab = 1068,
     /// `settings.general.shortcut_replace`: Replace
-    SettingsGeneralShortcutReplace = 1056,
+    SettingsGeneralShortcutReplace = 1069,
     /// `settings.general.shortcut_select`: Select
-    SettingsGeneralShortcutSelect = 1057,
+    SettingsGeneralShortcutSelect = 1070,
     /// `settings.general.shortcut_select_all`: Select all
-    SettingsGeneralShortcutSelectAll = 1058,
+    SettingsGeneralShortcutSelectAll = 1071,
     /// `settings.general.shortcut_send_backward`: Send backward
-    SettingsGeneralShortcutSendBackward = 1059,
+    SettingsGeneralShortcutSendBackward = 1072,
     /// `settings.general.shortcut_settings`: Settings
-    SettingsGeneralShortcutSettings = 1060,
+    SettingsGeneralShortcutSettings = 1073,
     /// `settings.general.shortcut_shape`: Shape
-    SettingsGeneralShortcutShape = 1061,
+    SettingsGeneralShortcutShape = 1074,
     /// `settings.general.shortcut_strikethrough`: Strikethrough
-    SettingsGeneralShortcutStrikethrough = 1062,
+    SettingsGeneralShortcutStrikethrough = 1075,
     /// `settings.general.shortcut_switch_to_edgeless`: Switch to Edgeless
-    SettingsGeneralShortcutSwitchToEdgeless = 1063,
+    SettingsGeneralShortcutSwitchToEdgeless = 1076,
     /// `settings.general.shortcut_switch_to_page`: Switch to Page
-    SettingsGeneralShortcutSwitchToPage = 1064,
+    SettingsGeneralShortcutSwitchToPage = 1077,
     /// `settings.general.shortcut_switch_to_tab`: Switch to tab 1–8 / last
-    SettingsGeneralShortcutSwitchToTab = 1065,
+    SettingsGeneralShortcutSwitchToTab = 1078,
     /// `settings.general.shortcut_text`: Text
-    SettingsGeneralShortcutText = 1066,
+    SettingsGeneralShortcutText = 1079,
     /// `settings.general.shortcut_todo_list`: To-do list
-    SettingsGeneralShortcutTodoList = 1067,
+    SettingsGeneralShortcutTodoList = 1080,
     /// `settings.general.shortcut_toggle_sidebar`: Expand/collapse sidebar
-    SettingsGeneralShortcutToggleSidebar = 1068,
+    SettingsGeneralShortcutToggleSidebar = 1081,
     /// `settings.general.shortcut_underline`: Underline
-    SettingsGeneralShortcutUnderline = 1069,
+    SettingsGeneralShortcutUnderline = 1082,
     /// `settings.general.shortcut_undo`: Undo
-    SettingsGeneralShortcutUndo = 1070,
+    SettingsGeneralShortcutUndo = 1083,
     /// `settings.general.shortcut_ungroup`: Ungroup
-    SettingsGeneralShortcutUngroup = 1071,
+    SettingsGeneralShortcutUngroup = 1084,
     /// `settings.general.shortcut_zoom_100`: Zoom to 100%
-    SettingsGeneralShortcutZoom100 = 1072,
+    SettingsGeneralShortcutZoom100 = 1085,
     /// `settings.general.shortcut_zoom_fit`: Zoom to fit
-    SettingsGeneralShortcutZoomFit = 1073,
+    SettingsGeneralShortcutZoomFit = 1086,
     /// `settings.general.shortcut_zoom_in`: Zoom in
-    SettingsGeneralShortcutZoomIn = 1074,
+    SettingsGeneralShortcutZoomIn = 1087,
     /// `settings.general.shortcut_zoom_out`: Zoom out
-    SettingsGeneralShortcutZoomOut = 1075,
+    SettingsGeneralShortcutZoomOut = 1088,
     /// `settings.general.shortcut_zoom_selection`: Zoom to selection
-    SettingsGeneralShortcutZoomSelection = 1076,
+    SettingsGeneralShortcutZoomSelection = 1089,
     /// `settings.general.shortcuts_desc`: Shortcuts for the workbench and editor
-    SettingsGeneralShortcutsDesc = 1077,
+    SettingsGeneralShortcutsDesc = 1090,
     /// `settings.general.shortcuts_markdown_section`: Markdown syntax
-    SettingsGeneralShortcutsMarkdownSection = 1078,
+    SettingsGeneralShortcutsMarkdownSection = 1091,
     /// `settings.general.shortcuts_title`: Keyboard shortcuts
-    SettingsGeneralShortcutsTitle = 1079,
+    SettingsGeneralShortcutsTitle = 1092,
     /// `settings.general.show_linked_doc`: Show linked doc in sidebar
-    SettingsGeneralShowLinkedDoc = 1080,
+    SettingsGeneralShowLinkedDoc = 1093,
     /// `settings.general.show_linked_doc_desc`: Control whether to show the structure of linked docs in the sidebar.
-    SettingsGeneralShowLinkedDocDesc = 1081,
+    SettingsGeneralShowLinkedDocDesc = 1094,
     /// `settings.general.sidebar_section`: Sidebar
-    SettingsGeneralSidebarSection = 1082,
+    SettingsGeneralSidebarSection = 1095,
     /// `settings.general.storage_desc`: View current workspace storage and export a local backup
-    SettingsGeneralStorageDesc = 1083,
+    SettingsGeneralStorageDesc = 1096,
     /// `settings.general.storage_title`: Storage
-    SettingsGeneralStorageTitle = 1084,
+    SettingsGeneralStorageTitle = 1097,
     /// `settings.general.template_section`: Template
-    SettingsGeneralTemplateSection = 1085,
+    SettingsGeneralTemplateSection = 1098,
     /// `settings.general.theme_dark`: Dark
-    SettingsGeneralThemeDark = 1086,
+    SettingsGeneralThemeDark = 1099,
     /// `settings.general.theme_light`: Light
-    SettingsGeneralThemeLight = 1087,
+    SettingsGeneralThemeLight = 1100,
     /// `settings.general.theme_section`: Theme
-    SettingsGeneralThemeSection = 1088,
+    SettingsGeneralThemeSection = 1101,
     /// `settings.general.theme_system`: System
-    SettingsGeneralThemeSystem = 1089,
+    SettingsGeneralThemeSystem = 1102,
     /// `settings.general.untitled`: Untitled
-    SettingsGeneralUntitled = 1090,
+    SettingsGeneralUntitled = 1103,
     /// `settings.general.version_section`: Version
-    SettingsGeneralVersionSection = 1091,
+    SettingsGeneralVersionSection = 1104,
     /// `settings.general.workspace_group`: Workspace
-    SettingsGeneralWorkspaceGroup = 1092,
+    SettingsGeneralWorkspaceGroup = 1105,
     /// `settings.general.workspace_name`: Workspace Name
-    SettingsGeneralWorkspaceName = 1093,
+    SettingsGeneralWorkspaceName = 1106,
     /// `settings.general.workspace_name_placeholder`: Workspace name
-    SettingsGeneralWorkspaceNamePlaceholder = 1094,
+    SettingsGeneralWorkspaceNamePlaceholder = 1107,
     /// `settings.row.active_session`: Active session
-    SettingsRowActiveSession = 1095,
+    SettingsRowActiveSession = 1108,
     /// `settings.row.auto_title`: Auto-title new docs with current date
-    SettingsRowAutoTitle = 1096,
+    SettingsRowAutoTitle = 1109,
     /// `settings.row.auto_title_desc`: Automatically title blank new docs with today's date.
-    SettingsRowAutoTitleDesc = 1097,
+    SettingsRowAutoTitleDesc = 1110,
     /// `settings.row.bi_links`: Display bi-directional links
-    SettingsRowBiLinks = 1098,
+    SettingsRowBiLinks = 1111,
     /// `settings.row.bi_links_desc`: Display bi-directional links on the doc.
-    SettingsRowBiLinksDesc = 1099,
+    SettingsRowBiLinksDesc = 1112,
     /// `settings.row.cloud_storage`: Cloud storage
-    SettingsRowCloudStorage = 1100,
+    SettingsRowCloudStorage = 1113,
     /// `settings.row.current`: Current
-    SettingsRowCurrent = 1101,
+    SettingsRowCurrent = 1114,
     /// `settings.row.date_format`: New doc date format
-    SettingsRowDateFormat = 1102,
+    SettingsRowDateFormat = 1115,
     /// `settings.row.date_format_desc`: Choose the date format used for automatic new doc titles.
-    SettingsRowDateFormatDesc = 1103,
+    SettingsRowDateFormatDesc = 1116,
     /// `settings.row.devices`: Devices
-    SettingsRowDevices = 1104,
+    SettingsRowDevices = 1117,
     /// `settings.row.devices_loading`: Loading active devices…
-    SettingsRowDevicesLoading = 1106,
+    SettingsRowDevicesLoading = 1119,
     /// `settings.row.doc_info`: Display doc info
-    SettingsRowDocInfo = 1107,
+    SettingsRowDocInfo = 1120,
     /// `settings.row.doc_info_desc`: Display document information on the doc.
-    SettingsRowDocInfoDesc = 1108,
+    SettingsRowDocInfoDesc = 1121,
     /// `settings.row.font_mono`: Mono
-    SettingsRowFontMono = 1110,
+    SettingsRowFontMono = 1123,
     /// `settings.row.font_sans`: Sans
-    SettingsRowFontSans = 1111,
+    SettingsRowFontSans = 1124,
     /// `settings.row.font_serif`: Serif
-    SettingsRowFontSerif = 1112,
+    SettingsRowFontSerif = 1125,
     /// `settings.row.image_antialiasing`: Smooth image rendering
-    SettingsRowImageAntialiasing = 1113,
+    SettingsRowImageAntialiasing = 1126,
     /// `settings.row.image_antialiasing_desc`: When disabled, images are rendered using nearest-neighbor scaling for crisp pixels.
-    SettingsRowImageAntialiasingDesc = 1114,
+    SettingsRowImageAntialiasingDesc = 1127,
     /// `settings.row.images_section`: Images
-    SettingsRowImagesSection = 1115,
+    SettingsRowImagesSection = 1128,
     /// `settings.row.journal`: Journal
-    SettingsRowJournal = 1116,
+    SettingsRowJournal = 1129,
     /// `settings.row.line_numbers`: Show line numbers in code blocks
-    SettingsRowLineNumbers = 1117,
+    SettingsRowLineNumbers = 1131,
     /// `settings.row.line_numbers_desc`: Show line numbers in all code blocks by default.
-    SettingsRowLineNumbersDesc = 1118,
+    SettingsRowLineNumbersDesc = 1132,
     /// `settings.row.links_section`: Links
-    SettingsRowLinksSection = 1119,
+    SettingsRowLinksSection = 1133,
     /// `settings.row.no_devices`: No active device sessions.
-    SettingsRowNoDevices = 1120,
+    SettingsRowNoDevices = 1134,
     /// `settings.row.open_in_app`: Open AFFiNE links
-    SettingsRowOpenInApp = 1121,
+    SettingsRowOpenInApp = 1135,
     /// `settings.row.open_in_app_always_ask`: Ask me each time
-    SettingsRowOpenInAppAlwaysAsk = 1122,
+    SettingsRowOpenInAppAlwaysAsk = 1136,
     /// `settings.row.open_in_app_hint`: You can choose to open the link in the desktop app or directly in the browser.
-    SettingsRowOpenInAppHint = 1123,
+    SettingsRowOpenInAppHint = 1137,
     /// `settings.row.open_in_app_open_in_desktop_app`: Open links in desktop app
-    SettingsRowOpenInAppOpenInDesktopApp = 1124,
+    SettingsRowOpenInAppOpenInDesktopApp = 1138,
     /// `settings.row.open_in_app_open_in_web`: Open links in browser
-    SettingsRowOpenInAppOpenInWeb = 1125,
+    SettingsRowOpenInAppOpenInWeb = 1139,
     /// `settings.row.quota_loading`: Loading storage usage…
-    SettingsRowQuotaLoading = 1127,
+    SettingsRowQuotaLoading = 1141,
     /// `settings.row.quota_unavailable`: Storage quota unavailable.
-    SettingsRowQuotaUnavailable = 1128,
+    SettingsRowQuotaUnavailable = 1142,
     /// `settings.row.sign_out`: Sign out
-    SettingsRowSignOut = 1129,
+    SettingsRowSignOut = 1143,
+    /// `settings.row.sign_out_all`: Sign out all devices
+    SettingsRowSignOutAll = 1144,
+    /// `settings.row.sign_out_all_confirm`: Sign out every device?
+    SettingsRowSignOutAllConfirm = 1145,
+    /// `settings.row.sign_out_all_title`: Sign out all devices?
+    SettingsRowSignOutAllTitle = 1146,
     /// `settings.row.sign_out_title`: Sign out device?
-    SettingsRowSignOutTitle = 1132,
+    SettingsRowSignOutTitle = 1149,
     /// `settings.row.storage`: Storage
-    SettingsRowStorage = 1133,
+    SettingsRowStorage = 1150,
     /// `settings.row.unknown_device`: Unknown device
-    SettingsRowUnknownDevice = 1134,
+    SettingsRowUnknownDevice = 1151,
     /// `settings.storage.backup_detail`: This workspace opens from a backup file. Changes are not saved to it.
-    SettingsStorageBackupDetail = 1136,
+    SettingsStorageBackupDetail = 1153,
     /// `settings.storage.backup_title`: Read-only SQLite backup
-    SettingsStorageBackupTitle = 1137,
+    SettingsStorageBackupTitle = 1154,
     /// `settings.storage.blobs`: Blobs
-    SettingsStorageBlobs = 1139,
+    SettingsStorageBlobs = 1156,
     /// `settings.storage.browser_storage`: This workspace is saved in IndexedDB in this browser. It does not sync to AFFiNE Cloud.
-    SettingsStorageBrowserStorage = 1140,
+    SettingsStorageBrowserStorage = 1157,
     /// `settings.storage.cannot_delete`: This storage cannot delete files.
-    SettingsStorageCannotDelete = 1141,
+    SettingsStorageCannotDelete = 1158,
     /// `settings.storage.changed`: The workspace changed. Try again.
-    SettingsStorageChanged = 1142,
+    SettingsStorageChanged = 1159,
     /// `settings.storage.checking`: Checking which blobs are in use…
-    SettingsStorageChecking = 1144,
+    SettingsStorageChecking = 1161,
     /// `settings.storage.cloud_unavailable`: This device cannot confirm that its copy of each document of a cloud workspace is current, so it does not list or delete the unused blobs of this workspace.
-    SettingsStorageCloudUnavailable = 1145,
+    SettingsStorageCloudUnavailable = 1162,
     /// `settings.storage.delete`: Delete
-    SettingsStorageDelete = 1146,
+    SettingsStorageDelete = 1163,
     /// `settings.storage.delete_warning`: Deleted blobs cannot be restored. Make sure that no document needs them.
-    SettingsStorageDeleteWarning = 1149,
+    SettingsStorageDeleteWarning = 1166,
     /// `settings.storage.deleting`: Deleting…
-    SettingsStorageDeleting = 1152,
+    SettingsStorageDeleting = 1169,
     /// `settings.storage.device_detail`: Changes are saved on this device only. They do not sync to AFFiNE Cloud.
-    SettingsStorageDeviceDetail = 1153,
+    SettingsStorageDeviceDetail = 1170,
     /// `settings.storage.empty`: There are no unused blobs.
-    SettingsStorageEmpty = 1158,
+    SettingsStorageEmpty = 1175,
     /// `settings.storage.exporting`: Exporting…
-    SettingsStorageExporting = 1160,
+    SettingsStorageExporting = 1177,
     /// `settings.storage.loaded_blobs`: Loaded blobs
-    SettingsStorageLoadedBlobs = 1162,
+    SettingsStorageLoadedBlobs = 1179,
     /// `settings.storage.loading`: Loading…
-    SettingsStorageLoading = 1163,
+    SettingsStorageLoading = 1180,
     /// `settings.storage.memory_detail`: This session is not connected to storage. When it ends, your changes are lost.
-    SettingsStorageMemoryDetail = 1164,
+    SettingsStorageMemoryDetail = 1181,
     /// `settings.storage.next`: Next
-    SettingsStorageNext = 1166,
+    SettingsStorageNext = 1183,
     /// `settings.storage.not_synced`: This workspace is not synced. Wait for sync, and then try again.
-    SettingsStorageNotSynced = 1167,
+    SettingsStorageNotSynced = 1184,
     /// `settings.storage.previous`: Previous
-    SettingsStoragePrevious = 1168,
+    SettingsStoragePrevious = 1185,
     /// `settings.storage.quick_export`: Quick Export
-    SettingsStorageQuickExport = 1169,
+    SettingsStorageQuickExport = 1186,
     /// `settings.storage.quick_export_desc`: Export every document of this workspace without its files. The backup is smaller.
-    SettingsStorageQuickExportDesc = 1170,
+    SettingsStorageQuickExportDesc = 1187,
     /// `settings.storage.read_only`: This workspace is read-only.
-    SettingsStorageReadOnly = 1171,
+    SettingsStorageReadOnly = 1188,
     /// `settings.storage.retry`: Retry
-    SettingsStorageRetry = 1172,
+    SettingsStorageRetry = 1189,
     /// `settings.storage.server_detail`: Local changes are saved on this device and sync with the configured server when connected.
-    SettingsStorageServerDetail = 1176,
+    SettingsStorageServerDetail = 1193,
     /// `settings.storage.storage_use`: Storage use
-    SettingsStorageStorageUse = 1178,
+    SettingsStorageStorageUse = 1195,
     /// `settings.storage.sync_cloud_desc`: Access this workspace from your other devices.
-    SettingsStorageSyncCloudDesc = 1179,
+    SettingsStorageSyncCloudDesc = 1196,
     /// `settings.storage.unused_blobs`: Unused blobs
-    SettingsStorageUnusedBlobs = 1180,
+    SettingsStorageUnusedBlobs = 1197,
     /// `settings.storage.usage_unavailable`: Storage use unavailable
-    SettingsStorageUsageUnavailable = 1181,
+    SettingsStorageUsageUnavailable = 1198,
     /// `settings.storage.workspace`: Workspace
-    SettingsStorageWorkspace = 1182,
+    SettingsStorageWorkspace = 1199,
     /// `settings.workspace.add_property`: Add property
-    SettingsWorkspaceAddProperty = 1183,
+    SettingsWorkspaceAddProperty = 1200,
     /// `settings.workspace.added`: Added
-    SettingsWorkspaceAdded = 1184,
+    SettingsWorkspaceAdded = 1201,
     /// `settings.workspace.approve`: Approve
-    SettingsWorkspaceApprove = 1185,
+    SettingsWorkspaceApprove = 1202,
     /// `settings.workspace.cancel`: Cancel
-    SettingsWorkspaceCancel = 1186,
+    SettingsWorkspaceCancel = 1203,
     /// `settings.workspace.confirm`: Confirm
-    SettingsWorkspaceConfirm = 1187,
+    SettingsWorkspaceConfirm = 1204,
     /// `settings.workspace.confirm_remove`: Confirm remove
-    SettingsWorkspaceConfirmRemove = 1188,
+    SettingsWorkspaceConfirmRemove = 1205,
     /// `settings.workspace.confirm_transfer`: Confirm transfer
-    SettingsWorkspaceConfirmTransfer = 1189,
+    SettingsWorkspaceConfirmTransfer = 1206,
     /// `settings.workspace.connect_summary`: Connect to manage workspace members.
-    SettingsWorkspaceConnectSummary = 1190,
+    SettingsWorkspaceConnectSummary = 1207,
     /// `settings.workspace.copied`: Copied
-    SettingsWorkspaceCopied = 1191,
+    SettingsWorkspaceCopied = 1208,
     /// `settings.workspace.copy_link`: Copy link
-    SettingsWorkspaceCopyLink = 1192,
+    SettingsWorkspaceCopyLink = 1209,
     /// `settings.workspace.create_invite_link`: Create invite link
-    SettingsWorkspaceCreateInviteLink = 1193,
+    SettingsWorkspaceCreateInviteLink = 1210,
     /// `settings.workspace.delete_property`: Delete property
-    SettingsWorkspaceDeleteProperty = 1194,
+    SettingsWorkspaceDeleteProperty = 1211,
     /// `settings.workspace.demote`: Demote
-    SettingsWorkspaceDemote = 1196,
+    SettingsWorkspaceDemote = 1213,
     /// `settings.workspace.discard_and_leave`: Discard unsynced changes & leave
-    SettingsWorkspaceDiscardAndLeave = 1197,
+    SettingsWorkspaceDiscardAndLeave = 1214,
     /// `settings.workspace.filter_members`: Filter members by name or email
-    SettingsWorkspaceFilterMembers = 1198,
+    SettingsWorkspaceFilterMembers = 1215,
     /// `settings.workspace.invite`: Invite
-    SettingsWorkspaceInvite = 1199,
+    SettingsWorkspaceInvite = 1216,
     /// `settings.workspace.invite_members`: Invite members
-    SettingsWorkspaceInviteMembers = 1200,
+    SettingsWorkspaceInviteMembers = 1217,
     /// `settings.workspace.invited`: Invited
-    SettingsWorkspaceInvited = 1201,
+    SettingsWorkspaceInvited = 1218,
     /// `settings.workspace.link_ttl.one_day`: 1 day
-    SettingsWorkspaceLinkTtlOneDay = 1202,
+    SettingsWorkspaceLinkTtlOneDay = 1219,
     /// `settings.workspace.link_ttl.one_month`: 1 month
-    SettingsWorkspaceLinkTtlOneMonth = 1203,
+    SettingsWorkspaceLinkTtlOneMonth = 1220,
     /// `settings.workspace.link_ttl.one_week`: 1 week
-    SettingsWorkspaceLinkTtlOneWeek = 1204,
+    SettingsWorkspaceLinkTtlOneWeek = 1221,
     /// `settings.workspace.link_ttl.three_days`: 3 days
-    SettingsWorkspaceLinkTtlThreeDays = 1205,
+    SettingsWorkspaceLinkTtlThreeDays = 1222,
     /// `settings.workspace.load_more`: Load more
-    SettingsWorkspaceLoadMore = 1206,
+    SettingsWorkspaceLoadMore = 1223,
     /// `settings.workspace.loading_members`: Loading members...
-    SettingsWorkspaceLoadingMembers = 1207,
+    SettingsWorkspaceLoadingMembers = 1224,
     /// `settings.workspace.loading_summary`: Loading workspace members...
-    SettingsWorkspaceLoadingSummary = 1208,
+    SettingsWorkspaceLoadingSummary = 1225,
     /// `settings.workspace.local_notice`: Members are available in cloud workspaces. Move this workspace to AFFiNE Cloud to invite collaborators.
-    SettingsWorkspaceLocalNotice = 1209,
+    SettingsWorkspaceLocalNotice = 1226,
     /// `settings.workspace.make_admin`: Make admin
-    SettingsWorkspaceMakeAdmin = 1210,
+    SettingsWorkspaceMakeAdmin = 1227,
     /// `settings.workspace.member`: Member
-    SettingsWorkspaceMember = 1211,
+    SettingsWorkspaceMember = 1228,
     /// `settings.workspace.members_desc`: Invite collaborators, manage roles, and control workspace access
-    SettingsWorkspaceMembersDesc = 1213,
+    SettingsWorkspaceMembersDesc = 1230,
     /// `settings.workspace.members_title`: Members
-    SettingsWorkspaceMembersTitle = 1214,
+    SettingsWorkspaceMembersTitle = 1231,
     /// `settings.workspace.no_members`: No members found.
-    SettingsWorkspaceNoMembers = 1215,
+    SettingsWorkspaceNoMembers = 1232,
     /// `settings.workspace.property_kinds.checkbox`: Checkbox
-    SettingsWorkspacePropertyKindsCheckbox = 1216,
+    SettingsWorkspacePropertyKindsCheckbox = 1233,
     /// `settings.workspace.property_kinds.created`: Created
-    SettingsWorkspacePropertyKindsCreated = 1217,
+    SettingsWorkspacePropertyKindsCreated = 1234,
     /// `settings.workspace.property_kinds.created_by`: Created by
-    SettingsWorkspacePropertyKindsCreatedBy = 1218,
+    SettingsWorkspacePropertyKindsCreatedBy = 1235,
     /// `settings.workspace.property_kinds.date`: Date
-    SettingsWorkspacePropertyKindsDate = 1219,
+    SettingsWorkspacePropertyKindsDate = 1236,
     /// `settings.workspace.property_kinds.doc_mode`: Doc mode
-    SettingsWorkspacePropertyKindsDocMode = 1220,
+    SettingsWorkspacePropertyKindsDocMode = 1237,
     /// `settings.workspace.property_kinds.edgeless_theme`: Edgeless theme
-    SettingsWorkspacePropertyKindsEdgelessTheme = 1221,
+    SettingsWorkspacePropertyKindsEdgelessTheme = 1238,
     /// `settings.workspace.property_kinds.journal`: Journal
-    SettingsWorkspacePropertyKindsJournal = 1222,
+    SettingsWorkspacePropertyKindsJournal = 1239,
     /// `settings.workspace.property_kinds.last_edited_by`: Last edited by
-    SettingsWorkspacePropertyKindsLastEditedBy = 1223,
+    SettingsWorkspacePropertyKindsLastEditedBy = 1240,
     /// `settings.workspace.property_kinds.number`: Number
-    SettingsWorkspacePropertyKindsNumber = 1224,
+    SettingsWorkspacePropertyKindsNumber = 1241,
     /// `settings.workspace.property_kinds.page_width`: Page width
-    SettingsWorkspacePropertyKindsPageWidth = 1225,
+    SettingsWorkspacePropertyKindsPageWidth = 1242,
     /// `settings.workspace.property_kinds.tags`: Tags
-    SettingsWorkspacePropertyKindsTags = 1226,
+    SettingsWorkspacePropertyKindsTags = 1243,
     /// `settings.workspace.property_kinds.template`: Template
-    SettingsWorkspacePropertyKindsTemplate = 1227,
+    SettingsWorkspacePropertyKindsTemplate = 1244,
     /// `settings.workspace.property_kinds.text`: Text
-    SettingsWorkspacePropertyKindsText = 1228,
+    SettingsWorkspacePropertyKindsText = 1245,
     /// `settings.workspace.property_kinds.updated`: Updated
-    SettingsWorkspacePropertyKindsUpdated = 1229,
+    SettingsWorkspacePropertyKindsUpdated = 1246,
     /// `settings.workspace.property_type`: Type
-    SettingsWorkspacePropertyType = 1230,
+    SettingsWorkspacePropertyType = 1247,
     /// `settings.workspace.remove`: Remove
-    SettingsWorkspaceRemove = 1231,
+    SettingsWorkspaceRemove = 1248,
     /// `settings.workspace.remove_title`: Remove member
-    SettingsWorkspaceRemoveTitle = 1233,
+    SettingsWorkspaceRemoveTitle = 1250,
     /// `settings.workspace.revoke_link`: Revoke link
-    SettingsWorkspaceRevokeLink = 1234,
+    SettingsWorkspaceRevokeLink = 1251,
     /// `settings.workspace.roles.admin`: Admin
-    SettingsWorkspaceRolesAdmin = 1235,
+    SettingsWorkspaceRolesAdmin = 1252,
     /// `settings.workspace.roles.collaborator`: Collaborator
-    SettingsWorkspaceRolesCollaborator = 1236,
+    SettingsWorkspaceRolesCollaborator = 1253,
     /// `settings.workspace.roles.external`: External
-    SettingsWorkspaceRolesExternal = 1237,
+    SettingsWorkspaceRolesExternal = 1254,
     /// `settings.workspace.roles.owner`: Owner
-    SettingsWorkspaceRolesOwner = 1238,
+    SettingsWorkspaceRolesOwner = 1255,
     /// `settings.workspace.save_copy_and_leave`: Save local copy & leave
-    SettingsWorkspaceSaveCopyAndLeave = 1239,
+    SettingsWorkspaceSaveCopyAndLeave = 1256,
     /// `settings.workspace.statuses.allocating_seat`: Allocating seat
-    SettingsWorkspaceStatusesAllocatingSeat = 1241,
+    SettingsWorkspaceStatusesAllocatingSeat = 1258,
     /// `settings.workspace.statuses.needs_seat`: Needs seat
-    SettingsWorkspaceStatusesNeedsSeat = 1242,
+    SettingsWorkspaceStatusesNeedsSeat = 1259,
     /// `settings.workspace.statuses.needs_seat_review`: Needs seat & review
-    SettingsWorkspaceStatusesNeedsSeatReview = 1243,
+    SettingsWorkspaceStatusesNeedsSeatReview = 1260,
     /// `settings.workspace.statuses.pending`: Pending
-    SettingsWorkspaceStatusesPending = 1244,
+    SettingsWorkspaceStatusesPending = 1261,
     /// `settings.workspace.statuses.under_review`: Under review
-    SettingsWorkspaceStatusesUnderReview = 1245,
+    SettingsWorkspaceStatusesUnderReview = 1262,
     /// `settings.workspace.transfer`: Transfer
-    SettingsWorkspaceTransfer = 1246,
+    SettingsWorkspaceTransfer = 1263,
     /// `settings.workspace.transfer_title`: Transfer workspace ownership
-    SettingsWorkspaceTransferTitle = 1248,
+    SettingsWorkspaceTransferTitle = 1265,
     /// `settings.workspace.unnamed`: unnamed
-    SettingsWorkspaceUnnamed = 1249,
+    SettingsWorkspaceUnnamed = 1266,
     /// `settings.workspace.unsynced_title`: Unsynced local edits
-    SettingsWorkspaceUnsyncedTitle = 1251,
+    SettingsWorkspaceUnsyncedTitle = 1268,
     /// `settings.workspace.visibility.always_hide`: Always hide
-    SettingsWorkspaceVisibilityAlwaysHide = 1252,
+    SettingsWorkspaceVisibilityAlwaysHide = 1269,
     /// `settings.workspace.visibility.always_show`: Always show
-    SettingsWorkspaceVisibilityAlwaysShow = 1253,
+    SettingsWorkspaceVisibilityAlwaysShow = 1270,
     /// `settings.workspace.visibility.hide_when_empty`: Hide when empty
-    SettingsWorkspaceVisibilityHideWhenEmpty = 1254,
+    SettingsWorkspaceVisibilityHideWhenEmpty = 1271,
     /// `settings.workspace.wait_until_synced`: Wait until synced
-    SettingsWorkspaceWaitUntilSynced = 1255,
+    SettingsWorkspaceWaitUntilSynced = 1272,
     /// `shell.calendar.date_months.april`: Apr
-    ShellCalendarDateMonthsApril = 1258,
+    ShellCalendarDateMonthsApril = 1275,
     /// `shell.calendar.date_months.august`: Aug
-    ShellCalendarDateMonthsAugust = 1259,
+    ShellCalendarDateMonthsAugust = 1276,
     /// `shell.calendar.date_months.december`: Dec
-    ShellCalendarDateMonthsDecember = 1260,
+    ShellCalendarDateMonthsDecember = 1277,
     /// `shell.calendar.date_months.february`: Feb
-    ShellCalendarDateMonthsFebruary = 1261,
+    ShellCalendarDateMonthsFebruary = 1278,
     /// `shell.calendar.date_months.january`: Jan
-    ShellCalendarDateMonthsJanuary = 1262,
+    ShellCalendarDateMonthsJanuary = 1279,
     /// `shell.calendar.date_months.july`: Jul
-    ShellCalendarDateMonthsJuly = 1263,
+    ShellCalendarDateMonthsJuly = 1280,
     /// `shell.calendar.date_months.june`: Jun
-    ShellCalendarDateMonthsJune = 1264,
+    ShellCalendarDateMonthsJune = 1281,
     /// `shell.calendar.date_months.march`: Mar
-    ShellCalendarDateMonthsMarch = 1265,
+    ShellCalendarDateMonthsMarch = 1282,
     /// `shell.calendar.date_months.may`: May
-    ShellCalendarDateMonthsMay = 1266,
+    ShellCalendarDateMonthsMay = 1283,
     /// `shell.calendar.date_months.november`: Nov
-    ShellCalendarDateMonthsNovember = 1267,
+    ShellCalendarDateMonthsNovember = 1284,
     /// `shell.calendar.date_months.october`: Oct
-    ShellCalendarDateMonthsOctober = 1268,
+    ShellCalendarDateMonthsOctober = 1285,
     /// `shell.calendar.date_months.september`: Sep
-    ShellCalendarDateMonthsSeptember = 1269,
+    ShellCalendarDateMonthsSeptember = 1286,
     /// `shell.calendar.long_weekdays.fri`: Friday
-    ShellCalendarLongWeekdaysFri = 1270,
+    ShellCalendarLongWeekdaysFri = 1287,
     /// `shell.calendar.long_weekdays.mon`: Monday
-    ShellCalendarLongWeekdaysMon = 1271,
+    ShellCalendarLongWeekdaysMon = 1288,
     /// `shell.calendar.long_weekdays.sat`: Saturday
-    ShellCalendarLongWeekdaysSat = 1272,
+    ShellCalendarLongWeekdaysSat = 1289,
     /// `shell.calendar.long_weekdays.sun`: Sunday
-    ShellCalendarLongWeekdaysSun = 1273,
+    ShellCalendarLongWeekdaysSun = 1290,
     /// `shell.calendar.long_weekdays.thu`: Thursday
-    ShellCalendarLongWeekdaysThu = 1274,
+    ShellCalendarLongWeekdaysThu = 1291,
     /// `shell.calendar.long_weekdays.tue`: Tuesday
-    ShellCalendarLongWeekdaysTue = 1275,
+    ShellCalendarLongWeekdaysTue = 1292,
     /// `shell.calendar.long_weekdays.wed`: Wednesday
-    ShellCalendarLongWeekdaysWed = 1276,
+    ShellCalendarLongWeekdaysWed = 1293,
     /// `shell.calendar.months.april`: April
-    ShellCalendarMonthsApril = 1278,
+    ShellCalendarMonthsApril = 1295,
     /// `shell.calendar.months.august`: August
-    ShellCalendarMonthsAugust = 1279,
+    ShellCalendarMonthsAugust = 1296,
     /// `shell.calendar.months.december`: December
-    ShellCalendarMonthsDecember = 1280,
+    ShellCalendarMonthsDecember = 1297,
     /// `shell.calendar.months.february`: February
-    ShellCalendarMonthsFebruary = 1281,
+    ShellCalendarMonthsFebruary = 1298,
     /// `shell.calendar.months.january`: January
-    ShellCalendarMonthsJanuary = 1282,
+    ShellCalendarMonthsJanuary = 1299,
     /// `shell.calendar.months.july`: July
-    ShellCalendarMonthsJuly = 1283,
+    ShellCalendarMonthsJuly = 1300,
     /// `shell.calendar.months.june`: June
-    ShellCalendarMonthsJune = 1284,
+    ShellCalendarMonthsJune = 1301,
     /// `shell.calendar.months.march`: March
-    ShellCalendarMonthsMarch = 1285,
+    ShellCalendarMonthsMarch = 1302,
     /// `shell.calendar.months.may`: May
-    ShellCalendarMonthsMay = 1286,
+    ShellCalendarMonthsMay = 1303,
     /// `shell.calendar.months.november`: November
-    ShellCalendarMonthsNovember = 1287,
+    ShellCalendarMonthsNovember = 1304,
     /// `shell.calendar.months.october`: October
-    ShellCalendarMonthsOctober = 1288,
+    ShellCalendarMonthsOctober = 1305,
     /// `shell.calendar.months.september`: September
-    ShellCalendarMonthsSeptember = 1289,
+    ShellCalendarMonthsSeptember = 1306,
     /// `shell.calendar.narrow_weekdays.fri`: F
-    ShellCalendarNarrowWeekdaysFri = 1290,
+    ShellCalendarNarrowWeekdaysFri = 1307,
     /// `shell.calendar.narrow_weekdays.mon`: M
-    ShellCalendarNarrowWeekdaysMon = 1291,
+    ShellCalendarNarrowWeekdaysMon = 1308,
     /// `shell.calendar.narrow_weekdays.sat`: S
-    ShellCalendarNarrowWeekdaysSat = 1292,
+    ShellCalendarNarrowWeekdaysSat = 1309,
     /// `shell.calendar.narrow_weekdays.sun`: S
-    ShellCalendarNarrowWeekdaysSun = 1293,
+    ShellCalendarNarrowWeekdaysSun = 1310,
     /// `shell.calendar.narrow_weekdays.thu`: T
-    ShellCalendarNarrowWeekdaysThu = 1294,
+    ShellCalendarNarrowWeekdaysThu = 1311,
     /// `shell.calendar.narrow_weekdays.tue`: T
-    ShellCalendarNarrowWeekdaysTue = 1295,
+    ShellCalendarNarrowWeekdaysTue = 1312,
     /// `shell.calendar.narrow_weekdays.wed`: W
-    ShellCalendarNarrowWeekdaysWed = 1296,
+    ShellCalendarNarrowWeekdaysWed = 1313,
     /// `shell.calendar.weekdays.fri`: Fr
-    ShellCalendarWeekdaysFri = 1297,
+    ShellCalendarWeekdaysFri = 1314,
     /// `shell.calendar.weekdays.mon`: Mo
-    ShellCalendarWeekdaysMon = 1298,
+    ShellCalendarWeekdaysMon = 1315,
     /// `shell.calendar.weekdays.sat`: Sa
-    ShellCalendarWeekdaysSat = 1299,
+    ShellCalendarWeekdaysSat = 1316,
     /// `shell.calendar.weekdays.sun`: Su
-    ShellCalendarWeekdaysSun = 1300,
+    ShellCalendarWeekdaysSun = 1317,
     /// `shell.calendar.weekdays.thu`: Th
-    ShellCalendarWeekdaysThu = 1301,
+    ShellCalendarWeekdaysThu = 1318,
     /// `shell.calendar.weekdays.tue`: Tu
-    ShellCalendarWeekdaysTue = 1302,
+    ShellCalendarWeekdaysTue = 1319,
     /// `shell.calendar.weekdays.wed`: We
-    ShellCalendarWeekdaysWed = 1303,
+    ShellCalendarWeekdaysWed = 1320,
     /// `shell.delete_docs.permanent_single_description`: This document will be permanently deleted. This action cannot be undone.
-    ShellDeleteDocsPermanentSingleDescription = 1307,
+    ShellDeleteDocsPermanentSingleDescription = 1324,
     /// `shell.filter.collection_create_tips`: Collection is a smart folder where you can manually add docs or automatically add docs through rules.
-    ShellFilterCollectionCreateTips = 1310,
+    ShellFilterCollectionCreateTips = 1327,
     /// `shell.filter.collection_name_placeholder`: Collection name
-    ShellFilterCollectionNamePlaceholder = 1311,
+    ShellFilterCollectionNamePlaceholder = 1328,
     /// `shell.filter.op_after`: after
-    ShellFilterOpAfter = 1312,
+    ShellFilterOpAfter = 1329,
     /// `shell.filter.op_before`: before
-    ShellFilterOpBefore = 1313,
+    ShellFilterOpBefore = 1330,
     /// `shell.filter.op_between`: between
-    ShellFilterOpBetween = 1314,
+    ShellFilterOpBetween = 1331,
     /// `shell.filter.op_contains`: contains
-    ShellFilterOpContains = 1315,
+    ShellFilterOpContains = 1332,
     /// `shell.filter.op_contains_all`: contains all
-    ShellFilterOpContainsAll = 1316,
+    ShellFilterOpContainsAll = 1333,
     /// `shell.filter.op_contains_one_of`: contains one of
-    ShellFilterOpContainsOneOf = 1317,
+    ShellFilterOpContainsOneOf = 1334,
     /// `shell.filter.op_does_not_contain_all`: does not contain all
-    ShellFilterOpDoesNotContainAll = 1318,
+    ShellFilterOpDoesNotContainAll = 1335,
     /// `shell.filter.op_does_not_contain_one_of`: does not contain one of
-    ShellFilterOpDoesNotContainOneOf = 1319,
+    ShellFilterOpDoesNotContainOneOf = 1336,
     /// `shell.filter.op_is_empty`: is empty
-    ShellFilterOpIsEmpty = 1320,
+    ShellFilterOpIsEmpty = 1337,
     /// `shell.filter.op_is_not_empty`: is not empty
-    ShellFilterOpIsNotEmpty = 1321,
+    ShellFilterOpIsNotEmpty = 1338,
     /// `shell.filter.op_last_15_days`: last 15 days
-    ShellFilterOpLast15Days = 1322,
+    ShellFilterOpLast15Days = 1339,
     /// `shell.filter.op_last_30_days`: last 30 days
-    ShellFilterOpLast30Days = 1323,
+    ShellFilterOpLast30Days = 1340,
     /// `shell.filter.op_last_3_days`: last 3 days
-    ShellFilterOpLast3Days = 1324,
+    ShellFilterOpLast3Days = 1341,
     /// `shell.filter.op_last_7_days`: last 7 days
-    ShellFilterOpLast7Days = 1325,
+    ShellFilterOpLast7Days = 1342,
     /// `shell.filter.op_this_month`: this month
-    ShellFilterOpThisMonth = 1326,
+    ShellFilterOpThisMonth = 1343,
     /// `shell.filter.op_this_quarter`: this quarter
-    ShellFilterOpThisQuarter = 1327,
+    ShellFilterOpThisQuarter = 1344,
     /// `shell.filter.op_this_week`: this week
-    ShellFilterOpThisWeek = 1328,
+    ShellFilterOpThisWeek = 1345,
     /// `shell.filter.op_this_year`: this year
-    ShellFilterOpThisYear = 1329,
+    ShellFilterOpThisYear = 1346,
     /// `shell.filter.save_as_new_collection`: Save as new collection
-    ShellFilterSaveAsNewCollection = 1330,
+    ShellFilterSaveAsNewCollection = 1347,
     /// `shell.filter.save_collection_failed`: Could not save the collection. Try again.
-    ShellFilterSaveCollectionFailed = 1331,
+    ShellFilterSaveCollectionFailed = 1348,
     /// `shell.filter.workspace_readonly`: This workspace is read-only.
-    ShellFilterWorkspaceReadonly = 1332,
+    ShellFilterWorkspaceReadonly = 1349,
     /// `shell.import.html`: HTML
-    ShellImportHtml = 1333,
+    ShellImportHtml = 1350,
     /// `shell.import.html_help`: This is an experimental feature that is not perfect and may cause your data to be missing after import.
-    ShellImportHtmlHelp = 1334,
+    ShellImportHtmlHelp = 1351,
     /// `shell.import.markdown`: Markdown files (.md)
-    ShellImportMarkdown = 1335,
+    ShellImportMarkdown = 1352,
     /// `shell.import.markdown_zip_help`: Please upload a markdown zip file with attachments, experimental function, there may be data loss.
-    ShellImportMarkdownZipHelp = 1336,
+    ShellImportMarkdownZipHelp = 1353,
     /// `shell.import.notion_help`: Import your Notion data. Supported import formats: HTML with subpages.
-    ShellImportNotionHelp = 1337,
+    ShellImportNotionHelp = 1354,
     /// `shell.import.snapshot`: Snapshot
-    ShellImportSnapshot = 1338,
+    ShellImportSnapshot = 1355,
     /// `shell.import.snapshot_help`: Import your AFFiNE workspace and page snapshot file.
-    ShellImportSnapshotHelp = 1339,
+    ShellImportSnapshotHelp = 1356,
     /// `shell.import.title`: Import
-    ShellImportTitle = 1340,
+    ShellImportTitle = 1357,
     /// `shell.journal.create_journal`: Create journal
-    ShellJournalCreateJournal = 1341,
+    ShellJournalCreateJournal = 1358,
     /// `shell.journal.created`: Created
-    ShellJournalCreated = 1342,
+    ShellJournalCreated = 1359,
     /// `shell.journal.created_empty`: You haven't created anything yet
-    ShellJournalCreatedEmpty = 1343,
+    ShellJournalCreatedEmpty = 1360,
     /// `shell.journal.duplicated`: Duplicated
-    ShellJournalDuplicated = 1344,
+    ShellJournalDuplicated = 1361,
     /// `shell.journal.journal_description`: Create one to start writing.
-    ShellJournalJournalDescription = 1345,
+    ShellJournalJournalDescription = 1362,
     /// `shell.journal.no_journal`: No journal for this day
-    ShellJournalNoJournal = 1347,
+    ShellJournalNoJournal = 1364,
     /// `shell.journal.remove_journal`: Remove journal mark
-    ShellJournalRemoveJournal = 1348,
+    ShellJournalRemoveJournal = 1365,
     /// `shell.journal.today`: Today
-    ShellJournalToday = 1349,
+    ShellJournalToday = 1366,
     /// `shell.journal.trash`: Move to trash
-    ShellJournalTrash = 1350,
+    ShellJournalTrash = 1367,
     /// `shell.journal.updated`: Updated
-    ShellJournalUpdated = 1351,
+    ShellJournalUpdated = 1368,
     /// `shell.journal.updated_empty`: You haven't updated anything yet
-    ShellJournalUpdatedEmpty = 1352,
+    ShellJournalUpdatedEmpty = 1369,
     /// `shell.labels.add_rules`: Add rules
-    ShellLabelsAddRules = 1353,
+    ShellLabelsAddRules = 1370,
     /// `shell.labels.bool_false`: False
-    ShellLabelsBoolFalse = 1354,
+    ShellLabelsBoolFalse = 1371,
     /// `shell.labels.bool_true`: True
-    ShellLabelsBoolTrue = 1355,
+    ShellLabelsBoolTrue = 1372,
     /// `shell.labels.card_view_options`: Card view options
-    ShellLabelsCardViewOptions = 1356,
+    ShellLabelsCardViewOptions = 1373,
     /// `shell.labels.cmd_color_dark`: Change color mode to Dark
-    ShellLabelsCmdColorDark = 1357,
+    ShellLabelsCmdColorDark = 1374,
     /// `shell.labels.cmd_color_light`: Change color mode to Light
-    ShellLabelsCmdColorLight = 1358,
+    ShellLabelsCmdColorLight = 1375,
     /// `shell.labels.cmd_color_system`: Change color mode to System
-    ShellLabelsCmdColorSystem = 1359,
+    ShellLabelsCmdColorSystem = 1376,
     /// `shell.labels.cmd_filter_tag`: Filter docs by tag
-    ShellLabelsCmdFilterTag = 1360,
+    ShellLabelsCmdFilterTag = 1377,
     /// `shell.labels.cmd_today_journal`: Open today's journal
-    ShellLabelsCmdTodayJournal = 1361,
+    ShellLabelsCmdTodayJournal = 1378,
     /// `shell.labels.display`: Display
-    ShellLabelsDisplay = 1362,
+    ShellLabelsDisplay = 1379,
     /// `shell.labels.done`: Done
-    ShellLabelsDone = 1363,
+    ShellLabelsDone = 1380,
     /// `shell.labels.explorer_no_documents`: No documents
-    ShellLabelsExplorerNoDocuments = 1364,
+    ShellLabelsExplorerNoDocuments = 1381,
     /// `shell.labels.found_zero_results`: Found 0 results
-    ShellLabelsFoundZeroResults = 1365,
+    ShellLabelsFoundZeroResults = 1382,
     /// `shell.labels.icon`: Icon
-    ShellLabelsIcon = 1366,
+    ShellLabelsIcon = 1383,
     /// `shell.labels.journal`: Journal
-    ShellLabelsJournal = 1367,
+    ShellLabelsJournal = 1384,
     /// `shell.labels.list_view_options`: List view options
-    ShellLabelsListViewOptions = 1368,
+    ShellLabelsListViewOptions = 1385,
     /// `shell.labels.no_rules`: No rules
-    ShellLabelsNoRules = 1369,
+    ShellLabelsNoRules = 1386,
     /// `shell.labels.no_workspace_tags`: No workspace tags
-    ShellLabelsNoWorkspaceTags = 1370,
+    ShellLabelsNoWorkspaceTags = 1387,
     /// `shell.labels.none`: None
-    ShellLabelsNone = 1371,
+    ShellLabelsNone = 1388,
     /// `shell.labels.not_journal`: Not Journal
-    ShellLabelsNotJournal = 1372,
+    ShellLabelsNotJournal = 1389,
     /// `shell.labels.open_in_center_peek`: Open in center peek
-    ShellLabelsOpenInCenterPeek = 1373,
+    ShellLabelsOpenInCenterPeek = 1390,
     /// `shell.labels.ordering`: Ordering
-    ShellLabelsOrdering = 1374,
+    ShellLabelsOrdering = 1391,
     /// `shell.labels.quick_actions`: Quick actions
-    ShellLabelsQuickActions = 1375,
+    ShellLabelsQuickActions = 1392,
     /// `shell.labels.select`: Select
-    ShellLabelsSelect = 1376,
+    ShellLabelsSelect = 1393,
     /// `shell.labels.sort`: Sort
-    ShellLabelsSort = 1377,
+    ShellLabelsSort = 1394,
     /// `shell.labels.tag_singular`: Tag
-    ShellLabelsTagSingular = 1378,
+    ShellLabelsTagSingular = 1395,
     /// `shell.labels.title_asc`: Title ascending
-    ShellLabelsTitleAsc = 1379,
+    ShellLabelsTitleAsc = 1396,
     /// `shell.labels.title_desc`: Title descending
-    ShellLabelsTitleDesc = 1380,
+    ShellLabelsTitleDesc = 1397,
     /// `shell.labels.trash_delete_confirm_title`: Permanently delete
-    ShellLabelsTrashDeleteConfirmTitle = 1381,
+    ShellLabelsTrashDeleteConfirmTitle = 1398,
     /// `shell.labels.trash_delete_failed`: Some documents could not be deleted.
-    ShellLabelsTrashDeleteFailed = 1382,
+    ShellLabelsTrashDeleteFailed = 1399,
     /// `shell.labels.trash_footer_hint`: This doc has been moved to the trash, you can either restore or permanently delete it.
-    ShellLabelsTrashFooterHint = 1383,
+    ShellLabelsTrashFooterHint = 1400,
     /// `shell.menu.choose_color`: Choose color
-    ShellMenuChooseColor = 1384,
+    ShellMenuChooseColor = 1401,
     /// `shell.menu.dark_background`: Dark background
-    ShellMenuDarkBackground = 1385,
+    ShellMenuDarkBackground = 1402,
     /// `shell.menu.deleted`: Deleted
-    ShellMenuDeleted = 1386,
+    ShellMenuDeleted = 1403,
     /// `shell.menu.fill_screen`: Fill Screen
-    ShellMenuFillScreen = 1387,
+    ShellMenuFillScreen = 1404,
     /// `shell.menu.filter`: Filter…
-    ShellMenuFilter = 1388,
+    ShellMenuFilter = 1405,
     /// `shell.menu.hide_toolbar`: Hide toolbar
-    ShellMenuHideToolbar = 1389,
+    ShellMenuHideToolbar = 1406,
     /// `shell.menu.icons`: Icons
-    ShellMenuIcons = 1390,
+    ShellMenuIcons = 1407,
     /// `shell.menu.journal_template`: Journal Template
-    ShellMenuJournalTemplate = 1391,
+    ShellMenuJournalTemplate = 1408,
     /// `shell.menu.learn_more`: Learn more
-    ShellMenuLearnMore = 1392,
+    ShellMenuLearnMore = 1409,
     /// `shell.menu.new_template`: Create new template
-    ShellMenuNewTemplate = 1393,
+    ShellMenuNewTemplate = 1410,
     /// `shell.menu.no_templates`: No template
-    ShellMenuNoTemplates = 1394,
+    ShellMenuNoTemplates = 1411,
     /// `shell.menu.outline`: Table of Contents
-    ShellMenuOutline = 1395,
+    ShellMenuOutline = 1412,
     /// `shell.menu.playback_settings`: Playback Settings
-    ShellMenuPlaybackSettings = 1396,
+    ShellMenuPlaybackSettings = 1413,
     /// `shell.menu.recent`: Recent
-    ShellMenuRecent = 1397,
+    ShellMenuRecent = 1414,
     /// `shell.menu.remove`: Remove
-    ShellMenuRemove = 1398,
+    ShellMenuRemove = 1415,
     /// `shell.menu.skin_tone`: Skin tone
-    ShellMenuSkinTone = 1399,
+    ShellMenuSkinTone = 1416,
     /// `shell.surface.anyone_with_link`: Anyone with the link
-    ShellSurfaceAnyoneWithLink = 1402,
+    ShellSurfaceAnyoneWithLink = 1419,
     /// `shell.surface.general_access`: General access
-    ShellSurfaceGeneralAccess = 1403,
+    ShellSurfaceGeneralAccess = 1420,
     /// `shell.surface.import_failed`: Import failed
-    ShellSurfaceImportFailed = 1404,
+    ShellSurfaceImportFailed = 1421,
     /// `shell.surface.joined_workspace`: Joined Workspace
-    ShellSurfaceJoinedWorkspace = 1405,
+    ShellSurfaceJoinedWorkspace = 1422,
     /// `shell.surface.local_workspace`: Local
-    ShellSurfaceLocalWorkspace = 1406,
+    ShellSurfaceLocalWorkspace = 1423,
     /// `shell.surface.markdown_zip`: Markdown with media files (.zip)
-    ShellSurfaceMarkdownZip = 1407,
+    ShellSurfaceMarkdownZip = 1424,
     /// `shell.surface.no_access`: No access
-    ShellSurfaceNoAccess = 1408,
+    ShellSurfaceNoAccess = 1425,
     /// `shell.surface.notion`: Notion (Experimental)
-    ShellSurfaceNotion = 1409,
+    ShellSurfaceNotion = 1426,
     /// `shell.surface.outline_empty`: Use headings to create a table of contents.
-    ShellSurfaceOutlineEmpty = 1410,
+    ShellSurfaceOutlineEmpty = 1427,
     /// `shell.surface.peek_close`: Close
-    ShellSurfacePeekClose = 1411,
+    ShellSurfacePeekClose = 1428,
     /// `shell.surface.peek_copy`: Copy link
-    ShellSurfacePeekCopy = 1412,
+    ShellSurfacePeekCopy = 1429,
     /// `shell.surface.peek_expand`: Expand to full page
-    ShellSurfacePeekExpand = 1413,
+    ShellSurfacePeekExpand = 1430,
     /// `shell.surface.peek_info`: Open doc info
-    ShellSurfacePeekInfo = 1414,
+    ShellSurfacePeekInfo = 1431,
     /// `shell.surface.peek_new_tab`: Open in new tab
-    ShellSurfacePeekNewTab = 1415,
+    ShellSurfacePeekNewTab = 1432,
     /// `shell.surface.peek_split`: Open in split view
-    ShellSurfacePeekSplit = 1416,
+    ShellSurfacePeekSplit = 1433,
     /// `shell.surface.read_only`: Read only
-    ShellSurfaceReadOnly = 1417,
+    ShellSurfaceReadOnly = 1434,
     /// `shell.surface.self_hosted_server`: Self-Hosted Server
-    ShellSurfaceSelfHostedServer = 1418,
+    ShellSurfaceSelfHostedServer = 1435,
     /// `shell.surface.sign_out_desc`: Securely sign out of your account.
-    ShellSurfaceSignOutDesc = 1419,
+    ShellSurfaceSignOutDesc = 1436,
     /// `shell.surface.storage_desc`: View storage for the current workspace.
-    ShellSurfaceStorageDesc = 1420,
+    ShellSurfaceStorageDesc = 1437,
     /// `shell.surface.tag_error`: Could not update tags.
-    ShellSurfaceTagError = 1421,
+    ShellSurfaceTagError = 1438,
     /// `shell.surface.team_workspace`: Team Workspace
-    ShellSurfaceTeamWorkspace = 1422,
+    ShellSurfaceTeamWorkspace = 1439,
     /// `shell.user_info.not_signed_in`: Not signed in
-    ShellUserInfoNotSignedIn = 1423,
+    ShellUserInfoNotSignedIn = 1440,
     /// `shell.workbench.add_account`: Add account
-    ShellWorkbenchAddAccount = 1424,
+    ShellWorkbenchAddAccount = 1441,
     /// `shell.workbench.add_collections`: Add Collections
-    ShellWorkbenchAddCollections = 1425,
+    ShellWorkbenchAddCollections = 1442,
     /// `shell.workbench.add_docs`: Add docs
-    ShellWorkbenchAddDocs = 1426,
+    ShellWorkbenchAddDocs = 1443,
     /// `shell.workbench.add_filter_rule`: Add Filter Rule
-    ShellWorkbenchAddFilterRule = 1427,
+    ShellWorkbenchAddFilterRule = 1444,
     /// `shell.workbench.add_linked_doc`: New linked doc
-    ShellWorkbenchAddLinkedDoc = 1428,
+    ShellWorkbenchAddLinkedDoc = 1445,
     /// `shell.workbench.add_server`: Add self-hosted server
-    ShellWorkbenchAddServer = 1429,
+    ShellWorkbenchAddServer = 1446,
     /// `shell.workbench.add_tag`: Add tag
-    ShellWorkbenchAddTag = 1430,
+    ShellWorkbenchAddTag = 1447,
     /// `shell.workbench.add_tags`: Add tags
-    ShellWorkbenchAddTags = 1431,
+    ShellWorkbenchAddTags = 1448,
     /// `shell.workbench.add_to_favorites`: Add to favorites
-    ShellWorkbenchAddToFavorites = 1432,
+    ShellWorkbenchAddToFavorites = 1449,
     /// `shell.workbench.add_to_favourites`: Add to favorites
-    ShellWorkbenchAddToFavourites = 1433,
+    ShellWorkbenchAddToFavourites = 1450,
     /// `shell.workbench.all`: All
-    ShellWorkbenchAll = 1434,
+    ShellWorkbenchAll = 1451,
     /// `shell.workbench.all_docs`: All docs
-    ShellWorkbenchAllDocs = 1435,
+    ShellWorkbenchAllDocs = 1452,
     /// `shell.workbench.all_docs_header`: All docs
-    ShellWorkbenchAllDocsHeader = 1436,
+    ShellWorkbenchAllDocsHeader = 1453,
     /// `shell.workbench.all_types`: All types
-    ShellWorkbenchAllTypes = 1437,
+    ShellWorkbenchAllTypes = 1454,
     /// `shell.workbench.body`: Body
-    ShellWorkbenchBody = 1438,
+    ShellWorkbenchBody = 1455,
     /// `shell.workbench.cancel`: Cancel
-    ShellWorkbenchCancel = 1439,
+    ShellWorkbenchCancel = 1456,
     /// `shell.workbench.checked`: Checked
-    ShellWorkbenchChecked = 1440,
+    ShellWorkbenchChecked = 1457,
     /// `shell.workbench.clear`: Clear
-    ShellWorkbenchClear = 1441,
+    ShellWorkbenchClear = 1458,
     /// `shell.workbench.clear_selection`: Clear selection
-    ShellWorkbenchClearSelection = 1442,
+    ShellWorkbenchClearSelection = 1459,
     /// `shell.workbench.cmd_close_pane`: Close Active Pane
-    ShellWorkbenchCmdClosePane = 1443,
+    ShellWorkbenchCmdClosePane = 1460,
     /// `shell.workbench.cmd_goto_all`: Go to all docs
-    ShellWorkbenchCmdGotoAll = 1444,
+    ShellWorkbenchCmdGotoAll = 1461,
     /// `shell.workbench.cmd_goto_journals`: Go to Journals
-    ShellWorkbenchCmdGotoJournals = 1445,
+    ShellWorkbenchCmdGotoJournals = 1462,
     /// `shell.workbench.cmd_goto_trash`: Go to trash
-    ShellWorkbenchCmdGotoTrash = 1446,
+    ShellWorkbenchCmdGotoTrash = 1463,
     /// `shell.workbench.cmd_new_edgeless`: New Edgeless Whiteboard
-    ShellWorkbenchCmdNewEdgeless = 1447,
+    ShellWorkbenchCmdNewEdgeless = 1464,
     /// `shell.workbench.cmd_new_page`: New Page
-    ShellWorkbenchCmdNewPage = 1448,
+    ShellWorkbenchCmdNewPage = 1465,
     /// `shell.workbench.cmd_open_settings`: Go to Settings
-    ShellWorkbenchCmdOpenSettings = 1449,
+    ShellWorkbenchCmdOpenSettings = 1466,
     /// `shell.workbench.cmd_page_width_full`: Change current page width to full width
-    ShellWorkbenchCmdPageWidthFull = 1450,
+    ShellWorkbenchCmdPageWidthFull = 1467,
     /// `shell.workbench.cmd_page_width_standard`: Change current page width to standard
-    ShellWorkbenchCmdPageWidthStandard = 1451,
+    ShellWorkbenchCmdPageWidthStandard = 1468,
     /// `shell.workbench.cmd_split_view`: Toggle Split View
-    ShellWorkbenchCmdSplitView = 1452,
+    ShellWorkbenchCmdSplitView = 1469,
     /// `shell.workbench.collection`: Collection
-    ShellWorkbenchCollection = 1453,
+    ShellWorkbenchCollection = 1470,
     /// `shell.workbench.collection_add_doc_desc`: Do you want to add a document to the current collection? If it is filtered based on rules, this will add a set of included rules.
-    ShellWorkbenchCollectionAddDocDesc = 1454,
+    ShellWorkbenchCollectionAddDocDesc = 1471,
     /// `shell.workbench.collection_add_doc_title`: Add new doc to this collection
-    ShellWorkbenchCollectionAddDocTitle = 1455,
+    ShellWorkbenchCollectionAddDocTitle = 1472,
     /// `shell.workbench.collection_new_page`: New doc
-    ShellWorkbenchCollectionNewPage = 1456,
+    ShellWorkbenchCollectionNewPage = 1473,
     /// `shell.workbench.collections`: Collections
-    ShellWorkbenchCollections = 1457,
+    ShellWorkbenchCollections = 1474,
     /// `shell.workbench.confirm`: Confirm
-    ShellWorkbenchConfirm = 1458,
+    ShellWorkbenchConfirm = 1475,
     /// `shell.workbench.create`: Create
-    ShellWorkbenchCreate = 1459,
+    ShellWorkbenchCreate = 1476,
     /// `shell.workbench.create_folder_default`: New Folder
-    ShellWorkbenchCreateFolderDefault = 1460,
+    ShellWorkbenchCreateFolderDefault = 1477,
     /// `shell.workbench.created`: Created
-    ShellWorkbenchCreated = 1463,
+    ShellWorkbenchCreated = 1480,
     /// `shell.workbench.created_ascending`: Created ascending
-    ShellWorkbenchCreatedAscending = 1464,
+    ShellWorkbenchCreatedAscending = 1481,
     /// `shell.workbench.created_descending`: Created descending
-    ShellWorkbenchCreatedDescending = 1465,
+    ShellWorkbenchCreatedDescending = 1482,
     /// `shell.workbench.delete`: Delete
-    ShellWorkbenchDelete = 1466,
+    ShellWorkbenchDelete = 1483,
     /// `shell.workbench.delete_doc_title`: Delete doc?
-    ShellWorkbenchDeleteDocTitle = 1467,
+    ShellWorkbenchDeleteDocTitle = 1484,
     /// `shell.workbench.delete_folder`: Delete folder
-    ShellWorkbenchDeleteFolder = 1468,
+    ShellWorkbenchDeleteFolder = 1485,
     /// `shell.workbench.delete_permanently`: Delete permanently
-    ShellWorkbenchDeletePermanently = 1469,
+    ShellWorkbenchDeletePermanently = 1486,
     /// `shell.workbench.display_properties`: Display Properties
-    ShellWorkbenchDisplayProperties = 1470,
+    ShellWorkbenchDisplayProperties = 1487,
     /// `shell.workbench.display_view`: View
-    ShellWorkbenchDisplayView = 1471,
+    ShellWorkbenchDisplayView = 1488,
     /// `shell.workbench.doc_label`: Doc
-    ShellWorkbenchDocLabel = 1472,
+    ShellWorkbenchDocLabel = 1489,
     /// `shell.workbench.doc_mode`: Doc mode
-    ShellWorkbenchDocMode = 1473,
+    ShellWorkbenchDocMode = 1490,
     /// `shell.workbench.doc_not_found`: Document not found
-    ShellWorkbenchDocNotFound = 1474,
+    ShellWorkbenchDocNotFound = 1491,
     /// `shell.workbench.duplicate`: Duplicate
-    ShellWorkbenchDuplicate = 1475,
+    ShellWorkbenchDuplicate = 1492,
     /// `shell.workbench.earlier`: Earlier
-    ShellWorkbenchEarlier = 1476,
+    ShellWorkbenchEarlier = 1493,
     /// `shell.workbench.edgeless`: Edgeless
-    ShellWorkbenchEdgeless = 1477,
+    ShellWorkbenchEdgeless = 1494,
     /// `shell.workbench.edit`: Edit
-    ShellWorkbenchEdit = 1478,
+    ShellWorkbenchEdit = 1495,
     /// `shell.workbench.edit_collection`: Edit collection
-    ShellWorkbenchEditCollection = 1479,
+    ShellWorkbenchEditCollection = 1496,
     /// `shell.workbench.edit_collection_rules`: Edit collection rules
-    ShellWorkbenchEditCollectionRules = 1480,
+    ShellWorkbenchEditCollectionRules = 1497,
     /// `shell.workbench.empty_collection`: Empty collection
-    ShellWorkbenchEmptyCollection = 1481,
+    ShellWorkbenchEmptyCollection = 1498,
     /// `shell.workbench.empty_folder`: Empty folder
-    ShellWorkbenchEmptyFolder = 1482,
+    ShellWorkbenchEmptyFolder = 1499,
     /// `shell.workbench.empty_value`: Empty
-    ShellWorkbenchEmptyValue = 1483,
+    ShellWorkbenchEmptyValue = 1500,
     /// `shell.workbench.enable_cloud`: Enable AFFiNE Cloud
-    ShellWorkbenchEnableCloud = 1484,
+    ShellWorkbenchEnableCloud = 1501,
     /// `shell.workbench.favorite_action`: Favorite
-    ShellWorkbenchFavoriteAction = 1485,
+    ShellWorkbenchFavoriteAction = 1502,
     /// `shell.workbench.favorites`: Favorites
-    ShellWorkbenchFavorites = 1486,
+    ShellWorkbenchFavorites = 1503,
     /// `shell.workbench.favourited`: Favourited
-    ShellWorkbenchFavourited = 1487,
+    ShellWorkbenchFavourited = 1504,
     /// `shell.workbench.filter`: Filter
-    ShellWorkbenchFilter = 1488,
+    ShellWorkbenchFilter = 1505,
     /// `shell.workbench.full_width`: Full width
-    ShellWorkbenchFullWidth = 1489,
+    ShellWorkbenchFullWidth = 1506,
     /// `shell.workbench.grouping`: Grouping
-    ShellWorkbenchGrouping = 1490,
+    ShellWorkbenchGrouping = 1507,
     /// `shell.workbench.import`: Import
-    ShellWorkbenchImport = 1491,
+    ShellWorkbenchImport = 1508,
     /// `shell.workbench.include_tips`: “Selected docs” refers to manually adding docs rather than automatically adding them through rule matching. You can manually add docs through the “Add selected docs” option or by dragging and dropping.
-    ShellWorkbenchIncludeTips = 1492,
+    ShellWorkbenchIncludeTips = 1509,
     /// `shell.workbench.include_tips_title`: What is "Selected docs"？
-    ShellWorkbenchIncludeTipsTitle = 1493,
+    ShellWorkbenchIncludeTipsTitle = 1510,
     /// `shell.workbench.is_label`: is
-    ShellWorkbenchIsLabel = 1494,
+    ShellWorkbenchIsLabel = 1511,
     /// `shell.workbench.is_not_label`: is-not
-    ShellWorkbenchIsNotLabel = 1495,
+    ShellWorkbenchIsNotLabel = 1512,
     /// `shell.workbench.journals`: Journals
-    ShellWorkbenchJournals = 1496,
+    ShellWorkbenchJournals = 1513,
     /// `shell.workbench.last_30_days`: Last 30 days
-    ShellWorkbenchLast30Days = 1497,
+    ShellWorkbenchLast30Days = 1514,
     /// `shell.workbench.last_7_days`: Last 7 days
-    ShellWorkbenchLast7Days = 1498,
+    ShellWorkbenchLast7Days = 1515,
     /// `shell.workbench.loading_doc`: Loading document…
-    ShellWorkbenchLoadingDoc = 1499,
+    ShellWorkbenchLoadingDoc = 1516,
     /// `shell.workbench.local_scratchpad_draft`: Local scratchpad draft
-    ShellWorkbenchLocalScratchpadDraft = 1500,
+    ShellWorkbenchLocalScratchpadDraft = 1517,
     /// `shell.workbench.local_workspaces`: Local workspaces
-    ShellWorkbenchLocalWorkspaces = 1501,
+    ShellWorkbenchLocalWorkspaces = 1518,
     /// `shell.workbench.move_to_trash`: Move to trash
-    ShellWorkbenchMoveToTrash = 1502,
+    ShellWorkbenchMoveToTrash = 1519,
     /// `shell.workbench.name_label`: Name
-    ShellWorkbenchNameLabel = 1503,
+    ShellWorkbenchNameLabel = 1520,
     /// `shell.workbench.never_updated`: Never updated
-    ShellWorkbenchNeverUpdated = 1504,
+    ShellWorkbenchNeverUpdated = 1521,
     /// `shell.workbench.new_collection`: New collection
-    ShellWorkbenchNewCollection = 1505,
+    ShellWorkbenchNewCollection = 1522,
     /// `shell.workbench.new_doc`: New doc
-    ShellWorkbenchNewDoc = 1506,
+    ShellWorkbenchNewDoc = 1523,
     /// `shell.workbench.new_edgeless`: New Edgeless
-    ShellWorkbenchNewEdgeless = 1507,
+    ShellWorkbenchNewEdgeless = 1524,
     /// `shell.workbench.new_folder`: New Folder
-    ShellWorkbenchNewFolder = 1508,
+    ShellWorkbenchNewFolder = 1525,
     /// `shell.workbench.new_page`: New Page
-    ShellWorkbenchNewPage = 1509,
+    ShellWorkbenchNewPage = 1526,
     /// `shell.workbench.new_tag`: New tag
-    ShellWorkbenchNewTag = 1510,
+    ShellWorkbenchNewTag = 1527,
     /// `shell.workbench.new_workspace`: New workspace
-    ShellWorkbenchNewWorkspace = 1511,
+    ShellWorkbenchNewWorkspace = 1528,
     /// `shell.workbench.no_collections`: No collections
-    ShellWorkbenchNoCollections = 1512,
+    ShellWorkbenchNoCollections = 1529,
     /// `shell.workbench.no_date`: No Date
-    ShellWorkbenchNoDate = 1513,
+    ShellWorkbenchNoDate = 1530,
     /// `shell.workbench.no_docs`: No docs
-    ShellWorkbenchNoDocs = 1514,
+    ShellWorkbenchNoDocs = 1531,
     /// `shell.workbench.no_favorites`: No favorites
-    ShellWorkbenchNoFavorites = 1515,
+    ShellWorkbenchNoFavorites = 1532,
     /// `shell.workbench.no_folders`: No folders
-    ShellWorkbenchNoFolders = 1516,
+    ShellWorkbenchNoFolders = 1533,
     /// `shell.workbench.no_grouping`: No grouping
-    ShellWorkbenchNoGrouping = 1517,
+    ShellWorkbenchNoGrouping = 1534,
     /// `shell.workbench.no_linked_docs`: No linked docs
-    ShellWorkbenchNoLinkedDocs = 1518,
+    ShellWorkbenchNoLinkedDocs = 1535,
     /// `shell.workbench.no_results`: No results
-    ShellWorkbenchNoResults = 1519,
+    ShellWorkbenchNoResults = 1536,
     /// `shell.workbench.no_tags`: No tags
-    ShellWorkbenchNoTags = 1520,
+    ShellWorkbenchNoTags = 1537,
     /// `shell.workbench.no_value`: No value
-    ShellWorkbenchNoValue = 1521,
+    ShellWorkbenchNoValue = 1538,
     /// `shell.workbench.not_favourited`: Not favourited
-    ShellWorkbenchNotFavourited = 1522,
+    ShellWorkbenchNotFavourited = 1539,
     /// `shell.workbench.open`: Open
-    ShellWorkbenchOpen = 1523,
+    ShellWorkbenchOpen = 1540,
     /// `shell.workbench.open_in_new_tab`: Open in new tab
-    ShellWorkbenchOpenInNewTab = 1524,
+    ShellWorkbenchOpenInNewTab = 1541,
     /// `shell.workbench.open_in_split_view`: Open in split view
-    ShellWorkbenchOpenInSplitView = 1525,
+    ShellWorkbenchOpenInSplitView = 1542,
     /// `shell.workbench.organize`: Organize
-    ShellWorkbenchOrganize = 1526,
+    ShellWorkbenchOrganize = 1543,
     /// `shell.workbench.others`: Others
-    ShellWorkbenchOthers = 1527,
+    ShellWorkbenchOthers = 1544,
     /// `shell.workbench.page`: Page
-    ShellWorkbenchPage = 1528,
+    ShellWorkbenchPage = 1545,
     /// `shell.workbench.page_width`: Page width
-    ShellWorkbenchPageWidth = 1529,
+    ShellWorkbenchPageWidth = 1546,
     /// `shell.workbench.pages`: Docs
-    ShellWorkbenchPages = 1530,
+    ShellWorkbenchPages = 1547,
     /// `shell.workbench.preview`: Preview
-    ShellWorkbenchPreview = 1531,
+    ShellWorkbenchPreview = 1548,
     /// `shell.workbench.property`: Property
-    ShellWorkbenchProperty = 1532,
+    ShellWorkbenchProperty = 1549,
     /// `shell.workbench.qs_filter_tag_placeholder`: Filter docs by tag...
-    ShellWorkbenchQsFilterTagPlaceholder = 1533,
+    ShellWorkbenchQsFilterTagPlaceholder = 1550,
     /// `shell.workbench.qs_group_actions`: Actions
-    ShellWorkbenchQsGroupActions = 1534,
+    ShellWorkbenchQsGroupActions = 1551,
     /// `shell.workbench.qs_group_collections`: Collections
-    ShellWorkbenchQsGroupCollections = 1535,
+    ShellWorkbenchQsGroupCollections = 1552,
     /// `shell.workbench.qs_group_docs`: Docs
-    ShellWorkbenchQsGroupDocs = 1536,
+    ShellWorkbenchQsGroupDocs = 1553,
     /// `shell.workbench.qs_group_recent`: Recent
-    ShellWorkbenchQsGroupRecent = 1537,
+    ShellWorkbenchQsGroupRecent = 1554,
     /// `shell.workbench.qs_group_tags`: Tags
-    ShellWorkbenchQsGroupTags = 1538,
+    ShellWorkbenchQsGroupTags = 1555,
     /// `shell.workbench.qs_no_matches`: No matches
-    ShellWorkbenchQsNoMatches = 1539,
+    ShellWorkbenchQsNoMatches = 1556,
     /// `shell.workbench.qs_placeholder`: Type a command or search anything...
-    ShellWorkbenchQsPlaceholder = 1540,
+    ShellWorkbenchQsPlaceholder = 1557,
     /// `shell.workbench.qs_switch_off`: OFF
-    ShellWorkbenchQsSwitchOff = 1541,
+    ShellWorkbenchQsSwitchOff = 1558,
     /// `shell.workbench.qs_switch_on`: ON
-    ShellWorkbenchQsSwitchOn = 1542,
+    ShellWorkbenchQsSwitchOn = 1559,
     /// `shell.workbench.read_only`: Read-only
-    ShellWorkbenchReadOnly = 1543,
+    ShellWorkbenchReadOnly = 1560,
     /// `shell.workbench.remove_from_favorites`: Remove from favorites
-    ShellWorkbenchRemoveFromFavorites = 1544,
+    ShellWorkbenchRemoveFromFavorites = 1561,
     /// `shell.workbench.remove_from_favourites`: Remove from favorites
-    ShellWorkbenchRemoveFromFavourites = 1545,
+    ShellWorkbenchRemoveFromFavourites = 1562,
     /// `shell.workbench.remove_from_folder`: Remove from folder
-    ShellWorkbenchRemoveFromFolder = 1546,
+    ShellWorkbenchRemoveFromFolder = 1563,
     /// `shell.workbench.remove_group`: Remove group
-    ShellWorkbenchRemoveGroup = 1547,
+    ShellWorkbenchRemoveGroup = 1564,
     /// `shell.workbench.rename`: Rename
-    ShellWorkbenchRename = 1548,
+    ShellWorkbenchRename = 1565,
     /// `shell.workbench.reset`: Reset
-    ShellWorkbenchReset = 1549,
+    ShellWorkbenchReset = 1566,
     /// `shell.workbench.restore`: Restore
-    ShellWorkbenchRestore = 1550,
+    ShellWorkbenchRestore = 1567,
     /// `shell.workbench.restore_it`: Restore it
-    ShellWorkbenchRestoreIt = 1551,
+    ShellWorkbenchRestoreIt = 1568,
     /// `shell.workbench.rules`: Rules
-    ShellWorkbenchRules = 1552,
+    ShellWorkbenchRules = 1569,
     /// `shell.workbench.save`: Save
-    ShellWorkbenchSave = 1553,
+    ShellWorkbenchSave = 1570,
     /// `shell.workbench.search`: Search
-    ShellWorkbenchSearch = 1554,
+    ShellWorkbenchSearch = 1571,
     /// `shell.workbench.search_doc_placeholder`: Search doc...
-    ShellWorkbenchSearchDocPlaceholder = 1555,
+    ShellWorkbenchSearchDocPlaceholder = 1572,
     /// `shell.workbench.select_all`: Select all
-    ShellWorkbenchSelectAll = 1556,
+    ShellWorkbenchSelectAll = 1573,
     /// `shell.workbench.select_checkbox`: Select checkbox
-    ShellWorkbenchSelectCheckbox = 1557,
+    ShellWorkbenchSelectCheckbox = 1574,
     /// `shell.workbench.selected`: Selected
-    ShellWorkbenchSelected = 1558,
+    ShellWorkbenchSelected = 1575,
     /// `shell.workbench.selected_docs`: Selected docs
-    ShellWorkbenchSelectedDocs = 1559,
+    ShellWorkbenchSelectedDocs = 1576,
     /// `shell.workbench.settings`: Settings
-    ShellWorkbenchSettings = 1560,
+    ShellWorkbenchSettings = 1577,
     /// `shell.workbench.share`: Share
-    ShellWorkbenchShare = 1561,
+    ShellWorkbenchShare = 1578,
     /// `shell.workbench.sign_in`: Sign in
-    ShellWorkbenchSignIn = 1562,
+    ShellWorkbenchSignIn = 1579,
     /// `shell.workbench.standard_width`: Standard
-    ShellWorkbenchStandardWidth = 1563,
+    ShellWorkbenchStandardWidth = 1580,
     /// `shell.workbench.tags`: Tags
-    ShellWorkbenchTags = 1564,
+    ShellWorkbenchTags = 1581,
     /// `shell.workbench.template`: Template
-    ShellWorkbenchTemplate = 1565,
+    ShellWorkbenchTemplate = 1582,
     /// `shell.workbench.title`: Title
-    ShellWorkbenchTitle = 1566,
+    ShellWorkbenchTitle = 1583,
     /// `shell.workbench.today`: Today
-    ShellWorkbenchToday = 1567,
+    ShellWorkbenchToday = 1584,
     /// `shell.workbench.trash`: Trash
-    ShellWorkbenchTrash = 1568,
+    ShellWorkbenchTrash = 1585,
     /// `shell.workbench.trash_empty`: Trash is empty.
-    ShellWorkbenchTrashEmpty = 1569,
+    ShellWorkbenchTrashEmpty = 1586,
     /// `shell.workbench.unchecked`: Unchecked
-    ShellWorkbenchUnchecked = 1570,
+    ShellWorkbenchUnchecked = 1587,
     /// `shell.workbench.untagged`: Untagged
-    ShellWorkbenchUntagged = 1571,
+    ShellWorkbenchUntagged = 1588,
     /// `shell.workbench.untitled`: Untitled
-    ShellWorkbenchUntitled = 1572,
+    ShellWorkbenchUntitled = 1589,
     /// `shell.workbench.updated`: Updated
-    ShellWorkbenchUpdated = 1573,
+    ShellWorkbenchUpdated = 1590,
     /// `shell.workbench.updated_ascending`: Updated ascending
-    ShellWorkbenchUpdatedAscending = 1574,
+    ShellWorkbenchUpdatedAscending = 1591,
     /// `shell.workbench.updated_descending`: Updated descending
-    ShellWorkbenchUpdatedDescending = 1575,
+    ShellWorkbenchUpdatedDescending = 1592,
     /// `shell.workbench.view_grid`: Grid
-    ShellWorkbenchViewGrid = 1576,
+    ShellWorkbenchViewGrid = 1593,
     /// `shell.workbench.view_info`: View info
-    ShellWorkbenchViewInfo = 1577,
+    ShellWorkbenchViewInfo = 1594,
     /// `shell.workbench.view_list`: List
-    ShellWorkbenchViewList = 1578,
+    ShellWorkbenchViewList = 1595,
     /// `shell.workbench.yesterday`: Yesterday
-    ShellWorkbenchYesterday = 1579,
+    ShellWorkbenchYesterday = 1596,
 }
 
 impl Key {
@@ -3065,407 +3095,417 @@ pub fn mobile_auth_resend_wait(locale: Locale, seconds: &dyn Display) -> String 
 
 /// `mobile.auth.unsynced_sign_out_warning`: {pending_count} local changes have not synced yet.
 pub fn mobile_auth_unsynced_sign_out_warning(locale: Locale, pending_count: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 394), &[("pending_count", pending_count)])
+    fill(CATALOG.text(locale, 395), &[("pending_count", pending_count)])
 }
 
 /// `mobile.collab.confirm_remove`: Remove {name} from this workspace?
 pub fn mobile_collab_confirm_remove(locale: Locale, name: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 407), &[("name", name)])
+    fill(CATALOG.text(locale, 408), &[("name", name)])
 }
 
 /// `mobile.collab.confirm_transfer`: Transfer ownership to {name}? You become an admin.
 pub fn mobile_collab_confirm_transfer(locale: Locale, name: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 408), &[("name", name)])
+    fill(CATALOG.text(locale, 409), &[("name", name)])
 }
 
 /// `mobile.collab.invite_accepted`: You joined {workspace}.
 pub fn mobile_collab_invite_accepted(locale: Locale, workspace: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 433), &[("workspace", workspace)])
+    fill(CATALOG.text(locale, 434), &[("workspace", workspace)])
 }
 
 /// `mobile.collab.invite_failed`: Cannot invite {email}
 pub fn mobile_collab_invite_failed(locale: Locale, email: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 437), &[("email", email)])
+    fill(CATALOG.text(locale, 438), &[("email", email)])
 }
 
 /// `mobile.collab.invite_from`: {inviter} invited you to join
 pub fn mobile_collab_invite_from(locale: Locale, inviter: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 438), &[("inviter", inviter)])
+    fill(CATALOG.text(locale, 439), &[("inviter", inviter)])
 }
 
 /// `mobile.collab.invite_link_expires`: Expires {date}
 pub fn mobile_collab_invite_link_expires(locale: Locale, date: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 444), &[("date", date)])
+    fill(CATALOG.text(locale, 445), &[("date", date)])
 }
 
 /// `mobile.collab.invite_sent`: Invitation sent to {email}
 pub fn mobile_collab_invite_sent(locale: Locale, email: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 450), &[("email", email)])
+    fill(CATALOG.text(locale, 451), &[("email", email)])
 }
 
 /// `mobile.collab.invite_server`: A workspace on {server}
 pub fn mobile_collab_invite_server(locale: Locale, server: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 451), &[("server", server)])
+    fill(CATALOG.text(locale, 452), &[("server", server)])
 }
 
 /// `mobile.collab.leave_confirm`: Leave {workspace}? You lose access to its documents.
 pub fn mobile_collab_leave_confirm(locale: Locale, workspace: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 454), &[("workspace", workspace)])
+    fill(CATALOG.text(locale, 455), &[("workspace", workspace)])
 }
 
 /// `mobile.collab.leave_unsynced`: {count} changes have not reached the server yet.
 pub fn mobile_collab_leave_unsynced(locale: Locale, count: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 457), &[("count", count)])
+    fill(CATALOG.text(locale, 458), &[("count", count)])
 }
 
 /// `mobile.collab.members_count`: {count} members
 pub fn mobile_collab_members_count(locale: Locale, count: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 468), &[("count", count)])
+    fill(CATALOG.text(locale, 469), &[("count", count)])
 }
 
 /// `mobile.collab.members_seats`: {count} of {limit} seats
 pub fn mobile_collab_members_seats(locale: Locale, count: &dyn Display, limit: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 469), &[("count", count), ("limit", limit)])
+    fill(CATALOG.text(locale, 470), &[("count", count), ("limit", limit)])
 }
 
 /// `mobile.devices.confirm_sign_out_title`: Sign out {device_name}?
 pub fn mobile_devices_confirm_sign_out_title(locale: Locale, device_name: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 496), &[("device_name", device_name)])
+    fill(CATALOG.text(locale, 498), &[("device_name", device_name)])
 }
 
 /// `mobile.devices.expires`: Expires {formatted_utc}
 pub fn mobile_devices_expires(locale: Locale, formatted_utc: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 497), &[("formatted_utc", formatted_utc)])
+    fill(CATALOG.text(locale, 499), &[("formatted_utc", formatted_utc)])
+}
+
+/// `mobile.devices.last_used`: Last used {formatted}
+pub fn mobile_devices_last_used(locale: Locale, formatted: &dyn Display) -> String {
+    fill(CATALOG.text(locale, 500), &[("formatted", formatted)])
 }
 
 /// `mobile.discussion.replying_to`: Replying to {name}
 pub fn mobile_discussion_replying_to(locale: Locale, name: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 532), &[("name", name)])
+    fill(CATALOG.text(locale, 535), &[("name", name)])
 }
 
 /// `mobile.discussion.unread`: {count} unread
 pub fn mobile_discussion_unread(locale: Locale, count: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 539), &[("count", count)])
+    fill(CATALOG.text(locale, 542), &[("count", count)])
 }
 
 /// `mobile.doc_info.backlinks_count`: {count} Backlinks
 pub fn mobile_doc_info_backlinks_count(locale: Locale, count: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 541), &[("count", count)])
+    fill(CATALOG.text(locale, 544), &[("count", count)])
 }
 
 /// `mobile.doc_info.backlinks_indexing`: At least {count} Backlinks (Indexing)
 pub fn mobile_doc_info_backlinks_indexing(locale: Locale, count: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 542), &[("count", count)])
+    fill(CATALOG.text(locale, 545), &[("count", count)])
 }
 
 /// `mobile.doc_info.compact_owner_multi_location`: {owner_title} · {count} places
 pub fn mobile_doc_info_compact_owner_multi_location(locale: Locale, owner_title: &dyn Display, count: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 543), &[("owner_title", owner_title), ("count", count)])
+    fill(CATALOG.text(locale, 546), &[("owner_title", owner_title), ("count", count)])
 }
 
 /// `mobile.doc_info.multi_location`: In {count} locations
 pub fn mobile_doc_info_multi_location(locale: Locale, count: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 548), &[("count", count)])
+    fill(CATALOG.text(locale, 551), &[("count", count)])
 }
 
 /// `mobile.doc_info.owner_multi_location`: {owner_title} · In {count} locations
 pub fn mobile_doc_info_owner_multi_location(locale: Locale, owner_title: &dyn Display, count: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 549), &[("owner_title", owner_title), ("count", count)])
+    fill(CATALOG.text(locale, 552), &[("owner_title", owner_title), ("count", count)])
 }
 
 /// `mobile.journal.title`: Journal {date}
 pub fn mobile_journal_title(locale: Locale, date: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 550), &[("date", date)])
+    fill(CATALOG.text(locale, 562), &[("date", date)])
 }
 
 /// `mobile.settings.flags_enabled`: {enabled} of {total} on
 pub fn mobile_settings_flags_enabled(locale: Locale, enabled: &dyn Display, total: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 551), &[("enabled", enabled), ("total", total)])
+    fill(CATALOG.text(locale, 563), &[("enabled", enabled), ("total", total)])
 }
 
 /// `mobile.shell.confirm_trash_body`: {title} will be moved to trash
 pub fn mobile_shell_confirm_trash_body(locale: Locale, title: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 577), &[("title", title)])
+    fill(CATALOG.text(locale, 589), &[("title", title)])
 }
 
 /// `mobile.shell.copy_doc_title`: Copy of {title}
 pub fn mobile_shell_copy_doc_title(locale: Locale, title: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 580), &[("title", title)])
+    fill(CATALOG.text(locale, 592), &[("title", title)])
 }
 
 /// `settings.backup.archive_failed`: Could not archive workspace before deleting. {reason}
 pub fn settings_backup_archive_failed(locale: Locale, reason: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 751), &[("reason", reason)])
+    fill(CATALOG.text(locale, 764), &[("reason", reason)])
 }
 
 /// `settings.backup.delete_failed`: Could not delete archived workspace. {reason}
 pub fn settings_backup_delete_failed(locale: Locale, reason: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 754), &[("reason", reason)])
+    fill(CATALOG.text(locale, 767), &[("reason", reason)])
 }
 
 /// `settings.backup.delete_warning`: Are you sure you want to permanently delete “{name}”? This action cannot be undone.
 pub fn settings_backup_delete_warning(locale: Locale, name: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 756), &[("name", name)])
+    fill(CATALOG.text(locale, 769), &[("name", name)])
 }
 
 /// `settings.backup.deleted_notice`: Permanently deleted “{name}”.
 pub fn settings_backup_deleted_notice(locale: Locale, name: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 757), &[("name", name)])
+    fill(CATALOG.text(locale, 770), &[("name", name)])
 }
 
 /// `settings.backup.deleted_on`: Deleted on {date}
 pub fn settings_backup_deleted_on(locale: Locale, date: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 758), &[("date", date)])
+    fill(CATALOG.text(locale, 771), &[("date", date)])
 }
 
 /// `settings.backup.list_failed`: Could not load archived workspaces. {reason}
 pub fn settings_backup_list_failed(locale: Locale, reason: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 762), &[("reason", reason)])
+    fill(CATALOG.text(locale, 775), &[("reason", reason)])
 }
 
 /// `settings.backup.page_range`: {start}–{end} of {total}
 pub fn settings_backup_page_range(locale: Locale, start: &dyn Display, end: &dyn Display, total: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 766), &[("start", start), ("end", end), ("total", total)])
+    fill(CATALOG.text(locale, 779), &[("start", start), ("end", end), ("total", total)])
 }
 
 /// `settings.backup.restore_failed`: Could not restore workspace. {reason}
 pub fn settings_backup_restore_failed(locale: Locale, reason: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 768), &[("reason", reason)])
+    fill(CATALOG.text(locale, 781), &[("reason", reason)])
 }
 
 /// `settings.backup.restored_notice`: Restored “{name}” to your local workspaces.
 pub fn settings_backup_restored_notice(locale: Locale, name: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 769), &[("name", name)])
+    fill(CATALOG.text(locale, 782), &[("name", name)])
 }
 
 /// `settings.cloud.days`: {n} days
 pub fn settings_cloud_days(locale: Locale, n: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 787), &[("n", n)])
+    fill(CATALOG.text(locale, 800), &[("n", n)])
 }
 
 /// `settings.cloud.delete_confirm_server`: Are you sure you want to delete your account from {server}?
 pub fn settings_cloud_delete_confirm_server(locale: Locale, server: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 789), &[("server", server)])
+    fill(CATALOG.text(locale, 802), &[("server", server)])
 }
 
 /// `settings.cloud.delete_from_server`: Delete your account from {server}
 pub fn settings_cloud_delete_from_server(locale: Locale, server: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 792), &[("server", server)])
+    fill(CATALOG.text(locale, 805), &[("server", server)])
 }
 
 /// `settings.general.shortcut_heading_template`: Heading {number}
 pub fn settings_general_shortcut_heading_template(locale: Locale, number: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1034), &[("number", number)])
+    fill(CATALOG.text(locale, 1047), &[("number", number)])
 }
 
 /// `settings.row.devices_failed`: Could not load devices: {reason}
 pub fn settings_row_devices_failed(locale: Locale, reason: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1105), &[("reason", reason)])
+    fill(CATALOG.text(locale, 1118), &[("reason", reason)])
 }
 
 /// `settings.row.expires`: Expires {date} UTC
 pub fn settings_row_expires(locale: Locale, date: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1109), &[("date", date)])
+    fill(CATALOG.text(locale, 1122), &[("date", date)])
+}
+
+/// `settings.row.last_used`: Last used {time}
+pub fn settings_row_last_used(locale: Locale, time: &dyn Display) -> String {
+    fill(CATALOG.text(locale, 1130), &[("time", time)])
 }
 
 /// `settings.row.quota_failed`: Could not load storage quota: {reason}
 pub fn settings_row_quota_failed(locale: Locale, reason: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1126), &[("reason", reason)])
+    fill(CATALOG.text(locale, 1140), &[("reason", reason)])
 }
 
 /// `settings.row.sign_out_other_device`: Sign out {device}? This session will lose access immediately.
 pub fn settings_row_sign_out_other_device(locale: Locale, device: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1130), &[("device", device)])
+    fill(CATALOG.text(locale, 1147), &[("device", device)])
 }
 
 /// `settings.row.sign_out_this_device`: Sign out from this device ({device})? Any synced workspace credentials will be removed.
 pub fn settings_row_sign_out_this_device(locale: Locale, device: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1131), &[("device", device)])
+    fill(CATALOG.text(locale, 1148), &[("device", device)])
 }
 
 /// `settings.row.used`: {used} used
 pub fn settings_row_used(locale: Locale, used: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1135), &[("used", used)])
+    fill(CATALOG.text(locale, 1152), &[("used", used)])
 }
 
 /// `settings.storage.blob_usage`: {n} blobs, {size}
 pub fn settings_storage_blob_usage(locale: Locale, n: &dyn Display, size: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1138), &[("n", n), ("size", size)])
+    fill(CATALOG.text(locale, 1155), &[("n", n), ("size", size)])
 }
 
 /// `settings.storage.check_failed`: Cannot check which blobs are in use. {reason}
 pub fn settings_storage_check_failed(locale: Locale, reason: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1143), &[("reason", reason)])
+    fill(CATALOG.text(locale, 1160), &[("reason", reason)])
 }
 
 /// `settings.storage.delete_failed`: Could not delete {n} blobs. {reason}
 pub fn settings_storage_delete_failed(locale: Locale, n: &dyn Display, reason: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1147), &[("n", n), ("reason", reason)])
+    fill(CATALOG.text(locale, 1164), &[("n", n), ("reason", reason)])
 }
 
 /// `settings.storage.delete_title`: Delete blob files ({n})
 pub fn settings_storage_delete_title(locale: Locale, n: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1148), &[("n", n)])
+    fill(CATALOG.text(locale, 1165), &[("n", n)])
 }
 
 /// `settings.storage.deleted`: Deleted {n} blobs.
 pub fn settings_storage_deleted(locale: Locale, n: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1150), &[("n", n)])
+    fill(CATALOG.text(locale, 1167), &[("n", n)])
 }
 
 /// `settings.storage.deleted_kept`: Deleted {n} blobs. {kept} blobs are in use again and stay.
 pub fn settings_storage_deleted_kept(locale: Locale, n: &dyn Display, kept: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1151), &[("n", n), ("kept", kept)])
+    fill(CATALOG.text(locale, 1168), &[("n", n), ("kept", kept)])
 }
 
 /// `settings.storage.device_title`: {name} is saved on this device
 pub fn settings_storage_device_title(locale: Locale, name: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1154), &[("name", name)])
+    fill(CATALOG.text(locale, 1171), &[("name", name)])
 }
 
 /// `settings.storage.docs_loading`: {n} documents are still loading. Wait until they load, and then try again.
 pub fn settings_storage_docs_loading(locale: Locale, n: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1155), &[("n", n)])
+    fill(CATALOG.text(locale, 1172), &[("n", n)])
 }
 
 /// `settings.storage.docs_missing`: {n} documents have not finished loading. Open them, and then try again.
 pub fn settings_storage_docs_missing(locale: Locale, n: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1156), &[("n", n)])
+    fill(CATALOG.text(locale, 1173), &[("n", n)])
 }
 
 /// `settings.storage.documents`: {n} documents
 pub fn settings_storage_documents(locale: Locale, n: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1157), &[("n", n)])
+    fill(CATALOG.text(locale, 1174), &[("n", n)])
 }
 
 /// `settings.storage.exported`: Exported {path} ({size})
 pub fn settings_storage_exported(locale: Locale, path: &dyn Display, size: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1159), &[("path", path), ("size", size)])
+    fill(CATALOG.text(locale, 1176), &[("path", path), ("size", size)])
 }
 
 /// `settings.storage.list_failed`: Cannot list the files of this workspace. {reason}
 pub fn settings_storage_list_failed(locale: Locale, reason: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1161), &[("reason", reason)])
+    fill(CATALOG.text(locale, 1178), &[("reason", reason)])
 }
 
 /// `settings.storage.memory_title`: {name} is an in-memory session
 pub fn settings_storage_memory_title(locale: Locale, name: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1165), &[("name", name)])
+    fill(CATALOG.text(locale, 1182), &[("name", name)])
 }
 
 /// `settings.storage.save_failed`: Could not save the backup. {reason}
 pub fn settings_storage_save_failed(locale: Locale, reason: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1173), &[("reason", reason)])
+    fill(CATALOG.text(locale, 1190), &[("reason", reason)])
 }
 
 /// `settings.storage.select_all`: Select all ({n})
 pub fn settings_storage_select_all(locale: Locale, n: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1174), &[("n", n)])
+    fill(CATALOG.text(locale, 1191), &[("n", n)])
 }
 
 /// `settings.storage.selected`: {n} selected
 pub fn settings_storage_selected(locale: Locale, n: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1175), &[("n", n)])
+    fill(CATALOG.text(locale, 1192), &[("n", n)])
 }
 
 /// `settings.storage.server_title`: {name} is configured for server sync
 pub fn settings_storage_server_title(locale: Locale, name: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1177), &[("name", name)])
+    fill(CATALOG.text(locale, 1194), &[("name", name)])
 }
 
 /// `settings.workspace.delete_property_desc`: The "{name}" property will be removed. This action cannot be undone.
 pub fn settings_workspace_delete_property_desc(locale: Locale, name: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1195), &[("name", name)])
+    fill(CATALOG.text(locale, 1212), &[("name", name)])
 }
 
 /// `settings.workspace.member_count`: {count} members
 pub fn settings_workspace_member_count(locale: Locale, count: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1212), &[("count", count)])
+    fill(CATALOG.text(locale, 1229), &[("count", count)])
 }
 
 /// `settings.workspace.remove_desc`: Remove {name} from this workspace? They will lose access immediately.
 pub fn settings_workspace_remove_desc(locale: Locale, name: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1232), &[("name", name)])
+    fill(CATALOG.text(locale, 1249), &[("name", name)])
 }
 
 /// `settings.workspace.seats`: {count} of {limit} seats
 pub fn settings_workspace_seats(locale: Locale, count: &dyn Display, limit: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1240), &[("count", count), ("limit", limit)])
+    fill(CATALOG.text(locale, 1257), &[("count", count), ("limit", limit)])
 }
 
 /// `settings.workspace.transfer_desc`: Make {name} the owner of this workspace? Your role will change to Admin.
 pub fn settings_workspace_transfer_desc(locale: Locale, name: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1247), &[("name", name)])
+    fill(CATALOG.text(locale, 1264), &[("name", name)])
 }
 
 /// `settings.workspace.unsynced_desc`: {count} local changes have not synced yet. Choose how to proceed before leaving.
 pub fn settings_workspace_unsynced_desc(locale: Locale, count: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1250), &[("count", count)])
+    fill(CATALOG.text(locale, 1267), &[("count", count)])
 }
 
 /// `settings.workspace.waiting_for_sync`: Waiting for {count} local changes to sync...
 pub fn settings_workspace_waiting_for_sync(locale: Locale, count: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1256), &[("count", count)])
+    fill(CATALOG.text(locale, 1273), &[("count", count)])
 }
 
 /// `shell.calendar.date`: {month} {day}, {year}
 pub fn shell_calendar_date(locale: Locale, month: &dyn Display, day: &dyn Display, year: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1257), &[("month", month), ("day", day), ("year", year)])
+    fill(CATALOG.text(locale, 1274), &[("month", month), ("day", day), ("year", year)])
 }
 
 /// `shell.calendar.month`: {month} {year}
 pub fn shell_calendar_month(locale: Locale, month: &dyn Display, year: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1277), &[("month", month), ("year", year)])
+    fill(CATALOG.text(locale, 1294), &[("month", month), ("year", year)])
 }
 
 /// `shell.delete_doc.description`: {title} will be moved to trash
 pub fn shell_delete_doc_description(locale: Locale, title: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1304), &[("title", title)])
+    fill(CATALOG.text(locale, 1321), &[("title", title)])
 }
 
 /// `shell.delete_docs.description`: {count} docs will be moved to Trash
 pub fn shell_delete_docs_description(locale: Locale, count: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1305), &[("count", count)])
+    fill(CATALOG.text(locale, 1322), &[("count", count)])
 }
 
 /// `shell.delete_docs.permanent_description`: These {count} documents will be permanently deleted. This action cannot be undone.
 pub fn shell_delete_docs_permanent_description(locale: Locale, count: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1306), &[("count", count)])
+    fill(CATALOG.text(locale, 1323), &[("count", count)])
 }
 
 /// `shell.delete_docs.title`: Delete {count} docs?
 pub fn shell_delete_docs_title(locale: Locale, count: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1308), &[("count", count)])
+    fill(CATALOG.text(locale, 1325), &[("count", count)])
 }
 
 /// `shell.doc_meta.created`: Created {date}
 pub fn shell_doc_meta_created(locale: Locale, date: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1309), &[("date", date)])
+    fill(CATALOG.text(locale, 1326), &[("date", date)])
 }
 
 /// `shell.journal.more_articles`: {count} more articles
 pub fn shell_journal_more_articles(locale: Locale, count: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1346), &[("count", count)])
+    fill(CATALOG.text(locale, 1363), &[("count", count)])
 }
 
 /// `shell.selection.count`: {count} selected
 pub fn shell_selection_count(locale: Locale, count: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1400), &[("count", count)])
+    fill(CATALOG.text(locale, 1417), &[("count", count)])
 }
 
 /// `shell.selection.filtered_counts`: Selected {selected}, filtered {filtered}
 pub fn shell_selection_filtered_counts(locale: Locale, selected: &dyn Display, filtered: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1401), &[("selected", selected), ("filtered", filtered)])
+    fill(CATALOG.text(locale, 1418), &[("selected", selected), ("filtered", filtered)])
 }
 
 /// `shell.workbench.create_new_edgeless`: New "{query}" edgeless
 pub fn shell_workbench_create_new_edgeless(locale: Locale, query: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1461), &[("query", query)])
+    fill(CATALOG.text(locale, 1478), &[("query", query)])
 }
 
 /// `shell.workbench.create_new_page`: New "{query}" page
 pub fn shell_workbench_create_new_page(locale: Locale, query: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 1462), &[("query", query)])
+    fill(CATALOG.text(locale, 1479), &[("query", query)])
 }
 
 /// `doc.page_header.hide_properties`: hide {count} properties
@@ -3482,24 +3522,24 @@ pub fn doc_page_header_more_properties(locale: Locale, count: u64) -> String {
 
 /// `mobile.auth.workspace_docs`: {count} docs
 pub fn mobile_auth_workspace_docs(locale: Locale, count: u64) -> String {
-    const SLOTS: PluralSlots = PluralSlots::new([None, Some(396), None, None, None], 397);
+    const SLOTS: PluralSlots = PluralSlots::new([None, Some(397), None, None, None], 398);
     fill(CATALOG.plural(locale, count, &SLOTS), &[("count", &count)])
 }
 
 /// `mobile.doc_info.hide_properties`: hide {count} properties
 pub fn mobile_doc_info_hide_properties(locale: Locale, count: u64) -> String {
-    const SLOTS: PluralSlots = PluralSlots::new([None, Some(544), None, None, None], 545);
+    const SLOTS: PluralSlots = PluralSlots::new([None, Some(547), None, None, None], 548);
     fill(CATALOG.plural(locale, count, &SLOTS), &[("count", &count)])
 }
 
 /// `mobile.doc_info.more_properties`: {count} more properties
 pub fn mobile_doc_info_more_properties(locale: Locale, count: u64) -> String {
-    const SLOTS: PluralSlots = PluralSlots::new([None, Some(546), None, None, None], 547);
+    const SLOTS: PluralSlots = PluralSlots::new([None, Some(549), None, None, None], 550);
     fill(CATALOG.plural(locale, count, &SLOTS), &[("count", &count)])
 }
 
 /// ID of the key list. A pool file must carry the same ID to load.
-pub const CATALOG_ID: u64 = 0x91c1363ff1a7e892;
+pub const CATALOG_ID: u64 = 0x36eb12d5681c81b1;
 
 /// Load the pool file `bytes` as the pool of `locale` (see `ui_i18n::Catalog::install_pool`).
 pub fn install_pool(locale: Locale, bytes: &[u8]) -> Result<(), PoolError> {
@@ -3512,7 +3552,7 @@ pub fn missing_pools(locale: Locale) -> impl Iterator<Item = Locale> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-static CATALOG: Catalog = Catalog::new(1580, CATALOG_ID, [
+static CATALOG: Catalog = Catalog::new(1597, CATALOG_ID, [
     Pool::new(TEXT_EN, &PRESENT_EN),
     Pool::new(TEXT_KO, &PRESENT_KO),
     Pool::new(TEXT_PT_BR, &PRESENT_PT_BR),
@@ -3544,7 +3584,7 @@ static CATALOG: Catalog = Catalog::new(1580, CATALOG_ID, [
 
 // The Web bundles `en` only and loads the other pools at run time.
 #[cfg(target_arch = "wasm32")]
-static CATALOG: Catalog = Catalog::new(1580, CATALOG_ID, [
+static CATALOG: Catalog = Catalog::new(1597, CATALOG_ID, [
     Pool::new(TEXT_EN, &PRESENT_EN),
     Pool::remote(),
     Pool::remote(),
@@ -3574,7 +3614,7 @@ static CATALOG: Catalog = Catalog::new(1580, CATALOG_ID, [
     Pool::remote(),
 ]);
 
-// en: 1580 of 1580 texts.
+// en: 1597 of 1597 texts.
 const TEXT_EN: &str = concat!(
     "Manage your billing information and invoices\0",
     "Billing period\0",
@@ -3955,6 +3995,7 @@ const TEXT_EN: &str = concat!(
     "Official website\0",
     "Password\0",
     "Resend in {seconds}s\0",
+    "Your session has expired. Other devices may still be signed in. Please sign in again and retry.\0",
     "Create doc\0",
     "In Docs\0",
     "Collections\0",
@@ -4072,8 +4113,10 @@ const TEXT_EN: &str = concat!(
     "1 week\0",
     "3 days\0",
     "Unknown\0",
+    "Sign out every device?\0",
     "Sign out {device_name}?\0",
     "Expires {formatted_utc}\0",
+    "Last used {formatted}\0",
     "The commented text is no longer in this document.\0",
     "This comment changed after you started to edit it. Cancel and edit it again.\0",
     "Add a comment\0",
@@ -4126,6 +4169,15 @@ const TEXT_EN: &str = concat!(
     "{count} more properties\0",
     "In {count} locations\0",
     "{owner_title} · In {count} locations\0",
+    "Empty\0",
+    "Loading folders…\0",
+    "No collections yet\0",
+    "Star a page to add it here\0",
+    "No folders yet\0",
+    "No tags yet\0",
+    "Organize\0",
+    "Quick search\0",
+    "Recent\0",
     "Journal {date}\0",
     "{enabled} of {total} on\0",
     "Version 0.27.5\0",
@@ -4164,6 +4216,7 @@ const TEXT_EN: &str = concat!(
     "Delete Permanently\0",
     "Current\0",
     "Mobile Device\0",
+    "Sign out all devices\0",
     "Sign out\0",
     "Devices\0",
     "Document Actions\0",
@@ -4693,6 +4746,7 @@ const TEXT_EN: &str = concat!(
     "When disabled, images are rendered using nearest-neighbor scaling for crisp pixels.\0",
     "Images\0",
     "Journal\0",
+    "Last used {time}\0",
     "Show line numbers in code blocks\0",
     "Show line numbers in all code blocks by default.\0",
     "Links\0",
@@ -4706,6 +4760,9 @@ const TEXT_EN: &str = concat!(
     "Loading storage usage…\0",
     "Storage quota unavailable.\0",
     "Sign out\0",
+    "Sign out all devices\0",
+    "Sign out every device?\0",
+    "Sign out all devices?\0",
     "Sign out {device}? This session will lose access immediately.\0",
     "Sign out from this device ({device})? Any synced workspace credentials will be removed.\0",
     "Sign out device?\0",
@@ -5157,7 +5214,7 @@ const TEXT_EN: &str = concat!(
     "List\0",
     "Yesterday\0",
 );
-const PRESENT_EN: [u8; 198] = [
+const PRESENT_EN: [u8; 200] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -5170,10 +5227,10 @@ const PRESENT_EN: [u8; 198] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0x0f,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f,
 ];
 
-// ko: 1324 of 1580 texts.
+// ko: 1328 of 1597 texts.
 #[cfg(not(target_arch = "wasm32"))]
 const TEXT_KO: &str = concat!(
     "결제 정보와 청구서를 관리합니다\0",
@@ -6037,6 +6094,7 @@ const TEXT_KO: &str = concat!(
     "비활성화하면 선명한 픽셀을 위해 최근접 이웃 스케일링으로 이미지를 렌더링합니다.\0",
     "이미지\0",
     "저널\0",
+    "마지막 사용 {time}\0",
     "코드 블록에 줄 번호 표시\0",
     "기본적으로 모든 코드 블록에 줄 번호를 표시합니다.\0",
     "링크\0",
@@ -6050,6 +6108,9 @@ const TEXT_KO: &str = concat!(
     "저장 공간 사용량을 불러오는 중…\0",
     "저장 공간 할당량을 확인할 수 없습니다.\0",
     "로그아웃\0",
+    "모든 기기에서 로그아웃\0",
+    "모든 기기에서 로그아웃할까요?\0",
+    "모든 기기에서 로그아웃할까요?\0",
     "{device}에서 로그아웃할까요? 이 세션은 즉시 접근 권한을 잃습니다.\0",
     "이 기기({device})에서 로그아웃할까요? 동기화된 워크스페이스 자격 증명이 제거됩니다.\0",
     "기기에서 로그아웃할까요?\0",
@@ -6502,23 +6563,23 @@ const TEXT_KO: &str = concat!(
     "어제\0",
 );
 #[cfg(not(target_arch = "wasm32"))]
-const PRESENT_KO: [u8; 198] = [
+const PRESENT_KO: [u8; 200] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7d, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x5e, 0xe0, 0xe3,
-    0xbd, 0x42, 0x7f, 0x0e, 0x18, 0x00, 0x00, 0x04, 0x02, 0xd0, 0x44, 0x00, 0x6c, 0x02, 0xc0, 0x55,
-    0x00, 0xf4, 0x0c, 0x03, 0x00, 0x80, 0x4c, 0x94, 0x8d, 0x91, 0xe1, 0x00, 0x10, 0x40, 0xf8, 0x83,
-    0x43, 0xd4, 0x7c, 0x31, 0x00, 0x1a, 0xdb, 0x09, 0x32, 0xff, 0x31, 0x81, 0x80, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7d, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x5e, 0xe0, 0xc3,
+    0x7b, 0x85, 0xfe, 0x1c, 0x30, 0x00, 0x00, 0x08, 0x04, 0xa0, 0x89, 0x00, 0xd8, 0x04, 0x00, 0xae,
+    0x02, 0xa0, 0x67, 0x18, 0x00, 0x00, 0x00, 0xc8, 0x44, 0xd9, 0x18, 0x32, 0x1c, 0x00, 0x02, 0x08,
+    0x7f, 0x70, 0x88, 0x9a, 0x2f, 0x06, 0x40, 0x63, 0x3b, 0x41, 0xe6, 0x3f, 0x26, 0x10, 0xf0, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0x0f,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f,
 ];
 
-// pt-BR: 1326 of 1580 texts.
+// pt-BR: 1330 of 1597 texts.
 #[cfg(not(target_arch = "wasm32"))]
 const TEXT_PT_BR: &str = concat!(
     "Gerencie suas informações de cobrança e suas faturas\0",
@@ -7384,6 +7445,7 @@ const TEXT_PT_BR: &str = concat!(
     "Quando desativado, as imagens são renderizadas com escala por vizinho mais próximo para pixels nítidos.\0",
     "Imagens\0",
     "Diário\0",
+    "Usado por último em {time}\0",
     "Mostrar números de linha em blocos de código\0",
     "Mostra por padrão os números de linha em todos os blocos de código.\0",
     "Links\0",
@@ -7397,6 +7459,9 @@ const TEXT_PT_BR: &str = concat!(
     "Carregando o uso do armazenamento…\0",
     "Cota de armazenamento indisponível.\0",
     "Sair\0",
+    "Desconectar todos os dispositivos\0",
+    "Desconectar todos os dispositivos?\0",
+    "Desconectar todos os dispositivos?\0",
     "Desconectar {device}? Esta sessão perderá o acesso imediatamente.\0",
     "Sair deste dispositivo ({device})? As credenciais dos espaços de trabalho sincronizados serão removidas.\0",
     "Desconectar o dispositivo?\0",
@@ -7849,23 +7914,23 @@ const TEXT_PT_BR: &str = concat!(
     "Ontem\0",
 );
 #[cfg(not(target_arch = "wasm32"))]
-const PRESENT_PT_BR: [u8; 198] = [
+const PRESENT_PT_BR: [u8; 200] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x5e, 0xe0, 0xe3,
-    0xbd, 0x42, 0x7f, 0x0e, 0x18, 0x00, 0x00, 0x04, 0x02, 0xd0, 0x44, 0x00, 0x6c, 0x02, 0xc0, 0x55,
-    0x00, 0xf4, 0x0c, 0x03, 0x00, 0x80, 0x4c, 0x94, 0x8d, 0x91, 0xe1, 0x00, 0x10, 0x40, 0xf8, 0x83,
-    0x43, 0xd4, 0x7c, 0x31, 0x00, 0x1a, 0xdb, 0x09, 0x32, 0xff, 0x31, 0x81, 0x80, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x5e, 0xe0, 0xc3,
+    0x7b, 0x85, 0xfe, 0x1c, 0x30, 0x00, 0x00, 0x08, 0x04, 0xa0, 0x89, 0x00, 0xd8, 0x04, 0x00, 0xae,
+    0x02, 0xa0, 0x67, 0x18, 0x00, 0x00, 0x00, 0xc8, 0x44, 0xd9, 0x18, 0x32, 0x1c, 0x00, 0x02, 0x08,
+    0x7f, 0x70, 0x88, 0x9a, 0x2f, 0x06, 0x40, 0x63, 0x3b, 0x41, 0xe6, 0x3f, 0x26, 0x10, 0xf0, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0x0f,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f,
 ];
 
-// zh-Hans: 1575 of 1580 texts.
+// zh-Hans: 1592 of 1597 texts.
 #[cfg(not(target_arch = "wasm32"))]
 const TEXT_ZH_HANS: &str = concat!(
     "管理你的账单信息和发票\0",
@@ -8245,6 +8310,7 @@ const TEXT_ZH_HANS: &str = concat!(
     "官网\0",
     "密码\0",
     "请等待 {seconds} 秒后重发\0",
+    "会话已失效，其他设备可能仍在登录，请重新登录后再试。\0",
     "新建文档\0",
     "文档内容\0",
     "集合\0",
@@ -8361,8 +8427,10 @@ const TEXT_ZH_HANS: &str = concat!(
     "1 周\0",
     "3 天\0",
     "未知\0",
+    "退出所有设备？\0",
     "确认退出 {device_name}？\0",
     "过期时间 {formatted_utc}\0",
+    "上次使用 {formatted}\0",
     "被评论的文字已不在此文档中。\0",
     "开始编辑后这条评论已被修改。请取消后重新编辑。\0",
     "添加评论\0",
@@ -8413,6 +8481,15 @@ const TEXT_ZH_HANS: &str = concat!(
     "还有 {count} 个属性\0",
     "位于 {count} 个位置\0",
     "{owner_title} · 位于 {count} 个位置\0",
+    "空文档\0",
+    "正在加载文件夹…\0",
+    "暂无集合\0",
+    "收藏文档后会显示在这里\0",
+    "暂无文件夹\0",
+    "暂无标签\0",
+    "文件夹\0",
+    "快速搜索\0",
+    "最近\0",
     "日记 {date}\0",
     "已开启 {enabled}/{total}\0",
     "版本 0.27.5\0",
@@ -8451,6 +8528,7 @@ const TEXT_ZH_HANS: &str = concat!(
     "永久删除\0",
     "当前\0",
     "移动设备\0",
+    "登出所有设备\0",
     "退出登录\0",
     "设备\0",
     "文档操作\0",
@@ -8980,6 +9058,7 @@ const TEXT_ZH_HANS: &str = concat!(
     "禁用后，图片将使用最近邻缩放渲染，以保持像素清晰。\0",
     "图片\0",
     "日记\0",
+    "上次使用于 {time}\0",
     "在代码块中显示行号\0",
     "默认在所有代码块中显示行号。\0",
     "链接\0",
@@ -8993,6 +9072,9 @@ const TEXT_ZH_HANS: &str = concat!(
     "正在加载存储用量…\0",
     "无法获取存储配额。\0",
     "退出登录\0",
+    "退出所有设备\0",
+    "退出所有设备？\0",
+    "退出所有设备？\0",
     "让 {device} 退出登录？该会话将立即失去访问权限。\0",
     "在此设备（{device}）上退出登录？已同步工作区的凭据将被移除。\0",
     "退出该设备的登录？\0",
@@ -9445,12 +9527,12 @@ const TEXT_ZH_HANS: &str = concat!(
     "昨天\0",
 );
 #[cfg(not(target_arch = "wasm32"))]
-const PRESENT_ZH_HANS: [u8; 198] = [
+const PRESENT_ZH_HANS: [u8; 200] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7d, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xef, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xfa, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xdf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xd7, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -9458,10 +9540,10 @@ const PRESENT_ZH_HANS: [u8; 198] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0x0f,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f,
 ];
 
-// zh-HK: 1575 of 1580 texts.
+// zh-HK: 1592 of 1597 texts.
 #[cfg(not(target_arch = "wasm32"))]
 const TEXT_ZH_HK: &str = concat!(
     "管理你的帳單資訊和發票\0",
@@ -9841,6 +9923,7 @@ const TEXT_ZH_HK: &str = concat!(
     "官方網站\0",
     "密碼\0",
     "{seconds} 秒後可重新傳送\0",
+    "工作階段已過期，其他裝置可能仍然登入。請重新登入後再試一次。\0",
     "建立文件\0",
     "文件內容\0",
     "收藏集\0",
@@ -9957,8 +10040,10 @@ const TEXT_ZH_HK: &str = concat!(
     "1 週\0",
     "3 天\0",
     "未知\0",
+    "登出所有裝置？\0",
     "要登出 {device_name} 嗎？\0",
     "{formatted_utc} 到期\0",
+    "上次使用 {formatted}\0",
     "被評論的文字已不在此文件中。\0",
     "開始編輯後此評論已被修改。請取消後重新編輯。\0",
     "新增評論\0",
@@ -10009,6 +10094,15 @@ const TEXT_ZH_HK: &str = concat!(
     "還有 {count} 個屬性\0",
     "位於 {count} 個位置\0",
     "{owner_title} · 位於 {count} 個位置\0",
+    "空白文件\0",
+    "正在載入資料夾…\0",
+    "尚無收藏集\0",
+    "將頁面加入我的收藏後會顯示在這裡\0",
+    "尚無資料夾\0",
+    "尚無標籤\0",
+    "整理\0",
+    "快速搜尋\0",
+    "最近\0",
     "日誌 {date}\0",
     "已開啟 {enabled}/{total}\0",
     "版本 0.27.5\0",
@@ -10047,6 +10141,7 @@ const TEXT_ZH_HK: &str = concat!(
     "永久刪除\0",
     "目前裝置\0",
     "流動裝置\0",
+    "登出所有裝置\0",
     "登出\0",
     "裝置\0",
     "文件操作\0",
@@ -10576,6 +10671,7 @@ const TEXT_ZH_HK: &str = concat!(
     "禁用後，圖片將使用最近鄰縮放渲染，以保持畫素清晰。\0",
     "圖片\0",
     "日誌\0",
+    "上次使用 {time}\0",
     "在程式碼區塊顯示行號\0",
     "預設在所有程式碼區塊顯示行號。\0",
     "連結\0",
@@ -10589,6 +10685,9 @@ const TEXT_ZH_HK: &str = concat!(
     "正在載入儲存用量…\0",
     "無法取得儲存配額。\0",
     "登出\0",
+    "登出所有裝置\0",
+    "登出所有裝置？\0",
+    "登出所有裝置？\0",
     "讓 {device} 登出？該工作階段將立即失去存取權限。\0",
     "在此裝置（{device}）上登出？已同步工作區的憑證將被移除。\0",
     "登出該裝置？\0",
@@ -11041,12 +11140,12 @@ const TEXT_ZH_HK: &str = concat!(
     "昨天\0",
 );
 #[cfg(not(target_arch = "wasm32"))]
-const PRESENT_ZH_HK: [u8; 198] = [
+const PRESENT_ZH_HK: [u8; 200] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7d, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xef, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xfa, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xdf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xd7, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -11054,10 +11153,10 @@ const PRESENT_ZH_HK: [u8; 198] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0x0f,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f,
 ];
 
-// zh-TW: 1575 of 1580 texts.
+// zh-TW: 1592 of 1597 texts.
 #[cfg(not(target_arch = "wasm32"))]
 const TEXT_ZH_TW: &str = concat!(
     "管理你的帳單資訊和發票\0",
@@ -11437,6 +11536,7 @@ const TEXT_ZH_TW: &str = concat!(
     "官方網站\0",
     "密碼\0",
     "{seconds} 秒後可重新傳送\0",
+    "工作階段已過期，其他裝置可能仍處於登入狀態。請重新登入後再試一次。\0",
     "建立文件\0",
     "文件內容\0",
     "收藏集\0",
@@ -11553,8 +11653,10 @@ const TEXT_ZH_TW: &str = concat!(
     "1 週\0",
     "3 天\0",
     "未知\0",
+    "登出所有裝置？\0",
     "要登出 {device_name} 嗎？\0",
     "{formatted_utc} 到期\0",
+    "上次使用 {formatted}\0",
     "被評論的文字已不在此文件中。\0",
     "開始編輯後此評論已被修改。請取消後重新編輯。\0",
     "新增評論\0",
@@ -11605,6 +11707,15 @@ const TEXT_ZH_TW: &str = concat!(
     "還有 {count} 個屬性\0",
     "位於 {count} 個位置\0",
     "{owner_title} · 位於 {count} 個位置\0",
+    "空白文件\0",
+    "正在載入資料夾…\0",
+    "尚無收藏集\0",
+    "將頁面加入我的收藏後會顯示在這裡\0",
+    "尚無資料夾\0",
+    "尚無標籤\0",
+    "整理\0",
+    "快速搜尋\0",
+    "最近\0",
     "日誌 {date}\0",
     "已開啟 {enabled}/{total}\0",
     "版本 0.27.5\0",
@@ -11643,6 +11754,7 @@ const TEXT_ZH_TW: &str = concat!(
     "永久刪除\0",
     "目前裝置\0",
     "行動裝置\0",
+    "登出所有裝置\0",
     "登出\0",
     "裝置\0",
     "文件操作\0",
@@ -12172,6 +12284,7 @@ const TEXT_ZH_TW: &str = concat!(
     "禁用後，圖片將使用最近鄰縮放渲染，以保持畫素清晰。\0",
     "圖片\0",
     "日誌\0",
+    "上次使用 {time}\0",
     "在程式碼區塊顯示行號\0",
     "預設在所有程式碼區塊顯示行號。\0",
     "連結\0",
@@ -12185,6 +12298,9 @@ const TEXT_ZH_TW: &str = concat!(
     "正在載入儲存用量…\0",
     "無法取得儲存配額。\0",
     "登出\0",
+    "登出所有裝置\0",
+    "登出所有裝置？\0",
+    "登出所有裝置？\0",
     "讓 {device} 登出？該工作階段將立即失去存取權限。\0",
     "在此裝置（{device}）上登出？已同步工作區的憑證將被移除。\0",
     "登出該裝置？\0",
@@ -12637,12 +12753,12 @@ const TEXT_ZH_TW: &str = concat!(
     "昨天\0",
 );
 #[cfg(not(target_arch = "wasm32"))]
-const PRESENT_ZH_TW: [u8; 198] = [
+const PRESENT_ZH_TW: [u8; 200] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7d, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xef, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xfa, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xdf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xd7, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -12650,10 +12766,10 @@ const PRESENT_ZH_TW: [u8; 198] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0x0f,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f,
 ];
 
-// fr: 1580 of 1580 texts.
+// fr: 1597 of 1597 texts.
 #[cfg(not(target_arch = "wasm32"))]
 const TEXT_FR: &str = concat!(
     "Gérez vos informations de facturation et vos factures\0",
@@ -13035,6 +13151,7 @@ const TEXT_FR: &str = concat!(
     "Site officiel\0",
     "Mot de passe\0",
     "Renvoyer dans {seconds} s\0",
+    "Votre session a expiré. D'autres appareils sont peut-être encore connectés. Reconnectez-vous puis réessayez.\0",
     "Créer le document\0",
     "Dans les documents\0",
     "Collections\0",
@@ -13152,8 +13269,10 @@ const TEXT_FR: &str = concat!(
     "1 semaine\0",
     "3 jours\0",
     "Inconnu\0",
+    "Déconnecter chaque appareil ?\0",
     "Déconnecter {device_name} ?\0",
     "Expire le {formatted_utc}\0",
+    "Dernière utilisation le {formatted}\0",
     "Le texte commenté ne figure plus dans ce document.\0",
     "Ce commentaire a été modifié après le début de votre édition. Annulez et modifiez-le à nouveau.\0",
     "Ajouter un commentaire\0",
@@ -13206,6 +13325,15 @@ const TEXT_FR: &str = concat!(
     "{count} propriétés de plus\0",
     "Dans {count} emplacements\0",
     "{owner_title} · Dans {count} emplacements\0",
+    "Vide\0",
+    "Chargement des dossiers…\0",
+    "Aucune collection pour le moment\0",
+    "Ajoutez une page aux favoris pour l'afficher ici\0",
+    "Aucun dossier pour le moment\0",
+    "Aucun tag pour le moment\0",
+    "Organiser\0",
+    "Recherche rapide\0",
+    "Récents\0",
     "Journal {date}\0",
     "{enabled} sur {total} activées\0",
     "Version 0.27.5\0",
@@ -13244,6 +13372,7 @@ const TEXT_FR: &str = concat!(
     "Supprimer définitivement\0",
     "Actuel\0",
     "Appareil mobile\0",
+    "Déconnecter tous les appareils\0",
     "Se déconnecter\0",
     "Appareils\0",
     "Actions du document\0",
@@ -13773,6 +13902,7 @@ const TEXT_FR: &str = concat!(
     "Lorsqu'elle est désactivée, les images sont rendues avec un redimensionnement au plus proche voisin pour des pixels nets.\0",
     "Images\0",
     "Journal\0",
+    "Dernière utilisation le {time}\0",
     "Afficher les numéros de ligne dans les blocs de code\0",
     "Affiche par défaut les numéros de ligne dans tous les blocs de code.\0",
     "Liens\0",
@@ -13786,6 +13916,9 @@ const TEXT_FR: &str = concat!(
     "Chargement de l’utilisation du stockage…\0",
     "Quota de stockage indisponible.\0",
     "Se déconnecter\0",
+    "Déconnecter tous les appareils\0",
+    "Déconnecter chaque appareil ?\0",
+    "Déconnecter tous les appareils ?\0",
     "Déconnecter {device} ? Cette session perdra l’accès immédiatement.\0",
     "Se déconnecter de cet appareil ({device}) ? Les identifiants des espaces de travail synchronisés seront supprimés.\0",
     "Déconnecter l’appareil ?\0",
@@ -14238,7 +14371,7 @@ const TEXT_FR: &str = concat!(
     "Hier\0",
 );
 #[cfg(not(target_arch = "wasm32"))]
-const PRESENT_FR: [u8; 198] = [
+const PRESENT_FR: [u8; 200] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -14251,10 +14384,10 @@ const PRESENT_FR: [u8; 198] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0x0f,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f,
 ];
 
-// es: 1326 of 1580 texts.
+// es: 1330 of 1597 texts.
 #[cfg(not(target_arch = "wasm32"))]
 const TEXT_ES: &str = concat!(
     "Gestiona tu información de facturación y tus facturas\0",
@@ -15120,6 +15253,7 @@ const TEXT_ES: &str = concat!(
     "Cuando está desactivado, las imágenes se renderizan con escalado por vecino más cercano para lograr píxeles nítidos.\0",
     "Imágenes\0",
     "Diario\0",
+    "Último uso {time}\0",
     "Mostrar números de línea en los bloques de código\0",
     "Muestra por defecto los números de línea en todos los bloques de código.\0",
     "Enlaces\0",
@@ -15133,6 +15267,9 @@ const TEXT_ES: &str = concat!(
     "Cargando el uso del almacenamiento…\0",
     "Cuota de almacenamiento no disponible.\0",
     "Cerrar sesión\0",
+    "Cerrar sesión en todos los dispositivos\0",
+    "¿Cerrar sesión en todos los dispositivos?\0",
+    "¿Cerrar sesión en todos los dispositivos?\0",
     "¿Cerrar la sesión de {device}? Esta sesión perderá el acceso de inmediato.\0",
     "¿Cerrar sesión en este dispositivo ({device})? Se eliminarán las credenciales de los espacios de trabajo sincronizados.\0",
     "¿Cerrar la sesión del dispositivo?\0",
@@ -15585,23 +15722,23 @@ const TEXT_ES: &str = concat!(
     "Ayer\0",
 );
 #[cfg(not(target_arch = "wasm32"))]
-const PRESENT_ES: [u8; 198] = [
+const PRESENT_ES: [u8; 200] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x5e, 0xe0, 0xe3,
-    0xbd, 0x42, 0x7f, 0x0e, 0x18, 0x00, 0x00, 0x04, 0x02, 0xd0, 0x44, 0x00, 0x6c, 0x02, 0xc0, 0x55,
-    0x00, 0xf4, 0x0c, 0x03, 0x00, 0x80, 0x4c, 0x94, 0x8d, 0x91, 0xe1, 0x00, 0x10, 0x40, 0xf8, 0x83,
-    0x43, 0xd4, 0x7c, 0x31, 0x00, 0x1a, 0xdb, 0x09, 0x32, 0xff, 0x31, 0x81, 0x80, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x5e, 0xe0, 0xc3,
+    0x7b, 0x85, 0xfe, 0x1c, 0x30, 0x00, 0x00, 0x08, 0x04, 0xa0, 0x89, 0x00, 0xd8, 0x04, 0x00, 0xae,
+    0x02, 0xa0, 0x67, 0x18, 0x00, 0x00, 0x00, 0xc8, 0x44, 0xd9, 0x18, 0x32, 0x1c, 0x00, 0x02, 0x08,
+    0x7f, 0x70, 0x88, 0x9a, 0x2f, 0x06, 0x40, 0x63, 0x3b, 0x41, 0xe6, 0x3f, 0x26, 0x10, 0xf0, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0x0f,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f,
 ];
 
-// es-AR: 61 of 1580 texts.
+// es-AR: 61 of 1597 texts.
 #[cfg(not(target_arch = "wasm32"))]
 const TEXT_ES_AR: &str = concat!(
     "Continuar\0",
@@ -15667,23 +15804,23 @@ const TEXT_ES_AR: &str = concat!(
     "Colleciones\0",
 );
 #[cfg(not(target_arch = "wasm32"))]
-const PRESENT_ES_AR: [u8; 198] = [
+const PRESENT_ES_AR: [u8; 200] = [
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00,
     0x00, 0xa0, 0x02, 0x00, 0x00, 0x00, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00,
-    0x00, 0x17, 0x00, 0x00, 0x00, 0x80, 0x0a, 0x00, 0x00, 0x08, 0x00, 0x00, 0x60, 0x00, 0x00, 0x20,
-    0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x10,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x10, 0x01, 0x80, 0x00, 0x00, 0x00, 0x00, 0x20, 0x00,
-    0x01, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00,
-    0x00, 0x00, 0x14, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x40, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x20, 0x00, 0x01, 0x10, 0x00, 0x00, 0x00, 0x08,
-    0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04,
-    0x00, 0x00, 0x00, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x98, 0x00, 0x00, 0x8e, 0x04, 0x60, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x17, 0x00, 0x00, 0x00, 0x80, 0x0a, 0x00, 0x00, 0x08, 0x00, 0x00, 0x60, 0x00, 0x00, 0x40,
+    0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x84,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x11, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00,
+    0x04, 0x20, 0x80, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x60,
+    0x00, 0x00, 0x00, 0x80, 0x02, 0x00, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x02, 0x00, 0x10, 0x04, 0x20, 0x00, 0x02, 0x00, 0x00,
+    0x00, 0x81, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x18, 0x00, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x30, 0x01, 0x00, 0x1c, 0x09, 0xc0, 0x00, 0x01, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
 ];
 
-// es-CL: 17 of 1580 texts.
+// es-CL: 17 of 1597 texts.
 #[cfg(not(target_arch = "wasm32"))]
 const TEXT_ES_CL: &str = concat!(
     "Borrar\0",
@@ -15705,23 +15842,23 @@ const TEXT_ES_CL: &str = concat!(
     "Borrar\0",
 );
 #[cfg(not(target_arch = "wasm32"))]
-const PRESENT_ES_CL: [u8; 198] = [
+const PRESENT_ES_CL: [u8; 200] = [
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00,
-    0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x80, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40,
+    0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x18, 0x00, 0x00, 0x08, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x30, 0x00, 0x00, 0x10, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 ];
 
-// pl: 1070 of 1580 texts.
+// pl: 1070 of 1597 texts.
 #[cfg(not(target_arch = "wasm32"))]
 const TEXT_PL: &str = concat!(
     "Zarządzaj swoimi informacjami o rozliczeniach i fakturach\0",
@@ -16796,23 +16933,23 @@ const TEXT_PL: &str = concat!(
     "Wczoraj\0",
 );
 #[cfg(not(target_arch = "wasm32"))]
-const PRESENT_PL: [u8; 198] = [
+const PRESENT_PL: [u8; 200] = [
     0x89, 0x28, 0x28, 0x03, 0x60, 0x8a, 0x05, 0xa0, 0x80, 0x09, 0x20, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x5e, 0xf0, 0xe3,
-    0xbd, 0x42, 0x7f, 0x0e, 0x18, 0x00, 0x00, 0x04, 0x02, 0xd0, 0x44, 0x00, 0x6c, 0x02, 0xc0, 0x55,
-    0x00, 0xf4, 0x0c, 0x03, 0x00, 0x80, 0x4c, 0x94, 0x8d, 0x91, 0xe1, 0x00, 0x10, 0x40, 0xf8, 0x83,
-    0x43, 0xd4, 0x7c, 0x31, 0x00, 0x1a, 0xdb, 0x09, 0x32, 0xff, 0x31, 0x81, 0x80, 0x7f, 0x0b, 0x23,
-    0x48, 0x30, 0x17, 0xee, 0x03, 0xee, 0xdf, 0xfe, 0xd7, 0xff, 0xfc, 0xdf, 0xa3, 0x9f, 0xff, 0xe1,
-    0xff, 0x7d, 0xe4, 0xff, 0xef, 0x3f, 0x86, 0xb3, 0x69, 0xd8, 0x41, 0xf3, 0x2f, 0x66, 0xcc, 0x8f,
-    0xe7, 0xb3, 0x99, 0x62, 0x76, 0xf4, 0xdf, 0xf7, 0x5f, 0x0c, 0xd8, 0x91, 0x3e, 0x22, 0x00, 0x04,
-    0x00, 0x40, 0x12, 0xd0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x5e, 0xf0, 0xc3,
+    0x7b, 0x85, 0xfe, 0x1c, 0x30, 0x00, 0x00, 0x08, 0x04, 0xa0, 0x89, 0x00, 0xd8, 0x04, 0x00, 0xae,
+    0x02, 0xa0, 0x67, 0x18, 0x00, 0x00, 0x00, 0xc8, 0x44, 0xd9, 0x18, 0x32, 0x1c, 0x00, 0x02, 0x08,
+    0x7f, 0x70, 0x88, 0x9a, 0x2f, 0x06, 0x40, 0x63, 0x3b, 0x41, 0xe6, 0x3f, 0x26, 0x10, 0xf0, 0x6f,
+    0x61, 0x04, 0x09, 0xe6, 0xc2, 0x7d, 0xc0, 0xfd, 0xdb, 0xff, 0xfa, 0x9f, 0xff, 0x7b, 0xf4, 0xf3,
+    0x3f, 0xfc, 0xbf, 0x8f, 0xfc, 0xff, 0xfd, 0xc7, 0x70, 0x36, 0x0d, 0x3b, 0x68, 0xfe, 0xc5, 0x8c,
+    0xf9, 0xf1, 0x7c, 0x36, 0x53, 0xcc, 0x8e, 0xfe, 0xfb, 0xfe, 0x8b, 0x01, 0x3b, 0xa2, 0x8f, 0x40,
+    0x00, 0x08, 0x00, 0x80, 0x24, 0xa0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0x0f,
+    0xff, 0xff, 0xff, 0xff, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f,
 ];
 
-// de: 1580 of 1580 texts.
+// de: 1597 of 1597 texts.
 #[cfg(not(target_arch = "wasm32"))]
 const TEXT_DE: &str = concat!(
     "Verwalte deine Abrechnungsdaten und Rechnungen\0",
@@ -17194,6 +17331,7 @@ const TEXT_DE: &str = concat!(
     "Offizielle Website\0",
     "Passwort\0",
     "In {seconds}s erneut senden\0",
+    "Deine Sitzung ist abgelaufen. Andere Geräte sind möglicherweise noch angemeldet. Melde dich erneut an und versuche es noch einmal.\0",
     "Seite erstellen\0",
     "In Seiten\0",
     "Sammlungen\0",
@@ -17311,8 +17449,10 @@ const TEXT_DE: &str = concat!(
     "1 Woche\0",
     "3 Tage\0",
     "Unbekannt\0",
+    "Jedes Gerät abmelden?\0",
     "{device_name} abmelden?\0",
     "Läuft ab am {formatted_utc}\0",
+    "Zuletzt verwendet {formatted}\0",
     "Der kommentierte Text ist nicht mehr in diesem Dokument.\0",
     "Dieser Kommentar wurde geändert, nachdem du mit der Bearbeitung begonnen hast. Brich ab und bearbeite ihn erneut.\0",
     "Kommentar hinzufügen\0",
@@ -17365,6 +17505,15 @@ const TEXT_DE: &str = concat!(
     "{count} weitere Eigenschaften\0",
     "An {count} Orten\0",
     "{owner_title} · An {count} Orten\0",
+    "Leer\0",
+    "Ordner werden geladen…\0",
+    "Noch keine Sammlungen\0",
+    "Markiere eine Seite mit einem Stern, um sie hier hinzuzufügen\0",
+    "Noch keine Ordner\0",
+    "Noch keine Tags\0",
+    "Organisieren\0",
+    "Schnellsuche\0",
+    "Zuletzt\0",
     "Journal {date}\0",
     "{enabled} von {total} aktiv\0",
     "Version 0.27.5\0",
@@ -17403,6 +17552,7 @@ const TEXT_DE: &str = concat!(
     "Dauerhaft löschen\0",
     "Aktuell\0",
     "Mobilgerät\0",
+    "Alle Geräte abmelden\0",
     "Abmelden\0",
     "Geräte\0",
     "Dokumentaktionen\0",
@@ -17932,6 +18082,7 @@ const TEXT_DE: &str = concat!(
     "Wenn diese Option deaktiviert ist, werden Bilder mit der Nearest-Neighbor-Skalierung gerendert, um scharfe Pixel zu erzielen.\0",
     "Bilder\0",
     "Journal\0",
+    "Zuletzt verwendet {time}\0",
     "Zeilennummern in Codeblöcken anzeigen\0",
     "Standardmäßig Zeilennummern in allen Codeblöcken anzeigen.\0",
     "Links\0",
@@ -17945,6 +18096,9 @@ const TEXT_DE: &str = concat!(
     "Speichernutzung wird geladen…\0",
     "Speicherkontingent nicht verfügbar.\0",
     "Abmelden\0",
+    "Alle Geräte abmelden\0",
+    "Jedes Gerät abmelden?\0",
+    "Alle Geräte abmelden?\0",
     "{device} abmelden? Diese Session verliert sofort den Zugriff.\0",
     "Von diesem Gerät ({device}) abmelden? Die Zugangsdaten synchronisierter Workspaces werden entfernt.\0",
     "Gerät abmelden?\0",
@@ -18397,7 +18551,7 @@ const TEXT_DE: &str = concat!(
     "Gestern\0",
 );
 #[cfg(not(target_arch = "wasm32"))]
-const PRESENT_DE: [u8; 198] = [
+const PRESENT_DE: [u8; 200] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -18410,10 +18564,10 @@ const PRESENT_DE: [u8; 198] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0x0f,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f,
 ];
 
-// ru: 1074 of 1580 texts.
+// ru: 1074 of 1597 texts.
 #[cfg(not(target_arch = "wasm32"))]
 const TEXT_RU: &str = concat!(
     "Управляйте своей платёжной информацией и счетами.\0",
@@ -19492,23 +19646,23 @@ const TEXT_RU: &str = concat!(
     "Вчера\0",
 );
 #[cfg(not(target_arch = "wasm32"))]
-const PRESENT_RU: [u8; 198] = [
+const PRESENT_RU: [u8; 200] = [
     0x89, 0x28, 0x28, 0x03, 0x60, 0x8a, 0x05, 0xa0, 0x80, 0x09, 0x20, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x5e, 0xf0, 0xe3,
-    0xbd, 0x42, 0x7f, 0x0e, 0x18, 0x00, 0x00, 0x04, 0x02, 0xd0, 0x44, 0x00, 0x6c, 0x02, 0xc0, 0x55,
-    0x00, 0xf4, 0x0c, 0x03, 0x00, 0x80, 0x4c, 0x94, 0x8d, 0x91, 0xe1, 0x00, 0x10, 0x40, 0xf8, 0x83,
-    0x43, 0xd4, 0x7c, 0x31, 0x00, 0x1a, 0xdb, 0x09, 0x32, 0xff, 0x31, 0x81, 0x80, 0x7f, 0x0b, 0x23,
-    0x48, 0x30, 0x17, 0xee, 0x03, 0xee, 0xdf, 0xfe, 0xd7, 0xff, 0xff, 0xdf, 0xa3, 0x9f, 0xff, 0xe1,
-    0xff, 0x7d, 0xe4, 0xff, 0xef, 0x3f, 0x86, 0xb3, 0x69, 0xd8, 0x41, 0xf3, 0x2f, 0x66, 0xcc, 0x8f,
-    0xe7, 0xb3, 0x99, 0x62, 0x76, 0xf4, 0xdf, 0xf7, 0x5f, 0x0c, 0xd8, 0x97, 0x3e, 0x22, 0x00, 0x04,
-    0x00, 0x40, 0x12, 0xd0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x5e, 0xf0, 0xc3,
+    0x7b, 0x85, 0xfe, 0x1c, 0x30, 0x00, 0x00, 0x08, 0x04, 0xa0, 0x89, 0x00, 0xd8, 0x04, 0x00, 0xae,
+    0x02, 0xa0, 0x67, 0x18, 0x00, 0x00, 0x00, 0xc8, 0x44, 0xd9, 0x18, 0x32, 0x1c, 0x00, 0x02, 0x08,
+    0x7f, 0x70, 0x88, 0x9a, 0x2f, 0x06, 0x40, 0x63, 0x3b, 0x41, 0xe6, 0x3f, 0x26, 0x10, 0xf0, 0x6f,
+    0x61, 0x04, 0x09, 0xe6, 0xc2, 0x7d, 0xc0, 0xfd, 0xdb, 0xff, 0xfa, 0xff, 0xff, 0x7b, 0xf4, 0xf3,
+    0x3f, 0xfc, 0xbf, 0x8f, 0xfc, 0xff, 0xfd, 0xc7, 0x70, 0x36, 0x0d, 0x3b, 0x68, 0xfe, 0xc5, 0x8c,
+    0xf9, 0xf1, 0x7c, 0x36, 0x53, 0xcc, 0x8e, 0xfe, 0xfb, 0xfe, 0x8b, 0x01, 0xfb, 0xa2, 0x8f, 0x40,
+    0x00, 0x08, 0x00, 0x80, 0x24, 0xa0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0x0f,
+    0xff, 0xff, 0xff, 0xff, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f,
 ];
 
-// ja: 1575 of 1580 texts.
+// ja: 1592 of 1597 texts.
 #[cfg(not(target_arch = "wasm32"))]
 const TEXT_JA: &str = concat!(
     "請求情報と請求書を管理します\0",
@@ -19888,6 +20042,7 @@ const TEXT_JA: &str = concat!(
     "公式サイト\0",
     "パスワード\0",
     "{seconds} 秒後に再送信\0",
+    "セッションの有効期限が切れました。他のデバイスはまだログインしている可能性があります。もう一度ログインしてから再試行してください。\0",
     "ドキュメントを作成\0",
     "ドキュメント内\0",
     "コレクション\0",
@@ -20004,8 +20159,10 @@ const TEXT_JA: &str = concat!(
     "1 週間\0",
     "3 日\0",
     "不明\0",
+    "すべてのデバイスからサインアウトしますか？\0",
     "{device_name} をサインアウトしますか？\0",
     "有効期限：{formatted_utc}\0",
+    "最終使用：{formatted}\0",
     "コメント対象のテキストはこのドキュメントにもう存在しません。\0",
     "編集開始後にこのコメントが変更されました。キャンセルしてやり直してください。\0",
     "コメントを追加\0",
@@ -20056,6 +20213,15 @@ const TEXT_JA: &str = concat!(
     "他 {count} 件のプロパティ\0",
     "{count} か所に配置\0",
     "{owner_title} · {count} か所に配置\0",
+    "空\0",
+    "フォルダーを読み込み中…\0",
+    "コレクションはまだありません\0",
+    "ページにスターを付けるとここに表示されます\0",
+    "フォルダーはまだありません\0",
+    "タグはまだありません\0",
+    "整理\0",
+    "クイック検索\0",
+    "最近\0",
     "日記 {date}\0",
     "{total} 件中 {enabled} 件がオン\0",
     "バージョン 0.27.5\0",
@@ -20094,6 +20260,7 @@ const TEXT_JA: &str = concat!(
     "完全に削除\0",
     "このデバイス\0",
     "モバイルデバイス\0",
+    "すべてのデバイスからサインアウト\0",
     "サインアウト\0",
     "デバイス\0",
     "ドキュメントの操作\0",
@@ -20623,6 +20790,7 @@ const TEXT_JA: &str = concat!(
     "無効にすると、画像の拡大・縮小に最近傍法を使い、ピクセルの輪郭をくっきり表示します。\0",
     "画像\0",
     "ジャーナル\0",
+    "最終使用：{time}\0",
     "コードブロックに行番号を表示\0",
     "デフォルトですべてのコードブロックに行番号を表示します。\0",
     "リンク\0",
@@ -20636,6 +20804,9 @@ const TEXT_JA: &str = concat!(
     "ストレージ使用量を読み込んでいます…\0",
     "ストレージ容量を取得できません。\0",
     "サインアウト\0",
+    "すべてのデバイスからサインアウト\0",
+    "すべてのデバイスからサインアウトしますか？\0",
+    "すべてのデバイスからサインアウトしますか？\0",
     "{device} をサインアウトしますか？このセッションはすぐにアクセスできなくなります。\0",
     "このデバイス（{device}）からサインアウトしますか？同期したワークスペースの認証情報は削除されます。\0",
     "デバイスをサインアウトしますか？\0",
@@ -21088,12 +21259,12 @@ const TEXT_JA: &str = concat!(
     "昨日\0",
 );
 #[cfg(not(target_arch = "wasm32"))]
-const PRESENT_JA: [u8; 198] = [
+const PRESENT_JA: [u8; 200] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7d, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xef, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xfa, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xdf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xd7, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -21101,10 +21272,10 @@ const PRESENT_JA: [u8; 198] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0x0f,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f,
 ];
 
-// it: 1069 of 1580 texts.
+// it: 1069 of 1597 texts.
 #[cfg(not(target_arch = "wasm32"))]
 const TEXT_IT: &str = concat!(
     "Gestisci le tue informazioni di fatturazione e le fatture\0",
@@ -22178,23 +22349,23 @@ const TEXT_IT: &str = concat!(
     "Ieri\0",
 );
 #[cfg(not(target_arch = "wasm32"))]
-const PRESENT_IT: [u8; 198] = [
+const PRESENT_IT: [u8; 200] = [
     0x89, 0x28, 0x28, 0x03, 0x60, 0x8a, 0x05, 0xa0, 0x80, 0x09, 0x20, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfd, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x5e, 0xf0, 0xe3,
-    0xbd, 0x42, 0x7f, 0x0e, 0x18, 0x00, 0x00, 0x04, 0x02, 0xd0, 0x44, 0x00, 0x6c, 0x02, 0xc0, 0x55,
-    0x00, 0xf4, 0x0c, 0x03, 0x00, 0x80, 0x4c, 0x94, 0x8d, 0x91, 0xe1, 0x00, 0x10, 0x40, 0xf8, 0x83,
-    0x43, 0xd4, 0x7c, 0x31, 0x00, 0x1a, 0xdb, 0x09, 0x32, 0xff, 0x31, 0x81, 0x80, 0x7f, 0x0b, 0x23,
-    0x48, 0x30, 0x17, 0xee, 0x03, 0xee, 0xdf, 0xfe, 0xd7, 0xff, 0xfc, 0xdf, 0xa3, 0x9f, 0xff, 0xe1,
-    0xff, 0x7d, 0xe4, 0xff, 0xef, 0x3f, 0x86, 0xb3, 0x69, 0xd8, 0x41, 0xf3, 0x2f, 0x66, 0xcc, 0x8f,
-    0xe7, 0xb3, 0x99, 0x62, 0x76, 0xf4, 0xdf, 0xf7, 0x5f, 0x0c, 0xd8, 0x91, 0x3e, 0x22, 0x00, 0x04,
-    0x00, 0x40, 0x12, 0xd0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfd, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x5e, 0xf0, 0xc3,
+    0x7b, 0x85, 0xfe, 0x1c, 0x30, 0x00, 0x00, 0x08, 0x04, 0xa0, 0x89, 0x00, 0xd8, 0x04, 0x00, 0xae,
+    0x02, 0xa0, 0x67, 0x18, 0x00, 0x00, 0x00, 0xc8, 0x44, 0xd9, 0x18, 0x32, 0x1c, 0x00, 0x02, 0x08,
+    0x7f, 0x70, 0x88, 0x9a, 0x2f, 0x06, 0x40, 0x63, 0x3b, 0x41, 0xe6, 0x3f, 0x26, 0x10, 0xf0, 0x6f,
+    0x61, 0x04, 0x09, 0xe6, 0xc2, 0x7d, 0xc0, 0xfd, 0xdb, 0xff, 0xfa, 0x9f, 0xff, 0x7b, 0xf4, 0xf3,
+    0x3f, 0xfc, 0xbf, 0x8f, 0xfc, 0xff, 0xfd, 0xc7, 0x70, 0x36, 0x0d, 0x3b, 0x68, 0xfe, 0xc5, 0x8c,
+    0xf9, 0xf1, 0x7c, 0x36, 0x53, 0xcc, 0x8e, 0xfe, 0xfb, 0xfe, 0x8b, 0x01, 0x3b, 0xa2, 0x8f, 0x40,
+    0x00, 0x08, 0x00, 0x80, 0x24, 0xa0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0x0f,
+    0xff, 0xff, 0xff, 0xff, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f,
 ];
 
-// ca: 1070 of 1580 texts.
+// ca: 1070 of 1597 texts.
 #[cfg(not(target_arch = "wasm32"))]
 const TEXT_CA: &str = concat!(
     "Gestiona la teva informació i factures de facturació\0",
@@ -23269,23 +23440,23 @@ const TEXT_CA: &str = concat!(
     "Ahir\0",
 );
 #[cfg(not(target_arch = "wasm32"))]
-const PRESENT_CA: [u8; 198] = [
+const PRESENT_CA: [u8; 200] = [
     0x89, 0x28, 0x28, 0x03, 0x60, 0x8a, 0x05, 0xa0, 0x80, 0x09, 0x20, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x5e, 0xf0, 0xe3,
-    0xbd, 0x42, 0x7f, 0x0e, 0x18, 0x00, 0x00, 0x04, 0x02, 0xd0, 0x44, 0x00, 0x6c, 0x02, 0xc0, 0x55,
-    0x00, 0xf4, 0x0c, 0x03, 0x00, 0x80, 0x4c, 0x94, 0x8d, 0x91, 0xe1, 0x00, 0x10, 0x40, 0xf8, 0x83,
-    0x43, 0xd4, 0x7c, 0x31, 0x00, 0x1a, 0xdb, 0x09, 0x32, 0xff, 0x31, 0x81, 0x80, 0x7f, 0x0b, 0x23,
-    0x48, 0x30, 0x17, 0xee, 0x03, 0xee, 0xdf, 0xfe, 0xd7, 0xff, 0xfc, 0xdf, 0xa3, 0x9f, 0xff, 0xe1,
-    0xff, 0x7d, 0xe4, 0xff, 0xef, 0x3f, 0x86, 0xb3, 0x69, 0xd8, 0x41, 0xf3, 0x2f, 0x66, 0xcc, 0x8f,
-    0xe7, 0xb3, 0x99, 0x62, 0x76, 0xf4, 0xdf, 0xf7, 0x5f, 0x0c, 0xd8, 0x91, 0x3e, 0x22, 0x00, 0x04,
-    0x00, 0x40, 0x12, 0xd0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x5e, 0xf0, 0xc3,
+    0x7b, 0x85, 0xfe, 0x1c, 0x30, 0x00, 0x00, 0x08, 0x04, 0xa0, 0x89, 0x00, 0xd8, 0x04, 0x00, 0xae,
+    0x02, 0xa0, 0x67, 0x18, 0x00, 0x00, 0x00, 0xc8, 0x44, 0xd9, 0x18, 0x32, 0x1c, 0x00, 0x02, 0x08,
+    0x7f, 0x70, 0x88, 0x9a, 0x2f, 0x06, 0x40, 0x63, 0x3b, 0x41, 0xe6, 0x3f, 0x26, 0x10, 0xf0, 0x6f,
+    0x61, 0x04, 0x09, 0xe6, 0xc2, 0x7d, 0xc0, 0xfd, 0xdb, 0xff, 0xfa, 0x9f, 0xff, 0x7b, 0xf4, 0xf3,
+    0x3f, 0xfc, 0xbf, 0x8f, 0xfc, 0xff, 0xfd, 0xc7, 0x70, 0x36, 0x0d, 0x3b, 0x68, 0xfe, 0xc5, 0x8c,
+    0xf9, 0xf1, 0x7c, 0x36, 0x53, 0xcc, 0x8e, 0xfe, 0xfb, 0xfe, 0x8b, 0x01, 0x3b, 0xa2, 0x8f, 0x40,
+    0x00, 0x08, 0x00, 0x80, 0x24, 0xa0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0x0f,
+    0xff, 0xff, 0xff, 0xff, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f,
 ];
 
-// da: 731 of 1580 texts.
+// da: 731 of 1597 texts.
 #[cfg(not(target_arch = "wasm32"))]
 const TEXT_DA: &str = concat!(
     "Annuller upload\0",
@@ -24021,23 +24192,23 @@ const TEXT_DA: &str = concat!(
     "I går\0",
 );
 #[cfg(not(target_arch = "wasm32"))]
-const PRESENT_DA: [u8; 198] = [
+const PRESENT_DA: [u8; 200] = [
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f, 0x00, 0x00, 0x80,
-    0x00, 0x00, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x40, 0x00, 0x20, 0x02, 0x80, 0x10,
-    0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x01, 0x80, 0x00, 0x00, 0x00, 0x00, 0x20, 0x80,
-    0x03, 0x44, 0x48, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x3e, 0x31, 0x00, 0x00, 0x00, 0x03, 0x02,
-    0x00, 0x00, 0x14, 0x00, 0x00, 0x08, 0x02, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00,
-    0x40, 0x40, 0x00, 0x00, 0x00, 0x38, 0x00, 0x00, 0x20, 0x00, 0x00, 0xb2, 0x02, 0x04, 0x08, 0x08,
-    0x00, 0x00, 0x09, 0x02, 0x02, 0x44, 0x00, 0xc0, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04,
-    0x00, 0x00, 0x00, 0x80, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f, 0x00, 0x00, 0x00,
+    0x01, 0x00, 0x82, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x80, 0x00, 0x40, 0x04, 0x00, 0x84,
+    0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00,
+    0x04, 0x70, 0x80, 0x08, 0x09, 0x00, 0x00, 0x01, 0x00, 0x00, 0xc0, 0x27, 0x06, 0x00, 0x00, 0x60,
+    0x40, 0x00, 0x00, 0x80, 0x02, 0x00, 0x00, 0x41, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0xa0, 0x00,
+    0x00, 0x00, 0x08, 0x08, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x04, 0x00, 0x40, 0x56, 0x80, 0x00,
+    0x01, 0x01, 0x00, 0x20, 0x41, 0x40, 0x80, 0x08, 0x00, 0xf8, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0x0f,
+    0xff, 0xff, 0xff, 0xff, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f,
 ];
 
-// hi: 708 of 1580 texts.
+// hi: 708 of 1597 texts.
 #[cfg(not(target_arch = "wasm32"))]
 const TEXT_HI: &str = concat!(
     "अपलोड रद्द करें\0",
@@ -24750,23 +24921,23 @@ const TEXT_HI: &str = concat!(
     "Yesterday\0",
 );
 #[cfg(not(target_arch = "wasm32"))]
-const PRESENT_HI: [u8; 198] = [
+const PRESENT_HI: [u8; 200] = [
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7d, 0xff, 0xff, 0xff, 0xff, 0x5f, 0x00, 0x00, 0xa2,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00,
-    0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x40, 0x90, 0x09, 0x10, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00,
-    0x00, 0x84, 0x00, 0x30, 0x00, 0x00, 0x01, 0x08, 0x00, 0x04, 0x00, 0x00, 0x80, 0x00, 0x02, 0x02,
-    0x00, 0x00, 0x10, 0x00, 0x01, 0x00, 0x41, 0x82, 0xc0, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x83, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x08,
-    0x00, 0x00, 0x08, 0x00, 0x04, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00, 0x10, 0x00, 0x02, 0x00, 0x04,
-    0x00, 0x00, 0x00, 0x80, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7d, 0xff, 0xff, 0xff, 0xff, 0x5f, 0x00, 0x00, 0x42,
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04,
+    0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x99, 0x00, 0x02, 0x00, 0x00, 0x00, 0x08,
+    0x00, 0x00, 0x80, 0x10, 0x00, 0x06, 0x00, 0x20, 0x00, 0x01, 0x80, 0x00, 0x00, 0x00, 0x10, 0x40,
+    0x40, 0x00, 0x00, 0x00, 0x02, 0x20, 0x00, 0x20, 0x48, 0x10, 0x18, 0x80, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x60, 0x10, 0x04, 0x00, 0x00, 0x00, 0x00, 0x80,
+    0x00, 0x01, 0x00, 0x00, 0x01, 0x80, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x02, 0x80, 0x00,
+    0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0x0f,
+    0xff, 0xff, 0xff, 0xff, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f,
 ];
 
-// sv-SE: 1068 of 1580 texts.
+// sv-SE: 1068 of 1597 texts.
 #[cfg(not(target_arch = "wasm32"))]
 const TEXT_SV_SE: &str = concat!(
     "Hantera din faktureringsinformation och dina fakturor\0",
@@ -25839,23 +26010,23 @@ const TEXT_SV_SE: &str = concat!(
     "Igår\0",
 );
 #[cfg(not(target_arch = "wasm32"))]
-const PRESENT_SV_SE: [u8; 198] = [
+const PRESENT_SV_SE: [u8; 200] = [
     0x89, 0x28, 0x28, 0x03, 0x60, 0x8a, 0x05, 0xa0, 0x80, 0x09, 0x20, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x5e, 0xe0, 0xe3,
-    0xbd, 0x42, 0x7f, 0x0e, 0x18, 0x00, 0x00, 0x04, 0x02, 0xd0, 0x44, 0x00, 0x6c, 0x02, 0xc0, 0x55,
-    0x00, 0xf4, 0x0c, 0x03, 0x00, 0x80, 0x4c, 0x94, 0x8d, 0x91, 0xe1, 0x00, 0x10, 0x40, 0xf8, 0x83,
-    0x43, 0xd4, 0x7c, 0x31, 0x00, 0x1a, 0xdb, 0x09, 0x32, 0xff, 0x31, 0x81, 0x80, 0x7f, 0x0b, 0x23,
-    0x48, 0x30, 0x17, 0xee, 0x03, 0xee, 0xdf, 0xfe, 0xd7, 0xff, 0xfc, 0xdf, 0xa3, 0x9f, 0xff, 0xe1,
-    0xff, 0x7d, 0xe4, 0xff, 0xef, 0x3f, 0x86, 0xb3, 0x69, 0xd8, 0x41, 0xf3, 0x2f, 0x66, 0x4c, 0x8f,
-    0xe7, 0xb3, 0x99, 0x62, 0x76, 0xf4, 0xdf, 0xf7, 0x5f, 0x0c, 0xd8, 0x91, 0x3e, 0x22, 0x00, 0x04,
-    0x00, 0x40, 0x12, 0xd0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x5e, 0xe0, 0xc3,
+    0x7b, 0x85, 0xfe, 0x1c, 0x30, 0x00, 0x00, 0x08, 0x04, 0xa0, 0x89, 0x00, 0xd8, 0x04, 0x00, 0xae,
+    0x02, 0xa0, 0x67, 0x18, 0x00, 0x00, 0x00, 0xc8, 0x44, 0xd9, 0x18, 0x32, 0x1c, 0x00, 0x02, 0x08,
+    0x7f, 0x70, 0x88, 0x9a, 0x2f, 0x06, 0x40, 0x63, 0x3b, 0x41, 0xe6, 0x3f, 0x26, 0x10, 0xf0, 0x6f,
+    0x61, 0x04, 0x09, 0xe6, 0xc2, 0x7d, 0xc0, 0xfd, 0xdb, 0xff, 0xfa, 0x9f, 0xff, 0x7b, 0xf4, 0xf3,
+    0x3f, 0xfc, 0xbf, 0x8f, 0xfc, 0xff, 0xfd, 0xc7, 0x70, 0x36, 0x0d, 0x3b, 0x68, 0xfe, 0xc5, 0x8c,
+    0xe9, 0xf1, 0x7c, 0x36, 0x53, 0xcc, 0x8e, 0xfe, 0xfb, 0xfe, 0x8b, 0x01, 0x3b, 0xa2, 0x8f, 0x40,
+    0x00, 0x08, 0x00, 0x80, 0x24, 0xa0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0x0f,
+    0xff, 0xff, 0xff, 0xff, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f,
 ];
 
-// ur: 1082 of 1580 texts.
+// ur: 1082 of 1597 texts.
 #[cfg(not(target_arch = "wasm32"))]
 const TEXT_UR: &str = concat!(
     "اپنی بلنگ کی معلومات اور رسیدوں کا نظم کریں۔\0",
@@ -26942,23 +27113,23 @@ const TEXT_UR: &str = concat!(
     "کل\0",
 );
 #[cfg(not(target_arch = "wasm32"))]
-const PRESENT_UR: [u8; 198] = [
+const PRESENT_UR: [u8; 200] = [
     0x89, 0x28, 0x28, 0x03, 0x60, 0x8a, 0x05, 0xa0, 0x80, 0x09, 0x20, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x5e, 0xf0, 0xe3,
-    0xfd, 0x42, 0x7f, 0x0e, 0x18, 0x00, 0x00, 0x04, 0x02, 0xd0, 0x44, 0x00, 0x6c, 0x02, 0xc0, 0x55,
-    0x00, 0xf4, 0x0c, 0x03, 0x00, 0x80, 0x4c, 0x94, 0x8d, 0x91, 0xe1, 0x00, 0x10, 0x40, 0xf8, 0x83,
-    0x43, 0xd4, 0x7c, 0x31, 0x20, 0x1a, 0xdb, 0x09, 0x32, 0xff, 0x31, 0x81, 0x80, 0x7f, 0x0b, 0x23,
-    0x48, 0x30, 0x17, 0xee, 0x03, 0xee, 0xdf, 0xfe, 0xd7, 0xff, 0xff, 0xdf, 0xa3, 0x9f, 0xff, 0xe1,
-    0xff, 0x7d, 0xe4, 0xff, 0xef, 0x3f, 0xa6, 0xb3, 0x69, 0xd8, 0x41, 0xf3, 0x2f, 0x66, 0xcc, 0x8f,
-    0xe7, 0xb3, 0x99, 0x62, 0x76, 0xf4, 0xdf, 0xf7, 0x5f, 0xcf, 0xd8, 0x9f, 0x3e, 0x22, 0x00, 0x04,
-    0x00, 0x40, 0x12, 0xd0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x5e, 0xf0, 0xc3,
+    0xfb, 0x85, 0xfe, 0x1c, 0x30, 0x00, 0x00, 0x08, 0x04, 0xa0, 0x89, 0x00, 0xd8, 0x04, 0x00, 0xae,
+    0x02, 0xa0, 0x67, 0x18, 0x00, 0x00, 0x00, 0xc8, 0x44, 0xd9, 0x18, 0x32, 0x1c, 0x00, 0x02, 0x08,
+    0x7f, 0x70, 0x88, 0x9a, 0x2f, 0x06, 0x44, 0x63, 0x3b, 0x41, 0xe6, 0x3f, 0x26, 0x10, 0xf0, 0x6f,
+    0x61, 0x04, 0x09, 0xe6, 0xc2, 0x7d, 0xc0, 0xfd, 0xdb, 0xff, 0xfa, 0xff, 0xff, 0x7b, 0xf4, 0xf3,
+    0x3f, 0xfc, 0xbf, 0x8f, 0xfc, 0xff, 0xfd, 0xc7, 0x74, 0x36, 0x0d, 0x3b, 0x68, 0xfe, 0xc5, 0x8c,
+    0xf9, 0xf1, 0x7c, 0x36, 0x53, 0xcc, 0x8e, 0xfe, 0xfb, 0xfe, 0xeb, 0x19, 0xfb, 0xa3, 0x8f, 0x40,
+    0x00, 0x08, 0x00, 0x80, 0x24, 0xa0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0x0f,
+    0xff, 0xff, 0xff, 0xff, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f,
 ];
 
-// ar: 1327 of 1580 texts.
+// ar: 1340 of 1597 texts.
 #[cfg(not(target_arch = "wasm32"))]
 const TEXT_AR: &str = concat!(
     "إدارة معلومات الدفع والفواتير.\0",
@@ -27274,6 +27445,7 @@ const TEXT_AR: &str = concat!(
     "الموقع الرسمي\0",
     "كلمة المرور\0",
     "أعد الإرسال خلال {seconds} ث\0",
+    "انتهت صلاحية الجلسة. قد تبقى الأجهزة الأخرى مسجّلة للدخول. يرجى تسجيل الدخول مرة أخرى والمحاولة.\0",
     "إنشاء مستند\0",
     "داخل المستندات\0",
     "المجموعات\0",
@@ -27390,8 +27562,10 @@ const TEXT_AR: &str = concat!(
     "أسبوع\0",
     "3 أيام\0",
     "غير معروف\0",
+    "تسجيل الخروج من جميع الأجهزة؟\0",
     "تسجيل الخروج من {device_name}؟\0",
     "تنتهي الصلاحية {formatted_utc}\0",
+    "آخر استخدام {formatted}\0",
     "لم يعد النص المعلَّق عليه موجودًا في هذا المستند.\0",
     "تغيّر هذا التعليق بعد أن بدأت تعديله. ألغِ وعدّله مرة أخرى.\0",
     "أضف تعليقًا\0",
@@ -27444,6 +27618,15 @@ const TEXT_AR: &str = concat!(
     "{count} المزيد من الخصائص\0",
     "في {count} مواقع\0",
     "{owner_title} · في {count} مواقع\0",
+    "فارغ\0",
+    "جارٍ تحميل المجلدات…\0",
+    "لا توجد مجموعات بعد\0",
+    "أضف صفحة إلى المفضلة لتظهر هنا\0",
+    "لا توجد مجلدات بعد\0",
+    "لا توجد وسوم بعد\0",
+    "تنظيم\0",
+    "بحث سريع\0",
+    "الأخيرة\0",
     "يومية {date}\0",
     "{enabled} من {total} مفعّلة\0",
     "الإصدار 0.27.5\0",
@@ -27482,6 +27665,7 @@ const TEXT_AR: &str = concat!(
     "حذف نهائي\0",
     "الحالي\0",
     "جهاز محمول\0",
+    "تسجيل الخروج من جميع الأجهزة\0",
     "تسجيل الخروج\0",
     "الأجهزة\0",
     "إجراءات المستند\0",
@@ -28290,23 +28474,23 @@ const TEXT_AR: &str = concat!(
     "أمس\0",
 );
 #[cfg(not(target_arch = "wasm32"))]
-const PRESENT_AR: [u8; 198] = [
+const PRESENT_AR: [u8; 200] = [
     0x89, 0x28, 0x28, 0x03, 0x60, 0x8a, 0x05, 0xa0, 0x80, 0x09, 0x20, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xef, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xdf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x0b, 0x23,
-    0x48, 0x30, 0x17, 0xee, 0x03, 0xee, 0xdf, 0xfe, 0xd7, 0xff, 0xff, 0xdf, 0xa3, 0x9f, 0xff, 0xe1,
-    0xff, 0x7d, 0xe4, 0xff, 0xef, 0x3f, 0x86, 0xb3, 0x69, 0xd8, 0x41, 0xf3, 0x2f, 0x66, 0xcc, 0x8f,
-    0xe7, 0xb3, 0x99, 0x62, 0x76, 0xf4, 0xdf, 0xf7, 0x5f, 0x0c, 0xd8, 0x9f, 0x3e, 0x22, 0x00, 0x04,
-    0x00, 0x40, 0x12, 0xd0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x6f,
+    0x61, 0x04, 0x09, 0xe6, 0xc2, 0x7d, 0xc0, 0xfd, 0xdb, 0xff, 0xfa, 0xff, 0xff, 0x7b, 0xf4, 0xf3,
+    0x3f, 0xfc, 0xbf, 0x8f, 0xfc, 0xff, 0xfd, 0xc7, 0x70, 0x36, 0x0d, 0x3b, 0x68, 0xfe, 0xc5, 0x8c,
+    0xf9, 0xf1, 0x7c, 0x36, 0x53, 0xcc, 0x8e, 0xfe, 0xfb, 0xfe, 0x8b, 0x01, 0xfb, 0xa3, 0x8f, 0x40,
+    0x00, 0x08, 0x00, 0x80, 0x24, 0xa0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0x0f,
+    0xff, 0xff, 0xff, 0xff, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f,
 ];
 
-// fa: 1064 of 1580 texts.
+// fa: 1064 of 1597 texts.
 #[cfg(not(target_arch = "wasm32"))]
 const TEXT_FA: &str = concat!(
     "مدیریت اطلاعات و صورتحساب‌های خود\0",
@@ -29375,23 +29559,23 @@ const TEXT_FA: &str = concat!(
     "دیروز\0",
 );
 #[cfg(not(target_arch = "wasm32"))]
-const PRESENT_FA: [u8; 198] = [
+const PRESENT_FA: [u8; 200] = [
     0x89, 0x28, 0x28, 0x03, 0x60, 0x8a, 0x05, 0xa0, 0x80, 0x09, 0x20, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7d, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x5e, 0xe0, 0xe3,
-    0xbd, 0x42, 0x7f, 0x0e, 0x18, 0x00, 0x00, 0x04, 0x02, 0xd0, 0x44, 0x00, 0x6c, 0x02, 0xc0, 0x55,
-    0x00, 0xf4, 0x0c, 0x03, 0x00, 0x80, 0x4c, 0x94, 0x8d, 0x91, 0xe1, 0x00, 0x10, 0x40, 0xf8, 0x83,
-    0x43, 0xd4, 0x7c, 0x31, 0x00, 0x1a, 0xdb, 0x09, 0x32, 0xff, 0x31, 0x81, 0x80, 0x7f, 0x0b, 0x23,
-    0x48, 0x30, 0x17, 0xee, 0x03, 0xee, 0xdf, 0xfe, 0xd7, 0xff, 0xfc, 0xdf, 0xa3, 0x9f, 0xff, 0xe1,
-    0xff, 0x7d, 0xe4, 0xff, 0xef, 0x3f, 0x86, 0xb3, 0x69, 0xd8, 0x41, 0xf3, 0x2f, 0x66, 0x4c, 0x8c,
-    0xe7, 0xb3, 0x99, 0x62, 0x76, 0xf4, 0xdf, 0xf7, 0x5f, 0x0c, 0xd8, 0x91, 0x3e, 0x22, 0x00, 0x04,
-    0x00, 0x40, 0x12, 0xd0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7d, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x5e, 0xe0, 0xc3,
+    0x7b, 0x85, 0xfe, 0x1c, 0x30, 0x00, 0x00, 0x08, 0x04, 0xa0, 0x89, 0x00, 0xd8, 0x04, 0x00, 0xae,
+    0x02, 0xa0, 0x67, 0x18, 0x00, 0x00, 0x00, 0xc8, 0x44, 0xd9, 0x18, 0x32, 0x1c, 0x00, 0x02, 0x08,
+    0x7f, 0x70, 0x88, 0x9a, 0x2f, 0x06, 0x40, 0x63, 0x3b, 0x41, 0xe6, 0x3f, 0x26, 0x10, 0xf0, 0x6f,
+    0x61, 0x04, 0x09, 0xe6, 0xc2, 0x7d, 0xc0, 0xfd, 0xdb, 0xff, 0xfa, 0x9f, 0xff, 0x7b, 0xf4, 0xf3,
+    0x3f, 0xfc, 0xbf, 0x8f, 0xfc, 0xff, 0xfd, 0xc7, 0x70, 0x36, 0x0d, 0x3b, 0x68, 0xfe, 0xc5, 0x8c,
+    0x89, 0xf1, 0x7c, 0x36, 0x53, 0xcc, 0x8e, 0xfe, 0xfb, 0xfe, 0x8b, 0x01, 0x3b, 0xa2, 0x8f, 0x40,
+    0x00, 0x08, 0x00, 0x80, 0x24, 0xa0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0x0f,
+    0xff, 0xff, 0xff, 0xff, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f,
 ];
 
-// uk: 1066 of 1580 texts.
+// uk: 1066 of 1597 texts.
 #[cfg(not(target_arch = "wasm32"))]
 const TEXT_UK: &str = concat!(
     "Керуйте своєю платіжною інформацією та рахунками\0",
@@ -30462,23 +30646,23 @@ const TEXT_UK: &str = concat!(
     "Вчора\0",
 );
 #[cfg(not(target_arch = "wasm32"))]
-const PRESENT_UK: [u8; 198] = [
+const PRESENT_UK: [u8; 200] = [
     0x89, 0x28, 0x28, 0x03, 0x60, 0x8a, 0x05, 0xa0, 0x80, 0x09, 0x20, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x5e, 0xe0, 0xe3,
-    0xbd, 0x42, 0x7f, 0x0e, 0x18, 0x00, 0x00, 0x04, 0x02, 0xd0, 0x44, 0x00, 0x6c, 0x02, 0xc0, 0x55,
-    0x00, 0xf4, 0x0c, 0x03, 0x00, 0x80, 0x4c, 0x94, 0x8d, 0x91, 0xe1, 0x00, 0x10, 0x40, 0xf8, 0x83,
-    0x43, 0xd4, 0x7c, 0x31, 0x00, 0x1a, 0xdb, 0x09, 0x32, 0xff, 0x31, 0x81, 0x80, 0x7f, 0x0b, 0x23,
-    0x48, 0x30, 0x17, 0xee, 0x03, 0xee, 0xdf, 0xfe, 0xd7, 0xff, 0xfc, 0xdf, 0xa3, 0x9f, 0xff, 0xe1,
-    0xff, 0x7d, 0xe4, 0xff, 0xef, 0x3f, 0x86, 0xb3, 0x69, 0xd8, 0x41, 0xf3, 0x2f, 0x66, 0x4c, 0x8c,
-    0xe7, 0xb3, 0x99, 0x62, 0x76, 0xf4, 0xdf, 0xf7, 0x5f, 0x0c, 0xd8, 0x91, 0x3e, 0x22, 0x00, 0x04,
-    0x00, 0x40, 0x12, 0xd0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x5e, 0xe0, 0xc3,
+    0x7b, 0x85, 0xfe, 0x1c, 0x30, 0x00, 0x00, 0x08, 0x04, 0xa0, 0x89, 0x00, 0xd8, 0x04, 0x00, 0xae,
+    0x02, 0xa0, 0x67, 0x18, 0x00, 0x00, 0x00, 0xc8, 0x44, 0xd9, 0x18, 0x32, 0x1c, 0x00, 0x02, 0x08,
+    0x7f, 0x70, 0x88, 0x9a, 0x2f, 0x06, 0x40, 0x63, 0x3b, 0x41, 0xe6, 0x3f, 0x26, 0x10, 0xf0, 0x6f,
+    0x61, 0x04, 0x09, 0xe6, 0xc2, 0x7d, 0xc0, 0xfd, 0xdb, 0xff, 0xfa, 0x9f, 0xff, 0x7b, 0xf4, 0xf3,
+    0x3f, 0xfc, 0xbf, 0x8f, 0xfc, 0xff, 0xfd, 0xc7, 0x70, 0x36, 0x0d, 0x3b, 0x68, 0xfe, 0xc5, 0x8c,
+    0x89, 0xf1, 0x7c, 0x36, 0x53, 0xcc, 0x8e, 0xfe, 0xfb, 0xfe, 0x8b, 0x01, 0x3b, 0xa2, 0x8f, 0x40,
+    0x00, 0x08, 0x00, 0x80, 0x24, 0xa0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0x0f,
+    0xff, 0xff, 0xff, 0xff, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f,
 ];
 
-// nb-NO: 941 of 1580 texts.
+// nb-NO: 941 of 1597 texts.
 #[cfg(not(target_arch = "wasm32"))]
 const TEXT_NB_NO: &str = concat!(
     "Åpne\0",
@@ -31424,23 +31608,23 @@ const TEXT_NB_NO: &str = concat!(
     "I går\0",
 );
 #[cfg(not(target_arch = "wasm32"))]
-const PRESENT_NB_NO: [u8; 198] = [
+const PRESENT_NB_NO: [u8; 200] = [
     0x00, 0x28, 0x20, 0x01, 0x40, 0x0a, 0x05, 0x00, 0x80, 0x09, 0x20, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x5f, 0x42, 0xc0, 0xe3,
-    0xa8, 0x42, 0x63, 0x00, 0x18, 0x00, 0x00, 0x00, 0x02, 0x50, 0x44, 0x00, 0x6c, 0x02, 0xc0, 0x55,
-    0x00, 0xf4, 0x0c, 0x03, 0x00, 0x00, 0x44, 0x94, 0x09, 0x90, 0x01, 0x00, 0x10, 0x40, 0x70, 0x83,
-    0x43, 0xc4, 0x7c, 0x30, 0x00, 0x08, 0xdb, 0x09, 0x32, 0xbf, 0x31, 0x01, 0x00, 0x5c, 0x0b, 0x22,
-    0x08, 0x30, 0x15, 0xe4, 0x03, 0xea, 0x56, 0x6a, 0x54, 0xda, 0xf8, 0x06, 0xa0, 0x85, 0xd1, 0x80,
-    0x7e, 0x5d, 0x64, 0x3e, 0x8f, 0x3a, 0x84, 0x93, 0x69, 0x50, 0x00, 0xb3, 0x2a, 0x66, 0xc8, 0x8b,
-    0xc2, 0x83, 0x88, 0x22, 0x36, 0x44, 0x8c, 0xf4, 0x5f, 0x00, 0x08, 0x90, 0x3e, 0x22, 0x00, 0x04,
-    0x00, 0x40, 0x12, 0xc0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x5f, 0x42, 0xc0, 0xc3,
+    0x51, 0x85, 0xc6, 0x00, 0x30, 0x00, 0x00, 0x00, 0x04, 0xa0, 0x88, 0x00, 0xd8, 0x04, 0x00, 0xae,
+    0x02, 0xa0, 0x67, 0x18, 0x00, 0x00, 0x00, 0x40, 0x44, 0x99, 0x00, 0x32, 0x00, 0x00, 0x02, 0x08,
+    0x6e, 0x70, 0x88, 0x98, 0x0f, 0x06, 0x00, 0x61, 0x3b, 0x41, 0xe6, 0x37, 0x26, 0x00, 0x80, 0x6b,
+    0x41, 0x04, 0x01, 0xa6, 0x82, 0x7c, 0x40, 0xdd, 0x4a, 0x8d, 0x4a, 0x1b, 0xdf, 0x00, 0xb4, 0x30,
+    0x1a, 0xd0, 0xaf, 0x8b, 0xcc, 0xe7, 0x51, 0x87, 0x70, 0x32, 0x0d, 0x0a, 0x60, 0x56, 0xc5, 0x0c,
+    0x79, 0x51, 0x78, 0x10, 0x51, 0xc4, 0x86, 0x88, 0x91, 0xfe, 0x0b, 0x00, 0x01, 0xa2, 0x8f, 0x40,
+    0x00, 0x08, 0x00, 0x80, 0x24, 0x80, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0x0f,
+    0xff, 0xff, 0xff, 0xff, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f,
 ];
 
-// kk: 1080 of 1580 texts.
+// kk: 1080 of 1597 texts.
 #[cfg(not(target_arch = "wasm32"))]
 const TEXT_KK: &str = concat!(
     "Төлем ақпараты мен шоттарды басқар.\0",
@@ -32525,23 +32709,23 @@ const TEXT_KK: &str = concat!(
     "Кеше\0",
 );
 #[cfg(not(target_arch = "wasm32"))]
-const PRESENT_KK: [u8; 198] = [
+const PRESENT_KK: [u8; 200] = [
     0x89, 0x28, 0x28, 0x03, 0x60, 0x8a, 0x05, 0xa0, 0x80, 0x09, 0x20, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7d, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x5e, 0xf0, 0xe3,
-    0xfd, 0x42, 0x7f, 0x0e, 0x18, 0x00, 0x00, 0x04, 0x02, 0xd0, 0x44, 0x00, 0x6c, 0x02, 0xc0, 0x55,
-    0x00, 0xf4, 0x0c, 0x03, 0x00, 0x80, 0x4c, 0x94, 0x8d, 0x91, 0xe1, 0x00, 0x10, 0x40, 0xf8, 0x83,
-    0x43, 0xd4, 0x7c, 0x31, 0x20, 0x1a, 0xdb, 0x09, 0x32, 0xff, 0x31, 0x81, 0x80, 0x7f, 0x0b, 0x23,
-    0x48, 0x30, 0x17, 0xee, 0x03, 0xee, 0xdf, 0xfe, 0xd7, 0xff, 0xff, 0xdf, 0xa3, 0x9f, 0xff, 0xe1,
-    0xff, 0x7d, 0xe4, 0xff, 0xef, 0x3f, 0xa6, 0xb3, 0x69, 0xd8, 0x41, 0xf3, 0x2f, 0x66, 0xcc, 0x8f,
-    0xe7, 0xb3, 0x99, 0x62, 0x76, 0xf4, 0xdf, 0xf7, 0x5f, 0xcf, 0xd8, 0x9f, 0x3e, 0x22, 0x00, 0x04,
-    0x00, 0x40, 0x12, 0xd0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7d, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x5e, 0xf0, 0xc3,
+    0xfb, 0x85, 0xfe, 0x1c, 0x30, 0x00, 0x00, 0x08, 0x04, 0xa0, 0x89, 0x00, 0xd8, 0x04, 0x00, 0xae,
+    0x02, 0xa0, 0x67, 0x18, 0x00, 0x00, 0x00, 0xc8, 0x44, 0xd9, 0x18, 0x32, 0x1c, 0x00, 0x02, 0x08,
+    0x7f, 0x70, 0x88, 0x9a, 0x2f, 0x06, 0x44, 0x63, 0x3b, 0x41, 0xe6, 0x3f, 0x26, 0x10, 0xf0, 0x6f,
+    0x61, 0x04, 0x09, 0xe6, 0xc2, 0x7d, 0xc0, 0xfd, 0xdb, 0xff, 0xfa, 0xff, 0xff, 0x7b, 0xf4, 0xf3,
+    0x3f, 0xfc, 0xbf, 0x8f, 0xfc, 0xff, 0xfd, 0xc7, 0x74, 0x36, 0x0d, 0x3b, 0x68, 0xfe, 0xc5, 0x8c,
+    0xf9, 0xf1, 0x7c, 0x36, 0x53, 0xcc, 0x8e, 0xfe, 0xfb, 0xfe, 0xeb, 0x19, 0xfb, 0xa3, 0x8f, 0x40,
+    0x00, 0x08, 0x00, 0x80, 0x24, 0xa0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0x0f,
+    0xff, 0xff, 0xff, 0xff, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f,
 ];
 
-// tr: 1097 of 1580 texts.
+// tr: 1097 of 1597 texts.
 #[cfg(not(target_arch = "wasm32"))]
 const TEXT_TR: &str = concat!(
     "Fatura bilgilerinizi ve faturalarınızı yönetin\0",
@@ -33643,23 +33827,23 @@ const TEXT_TR: &str = concat!(
     "Dün\0",
 );
 #[cfg(not(target_arch = "wasm32"))]
-const PRESENT_TR: [u8; 198] = [
+const PRESENT_TR: [u8; 200] = [
     0x89, 0x28, 0x28, 0x03, 0x60, 0xaa, 0x05, 0xa0, 0x80, 0x49, 0x20, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfd, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x5e, 0xf0, 0xe3,
-    0xfd, 0x42, 0x7f, 0x0e, 0x18, 0x00, 0x00, 0x04, 0x02, 0xd0, 0x44, 0x10, 0x6c, 0x02, 0xc0, 0x55,
-    0x00, 0xf4, 0x0c, 0x03, 0x00, 0x80, 0x4c, 0x94, 0x8d, 0xb1, 0xe1, 0x00, 0x10, 0x40, 0xf8, 0xc3,
-    0x53, 0xd4, 0x7c, 0x33, 0x20, 0x3a, 0xdb, 0x09, 0x32, 0xff, 0x31, 0x81, 0x80, 0x7f, 0x0b, 0x23,
-    0x48, 0x30, 0x97, 0xfe, 0x07, 0xee, 0xdf, 0xfe, 0xd7, 0xff, 0xff, 0xff, 0xa3, 0x9f, 0xff, 0xe1,
-    0xff, 0x7d, 0xe4, 0xff, 0xef, 0x3f, 0xa6, 0xb3, 0x69, 0xd8, 0x41, 0xf3, 0x2f, 0x66, 0xcc, 0x8f,
-    0xe7, 0xb3, 0x99, 0x62, 0x76, 0xf4, 0xdf, 0xf7, 0x5f, 0xcf, 0xd9, 0xff, 0x3e, 0x22, 0x00, 0x04,
-    0x00, 0x48, 0x12, 0xd0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfd, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x5e, 0xf0, 0xc3,
+    0xfb, 0x85, 0xfe, 0x1c, 0x30, 0x00, 0x00, 0x08, 0x04, 0xa0, 0x89, 0x20, 0xd8, 0x04, 0x00, 0xae,
+    0x02, 0xa0, 0x67, 0x18, 0x00, 0x00, 0x00, 0xc8, 0x44, 0xd9, 0x18, 0x36, 0x1c, 0x00, 0x02, 0x08,
+    0x7f, 0x78, 0x8a, 0x9a, 0x6f, 0x06, 0x44, 0x67, 0x3b, 0x41, 0xe6, 0x3f, 0x26, 0x10, 0xf0, 0x6f,
+    0x61, 0x04, 0x09, 0xe6, 0xd2, 0xff, 0xc0, 0xfd, 0xdb, 0xff, 0xfa, 0xff, 0xff, 0x7f, 0xf4, 0xf3,
+    0x3f, 0xfc, 0xbf, 0x8f, 0xfc, 0xff, 0xfd, 0xc7, 0x74, 0x36, 0x0d, 0x3b, 0x68, 0xfe, 0xc5, 0x8c,
+    0xf9, 0xf1, 0x7c, 0x36, 0x53, 0xcc, 0x8e, 0xfe, 0xfb, 0xfe, 0xeb, 0x39, 0xfb, 0xbb, 0x8f, 0x40,
+    0x00, 0x08, 0x00, 0x90, 0x24, 0xa0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0x0f,
+    0xff, 0xff, 0xff, 0xff, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f,
 ];
 
-// hu: 809 of 1580 texts.
+// hu: 809 of 1597 texts.
 #[cfg(not(target_arch = "wasm32"))]
 const TEXT_HU: &str = concat!(
     "Kezeld a számlázási adataidat és a számláidat\0",
@@ -34473,18 +34657,18 @@ const TEXT_HU: &str = concat!(
     "Tegnap\0",
 );
 #[cfg(not(target_arch = "wasm32"))]
-const PRESENT_HU: [u8; 198] = [
+const PRESENT_HU: [u8; 200] = [
     0x89, 0x28, 0x28, 0x03, 0x60, 0xaa, 0x05, 0xa0, 0x80, 0x49, 0x20, 0xd0, 0x14, 0xae, 0xd6, 0x4f,
     0xff, 0xae, 0x1a, 0x00, 0xc1, 0x05, 0xf0, 0xff, 0x8f, 0x26, 0x00, 0x20, 0x02, 0x80, 0xfb, 0xf5,
-    0x7f, 0xd7, 0x1f, 0x4c, 0xf8, 0xc9, 0xee, 0x39, 0xe0, 0x3d, 0xb6, 0x23, 0x60, 0x5e, 0xf0, 0xe3,
-    0xfd, 0x42, 0x7f, 0x0e, 0x18, 0x00, 0x00, 0x04, 0x02, 0xd0, 0x44, 0x10, 0x6c, 0x02, 0xc0, 0x75,
-    0x00, 0xf4, 0x0c, 0x03, 0x00, 0x80, 0x4c, 0x94, 0x8d, 0xb1, 0xe1, 0x00, 0x10, 0x40, 0xf8, 0xc3,
-    0x53, 0xdc, 0xfc, 0x33, 0x20, 0x3a, 0xdb, 0x09, 0x32, 0xff, 0x31, 0x81, 0x80, 0x7f, 0x0b, 0x23,
-    0x48, 0x30, 0x97, 0xfe, 0x07, 0xee, 0xdf, 0xfe, 0xd7, 0xff, 0xff, 0xff, 0xa3, 0x9f, 0xff, 0xe1,
-    0xff, 0x7d, 0xe4, 0xff, 0xef, 0x3f, 0xa6, 0xb3, 0x69, 0xd8, 0x41, 0xf3, 0x2f, 0x66, 0xcc, 0x8f,
-    0xe7, 0xb3, 0x99, 0x62, 0x76, 0xf4, 0xdf, 0xf7, 0x5f, 0xcf, 0xd9, 0xff, 0x3e, 0x22, 0x00, 0x04,
-    0x00, 0x48, 0x12, 0xd0, 0x0f, 0x85, 0x41, 0x48, 0xff, 0xff, 0x5a, 0x10, 0x72, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0xc0, 0x37, 0xff, 0xe7, 0xff, 0xfb, 0x03, 0xec, 0xfb, 0xa5, 0x44, 0x67, 0xec,
-    0xdb, 0x4f, 0xde, 0xdf, 0x55, 0xef, 0x8f, 0xec, 0xfb, 0xef, 0xff, 0xe7, 0xef, 0xfd, 0xfd, 0xcf,
-    0x77, 0xff, 0xff, 0xff, 0x3d, 0x0c,
+    0x7f, 0xd7, 0x1f, 0x4c, 0xf8, 0xc9, 0xee, 0x39, 0xe0, 0x3d, 0xb6, 0x23, 0x60, 0x5e, 0xf0, 0xc3,
+    0xfb, 0x85, 0xfe, 0x1c, 0x30, 0x00, 0x00, 0x08, 0x04, 0xa0, 0x89, 0x20, 0xd8, 0x04, 0x00, 0xae,
+    0x03, 0xa0, 0x67, 0x18, 0x00, 0x00, 0x00, 0xc8, 0x44, 0xd9, 0x18, 0x36, 0x1c, 0x00, 0x02, 0x08,
+    0x7f, 0x78, 0x8a, 0x9b, 0x7f, 0x06, 0x44, 0x67, 0x3b, 0x41, 0xe6, 0x3f, 0x26, 0x10, 0xf0, 0x6f,
+    0x61, 0x04, 0x09, 0xe6, 0xd2, 0xff, 0xc0, 0xfd, 0xdb, 0xff, 0xfa, 0xff, 0xff, 0x7f, 0xf4, 0xf3,
+    0x3f, 0xfc, 0xbf, 0x8f, 0xfc, 0xff, 0xfd, 0xc7, 0x74, 0x36, 0x0d, 0x3b, 0x68, 0xfe, 0xc5, 0x8c,
+    0xf9, 0xf1, 0x7c, 0x36, 0x53, 0xcc, 0x8e, 0xfe, 0xfb, 0xfe, 0xeb, 0x39, 0xfb, 0xbb, 0x8f, 0x40,
+    0x00, 0x08, 0x00, 0x90, 0x24, 0xa0, 0x1f, 0x0a, 0x83, 0x90, 0xfe, 0xff, 0xb5, 0x20, 0xe4, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x6f, 0xfe, 0xcf, 0xff, 0xf7, 0x07, 0xd8, 0xf7, 0x4b, 0x89,
+    0xce, 0xd8, 0xb7, 0x9f, 0xbc, 0xbf, 0xab, 0xde, 0x1f, 0xd9, 0xf7, 0xdf, 0xff, 0xcf, 0xdf, 0xfb,
+    0xfb, 0x9f, 0xef, 0xfe, 0xff, 0xff, 0x7b, 0x18,
 ];

@@ -360,7 +360,7 @@ struct DirectorySnapshot {
     workspace_id: String,
     docs_rev: u64,
     bulk_rev: u64,
-    locale: crate::strings::MobileLocale,
+    locale: crate::Locale,
     today: String,
 }
 
@@ -753,7 +753,7 @@ mod tests {
     use ui_tokens::ThemeMode;
 
     use super::MobileShellDocDirectory;
-    use crate::{MobileDocRecord, MobileLocale, MobileShellView, seed_showcase_state};
+    use crate::{Locale, MobileDocRecord, MobileShellView, seed_showcase_state};
 
     #[derive(Clone, Copy)]
     enum Step {
@@ -867,7 +867,7 @@ mod tests {
             ),
         ];
         for (name, collide, steps) in cases {
-            let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+            let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
             if *collide {
                 let personal = &mut state.workspace_store[1];
                 let mut twin: MobileDocRecord = personal.docs()[0].clone();
@@ -928,7 +928,7 @@ mod tests {
     fn settings_font_style_syncs_playground_editor_typography() {
         use playground::EditorFontStyle::{Mono, Sans, Serif};
 
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         state.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
         let platform = HeadlessPlatform::new(390, 844, 1.0);
         let handle: Rc<RefCell<Option<WindowHandle<MobileShellView>>>> =

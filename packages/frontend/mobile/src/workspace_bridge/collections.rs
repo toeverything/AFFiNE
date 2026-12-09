@@ -214,7 +214,7 @@ mod tests {
     use ui_tokens::ThemeMode;
 
     use super::*;
-    use crate::{MobileLocale, MobileWorkspaceBridge, seed_showcase_state};
+    use crate::{Locale, MobileWorkspaceBridge, seed_showcase_state};
 
     fn legacy_built_in_props(
         db: &WorkspaceDb,
@@ -502,7 +502,7 @@ mod tests {
         let session =
             WorkspaceSession::from_local_workspace_db(db, 1, HostKind::Native, 200).unwrap();
         let mut bridge = MobileWorkspaceBridge::new(session);
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-09");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-09");
         bridge.sync_into_state(&mut state, 200);
 
         let ws = state.active_workspace();

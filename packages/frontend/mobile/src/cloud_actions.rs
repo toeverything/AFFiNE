@@ -7,6 +7,7 @@ use affine_client::{
     AuthError, ClientError, SignInFlow, SignInStep,
     remote::{CaptchaProof, RemoteError, ServerProbe, SessionInfo},
 };
+use affine_i18n::Key;
 use affine_store::{AccountScope, CanonicalOrigin};
 
 use crate::{
@@ -91,7 +92,7 @@ impl MobileShellView {
         };
         let Ok(selected_origin) = CanonicalOrigin::parse(&selected.base_url) else {
             self.state.cloud.sign_in_error =
-                Some(locale.strings().server_invalid_url_error.to_string());
+                Some(Key::MobileShellServerInvalidUrlError.t(locale).to_string());
             return;
         };
         let selected_id = selected.id;
@@ -132,9 +133,8 @@ impl MobileShellView {
                     match probe_res {
                         Err(RemoteError::UnsupportedServerVersion) => {
                             shell.state.cloud.sign_in_error = Some(
-                                locale
-                                    .strings()
-                                    .server_unsupported_version_error
+                                Key::MobileShellServerUnsupportedVersionError
+                                    .t(locale)
                                     .to_string(),
                             );
                         }
@@ -187,7 +187,7 @@ impl MobileShellView {
         };
         let Ok(selected_origin) = CanonicalOrigin::parse(&selected.base_url) else {
             self.state.cloud.sign_in_error =
-                Some(locale.strings().server_invalid_url_error.to_string());
+                Some(Key::MobileShellServerInvalidUrlError.t(locale).to_string());
             return;
         };
         let selected_captcha = selected.captcha_required();
@@ -229,10 +229,11 @@ impl MobileShellView {
                         probed = probe;
                         Ok(())
                     }
-                    Err(RemoteError::UnsupportedServerVersion) => Err(locale
-                        .strings()
-                        .server_unsupported_version_error
-                        .to_string()),
+                    Err(RemoteError::UnsupportedServerVersion) => {
+                        Err(Key::MobileShellServerUnsupportedVersionError
+                            .t(locale)
+                            .to_string())
+                    }
                     Err(_) => Ok(()),
                 }
             } else {
@@ -286,11 +287,8 @@ impl MobileShellView {
         }
         let email = self.state.cloud.email_field.text.trim().to_string();
         if !crate::state::CloudShellState::is_valid_email(&email) {
-            self.state.cloud.sign_in_error = Some(
-                crate::strings::auth_settings::AuthSettingsStrings::for_locale(locale)
-                    .email_invalid_inline
-                    .to_string(),
-            );
+            self.state.cloud.sign_in_error =
+                Some(Key::MobileAuthEmailInvalidInline.t(locale).to_string());
             return;
         }
         if self.uses_native_auth() {
@@ -314,7 +312,7 @@ impl MobileShellView {
         };
         let Ok(selected_origin) = CanonicalOrigin::parse(&selected.base_url) else {
             self.state.cloud.sign_in_error =
-                Some(locale.strings().server_invalid_url_error.to_string());
+                Some(Key::MobileShellServerInvalidUrlError.t(locale).to_string());
             return;
         };
         let selected_captcha = selected.captcha_required();
@@ -665,7 +663,7 @@ impl MobileShellView {
         let raw = self.state.cloud.server_url_field.text.trim().to_string();
         if !self.state.cloud.can_add_self_hosted() {
             self.state.cloud.add_server_error =
-                Some(locale.strings().self_hosted_web_forbidden.to_string());
+                Some(Key::MobileShellSelfHostedWebForbidden.t(locale).to_string());
             return;
         }
         let origin = match self.state.cloud.registry.validate_endpoint(&raw) {
@@ -757,7 +755,7 @@ mod tests {
     use ui_tokens::ThemeMode;
 
     use super::selected_server_captcha;
-    use crate::{MobileLocale, showcase::seed_showcase_state, state::MobileReleaseChannel};
+    use crate::{Locale, showcase::seed_showcase_state, state::MobileReleaseChannel};
 
     struct StaticProbe(ServerProbe);
 
@@ -784,8 +782,7 @@ mod tests {
         assert_eq!(legacy_entry.cached_capabilities(), None);
         assert!(!legacy_entry.captcha_required());
 
-        let mut cached_state =
-            seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+        let mut cached_state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-08");
         let mut probe_true = StaticProbe(ServerProbe {
             name: "Cached Captcha".into(),
             version: "0.28.0".into(),
@@ -846,8 +843,7 @@ mod tests {
 
         // Legacy entries with `capabilities: None` and `captcha_required: None` default to `false`
         // until a probe writes typed state via `ServerRegistry::record_probe`.
-        let mut legacy_state =
-            seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+        let mut legacy_state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-08");
         legacy_state
             .cloud
             .registry
@@ -877,7 +873,7 @@ mod tests {
 
     #[test]
     fn record_server_probe_rejects_cross_origin_and_refreshes_matching_idle_flow() {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-08");
         state
             .cloud
             .set_platform_and_channel(PlatformKind::Android, MobileReleaseChannel::Stable);

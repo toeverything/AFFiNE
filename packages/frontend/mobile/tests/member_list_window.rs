@@ -21,7 +21,7 @@ use affine_client::{
     },
 };
 use affine_mobile::{
-    MobileA11yAction, MobileAppState, MobileLocale, MobileSheet, MobileShellView, WorkspaceData,
+    Locale, MobileA11yAction, MobileAppState, MobileSheet, MobileShellView, WorkspaceData,
     WorkspaceSummary, register_mobile_fonts, seed_showcase_state, state::MobileCloudHost,
 };
 use affine_store::{AccountScope, CanonicalOrigin};
@@ -249,7 +249,7 @@ impl MobileCloudHost for Host {
 
 /// The showcase with Alice signed in and her cloud workspace `ws-team` open.
 fn cloud_state(theme: ThemeMode) -> MobileAppState {
-    let mut state = seed_showcase_state(MobileLocale::En, theme, "2026-12-06");
+    let mut state = seed_showcase_state(Locale::En, theme, "2026-12-06");
     let scope = scope();
     state.register_signed_in_account(scope.clone(), "alice@example.com", "Cloud", 0.0);
     state.close_sheet(0.0);
@@ -261,7 +261,7 @@ fn cloud_state(theme: ThemeMode) -> MobileAppState {
             doc_count: 0,
             is_cloud: true,
         },
-        MobileLocale::En,
+        Locale::En,
     );
     ws.sync_status = WorkspaceSyncStatus::Synced;
     state.workspace_store.push(ws);

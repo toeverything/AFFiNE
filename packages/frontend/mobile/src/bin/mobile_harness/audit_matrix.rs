@@ -5,7 +5,7 @@ use std::path::Path;
 
 use affine_client::{DirectKind, Origin};
 use affine_mobile::{
-    ExperimentalFlag, MobileAppState, MobileLocale, MobileSheet, MobileTab, SettingsGroupId,
+    ExperimentalFlag, Locale, MobileAppState, MobileSheet, MobileTab, SettingsGroupId,
     build_accessibility_tree, seed_showcase_state, validate_accessibility_tree,
 };
 use anyhow::{Result, bail};
@@ -57,6 +57,9 @@ fn check_snapshot_bounds(
     violations
 }
 
+/// Locales of the matrix: the left-to-right `en` and `zh-Hans` and the right-to-left `ar`.
+const AUDIT_LOCALES: [Locale; 3] = [Locale::En, Locale::ZhHans, Locale::Ar];
+
 /// One unit of `audit-matrix`, in the order of the report.
 #[derive(Clone, Copy)]
 enum MatrixCase {
@@ -66,10 +69,10 @@ enum MatrixCase {
     Routes {
         vp: (u32, u32),
         theme: ThemeMode,
-        locale: MobileLocale,
+        locale: Locale,
     },
     /// The 1.35x dynamic font scale on the narrowest 320x568 viewport.
-    FontScale { locale: MobileLocale },
+    FontScale { locale: Locale },
 }
 
 impl MatrixCase {
@@ -91,13 +94,13 @@ fn matrix_cases() -> Vec<MatrixCase> {
     for vp in VIEWPORTS {
         cases.push(MatrixCase::Mirror { vp });
         for theme in [ThemeMode::Light, ThemeMode::Dark] {
-            for locale in MobileLocale::ALL {
+            for locale in AUDIT_LOCALES {
                 cases.push(MatrixCase::Routes { vp, theme, locale });
             }
         }
     }
     cases.extend(
-        MobileLocale::ALL
+        AUDIT_LOCALES
             .into_iter()
             .map(|locale| MatrixCase::FontScale { locale }),
     );

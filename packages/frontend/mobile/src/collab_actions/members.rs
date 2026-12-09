@@ -4,6 +4,7 @@ use affine_client::remote::{
     AcceptInviteOutcome, InviteEntryStatus, InviteToken, MemberInviteStatus, MemberQuery,
     MemberRowAction, MemberUserId, WorkspaceRole,
 };
+use affine_i18n::Key;
 use affine_store::CanonicalOrigin;
 use ui::Context;
 
@@ -126,13 +127,15 @@ impl MobileShellView {
 
     /// Invite the address in the invitation field.
     pub(crate) fn send_invite_action(&mut self, cx: &mut Context<Self>) {
-        let strings = self.state.locale().strings().collab;
+        let locale = self.state.locale();
         let email = self.state.collab.invite_email.text.trim().to_string();
         let Some(panel) = &mut self.state.collab.members else {
             return;
         };
         if !email.contains('@') || email.starts_with('@') || email.ends_with('@') {
-            panel.message = Some(CollabMessage::error(strings.invalid_email));
+            panel.message = Some(CollabMessage::error(
+                Key::MobileCollabInvalidEmail.t(locale),
+            ));
             return;
         }
         let (scope, ws) = (panel.scope.clone(), panel.workspace_id.clone());
@@ -147,17 +150,17 @@ impl MobileShellView {
                 })
             }),
             Box::new(|shell, result, cx| {
-                let strings = shell.state.locale().strings();
+                let locale = shell.state.locale();
                 let done = match &result {
                     Ok(CollabReply::Invited(outcomes)) => {
                         outcomes.first().map(|o| match &o.status {
                             InviteEntryStatus::Invited => CollabMessage::info(
-                                strings.collab.invite_sent.replace("{email}", &o.email),
+                                affine_i18n::mobile_collab_invite_sent(locale, &o.email),
                             ),
                             InviteEntryStatus::Failed(error) => CollabMessage::error(format!(
                                 "{} · {}",
-                                strings.collab.invite_failed.replace("{email}", &o.email),
-                                crate::state::collab_error_text(error, strings)
+                                affine_i18n::mobile_collab_invite_failed(locale, &o.email),
+                                crate::state::collab_error_text(error, locale)
                             )),
                         })
                     }
@@ -262,7 +265,7 @@ impl MobileShellView {
     }
 
     pub(crate) fn copy_invite_link_action(&mut self, cx: &mut Context<Self>) {
-        let copied = self.state.locale().strings().collab.link_copied;
+        let copied = Key::MobileCollabLinkCopied.t(self.state.locale());
         let Some(panel) = &mut self.state.collab.members else {
             return;
         };
@@ -356,7 +359,7 @@ impl MobileShellView {
         choice: Option<LeaveChoice>,
         cx: &mut Context<Self>,
     ) {
-        let strings = self.state.locale().strings().collab;
+        let locale = self.state.locale();
         if self.state.collab.is_busy() {
             return;
         }
@@ -392,7 +395,7 @@ impl MobileShellView {
             (Some(LeaveStep::Unsynced { .. }), Some(LeaveChoice::Leave)) => {
                 // `Wait for sync` keeps the workspace and its changes.
                 panel.leave = None;
-                panel.message = Some(CollabMessage::info(strings.leave_waiting));
+                panel.message = Some(CollabMessage::info(Key::MobileCollabLeaveWaiting.t(locale)));
                 return;
             }
             (Some(_), Some(choice)) => choice,
@@ -402,7 +405,9 @@ impl MobileShellView {
             let copies = self.state.build_local_copy_of_workspace(&scope, &ws);
             if copies.is_empty() {
                 if let Some(panel) = &mut self.state.collab.members {
-                    panel.message = Some(CollabMessage::error(strings.request_failed));
+                    panel.message = Some(CollabMessage::error(
+                        Key::MobileCollabRequestFailed.t(locale),
+                    ));
                 }
                 return;
             }

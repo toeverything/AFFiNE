@@ -10,6 +10,7 @@ use affine_client::remote::{
     CommentTarget, CreateCommentInput, CreateReplyInput, Page, PageQuery, RemoteError, Reply,
     ScopedRequest, comment_body, with_comment_plain_text,
 };
+use affine_i18n::Key;
 use playground::{CommentSelection, PlaygroundView};
 use serde_json::Value;
 use ui::Context;
@@ -147,7 +148,7 @@ impl MobileShellView {
                         Some(edited)
                     }
                     _ => {
-                        let text = self.state.locale().strings().discussion.comment_changed;
+                        let text = Key::MobileDiscussionCommentChanged.t(self.state.locale());
                         self.state.discussion.comments.message = Some(CollabMessage::error(text));
                         cx.notify();
                         return;
@@ -529,7 +530,7 @@ impl MobileShellView {
             let now_ms = self.now_ms(cx);
             self.state.close_sheet(now_ms);
         } else {
-            let text = self.state.locale().strings().discussion.anchor_missing;
+            let text = Key::MobileDiscussionAnchorMissing.t(self.state.locale());
             self.state.discussion.comments.message = Some(CollabMessage::info(text));
         }
     }

@@ -4,6 +4,8 @@ mod markdown;
 mod print;
 
 use affine_client::Scope;
+use affine_i18n::Key;
+use ui_i18n::Locale;
 
 use crate::{
     MobileAppState, MobileSheet,
@@ -124,33 +126,30 @@ pub(crate) enum ExportError {
 }
 
 impl ExportError {
-    pub(crate) fn label(self, strings: &crate::strings::MobileStrings) -> &'static str {
+    pub(crate) fn label(self, locale: Locale) -> &'static str {
         match self {
-            Self::HostUnavailable => strings.export_host_unavailable,
+            Self::HostUnavailable => Key::MobileShellExportHostUnavailable.t(locale),
             #[cfg(not(target_family = "wasm"))]
-            Self::CaptureUnavailable => strings.export_capture_unavailable,
+            Self::CaptureUnavailable => Key::MobileShellExportCaptureUnavailable.t(locale),
             #[cfg(not(target_family = "wasm"))]
-            Self::EmptyDocument => strings.export_empty,
+            Self::EmptyDocument => Key::MobileShellExportEmpty.t(locale),
             #[cfg(not(target_family = "wasm"))]
-            Self::EmptyCanvas => strings.export_canvas_empty,
+            Self::EmptyCanvas => Key::MobileShellExportCanvasEmpty.t(locale),
             #[cfg(not(target_family = "wasm"))]
-            Self::CaptureLimit => strings.export_capture_limit,
+            Self::CaptureLimit => Key::MobileShellExportCaptureLimit.t(locale),
             #[cfg(not(target_family = "wasm"))]
-            Self::DragInProgress => strings.export_drag_in_progress,
-            Self::ShareFailed => strings.export_share_failed,
+            Self::DragInProgress => Key::MobileShellExportDragInProgress.t(locale),
+            Self::ShareFailed => Key::MobileShellExportShareFailed.t(locale),
         }
     }
 }
 
 impl MobileAppState {
-    pub(crate) fn export_status(
-        &self,
-        strings: &crate::strings::MobileStrings,
-    ) -> Option<&'static str> {
+    pub(crate) fn export_status(&self, locale: Locale) -> Option<&'static str> {
         if self.export.busy() {
-            Some(strings.export_progress)
+            Some(Key::MobileShellExportProgress.t(locale))
         } else {
-            self.export.message.map(|error| error.label(strings))
+            self.export.message.map(|error| error.label(locale))
         }
     }
 

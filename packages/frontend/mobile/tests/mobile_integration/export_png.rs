@@ -1,8 +1,9 @@
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use affine_client::{DirectKind, Origin};
+use affine_i18n::Key;
 use affine_mobile::{
-    ExportFormat, MobileA11yAction, MobileAppState, MobileLocale, MobileSheet, MobileShellView,
+    ExportFormat, Locale, MobileA11yAction, MobileAppState, MobileSheet, MobileShellView,
     register_mobile_fonts, seed_showcase_state, state::DocMode,
 };
 use blocksuite_playground_doc::{
@@ -150,7 +151,7 @@ fn page_state_with_doc(
     mode: DocMode,
     build: impl FnOnce(&mut PageDocSession),
 ) -> MobileAppState {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-07");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-07");
     let mut page = PageDocSession::new(doc_id, 42).unwrap();
     page.add_block(
         "root",
@@ -469,7 +470,7 @@ fn mobile_png_export_respects_doc_mode_and_allows_readonly_documents() {
 
 #[test]
 fn mobile_png_export_fails_closed_on_empty_canvas_oversize_drag_and_host_errors() {
-    let strings = MobileLocale::En.strings();
+    let locale = Locale::En;
 
     // 1. Unsupported image capture hides PNG row and refuses PNG activation;
     //    disabled native export shows host-unavailable message without crashing.
@@ -517,7 +518,7 @@ fn mobile_png_export_fails_closed_on_empty_canvas_oversize_drag_and_host_errors(
                 .map(|n| n.name.clone())
         })
         .as_deref(),
-        Some(strings.export_host_unavailable)
+        Some(Key::MobileShellExportHostUnavailable.t(locale))
     );
     assert!(app.update_shell(|shell, _| shell.take_native_export().is_none()));
 
@@ -545,7 +546,10 @@ fn mobile_png_export_fails_closed_on_empty_canvas_oversize_drag_and_host_errors(
                     .map(|n| n.name.clone()),
             )
         }),
-        (false, Some(strings.export_canvas_empty.to_string()))
+        (
+            false,
+            Some(Key::MobileShellExportCanvasEmpty.t(locale).to_string())
+        )
     );
     assert!(app.update_shell(|shell, _| shell.take_native_export().is_none()));
 
@@ -583,7 +587,7 @@ fn mobile_png_export_fails_closed_on_empty_canvas_oversize_drag_and_host_errors(
                 .map(|n| n.name.clone())
         })
         .as_deref(),
-        Some(strings.export_capture_limit)
+        Some(Key::MobileShellExportCaptureLimit.t(locale))
     );
     assert!(app.update_shell(|shell, _| shell.take_native_export().is_none()));
 
@@ -647,7 +651,7 @@ fn mobile_png_export_fails_closed_on_empty_canvas_oversize_drag_and_host_errors(
                 .map(|n| n.name.clone())
         })
         .as_deref(),
-        Some(strings.export_drag_in_progress)
+        Some(Key::MobileShellExportDragInProgress.t(locale))
     );
     assert!(app.update_shell(|shell, _| shell.take_native_export().is_none()));
 
@@ -681,7 +685,7 @@ fn mobile_png_export_fails_closed_on_empty_canvas_oversize_drag_and_host_errors(
                 .map(|n| n.name.clone())
         })
         .as_deref(),
-        Some(strings.export_share_failed)
+        Some(Key::MobileShellExportShareFailed.t(locale))
     );
 }
 

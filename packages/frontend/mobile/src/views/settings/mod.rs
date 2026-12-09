@@ -5,17 +5,16 @@ mod account_card;
 mod groups;
 
 use affine_client::AccountAccess;
+use affine_i18n::Key;
 use ui::{
     Context, Direction, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
     Styled, div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_kit::LogicalStyled;
 use ui_tokens::icons;
 
-use crate::{
-    state::{MobileAppState, MobileBackCoordinator},
-    strings::{MobileStrings, auth_settings::AuthSettingsStrings},
-};
+use crate::state::{MobileAppState, MobileBackCoordinator};
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe, row_dir,
@@ -34,12 +33,10 @@ pub(in crate::views) fn render_settings(
     viewport_h: f32,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> impl IntoElement {
-    let locale = state.locale();
-    let auth_strings = AuthSettingsStrings::for_locale(locale);
     let landscape = viewport_h < 520.0;
 
     let back_btn = row_dir(dir)
@@ -72,7 +69,7 @@ pub(in crate::views) fn render_settings(
             div()
                 .text_size(px(14.0))
                 .text_color(palette.accent)
-                .child(strings.back_label),
+                .child(Key::MobileShellBackLabel.t(locale)),
         );
 
     let header = row_dir(dir)
@@ -93,7 +90,7 @@ pub(in crate::views) fn render_settings(
                     .text_size(px(17.0))
                     .font_weight(ui::FontWeight::SEMIBOLD)
                     .text_color(palette.text_primary)
-                    .child(strings.settings_title),
+                    .child(Key::MobileShellSettingsTitle.t(locale)),
             ),
         );
 
@@ -139,8 +136,6 @@ pub(in crate::views) fn render_settings(
         locale,
         palette,
         dir,
-        strings,
-        auth_strings,
         a11y_bounds,
         scroll_y,
         avail_h,

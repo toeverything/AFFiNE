@@ -4,7 +4,7 @@
 
 use affine_client::{EditorDocMode, HostKind, SqliteWorkspaceStore, WorkspaceSession};
 use affine_mobile::{
-    MobileDocRecord, MobileLocale, MobileRoute, MobileWorkspaceBridge, seed_showcase_state,
+    Locale, MobileDocRecord, MobileRoute, MobileWorkspaceBridge, seed_showcase_state,
 };
 use ui_tokens::ThemeMode;
 
@@ -37,7 +37,7 @@ async fn remote_permanent_delete_clears_projection_cache_and_open_page() {
             .await
             .unwrap();
         let mut bridge = MobileWorkspaceBridge::new(load_session(&store, 7101, 1_000).await);
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01");
         bridge.sync_into_state(&mut state, 1_000);
 
         let mut ids = Vec::with_capacity(docs);
@@ -130,7 +130,7 @@ async fn remote_permanent_delete_clears_projection_cache_and_open_page() {
             .await
             .unwrap();
         let mut bridge = MobileWorkspaceBridge::new(load_session(&store, 7102, 5_000).await);
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01");
         bridge.sync_into_state(&mut state, 5_000);
         assert!(state.doc_by_id(&victim).is_none(), "{docs} docs: revived");
         assert_eq!(state.active_workspace().docs().len(), docs - 1);

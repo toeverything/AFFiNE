@@ -9,6 +9,7 @@ use affine_client::{
     AccessibilityBounds, AccessibilityTree, DirectKind, FolderForestState, NavTarget, Origin,
     PlatformAccessibility,
 };
+use affine_i18n::Key;
 use affine_store::workspace_db::{FavoriteKind, FavoriteRef};
 use ui::SharedString;
 
@@ -508,7 +509,7 @@ pub(crate) fn perform_a11y_action_with_layout(
             true
         }
         _ if node_id.starts_with("mobile.search.block.") => {
-            let untitled = state.locale().strings().untitled_doc;
+            let untitled = Key::MobileShellUntitledDoc.t(state.locale());
             let rows = state.search_block_rows(untitled);
             rows.into_iter()
                 .find(|row| row.id == node_id)

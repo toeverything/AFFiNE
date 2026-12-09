@@ -2,6 +2,7 @@
 //! `Sign out`).
 
 use affine_client::AccountAccess;
+use affine_i18n::Key;
 use ui::{
     Context, Direction, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
     Styled, div, px, svg,
@@ -10,11 +11,11 @@ use ui_kit::{LogicalStyled, bidi_isolate};
 use ui_tokens::{IconDef, icons};
 
 use crate::{
+    Locale,
     state::{
         EDITOR_VERSION_ROW_ID, MobileAppState, SettingRowInteraction, SettingsGroupId,
         SettingsOthersLink,
     },
-    strings::{MobileLocale, MobileStrings, auth_settings::AuthSettingsStrings},
 };
 
 use super::{
@@ -22,11 +23,9 @@ use super::{
 };
 
 pub(super) struct GroupRenderCtx<'a> {
-    pub locale: MobileLocale,
+    pub locale: Locale,
     pub palette: MobilePalette,
     pub dir: Direction,
-    pub strings: &'static MobileStrings,
-    pub auth_strings: &'static AuthSettingsStrings,
     pub a11y_bounds: &'a A11yBoundsMap,
     pub scroll_y: f32,
     pub avail_h: f32,
@@ -89,7 +88,7 @@ fn render_group_row(
     };
     let interaction = group.interaction();
     let row_id = group.a11y_id();
-    let label = gctx.strings.settings_groups[group as usize];
+    let label = crate::locale_format::SETTINGS_GROUPS[group as usize].t(gctx.locale);
     let in_viewport = gctx.row_in_viewport(y_top, 44.0);
 
     let trailing: ui::AnyElement = match interaction {
@@ -209,7 +208,7 @@ pub(super) fn render_general_group(
             gctx,
             cx,
         ));
-    section_shell(gctx.auth_strings.section_general, gctx, card)
+    section_shell(Key::MobileAuthSectionGeneral.t(gctx.locale), gctx, card)
 }
 
 pub(super) fn render_workspace_group(
@@ -223,13 +222,12 @@ pub(super) fn render_workspace_group(
     let ws = state.active_workspace();
     let ws_name = ws.summary.name.clone();
     let ws_badge = if ws.summary.is_cloud {
-        gctx.auth_strings.workspace_cloud_badge
+        Key::MobileAuthWorkspaceCloudBadge.t(gctx.locale)
     } else {
-        gctx.auth_strings.workspace_local_badge
+        Key::MobileAuthWorkspaceLocalBadge.t(gctx.locale)
     };
-    let docs_sub = gctx
-        .auth_strings
-        .workspace_docs_count(gctx.locale, ws.active_doc_count());
+    let docs_sub =
+        affine_i18n::mobile_auth_workspace_docs(gctx.locale, ws.active_doc_count() as u64);
     let ws_row_id = SettingsGroupId::Workspace.a11y_id();
     let header_y = y_top + 26.0;
 
@@ -398,7 +396,7 @@ pub(super) fn render_workspace_group(
                             .truncate()
                             .text_size(px(14.0))
                             .text_color(palette.text_primary)
-                            .child(gctx.auth_strings.workspace_members_label),
+                            .child(Key::MobileAuthWorkspaceMembersLabel.t(gctx.locale)),
                     ),
             )
             .child(
@@ -408,7 +406,7 @@ pub(super) fn render_workspace_group(
                         div()
                             .text_size(px(13.0))
                             .text_color(palette.text_secondary)
-                            .child(gctx.auth_strings.workspace_members_action),
+                            .child(Key::MobileAuthWorkspaceMembersAction.t(gctx.locale)),
                     )
                     .child(
                         svg()
@@ -426,7 +424,7 @@ pub(super) fn render_workspace_group(
         card = card.child(members_row);
     }
 
-    section_shell(gctx.auth_strings.section_workspace, gctx, card)
+    section_shell(Key::MobileAuthSectionWorkspace.t(gctx.locale), gctx, card)
 }
 
 pub(super) fn render_editor_group(
@@ -455,7 +453,7 @@ pub(super) fn render_editor_group(
             gctx,
             cx,
         ));
-    section_shell(gctx.auth_strings.section_editor, gctx, card)
+    section_shell(Key::MobileAuthSectionEditor.t(gctx.locale), gctx, card)
 }
 
 fn static_info_row(
@@ -524,7 +522,7 @@ pub(super) fn render_about_group(
     let version_row = static_info_row(
         &about_id,
         icons::LOGO_1,
-        gctx.auth_strings.about_version_title,
+        Key::MobileAuthAboutVersionTitle.t(gctx.locale),
         div()
             .text_size(px(13.0))
             .text_color(palette.text_secondary)
@@ -537,7 +535,7 @@ pub(super) fn render_about_group(
     let editor_row = static_info_row(
         EDITOR_VERSION_ROW_ID,
         icons::EDIT,
-        gctx.auth_strings.about_editor_version_title,
+        Key::MobileAuthAboutEditorVersionTitle.t(gctx.locale),
         div()
             .text_size(px(13.0))
             .text_color(palette.text_secondary)
@@ -548,7 +546,7 @@ pub(super) fn render_about_group(
         gctx,
     );
     let card = group_card(palette).child(version_row).child(editor_row);
-    section_shell(gctx.auth_strings.section_about, gctx, card)
+    section_shell(Key::MobileAuthSectionAbout.t(gctx.locale), gctx, card)
 }
 
 pub(super) fn render_others_group(
@@ -577,7 +575,7 @@ pub(super) fn render_others_group(
         let row = static_info_row(
             link.a11y_id(),
             icon,
-            link.label(gctx.auth_strings),
+            link.label(gctx.locale),
             trailing,
             idx > 0,
             row0_y + (idx as f32) * 44.0,
@@ -588,7 +586,7 @@ pub(super) fn render_others_group(
         }));
         card = card.child(row);
     }
-    section_shell(gctx.auth_strings.section_others, gctx, card)
+    section_shell(Key::MobileAuthSectionOthers.t(gctx.locale), gctx, card)
 }
 
 pub(super) fn render_sign_out_card(
@@ -628,7 +626,7 @@ pub(super) fn render_sign_out_card(
                 .text_size(px(14.0))
                 .font_weight(ui::FontWeight::MEDIUM)
                 .text_color(palette.danger)
-                .child(gctx.strings.sign_out_label),
+                .child(Key::MobileShellSignOutLabel.t(gctx.locale)),
         );
 
     if gctx.row_in_viewport(y_top, 44.0) {

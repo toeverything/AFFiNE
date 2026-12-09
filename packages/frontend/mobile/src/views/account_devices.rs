@@ -1,18 +1,17 @@
 //! Active `Devices` card for the mobile `Account` sheet (1:1 `0.27.5` metadata and revoke-all).
 
 use affine_client::remote::SessionInfo;
+use affine_i18n::Key;
 use ui::{
     Context, Direction, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div,
     px,
 };
+use ui_i18n::Locale;
 use ui_kit::LogicalStyled;
 
-use crate::{
-    state::{
-        MobileAccountInfo, MobileAppState, PendingDeviceRevokeTarget, device_sign_out_btn_id,
-        is_current_device_session,
-    },
-    strings::{MobileLocale, MobileStrings},
+use crate::state::{
+    MobileAccountInfo, MobileAppState, PendingDeviceRevokeTarget, device_sign_out_btn_id,
+    is_current_device_session,
 };
 
 use super::{
@@ -32,7 +31,7 @@ pub(crate) fn format_platform_name(platform: &str) -> &str {
     }
 }
 
-pub(crate) fn device_display_name(strings: &'static MobileStrings, sess: &SessionInfo) -> String {
+pub(crate) fn device_display_name(locale: Locale, sess: &SessionInfo) -> String {
     sess.device_name
         .as_deref()
         .map(str::trim)
@@ -43,13 +42,12 @@ pub(crate) fn device_display_name(strings: &'static MobileStrings, sess: &Sessio
                 .map(format_platform_name)
                 .filter(|s| !s.is_empty())
         })
-        .unwrap_or(strings.device_fallback_name)
+        .unwrap_or(Key::MobileShellDeviceFallbackName.t(locale))
         .to_string()
 }
 
 pub(crate) fn device_subtitle(
-    strings: &'static MobileStrings,
-    locale: MobileLocale,
+    locale: Locale,
     sess: &SessionInfo,
     utc_offset_minutes: i32,
 ) -> String {
@@ -78,16 +76,19 @@ pub(crate) fn device_subtitle(
     }
     if let Some(ms) = sess.last_seen_at_ms {
         let formatted = super::format_local_ms(ms, utc_offset_minutes);
-        parts.push(strings.device_last_used_label(locale, &formatted));
+        parts.push(affine_i18n::mobile_devices_last_used(locale, &formatted));
     }
     if !parts.is_empty() {
         return parts.join(" · ");
     }
     sess.expires_at_ms
         .map(|ms| {
-            strings.device_expires_label(locale, &super::format_local_ms(ms, utc_offset_minutes))
+            affine_i18n::mobile_devices_expires(
+                locale,
+                &super::format_local_ms(ms, utc_offset_minutes),
+            )
         })
-        .unwrap_or_else(|| strings.account_status_active.to_string())
+        .unwrap_or_else(|| Key::MobileShellAccountStatusActive.t(locale).to_string())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -98,11 +99,10 @@ pub(super) fn render_devices_card(
     accepts_input: bool,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::Div {
-    let locale = state.locale();
     let current_sid = state.cloud.auth.session_id(&info.scope);
     let can_interact = accepts_input && !state.cloud.cloud_request_in_flight;
     let mut card = div()
@@ -128,14 +128,14 @@ pub(super) fn render_devices_card(
                         .text_size(px(11.0))
                         .font_weight(ui::FontWeight::SEMIBOLD)
                         .text_color(palette.text_secondary)
-                        .child(strings.devices_heading),
+                        .child(Key::MobileShellDevicesHeading.t(locale)),
                 ),
         );
 
     for (idx, sess) in sessions.iter().enumerate() {
-        let device_name = device_display_name(strings, sess);
+        let device_name = device_display_name(locale, sess);
         let is_current = is_current_device_session(sess, current_sid);
-        let subtitle = device_subtitle(strings, locale, sess, state.utc_offset_minutes);
+        let subtitle = device_subtitle(locale, sess, state.utc_offset_minutes);
         let mut line1 = row_dir(dir)
             .w_full()
             .min_w(px(0.0))
@@ -162,7 +162,7 @@ pub(super) fn render_devices_card(
                     .text_size(px(11.0))
                     .font_weight(ui::FontWeight::MEDIUM)
                     .text_color(palette.accent)
-                    .child(strings.device_current_label),
+                    .child(Key::MobileShellDeviceCurrentLabel.t(locale)),
             );
         }
         let info_col = div()
@@ -212,7 +212,7 @@ pub(super) fn render_devices_card(
                 .font_weight(ui::FontWeight::MEDIUM)
                 .text_color(palette.text_secondary)
                 .child(a11y_bounds_probe(btn_id, a11y_bounds.clone()))
-                .child(strings.device_sign_out_label);
+                .child(Key::MobileShellDeviceSignOutLabel.t(locale));
             if can_interact {
                 btn = btn.on_click(cx.listener(move |this, _, _, cx| {
                     if this.trigger_device_sign_out_by_index(idx, cx) {
@@ -254,7 +254,7 @@ pub(super) fn render_devices_card(
                     .text_size(px(13.0))
                     .font_weight(ui::FontWeight::MEDIUM)
                     .text_color(palette.danger)
-                    .child(strings.device_sign_out_all_label),
+                    .child(Key::MobileShellDeviceSignOutAllLabel.t(locale)),
             );
         if can_interact {
             all_btn = all_btn.on_click(cx.listener(|this, _, _, cx| {
@@ -269,9 +269,11 @@ pub(super) fn render_devices_card(
     if let Some(pending) = state.cloud.pending_device_revoke_for(&info.scope) {
         let prompt = match &pending.target {
             PendingDeviceRevokeTarget::Single { device_name, .. } => {
-                strings.device_confirm_title(locale, device_name)
+                affine_i18n::mobile_devices_confirm_sign_out_title(locale, device_name)
             }
-            PendingDeviceRevokeTarget::All => strings.device_confirm_all_title(locale),
+            PendingDeviceRevokeTarget::All => {
+                Key::MobileDevicesConfirmAllTitle.t(locale).to_string()
+            }
         };
         let mut cancel_btn = div()
             .id("mobile.sheet.account.device_revoke_cancel")
@@ -292,7 +294,7 @@ pub(super) fn render_devices_card(
                 "mobile.sheet.account.device_revoke_cancel",
                 a11y_bounds.clone(),
             ))
-            .child(strings.cancel_label);
+            .child(Key::MobileShellCancelLabel.t(locale));
         let mut confirm_btn = div()
             .id("mobile.sheet.account.device_revoke_confirm")
             .min_h(px(36.0))
@@ -310,7 +312,7 @@ pub(super) fn render_devices_card(
                 "mobile.sheet.account.device_revoke_confirm",
                 a11y_bounds.clone(),
             ))
-            .child(strings.device_sign_out_label);
+            .child(Key::MobileShellDeviceSignOutLabel.t(locale));
         if can_interact {
             cancel_btn = cancel_btn.on_click(cx.listener(|this, _, _, cx| {
                 this.state.cloud.pending_device_revoke = None;
@@ -361,11 +363,10 @@ mod tests {
     use affine_client::remote::SessionInfo;
 
     use super::{device_display_name, device_subtitle, format_platform_name};
-    use crate::strings::MobileLocale;
+    use crate::Locale;
 
     #[test]
     fn device_metadata_formats_platform_name_local_last_used_and_never_epoch_zero() {
-        let strings = MobileLocale::En.strings();
         assert_eq!(format_platform_name("ios"), "iOS");
         assert_eq!(format_platform_name("android"), "Android");
         assert_eq!(format_platform_name("macos"), "macOS");
@@ -379,8 +380,8 @@ mod tests {
             current: true,
             expires_at_ms: None,
         };
-        assert_eq!(device_display_name(strings, &full), "iPhone 16 Pro");
-        let sub = device_subtitle(strings, MobileLocale::En, &full, 0);
+        assert_eq!(device_display_name(Locale::En, &full), "iPhone 16 Pro");
+        let sub = device_subtitle(Locale::En, &full, 0);
         assert!(sub.contains("iOS") && sub.contains("0.27.5") && sub.contains("Last used"));
         assert!(!sub.contains("1970"));
 
@@ -393,8 +394,8 @@ mod tests {
             current: false,
             expires_at_ms: None,
         };
-        assert_eq!(device_display_name(strings, &unnamed_no_ts), "Android");
-        let sub2 = device_subtitle(strings, MobileLocale::En, &unnamed_no_ts, 0);
+        assert_eq!(device_display_name(Locale::En, &unnamed_no_ts), "Android");
+        let sub2 = device_subtitle(Locale::En, &unnamed_no_ts, 0);
         assert_eq!(sub2, "0.27.5");
         assert!(!sub2.contains("1970") && !sub2.contains("Last used"));
     }

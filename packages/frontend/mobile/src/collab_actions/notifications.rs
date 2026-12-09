@@ -10,6 +10,7 @@ use affine_client::remote::{
     ScopedRequest,
 };
 use affine_client::{DirectKind, Origin, WorkspaceSyncStatus};
+use affine_i18n::Key;
 use ui::Context;
 
 use super::{CollabError, HostTurn, wait_for_host};
@@ -370,12 +371,7 @@ impl MobileShellView {
         let Some(idx) = self.state.workspace_store.iter().position(|ws| {
             ws.summary.id == workspace_id && workspace_account_scope(ws).as_ref() == Some(&scope)
         }) else {
-            let text = self
-                .state
-                .locale()
-                .strings()
-                .discussion
-                .workspace_unavailable;
+            let text = Key::MobileDiscussionWorkspaceUnavailable.t(self.state.locale());
             self.state.discussion.inbox.message = Some(CollabMessage::info(text));
             return;
         };
@@ -416,7 +412,7 @@ impl MobileShellView {
         {
             if ws.sync_status == WorkspaceSyncStatus::Synced && !ws.docs().is_empty() {
                 self.state.discussion.inbox.jump = None;
-                let text = self.state.locale().strings().discussion.doc_unavailable;
+                let text = Key::MobileDiscussionDocUnavailable.t(self.state.locale());
                 self.state.discussion.inbox.message = Some(CollabMessage::info(text));
             }
             return;

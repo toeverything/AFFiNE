@@ -1,14 +1,13 @@
 //! Cloud auth, server add, Account, 3-choice ConfirmSignOut, and EnableCloud sheet a11y nodes.
 
-use crate::{
-    state::{MobileAppState, MobileSheet},
-    strings::MobileStrings,
-};
+use crate::state::{MobileAppState, MobileSheet};
 use affine_client::AccessibilityRole;
+use affine_i18n::Key;
+use ui_i18n::Locale;
 
 pub(super) fn append_cloud_sheet_a11y_nodes(
     state: &MobileAppState,
-    strings: &MobileStrings,
+    locale: Locale,
     intro_nodes: &mut Vec<(String, AccessibilityRole, String, f32)>,
     cols: &mut Vec<Vec<(String, String, bool, f32)>>,
 ) -> Vec<String> {
@@ -34,7 +33,7 @@ pub(super) fn append_cloud_sheet_a11y_nodes(
             if state.cloud.can_add_self_hosted() {
                 rows.push((
                     "mobile.sheet.sign_in.add_server_btn".to_string(),
-                    strings.add_self_hosted_server.to_string(),
+                    Key::MobileShellAddSelfHostedServer.t(locale).to_string(),
                     false,
                     44.0,
                 ));
@@ -46,22 +45,18 @@ pub(super) fn append_cloud_sheet_a11y_nodes(
                 .unwrap_or(affine_client::SignInStep::Idle);
             match step {
                 affine_client::SignInStep::EnteringPassword { .. } => {
-                    let auth_strings =
-                        crate::strings::auth_settings::AuthSettingsStrings::for_locale(
-                            state.locale(),
-                        );
                     intro_nodes.push((
                         "mobile.sheet.sign_in.password_field".to_string(),
                         AccessibilityRole::TextField,
-                        strings.password_placeholder.to_string(),
+                        Key::MobileShellPasswordPlaceholder.t(locale).to_string(),
                         44.0,
                     ));
                     rows.push((
                         "mobile.sheet.sign_in.toggle_password_btn".to_string(),
                         if state.cloud.sign_in_password_visible {
-                            auth_strings.hide_password_label
+                            Key::MobileAuthHidePasswordLabel.t(locale)
                         } else {
-                            auth_strings.show_password_label
+                            Key::MobileAuthShowPasswordLabel.t(locale)
                         }
                         .to_string(),
                         false,
@@ -69,19 +64,19 @@ pub(super) fn append_cloud_sheet_a11y_nodes(
                     ));
                     rows.push((
                         "mobile.sheet.sign_in.forgot_password_btn".to_string(),
-                        auth_strings.forgot_password_code.to_string(),
+                        Key::MobileAuthForgotPasswordCode.t(locale).to_string(),
                         false,
                         44.0,
                     ));
                     rows.push((
                         "mobile.sheet.sign_in.change_email_btn".to_string(),
-                        strings.use_another_email.to_string(),
+                        Key::MobileShellUseAnotherEmail.t(locale).to_string(),
                         false,
                         44.0,
                     ));
                     rows.push((
                         "mobile.sheet.sign_in.submit_btn".to_string(),
-                        strings.sign_in_submit.to_string(),
+                        Key::MobileShellSignInSubmit.t(locale).to_string(),
                         false,
                         44.0,
                     ));
@@ -94,24 +89,26 @@ pub(super) fn append_cloud_sheet_a11y_nodes(
                     intro_nodes.push((
                         "mobile.sheet.sign_in.code_field".to_string(),
                         AccessibilityRole::TextField,
-                        strings.verification_code_placeholder.to_string(),
+                        Key::MobileShellVerificationCodePlaceholder
+                            .t(locale)
+                            .to_string(),
                         44.0,
                     ));
                     rows.push((
                         "mobile.sheet.sign_in.change_email_btn".to_string(),
-                        strings.use_another_email.to_string(),
+                        Key::MobileShellUseAnotherEmail.t(locale).to_string(),
                         false,
                         44.0,
                     ));
                     rows.push((
                         "mobile.sheet.sign_in.submit_btn".to_string(),
-                        strings.verify_code_submit.to_string(),
+                        Key::MobileShellVerifyCodeSubmit.t(locale).to_string(),
                         false,
                         44.0,
                     ));
                     rows.push((
                         "mobile.sheet.sign_in.resend_btn".to_string(),
-                        strings.resend_code_action.to_string(),
+                        Key::MobileShellResendCodeAction.t(locale).to_string(),
                         false,
                         44.0,
                     ));
@@ -123,13 +120,13 @@ pub(super) fn append_cloud_sheet_a11y_nodes(
                 affine_client::SignInStep::WaitingMagicLink { .. } => {
                     rows.push((
                         "mobile.sheet.sign_in.change_email_btn".to_string(),
-                        strings.use_another_email.to_string(),
+                        Key::MobileShellUseAnotherEmail.t(locale).to_string(),
                         false,
                         44.0,
                     ));
                     rows.push((
                         "mobile.sheet.sign_in.resend_btn".to_string(),
-                        strings.resend_code_action.to_string(),
+                        Key::MobileShellResendCodeAction.t(locale).to_string(),
                         false,
                         44.0,
                     ));
@@ -141,18 +138,18 @@ pub(super) fn append_cloud_sheet_a11y_nodes(
                     intro_nodes.push((
                         "mobile.sheet.sign_in.captcha_field".to_string(),
                         AccessibilityRole::TextField,
-                        strings.captcha_placeholder.to_string(),
+                        Key::MobileShellCaptchaPlaceholder.t(locale).to_string(),
                         44.0,
                     ));
                     rows.push((
                         "mobile.sheet.sign_in.change_email_btn".to_string(),
-                        strings.use_another_email.to_string(),
+                        Key::MobileShellUseAnotherEmail.t(locale).to_string(),
                         false,
                         44.0,
                     ));
                     rows.push((
                         "mobile.sheet.sign_in.submit_btn".to_string(),
-                        strings.verify_code_submit.to_string(),
+                        Key::MobileShellVerifyCodeSubmit.t(locale).to_string(),
                         false,
                         44.0,
                     ));
@@ -171,12 +168,12 @@ pub(super) fn append_cloud_sheet_a11y_nodes(
                     intro_nodes.push((
                         "mobile.sheet.sign_in.email_field".to_string(),
                         AccessibilityRole::TextField,
-                        strings.email_placeholder.to_string(),
+                        Key::MobileShellEmailPlaceholder.t(locale).to_string(),
                         44.0,
                     ));
                     rows.push((
                         "mobile.sheet.sign_in.continue_btn".to_string(),
-                        strings.continue_with_email.to_string(),
+                        Key::MobileShellContinueWithEmail.t(locale).to_string(),
                         false,
                         44.0,
                     ));
@@ -191,19 +188,19 @@ pub(super) fn append_cloud_sheet_a11y_nodes(
             intro_nodes.push((
                 "mobile.sheet.add_server.url_field".to_string(),
                 AccessibilityRole::TextField,
-                strings.server_url_placeholder.to_string(),
+                Key::MobileShellServerUrlPlaceholder.t(locale).to_string(),
                 44.0,
             ));
             cols.push(vec![
                 (
                     "mobile.sheet.add_server.back_btn".to_string(),
-                    strings.back_label.to_string(),
+                    Key::MobileShellBackLabel.t(locale).to_string(),
                     false,
                     44.0,
                 ),
                 (
                     "mobile.sheet.add_server.connect_btn".to_string(),
-                    strings.server_add_action.to_string(),
+                    Key::MobileShellServerAddAction.t(locale).to_string(),
                     false,
                     44.0,
                 ),
@@ -226,7 +223,12 @@ pub(super) fn append_cloud_sheet_a11y_nodes(
                             if state.cloud.cloud_request_in_flight {
                                 disabled.push(id.clone());
                             }
-                            rows.push((id, strings.device_sign_out_label.to_string(), false, 44.0));
+                            rows.push((
+                                id,
+                                Key::MobileShellDeviceSignOutLabel.t(locale).to_string(),
+                                false,
+                                44.0,
+                            ));
                         }
                     }
                     if sessions.len() > 1 && state.cloud.device_revoke_all_supported {
@@ -236,7 +238,7 @@ pub(super) fn append_cloud_sheet_a11y_nodes(
                         }
                         rows.push((
                             id,
-                            strings.device_sign_out_all_label.to_string(),
+                            Key::MobileShellDeviceSignOutAllLabel.t(locale).to_string(),
                             false,
                             44.0,
                         ));
@@ -245,11 +247,11 @@ pub(super) fn append_cloud_sheet_a11y_nodes(
                         for (id, label) in [
                             (
                                 "mobile.sheet.account.device_revoke_cancel",
-                                strings.cancel_label,
+                                Key::MobileShellCancelLabel.t(locale),
                             ),
                             (
                                 "mobile.sheet.account.device_revoke_confirm",
-                                strings.device_sign_out_label,
+                                Key::MobileShellDeviceSignOutLabel.t(locale),
                             ),
                         ] {
                             let id = id.to_string();
@@ -265,7 +267,7 @@ pub(super) fn append_cloud_sheet_a11y_nodes(
                 {
                     rows.push((
                         "mobile.sheet.account.reauth_btn".to_string(),
-                        strings.sign_in_to_resume.to_string(),
+                        Key::MobileShellSignInToResume.t(locale).to_string(),
                         false,
                         44.0,
                     ));
@@ -276,21 +278,21 @@ pub(super) fn append_cloud_sheet_a11y_nodes(
                 {
                     rows.push((
                         "mobile.sheet.account.enable_cloud_btn".to_string(),
-                        strings.enable_cloud_start.to_string(),
+                        Key::MobileShellEnableCloudStart.t(locale).to_string(),
                         false,
                         44.0,
                     ));
                 }
                 rows.push((
                     "mobile.sheet.account.sign_out_btn".to_string(),
-                    strings.sign_out_label.to_string(),
+                    Key::MobileShellSignOutLabel.t(locale).to_string(),
                     false,
                     44.0,
                 ));
             } else {
                 rows.push((
                     "mobile.sheet.account.sign_in_btn".to_string(),
-                    strings.sign_in_label.to_string(),
+                    Key::MobileShellSignInLabel.t(locale).to_string(),
                     false,
                     44.0,
                 ));
@@ -301,19 +303,19 @@ pub(super) fn append_cloud_sheet_a11y_nodes(
             cols.push(vec![
                 (
                     "mobile.sheet.sign_out.wait_btn".to_string(),
-                    strings.sign_out_wait_sync.to_string(),
+                    Key::MobileShellSignOutWaitSync.t(locale).to_string(),
                     false,
                     44.0,
                 ),
                 (
                     "mobile.sheet.sign_out.save_local_btn".to_string(),
-                    strings.sign_out_save_local.to_string(),
+                    Key::MobileShellSignOutSaveLocal.t(locale).to_string(),
                     false,
                     44.0,
                 ),
                 (
                     "mobile.sheet.sign_out.discard_btn".to_string(),
-                    strings.sign_out_discard.to_string(),
+                    Key::MobileShellSignOutDiscard.t(locale).to_string(),
                     false,
                     44.0,
                 ),
@@ -340,7 +342,7 @@ pub(super) fn append_cloud_sheet_a11y_nodes(
                     }
                     rows.push((
                         "mobile.sheet.enable_cloud.adopt_btn".to_string(),
-                        strings.enable_cloud_adopt_action.to_string(),
+                        Key::MobileShellEnableCloudAdoptAction.t(locale).to_string(),
                         false,
                         44.0,
                     ));
@@ -353,9 +355,9 @@ pub(super) fn append_cloud_sheet_a11y_nodes(
                     )
                 {
                     let label = if matches!(ec.phase(), affine_client::EnableCloudPhase::Local) {
-                        strings.enable_cloud_start
+                        Key::MobileShellEnableCloudStart.t(locale)
                     } else {
-                        strings.enable_cloud_resume
+                        Key::MobileShellEnableCloudResume.t(locale)
                     };
                     rows.push((
                         "mobile.sheet.enable_cloud.start_btn".to_string(),
@@ -367,7 +369,7 @@ pub(super) fn append_cloud_sheet_a11y_nodes(
                 if !matches!(ec.phase(), affine_client::EnableCloudPhase::Cloud) {
                     rows.push((
                         "mobile.sheet.enable_cloud.cancel_btn".to_string(),
-                        strings.enable_cloud_cancel.to_string(),
+                        Key::MobileShellEnableCloudCancel.t(locale).to_string(),
                         false,
                         44.0,
                     ));

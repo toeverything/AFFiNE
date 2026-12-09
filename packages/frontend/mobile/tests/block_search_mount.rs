@@ -14,8 +14,7 @@ use std::{
 
 use affine_client::{ClientError, ClientResult, HostBridge, SqliteSyncHost, SqliteWorkspaceStore};
 use affine_mobile::{
-    MobileA11yAction, MobileLocale, MobileRoute, MobileShellView, MobileTab,
-    build_accessibility_tree,
+    Locale, MobileA11yAction, MobileRoute, MobileShellView, MobileTab, build_accessibility_tree,
     host_sync_bridge::{HostSyncBridge, LocalWorkspace, StoreRuntime},
     perform_a11y_action, seed_showcase_state,
     state::{BlockSearch, BlockSearchFuture, DocMode},
@@ -158,7 +157,7 @@ fn open_shell() -> (
     Rc<HeadlessPlatform>,
     WindowHandle<MobileShellView>,
 ) {
-    let state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01");
+    let state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01");
     let platform = HeadlessPlatform::new(390, 844, 1.0);
     let window = Rc::new(RefCell::new(None::<WindowHandle<MobileShellView>>));
     let slot = window.clone();

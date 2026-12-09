@@ -1,6 +1,7 @@
 //! All Docs cards and document actions.
 
 use affine_client::{DirectKind, NavTarget, Origin};
+use affine_i18n::Key;
 use ui::{
     Context, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, px,
     relative, svg,
@@ -30,17 +31,20 @@ pub(crate) const TABS: [&str; 3] = [
 ];
 
 pub(crate) fn tabs(state: &MobileAppState) -> [(&'static str, &'static str, NavTarget); 3] {
-    let strings = state.locale().strings();
-    let docs = crate::strings::auth_settings::AuthSettingsStrings::for_locale(state.locale())
-        .search_group_docs;
+    let locale = state.locale();
+    let docs = Key::MobileAuthSearchGroupDocs.t(state.locale());
     [
         (TABS[0], docs, NavTarget::AllDocs),
         (
             TABS[1],
-            strings.collections,
+            Key::MobileShellCollections.t(locale),
             NavTarget::Collection(String::new()),
         ),
-        (TABS[2], strings.tags, NavTarget::Tag(String::new())),
+        (
+            TABS[2],
+            Key::MobileShellTags.t(locale),
+            NavTarget::Tag(String::new()),
+        ),
     ]
 }
 
@@ -283,7 +287,7 @@ impl MobileAppState {
 pub(crate) fn menu_actions(
     state: &MobileAppState,
 ) -> [(&'static str, &'static str, ui_tokens::IconDef); 3] {
-    let strings = state.locale().strings();
+    let locale = state.locale();
     let starred = state
         .home
         .explorer_action_doc
@@ -294,9 +298,9 @@ pub(crate) fn menu_actions(
         (
             MENU_FAVORITE,
             if starred {
-                strings.remove_from_favorites
+                Key::MobileShellRemoveFromFavorites.t(locale)
             } else {
-                strings.add_to_favorites
+                Key::MobileShellAddToFavorites.t(locale)
             },
             if starred {
                 icons::FAVORITED
@@ -304,8 +308,16 @@ pub(crate) fn menu_actions(
                 icons::FAVORITE
             },
         ),
-        (MENU_DUPLICATE, strings.duplicate_doc, icons::DUPLICATE),
-        (MENU_TRASH, strings.move_to_trash, icons::DELETE),
+        (
+            MENU_DUPLICATE,
+            Key::MobileShellDuplicateDoc.t(locale),
+            icons::DUPLICATE,
+        ),
+        (
+            MENU_TRASH,
+            Key::MobileShellMoveToTrash.t(locale),
+            icons::DELETE,
+        ),
     ]
 }
 
@@ -462,12 +474,11 @@ impl MobileShellView {
                     let snapshot = copy.read_page_snapshot().ok()?;
                     let root = snapshot.root.as_ref()?;
                     let edges = extract_outbound_doc_refs(&snapshot);
-                    let title = self
-                        .state
-                        .locale()
-                        .strings()
-                        .copy_doc_title
-                        .replace("{title}", &doc.display_title(self.state.locale()));
+                    let locale = self.state.locale();
+                    let title = affine_i18n::mobile_shell_copy_doc_title(
+                        locale,
+                        &doc.display_title(locale),
+                    );
                     let now_ms = super::journal_day_start_ms(&self.state.today_date)
                         .saturating_add(now.max(0.0) as i64);
                     let updated_ms = ws
@@ -524,7 +535,7 @@ impl MobileShellView {
             self.card_swipe = None;
             return;
         }
-        let rtl = self.state.locale().direction().is_rtl();
+        let rtl = self.state.locale().is_rtl();
         let card_at = |view: &Self, position: ui::Point<ui::Pixels>| {
             let x = f32::from(position.x);
             let y = f32::from(position.y);
@@ -602,7 +613,7 @@ mod tests {
 
     use super::{MENU_DUPLICATE, MENU_FAVORITE, MENU_TRASH};
     use crate::{
-        MobileLocale, MobileTab, register_mobile_fonts, seed_showcase_state, views::MobileShellView,
+        Locale, MobileTab, register_mobile_fonts, seed_showcase_state, views::MobileShellView,
     };
 
     #[test]
@@ -613,7 +624,7 @@ mod tests {
             (ThemeMode::Dark, false),
             (ThemeMode::Dark, true),
         ] {
-            let mut state = seed_showcase_state(MobileLocale::En, mode, "2026-11-25");
+            let mut state = seed_showcase_state(Locale::En, mode, "2026-11-25");
             state
                 .active_workspace_mut()
                 .doc_mut("doc-arch")

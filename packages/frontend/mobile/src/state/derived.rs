@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use affine_client::{SearchHit, WorkspaceBreadcrumbSnapshot, search::SearchDocumentRef};
 
 use super::MobileAppState;
-use crate::{explorer_model::ExplorerModel, home_model::HomeModel, strings::MobileLocale};
+use crate::{Locale, explorer_model::ExplorerModel, home_model::HomeModel};
 
 /// Most search hits the shell shows.
 pub(crate) const SEARCH_HIT_LIMIT: usize = 20;
@@ -51,7 +51,7 @@ struct SearchKey {
 }
 
 struct BreadcrumbKey {
-    locale: MobileLocale,
+    locale: Locale,
     docs_rev: u64,
     folders_resolved: bool,
     folder_revision: u64,
@@ -323,11 +323,11 @@ mod tests {
     use affine_client::SearchDocument;
     use ui_tokens::ThemeMode;
 
-    use crate::{MobileDocRecord, MobileLocale, seed_showcase_state};
+    use crate::{Locale, MobileDocRecord, seed_showcase_state};
 
     #[test]
     fn search_hits_borrow_live_docs_and_rebuild_once_per_query_change() {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         let ws = state.active_workspace_mut();
         ws.tags.push(("SPEC".into(), "SPEC".into()));
         ws.docs_mut().extend((0..64).map(|i| MobileDocRecord {
@@ -377,7 +377,7 @@ mod tests {
 
     #[test]
     fn search_matches_renamed_tag_labels_and_excludes_orphan_ids() {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         let ws = state.active_workspace_mut();
         let doc = ws.doc_mut("doc-sync").unwrap();
         doc.title = "Archive".into();
@@ -410,7 +410,7 @@ mod tests {
 
     #[test]
     fn live_doc_clocks_counter_is_isolated_from_breadcrumb_builds() {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         let before = state.work_stats();
 
         let clocks1 = state.live_doc_clocks();

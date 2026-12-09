@@ -1,6 +1,7 @@
 //! Active device session listing and revocation actions for the `Account` sheet.
 
 use affine_client::{AccountAccess, AuthEffect, ClientError, SignOutChoice, auth::SignOutProgress};
+use affine_i18n::Key;
 use affine_store::AccountScope;
 
 use crate::{
@@ -105,7 +106,7 @@ impl MobileShellView {
         if self.state.cloud.cloud_request_in_flight {
             return false;
         }
-        let fallback = self.state.locale().strings().device_fallback_name;
+        let fallback = Key::MobileShellDeviceFallbackName.t(self.state.locale());
         self.state.cloud.trigger_device_sign_out_row(idx, fallback)
     }
 

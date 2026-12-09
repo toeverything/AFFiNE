@@ -1,16 +1,17 @@
 //! The document header and embedded editor.
 
+use affine_i18n::Key;
 use ui::{
     Context, Direction, Hsla, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, StyleRefinement, Styled, canvas, div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_kit::LogicalStyled;
 use ui_tokens::icons;
 
 use crate::{
     contributions::{DocScope, HeaderAction, HeaderActionSurface, KeyboardToolbarAction},
     state::{MobileAppState, MobileBackCoordinator, MobileSheet},
-    strings::MobileStrings,
 };
 
 use super::{
@@ -69,7 +70,7 @@ pub(super) fn render_page(
     editor_entity: Option<ui::Entity<playground::PlaygroundView>>,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> impl IntoElement {
@@ -251,7 +252,7 @@ pub(super) fn render_page(
                             "mobile.page.readonly_status",
                             a11y_bounds.clone(),
                         ))
-                        .child(strings.readonly_toggle_read_only),
+                        .child(Key::MobileShellReadonlyToggleReadOnly.t(locale)),
                 );
             }
             if state.page_shows_share(doc_id) {
@@ -368,7 +369,7 @@ pub(super) fn render_page(
             viewport_h,
             palette,
             dir,
-            strings,
+            locale,
             a11y_bounds,
             cx,
         )
@@ -402,13 +403,13 @@ pub(super) fn render_page(
                 div()
                     .text_size(px(18.0 * font_scale))
                     .text_color(palette.text_primary)
-                    .child(strings.doc_not_found_title),
+                    .child(Key::MobileShellDocNotFoundTitle.t(locale)),
             )
             .child(
                 div()
                     .text_size(px(13.0 * font_scale))
                     .text_color(palette.text_secondary)
-                    .child(strings.doc_not_found_body),
+                    .child(Key::MobileShellDocNotFoundBody.t(locale)),
             )
             .child(
                 div()
@@ -434,7 +435,7 @@ pub(super) fn render_page(
                         "mobile.page.not_found_back_btn",
                         a11y_bounds.clone(),
                     ))
-                    .child(strings.back_label),
+                    .child(Key::MobileShellBackLabel.t(locale)),
             );
         return page_col.child(not_found_body);
     }
@@ -477,7 +478,7 @@ pub(super) fn render_page(
                 a11y_bounds.clone(),
                 1.0,
             ))
-            .child(strings.restore_doc_label);
+            .child(Key::MobileShellRestoreDocLabel.t(locale));
 
         let delete_btn = div()
             .id(delete_id.clone())
@@ -504,7 +505,7 @@ pub(super) fn render_page(
                 cx.notify();
             }))
             .child(a11y_bounds_probe(delete_id, a11y_bounds.clone()))
-            .child(strings.delete_permanently_label);
+            .child(Key::MobileShellDeletePermanentlyLabel.t(locale));
 
         let actions = row_dir(dir)
             .gap(px(8.0))
@@ -514,7 +515,7 @@ pub(super) fn render_page(
             .text_size(px(12.0 * font_scale))
             .text_color(palette.danger)
             .align_start_for(dir)
-            .child(strings.in_trash_badge);
+            .child(Key::MobileShellInTrashBadge.t(locale));
         let banner = if viewport_w >= 360.0 {
             row_dir(dir)
                 .id("mobile.page.trash_banner")
@@ -659,7 +660,7 @@ mod tests {
     };
     use ui_tokens::ThemeMode;
 
-    use crate::{MobileLocale, MobileShellView, seed_showcase_state, state::MobileSheet};
+    use crate::{Locale, MobileShellView, seed_showcase_state, state::MobileSheet};
 
     struct PageHost {
         app: ui::ApplicationHandle,
@@ -672,7 +673,7 @@ mod tests {
 
     impl PageHost {
         fn open(doc_id: &str, origin: Origin, scale: f32, insets: Option<WindowInsets>) -> Self {
-            let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+            let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
             state.open_doc(doc_id, origin);
             let platform = HeadlessPlatform::new(390, 844, scale);
             let handle: Rc<RefCell<Option<WindowHandle<MobileShellView>>>> = Rc::default();

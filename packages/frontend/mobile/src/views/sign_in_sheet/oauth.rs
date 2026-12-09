@@ -1,6 +1,7 @@
 //! Dynamic server-driven OAuth provider resolution and brand-icon button rendering for
 //! `SignInSheet`.
 
+use affine_i18n::Key;
 use ui::{
     Context, Direction, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
     Styled, div, px, svg,
@@ -8,8 +9,8 @@ use ui::{
 use ui_tokens::{IconDef, icons};
 
 use crate::{
+    Locale,
     state::{CloudShellState, MobileOAuthProvider},
-    strings::{MobileLocale, auth_settings::AuthSettingsStrings},
 };
 
 use super::{A11yBoundsMap, MobilePalette, MobileShellView, a11y_bounds_probe, row_dir};
@@ -46,10 +47,9 @@ pub(super) fn render_oauth_section(
     full_width_stack: bool,
     accepts_input: bool,
     disabled: bool,
-    locale: MobileLocale,
+    locale: Locale,
     palette: MobilePalette,
     dir: Direction,
-    auth_strings: &'static AuthSettingsStrings,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> Vec<ui::AnyElement> {
@@ -64,7 +64,7 @@ pub(super) fn render_oauth_section(
         let id = oauth_a11y_id(provider);
         let icon = oauth_provider_icon(provider);
         let label = if full_width_stack {
-            auth_strings.continue_with_provider(locale, provider.label())
+            affine_i18n::mobile_auth_continue_with_provider(locale, &provider.label())
         } else {
             provider.label().to_string()
         };
@@ -165,7 +165,7 @@ pub(super) fn render_oauth_section(
                 .flex_shrink(0.0)
                 .text_size(px(12.0))
                 .text_color(palette.text_secondary)
-                .child(auth_strings.or_divider),
+                .child(Key::MobileAuthOrDivider.t(locale)),
         )
         .child(div().flex_1().h(px(1.0)).bg(palette.border));
     out.push(divider.into_any_element());

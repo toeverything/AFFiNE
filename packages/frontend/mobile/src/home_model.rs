@@ -9,13 +9,14 @@ use std::{
 use affine_client::{
     DirectKind, FolderForest, FolderForestState, FolderPlacement, NavTarget, Origin,
 };
+use affine_i18n::Key;
 use affine_store::workspace_db::{FavoriteKind, FolderRow};
 use ui_tokens::{IconDef, icons};
 
 use crate::{
+    Locale,
     explorer_model::row_window_overscan,
-    state::{DocMode, MobileAppState, MobileCollection, MobileDocRecord, cached, home_copy},
-    strings::MobileLocale,
+    state::{DocMode, MobileAppState, MobileCollection, MobileDocRecord, cached},
 };
 
 pub(crate) const HEADER_H: f32 = 56.0;
@@ -56,26 +57,23 @@ impl HomeSection {
         }
     }
 
-    pub(crate) fn title(self, locale: MobileLocale) -> &'static str {
-        let copy = home_copy(locale);
-        let strings = locale.strings();
+    pub(crate) fn title(self, locale: Locale) -> &'static str {
         match self {
-            Self::Recent => copy.recent,
-            Self::Favorites => strings.favorites,
-            Self::Organize => copy.organize,
-            Self::Collections => strings.collections,
-            Self::Tags => strings.tags,
+            Self::Recent => Key::MobileHomeRecent.t(locale),
+            Self::Favorites => Key::MobileShellFavorites.t(locale),
+            Self::Organize => Key::MobileHomeOrganize.t(locale),
+            Self::Collections => Key::MobileShellCollections.t(locale),
+            Self::Tags => Key::MobileShellTags.t(locale),
         }
     }
 
-    fn empty(self, locale: MobileLocale) -> &'static str {
-        let copy = home_copy(locale);
+    fn empty(self, locale: Locale) -> &'static str {
         match self {
             Self::Recent => "",
-            Self::Favorites => copy.no_favorites,
-            Self::Organize => copy.no_folders,
-            Self::Collections => copy.no_collections,
-            Self::Tags => copy.no_tags,
+            Self::Favorites => Key::MobileHomeNoFavorites.t(locale),
+            Self::Organize => Key::MobileHomeNoFolders.t(locale),
+            Self::Collections => Key::MobileHomeNoCollections.t(locale),
+            Self::Tags => Key::MobileHomeNoTags.t(locale),
         }
     }
 }
@@ -151,7 +149,7 @@ pub(crate) struct HomeModel {
 }
 
 pub(crate) struct HomeKey {
-    locale: MobileLocale,
+    locale: Locale,
     today_date: String,
     docs_rev: u64,
     folder_rev: u64,
@@ -239,7 +237,7 @@ fn build_model(state: &MobileAppState, forest: &FolderForestState) -> HomeModel 
             body_preview: {
                 let preview = doc.body_preview.trim();
                 if preview.is_empty() {
-                    home_copy(locale).empty_doc
+                    Key::MobileHomeEmptyDoc.t(locale)
                 } else {
                     preview
                 }
@@ -274,7 +272,7 @@ fn build_model(state: &MobileAppState, forest: &FolderForestState) -> HomeModel 
                 FolderForestState::Ready(forest) => append_organize_rows(&mut rows, state, forest),
                 FolderForestState::Unresolved => rows.push(HomeRow {
                     id: "mobile.home.section.organize.loading".to_string(),
-                    title: home_copy(locale).loading_folders.to_string(),
+                    title: Key::MobileHomeLoadingFolders.t(locale).to_string(),
                     depth: 0,
                     action: HomeRowAction::None,
                 }),
@@ -311,7 +309,7 @@ fn build_model(state: &MobileAppState, forest: &FolderForestState) -> HomeModel 
     }
 }
 
-fn favorite_doc_row(doc: &MobileDocRecord, locale: MobileLocale, today_date: &str) -> HomeRow {
+fn favorite_doc_row(doc: &MobileDocRecord, locale: Locale, today_date: &str) -> HomeRow {
     HomeRow {
         id: format!("mobile.home.fav.{}", doc.id),
         title: doc.display_title(locale),
@@ -559,7 +557,7 @@ mod tests {
 
     #[test]
     fn organize_keeps_mixed_sibling_order_and_root_document_placements() {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         let workspace = state.active_workspace_mut();
         let row = |id: &str, parent: Option<&str>, kind: &str, data: &str, index: &str| FolderRow {
             id: id.to_owned(),
@@ -614,7 +612,7 @@ mod tests {
         )
         .unwrap();
         let mut bridge = crate::MobileWorkspaceBridge::new(session);
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         let (doc, _) = bridge
             .create_and_open_document(&mut state, "Quarterly Plan", None, 200)
             .unwrap();
@@ -710,7 +708,7 @@ mod tests {
 
     #[test]
     fn home_doc_icon_maps_modes_and_journal_dates_and_invalidates_on_day_rollover() {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         let mut doc = state.doc_by_id("doc-sync").unwrap().clone();
         for (mode, journal_date, expected_icon, expected_def) in [
             (DocMode::Page, None, HomeDocIcon::Page, icons::PAGE),
@@ -790,7 +788,7 @@ mod tests {
 
     #[test]
     fn tree_rows_distinguish_doc_modes_journals_and_tag_colors() {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         let ws = state.active_workspace_mut();
         ws.docs_mut()[0].primary_mode = DocMode::Edgeless;
         ws.docs_mut()[2].is_favorite = true;
@@ -834,7 +832,7 @@ mod tests {
 
     #[test]
     fn localized_home_copy_covers_empty_and_loading_states() {
-        for locale in [MobileLocale::ZhHans, MobileLocale::Ar] {
+        for locale in [Locale::ZhHans, Locale::Ar] {
             let mut state = seed_showcase_state(locale, ThemeMode::Dark, "2026-11-25");
             let ws = state.active_workspace_mut();
             ws.collections.clear();
@@ -845,10 +843,12 @@ mod tests {
                 doc.is_favorite = false;
                 doc.body_preview.clear();
             }
-            let copy = home_copy(locale);
-            assert!(!copy.quick_search.is_ascii());
+            assert!(!Key::MobileHomeQuickSearch.t(locale).is_ascii());
             assert!(!HomeSection::Recent.title(locale).is_ascii());
-            for (resolved, expected) in [(true, copy.no_folders), (false, copy.loading_folders)] {
+            for (resolved, expected) in [
+                (true, Key::MobileHomeNoFolders.t(locale)),
+                (false, Key::MobileHomeLoadingFolders.t(locale)),
+            ] {
                 state.active_workspace_mut().folders_resolved = resolved;
                 let model = home_model(&mut state);
                 assert!(model.rows.iter().all(|row| !row.title.is_ascii()));
@@ -857,7 +857,7 @@ mod tests {
                     model
                         .recent
                         .iter()
-                        .all(|doc| doc.body_preview == copy.empty_doc)
+                        .all(|doc| doc.body_preview == Key::MobileHomeEmptyDoc.t(locale))
                 );
                 assert_eq!(
                     model

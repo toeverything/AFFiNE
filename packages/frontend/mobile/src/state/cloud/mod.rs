@@ -23,13 +23,14 @@ use affine_client::{
     },
     space_sync::AwarenessBridge,
 };
+use affine_i18n::Key;
 use affine_store::{AccountScope, CanonicalOrigin, LOCAL_USER_ID, PeerSyncEvent};
 
 use super::{
     FieldScroll, MobileSheet, TextFieldMut, WorkspaceData,
     cloud_devices::{PendingDeviceRevoke, PendingSignOutKind, PendingWaitForSyncSignOut},
 };
-use crate::strings::MobileLocale;
+use ui_i18n::Locale;
 
 use helpers::short_host_label;
 pub use helpers::{
@@ -463,7 +464,7 @@ impl CloudShellState {
         self.server_versions.insert(server_id.to_string(), version);
     }
 
-    pub fn check_selected_server_supported(&self, locale: MobileLocale) -> Result<(), String> {
+    pub fn check_selected_server_supported(&self, locale: Locale) -> Result<(), String> {
         let Some(entry) = self.selected_server_entry() else {
             return Ok(());
         };
@@ -481,9 +482,8 @@ impl CloudShellState {
         if let Some(ver) = recorded
             && !is_supported_server_version(ver)
         {
-            return Err(locale
-                .strings()
-                .server_unsupported_version_error
+            return Err(Key::MobileShellServerUnsupportedVersionError
+                .t(locale)
                 .to_string());
         }
         Ok(())
@@ -541,7 +541,7 @@ impl CloudShellState {
             .or_else(|| self.registry.list().first())
     }
 
-    pub fn server_label(&self, origin: &CanonicalOrigin, locale: MobileLocale) -> String {
+    pub fn server_label(&self, origin: &CanonicalOrigin, locale: Locale) -> String {
         if let Some(entry) = self
             .registry
             .list()
@@ -549,7 +549,7 @@ impl CloudShellState {
             .find(|e| CanonicalOrigin::parse(&e.base_url).ok().as_ref() == Some(origin))
         {
             if entry.built_in {
-                return locale.strings().official_cloud_name.to_string();
+                return Key::MobileShellOfficialCloudName.t(locale).to_string();
             }
             return short_host_label(&entry.base_url);
         }

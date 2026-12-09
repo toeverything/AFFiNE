@@ -5,6 +5,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use affine_client::{AccountAccess, WorkspaceSyncStatus};
+use affine_i18n::Key;
 use affine_store::AccountScope;
 use ui::{
     Context, Direction, FocusHandle, InteractiveElement, ParentElement, SharedString,
@@ -13,12 +14,13 @@ use ui::{
 use ui_kit::LogicalStyled;
 use ui_tokens::icons;
 
+use crate::locale_format;
 use crate::{
+    Locale,
     state::{
         CLOUD_FIELD_TEXT_SIZE, MobileAppState, MobileSheet, SignInField, WorkspaceData,
         WorkspaceSelectorGroup, workspace_account_scope,
     },
-    strings::{MobileLocale, MobileStrings},
 };
 
 use super::{
@@ -57,7 +59,7 @@ fn workspace_access_key(
 
 #[derive(Default)]
 struct WorkspaceSelectorCache {
-    locale: Option<MobileLocale>,
+    locale: Option<Locale>,
     shadow_sealed: std::collections::BTreeSet<(AccountScope, Option<String>)>,
     workspaces: Vec<(
         String,
@@ -211,7 +213,7 @@ pub(super) fn render_workspace_selector_content(
     accepts_input: bool,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::Div {
@@ -229,14 +231,16 @@ pub(super) fn render_workspace_selector_content(
                     .text_size(px(11.0))
                     .text_color(palette.text_secondary)
                     .align_start_for(dir)
-                    .child(strings.local_workspaces_heading),
+                    .child(Key::MobileShellLocalWorkspacesHeading.t(locale)),
                 workspaces,
                 None,
             ),
             CachedGroup::Account(scope, header_label, access, new_cloud_id, workspaces) => {
                 let badge = match access {
-                    AccountAccess::VaultLocked => Some(strings.vault_locked_short),
-                    AccountAccess::ReauthRequired => Some(strings.reauth_required_short),
+                    AccountAccess::VaultLocked => Some(Key::MobileShellVaultLockedShort.t(locale)),
+                    AccountAccess::ReauthRequired => {
+                        Some(Key::MobileShellReauthRequiredShort.t(locale))
+                    }
                     _ => None,
                 };
                 let header = row_dir(dir)
@@ -287,7 +291,7 @@ pub(super) fn render_workspace_selector_content(
                 accepts_input,
                 palette,
                 dir,
-                strings,
+                locale,
                 a11y_bounds,
                 cx,
             ));
@@ -332,7 +336,7 @@ pub(super) fn render_workspace_selector_content(
                     .font_weight(ui::FontWeight::MEDIUM)
                     .text_color(palette.accent)
                     .align_start_for(dir)
-                    .child(strings.enable_cloud_start),
+                    .child(Key::MobileShellEnableCloudStart.t(locale)),
             );
         if accepts_input {
             enable_btn = enable_btn.on_click(cx.listener(move |this, _, _, cx| {
@@ -380,7 +384,7 @@ pub(super) fn render_workspace_selector_content(
                     .text_size(px(13.0))
                     .text_color(palette.text_primary)
                     .align_start_for(dir)
-                    .child(strings.add_self_hosted_server),
+                    .child(Key::MobileShellAddSelfHostedServer.t(locale)),
             );
         if accepts_input {
             add_srv = add_srv.on_click(cx.listener(|this, _, window, cx| {
@@ -433,9 +437,9 @@ pub(super) fn render_workspace_selector_content(
                 .font_weight(ui::FontWeight::MEDIUM)
                 .text_color(palette.text_primary)
                 .child(if state.cloud.active_account_info().is_some() {
-                    strings.account_title
+                    Key::MobileShellAccountTitle.t(locale)
                 } else {
-                    strings.sign_in_label
+                    Key::MobileShellSignInLabel.t(locale)
                 }),
         );
     if accepts_input {
@@ -471,7 +475,7 @@ pub(super) fn render_workspace_selector_content(
                 .items_center()
                 .text_size(px(14.0))
                 .text_color(palette.text_primary)
-                .child(strings.collab.members_title),
+                .child(Key::MobileCollabMembersTitle.t(locale)),
             "mobile.sheet.ws.members_btn",
             accepts_input,
             a11y_bounds,
@@ -531,7 +535,7 @@ fn render_workspace_group_box(
     accepts_input: bool,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::Div {
@@ -546,7 +550,7 @@ fn render_workspace_group_box(
         .overflow_hidden();
     for (pos, &(idx, ref row_id, ref name, sync_status)) in workspaces.iter().enumerate() {
         let selected = idx == state.active_workspace_idx;
-        let sync_label = strings.sync_status_label(sync_status);
+        let sync_label = locale_format::sync_status_label(locale, sync_status);
         let mut row = row_dir(dir)
             .id(row_id.clone())
             .snapshot(ui::snap_id!("{row_id}"), Some("mobile.sheet.panel"))
@@ -634,7 +638,7 @@ fn render_workspace_group_box(
                     .text_size(px(13.0))
                     .text_color(palette.accent)
                     .align_start_for(dir)
-                    .child(strings.new_cloud_workspace),
+                    .child(Key::MobileShellNewCloudWorkspace.t(locale)),
             );
         if !workspaces.is_empty() {
             new_cloud_btn = new_cloud_btn.border_t(px(1.0)).border_color(palette.border);
@@ -657,12 +661,11 @@ pub(super) fn render_add_server_content(
     (text_focus, window_focused): (&FocusHandle, bool),
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     window: &Window,
     cx: &mut Context<MobileShellView>,
 ) -> ui::Div {
-    let locale = state.locale();
     let live_err = state
         .cloud
         .add_server_error
@@ -696,7 +699,7 @@ pub(super) fn render_add_server_content(
             div()
                 .text_size(px(14.0))
                 .text_color(palette.accent)
-                .child(strings.back_label),
+                .child(Key::MobileShellBackLabel.t(locale)),
         );
     if accepts_input {
         back_btn = back_btn.on_click(cx.listener(|this, _, _, cx| {
@@ -710,7 +713,7 @@ pub(super) fn render_add_server_content(
         CloudFieldSpec {
             id: "mobile.sheet.add_server.url_field",
             which: SignInField::ServerUrl,
-            placeholder: strings.server_url_placeholder,
+            placeholder: Key::MobileShellServerUrlPlaceholder.t(locale),
             focused: window_focused,
             line: LineText::from_field_state(
                 &state.cloud.server_url_field,
@@ -733,7 +736,7 @@ pub(super) fn render_add_server_content(
     let can_connect = live_err.is_none() && !state.cloud.server_url_field.text.trim().is_empty();
     let mut connect_btn = action_button(
         "mobile.sheet.add_server.connect_btn",
-        strings.server_add_action,
+        Key::MobileShellServerAddAction.t(locale),
         true,
         !can_connect,
         palette,
@@ -778,7 +781,7 @@ mod tests {
 
     use super::{CachedGroup, MobileSheet, MobileShellView, WorkspaceSelectorCache};
     use crate::{
-        MobileLocale, seed_showcase_state,
+        Locale, seed_showcase_state,
         state::{MobileAccountInfo, WorkspaceData, WorkspaceSummary},
     };
 
@@ -786,7 +789,7 @@ mod tests {
     fn workspace_selector_paints_colorful_avatars_and_account_icon() {
         use ui::{Application, HeadlessPlatform, WindowOptions, prelude::*};
 
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         state.workspace_store[1].summary.name = "Design".into();
         state.open_sheet(MobileSheet::WorkspaceSelector, 0.0);
         state.settle_animations(1_000.0);
@@ -841,7 +844,7 @@ mod tests {
 
     #[test]
     fn workspace_selector_cache_invalidates_on_account_workspace_and_locale_changes() {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         let mut cache = WorkspaceSelectorCache::default();
 
         let first = cache.resolve(&state);
@@ -885,14 +888,14 @@ mod tests {
             CachedGroup::Account(_, _, access, _, _) if *access == AccountAccess::ReauthRequired
         )));
 
-        state.settings.locale = MobileLocale::ZhHans;
+        state.settings.locale = Locale::ZhHans;
         cache.resolve(&state);
         assert_eq!(cache.builds, 5);
     }
 
     #[test]
     fn workspace_selector_cache_invalidates_on_single_workspace_seal() {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         let scope = AccountScope {
             origin: CanonicalOrigin::parse("https://app.affine.pro").unwrap(),
             user_id: "u1".into(),
@@ -917,7 +920,7 @@ mod tests {
                     doc_count: 0,
                     is_cloud: true,
                 },
-                MobileLocale::En,
+                Locale::En,
             ));
         }
 

@@ -40,9 +40,8 @@ use sheet_slot::ActiveContributedSheet;
 pub use sheet_slot::{ContributedSheet, SheetHandle};
 
 use crate::{
-    MobileShellView,
+    Locale, MobileShellView,
     state::{DocAction, MobileSheet, workspace_account_scope},
-    strings::MobileLocale,
 };
 
 /// The start of every contributed ID, so that it never names a built-in element.
@@ -98,7 +97,7 @@ pub struct HeaderAction {
     pub id: &'static str,
     pub label: &'static str,
     /// Optional localized label. `None` uses `label` in every language.
-    pub label_in: Option<fn(MobileLocale) -> &'static str>,
+    pub label_in: Option<fn(Locale) -> &'static str>,
     pub icon: IconDef,
     pub surface: HeaderActionSurface,
     /// Whether the button shows for the active scope. `None` shows it for every scope.
@@ -108,7 +107,7 @@ pub struct HeaderAction {
 }
 
 impl HeaderAction {
-    pub fn label(&self, locale: MobileLocale) -> &'static str {
+    pub fn label(&self, locale: Locale) -> &'static str {
         self.label_in.map_or(self.label, |f| f(locale))
     }
 
@@ -126,7 +125,7 @@ pub struct KeyboardToolbarAction {
     pub id: &'static str,
     pub label: &'static str,
     /// Optional localized label. `None` uses `label` in every language.
-    pub label_in: Option<fn(MobileLocale) -> &'static str>,
+    pub label_in: Option<fn(Locale) -> &'static str>,
     pub icon: IconDef,
     /// Whether the button shows for the active page scope. `None` shows it for every writable page.
     pub visible: Option<Rc<dyn Fn(&DocScope, &App) -> bool>>,
@@ -135,7 +134,7 @@ pub struct KeyboardToolbarAction {
 }
 
 impl KeyboardToolbarAction {
-    pub fn label(&self, locale: MobileLocale) -> &'static str {
+    pub fn label(&self, locale: Locale) -> &'static str {
         self.label_in.map_or(self.label, |f| f(locale))
     }
 
@@ -160,10 +159,10 @@ impl ShellTheme {
 /// The display language of the shell. A contributed view that reads it while it renders renders
 /// again when the language changes, without rebuilding the view.
 #[derive(Clone)]
-pub struct ShellLocale(Entity<MobileLocale>);
+pub struct ShellLocale(Entity<Locale>);
 
 impl ShellLocale {
-    pub fn get(&self, cx: &App) -> MobileLocale {
+    pub fn get(&self, cx: &App) -> Locale {
         *self.0.read(cx)
     }
 }
@@ -319,7 +318,7 @@ pub(crate) struct Contributions {
 impl Contributions {
     pub(crate) fn new(
         theme: ThemeMode,
-        locale: MobileLocale,
+        locale: Locale,
         shell: WeakEntity<MobileShellView>,
         cx: &mut App,
     ) -> Self {
@@ -357,7 +356,7 @@ impl Contributions {
         self.sheets.iter().find(|sheet| sheet.id == id)
     }
 
-    pub(crate) fn set_shell_inputs(&self, theme: ThemeMode, locale: MobileLocale, cx: &mut App) {
+    pub(crate) fn set_shell_inputs(&self, theme: ThemeMode, locale: Locale, cx: &mut App) {
         if self.theme.get(cx) != theme {
             self.theme.0.update(cx, |shown, cx| {
                 *shown = theme;
@@ -438,7 +437,7 @@ impl MobileShellView {
         self.sync_contributed_a11y(locale, cx);
     }
 
-    fn sync_contributed_a11y(&mut self, locale: MobileLocale, cx: &App) {
+    fn sync_contributed_a11y(&mut self, locale: Locale, cx: &App) {
         self.state.contrib_home_header_a11y.clear();
         self.state.contrib_page_header_a11y.clear();
         self.state.contrib_keyboard_toolbar_a11y.clear();

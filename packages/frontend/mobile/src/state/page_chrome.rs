@@ -394,13 +394,13 @@ mod tests {
 
     use super::*;
     use crate::{
-        MobileLocale,
+        Locale,
         showcase::seed_showcase_state,
         state::{DocAction, MobileDocProperty},
     };
 
     fn state_on(date: &str) -> MobileAppState {
-        seed_showcase_state(MobileLocale::En, ThemeMode::Light, date)
+        seed_showcase_state(Locale::En, ThemeMode::Light, date)
     }
 
     #[test]

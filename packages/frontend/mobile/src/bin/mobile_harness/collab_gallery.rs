@@ -16,7 +16,7 @@ use affine_client::{
     },
 };
 use affine_mobile::{
-    MobileLocale, MobileShellView, seed_showcase_state,
+    Locale, MobileShellView, seed_showcase_state,
     state::{CollabMessage, HistoryPanel, HistoryTab, MembersPanel, RestoreStep, SharePanel},
 };
 use affine_store::{
@@ -400,7 +400,7 @@ pub(super) fn run_collab_gallery(args: GalleryArgs) -> Result<()> {
                 390,
                 844,
                 2.0,
-                seed_showcase_state(MobileLocale::En, theme, "2026-12-06"),
+                seed_showcase_state(Locale::En, theme, "2026-12-06"),
             )?;
             session.update_view(setup)??;
             session.draw();

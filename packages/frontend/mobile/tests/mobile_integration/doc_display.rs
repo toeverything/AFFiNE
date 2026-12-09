@@ -1,7 +1,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use affine_mobile::{
-    MobileAppState, MobileLocale, MobileShellView, register_mobile_fonts, seed_showcase_state,
+    Locale, MobileAppState, MobileShellView, register_mobile_fonts, seed_showcase_state,
     state::DocMode,
 };
 use blocksuite_playground_doc::{
@@ -30,7 +30,7 @@ const TARGETS: [(&str, &str, DocMode, Option<&str>); 5] = [
 ];
 
 fn fixture(theme: ThemeMode) -> MobileAppState {
-    let mut state = seed_showcase_state(MobileLocale::En, theme, TODAY);
+    let mut state = seed_showcase_state(Locale::En, theme, TODAY);
     let ws = state.active_workspace_mut();
     let template = ws.doc("doc-sync").unwrap().clone();
     for (id, title, primary_mode, date) in TARGETS {
@@ -357,7 +357,7 @@ fn home_explorer_and_search_render_yesterday_today_tomorrow_journal_icons() {
     use ui_tokens::{IconDef, icons};
 
     let make_state = || {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, TODAY);
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, TODAY);
         let ws = state.active_workspace_mut();
         let template = ws.doc("doc-sync").unwrap().clone();
         for doc in ws.docs_mut() {

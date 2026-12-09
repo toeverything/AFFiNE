@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use affine_client::{
     AccessibilityBounds, AccessibilityNode, AccessibilityRole, AccessibilityState, ContextState,
 };
+use affine_i18n::Key;
 
+use crate::locale_format;
 use crate::state::{
     DocAction, ExperimentalFlag, MobileAppState, MobileRoute, MobileSheet, TocEntry,
     VIEW_MODE_SWITCH,
@@ -25,7 +27,7 @@ pub(super) fn insert_sheet_a11y_nodes(
     nodes: &mut BTreeMap<String, AccessibilityNode>,
 ) -> String {
     let safe_bottom = safe.bottom;
-    let strings = state.locale().strings();
+    let locale = state.locale();
     let compact = viewport_height < 460.0;
     let pad = if compact { 12.0 } else { 16.0 };
     let gap = if compact { 8.0 } else { 12.0 };
@@ -109,7 +111,7 @@ pub(super) fn insert_sheet_a11y_nodes(
             if derivation.can_return_to_trail {
                 loc_col.push((
                     "mobile.sheet.use_trail_btn".to_string(),
-                    strings.use_trail_action.to_string(),
+                    Key::MobileShellUseTrailAction.t(locale).to_string(),
                     false,
                     44.0,
                 ));
@@ -150,7 +152,7 @@ pub(super) fn insert_sheet_a11y_nodes(
                         format!(
                             "{} · {}",
                             ws.summary.name,
-                            strings.sync_status_label(ws.sync_status)
+                            locale_format::sync_status_label(locale, ws.sync_status)
                         ),
                         i == state.active_workspace_idx,
                         48.0,
@@ -159,7 +161,7 @@ pub(super) fn insert_sheet_a11y_nodes(
                 if let Some(server_id) = scope_id_opt {
                     rows.push((
                         format!("mobile.sheet.ws.new_cloud.{server_id}"),
-                        strings.new_cloud_workspace.to_string(),
+                        Key::MobileShellNewCloudWorkspace.t(locale).to_string(),
                         false,
                         44.0,
                     ));
@@ -168,14 +170,14 @@ pub(super) fn insert_sheet_a11y_nodes(
             if state.active_workspace_is_cloud() {
                 rows.push((
                     "mobile.sheet.ws.members_btn".to_string(),
-                    strings.collab.members_title.to_string(),
+                    Key::MobileCollabMembersTitle.t(locale).to_string(),
                     false,
                     44.0,
                 ));
             } else {
                 rows.push((
                     "mobile.sheet.ws.enable_cloud_btn".to_string(),
-                    strings.enable_cloud_start.to_string(),
+                    Key::MobileShellEnableCloudStart.t(locale).to_string(),
                     false,
                     44.0,
                 ));
@@ -183,7 +185,7 @@ pub(super) fn insert_sheet_a11y_nodes(
             if state.cloud.can_add_self_hosted() {
                 rows.push((
                     "mobile.sheet.ws.add_server_btn".to_string(),
-                    strings.add_self_hosted_server.to_string(),
+                    Key::MobileShellAddSelfHostedServer.t(locale).to_string(),
                     false,
                     44.0,
                 ));
@@ -191,9 +193,9 @@ pub(super) fn insert_sheet_a11y_nodes(
             rows.push((
                 "mobile.sheet.ws.sign_in_btn".to_string(),
                 if state.cloud.active_account_info().is_some() {
-                    strings.account_title
+                    Key::MobileShellAccountTitle.t(locale)
                 } else {
-                    strings.sign_in_label
+                    Key::MobileShellSignInLabel.t(locale)
                 }
                 .to_string(),
                 false,
@@ -217,9 +219,9 @@ pub(super) fn insert_sheet_a11y_nodes(
                 .map(|d| d.display_title(state.locale()))
                 .unwrap_or_else(|| doc_id.clone());
             let body = if trash {
-                strings.confirm_trash_body.replace("{title}", &doc_title)
+                affine_i18n::mobile_shell_confirm_trash_body(locale, &doc_title)
             } else {
-                strings.confirm_delete_body.to_string()
+                Key::MobileShellConfirmDeleteBody.t(locale).to_string()
             };
             let scoped = crate::encode_scoped_doc_target(&ws_id, &doc_id);
             dialog_value = Some(if trash {
@@ -243,12 +245,12 @@ pub(super) fn insert_sheet_a11y_nodes(
             ));
             confirm_rows = Some((
                 format!("app.sheet.{kind}_cancel.{scoped}"),
-                strings.cancel_label.to_string(),
+                Key::MobileShellCancelLabel.t(locale).to_string(),
                 format!("app.sheet.{kind}_confirm.{scoped}"),
                 if trash {
-                    strings.confirm_trash_action
+                    Key::MobileShellConfirmTrashAction.t(locale)
                 } else {
-                    strings.delete_permanently_label
+                    Key::MobileShellDeletePermanentlyLabel.t(locale)
                 }
                 .to_string(),
             ));
@@ -269,7 +271,7 @@ pub(super) fn insert_sheet_a11y_nodes(
                 .map(|(mode, label, id)| {
                     (
                         id.to_string(),
-                        label(strings).to_string(),
+                        label.t(locale).to_string(),
                         *mode == view_mode,
                         22.0,
                     )
@@ -278,7 +280,7 @@ pub(super) fn insert_sheet_a11y_nodes(
             col.extend(state.doc_actions(&doc_id).into_iter().map(|action| {
                 (
                     action.a11y_id().to_string(),
-                    action.label(strings).to_string(),
+                    action.label(locale).to_string(),
                     action == (DocAction::Favorite { favorited: true }),
                     48.0,
                 )
@@ -300,7 +302,7 @@ pub(super) fn insert_sheet_a11y_nodes(
             if state.export.busy() {
                 disabled_rows.extend(rows.iter().map(|(id, _, _, _)| id.clone()));
             }
-            if let Some(message) = state.export_status(strings) {
+            if let Some(message) = state.export_status(locale) {
                 intro_nodes.push((
                     "mobile.sheet.export.status".into(),
                     AccessibilityRole::Status,
@@ -336,13 +338,13 @@ pub(super) fn insert_sheet_a11y_nodes(
                 let title = doc.display_title(locale);
                 col.push((
                     format!("mobile.sheet.journal_conflict.doc.{}", doc.id),
-                    format!("{title}, {}", strings.journal_duplicated),
+                    format!("{title}, {}", Key::MobileShellJournalDuplicated.t(locale)),
                     doc.id == doc_id,
                     48.0,
                 ));
                 col.push((
                     format!("mobile.sheet.journal_conflict.edit.{}", doc.id),
-                    format!("{title}, {}", strings.doc_actions_title),
+                    format!("{title}, {}", Key::MobileShellDocActionsTitle.t(locale)),
                     false,
                     0.0,
                 ));
@@ -353,13 +355,13 @@ pub(super) fn insert_sheet_a11y_nodes(
             cols.push(vec![
                 (
                     "mobile.sheet.journal_conflict.remove_mark".to_string(),
-                    strings.journal_remove_mark.to_string(),
+                    Key::MobileShellJournalRemoveMark.t(locale).to_string(),
                     false,
                     48.0,
                 ),
                 (
                     "mobile.sheet.journal_conflict.trash".to_string(),
-                    strings.move_to_trash.to_string(),
+                    Key::MobileShellMoveToTrash.t(locale).to_string(),
                     false,
                     48.0,
                 ),
@@ -373,7 +375,7 @@ pub(super) fn insert_sheet_a11y_nodes(
                     .map(|flag| {
                         (
                             flag.a11y_id(),
-                            flag.name(strings).to_string(),
+                            flag.name(locale).to_string(),
                             state.settings.flag(*flag),
                             64.0,
                         )
@@ -394,7 +396,7 @@ pub(super) fn insert_sheet_a11y_nodes(
         | MobileSheet::EnableCloud => {
             disabled_rows = super::cloud_sheet::append_cloud_sheet_a11y_nodes(
                 state,
-                strings,
+                locale,
                 &mut intro_nodes,
                 &mut cols,
             );
@@ -405,7 +407,7 @@ pub(super) fn insert_sheet_a11y_nodes(
         | MobileSheet::History => {
             disabled_rows = super::collab_sheet::append_collab_sheet_a11y_nodes(
                 state,
-                strings,
+                locale,
                 &mut intro_nodes,
                 &mut cols,
             );
@@ -413,7 +415,7 @@ pub(super) fn insert_sheet_a11y_nodes(
         MobileSheet::Comments | MobileSheet::Notifications => {
             disabled_rows = super::discussion_sheet::append_discussion_sheet_a11y_nodes(
                 state,
-                strings,
+                locale,
                 &mut intro_nodes,
                 &mut cols,
             );
@@ -475,9 +477,9 @@ pub(super) fn insert_sheet_a11y_nodes(
                     state.active_sheet,
                     MobileSheet::ConfirmSignOut | MobileSheet::Export
                 ) {
-                    strings.cancel_label.to_string()
+                    Key::MobileShellCancelLabel.t(locale).to_string()
                 } else {
-                    strings.close_label.to_string()
+                    Key::MobileShellCloseLabel.t(locale).to_string()
                 },
                 value: None,
                 state: AccessibilityState::default(),
@@ -632,7 +634,7 @@ pub(super) fn insert_sheet_a11y_nodes(
     let sheet_name = if state.active_sheet == MobileSheet::Contributed {
         state.contrib_sheet_title.unwrap_or("")
     } else {
-        state.active_sheet.title(strings)
+        state.active_sheet.title(locale)
     };
     nodes.insert(
         sheet_id.clone(),

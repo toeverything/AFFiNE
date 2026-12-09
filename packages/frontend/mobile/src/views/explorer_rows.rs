@@ -5,10 +5,11 @@ use ui::{
     Context, Direction, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_kit::LogicalStyled;
 use ui_tokens::icons;
 
-use crate::{a11y::derive_explorer_doc_origin, home_model::HomeDocIcon, strings::MobileStrings};
+use crate::{a11y::derive_explorer_doc_origin, home_model::HomeDocIcon};
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe, row_dir,
@@ -18,7 +19,7 @@ use super::{
 pub(super) struct ExplorerEnv<'a> {
     pub palette: MobilePalette,
     pub dir: Direction,
-    pub strings: &'static MobileStrings,
+    pub locale: Locale,
     pub a11y_bounds: &'a A11yBoundsMap,
 }
 
@@ -230,7 +231,7 @@ mod tests {
     use ui_tokens::ThemeMode;
 
     use crate::{
-        MobileLocale, MobileTab, register_mobile_fonts, seed_showcase_state, state::DocMode,
+        Locale, MobileTab, register_mobile_fonts, seed_showcase_state, state::DocMode,
         views::MobileShellView,
     };
 
@@ -254,7 +255,7 @@ mod tests {
             ),
             (NavTarget::Trash, vec!["doc-arch"], true),
         ] {
-            let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-09");
+            let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-09");
             {
                 let ws = state.active_workspace_mut();
                 ws.doc_mut("doc-sync").unwrap().primary_mode = DocMode::Edgeless;

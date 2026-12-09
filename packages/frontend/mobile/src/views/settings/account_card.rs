@@ -2,6 +2,7 @@
 //! avatar + display name + plan badge + email card.
 
 use affine_client::AccountAccess;
+use affine_i18n::Key;
 use ui::{
     Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
     div, px, svg,
@@ -89,10 +90,18 @@ pub(super) fn render_account_card(
 
         let sub = match access {
             AccountAccess::ReauthRequired => {
-                format!("{} ({})", info.email, gctx.strings.reauth_required_short)
+                format!(
+                    "{} ({})",
+                    info.email,
+                    Key::MobileShellReauthRequiredShort.t(gctx.locale)
+                )
             }
             AccountAccess::VaultLocked => {
-                format!("{} ({})", info.email, gctx.strings.vault_locked_short)
+                format!(
+                    "{} ({})",
+                    info.email,
+                    Key::MobileShellVaultLockedShort.t(gctx.locale)
+                )
             }
             _ => info.email.clone(),
         };
@@ -132,12 +141,12 @@ pub(super) fn render_account_card(
             .font_weight(ui::FontWeight::SEMIBOLD)
             .text_color(palette.text_primary)
             .align_start_for(dir)
-            .child(gctx.auth_strings.sign_in_or_sign_up);
+            .child(Key::MobileAuthSignInOrSignUp.t(gctx.locale));
 
         (
             avatar.into_any_element(),
             title.into_any_element(),
-            gctx.auth_strings.sign_in_card_subtitle.to_string(),
+            Key::MobileAuthSignInCardSubtitle.t(gctx.locale).to_string(),
             palette.text_secondary,
         )
     };

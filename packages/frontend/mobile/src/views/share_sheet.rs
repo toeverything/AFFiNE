@@ -4,16 +4,15 @@
 //! Aligned with AFFiNE `0.27.5` `share-menu.tsx`: mobile hides the whole-document `Export` tab
 //! and focuses on cloud enablement, web publishing, and link copying.
 
+use affine_i18n::Key;
 use ui::{
     ClipboardItem, Context, Direction, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::icons;
 
-use crate::{
-    state::{CollabMessage, DocMode, MobileAppState},
-    strings::{MobileStrings, auth_settings::AuthSettingsStrings},
-};
+use crate::state::{CollabMessage, DocMode, MobileAppState};
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe,
@@ -35,22 +34,17 @@ pub(super) fn render_share_content(
     accepts_input: bool,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::AnyElement {
-    let locale = state.locale();
-    let auth_strings = AuthSettingsStrings::for_locale(locale);
-    let c = strings.collab;
-
     if !state.active_workspace().summary.is_cloud {
         return render_local_share_content(
             state,
             accepts_input,
             palette,
             dir,
-            strings,
-            auth_strings,
+            locale,
             a11y_bounds,
             cx,
         );
@@ -58,13 +52,13 @@ pub(super) fn render_share_content(
 
     let Some(panel) = &state.collab.share else {
         return column()
-            .child(note(c.reader_loading, palette, dir))
+            .child(note(Key::MobileCollabReaderLoading.t(locale), palette, dir))
             .into_any_element();
     };
     let mut body = column();
     let Some(share) = &panel.share else {
         if panel.message.is_none() {
-            body = body.child(note(c.reader_loading, palette, dir));
+            body = body.child(note(Key::MobileCollabReaderLoading.t(locale), palette, dir));
         }
         if let Some(message) = &panel.message {
             body = body.child(message_line(
@@ -89,9 +83,9 @@ pub(super) fn render_share_content(
         icons::LOCK
     };
     let trigger_label = if share.public {
-        c.access_read_only
+        Key::MobileCollabAccessReadOnly.t(locale)
     } else {
-        c.access_no_access
+        Key::MobileCollabAccessNoAccess.t(locale)
     };
     let chevron = if panel.access_menu_open {
         icons::ARROW_UP_SMALL
@@ -156,7 +150,7 @@ pub(super) fn render_share_content(
                 .font_weight(ui::FontWeight::MEDIUM)
                 .text_color(palette.text_primary)
                 .align_start_for(dir)
-                .child(c.anyone_with_link),
+                .child(Key::MobileCollabAnyoneWithLink.t(locale)),
         )
         .child(tappable(
             trigger_target,
@@ -166,7 +160,11 @@ pub(super) fn render_share_content(
             cx,
         ));
     body = body
-        .child(heading(c.general_access, palette, dir))
+        .child(heading(
+            Key::MobileCollabGeneralAccess.t(locale),
+            palette,
+            dir,
+        ))
         .child(card(palette).child(access_row));
     if panel.access_menu_open {
         let mut menu = card(palette);
@@ -174,16 +172,16 @@ pub(super) fn render_share_content(
             (
                 "mobile.sheet.share.access.no_access",
                 icons::LOCK,
-                c.access_no_access,
-                c.access_no_access_desc,
+                Key::MobileCollabAccessNoAccess.t(locale),
+                Key::MobileCollabAccessNoAccessDesc.t(locale),
                 !share.public,
                 share.can_unpublish,
             ),
             (
                 "mobile.sheet.share.access.read_only",
                 icons::VIEW,
-                c.access_read_only,
-                c.access_read_only_desc,
+                Key::MobileCollabAccessReadOnly.t(locale),
+                Key::MobileCollabAccessReadOnlyDesc.t(locale),
                 share.public,
                 share.can_publish,
             ),
@@ -260,13 +258,17 @@ pub(super) fn render_share_content(
         body = body.child(menu);
     }
     if !can_toggle {
-        body = body.child(note(c.publish_no_permission, palette, dir));
+        body = body.child(note(
+            Key::MobileCollabPublishNoPermission.t(locale),
+            palette,
+            dir,
+        ));
     }
     body = body
         .child(div().w_full().h(px(1.0)).bg(palette.border))
         .child(button(
             "mobile.sheet.share.copy_link".to_string(),
-            c.copy_link,
+            Key::MobileCollabCopyLink.t(locale),
             ButtonKind::Primary,
             busy,
             accepts_input,
@@ -292,8 +294,7 @@ fn render_local_share_content(
     accepts_input: bool,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
-    auth_strings: &'static AuthSettingsStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::AnyElement {
@@ -324,7 +325,7 @@ fn render_local_share_content(
                 .text_size(px(14.0))
                 .font_weight(ui::FontWeight::MEDIUM)
                 .text_color(ui::white())
-                .child(auth_strings.local_enable_cloud_title),
+                .child(Key::MobileAuthLocalEnableCloudTitle.t(locale)),
         );
     if accepts_input {
         let ws_for_enable = ws_id.clone();
@@ -378,14 +379,14 @@ fn render_local_share_content(
                                 .font_weight(ui::FontWeight::SEMIBOLD)
                                 .text_color(palette.text_primary)
                                 .align_start_for(dir)
-                                .child(auth_strings.local_enable_cloud_title),
+                                .child(Key::MobileAuthLocalEnableCloudTitle.t(locale)),
                         )
                         .child(
                             div()
                                 .text_size(px(12.0))
                                 .text_color(palette.text_secondary)
                                 .align_start_for(dir)
-                                .child(auth_strings.local_enable_cloud_desc),
+                                .child(Key::MobileAuthLocalEnableCloudDesc.t(locale)),
                         ),
                 ),
         )
@@ -416,12 +417,12 @@ fn render_local_share_content(
     for (mode, label, id) in [
         (
             DocMode::Page,
-            strings.mode_page,
+            Key::MobileShellModePage.t(locale),
             "mobile.sheet.share.local_mode.page",
         ),
         (
             DocMode::Edgeless,
-            strings.mode_edgeless,
+            Key::MobileShellModeEdgeless.t(locale),
             "mobile.sheet.share.local_mode.edgeless",
         ),
     ] {
@@ -501,7 +502,7 @@ fn render_local_share_content(
                 .text_size(px(14.0))
                 .font_weight(ui::FontWeight::MEDIUM)
                 .text_color(palette.text_primary)
-                .child(strings.collab.copy_link),
+                .child(Key::MobileCollabCopyLink.t(locale)),
         );
     if accepts_input {
         let ws_for_copy = ws_id.clone();
@@ -518,7 +519,11 @@ fn render_local_share_content(
     let copy_card = card(palette)
         .p(px(12.0))
         .gap(px(10.0))
-        .child(heading(auth_strings.local_link_mode_heading, palette, dir))
+        .child(heading(
+            Key::MobileAuthLocalLinkModeHeading.t(locale),
+            palette,
+            dir,
+        ))
         .child(mode_track)
         .child(copy_btn);
 
@@ -526,7 +531,7 @@ fn render_local_share_content(
     if state.collab.is_local_share_copied(&ws_id, &doc_id) {
         body = body.child(message_line(
             "mobile.sheet.share.local_copied",
-            &CollabMessage::info(auth_strings.local_link_copied),
+            &CollabMessage::info(Key::MobileAuthLocalLinkCopied.t(locale)),
             palette,
             dir,
             a11y_bounds,

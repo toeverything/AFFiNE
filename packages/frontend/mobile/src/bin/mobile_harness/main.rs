@@ -31,7 +31,7 @@ use std::{
 
 use affine_client::{DirectKind, Origin};
 use affine_mobile::{
-    BackOutcome, MobileAppState, MobileBackCoordinator, MobileLocale, MobileSheet, MobileShellView,
+    BackOutcome, Locale, MobileAppState, MobileBackCoordinator, MobileSheet, MobileShellView,
     MobileTab, register_mobile_fonts, seed_showcase_state,
 };
 use anyhow::{Context as _, Result, bail};
@@ -323,7 +323,7 @@ fn run_fps_replay() -> Result<()> {
     let mut mid_flight_counts: Vec<usize> = Vec::new();
 
     for fps in FPS_RATES {
-        let state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         let session = start_session(390, 844, 1.0, state)?;
         session.frame()?;
 
@@ -406,7 +406,7 @@ fn run_fps_replay() -> Result<()> {
     let mut ref_mid_rgba: Option<Vec<u8>> = None;
     let mut ref_end_rgba: Option<Vec<u8>> = None;
     for fps in [100_u32, 50, 25] {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         state.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
         let session = start_session(390, 844, 1.0, state)?;
         session.frame()?;

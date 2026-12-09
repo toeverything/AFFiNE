@@ -1,11 +1,12 @@
 //! Settings groups and preferences.
 
+use affine_i18n::Key;
 use serde::{Deserialize, Serialize};
 use ui_tokens::ThemeMode;
 
 use super::MobileSheet;
 
-use crate::strings::{MobileLocale, MobileStrings, auth_settings::AuthSettingsStrings};
+use ui_i18n::Locale;
 
 pub use playground::EditorFontStyle;
 
@@ -150,13 +151,13 @@ impl SettingsOthersLink {
         }
     }
 
-    pub const fn label(self, auth: &AuthSettingsStrings) -> &'static str {
+    pub fn label(self, locale: Locale) -> &'static str {
         match self {
-            Self::Discord => auth.others_discord,
-            Self::GitHub => auth.others_github,
-            Self::Website => auth.others_website,
-            Self::Privacy => auth.others_privacy,
-            Self::Terms => auth.others_terms,
+            Self::Discord => Key::MobileAuthOthersDiscord.t(locale),
+            Self::GitHub => Key::MobileAuthOthersGithub.t(locale),
+            Self::Website => Key::MobileAuthOthersWebsite.t(locale),
+            Self::Privacy => Key::MobileAuthOthersPrivacy.t(locale),
+            Self::Terms => Key::MobileAuthOthersTerms.t(locale),
         }
     }
 
@@ -186,15 +187,15 @@ impl ExperimentalFlag {
         format!("mobile.sheet.experimental.{}", self.key())
     }
 
-    pub const fn name(self, strings: &MobileStrings) -> &'static str {
+    pub fn name(self, locale: Locale) -> &'static str {
         match self {
-            Self::MobileEdgelessEditing => strings.edgeless_editing_name,
+            Self::MobileEdgelessEditing => Key::MobileShellEdgelessEditingName.t(locale),
         }
     }
 
-    pub const fn description(self, strings: &MobileStrings) -> &'static str {
+    pub fn description(self, locale: Locale) -> &'static str {
         match self {
-            Self::MobileEdgelessEditing => strings.edgeless_editing_description,
+            Self::MobileEdgelessEditing => Key::MobileShellEdgelessEditingDescription.t(locale),
         }
     }
 }
@@ -205,7 +206,7 @@ pub struct SettingsState {
     pub account_email: String,
     pub account_plan: String,
     pub theme_preference: ThemePreference,
-    pub locale: MobileLocale,
+    pub locale: Locale,
     pub editor_font_style: EditorFontStyle,
     pub editor_font_scale_pct: u16,
     pub enable_mobile_edgeless_editing: bool,
@@ -235,7 +236,7 @@ impl Default for SettingsState {
             account_email: String::new(),
             account_plan: "Free".to_string(),
             theme_preference: ThemePreference::Light,
-            locale: MobileLocale::En,
+            locale: Locale::En,
             editor_font_style: EditorFontStyle::Sans,
             editor_font_scale_pct: 100,
             enable_mobile_edgeless_editing: false,

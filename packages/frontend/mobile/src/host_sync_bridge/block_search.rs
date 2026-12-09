@@ -627,7 +627,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        MobileLocale, MobileShellView,
+        Locale, MobileShellView,
         host_sync_bridge::{HostSyncBridge, LocalWorkspace, StoreRuntime},
         register_mobile_fonts, seed_showcase_state,
     };
@@ -904,7 +904,7 @@ mod tests {
         }
         assert!(cloud_sidecar.exists());
 
-        let mut app_state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+        let mut app_state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-08");
         mount.bind_discard(&dir, &mut app_state.block_search);
         let scope = AccountScope {
             origin: CanonicalOrigin::parse("https://app.affine.pro").unwrap(),
@@ -965,7 +965,7 @@ mod tests {
             "quasar drop order",
         );
 
-        let state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+        let state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-08");
         let platform = HeadlessPlatform::new(390, 844, 1.0);
         let window_slot = Rc::new(RefCell::new(None));
         let slot = window_slot.clone();

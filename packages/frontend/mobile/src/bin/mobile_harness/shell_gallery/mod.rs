@@ -15,7 +15,7 @@ mod shots;
 
 use std::path::PathBuf;
 
-use affine_mobile::{MobileLocale, seed_showcase_state};
+use affine_mobile::{Locale, seed_showcase_state};
 use anyhow::{Context as _, Result};
 use ui_tokens::ThemeMode::Light;
 
@@ -209,7 +209,7 @@ fn run_gallery_specs(
             width,
             height,
             2.0,
-            seed_showcase_state(MobileLocale::En, Light, chunk.date),
+            seed_showcase_state(Locale::En, Light, chunk.date),
         )?;
         let mut results = Vec::new();
         for (idx, spec) in chunk.specs.iter().enumerate() {
@@ -256,9 +256,8 @@ pub(super) fn run_gallery(args: GalleryArgs) -> Result<()> {
 fn gallery_shots() -> Vec<ShotSpec> {
     use affine_client::{DirectKind, Origin};
     use affine_mobile::{
-        MobileAppState, MobileDocRecord,
-        MobileLocale::{Ar, En, ZhHans},
-        MobileSheet, MobileTab,
+        Locale::{Ar, En, ZhHans},
+        MobileAppState, MobileDocRecord, MobileSheet, MobileTab,
         state::DocMode,
     };
     use ui_tokens::ThemeMode::Dark;

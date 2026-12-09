@@ -2,10 +2,14 @@
 
 use std::collections::BTreeMap;
 
-use crate::state::{MobileAppState, MobileDocBlock, MobileSheet};
+use crate::{
+    locale_format::WEEKDAY_SHORT,
+    state::{MobileAppState, MobileDocBlock, MobileSheet},
+};
 use affine_client::{
     AccessibilityBounds, AccessibilityNode, AccessibilityRole, AccessibilityState,
 };
+use affine_i18n::Key;
 
 use super::SafeAreaMetrics;
 
@@ -22,7 +26,6 @@ pub(super) fn insert_page_a11y_nodes(
     main_children: &mut Vec<String>,
 ) {
     let locale = state.locale();
-    let strings = locale.strings();
     let safe_top = safe.top;
     let in_trash = state.doc_by_id(doc_id).is_some_and(|doc| doc.trashed);
     let header = !chrome_hidden;
@@ -34,7 +37,7 @@ pub(super) fn insert_page_a11y_nodes(
             AccessibilityNode {
                 id: id.clone(),
                 role: AccessibilityRole::Button,
-                name: strings.show_page_chrome.to_string(),
+                name: Key::MobileShellShowPageChrome.t(locale).to_string(),
                 value: None,
                 state: AccessibilityState::default(),
                 focused: false,
@@ -70,9 +73,9 @@ pub(super) fn insert_page_a11y_nodes(
                 id: toggle_id.clone(),
                 role: AccessibilityRole::Button,
                 name: if readonly {
-                    strings.readonly_toggle_read_only
+                    Key::MobileShellReadonlyToggleReadOnly.t(locale)
                 } else {
-                    strings.readonly_toggle_editing
+                    Key::MobileShellReadonlyToggleEditing.t(locale)
                 }
                 .to_string(),
                 value: None,
@@ -100,7 +103,7 @@ pub(super) fn insert_page_a11y_nodes(
             AccessibilityNode {
                 id: share_id.clone(),
                 role: AccessibilityRole::Button,
-                name: strings.collab.share_title.to_string(),
+                name: Key::MobileCollabShareTitle.t(locale).to_string(),
                 value: None,
                 state: AccessibilityState {
                     expanded: Some(state.active_sheet == MobileSheet::Share),
@@ -149,7 +152,7 @@ pub(super) fn insert_page_a11y_nodes(
             AccessibilityNode {
                 id: more_id.clone(),
                 role: AccessibilityRole::Button,
-                name: strings.doc_actions_title.to_string(),
+                name: Key::MobileShellDocActionsTitle.t(locale).to_string(),
                 value: None,
                 state: AccessibilityState {
                     expanded: Some(state.active_sheet == MobileSheet::DocActions),
@@ -226,7 +229,7 @@ pub(super) fn insert_page_a11y_nodes(
             AccessibilityNode {
                 id: nf_id.clone(),
                 role: AccessibilityRole::Button,
-                name: strings.back_label.to_string(),
+                name: Key::MobileShellBackLabel.t(locale).to_string(),
                 value: None,
                 state: AccessibilityState::default(),
                 focused: false,
@@ -251,7 +254,7 @@ pub(super) fn insert_page_a11y_nodes(
             AccessibilityNode {
                 id: id.clone(),
                 role: AccessibilityRole::Region,
-                name: strings.readonly_toggle_read_only.to_string(),
+                name: Key::MobileShellReadonlyToggleReadOnly.t(locale).to_string(),
                 value: None,
                 state: AccessibilityState::default(),
                 focused: false,
@@ -274,7 +277,7 @@ pub(super) fn insert_page_a11y_nodes(
             AccessibilityNode {
                 id: restore_id.clone(),
                 role: AccessibilityRole::Button,
-                name: strings.restore_doc_label.to_string(),
+                name: Key::MobileShellRestoreDocLabel.t(locale).to_string(),
                 value: None,
                 state: AccessibilityState::default(),
                 focused: false,
@@ -295,7 +298,7 @@ pub(super) fn insert_page_a11y_nodes(
             AccessibilityNode {
                 id: delete_id.clone(),
                 role: AccessibilityRole::Button,
-                name: strings.delete_permanently_label.to_string(),
+                name: Key::MobileShellDeletePermanentlyLabel.t(locale).to_string(),
                 value: None,
                 state: AccessibilityState::default(),
                 focused: false,
@@ -340,7 +343,7 @@ pub(super) fn insert_page_a11y_nodes(
                 id: body_id.clone(),
                 role: AccessibilityRole::Document,
                 name: if doc.body_preview.trim().is_empty() {
-                    strings.page_body_placeholder.to_string()
+                    Key::MobileShellPageBodyPlaceholder.t(locale).to_string()
                 } else {
                     doc.body_preview
                 },
@@ -373,7 +376,10 @@ pub(super) fn insert_page_a11y_nodes(
                 } => (
                     AccessibilityRole::Image,
                     if caption.trim().is_empty() {
-                        format!("{} {width}×{height}", strings.media_image_label)
+                        format!(
+                            "{} {width}×{height}",
+                            Key::MobileShellMediaImageLabel.t(locale)
+                        )
                     } else {
                         caption.clone()
                     },
@@ -501,7 +507,7 @@ fn insert_journal_strip_nodes(
     ) else {
         return Vec::new();
     };
-    let strings = state.locale().strings();
+    let locale = state.locale();
     let expanded = state.page_session.journal_month_expanded;
     let top = safe_top + 52.0;
     let inline_x = |start: f32, width: f32| {
@@ -514,9 +520,9 @@ fn insert_journal_strip_nodes(
     let mut buttons = vec![(
         "mobile.page.journal_strip.prev_btn".to_string(),
         if expanded {
-            strings.prev_month
+            Key::MobileShellPrevMonth.t(locale)
         } else {
-            strings.prev_week_label
+            Key::MobileShellPrevWeekLabel.t(locale)
         }
         .to_string(),
         false,
@@ -524,7 +530,7 @@ fn insert_journal_strip_nodes(
     )];
     buttons.push((
         "mobile.page.journal_strip.calendar_btn".to_string(),
-        strings.journal_calendar.to_string(),
+        Key::MobileShellJournalCalendar.t(locale).to_string(),
         false,
         (
             inline_x(48.0, (content_w - 96.0).max(44.0)),
@@ -535,7 +541,7 @@ fn insert_journal_strip_nodes(
     if state.journal_strip_shows_today(doc_id) {
         buttons.push((
             "mobile.page.journal_strip.today_btn".to_string(),
-            strings.today_btn_label.to_string(),
+            Key::MobileShellTodayBtnLabel.t(locale).to_string(),
             false,
             (inline_x(content_w - 112.0, 60.0), top, 60.0),
         ));
@@ -543,9 +549,9 @@ fn insert_journal_strip_nodes(
     buttons.push((
         "mobile.page.journal_strip.next_btn".to_string(),
         if expanded {
-            strings.next_month
+            Key::MobileShellNextMonth.t(locale)
         } else {
-            strings.next_week_label
+            Key::MobileShellNextWeekLabel.t(locale)
         }
         .to_string(),
         false,
@@ -576,7 +582,7 @@ fn insert_journal_strip_nodes(
             AccessibilityNode {
                 id: id.clone(),
                 role: AccessibilityRole::Region,
-                name: strings.journal_calendar.to_string(),
+                name: Key::MobileShellJournalCalendar.t(locale).to_string(),
                 value: (scroll_limit > 0.0).then(|| format!("{scroll_y:.0}/{scroll_limit:.0}")),
                 state: AccessibilityState::default(),
                 focused: false,
@@ -602,7 +608,7 @@ fn insert_journal_strip_nodes(
             }
             buttons.push((
                 format!("mobile.page.journal_strip.day.{date}"),
-                format!("{} {day}, {date}", strings.weekday_short[idx]),
+                format!("{} {day}, {date}", WEEKDAY_SHORT[idx].t(locale)),
                 date == selected,
                 (
                     inline_x(4.0 + idx as f32 * (cell_w + 0.5), cell_w),

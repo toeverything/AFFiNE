@@ -2,6 +2,8 @@
 //! error formatting for [`CloudShellState`].
 
 use super::*;
+use affine_i18n::Key;
+use ui_i18n::Locale;
 
 /// Single-line editable text field value + UTF-16 selection/IME state.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -223,7 +225,7 @@ impl CloudShellState {
     }
 
     /// Live validation error for the self-hosted URL input, without touching the registry.
-    pub fn validate_server_url_error(&self, locale: MobileLocale) -> Option<String> {
+    pub fn validate_server_url_error(&self, locale: Locale) -> Option<String> {
         let raw = self.server_url_field.text.trim();
         if raw.is_empty() {
             return None;
@@ -277,19 +279,24 @@ pub(super) fn short_host_label(url: &str) -> String {
         .to_string()
 }
 
-pub(crate) fn format_client_error(err: &ClientError, locale: MobileLocale) -> String {
-    let s = locale.strings();
+pub(crate) fn format_client_error(err: &ClientError, locale: Locale) -> String {
     match err {
-        ClientError::SelfHostedForbiddenOnWeb => s.self_hosted_web_forbidden.to_string(),
-        ClientError::CleartextServerForbidden(_) => s.server_https_required.to_string(),
+        ClientError::SelfHostedForbiddenOnWeb => {
+            Key::MobileShellSelfHostedWebForbidden.t(locale).to_string()
+        }
+        ClientError::CleartextServerForbidden(_) => {
+            Key::MobileShellServerHttpsRequired.t(locale).to_string()
+        }
         ClientError::DuplicateServerId(_) | ClientError::DuplicateServerUrl(_) => {
-            s.server_duplicate_error.to_string()
+            Key::MobileShellServerDuplicateError.t(locale).to_string()
         }
         ClientError::InvalidServerUrl(_) | ClientError::ServerCredentialsForbidden(_) => {
-            s.server_invalid_url_error.to_string()
+            Key::MobileShellServerInvalidUrlError.t(locale).to_string()
         }
         ClientError::Remote(RemoteError::UnsupportedServerVersion) => {
-            s.server_unsupported_version_error.to_string()
+            Key::MobileShellServerUnsupportedVersionError
+                .t(locale)
+                .to_string()
         }
         _ => err.to_string(),
     }
@@ -298,36 +305,25 @@ pub(crate) fn format_client_error(err: &ClientError, locale: MobileLocale) -> St
 pub(crate) fn format_revoke_auth_error(
     err: &AuthError,
     now_ms: i64,
-    locale: MobileLocale,
+    locale: Locale,
     all_devices: bool,
 ) -> String {
     if all_devices && matches!(err, AuthError::Remote(RemoteError::SessionExpired)) {
-        return match locale {
-            MobileLocale::En | MobileLocale::RtlFallback => {
-                "Your session has expired. Other devices may still be signed in. Please sign in again and retry."
-                    .to_string()
-            }
-            MobileLocale::ZhHans => {
-                "会话已失效，其他设备可能仍在登录，请重新登录后再试。".to_string()
-            }
-            MobileLocale::Ar => {
-                "انتهت صلاحية الجلسة. قد تبقى الأجهزة الأخرى مسجّلة للدخول. يرجى تسجيل الدخول مرة أخرى والمحاولة."
-                    .to_string()
-            }
-        };
+        return Key::MobileAuthRevokeAllSessionExpired.t(locale).to_string();
     }
     format_auth_error(err, now_ms, locale)
 }
 
-pub(crate) fn format_auth_error(err: &AuthError, now_ms: i64, locale: MobileLocale) -> String {
-    let s = locale.strings();
+pub(crate) fn format_auth_error(err: &AuthError, now_ms: i64, locale: Locale) -> String {
     match err {
         AuthError::CooldownActive { retry_at_ms } => {
             let secs = ((*retry_at_ms - now_ms).max(1000) + 999) / 1000;
-            s.resend_wait_label(secs as u64)
+            affine_i18n::mobile_auth_resend_wait(locale, &secs)
         }
         AuthError::Remote(RemoteError::UnsupportedServerVersion) => {
-            s.server_unsupported_version_error.to_string()
+            Key::MobileShellServerUnsupportedVersionError
+                .t(locale)
+                .to_string()
         }
         _ => err.to_string(),
     }

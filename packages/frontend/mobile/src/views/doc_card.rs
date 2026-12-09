@@ -250,13 +250,13 @@ mod tests {
     use ui_tokens::ThemeMode;
 
     use super::*;
-    use crate::{MobileLocale, MobileTab, register_mobile_fonts, seed_showcase_state};
+    use crate::{Locale, MobileTab, register_mobile_fonts, seed_showcase_state};
 
     #[test]
     fn search_and_explorer_doc_cards_use_workspace_tag_names_and_colors() {
         for (mode, locale, width) in [
-            (ThemeMode::Light, MobileLocale::En, 390),
-            (ThemeMode::Dark, MobileLocale::Ar, 320),
+            (ThemeMode::Light, Locale::En, 390),
+            (ThemeMode::Dark, Locale::Ar, 320),
         ] {
             for (tab, row_id) in [
                 (MobileTab::Search, "mobile.search.hit.doc-sync".to_string()),

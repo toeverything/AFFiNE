@@ -2,7 +2,7 @@
 
 use affine_client::{HostKind, WorkspaceSession};
 use affine_mobile::{
-    MobileLocale, MobileRoute, MobileShellView, MobileWorkspaceBridge, register_mobile_fonts,
+    Locale, MobileRoute, MobileShellView, MobileWorkspaceBridge, register_mobile_fonts,
     seed_showcase_state,
 };
 use ui::{
@@ -38,7 +38,7 @@ async fn mobile_shell_rename_existing_doc_persists_across_page_switch_and_sqlite
         .await
         .expect("load session");
     let mut bridge = MobileWorkspaceBridge::new(session);
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     let (doc_a, pending_a) = bridge
         .create_and_open_document(&mut state, "Doc A", Some("rename-doc-a"), 6_010)
         .unwrap();
@@ -171,7 +171,7 @@ async fn mobile_shell_rename_existing_doc_persists_across_page_switch_and_sqlite
         .await
         .unwrap();
     let mut bridge2 = MobileWorkspaceBridge::new(session2);
-    let mut state2 = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut state2 = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     bridge2
         .open_document(&mut state2, &doc_a_id, 6_550)
         .unwrap();
@@ -251,7 +251,7 @@ fn mobile_shell_500_doc_incremental_sync_and_showcase_eviction() {
         }
     }
 
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     let showcase_ids: Vec<String> = state
         .active_workspace()
         .docs()
@@ -347,7 +347,7 @@ async fn mobile_shell_soft_trash_then_permanent_delete_purges_root_doc_across_re
         )
         .await
         .expect("load session");
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     state.workspace_store[0].scope.workspace_id = ws_id.to_string();
     let mut bridge = MobileWorkspaceBridge::new(session);
     bridge.sync_into_state(&mut state, 1_700_000_000_000);
@@ -454,7 +454,7 @@ async fn mobile_shell_favorite_and_folder_subtree_persist_across_sqlite_reopen()
         .await
         .expect("load session");
     let mut bridge = MobileWorkspaceBridge::new(session);
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     bridge.sync_into_state(&mut state, 1_010);
 
     let doc_summary = bridge
@@ -513,7 +513,7 @@ async fn mobile_shell_favorite_and_folder_subtree_persist_across_sqlite_reopen()
         .await
         .expect("reload session");
     let mut bridge2 = MobileWorkspaceBridge::new(reloaded_session);
-    let mut state2 = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut state2 = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     bridge2.sync_into_state(&mut state2, 2_010);
 
     assert!(
@@ -577,7 +577,7 @@ fn remote_doc_properties_project_without_a_root_change() {
     )
     .unwrap();
     let mut bridge = MobileWorkspaceBridge::new(session);
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     let (doc, _) = bridge
         .create_and_open_document(&mut state, "Page", None, 200)
         .unwrap();
@@ -626,7 +626,7 @@ fn remote_favorite_table_updates_refresh_mobile_projection() {
     )
     .unwrap();
     let mut bridge = MobileWorkspaceBridge::new(session);
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     let (doc, _) = bridge
         .create_and_open_document(&mut state, "Page", None, 200)
         .unwrap();
@@ -710,7 +710,7 @@ async fn explorer_collection_and_tag_favorites_persist_in_userdata_table_across_
         .expect("create tag");
 
     let launch_with_bridge = |bridge: MobileWorkspaceBridge| {
-        let state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-09");
+        let state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-09");
         let platform = HeadlessPlatform::new(390, 844, 1.0);
         let handle: std::rc::Rc<std::cell::RefCell<Option<WindowHandle<MobileShellView>>>> =
             Default::default();
@@ -805,7 +805,7 @@ async fn explorer_collection_and_tag_favorites_persist_in_userdata_table_across_
                     .expect("detach");
                 let state = std::mem::replace(
                     &mut v.state,
-                    seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-09"),
+                    seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-09"),
                 );
                 (bridge, state)
             })
@@ -887,7 +887,7 @@ async fn explorer_collection_and_tag_favorites_persist_in_userdata_table_across_
                     .expect("detach2");
                 let state = std::mem::replace(
                     &mut v.state,
-                    seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-09"),
+                    seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-09"),
                 );
                 (bridge, state)
             })

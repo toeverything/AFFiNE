@@ -12,6 +12,7 @@ use affine_client::{
     BlobUploadState, FolderForestCache, LinkGraph, NavHistory, Scope, WorkspaceSyncStatus,
     domain::{CollectionRule, PropertyKind},
 };
+use affine_i18n::Key;
 use affine_store::{
     directory::DocMode,
     workspace_db::{FavoriteKind, FavoriteRecord, FavoriteRef, FolderRow},
@@ -19,7 +20,7 @@ use affine_store::{
 use blocksuite_playground_doc::refs::DocRefEdge;
 
 use super::derived::DerivedCache;
-use crate::strings::MobileLocale;
+use ui_i18n::Locale;
 
 static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
 
@@ -174,7 +175,7 @@ pub struct WorkspaceData {
 
 impl WorkspaceData {
     /// Empty local/cloud workspace container ready for navigation and document population.
-    pub fn empty(scope: Scope, summary: WorkspaceSummary, locale: MobileLocale) -> Self {
+    pub fn empty(scope: Scope, summary: WorkspaceSummary, locale: Locale) -> Self {
         let mut history = NavHistory::new();
         history.push(
             scope.clone(),
@@ -490,9 +491,9 @@ pub struct MobileDocRecord {
 
 impl MobileDocRecord {
     /// Localized display title, falling back to the locale's untitled placeholder when empty.
-    pub fn display_title(&self, locale: MobileLocale) -> String {
+    pub fn display_title(&self, locale: Locale) -> String {
         if self.title.trim().is_empty() {
-            locale.strings().untitled_doc.to_string()
+            Key::MobileShellUntitledDoc.t(locale).to_string()
         } else {
             self.title.clone()
         }

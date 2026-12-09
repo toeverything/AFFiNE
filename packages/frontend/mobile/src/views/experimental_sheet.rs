@@ -5,12 +5,10 @@ use ui::{
     Context, Direction, Hsla, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, px,
 };
+use ui_i18n::Locale;
 use ui_kit::LogicalStyled;
 
-use crate::{
-    state::{ExperimentalFlag, MobileAppState},
-    strings::MobileStrings,
-};
+use crate::state::{ExperimentalFlag, MobileAppState};
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe, row_dir,
@@ -47,7 +45,7 @@ pub(super) fn render_experimental_content(
     accepts_input: bool,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::AnyElement {
@@ -86,14 +84,14 @@ pub(super) fn render_experimental_content(
                             .text_size(px(15.0))
                             .text_color(palette.text_primary)
                             .align_start_for(dir)
-                            .child(flag.name(strings)),
+                            .child(flag.name(locale)),
                     )
                     .child(
                         div()
                             .text_size(px(12.0))
                             .text_color(palette.text_secondary)
                             .align_start_for(dir)
-                            .child(flag.description(strings)),
+                            .child(flag.description(locale)),
                     ),
             )
             .child(switch(state.settings.flag(flag), palette, dir));

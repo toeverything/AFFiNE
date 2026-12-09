@@ -11,15 +11,16 @@ use affine_client::{
         NotificationInboxSession, comment_plain_text,
     },
 };
+use affine_i18n::Key;
 use affine_store::AccountScope;
 use playground::CommentSelection;
 use serde_json::Value;
+use ui_i18n::Locale;
 
 use super::{
     CollabMessage, DocMode, MobileAppState, MobileRoute, MobileSheet, TextFieldState,
     workspace_account_scope,
 };
-use crate::strings::MobileStrings;
 
 /// Comment threads that one request lists.
 pub const COMMENT_PAGE_SIZE: u32 = 20;
@@ -187,11 +188,11 @@ pub enum NotificationEmptyStatus {
 }
 
 impl NotificationEmptyStatus {
-    pub const fn label(self, strings: &MobileStrings) -> &'static str {
+    pub fn label(self, locale: Locale) -> &'static str {
         match self {
-            Self::Unavailable => strings.discussion.notifications_unavailable,
-            Self::Loading => strings.collab.reader_loading,
-            Self::Empty => strings.discussion.notifications_empty,
+            Self::Unavailable => Key::MobileDiscussionNotificationsUnavailable.t(locale),
+            Self::Loading => Key::MobileCollabReaderLoading.t(locale),
+            Self::Empty => Key::MobileDiscussionNotificationsEmpty.t(locale),
         }
     }
 }

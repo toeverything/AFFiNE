@@ -2,17 +2,17 @@
 //! shown type, the hidden ones behind `N more properties`, and a checkbox that a writer can tap.
 
 use affine_client::domain::PropertyKind;
+use affine_i18n::Key;
 use ui::prelude::FluentBuilder;
 use ui::{
     Context, Direction, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, px,
     svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::{IconDef, icons};
 
-use crate::{
-    state::{MobileAppState, MobileDocProperty},
-    strings::MobileStrings,
-};
+use crate::locale_format;
+use crate::state::{MobileAppState, MobileDocProperty};
 
 use super::{
     A11yBoundsMap, MobilePalette, MobileShellView,
@@ -44,23 +44,23 @@ pub(crate) fn property_icon(kind: PropertyKind) -> IconDef {
 }
 
 /// Name of `property`, or the name of its type when it has none.
-pub(crate) fn property_name(property: &MobileDocProperty, strings: &MobileStrings) -> String {
+pub(crate) fn property_name(property: &MobileDocProperty, locale: Locale) -> String {
     if !property.name.trim().is_empty() {
         return property.name.clone();
     }
     match property.kind {
-        PropertyKind::Number => strings.property_number,
-        PropertyKind::Checkbox => strings.property_checkbox,
-        PropertyKind::Date => strings.property_date,
-        PropertyKind::Text | PropertyKind::Other => strings.property_text,
+        PropertyKind::Number => Key::MobileShellPropertyNumber.t(locale),
+        PropertyKind::Checkbox => Key::MobileShellPropertyCheckbox.t(locale),
+        PropertyKind::Date => Key::MobileShellPropertyDate.t(locale),
+        PropertyKind::Text | PropertyKind::Other => Key::MobileShellPropertyText.t(locale),
     }
     .to_string()
 }
 
 /// Shown value of a property that is no checkbox.
-pub(crate) fn property_value(value: &str, strings: &MobileStrings) -> String {
+pub(crate) fn property_value(value: &str, locale: Locale) -> String {
     if value.is_empty() {
-        strings.property_empty.to_string()
+        Key::MobileShellPropertyEmpty.t(locale).to_string()
     } else {
         value.to_string()
     }
@@ -79,7 +79,7 @@ pub(super) fn render_doc_properties(
     top: &mut f32,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> [ui::AnyElement; 2] {
@@ -144,13 +144,13 @@ pub(super) fn render_doc_properties(
         let shown_value = if checkbox {
             String::new()
         } else {
-            property_value(value, strings)
+            property_value(value, locale)
         };
         let mut row = info_row(
             id,
             (
                 property_icon(property.kind),
-                &property_name(property, strings),
+                &property_name(property, locale),
                 shown_value,
             ),
             false,
@@ -198,7 +198,7 @@ pub(super) fn render_doc_properties(
         *top += ROW_H;
     }
     if hidden > 0 {
-        let label = strings.property_toggle_label(state.locale(), hidden, shown);
+        let label = locale_format::property_toggle_label(state.locale(), hidden, shown);
         let mut row = info_row(
             DOC_INFO_PROPERTIES_TOGGLE.to_string(),
             (
@@ -239,13 +239,13 @@ pub(super) fn render_doc_properties(
                 .px(px(14.0))
                 .text_size(px(13.0))
                 .text_color(palette.text_secondary)
-                .child(strings.empty_list_label),
+                .child(Key::MobileShellEmptyListLabel.t(locale)),
         );
         *top += ROW_H;
     }
     *top += BORDER;
     [
-        heading(strings.workspace_properties, palette, dir).into_any_element(),
+        heading(Key::MobileShellWorkspaceProperties.t(locale), palette, dir).into_any_element(),
         group.into_any_element(),
     ]
 }

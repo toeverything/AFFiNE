@@ -6,7 +6,7 @@ use std::{cell::RefCell, rc::Rc};
 use ui::{AnyView, App, Context, WeakEntity};
 
 use super::{DocScope, LiveEditorState};
-use crate::{MobileSheet, MobileShellView, strings::MobileLocale};
+use crate::{Locale, MobileSheet, MobileShellView};
 
 /// A contributed bottom sheet registered with the mobile shell.
 #[derive(Clone)]
@@ -15,7 +15,7 @@ pub struct ContributedSheet {
     pub id: &'static str,
     pub title: &'static str,
     /// Optional localized title. `None` shows `title` in every language.
-    pub title_in: Option<fn(MobileLocale) -> &'static str>,
+    pub title_in: Option<fn(Locale) -> &'static str>,
     /// Whether the sheet hosts text input (keeps shell text focus routing active while open).
     pub takes_text: bool,
     /// Optional visibility predicate for the current scope. `None` shows it for every scope.
@@ -25,7 +25,7 @@ pub struct ContributedSheet {
 }
 
 impl ContributedSheet {
-    pub fn title(&self, locale: MobileLocale) -> &'static str {
+    pub fn title(&self, locale: Locale) -> &'static str {
         self.title_in.map_or(self.title, |f| f(locale))
     }
 
@@ -40,14 +40,14 @@ impl ContributedSheet {
 pub(crate) struct ActiveContributedSheet {
     pub(crate) id: &'static str,
     pub(crate) title: &'static str,
-    pub(crate) title_in: Option<fn(MobileLocale) -> &'static str>,
+    pub(crate) title_in: Option<fn(Locale) -> &'static str>,
     pub(crate) takes_text: bool,
     pub(crate) view: AnyView,
     pub(crate) on_sub_overlay_cancel: Option<Rc<dyn Fn(&mut App)>>,
 }
 
 impl ActiveContributedSheet {
-    pub(crate) fn title(&self, locale: MobileLocale) -> &'static str {
+    pub(crate) fn title(&self, locale: Locale) -> &'static str {
         self.title_in.map_or(self.title, |f| f(locale))
     }
 }

@@ -6,7 +6,10 @@ use affine_client::{
     AccessibilityBounds, AccessibilityNode, AccessibilityRole, AccessibilityState,
 };
 
+use affine_i18n::Key;
+
 use crate::{
+    locale_format,
     state::{MobileAppState, MobileSheet},
     views::{DAY_CELL_H, DAY_TARGET_H, JOURNALS_WEEK_STRIP, day_target_inset, week_days_for_date},
 };
@@ -21,7 +24,7 @@ pub(super) fn insert_journals_a11y_nodes(
     nodes: &mut BTreeMap<String, AccessibilityNode>,
     main_children: &mut Vec<String>,
 ) {
-    let strings = state.locale().strings();
+    let locale = state.locale();
     let node = |id: &str, role, name: String, selected: bool, bounds| AccessibilityNode {
         id: id.to_string(),
         role,
@@ -44,7 +47,7 @@ pub(super) fn insert_journals_a11y_nodes(
             node(
                 today_id,
                 AccessibilityRole::Button,
-                strings.today_btn_label.to_string(),
+                Key::MobileShellTodayBtnLabel.t(locale).to_string(),
                 false,
                 AccessibilityBounds {
                     x: if is_rtl {
@@ -70,7 +73,7 @@ pub(super) fn insert_journals_a11y_nodes(
         node(
             strip_id,
             AccessibilityRole::Region,
-            strings.journal_month_title(state.locale(), &state.selected_journal_date),
+            locale_format::journal_month_title(state.locale(), &state.selected_journal_date),
             false,
             AccessibilityBounds {
                 x: content_left,
@@ -117,9 +120,9 @@ pub(super) fn insert_journals_a11y_nodes(
             id: cta_id.clone(),
             role: AccessibilityRole::Button,
             name: if has_entry {
-                strings.open_journal.to_string()
+                Key::MobileShellOpenJournal.t(locale).to_string()
             } else {
-                strings.create_journal.to_string()
+                Key::MobileShellCreateJournal.t(locale).to_string()
             },
             value: None,
             state: AccessibilityState::default(),
@@ -142,7 +145,7 @@ pub(super) fn insert_journals_a11y_nodes(
             AccessibilityNode {
                 id: conflicts_id.clone(),
                 role: AccessibilityRole::Button,
-                name: strings.journal_conflicts.to_string(),
+                name: Key::MobileShellJournalConflicts.t(locale).to_string(),
                 value: None,
                 state: AccessibilityState {
                     expanded: Some(state.active_sheet == MobileSheet::JournalConflicts),
@@ -259,7 +262,7 @@ pub(super) fn scroll_search(
         && !search_has_exact_title_hit(&hits, trimmed)
         && !state.active_workspace_read_only();
     let block_rows_len = state
-        .search_block_rows(state.locale().strings().untitled_doc)
+        .search_block_rows(Key::MobileShellUntitledDoc.t(state.locale()))
         .len();
     let (matched_collections, matched_tags) =
         crate::views::search_nav_matches(state.active_workspace(), trimmed);
@@ -304,15 +307,13 @@ pub(super) fn insert_search_a11y_nodes(
     main_children: &mut Vec<String>,
 ) {
     let locale = state.locale();
-    let strings = locale.strings();
-    let auth_strings = crate::strings::auth_settings::AuthSettingsStrings::for_locale(locale);
     let input_id = "mobile.search.input".to_string();
     nodes.insert(
         input_id.clone(),
         AccessibilityNode {
             id: input_id.clone(),
             role: AccessibilityRole::TextField,
-            name: strings.search_placeholder.to_string(),
+            name: Key::MobileShellSearchPlaceholder.t(locale).to_string(),
             value: Some(state.search_query.clone()),
             state: AccessibilityState::default(),
             focused: false,
@@ -334,7 +335,7 @@ pub(super) fn insert_search_a11y_nodes(
             AccessibilityNode {
                 id: clear_id.clone(),
                 role: AccessibilityRole::Button,
-                name: strings.close_label.to_string(),
+                name: Key::MobileShellCloseLabel.t(locale).to_string(),
                 value: None,
                 state: AccessibilityState::default(),
                 focused: false,
@@ -360,7 +361,7 @@ pub(super) fn insert_search_a11y_nodes(
         AccessibilityNode {
             id: cancel_id.clone(),
             role: AccessibilityRole::Button,
-            name: strings.cancel_label.to_string(),
+            name: Key::MobileShellCancelLabel.t(locale).to_string(),
             value: None,
             state: AccessibilityState::default(),
             focused: false,
@@ -384,7 +385,7 @@ pub(super) fn insert_search_a11y_nodes(
     let show_create_doc = !trimmed.is_empty()
         && !search_has_exact_title_hit(&hits, trimmed)
         && !state.active_workspace_read_only();
-    let block_rows = state.search_block_rows(strings.untitled_doc);
+    let block_rows = state.search_block_rows(Key::MobileShellUntitledDoc.t(locale));
     let (matched_collections, matched_tags) =
         crate::views::search_nav_matches(state.active_workspace(), trimmed);
 
@@ -493,7 +494,7 @@ pub(super) fn insert_search_a11y_nodes(
     if show_create_doc {
         push_row(
             "mobile.search.create_doc_btn".to_string(),
-            auth_strings.create_doc_query_label(trimmed),
+            locale_format::create_doc_query_label(locale, trimmed),
             base_y + local_y,
             44.0,
         );
@@ -509,15 +510,15 @@ mod tests {
     use ui_tokens::ThemeMode;
 
     use crate::{
-        MobileA11yAction, MobileCollection, MobileDocBlock, MobileDocRecord, MobileLocale,
-        MobileRoute, SafeAreaMetrics, build_accessibility_tree, perform_a11y_action_with_viewport,
+        Locale, MobileA11yAction, MobileCollection, MobileDocBlock, MobileDocRecord, MobileRoute,
+        SafeAreaMetrics, build_accessibility_tree, perform_a11y_action_with_viewport,
         seed_showcase_state, state::DocMode, validate_accessibility_tree,
     };
 
     use super::{search_avail_height, search_content_height, search_doc_hit_row_height};
 
     fn seed_heavy_search_state(doc_count: usize, block_count: usize) -> crate::MobileAppState {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         let ws = state.active_workspace_mut();
         ws.collections = (0..30)
             .map(|i| MobileCollection {
@@ -582,7 +583,8 @@ mod tests {
         let hits = state.search_route_hits();
         assert_eq!(hits.len(), 20);
         let avail_h = search_avail_height(844.0);
-        let block_rows = state.search_block_rows(state.locale().strings().untitled_doc);
+        let block_rows =
+            state.search_block_rows(affine_i18n::Key::MobileShellUntitledDoc.t(state.locale()));
         let (cols, tags) = crate::views::search_nav_matches(state.active_workspace(), "Hit");
         let content_h =
             search_content_height(&hits, block_rows.len(), cols.len(), tags.len(), true);
@@ -722,8 +724,8 @@ pub(super) fn insert_home_a11y_nodes(
 
     let model = home_model(state);
     let geometry = HomeGeometry::new((height - HEADER_H).max(0.0), state.home_scroll_y, &model);
-    let rtl = state.locale().direction().is_rtl();
-    let strings = state.locale().strings();
+    let rtl = state.locale().is_rtl();
+    let locale = state.locale();
     let mut add = |id: &str, name: &str, role, expanded, selected, x, y, w, h| {
         let x = if rtl { width - x - w } else { x };
         nodes.insert(
@@ -779,7 +781,7 @@ pub(super) fn insert_home_a11y_nodes(
     );
     add(
         "mobile.home.settings_btn",
-        strings.settings_title,
+        Key::MobileShellSettingsTitle.t(locale),
         AccessibilityRole::Button,
         None,
         false,
@@ -803,14 +805,13 @@ pub(super) fn insert_home_a11y_nodes(
         );
     }
     {
-        let d = strings.discussion;
         let name = match inbox.available().then(|| inbox.badge()).flatten() {
             Some(count) => format!(
                 "{}, {}",
-                d.notifications_title,
-                d.unread.replace("{count}", &count)
+                Key::MobileDiscussionNotificationsTitle.t(locale),
+                affine_i18n::mobile_discussion_unread(locale, &count)
             ),
-            None => d.notifications_title.to_owned(),
+            None => Key::MobileDiscussionNotificationsTitle.t(locale).to_owned(),
         };
         add(
             "mobile.home.notifications_btn",
@@ -830,7 +831,7 @@ pub(super) fn insert_home_a11y_nodes(
     if visible_search_bottom > visible_search_top {
         add(
             "mobile.home.quick_search",
-            crate::state::home_copy(state.locale()).quick_search,
+            Key::MobileHomeQuickSearch.t(state.locale()),
             AccessibilityRole::Button,
             None,
             false,
@@ -904,9 +905,9 @@ pub(super) fn insert_home_a11y_nodes(
             let clipped_h = (star_y + 32.0).min(height) - clipped_y;
             if clipped_w > 0.0 && clipped_h > 0.0 {
                 let name = if doc.is_favorite {
-                    strings.remove_from_favorites
+                    Key::MobileShellRemoveFromFavorites.t(locale)
                 } else {
-                    strings.add_to_favorites
+                    Key::MobileShellAddToFavorites.t(locale)
                 };
                 add(
                     &format!("mobile.home.star.{}", doc.id),

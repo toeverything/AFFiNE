@@ -1,18 +1,19 @@
 //! `Today's activity` of a journal: the documents created and updated on its date, as the
 //! `0.27.5` `JournalTodayActivityMenuItem` lists them.
 
+use affine_i18n::Key;
 use ui::prelude::FluentBuilder;
 use ui::{
     Context, Direction, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
     Styled, div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_kit::LogicalStyled;
 
 use crate::{
     a11y::a11y_bounds_probe_clipped,
     home_model::HomeDocIcon,
     state::{MobileAppState, MobileDocRecord, MobileTab},
-    strings::MobileStrings,
 };
 
 use super::{A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, row_dir};
@@ -51,7 +52,7 @@ pub(super) fn render_journal_activity_content(
     accepts_input: bool,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::AnyElement {
@@ -61,14 +62,19 @@ pub(super) fn render_journal_activity_content(
     let Some(activity) = state.listed_journal_activity() else {
         return div().into_any_element();
     };
-    let locale = state.locale();
     let mut content = div().w_full().flex().flex_col().gap(px(GAP));
     let mut top = 0.0;
     for (updated, ids) in [(false, &activity.created), (true, &activity.updated)] {
         let (title, empty) = if updated {
-            (strings.journal_updated_today, strings.journal_updated_empty)
+            (
+                Key::MobileShellJournalUpdatedToday.t(locale),
+                Key::MobileShellJournalUpdatedEmpty.t(locale),
+            )
         } else {
-            (strings.journal_created_today, strings.journal_created_empty)
+            (
+                Key::MobileShellJournalCreatedToday.t(locale),
+                Key::MobileShellJournalCreatedEmpty.t(locale),
+            )
         };
         content = content.child(
             div()
@@ -199,7 +205,7 @@ mod tests {
 
     use super::journal_activity_row_id;
     use crate::{
-        MobileLocale,
+        Locale,
         home_model::HomeDocIcon,
         register_mobile_fonts,
         showcase::seed_showcase_state,
@@ -209,7 +215,7 @@ mod tests {
 
     #[test]
     fn journal_activity_sheet_renders_distinct_past_today_and_future_journal_icons() {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         let today = state.today_date.clone();
         let ws = state.active_workspace_mut();
         let mut docs = ws.docs().to_vec();

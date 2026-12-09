@@ -21,7 +21,7 @@ use ui_tokens::{ThemeMode, icons};
 
 use super::*;
 use crate::{
-    BackOutcome, MobileBackCoordinator, MobileLocale, MobileRoute, MobileSheet, MobileShellView,
+    BackOutcome, Locale, MobileBackCoordinator, MobileRoute, MobileSheet, MobileShellView,
     ThemePreference, seed_showcase_state,
 };
 
@@ -34,7 +34,7 @@ pub(super) struct MobileTestHost {
 
 impl MobileTestHost {
     pub(super) fn open(configure: Option<ShellConfigure>, insets: Option<WindowInsets>) -> Self {
-        let state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-09");
+        let state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-09");
         let platform = HeadlessPlatform::new(390, 844, 2.0);
         let handle: Rc<RefCell<Option<WindowHandle<MobileShellView>>>> = Rc::default();
         let handle_out = handle.clone();
@@ -108,7 +108,7 @@ impl MobileTestHost {
 struct ReactiveSheetView {
     theme: ShellTheme,
     locale: ShellLocale,
-    observed: Rc<RefCell<Vec<(ThemeMode, MobileLocale)>>>,
+    observed: Rc<RefCell<Vec<(ThemeMode, Locale)>>>,
 }
 
 impl Render for ReactiveSheetView {
@@ -220,7 +220,7 @@ fn contributed_bottom_sheet_back_stack_and_reactive_theme_locale() {
     assert_eq!(builds.get(), 1);
     assert_eq!(
         observed.borrow().last().copied(),
-        Some((ThemeMode::Light, MobileLocale::En))
+        Some((ThemeMode::Light, Locale::En))
     );
     let sheet_a11y = host.update(|shell, _, _| shell.published_a11y_tree().clone());
     assert_eq!(sheet_a11y.nodes["app.sheet.dialog"].name, "Panel");
@@ -233,14 +233,14 @@ fn contributed_bottom_sheet_back_stack_and_reactive_theme_locale() {
     // Theme and locale changes re-render the existing view without rebuilding it.
     host.update(|shell, _, cx| {
         shell.state.settings.theme_preference = ThemePreference::Dark;
-        shell.state.settings.locale = MobileLocale::ZhHans;
+        shell.state.settings.locale = Locale::ZhHans;
         cx.notify();
     });
     host.pump();
     assert_eq!(builds.get(), 1);
     assert_eq!(
         observed.borrow().last().copied(),
-        Some((ThemeMode::Dark, MobileLocale::ZhHans))
+        Some((ThemeMode::Dark, Locale::ZhHans))
     );
 
     // Back stack: sub-picker -> Sheet -> Page editor.

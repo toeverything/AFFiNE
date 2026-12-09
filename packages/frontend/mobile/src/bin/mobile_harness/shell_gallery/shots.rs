@@ -7,9 +7,9 @@ use affine_client::{
     search::{BlockSearchHit, SnippetPart},
 };
 use affine_mobile::{
-    ExperimentalFlag, MobileAppState, MobileDocBlock,
-    MobileLocale::{self, Ar, En},
-    MobileSheet, MobileTab, SettingsGroupId,
+    ExperimentalFlag,
+    Locale::{self, Ar, En},
+    MobileAppState, MobileDocBlock, MobileSheet, MobileTab, SettingsGroupId,
 };
 use ui_tokens::ThemeMode::{self, Dark, Light};
 
@@ -27,7 +27,7 @@ pub(super) const TABLET: (u32, u32) = (1024, 768);
 pub(super) struct ShotSpec {
     pub(super) filename: Cow<'static, str>,
     pub(super) size: (u32, u32),
-    pub(super) locale: MobileLocale,
+    pub(super) locale: Locale,
     pub(super) theme: ThemeMode,
     pub(super) font_scale: f32,
     pub(super) setup: fn(&mut MobileAppState),
@@ -36,7 +36,7 @@ pub(super) struct ShotSpec {
 pub(super) fn shot_spec(
     filename: impl Into<Cow<'static, str>>,
     size: (u32, u32),
-    locale: MobileLocale,
+    locale: Locale,
     theme: ThemeMode,
     font_scale: f32,
     setup: fn(&mut MobileAppState),

@@ -7,12 +7,13 @@ use affine_client::{
     FolderForestState, NavTarget,
     domain::{CollectionRule, CompiledCollection, DocFacts},
 };
+use affine_i18n::Key;
 use ui::SharedString;
 use ui_kit::{VirtualList, VirtualWindow};
 
 use crate::{
+    Locale,
     state::{MobileAppState, MobileCollection, WorkspaceData, cached},
-    strings::MobileLocale,
 };
 
 /// Height of the app tab bar below the Explorer scroll viewport.
@@ -83,7 +84,7 @@ pub(crate) struct CardPlacement {
 pub(crate) struct ExplorerKey {
     target: NavTarget,
     workspace_id: String,
-    locale: MobileLocale,
+    locale: Locale,
     docs_rev: u64,
     navigation_rev: u64,
     folders_resolved: bool,
@@ -160,7 +161,7 @@ pub(crate) fn explorer_model(state: &mut MobileAppState) -> Arc<ExplorerModel> {
 fn doc_row(
     ws: &WorkspaceData,
     doc: &crate::state::MobileDocRecord,
-    locale: MobileLocale,
+    locale: Locale,
     is_card: bool,
 ) -> ExplorerRow {
     let ws_id = ws.scope.workspace_id.as_str();
@@ -244,7 +245,6 @@ fn build_model(
     forest: &FolderForestState,
 ) -> ExplorerModel {
     let locale = state.locale();
-    let strings = locale.strings();
     let ws = state.active_workspace();
     let docs = ws.docs();
     let drilldown = |title: String, parent: NavTarget, back: &str, rows| ExplorerModel {
@@ -279,7 +279,7 @@ fn build_model(
                 return drilldown(
                     folder_id.clone(),
                     NavTarget::AllDocs,
-                    strings.tab_explorer,
+                    Key::MobileShellTabExplorer.t(locale),
                     Vec::new(),
                 );
             };
@@ -289,7 +289,7 @@ fn build_model(
                 .map_or_else(|| folder_id.clone(), |s| s.name.clone());
             let (parent, back) = match chain {
                 [.., parent, _] => (NavTarget::Folder(parent.folder_id.clone()), &*parent.name),
-                _ => (NavTarget::AllDocs, strings.tab_explorer),
+                _ => (NavTarget::AllDocs, Key::MobileShellTabExplorer.t(locale)),
             };
             let mut rows: Vec<ExplorerRow> = forest
                 .child_folders(Some(folder_id))
@@ -328,9 +328,9 @@ fn build_model(
                 })
                 .collect();
             drilldown(
-                strings.collections.to_string(),
+                Key::MobileShellCollections.t(locale).to_string(),
                 NavTarget::AllDocs,
-                strings.tab_explorer,
+                Key::MobileShellTabExplorer.t(locale),
                 rows,
             )
         }
@@ -343,9 +343,12 @@ fn build_model(
                     .collect()
             });
             drilldown(
-                col.map_or_else(|| strings.collections.to_string(), |c| c.name.clone()),
+                col.map_or_else(
+                    || Key::MobileShellCollections.t(locale).to_string(),
+                    |c| c.name.clone(),
+                ),
                 NavTarget::Collection(String::new()),
-                strings.collections,
+                Key::MobileShellCollections.t(locale),
                 rows,
             )
         }
@@ -376,9 +379,9 @@ fn build_model(
                 })
                 .collect();
             drilldown(
-                strings.tags.to_string(),
+                Key::MobileShellTags.t(locale).to_string(),
                 NavTarget::AllDocs,
-                strings.tab_explorer,
+                Key::MobileShellTabExplorer.t(locale),
                 rows,
             )
         }
@@ -389,12 +392,17 @@ fn build_model(
                 .find(|(id, _)| id == tag_id)
                 .map_or_else(|| tag_id.clone(), |(_, name)| name.clone());
             let rows = doc_rows(&|d| !d.trashed && d.tags.contains(tag_id));
-            drilldown(title, NavTarget::Tag(String::new()), strings.tags, rows)
+            drilldown(
+                title,
+                NavTarget::Tag(String::new()),
+                Key::MobileShellTags.t(locale),
+                rows,
+            )
         }
         NavTarget::Trash => drilldown(
-            strings.trash.to_string(),
+            Key::MobileShellTrash.t(locale).to_string(),
             NavTarget::AllDocs,
-            strings.tab_explorer,
+            Key::MobileShellTabExplorer.t(locale),
             doc_rows(&|d| d.trashed),
         ),
         _ => {
@@ -675,8 +683,7 @@ mod collection_tests {
 
     #[test]
     fn collection_counts_and_rows_apply_saved_rules_and_explicit_members() {
-        let mut state =
-            crate::seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = crate::seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         state.active_workspace_mut().set_collection_rules(
             "col-core",
             vec![CollectionRule::TitleContains("offline".into())],

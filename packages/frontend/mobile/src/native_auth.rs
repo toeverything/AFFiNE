@@ -358,7 +358,7 @@ impl MobileShellView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{MobileLocale, seed_showcase_state};
+    use crate::{Locale, seed_showcase_state};
     use ui::{Application, HeadlessPlatform, WindowOptions, prelude::*};
     use ui_tokens::ThemeMode;
 
@@ -380,7 +380,7 @@ mod tests {
                 .open_window(WindowOptions::default(), |_, cx| {
                     cx.new(|cx| {
                         MobileShellView::new(
-                            seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01"),
+                            seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01"),
                             cx,
                         )
                     })
@@ -455,7 +455,7 @@ mod tests {
     #[test]
     fn finish_probe_clears_busy_when_origin_changes_without_request() {
         let origin_a = CanonicalOrigin::parse("https://a.example.com").unwrap();
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-07");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-07");
         state
             .cloud
             .registry

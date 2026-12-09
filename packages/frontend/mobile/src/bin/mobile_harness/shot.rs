@@ -4,7 +4,7 @@ use std::path::Path;
 
 use affine_client::{DirectKind, Origin};
 use affine_mobile::{
-    MobileAppState, MobileLocale, MobileSheet, MobileTab, seed_showcase_state, state::DocMode,
+    Locale, MobileAppState, MobileSheet, MobileTab, seed_showcase_state, state::DocMode,
 };
 use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
@@ -70,23 +70,15 @@ fn parse_theme(theme: Option<&str>) -> Result<ThemeMode> {
     }
 }
 
-fn parse_locale(locale: Option<&str>, rtl: bool) -> Result<MobileLocale> {
-    match locale {
-        None => Ok(if rtl {
-            MobileLocale::RtlFallback
-        } else {
-            MobileLocale::En
-        }),
-        Some(raw) => match raw.to_ascii_lowercase().as_str() {
-            "en" => Ok(if rtl {
-                MobileLocale::RtlFallback
-            } else {
-                MobileLocale::En
-            }),
-            "zh-hans" | "zh" => Ok(MobileLocale::ZhHans),
-            "ar" => Ok(MobileLocale::Ar),
-            "fa" | "ur" | "rtl" => Ok(MobileLocale::RtlFallback),
-            other => bail!("unknown locale `{other}`; expected `en`, `zh-Hans`, `ar`, or `fa`"),
+fn parse_locale(locale: Option<&str>, rtl: bool) -> Result<Locale> {
+    match locale.unwrap_or("en") {
+        "rtl" => Ok(Locale::Fa),
+        raw => match Locale::parse_exact(raw) {
+            Some(Locale::En) if rtl => Ok(Locale::Fa),
+            Some(locale) => Ok(locale),
+            None => bail!(
+                "unknown locale `{raw}`; expected a language tag such as `en`, `zh-Hans`, `ar`, or `fa`"
+            ),
         },
     }
 }
@@ -176,11 +168,7 @@ fn apply_route(state: &mut MobileAppState, route: &str, doc_id: Option<&str>) ->
 }
 
 #[cfg(feature = "block-search")]
-fn load_sqlite_readonly(
-    path: &Path,
-    locale: MobileLocale,
-    theme: ThemeMode,
-) -> Result<MobileAppState> {
+fn load_sqlite_readonly(path: &Path, locale: Locale, theme: ThemeMode) -> Result<MobileAppState> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -221,22 +209,14 @@ fn load_sqlite_readonly(
 }
 
 #[cfg(not(feature = "block-search"))]
-fn load_sqlite_readonly(
-    path: &Path,
-    _locale: MobileLocale,
-    _theme: ThemeMode,
-) -> Result<MobileAppState> {
+fn load_sqlite_readonly(path: &Path, _locale: Locale, _theme: ThemeMode) -> Result<MobileAppState> {
     bail!(
         "loading sqlite fixture `{}` requires `--features harness,block-search`",
         path.display()
     );
 }
 
-fn load_fixture(
-    fixture: Option<&str>,
-    locale: MobileLocale,
-    theme: ThemeMode,
-) -> Result<MobileAppState> {
+fn load_fixture(fixture: Option<&str>, locale: Locale, theme: ThemeMode) -> Result<MobileAppState> {
     match fixture.unwrap_or("showcase") {
         "showcase" => Ok(seed_showcase_state(locale, theme, DEFAULT_SHOWCASE_DATE)),
         other if other.starts_with("sqlite:") => {
@@ -286,8 +266,7 @@ mod tests {
 
     #[test]
     fn routes_and_sheets_validate_and_reject_unknown_values() {
-        let mut state =
-            seed_showcase_state(MobileLocale::En, ThemeMode::Light, DEFAULT_SHOWCASE_DATE);
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, DEFAULT_SHOWCASE_DATE);
         for route in [
             "home",
             "explorer",
@@ -305,6 +284,6 @@ mod tests {
         assert!(apply_route(&mut state, "sheet:nonexistent", None).is_err());
         assert!(parse_theme(Some("sepia")).is_err());
         assert!(parse_locale(Some("xx"), false).is_err());
-        assert!(load_fixture(Some("memory:bad"), MobileLocale::En, ThemeMode::Light).is_err());
+        assert!(load_fixture(Some("memory:bad"), Locale::En, ThemeMode::Light).is_err());
     }
 }

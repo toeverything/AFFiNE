@@ -22,6 +22,7 @@ use affine_client::{
         WorkspaceMembersPort,
     },
 };
+use affine_i18n::Key;
 use ui::{AsyncApp, ClipboardItem, Context, WeakEntity};
 
 use crate::{
@@ -293,11 +294,11 @@ impl MobileShellView {
     }
 
     pub(crate) fn collab_error_message(&self, error: &CollabError) -> CollabMessage {
-        let strings = self.state.locale().strings();
+        let locale = self.state.locale();
         CollabMessage::error(match error {
-            CollabError::NotConnected => strings.collab.not_connected.to_string(),
-            CollabError::LocalCopy => strings.collab.request_failed.to_string(),
-            CollabError::Remote(error) => collab_error_text(error, strings),
+            CollabError::NotConnected => Key::MobileCollabNotConnected.t(locale).to_string(),
+            CollabError::LocalCopy => Key::MobileCollabRequestFailed.t(locale).to_string(),
+            CollabError::Remote(error) => collab_error_text(error, locale),
         })
     }
 
@@ -401,7 +402,7 @@ impl MobileShellView {
 
     /// Copy the link of the document of `Share`, appending `?mode=edgeless` in Edgeless view.
     pub(crate) fn copy_public_link_action(&mut self, cx: &mut Context<Self>) {
-        let strings = self.state.locale().strings();
+        let locale = self.state.locale();
         let Some((doc_id, base_url)) = self
             .state
             .collab
@@ -416,7 +417,7 @@ impl MobileShellView {
             crate::state::DocMode::Page => base_url,
         };
         if let Some(panel) = &mut self.state.collab.share {
-            panel.message = Some(CollabMessage::info(strings.collab.link_copied));
+            panel.message = Some(CollabMessage::info(Key::MobileCollabLinkCopied.t(locale)));
         }
         self.copy_to_clipboard(url, cx);
     }
@@ -574,9 +575,7 @@ mod tests {
     use ui_tokens::ThemeMode;
 
     use super::{comments::CommentAction, notifications::InboxAction, *};
-    use crate::{
-        MobileDocRecord, MobileLocale, WorkspaceSummary, seed_showcase_state, state::DocMode,
-    };
+    use crate::{Locale, MobileDocRecord, WorkspaceSummary, seed_showcase_state, state::DocMode};
 
     const DOC: &str = "doc-plan";
     const OTHER_DOC: &str = "doc-notes";
@@ -777,7 +776,7 @@ mod tests {
 
     /// The showcase with Alice signed in and her cloud workspace with two documents.
     fn cloud_state() -> crate::MobileAppState {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-08");
         let scope = scope();
         state.register_signed_in_account(scope.clone(), "alice@example.com", "Cloud", 0.0);
         state.close_sheet(0.0);
@@ -789,7 +788,7 @@ mod tests {
                 doc_count: 2,
                 is_cloud: true,
             },
-            MobileLocale::En,
+            Locale::En,
         );
         ws.sync_status = WorkspaceSyncStatus::Synced;
         ws.docs_mut().extend([doc(DOC), doc(OTHER_DOC)]);

@@ -140,13 +140,13 @@ mod tests {
 
     use super::SearchFilterCache;
     use crate::{
-        MobileCollection, MobileDocRecord, MobileLocale, seed_showcase_state,
+        Locale, MobileCollection, MobileDocRecord, seed_showcase_state,
         state::{DocMode, NavigationTargets},
     };
 
     #[test]
     fn search_filter_cache_invalidates_on_query_docs_collections_and_tags() {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         let mut cache = SearchFilterCache::default();
 
         state.search_query = "alpha".into();
@@ -241,7 +241,7 @@ mod tests {
 
     #[test]
     fn empty_query_lists_the_first_three_collections_and_the_three_newest_tags() {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         let ws = state.active_workspace_mut();
         ws.collections = (0..5)
             .map(|i| MobileCollection {
@@ -279,7 +279,7 @@ mod tests {
 
     #[test]
     fn search_nav_matches_matches_unicode_and_ascii_equivalently() {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         let ws = state.active_workspace_mut();
         ws.collections = vec![
             MobileCollection {

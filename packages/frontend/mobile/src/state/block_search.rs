@@ -359,7 +359,7 @@ mod tests {
     use ui_tokens::ThemeMode;
 
     use super::*;
-    use crate::{MobileLocale, showcase::seed_showcase_state};
+    use crate::{Locale, showcase::seed_showcase_state};
 
     #[test]
     fn snippet_text_joins_parts_into_one_line_with_utf16_spans() {
@@ -387,7 +387,7 @@ mod tests {
 
     #[test]
     fn queries_go_once_per_change_and_rows_skip_trashed_documents() {
-        let mut s = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut s = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         let ws = s.active_workspace().scope.workspace_id.clone();
         let blocks = &mut s.block_search;
         // Without a source no query goes out.
@@ -429,7 +429,7 @@ mod tests {
 
     #[test]
     fn search_block_rows_reuses_cached_slice_on_steady_revisions_and_rebuilds_on_change() {
-        let mut s = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut s = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         let ws = s.active_workspace().scope.workspace_id.clone();
         let hit = |text: &str| BlockSearchHit {
             doc_id: "doc-arch".into(),

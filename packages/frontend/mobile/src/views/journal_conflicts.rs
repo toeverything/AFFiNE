@@ -3,14 +3,16 @@
 //! its operations), and the `Remove journal mark` / `Move to trash` operations of one journal.
 //! `Move to trash` asks for confirmation first (`ConfirmTrashDoc`).
 
+use affine_i18n::Key;
 use ui::{
     Context, Direction, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
     Styled, div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_kit::LogicalStyled;
 use ui_tokens::icons;
 
-use crate::{state::MobileAppState, strings::MobileStrings};
+use crate::state::MobileAppState;
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe, row_dir,
@@ -22,11 +24,10 @@ pub(super) fn render_journal_conflicts_content(
     accepts_input: bool,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::AnyElement {
-    let locale = state.locale();
     let mut list = div()
         .w_full()
         .rounded(px(22.0))
@@ -49,7 +50,7 @@ pub(super) fn render_journal_conflicts_content(
             .text_size(px(12.0))
             .line_height(px(20.0))
             .text_color(palette.danger)
-            .child(strings.journal_duplicated);
+            .child(Key::MobileShellJournalDuplicated.t(locale));
         let mut edit = div()
             .id(edit_id.clone())
             .snapshot(edit_id.clone(), Some("mobile.sheet.panel"))
@@ -137,7 +138,7 @@ pub(super) fn render_journal_conflict_ops_content(
     accepts_input: bool,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::AnyElement {
@@ -159,13 +160,13 @@ pub(super) fn render_journal_conflict_ops_content(
         (
             "mobile.sheet.journal_conflict.remove_mark",
             icons::TODAY,
-            strings.journal_remove_mark,
+            Key::MobileShellJournalRemoveMark.t(locale),
             false,
         ),
         (
             "mobile.sheet.journal_conflict.trash",
             icons::DELETE,
-            strings.move_to_trash,
+            Key::MobileShellMoveToTrash.t(locale),
             true,
         ),
     ] {

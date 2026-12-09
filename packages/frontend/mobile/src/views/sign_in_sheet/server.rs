@@ -1,17 +1,16 @@
 //! Server selector card, signed-in email banner, and inline error banner for `SignInSheet`.
 
 use affine_client::DEFAULT_CLOUD_SERVER_ID;
+use affine_i18n::Key;
 use ui::{
     Context, Direction, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div,
     px, svg,
 };
+use ui_i18n::Locale;
 use ui_kit::LogicalStyled;
 use ui_tokens::icons;
 
-use crate::{
-    state::{MobileAppState, SignInField},
-    strings::MobileStrings,
-};
+use crate::state::{MobileAppState, SignInField};
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe, row_dir,
@@ -22,7 +21,7 @@ pub(super) fn render_server_selector(
     accepts_input: bool,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::Div {
@@ -42,7 +41,7 @@ pub(super) fn render_server_selector(
         let server_id = entry.id.clone();
         let row_id = format!("mobile.sheet.sign_in.server.{}", entry.id);
         let label = if entry.id == DEFAULT_CLOUD_SERVER_ID || !entry.is_self_hosted {
-            strings.official_cloud_name.to_string()
+            Key::MobileShellOfficialCloudName.t(locale).to_string()
         } else {
             entry
                 .base_url
@@ -157,7 +156,7 @@ pub(super) fn render_server_selector(
                     .text_size(px(13.0))
                     .text_color(palette.accent)
                     .align_start_for(dir)
-                    .child(strings.add_self_hosted_server),
+                    .child(Key::MobileShellAddSelfHostedServer.t(locale)),
             );
         if accepts_input {
             add_row = add_row.on_click(cx.listener(|this, _, window, cx| {
@@ -200,7 +199,7 @@ pub(super) fn email_banner(
     accepts_input: bool,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::Div {
@@ -224,7 +223,7 @@ pub(super) fn email_banner(
             "mobile.sheet.sign_in.change_email_btn",
             a11y_bounds.clone(),
         ))
-        .child(strings.use_another_email);
+        .child(Key::MobileShellUseAnotherEmail.t(locale));
     if accepts_input {
         change_btn = change_btn.on_click(cx.listener(|this, _, _, cx| {
             this.cancel_native_auth();

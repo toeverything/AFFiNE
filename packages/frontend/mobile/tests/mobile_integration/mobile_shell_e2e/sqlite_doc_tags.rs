@@ -3,7 +3,7 @@
 
 use affine_client::{HostKind, SqliteWorkspaceStore, WorkspaceSession};
 use affine_mobile::{
-    MobileA11yAction, MobileLocale, MobileSheet, MobileShellView, MobileWorkspaceBridge,
+    Locale, MobileA11yAction, MobileSheet, MobileShellView, MobileWorkspaceBridge,
     register_mobile_fonts, seed_showcase_state,
 };
 use affine_store::workspace_db::{NavigationEdit, WorkspaceTag};
@@ -55,7 +55,7 @@ async fn view_info_lists_root_tags_and_writes_only_defined_tag_ids_across_reopen
         .await
         .expect("open sqlite store");
     let mut bridge = MobileWorkspaceBridge::new(load(&store, 9811, 1_000).await);
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     bridge.sync_into_state(&mut state, 1_010);
     let doc_id = bridge
         .create_and_open_document_in_folder(&mut state, "Proof", None, None, 1_020)
@@ -89,7 +89,7 @@ async fn view_info_lists_root_tags_and_writes_only_defined_tag_ids_across_reopen
         .await
         .expect("reopen sqlite store");
     let bridge = MobileWorkspaceBridge::new(load(&store, 9812, 2_000).await);
-    let state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+    let state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     let platform = HeadlessPlatform::new(390, 844, 1.0);
     let handle: std::rc::Rc<std::cell::RefCell<Option<WindowHandle<MobileShellView>>>> =
         Default::default();
@@ -190,7 +190,7 @@ async fn view_info_lists_root_tags_and_writes_only_defined_tag_ids_across_reopen
                     .expect("detach bridge");
                 let state = std::mem::replace(
                     &mut v.state,
-                    seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28"),
+                    seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28"),
                 );
                 (bridge, state)
             })

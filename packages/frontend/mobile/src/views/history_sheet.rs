@@ -2,17 +2,16 @@
 //! block changes against the live page (text lines and properties), and the restore.
 
 use affine_client::{HistoryBlockChange, HistoryBlockSummary, HistoryLineChange};
+use affine_i18n::Key;
 use blocksuite_playground_doc::{
     read::{BlockContent, BlockNode, PageSnapshot},
     schema::ParagraphType,
 };
 use ui::{Context, Direction, IntoElement, ParentElement, Styled, div, px};
+use ui_i18n::Locale;
 use ui_kit::LogicalStyled;
 
-use crate::{
-    state::{HistoryPanel, HistoryTab, MobileAppState, RestoreStep},
-    strings::MobileStrings,
-};
+use crate::state::{HistoryPanel, HistoryTab, MobileAppState, RestoreStep};
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView,
@@ -32,19 +31,18 @@ pub(super) fn render_history_content(
     accepts_input: bool,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::AnyElement {
-    let c = strings.collab;
     let Some(panel) = &state.collab.history else {
         return column().into_any_element();
     };
     let mut body = column();
     if !panel.loaded && panel.message.is_none() {
-        body = body.child(note(c.reader_loading, palette, dir));
+        body = body.child(note(Key::MobileCollabReaderLoading.t(locale), palette, dir));
     } else if panel.entries.is_empty() && panel.loaded {
-        body = body.child(note(c.history_empty, palette, dir));
+        body = body.child(note(Key::MobileCollabHistoryEmpty.t(locale), palette, dir));
     } else {
         body = body.child(timeline(
             panel,
@@ -52,7 +50,7 @@ pub(super) fn render_history_content(
             state.collab.is_busy(),
             palette,
             dir,
-            strings,
+            locale,
             a11y_bounds,
             cx,
         ));
@@ -64,12 +62,12 @@ pub(super) fn render_history_content(
             state.collab.is_busy(),
             palette,
             dir,
-            strings,
+            locale,
             a11y_bounds,
             cx,
         ));
     } else if panel.loaded && !panel.entries.is_empty() {
-        body = body.child(note(c.history_select, palette, dir));
+        body = body.child(note(Key::MobileCollabHistorySelect.t(locale), palette, dir));
     }
     if let Some(message) = &panel.message {
         body = body.child(message_line(
@@ -90,45 +88,42 @@ fn timeline(
     busy: bool,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::Div {
-    let c = strings.collab;
     let mut list = card(palette);
     for (idx, entry) in panel.entries.iter().enumerate() {
         let selected = panel.selected == Some(idx);
-        let mut row = row_dir(dir)
-            .w_full()
-            .h(px(52.0))
-            .ps(px(14.0), dir)
-            .pe(px(14.0), dir)
-            .gap(px(10.0))
-            .justify_between()
-            .child(
-                div()
-                    .flex_shrink(0.0)
-                    .text_size(px(14.0))
-                    .text_color(if selected {
-                        palette.accent
-                    } else {
-                        palette.text_primary
-                    })
-                    .child(format_utc_ms(entry.timestamp_ms)),
-            )
-            .child(
-                div()
-                    .min_w(px(0.0))
-                    .truncate()
-                    .text_size(px(12.0))
-                    .text_color(palette.text_secondary)
-                    .child(
-                        entry
-                            .editor_name
-                            .clone()
-                            .unwrap_or_else(|| c.unknown_editor.to_string()),
-                    ),
-            );
+        let mut row =
+            row_dir(dir)
+                .w_full()
+                .h(px(52.0))
+                .ps(px(14.0), dir)
+                .pe(px(14.0), dir)
+                .gap(px(10.0))
+                .justify_between()
+                .child(
+                    div()
+                        .flex_shrink(0.0)
+                        .text_size(px(14.0))
+                        .text_color(if selected {
+                            palette.accent
+                        } else {
+                            palette.text_primary
+                        })
+                        .child(format_utc_ms(entry.timestamp_ms)),
+                )
+                .child(
+                    div()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_size(px(12.0))
+                        .text_color(palette.text_secondary)
+                        .child(entry.editor_name.clone().unwrap_or_else(|| {
+                            Key::MobileCollabUnknownEditor.t(locale).to_string()
+                        })),
+                );
         if selected {
             row = row.bg(palette.accent_soft);
         }
@@ -155,7 +150,7 @@ fn timeline(
                 .justify_center()
                 .text_size(px(14.0))
                 .text_color(palette.accent)
-                .child(c.load_more),
+                .child(Key::MobileCollabLoadMore.t(locale)),
             format!("{HISTORY}.load_more"),
             accepts_input && !busy,
             a11y_bounds,
@@ -172,21 +167,20 @@ fn version_view(
     busy: bool,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::Div {
-    let c = strings.collab;
     let mut view = column().child(segmented(
         vec![
             Segment {
                 id: format!("{HISTORY}.tab.preview"),
-                label: c.history_preview,
+                label: Key::MobileCollabHistoryPreview.t(locale),
                 selected: panel.tab == HistoryTab::Preview,
             },
             Segment {
                 id: format!("{HISTORY}.tab.changes"),
-                label: c.history_changes,
+                label: Key::MobileCollabHistoryChanges.t(locale),
                 selected: panel.tab == HistoryTab::Changes,
             },
         ],
@@ -197,16 +191,16 @@ fn version_view(
         cx,
     ));
     let Some(snapshot) = panel.preview.current() else {
-        return view.child(note(c.reader_loading, palette, dir));
+        return view.child(note(Key::MobileCollabReaderLoading.t(locale), palette, dir));
     };
     view = match panel.tab {
-        HistoryTab::Preview => view.child(preview_card(snapshot, palette, dir, strings)),
-        HistoryTab::Changes => view.child(changes_card(panel, palette, dir, strings)),
+        HistoryTab::Preview => view.child(preview_card(snapshot, palette, dir, locale)),
+        HistoryTab::Changes => view.child(changes_card(panel, palette, dir, locale)),
     };
     match panel.restore {
         RestoreStep::Idle => view.child(button(
             format!("{HISTORY}.restore_btn"),
-            c.history_restore,
+            Key::MobileCollabHistoryRestore.t(locale),
             ButtonKind::Primary,
             busy,
             accepts_input,
@@ -216,32 +210,36 @@ fn version_view(
         )),
         RestoreStep::Confirm | RestoreStep::Restoring => {
             let restoring = panel.restore == RestoreStep::Restoring;
-            view.child(note(c.history_restore_confirm, palette, dir))
-                .child(
-                    row_dir(dir)
-                        .w_full()
-                        .gap(px(8.0))
-                        .child(cell(button(
-                            format!("{HISTORY}.restore_cancel"),
-                            strings.cancel_label,
-                            ButtonKind::Secondary,
-                            restoring || busy,
-                            accepts_input,
-                            palette,
-                            a11y_bounds,
-                            cx,
-                        )))
-                        .child(cell(button(
-                            format!("{HISTORY}.restore_confirm"),
-                            c.history_restore,
-                            ButtonKind::Primary,
-                            restoring || busy,
-                            accepts_input,
-                            palette,
-                            a11y_bounds,
-                            cx,
-                        ))),
-                )
+            view.child(note(
+                Key::MobileCollabHistoryRestoreConfirm.t(locale),
+                palette,
+                dir,
+            ))
+            .child(
+                row_dir(dir)
+                    .w_full()
+                    .gap(px(8.0))
+                    .child(cell(button(
+                        format!("{HISTORY}.restore_cancel"),
+                        Key::MobileShellCancelLabel.t(locale),
+                        ButtonKind::Secondary,
+                        restoring || busy,
+                        accepts_input,
+                        palette,
+                        a11y_bounds,
+                        cx,
+                    )))
+                    .child(cell(button(
+                        format!("{HISTORY}.restore_confirm"),
+                        Key::MobileCollabHistoryRestore.t(locale),
+                        ButtonKind::Primary,
+                        restoring || busy,
+                        accepts_input,
+                        palette,
+                        a11y_bounds,
+                        cx,
+                    ))),
+            )
         }
     }
 }
@@ -272,10 +270,10 @@ fn preview_card(
     snapshot: &PageSnapshot,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
 ) -> ui::Div {
     let title = if snapshot.title().trim().is_empty() {
-        strings.untitled_doc
+        Key::MobileShellUntitledDoc.t(locale)
     } else {
         snapshot.title()
     };
@@ -314,22 +312,25 @@ fn changes_card(
     panel: &HistoryPanel,
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
 ) -> ui::Div {
-    let c = strings.collab;
     let Some(diff) = &panel.diff else {
-        return card(palette)
-            .p(px(14.0))
-            .child(note(c.history_open_page, palette, dir));
+        return card(palette).p(px(14.0)).child(note(
+            Key::MobileCollabHistoryOpenPage.t(locale),
+            palette,
+            dir,
+        ));
     };
     let mut list = card(palette);
     if diff.blocks.is_empty() && diff.before_title == diff.after_title {
-        return list.p(px(14.0)).child(note(c.history_same, palette, dir));
+        return list
+            .p(px(14.0))
+            .child(note(Key::MobileCollabHistorySame.t(locale), palette, dir));
     }
     if diff.before_title != diff.after_title {
         list = list.child(change_row(
-            c.history_modified,
-            strings.page_title_placeholder,
+            Key::MobileCollabHistoryModified.t(locale),
+            Key::MobileShellPageTitlePlaceholder.t(locale),
             palette.accent,
             palette.accent_soft,
             vec![
@@ -339,13 +340,13 @@ fn changes_card(
             &[],
             palette,
             dir,
-            strings,
+            locale,
         ));
     }
     for change in diff.blocks.iter().take(MAX_ROWS) {
         let row = match change {
             HistoryBlockChange::Added(block) => change_row(
-                c.history_added,
+                Key::MobileCollabHistoryAdded.t(locale),
                 block_kind(block),
                 palette.accent,
                 palette.accent_soft,
@@ -353,10 +354,10 @@ fn changes_card(
                 &[],
                 palette,
                 dir,
-                strings,
+                locale,
             ),
             HistoryBlockChange::Removed(block) => change_row(
-                c.history_removed,
+                Key::MobileCollabHistoryRemoved.t(locale),
                 block_kind(block),
                 palette.danger,
                 palette.danger_soft,
@@ -364,7 +365,7 @@ fn changes_card(
                 &[],
                 palette,
                 dir,
-                strings,
+                locale,
             ),
             HistoryBlockChange::Modified { after, lines, .. } => {
                 let lines = lines
@@ -380,7 +381,7 @@ fn changes_card(
                     })
                     .collect();
                 change_row(
-                    c.history_modified,
+                    Key::MobileCollabHistoryModified.t(locale),
                     block_kind(after),
                     palette.text_secondary,
                     palette.bg_pill,
@@ -388,7 +389,7 @@ fn changes_card(
                     &property_keys(after),
                     palette,
                     dir,
-                    strings,
+                    locale,
                 )
             }
         };
@@ -432,7 +433,7 @@ fn change_row(
     properties: &[String],
     palette: MobilePalette,
     dir: Direction,
-    strings: &'static MobileStrings,
+    locale: Locale,
 ) -> ui::Div {
     let mut row = div()
         .w_full()
@@ -475,7 +476,7 @@ fn change_row(
                 .align_start_for(dir)
                 .child(format!(
                     "{}: {}",
-                    strings.collab.history_properties,
+                    Key::MobileCollabHistoryProperties.t(locale),
                     properties.join(", ")
                 )),
         );

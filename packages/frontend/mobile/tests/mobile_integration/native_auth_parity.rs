@@ -27,8 +27,9 @@ use affine_client::{
         ServerProbePort, SessionCredentials, SessionGrant, SessionInfo, SessionPort,
     },
 };
+use affine_i18n::Key;
 use affine_mobile::{
-    MobileA11yAction, MobileLocale, MobileSheet, MobileShellView, NativeAuthAction,
+    Locale, MobileA11yAction, MobileSheet, MobileShellView, NativeAuthAction,
     register_mobile_fonts, seed_showcase_state, state::MobileCloudHost,
 };
 use affine_store::{AccountScope, CanonicalOrigin};
@@ -341,7 +342,7 @@ fn native_auth_server_version_gate_covers_cached_unknown_and_unavailable() {
     for (trigger_name, btn_id, expected_dispatch) in triggers {
         for (case_name, outcome, expected_probes, expected_dispatches, expect_error) in &outcomes {
             let _ = take_dispatches();
-            let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-07");
+            let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-07");
             let server_id = "self-1";
             let config = match outcome {
                 ProbeOutcome::CachedUnsupported => Some(json!({ "version": "0.27.4" })),
@@ -441,7 +442,7 @@ fn native_auth_server_version_gate_covers_cached_unknown_and_unavailable() {
 
     // Closing the sheet while an unknown-version probe is pending drops the stale probe reply.
     let _ = take_dispatches();
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-07");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-07");
     state
         .cloud
         .registry
@@ -491,7 +492,7 @@ fn native_auth_server_version_gate_covers_cached_unknown_and_unavailable() {
 
     // Switching servers mid-probe clears busy state and lets the newly selected server dispatch.
     let _ = take_dispatches();
-    let mut switch_state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-07");
+    let mut switch_state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-07");
     switch_state
         .cloud
         .registry
@@ -565,7 +566,7 @@ fn native_auth_server_version_gate_covers_cached_unknown_and_unavailable() {
 #[test]
 fn native_sign_in_busy_aligns_ui_interactivity_and_a11y_disabled_state() {
     let _guard = dispatch_guard();
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-07");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-07");
     state
         .cloud
         .registry
@@ -708,7 +709,7 @@ fn native_sign_in_busy_aligns_ui_interactivity_and_a11y_disabled_state() {
 #[test]
 fn native_oauth_cancel_completion_is_scoped_to_attempt_origin_and_sheet_gen() {
     let _guard = dispatch_guard();
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-07");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-07");
     state
         .cloud
         .registry
@@ -951,7 +952,7 @@ fn native_probe_checkout_contention_fails_closed_and_propagates_captcha() {
 
     // Repro 1: Server A holds HostCheckout -> switching to unprobed 0.27.4 Server B MUST fail
     // closed instead of bypassing the pre-login version gate (`dispatches_on_unsupported_0_27_4 == 0`).
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-07");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-07");
     state
         .cloud
         .registry
@@ -1019,7 +1020,7 @@ fn native_probe_checkout_contention_fails_closed_and_propagates_captcha() {
     app.read(|v| {
         assert_eq!(
             v.state.cloud.sign_in_error.as_deref(),
-            Some(v.state.locale().strings().server_unsupported_version_error)
+            Some(Key::MobileShellServerUnsupportedVersionError.t(v.state.locale()))
         );
         assert!(!v.state.cloud.native_sign_in_busy);
     });
@@ -1032,7 +1033,7 @@ fn native_probe_checkout_contention_fails_closed_and_propagates_captcha() {
     ] {
         let _ = take_dispatches();
         let _ = take_email_captchas();
-        let mut state2 = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-07");
+        let mut state2 = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-07");
         state2
             .cloud
             .registry
@@ -1092,7 +1093,7 @@ fn native_email_captcha_uses_cached_server_entry_or_legacy_fallback_and_probe() 
 
     // 1. Cached ServerEntry from probe_and_add (with capabilities + captcha_required=Some(true) and
     // verified version) propagates captcha_required=true without raw "Captcha" config or re-probe.
-    let mut cached_state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+    let mut cached_state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-08");
     let mut probe_host = OriginRoutingProbeHost {
         calls: Arc::new(AtomicUsize::new(0)),
         hang_origin: "https://unused-hang.example.com".to_owned(),
@@ -1137,7 +1138,7 @@ fn native_email_captcha_uses_cached_server_entry_or_legacy_fallback_and_probe() 
 
     // 2. Legacy ServerEntry (`capabilities: None`, `captcha_required: None`) defaults to false
     // until probed, then propagates probe.captcha_required.
-    let mut legacy_state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+    let mut legacy_state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-08");
     let legacy_entry: affine_client::ServerEntry = serde_json::from_value(json!({
         "id": "legacy-srv",
         "baseUrl": "https://unsupported-b.example.com",
@@ -1301,7 +1302,7 @@ impl MobileCloudHost for FallbackSessionProbeHost {
 #[test]
 fn add_server_ui_and_fallback_email_submit_persist_probe_and_enter_captcha() {
     // 1. Adding a self-hosted server through the UI persists capabilities and captcha_required.
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-08");
     assert!(state.open_add_server_sheet(None, 0.0));
     state
         .cloud
@@ -1342,7 +1343,7 @@ fn add_server_ui_and_fallback_email_submit_persist_probe_and_enter_captcha() {
 
     // 2. First email submission on an unprobed server (SessionPort path) rebuilds SignInFlow from
     // the pre-login probe, enters SolvingCaptcha, and caches capabilities on ServerEntry.
-    let mut fallback_state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+    let mut fallback_state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-08");
     fallback_state
         .cloud
         .registry

@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use affine_client::{DirectKind, NavTarget, Origin, SearchHit};
+use affine_i18n::Key;
 use ui::{
     Context, Direction, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
     Styled, div, px, svg,
@@ -10,11 +11,8 @@ use ui::{
 use ui_kit::LogicalStyled;
 use ui_tokens::icons;
 
-use crate::{
-    home_model::HomeDocIcon,
-    state::MobileAppState,
-    strings::{MobileLocale, auth_settings::AuthSettingsStrings},
-};
+use crate::locale_format;
+use crate::{Locale, home_model::HomeDocIcon, state::MobileAppState};
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, SearchFilterCache,
@@ -40,8 +38,7 @@ pub(super) fn render_search_results(
     block_rows: &[crate::state::BlockRow],
     show_create_doc: bool,
     viewport_h: f32,
-    locale: MobileLocale,
-    auth_strings: &'static AuthSettingsStrings,
+    locale: Locale,
     palette: MobilePalette,
     dir: Direction,
     a11y_bounds: &A11yBoundsMap,
@@ -87,9 +84,9 @@ pub(super) fn render_search_results(
         );
         results_col = results_col.child(search_section(
             if cache.trimmed_empty {
-                crate::state::home_copy(locale).recent
+                Key::MobileHomeRecent.t(locale)
             } else {
-                auth_strings.search_group_docs
+                Key::MobileAuthSearchGroupDocs.t(locale)
             },
             palette,
             dir,
@@ -113,7 +110,7 @@ pub(super) fn render_search_results(
         );
         cursor_y += (count as f32) * BLOCK_ROW_H + 14.0;
         results_col = results_col.child(search_section(
-            auth_strings.search_group_blocks,
+            Key::MobileAuthSearchGroupBlocks.t(locale),
             palette,
             dir,
             list,
@@ -137,7 +134,7 @@ pub(super) fn render_search_results(
         );
         cursor_y += (count as f32) * 44.0 + 14.0;
         results_col = results_col.child(search_section(
-            auth_strings.search_group_collections,
+            Key::MobileAuthSearchGroupCollections.t(locale),
             palette,
             dir,
             list,
@@ -161,7 +158,7 @@ pub(super) fn render_search_results(
         );
         cursor_y += (count as f32) * 44.0 + 14.0;
         results_col = results_col.child(search_section(
-            auth_strings.search_group_tags,
+            Key::MobileAuthSearchGroupTags.t(locale),
             palette,
             dir,
             list,
@@ -172,7 +169,7 @@ pub(super) fn render_search_results(
         results_col = results_col.child(render_create_doc_row(
             state.search_query.trim(),
             in_view(cursor_y, 44.0),
-            auth_strings,
+            locale,
             palette,
             dir,
             a11y_bounds,
@@ -490,14 +487,14 @@ fn render_nav_result_list(
 pub(super) fn render_create_doc_row(
     query: &str,
     snapshot_visible: bool,
-    auth_strings: &'static AuthSettingsStrings,
+    locale: Locale,
     palette: MobilePalette,
     dir: Direction,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> impl IntoElement {
     let title = query.to_string();
-    let label = auth_strings.create_doc_query_label(query);
+    let label = locale_format::create_doc_query_label(locale, query);
     let mut row = row_dir(dir)
         .id("mobile.search.create_doc_btn")
         .relative()
@@ -571,7 +568,7 @@ mod tests {
     use super::*;
     use crate::a11y::search_doc_hit_row_height as doc_hit_row_height;
     use crate::{
-        MobileLocale, MobileTab, register_mobile_fonts, seed_showcase_state, state::DocMode,
+        Locale, MobileTab, register_mobile_fonts, seed_showcase_state, state::DocMode,
         views::palette_for,
     };
 
@@ -637,7 +634,7 @@ mod tests {
 
     #[test]
     fn search_doc_hits_mount_window_and_keep_later_sections_in_place_while_scrolled() {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-09");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-09");
         {
             let ws = state.active_workspace_mut();
             ws.tags.push(("tag-virt".into(), "Virt tag".into()));
@@ -753,7 +750,7 @@ mod tests {
 
     #[test]
     fn search_tag_items_resolve_distinct_palette_colors_in_light_and_dark_themes() {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-09");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-09");
         state.search_query = "".into();
         let hits = state.search_route_hits();
         let mut cache = SearchFilterCache::default();
@@ -787,8 +784,8 @@ mod tests {
     #[test]
     fn search_grouped_results_render_without_overflow_and_sync_a11y_bounds() {
         for (vp_w, vp_h, locale) in [
-            (390_u32, 844_u32, MobileLocale::En),
-            (320_u32, 568_u32, MobileLocale::Ar),
+            (390_u32, 844_u32, Locale::En),
+            (320_u32, 568_u32, Locale::Ar),
         ] {
             let mut state = seed_showcase_state(locale, ThemeMode::Light, "2026-12-09");
             {
@@ -845,7 +842,7 @@ mod tests {
                     "missing snapshot element `{required}` at {vp_w}x{vp_h}"
                 );
             }
-            let rtl = locale == MobileLocale::Ar;
+            let rtl = locale == Locale::Ar;
             let ink_mask = |frame: &ui::RgbaImage,
                             row: ui::harness::SnapshotRect,
                             x_off: f32,

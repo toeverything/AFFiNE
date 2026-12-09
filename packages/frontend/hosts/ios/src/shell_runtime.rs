@@ -1088,7 +1088,7 @@ mod tests {
                         doc_count: 0,
                         is_cloud: true,
                     },
-                    affine_mobile::MobileLocale::En,
+                    affine_mobile::Locale::En,
                 ));
         });
     }

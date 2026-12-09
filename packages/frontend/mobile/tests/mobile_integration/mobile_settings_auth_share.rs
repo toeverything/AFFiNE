@@ -25,7 +25,7 @@ use affine_client::{
     },
 };
 use affine_mobile::{
-    MobileLocale, MobileRoute, MobileSheet, MobileShellView, MobileTab, MobileWorkspaceBridge,
+    Locale, MobileRoute, MobileSheet, MobileShellView, MobileTab, MobileWorkspaceBridge,
     register_mobile_fonts, seed_showcase_state,
     state::{MobileCloudHost, SignInField},
 };
@@ -308,7 +308,7 @@ impl MobileCloudHost for CountingCloudHost {
 
 #[test]
 fn settings_account_card_direct_sign_in_and_grouped_sections() {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     state.open_settings();
     let app = TestApp::launch_with_state(390, 844, state);
 
@@ -358,7 +358,7 @@ fn settings_account_card_direct_sign_in_and_grouped_sections() {
 
 #[test]
 fn sign_in_email_validation_blocks_invalid_and_dynamic_oauth_providers() {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     state
         .cloud
         .registry
@@ -473,7 +473,7 @@ fn sign_in_email_validation_blocks_invalid_and_dynamic_oauth_providers() {
 
 #[test]
 fn sign_in_a11y_omits_oauth_nodes_when_server_disables_oauth() {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     state
         .cloud
         .registry
@@ -512,7 +512,7 @@ fn sign_in_a11y_omits_oauth_nodes_when_server_disables_oauth() {
 
 #[test]
 fn share_sheet_local_cross_doc_mode_isolation_and_cloud_fallback_guard() {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     state.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
     state.open_sheet(MobileSheet::Share, 0.0);
     state.settle_animations(500.0);
@@ -569,7 +569,7 @@ fn share_sheet_local_cross_doc_mode_isolation_and_cloud_fallback_guard() {
 #[test]
 fn search_create_doc_persists_to_bridge_and_respects_write_fence() {
     for fenced in [true, false] {
-        let state = seed_showcase_state(MobileLocale::Ar, ThemeMode::Dark, "2026-11-25");
+        let state = seed_showcase_state(Locale::Ar, ThemeMode::Dark, "2026-11-25");
         let app = TestApp::launch_with_state(390, 844, state);
         let title = "خطة المشروع";
         app.update(|v, cx| {
@@ -630,7 +630,7 @@ fn search_create_doc_persists_to_bridge_and_respects_write_fence() {
 
 #[test]
 fn search_a11y_publishes_groups_cancel_and_create_in_arabic_rtl() {
-    let mut state = seed_showcase_state(MobileLocale::Ar, ThemeMode::Dark, "2026-11-25");
+    let mut state = seed_showcase_state(Locale::Ar, ThemeMode::Dark, "2026-11-25");
     let query = "مشروع";
     let ws = state.active_workspace_mut();
     ws.doc_mut("doc-arch").expect("doc").title = format!("{query} فريق");
@@ -665,7 +665,7 @@ fn search_a11y_publishes_groups_cancel_and_create_in_arabic_rtl() {
 
 #[test]
 fn share_sheet_local_workspace_enable_cloud_and_copy_link_without_export() {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     state.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
     state.open_sheet(MobileSheet::Share, 0.0);
     state.settle_animations(500.0);
@@ -684,7 +684,7 @@ fn share_sheet_local_workspace_enable_cloud_and_copy_link_without_export() {
 
 #[test]
 fn search_cancel_grouped_results_and_create_doc_from_query() {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     state.switch_tab(MobileTab::Search, 0.0);
     state.search_query = "Sync".to_string();
 
@@ -742,7 +742,7 @@ async fn search_create_doc_touch_and_a11y_persist_across_sqlite_cold_reopen() {
         .await
         .expect("load workspace session");
 
-    let state = seed_showcase_state(MobileLocale::Ar, ThemeMode::Dark, "2026-11-25");
+    let state = seed_showcase_state(Locale::Ar, ThemeMode::Dark, "2026-11-25");
     let app = TestApp::launch_with_state(390, 844, state);
     app.update(|v, cx| {
         v.attach_workspace_bridge(MobileWorkspaceBridge::new(session), 1_100)
@@ -943,18 +943,18 @@ fn render_optional_visual_evidence_when_requested() {
     };
 
     for (theme, suffix) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
-        let mut settings = seed_showcase_state(MobileLocale::En, theme, "2026-11-25");
+        let mut settings = seed_showcase_state(Locale::En, theme, "2026-11-25");
         settings.open_settings();
         save_shot(&format!("settings-{suffix}.png"), settings);
 
-        let mut sign_in_err = seed_showcase_state(MobileLocale::En, theme, "2026-11-25");
+        let mut sign_in_err = seed_showcase_state(Locale::En, theme, "2026-11-25");
         sign_in_err.open_sign_in_sheet(None, None, None, 0.0);
         sign_in_err.cloud.email_field.set("not-an-email");
         sign_in_err.cloud.sign_in_error = Some("Please enter a valid email address.".to_string());
         sign_in_err.settle_animations(500.0);
         save_shot(&format!("sign-in-error-{suffix}.png"), sign_in_err);
 
-        let mut share_local = seed_showcase_state(MobileLocale::En, theme, "2026-11-25");
+        let mut share_local = seed_showcase_state(Locale::En, theme, "2026-11-25");
         share_local.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
         share_local.open_sheet(MobileSheet::Share, 0.0);
         share_local
@@ -979,7 +979,7 @@ fn sign_in_preflight_receipts_follow_the_sheet_that_submitted_them() {
         ("close only", verification_code(), false, false),
         ("new submission", verification_code(), true, true),
     ] {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         state.open_settings();
         let app = TestApp::launch_with_state(390, 844, state);
         let pending = PendingReply::new();
@@ -1070,7 +1070,7 @@ fn sign_in_preflight_receipts_follow_the_sheet_that_submitted_them() {
 
 #[test]
 fn shell_ime_reads_and_clears_the_active_fields_utf16_marked_range() {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     state.route = MobileRoute::Search;
     state.search_query.clear();
     let app = TestApp::launch_with_state(390, 844, state);
@@ -1146,7 +1146,7 @@ fn sign_in_replies_follow_the_server_that_submitted_them() {
     ];
     for (servers, reply_is_current) in selections {
         for reply in [Reply::OAuth, Reply::Code, Reply::Error] {
-            let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+            let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
             state
                 .cloud
                 .registry
@@ -1291,7 +1291,7 @@ fn sign_in_magic_link_resend_sends_fresh_csprng_client_nonce_on_native() {
         .enable_all()
         .build()
         .expect("tokio runtime");
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-07");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-07");
     state.cloud.set_platform(PlatformKind::Ios);
     state.open_sign_in_sheet(None, None, None, 0.0);
     state.settle_animations(500.0);

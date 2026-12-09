@@ -33,9 +33,13 @@ use affine_client::{
     AccessibilityBounds, AccessibilityNode, AccessibilityRole, AccessibilityState,
     AccessibilityTree,
 };
+use affine_i18n::Key;
 
-use crate::state::{
-    MobileAppState, MobileRoute, MobileSheet, MobileTab, SettingRowInteraction, SettingsGroupId,
+use crate::{
+    locale_format::SETTINGS_GROUPS,
+    state::{
+        MobileAppState, MobileRoute, MobileSheet, MobileTab, SettingRowInteraction, SettingsGroupId,
+    },
 };
 
 use self::{
@@ -82,10 +86,9 @@ pub fn build_accessibility_tree_with_layout(
     safe: SafeAreaMetrics,
 ) -> AccessibilityTree {
     let locale = state.locale();
-    let strings = locale.strings();
     let mut nodes: BTreeMap<String, AccessibilityNode> = BTreeMap::new();
     let mut root_children: Vec<String> = Vec::new();
-    let is_rtl = locale.direction().is_rtl();
+    let is_rtl = locale.is_rtl();
     let content_left = safe.left;
     let content_w = (viewport_width - safe.left - safe.right).max(44.0);
     let safe_top = safe.top;
@@ -144,8 +147,12 @@ pub fn build_accessibility_tree_with_layout(
             AccessibilityNode {
                 id: btn_id.clone(),
                 role: AccessibilityRole::Button,
-                name: format!("{} ({})", strings.session_expired_banner, reauth.email),
-                value: Some(strings.sign_in_label.to_string()),
+                name: format!(
+                    "{} ({})",
+                    Key::MobileShellSessionExpiredBanner.t(locale),
+                    reauth.email
+                ),
+                value: Some(Key::MobileShellSignInLabel.t(locale).to_string()),
                 state: AccessibilityState::default(),
                 focused: false,
                 bounds: AccessibilityBounds {
@@ -239,7 +246,7 @@ pub fn build_accessibility_tree_with_layout(
                 AccessibilityNode {
                     id: row_id.clone(),
                     role,
-                    name: strings.settings_groups[idx].to_string(),
+                    name: SETTINGS_GROUPS[idx].t(locale).to_string(),
                     value: Some(val),
                     state: AccessibilityState {
                         expanded,
@@ -257,7 +264,6 @@ pub fn build_accessibility_tree_with_layout(
             );
             main_children.push(row_id);
         }
-        let auth_strings = crate::strings::auth_settings::AuthSettingsStrings::for_locale(locale);
         let base_y = safe_top + 66.0 + (SettingsGroupId::ALL.len() as f32) * 44.0;
         let editor_version_id = crate::state::EDITOR_VERSION_ROW_ID.to_string();
         nodes.insert(
@@ -265,7 +271,7 @@ pub fn build_accessibility_tree_with_layout(
             AccessibilityNode {
                 id: editor_version_id.clone(),
                 role: AccessibilityRole::Region,
-                name: auth_strings.about_editor_version_title.to_string(),
+                name: Key::MobileAuthAboutEditorVersionTitle.t(locale).to_string(),
                 value: Some(state.settings.editor_version.to_string()),
                 state: AccessibilityState::default(),
                 focused: false,
@@ -289,7 +295,7 @@ pub fn build_accessibility_tree_with_layout(
                 AccessibilityNode {
                     id: link_id.clone(),
                     role: AccessibilityRole::Button,
-                    name: link.label(auth_strings).to_string(),
+                    name: link.label(locale).to_string(),
                     value: None,
                     state: AccessibilityState::default(),
                     focused: false,
@@ -321,15 +327,15 @@ pub fn build_accessibility_tree_with_layout(
     }
 
     let main_name = match &state.route {
-        MobileRoute::Home => strings.tab_home.to_string(),
-        MobileRoute::Explorer => strings.tab_explorer.to_string(),
-        MobileRoute::Journals => strings.tab_journals.to_string(),
-        MobileRoute::Search => strings.tab_search.to_string(),
-        MobileRoute::Settings => strings.settings_title.to_string(),
+        MobileRoute::Home => Key::MobileShellTabHome.t(locale).to_string(),
+        MobileRoute::Explorer => Key::MobileShellTabExplorer.t(locale).to_string(),
+        MobileRoute::Journals => Key::MobileShellTabJournals.t(locale).to_string(),
+        MobileRoute::Search => Key::MobileShellTabSearch.t(locale).to_string(),
+        MobileRoute::Settings => Key::MobileShellSettingsTitle.t(locale).to_string(),
         MobileRoute::Page(id) => state
             .doc_by_id(id)
             .map(|d| d.display_title(locale))
-            .unwrap_or_else(|| strings.untitled_doc.to_string()),
+            .unwrap_or_else(|| Key::MobileShellUntitledDoc.t(locale).to_string()),
     };
 
     if matches!(state.route, MobileRoute::Page(_) | MobileRoute::Settings) && !chrome_hidden {
@@ -348,7 +354,7 @@ pub fn build_accessibility_tree_with_layout(
             AccessibilityNode {
                 id: back_id.clone(),
                 role: AccessibilityRole::Button,
-                name: strings.back_label.to_string(),
+                name: Key::MobileShellBackLabel.t(locale).to_string(),
                 value: None,
                 state: AccessibilityState::default(),
                 focused: false,
@@ -392,10 +398,16 @@ pub fn build_accessibility_tree_with_layout(
         let tab_y = tab_bar_y + (tabbar_h - 44.0 + 0.5) * 0.5;
         let mut tab_ids = Vec::with_capacity(4);
         for (idx, (tab, label)) in [
-            (Some(MobileTab::Home), strings.tab_home),
-            (Some(MobileTab::Explorer), strings.tab_explorer),
-            (Some(MobileTab::Journals), strings.tab_journals),
-            (None, strings.new_doc_label),
+            (Some(MobileTab::Home), Key::MobileShellTabHome.t(locale)),
+            (
+                Some(MobileTab::Explorer),
+                Key::MobileShellTabExplorer.t(locale),
+            ),
+            (
+                Some(MobileTab::Journals),
+                Key::MobileShellTabJournals.t(locale),
+            ),
+            (None, Key::MobileShellNewDocLabel.t(locale)),
         ]
         .into_iter()
         .enumerate()

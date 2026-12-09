@@ -240,7 +240,7 @@ mod tests {
     use ui_tokens::ThemeMode;
 
     use super::*;
-    use crate::{MobileLocale, MobileWorkspaceBridge, seed_showcase_state};
+    use crate::{Locale, MobileWorkspaceBridge, seed_showcase_state};
 
     #[test]
     fn photo_picker_infers_empty_mime_and_skips_nonimages() {
@@ -335,7 +335,7 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01");
         let url = "https://app.affine.pro";
         let (store, session) = runtime.block_on(async {
             let store = SqliteWorkspaceStore::open_in_memory(state.active_workspace_id())
