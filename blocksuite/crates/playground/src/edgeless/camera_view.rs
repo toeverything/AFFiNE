@@ -10,6 +10,25 @@ impl PlaygroundView {
         self.edgeless.camera
     }
 
+    /// Visible world-space viewport `[x, y, w, h]` in Edgeless mode, or `None` in Page mode,
+    /// when no page is mounted, or before the canvas has non-zero dimensions.
+    pub fn edgeless_viewport_bounds(&self) -> Option<[f64; 4]> {
+        if self.page_id.is_none() || self.mode != crate::PlaygroundMode::Edgeless {
+            return None;
+        }
+        let (_, vp_size) = self.canvas_rect_cached();
+        if f32::from(vp_size.width) <= 0.0 || f32::from(vp_size.height) <= 0.0 {
+            return None;
+        }
+        let bounds = self.edgeless.camera.visible_world_bounds(vp_size);
+        Some([
+            f64::from(bounds.x),
+            f64::from(bounds.y),
+            f64::from(bounds.w),
+            f64::from(bounds.h),
+        ])
+    }
+
     pub fn set_edgeless_camera(
         &mut self,
         pan_x: f32,

@@ -10,6 +10,7 @@ mod editor_tests;
 #[cfg(test)]
 mod nav_and_directory_tests;
 mod navigation;
+mod preferences_store;
 #[cfg(test)]
 mod tab_cache_tests;
 
@@ -25,15 +26,16 @@ use ui::{AnyView, App, AppContext as _, Context, Entity, EntityId, WeakEntity};
 use ui_tokens::{ThemeMode, icons::IconDef};
 
 use doc_directory::LiveDirectory;
-pub use doc_directory::{DocDirectoryEntry, ShellDocDirectory};
+pub use doc_directory::{DocDirectoryEntry, DocSyncStatus, ShellDocDirectory};
 use editor_actions::AnchoredPanel;
 pub(crate) use editor_actions::render_anchored_panel;
-pub use editor_actions::{EditorAction, EditorActionEvent, PanelHandle};
+pub use editor_actions::{BeforeDismissCallback, EditorAction, EditorActionEvent, PanelHandle};
 pub(crate) use editor_handle::LivePanes;
 pub use editor_handle::{EditorError, EditorHandle, ShellEditors};
 pub(crate) use navigation::render_corner_widget;
 pub use navigation::{CornerState, CornerWidget, ShellNavigation};
 pub use playground::{EditRejected, EditorSelection, HostAction, HostActionSurface, PageEdit};
+pub use preferences_store::ShellPreferencesStore;
 
 use crate::{
     DesktopShellView, DocInspectorTab,
@@ -238,6 +240,20 @@ impl WindowContributions<'_> {
     pub fn editors(&self) -> ShellEditors {
         let contributions = &self.shell.contributions;
         ShellEditors::new(contributions.shell.clone(), contributions.live.clone())
+    }
+
+    /// Host-neutral namespaced key-value preference store backed by the shell's preference
+    /// storage (JSON preferences file on native, `localStorage` on Web Desktop, or isolated
+    /// process memory when no preferences path is bound).
+    pub fn preferences_kv(&self) -> ShellPreferencesStore {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            ShellPreferencesStore::for_path(self.shell.state.prefs_path.clone())
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            ShellPreferencesStore::for_web()
+        }
     }
 }
 

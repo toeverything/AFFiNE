@@ -41,7 +41,7 @@ impl SidebarPrefs {
 /// The JSON preference file of the native desktop app. Each value has its own key, so a
 /// write keeps the keys that it does not change.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) mod prefs_file {
+pub(crate) mod prefs_file {
     use std::path::Path;
 
     use serde_json::{Map, Value};
@@ -51,21 +51,15 @@ pub(super) mod prefs_file {
     pub(super) const SHOW_LINKED_DOC: &str = "show_linked_doc_in_sidebar";
 
     /// The preferences of `path`. A missing, unreadable, or corrupt file reads as empty.
-    pub(in crate::workbench) fn read(path: &Path) -> Map<String, Value> {
+    pub(crate) fn read(path: &Path) -> Map<String, Value> {
         match std::fs::read(path).map(|raw| serde_json::from_slice(&raw)) {
             Ok(Ok(Value::Object(prefs))) => prefs,
             _ => Map::new(),
         }
     }
 
-    /// Sets `entries` in the preferences of `path` and tells whether the file has them. A
-    /// complete new file replaces the old file in one rename.
-    pub(in crate::workbench) fn write(path: &Path, entries: &[(&str, Value)]) -> bool {
-        let mut prefs = read(path);
-        for (key, value) in entries {
-            prefs.insert((*key).to_owned(), value.clone());
-        }
-        let Ok(bytes) = serde_json::to_vec_pretty(&prefs) else {
+    fn write_map(path: &Path, prefs: &Map<String, Value>) -> bool {
+        let Ok(bytes) = serde_json::to_vec_pretty(prefs) else {
             return false;
         };
         if let Some(parent) = path.parent() {
@@ -78,6 +72,25 @@ pub(super) mod prefs_file {
         }
         let _ = std::fs::remove_file(&tmp);
         std::fs::write(path, &bytes).is_ok()
+    }
+
+    /// Sets `entries` in the preferences of `path` and tells whether the file has them. A
+    /// complete new file replaces the old file in one rename.
+    pub(crate) fn write(path: &Path, entries: &[(&str, Value)]) -> bool {
+        let mut prefs = read(path);
+        for (key, value) in entries {
+            prefs.insert((*key).to_owned(), value.clone());
+        }
+        write_map(path, &prefs)
+    }
+
+    /// Removes `key` from the preferences of `path` and tells whether the file reflects it.
+    pub(crate) fn remove(path: &Path, key: &str) -> bool {
+        let mut prefs = read(path);
+        if prefs.remove(key).is_none() {
+            return true;
+        }
+        write_map(path, &prefs)
     }
 
     pub(super) fn platform_path(

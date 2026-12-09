@@ -343,6 +343,9 @@ extern "C" {
 
     #[wasm_bindgen(js_namespace = ["globalThis", "localStorage"], js_name = setItem, catch)]
     fn set_storage_item(key: &str, value: &str) -> Result<(), wasm_bindgen::JsValue>;
+
+    #[wasm_bindgen(js_namespace = ["globalThis", "localStorage"], js_name = removeItem, catch)]
+    fn remove_storage_item(key: &str) -> Result<(), wasm_bindgen::JsValue>;
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -353,6 +356,16 @@ pub(crate) fn web_local_storage_get(key: &str) -> Option<String> {
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn web_local_storage_set(key: &str, value: &str) {
     let _ = set_storage_item(key, value);
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn web_local_storage_set_checked(key: &str, value: &str) -> bool {
+    set_storage_item(key, value).is_ok()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn web_local_storage_remove(key: &str) -> bool {
+    remove_storage_item(key).is_ok()
 }
 
 #[cfg(target_arch = "wasm32")]

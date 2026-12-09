@@ -1,6 +1,12 @@
 //! Read-only workspace document directory handle for contributed views.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
+
+use affine_client::WorkspaceSession;
 
 use affine_store::{AccountScope, directory::DocMode};
 use blocksuite_editor::directory::{
@@ -20,6 +26,20 @@ pub struct DocDirectoryEntry {
     pub primary_mode: DocViewMode,
 }
 
+/// Read-only synchronization status of a single document in a workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocSyncStatus {
+    /// Local offline workspace document, or cloud document whose initial sync completed with no
+    /// pending local push, reconciliation push, or in-flight reload.
+    Synced,
+    /// Cloud document that has not completed initial sync or still has pending local changes or
+    /// in-flight sync work.
+    Syncing,
+    /// The requested scope does not match the active accessible workspace, or the cloud workspace
+    /// has no live sync binding.
+    Unavailable,
+}
+
 #[derive(Default)]
 pub(super) struct LiveDirectory {
     account: Option<AccountScope>,
@@ -27,6 +47,7 @@ pub(super) struct LiveDirectory {
     meta_rev: Option<u64>,
     accessible: bool,
     docs: Vec<DocDirectoryEntry>,
+    cloud_session: Option<Arc<Mutex<WorkspaceSession>>>,
 }
 
 /// Read-only handle to the active workspace's non-trashed documents.
@@ -119,6 +140,62 @@ impl ShellDocDirectory {
             })
             .collect()
     }
+
+    /// Return the read-only sync readiness status of `doc_id` in `scope`'s workspace.
+    ///
+    /// Local offline workspace documents are always [`DocSyncStatus::Synced`] while the workspace
+    /// is active and accessible. Cloud workspace documents reflect the live `DocSyncCoordinator`
+    /// state of the bound session: documents not yet loaded or with pending local/reconcile pushes
+    /// report [`DocSyncStatus::Syncing`], and mutex contention (`try_lock` failure) also reports
+    /// [`DocSyncStatus::Syncing`] without blocking the UI thread.
+    pub fn doc_sync_status(&self, scope: &DocScope, doc_id: &str, cx: &App) -> DocSyncStatus {
+        if doc_id.is_empty() {
+            return DocSyncStatus::Unavailable;
+        }
+        if !self.live.borrow().rendering.get()
+            && let Some(shell) = self.shell.upgrade()
+        {
+            return shell.read(cx).read_doc_sync_status(scope, doc_id);
+        }
+        let cached = self.directory.borrow();
+        if !cached.accessible
+            || cached.account != scope.account
+            || cached.workspace_id != scope.workspace_id
+        {
+            return DocSyncStatus::Unavailable;
+        }
+        if scope.account.is_none() {
+            return DocSyncStatus::Synced;
+        }
+        cached
+            .cloud_session
+            .as_ref()
+            .map_or(DocSyncStatus::Unavailable, |session| {
+                eval_cloud_doc_sync_status(session, doc_id)
+            })
+    }
+
+    /// Convenience predicate returning `true` when [`Self::doc_sync_status`] is
+    /// [`DocSyncStatus::Synced`].
+    pub fn is_doc_synced(&self, scope: &DocScope, doc_id: &str, cx: &App) -> bool {
+        self.doc_sync_status(scope, doc_id, cx) == DocSyncStatus::Synced
+    }
+}
+
+fn eval_cloud_doc_sync_status(session: &Mutex<WorkspaceSession>, doc_id: &str) -> DocSyncStatus {
+    let Ok(session) = session.try_lock() else {
+        return DocSyncStatus::Syncing;
+    };
+    let doc_sync = session.doc_sync();
+    if doc_sync.is_synced(doc_id)
+        && !doc_sync.has_pending_push(doc_id)
+        && !doc_sync.needs_reconcile_push(doc_id)
+        && !doc_sync.is_load_in_flight(doc_id)
+    {
+        DocSyncStatus::Synced
+    } else {
+        DocSyncStatus::Syncing
+    }
 }
 
 fn doc_mode_to_view_mode(mode: DocMode) -> DocViewMode {
@@ -149,11 +226,55 @@ impl DesktopShellView {
             .collect()
     }
 
+    pub(super) fn read_doc_sync_status(&self, scope: &DocScope, doc_id: &str) -> DocSyncStatus {
+        let active = self.doc_scope("");
+        if scope.account != active.account
+            || scope.workspace_id != active.workspace_id
+            || !self.workspace_is_accessible(scope)
+        {
+            return DocSyncStatus::Unavailable;
+        }
+        let Some(account) = scope.account.as_ref() else {
+            return DocSyncStatus::Synced;
+        };
+        let active_shell_id = &self.state.store.active_workspace().id;
+        let Some(binding) = self.cloud.binding.as_ref().filter(|binding| {
+            binding.shell_id == *active_shell_id
+                && binding.scope == *account
+                && binding.remote_id == scope.workspace_id
+        }) else {
+            return DocSyncStatus::Unavailable;
+        };
+        eval_cloud_doc_sync_status(&binding.session, doc_id)
+    }
+
     pub(super) fn sync_live_directory(&mut self) {
         let active = self.doc_scope("");
         let accessible = self.workspace_is_accessible(&active);
         let meta_rev = self.state.store.derived.meta_rev;
+        let active_session = if accessible && let Some(account) = active.account.as_ref() {
+            let active_shell_id = &self.state.store.active_workspace().id;
+            self.cloud
+                .binding
+                .as_ref()
+                .filter(|binding| {
+                    binding.shell_id == *active_shell_id
+                        && binding.scope == *account
+                        && binding.remote_id == active.workspace_id
+                })
+                .map(|binding| &binding.session)
+        } else {
+            None
+        };
         let mut live = self.contributions.live_directory.borrow_mut();
+        let same_session = match (live.cloud_session.as_ref(), active_session) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same_session {
+            live.cloud_session = active_session.cloned();
+        }
         if live.meta_rev == Some(meta_rev)
             && live.account == active.account
             && live.workspace_id == active.workspace_id
@@ -179,5 +300,268 @@ impl DesktopShellView {
         } else {
             Vec::new()
         };
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use affine_client::{
+        AccountAccess, EditorDocMode, HostKind, MemoryHostBridge, WorkspaceSession,
+        remote::{
+            DocumentPeer, PeerInput, PeerTransportAction, PushUpdate, RemoteResult, RemoteWorkspace,
+        },
+    };
+    use affine_store::{
+        AccountScope, CanonicalOrigin, CommitReceipt, DocAddress, DocDiff, PeerSyncEvent,
+        PeerSyncState,
+    };
+    use ui_tokens::ThemeMode;
+
+    use super::*;
+    use crate::{
+        DesktopAppState, WindowContributions, WorkspaceKind,
+        cloud::{CloudBinding, DesktopCloudAccount},
+        doc_store::PendingUpdates,
+        editor_host::tests::open_test_shell,
+    };
+
+    #[derive(Default)]
+    struct MockNet {
+        ready: bool,
+        events: Vec<PeerSyncEvent>,
+        sent: Vec<CommitReceipt>,
+    }
+
+    struct MockPeer(Arc<Mutex<MockNet>>);
+
+    impl DocumentPeer for MockPeer {
+        fn state(&self) -> PeerSyncState {
+            if self.0.lock().unwrap().ready {
+                PeerSyncState::Ready
+            } else {
+                PeerSyncState::Offline
+            }
+        }
+        fn pending_pushes(&self) -> usize {
+            self.0.lock().unwrap().sent.len()
+        }
+        fn load(&mut self, address: DocAddress, _: i64) -> RemoteResult<()> {
+            self.0
+                .lock()
+                .unwrap()
+                .events
+                .push(PeerSyncEvent::Missing { address });
+            Ok(())
+        }
+        fn diff(
+            &mut self,
+            address: DocAddress,
+            state_vector_v1: Vec<u8>,
+            _: i64,
+        ) -> RemoteResult<()> {
+            self.0.lock().unwrap().events.push(PeerSyncEvent::Loaded {
+                address,
+                diff: DocDiff {
+                    state_vector_v1,
+                    update_v1: vec![0, 0],
+                },
+                timestamp_ms: 10,
+            });
+            Ok(())
+        }
+        fn push(&mut self, update: PushUpdate, _: i64) -> RemoteResult<()> {
+            self.0.lock().unwrap().sent.push(CommitReceipt {
+                address: update.address,
+                seq: update.seq,
+            });
+            Ok(())
+        }
+        fn subscribe(&mut self, _: &[DocAddress], _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn unsubscribe(&mut self, _: &[DocAddress], _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn delete(&mut self, _: DocAddress, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn discard(&mut self, _: &DocAddress) {}
+        fn request_inventory(&mut self, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn request_awareness(&mut self, _: DocAddress, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn publish_awareness(&mut self, _: DocAddress, _: Vec<u8>, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn drain_events(&mut self) -> Vec<PeerSyncEvent> {
+            std::mem::take(&mut self.0.lock().unwrap().events)
+        }
+        fn on_input(&mut self, _: PeerInput<'_>, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn next_transport_action(&mut self) -> Option<PeerTransportAction> {
+            None
+        }
+    }
+
+    #[test]
+    fn doc_directory_reports_local_and_cloud_doc_sync_status() {
+        const ORIGIN: &str = "https://sync.example";
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let (platform, app, handle, window) = open_test_shell(state, 1280, 800);
+        let dir_slot: Rc<RefCell<Option<ShellDocDirectory>>> = Rc::default();
+        let dir_cb = dir_slot.clone();
+
+        let (local_scope, local_doc_id) = app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    let slots = WindowContributions { shell };
+                    *dir_cb.borrow_mut() = Some(slots.doc_directory());
+                    let scope = shell.doc_scope("");
+                    let doc_id = shell.state.store.visible_docs().first().unwrap().id.clone();
+                    (scope, doc_id)
+                })
+                .unwrap()
+        });
+        let dir = dir_slot.borrow().clone().unwrap();
+
+        // Local offline workspace documents are always synced; invalid/other scopes are unavailable.
+        assert_eq!(
+            app.update(|cx| dir.doc_sync_status(&local_scope, &local_doc_id, cx)),
+            DocSyncStatus::Synced
+        );
+        assert!(app.update(|cx| dir.is_doc_synced(&local_scope, &local_doc_id, cx)));
+        assert_eq!(
+            app.update(|cx| dir.doc_sync_status(&local_scope, "", cx)),
+            DocSyncStatus::Unavailable
+        );
+        let wrong_scope = DocScope {
+            account: None,
+            workspace_id: "ws-other".into(),
+            doc_id: String::new(),
+        };
+        assert_eq!(
+            app.update(|cx| dir.doc_sync_status(&wrong_scope, &local_doc_id, cx)),
+            DocSyncStatus::Unavailable
+        );
+
+        // Mount a cloud workspace with a bound `WorkspaceSession` and drive one doc from Syncing -> Synced.
+        let account = AccountScope {
+            origin: CanonicalOrigin::parse(ORIGIN).unwrap(),
+            user_id: "user-sync".into(),
+        };
+        let net = Arc::new(Mutex::new(MockNet::default()));
+        let (cloud_scope, session, cloud_doc_id) = app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    let ws_id = shell.state.store.active_workspace().id.clone();
+                    shell.state.store.workspaces[shell.state.store.active_workspace_idx].kind =
+                        WorkspaceKind::Cloud;
+                    let mut sess = WorkspaceSession::new(
+                        "remote-sync",
+                        "user-sync",
+                        1,
+                        HostKind::Native,
+                        "sync-test",
+                        ORIGIN,
+                        1,
+                    )
+                    .unwrap();
+                    sess.bind_document_peer(Box::new(MockPeer(net.clone())))
+                        .unwrap();
+                    let (created, _) = sess
+                        .create_document("Cloud Note", EditorDocMode::Page, Some("cloud-doc-1"), 2)
+                        .unwrap();
+                    let doc_id = created.id.0;
+                    let session = Arc::new(Mutex::new(sess));
+                    shell
+                        .cloud
+                        .access
+                        .insert(account.clone(), AccountAccess::Active);
+                    shell.cloud.accounts.insert(
+                        account.clone(),
+                        DesktopCloudAccount {
+                            profile: None,
+                            workspaces: vec![RemoteWorkspace {
+                                id: "remote-sync".into(),
+                                name: "Cloud".into(),
+                                read_only: false,
+                            }],
+                        },
+                    );
+                    shell.cloud.session_epochs.insert(account.clone(), 1);
+                    shell.cloud.binding = Some(CloudBinding {
+                        scope: account.clone(),
+                        remote_id: "remote-sync".into(),
+                        shell_id: ws_id,
+                        session: session.clone(),
+                        editor_updates: PendingUpdates::default(),
+                        doc_id: None,
+                        collaborators: Vec::new(),
+                        #[cfg(target_arch = "wasm32")]
+                        web_root_revision: None,
+                        #[cfg(target_arch = "wasm32")]
+                        web_doc_revisions: Default::default(),
+                    });
+                    cx.notify();
+                    (shell.doc_scope(""), session, doc_id)
+                })
+                .unwrap()
+        });
+        window.request_frame();
+        platform.run_until_parked();
+
+        // Unpushed cloud document reports `Syncing`.
+        assert_eq!(
+            app.update(|cx| dir.doc_sync_status(&cloud_scope, &cloud_doc_id, cx)),
+            DocSyncStatus::Syncing
+        );
+        assert!(!app.update(|cx| dir.is_doc_synced(&cloud_scope, &cloud_doc_id, cx)));
+
+        // Bring peer Ready and acknowledge the queued pushes -> transitions to `Synced`.
+        {
+            let mut guard = net.lock().unwrap();
+            guard.ready = true;
+            guard.events.push(PeerSyncEvent::Ready);
+        }
+        let mut host = MemoryHostBridge::new(HostKind::Native, "sync-test");
+        {
+            let mut sess = session.lock().unwrap();
+            sess.on_tick(&mut host, ORIGIN, 3).unwrap();
+            sess.on_tick(&mut host, ORIGIN, 4).unwrap();
+            let sent = std::mem::take(&mut net.lock().unwrap().sent);
+            assert!(!sent.is_empty());
+            net.lock()
+                .unwrap()
+                .events
+                .extend(sent.into_iter().map(|receipt| PeerSyncEvent::Committed {
+                    receipt,
+                    timestamp_ms: 12,
+                }));
+            sess.on_tick(&mut host, ORIGIN, 5).unwrap();
+        }
+        assert_eq!(
+            app.update(|cx| dir.doc_sync_status(&cloud_scope, &cloud_doc_id, cx)),
+            DocSyncStatus::Synced
+        );
+        assert!(app.update(|cx| dir.is_doc_synced(&cloud_scope, &cloud_doc_id, cx)));
+
+        // Removing the cloud binding transitions status to `Unavailable`.
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    shell.cloud.binding = None;
+                    cx.notify();
+                })
+                .unwrap()
+        });
+        assert_eq!(
+            app.update(|cx| dir.doc_sync_status(&cloud_scope, &cloud_doc_id, cx)),
+            DocSyncStatus::Unavailable
+        );
     }
 }

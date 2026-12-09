@@ -1,6 +1,6 @@
 //! Editor actions of contributions and the panel that an action anchors at the editor.
 
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 use playground::PlaygroundView;
 use playground::{HostAction, HostActionEvent, HostActionHandler, HostActionSurface, HostActions};
@@ -71,6 +71,13 @@ pub struct EditorActionEvent {
     pub panel: PanelHandle,
 }
 
+/// Guard invoked before an outside-click dismisses an anchored panel.
+///
+/// Returning `true` allows the panel to close immediately. Returning `false` prevents the
+/// outside-click dismissal so the panel can handle the request itself (for example, showing an
+/// unsaved confirmation state).
+pub type BeforeDismissCallback = Rc<dyn Fn(&mut App) -> bool>;
+
 /// Controls the anchored panel of one start of an editor action and opens contributed
 /// right sidebar tabs for that action's pane.
 #[derive(Clone)]
@@ -78,9 +85,16 @@ pub struct PanelHandle {
     shell: WeakEntity<DesktopShellView>,
     id: u64,
     target: PaneTarget,
+    before_dismiss: Rc<RefCell<Option<BeforeDismissCallback>>>,
 }
 
 impl PanelHandle {
+    /// Register or clear an optional guard invoked before an outside-click dismisses this panel.
+    /// When unset (`None`), outside clicks close the panel immediately.
+    pub fn set_before_dismiss(&self, guard: Option<BeforeDismissCallback>) {
+        *self.before_dismiss.borrow_mut() = guard;
+    }
+
     pub fn close(&self, cx: &mut App) {
         let id = self.id;
         let _ = self.shell.update(cx, |shell, cx| {
@@ -158,6 +172,7 @@ pub(crate) struct AnchoredPanel {
     view: AnyView,
     /// Holds the focus of the views inside the panel.
     focus: FocusHandle,
+    before_dismiss: Rc<RefCell<Option<BeforeDismissCallback>>>,
 }
 
 fn pane_visit_and_mode(
@@ -422,6 +437,7 @@ pub(super) fn run_editor_action(
     if sel.readonly || sel.composing {
         return;
     }
+    let before_dismiss = Rc::new(RefCell::new(None));
     let started = EditorActionEvent {
         id: event.id,
         surface: event.surface,
@@ -432,6 +448,7 @@ pub(super) fn run_editor_action(
             shell: shell.clone(),
             id,
             target: target.clone(),
+            before_dismiss: before_dismiss.clone(),
         },
     };
     let Some(view) = run(&started, cx) else {
@@ -476,8 +493,37 @@ pub(super) fn run_editor_action(
             anchor: started.anchor,
             view,
             focus: cx.focus_handle(),
+            before_dismiss,
         });
         cx.notify();
+    });
+}
+
+/// Dismiss the anchored panel `id` on an outside click, invoking its optional `before_dismiss`
+/// guard outside any shell borrow first.
+fn dismiss_anchored_panel_outside(shell: &WeakEntity<DesktopShellView>, id: u64, cx: &mut App) {
+    let Some(entity) = shell.upgrade() else {
+        return;
+    };
+    let guard = {
+        let view = entity.read(cx);
+        let Some(panel) = view
+            .contributions
+            .panel
+            .as_ref()
+            .filter(|panel| panel.id == id)
+        else {
+            return;
+        };
+        panel.before_dismiss.borrow().clone()
+    };
+    if let Some(guard) = guard
+        && !guard(cx)
+    {
+        return;
+    }
+    entity.update(cx, |shell, cx| {
+        shell.close_anchored_panel(id, cx);
     });
 }
 
@@ -504,6 +550,7 @@ pub(crate) fn render_anchored_panel(
     let anchor_end = anchor_start + f32::from(anchor.size.width);
     let clamp =
         |value: f32, size: f32| value.clamp(PANEL_MARGIN, (size - PANEL_MARGIN).max(PANEL_MARGIN));
+    let shell_weak = cx.weak_entity();
     let el = div()
         .id("anchored-panel")
         .absolute()
@@ -513,9 +560,9 @@ pub(crate) fn render_anchored_panel(
             Some("desktop.shell.root"),
         )
         .track_focus(&panel.focus)
-        .on_mouse_down_out(cx.listener(move |shell, _, _, cx| {
-            shell.close_anchored_panel(id, cx);
-        }))
+        .on_mouse_down_out(move |_, _, cx| {
+            dismiss_anchored_panel_outside(&shell_weak, id, cx);
+        })
         // An `Escape` that no view inside the panel took closes it.
         .on_key_down(cx.listener(|shell, event: &KeyDownEvent, window, cx| {
             let keystroke = &event.keystroke;

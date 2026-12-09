@@ -422,3 +422,71 @@ fn editor_handle_blob_bytes_and_insert_blob_enforce_readonly_persistence_and_sta
         Err(EditorError::Stale)
     ));
 }
+
+#[test]
+fn editor_handle_edgeless_viewport_bounds_reads_world_rect_in_edgeless_and_none_in_page() {
+    let ui = Ui::new();
+    let handle = ui.handle().expect("handle of the shown document");
+
+    // Page mode returns `None`.
+    assert_eq!(ui.app(|cx| handle.edgeless_viewport_bounds(cx)), None);
+
+    // Switch the active pane to Edgeless mode and set a deterministic camera.
+    ui.shell(|shell, _, cx| {
+        shell
+            .state
+            .split
+            .active_mut()
+            .set_mode(crate::split_view::DocViewMode::Edgeless);
+        cx.notify();
+    });
+    ui.frame();
+    ui.view(|view, _, cx| {
+        view.set_edgeless_camera(120.0, -45.0, 2.0, cx);
+    });
+    ui.frame();
+
+    let edgeless_handle = ui.handle().expect("edgeless handle");
+    let bounds = ui
+        .app(|cx| edgeless_handle.edgeless_viewport_bounds(cx))
+        .expect("edgeless viewport bounds");
+    assert!((bounds[0] - 120.0).abs() < 1e-3, "pan_x: {bounds:?}");
+    assert!((bounds[1] - (-45.0)).abs() < 1e-3, "pan_y: {bounds:?}");
+    assert!(bounds[2] > 0.0 && bounds[3] > 0.0, "size: {bounds:?}");
+
+    // Halving zoom doubles the visible world width and height while keeping pan origin.
+    ui.view(|view, _, cx| {
+        view.set_edgeless_camera(120.0, -45.0, 1.0, cx);
+    });
+    ui.frame();
+    let zoomed_out = ui
+        .app(|cx| edgeless_handle.edgeless_viewport_bounds(cx))
+        .expect("zoomed out bounds");
+    assert!(
+        (zoomed_out[2] - bounds[2] * 2.0).abs() < 1e-2,
+        "width ratio: {bounds:?} vs {zoomed_out:?}"
+    );
+    assert!(
+        (zoomed_out[3] - bounds[3] * 2.0).abs() < 1e-2,
+        "height ratio: {bounds:?} vs {zoomed_out:?}"
+    );
+
+    // Switching back to Page mode returns `None`.
+    ui.shell(|shell, _, cx| {
+        shell
+            .state
+            .split
+            .active_mut()
+            .set_mode(crate::split_view::DocViewMode::Page);
+        cx.notify();
+    });
+    ui.frame();
+    let page_handle = ui.handle().expect("page handle");
+    assert_eq!(ui.app(|cx| page_handle.edgeless_viewport_bounds(cx)), None);
+
+    // Navigating away makes the old Edgeless handle stale and return `None`.
+    assert_eq!(
+        ui.app(|cx| edgeless_handle.edgeless_viewport_bounds(cx)),
+        None
+    );
+}

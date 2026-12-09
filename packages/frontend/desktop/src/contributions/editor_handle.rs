@@ -220,6 +220,13 @@ impl EditorHandle {
         Ok(selection)
     }
 
+    /// Visible world-space viewport `[x, y, w, h]` when the pane shows an Edgeless canvas, or
+    /// `None` in Page mode, before the editor is mounted, or when the handle is stale.
+    pub fn edgeless_viewport_bounds(&self, cx: &App) -> Option<[f64; 4]> {
+        let (view, _) = self.view(cx).ok()?;
+        view.read(cx).edgeless_viewport_bounds()
+    }
+
     /// Run `edit` as one undo step through [`PlaygroundView::edit_page`]. A read-only document
     /// or an active composition refuses it before any write.
     pub fn edit_page<R>(

@@ -654,3 +654,77 @@ fn sidebar_tab_without_editor_actions_sees_active_editor_on_first_frame() {
     platform.run_until_parked();
     assert!(saw_active.get());
 }
+
+#[test]
+fn anchored_panel_before_dismiss_blocks_or_allows_outside_click_dismissal() {
+    let ui = Ui::new();
+    let allow_dismiss = Rc::new(Cell::new(false));
+    let guard_calls = Rc::new(Cell::new(0usize));
+    let install_guard = Rc::new(Cell::new(true));
+
+    let allow_cb = allow_dismiss.clone();
+    let calls_cb = guard_calls.clone();
+    let install_cb = install_guard.clone();
+    ui.shell(move |shell, _, _| {
+        let mut slots = WindowContributions { shell };
+        slots.add_editor_action(EditorAction {
+            action: HostAction {
+                id: ACTION,
+                label: "Note",
+                description: "Open note",
+                group: "Notes",
+                icon: icons::INFORMATION.name,
+                keywords: &["note"],
+            },
+            format_toolbar: false,
+            slash_menu: false,
+            empty_paragraph: true,
+            edgeless_selection: false,
+            code_block_toolbar: false,
+            image_block_toolbar: false,
+            visible: None,
+            run: Rc::new(move |event, cx| {
+                if install_cb.get() {
+                    let allow = allow_cb.clone();
+                    let calls = calls_cb.clone();
+                    event.panel.set_before_dismiss(Some(Rc::new(move |_| {
+                        calls.set(calls.get() + 1);
+                        allow.get()
+                    })));
+                }
+                Some(
+                    cx.new(|cx| ActionPanel {
+                        focus: cx.focus_handle(),
+                        swallow: false,
+                    })
+                    .into(),
+                )
+            }),
+        });
+    });
+    ui.frame();
+
+    // Open panel with a guard that returns `false`: outside click is intercepted and keeps panel open.
+    ui.add_paragraph("e-dismiss");
+    ui.select("e-dismiss", 0, 0);
+    ui.key("space");
+    assert!(ui.panel_shown());
+    ui.click("page.block.p-1");
+    assert_eq!(guard_calls.get(), 1);
+    assert!(ui.panel_shown());
+
+    // Flip guard to return `true`: outside click now closes the panel.
+    allow_dismiss.set(true);
+    ui.click("page.block.p-1");
+    assert_eq!(guard_calls.get(), 2);
+    assert!(!ui.panel_shown());
+
+    // Without a guard (`None`), outside click closes immediately as before.
+    install_guard.set(false);
+    ui.select("e-dismiss", 0, 0);
+    ui.key("space");
+    assert!(ui.panel_shown());
+    ui.click("page.block.p-1");
+    assert_eq!(guard_calls.get(), 2);
+    assert!(!ui.panel_shown());
+}
