@@ -1,11 +1,14 @@
 //! Ordered Explorer rows and their viewport geometry, shared by the Explorer view and the
 //! accessibility tree so both mount the same visible window of the same sequence.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    sync::{Arc, OnceLock},
+};
 
 use affine_client::{
     FolderForestState, NavTarget,
-    domain::{CollectionRule, CompiledCollection, DocFacts},
+    domain::{CompiledCollection, DocFacts},
 };
 use affine_i18n::Key;
 use ui::SharedString;
@@ -35,16 +38,11 @@ pub(crate) enum RowAction {
     Navigate(NavTarget),
 }
 
-/// One Explorer row with its stable accessibility, snapshot, and precomputed card fields.
+/// One Explorer row with its stable accessibility, snapshot, and action fields.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ExplorerRow {
-    pub id: String,
-    pub element_id: SharedString,
-    pub label: String,
-    pub label_shared: SharedString,
-    pub card_menu_id: SharedString,
-    pub updated_label: Option<SharedString>,
-    pub body_preview: SharedString,
+    pub id: SharedString,
+    pub label: SharedString,
     pub depth: usize,
     pub count: usize,
     pub action: RowAction,
@@ -73,12 +71,21 @@ pub(crate) const EXPLORER_TABS_H: f32 = 44.0;
 /// Gap between two tabs of the `AllDocsHeader`.
 pub(crate) const EXPLORER_TAB_GAP: f32 = 20.0;
 
+/// Card-only strings materialized lazily when a card enters the visible window.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CardRenderMeta {
+    pub card_menu_id: SharedString,
+    pub updated_label: Option<SharedString>,
+    pub body_preview: SharedString,
+}
+
 #[derive(Debug)]
 pub(crate) struct CardPlacement {
     pub index: usize,
     pub top: f32,
     pub height: f32,
     pub preview_lines: usize,
+    pub meta: OnceLock<CardRenderMeta>,
 }
 
 pub(crate) struct ExplorerKey {
@@ -158,38 +165,17 @@ pub(crate) fn explorer_model(state: &mut MobileAppState) -> Arc<ExplorerModel> {
     )
 }
 
-fn doc_row(
-    ws: &WorkspaceData,
-    doc: &crate::state::MobileDocRecord,
-    locale: Locale,
-    is_card: bool,
-) -> ExplorerRow {
+fn doc_row(ws: &WorkspaceData, doc: &crate::state::MobileDocRecord, locale: Locale) -> ExplorerRow {
     let ws_id = ws.scope.workspace_id.as_str();
-    let id = format!(
-        "mobile.explorer.doc.{}",
-        crate::encode_scoped_doc_target(ws_id, &doc.id)
-    );
-    let label = doc.display_title(locale);
-    let element_id = SharedString::from(id.as_str());
-    let label_shared = SharedString::from(label.as_str());
-    let (card_menu_id, updated_label, body_preview) = if is_card {
-        (
-            SharedString::from(format!("mobile.explorer.card_menu.{id}")),
-            crate::state::stored_doc_time(doc.updated_at_ms)
-                .map(|time| SharedString::from(crate::views::format_utc_ms(time))),
-            SharedString::from(doc.body_preview.as_str()),
-        )
-    } else {
-        (SharedString::default(), None, SharedString::default())
-    };
+    let id = SharedString::from(format!(
+        "mobile.explorer.doc.{}:{ws_id}{}",
+        ws_id.len(),
+        doc.id
+    ));
+    let label = SharedString::from(doc.display_title(locale));
     ExplorerRow {
         id,
-        element_id,
         label,
-        label_shared,
-        card_menu_id,
-        updated_label,
-        body_preview,
         depth: 0,
         count: 0,
         action: RowAction::Doc(SharedString::from(doc.id.as_str())),
@@ -197,21 +183,29 @@ fn doc_row(
 }
 
 fn folder_row(id: &str, name: &str, depth: usize) -> ExplorerRow {
-    let row_id = format!("mobile.explorer.folder.{id}");
-    let element_id = SharedString::from(row_id.as_str());
-    let label_shared = SharedString::from(name);
     ExplorerRow {
-        id: row_id,
-        element_id,
-        label: name.to_string(),
-        label_shared,
-        card_menu_id: SharedString::default(),
-        updated_label: None,
-        body_preview: SharedString::default(),
+        id: SharedString::from(format!("mobile.explorer.folder.{id}")),
+        label: SharedString::from(name),
         depth,
         count: 0,
         action: RowAction::Folder(SharedString::from(id)),
     }
+}
+
+fn collection_matcher<'a>(
+    ws: &'a WorkspaceData,
+    col: &'a MobileCollection,
+) -> Option<(HashSet<&'a str>, Option<CompiledCollection<'a>>)> {
+    let saved_rules = ws
+        .collection_rules
+        .get(&col.id)
+        .map_or(&[][..], Vec::as_slice);
+    if saved_rules.is_empty() && col.doc_ids.is_empty() {
+        return None;
+    }
+    let allow_ids: HashSet<&str> = col.doc_ids.iter().map(String::as_str).collect();
+    let compiled = (!saved_rules.is_empty()).then(|| CompiledCollection::new(saved_rules));
+    Some((allow_ids, compiled))
 }
 
 fn collection_facts<'a>(
@@ -257,21 +251,23 @@ fn build_model(
     let doc_rows = |keep: &dyn Fn(&crate::state::MobileDocRecord) -> bool| -> Vec<ExplorerRow> {
         docs.iter()
             .filter(|d| keep(d))
-            .map(|d| doc_row(ws, d, locale, false))
+            .map(|d| doc_row(ws, d, locale))
             .collect()
     };
-    let collection_docs = |col: &MobileCollection| {
-        let mut rules = ws
-            .collection_rules
-            .get(&col.id)
-            .cloned()
-            .unwrap_or_default();
-        rules.push(CollectionRule::IncludeDocIds(col.doc_ids.clone()));
-        let compiled = CompiledCollection::new(&rules);
+    let collection_doc_count = |col: &MobileCollection| -> usize {
+        let Some((allow_ids, compiled)) = collection_matcher(ws, col) else {
+            return 0;
+        };
         let mut scratch = String::new();
         docs.iter()
-            .filter(|doc| compiled.matches(&collection_facts(doc, ws), &mut scratch))
-            .collect::<Vec<_>>()
+            .filter(|doc| {
+                !doc.trashed
+                    && (allow_ids.contains(doc.id.as_str())
+                        || compiled
+                            .as_ref()
+                            .is_some_and(|c| c.matches(&collection_facts(doc, ws), &mut scratch)))
+            })
+            .count()
     };
     let mut model = match target {
         NavTarget::Folder(folder_id) => {
@@ -301,7 +297,7 @@ fn build_model(
                     .doc_links_in_folder(folder_id)
                     .into_iter()
                     .filter_map(|p| ws.doc(&p.doc_id).filter(|d| !d.trashed))
-                    .map(|d| doc_row(ws, d, locale, false)),
+                    .map(|d| doc_row(ws, d, locale)),
             );
             drilldown(title, parent, back, rows)
         }
@@ -309,22 +305,12 @@ fn build_model(
             let rows = ws
                 .collections
                 .iter()
-                .map(|col| {
-                    let id = format!("mobile.explorer.collection.{}", col.id);
-                    let element_id = SharedString::from(id.as_str());
-                    let label_shared = SharedString::from(col.name.as_str());
-                    ExplorerRow {
-                        id,
-                        element_id,
-                        label: col.name.clone(),
-                        label_shared,
-                        card_menu_id: SharedString::default(),
-                        updated_label: None,
-                        body_preview: SharedString::default(),
-                        depth: 0,
-                        count: collection_docs(col).len(),
-                        action: RowAction::Navigate(NavTarget::Collection(col.id.clone())),
-                    }
+                .map(|col| ExplorerRow {
+                    id: SharedString::from(format!("mobile.explorer.collection.{}", col.id)),
+                    label: SharedString::from(col.name.as_str()),
+                    depth: 0,
+                    count: collection_doc_count(col),
+                    action: RowAction::Navigate(NavTarget::Collection(col.id.clone())),
                 })
                 .collect();
             drilldown(
@@ -337,9 +323,19 @@ fn build_model(
         NavTarget::Collection(col_id) => {
             let col = ws.collections.iter().find(|c| c.id == *col_id);
             let rows = col.map_or_else(Vec::new, |c| {
-                collection_docs(c)
-                    .into_iter()
-                    .map(|doc| doc_row(ws, doc, locale, false))
+                let Some((allow_ids, compiled)) = collection_matcher(ws, c) else {
+                    return Vec::new();
+                };
+                let mut scratch = String::new();
+                docs.iter()
+                    .filter(|doc| {
+                        !doc.trashed
+                            && (allow_ids.contains(doc.id.as_str())
+                                || compiled.as_ref().is_some_and(|comp| {
+                                    comp.matches(&collection_facts(doc, ws), &mut scratch)
+                                }))
+                    })
+                    .map(|doc| doc_row(ws, doc, locale))
                     .collect()
             });
             drilldown(
@@ -353,29 +349,23 @@ fn build_model(
             )
         }
         NavTarget::Tag(tag_id) if tag_id.is_empty() => {
+            let mut tag_counts: HashMap<&str, usize> = HashMap::with_capacity(ws.tags.len());
+            for d in docs.iter().filter(|d| !d.trashed) {
+                for (i, tag) in d.tags.iter().enumerate() {
+                    if !d.tags[..i].contains(tag) {
+                        *tag_counts.entry(tag.as_str()).or_insert(0) += 1;
+                    }
+                }
+            }
             let rows = ws
                 .tags
                 .iter()
-                .map(|(id, name)| {
-                    let row_id = format!("mobile.explorer.tag.{id}");
-                    let label = name.clone();
-                    let element_id = SharedString::from(row_id.as_str());
-                    let label_shared = SharedString::from(name.as_str());
-                    ExplorerRow {
-                        id: row_id,
-                        element_id,
-                        label,
-                        label_shared,
-                        card_menu_id: SharedString::default(),
-                        updated_label: None,
-                        body_preview: SharedString::default(),
-                        depth: 0,
-                        count: docs
-                            .iter()
-                            .filter(|d| !d.trashed && d.tags.contains(id))
-                            .count(),
-                        action: RowAction::Navigate(NavTarget::Tag(id.clone())),
-                    }
+                .map(|(id, name)| ExplorerRow {
+                    id: SharedString::from(format!("mobile.explorer.tag.{id}")),
+                    label: SharedString::from(name.as_str()),
+                    depth: 0,
+                    count: tag_counts.get(id.as_str()).copied().unwrap_or(0),
+                    action: RowAction::Navigate(NavTarget::Tag(id.clone())),
                 })
                 .collect();
             drilldown(
@@ -422,29 +412,45 @@ fn build_model(
                     }
                 }
             }
+            let mut sorted: Vec<_> = docs
+                .iter()
+                .filter(|doc| {
+                    !doc.trashed && (doc.journal_date.is_none() || !doc.body_preview.is_empty())
+                })
+                .collect();
+            sorted.sort_by_key(|doc| {
+                (
+                    std::cmp::Reverse(crate::state::stored_doc_time(doc.updated_at_ms)),
+                    &doc.id,
+                )
+            });
+            let valid_tags: HashSet<&str> = ws.tags.iter().map(|(tag, _)| tag.as_str()).collect();
+            let mut rows = Vec::with_capacity(sorted.len());
+            let mut cards = [Vec::new(), Vec::new()];
+            let mut bottoms = [0.0_f32; 2];
+            for (index, doc) in sorted.into_iter().enumerate() {
+                rows.push(doc_row(ws, doc, locale));
+                let col = usize::from(bottoms[1] < bottoms[0]);
+                let preview_lines = doc.body_preview.chars().count().div_ceil(24).clamp(1, 4);
+                let has_tags = !valid_tags.is_empty()
+                    && doc.tags.iter().any(|id| valid_tags.contains(id.as_str()));
+                // The tag pills need more room than the timestamp and preview text.
+                let height = 108.0 + preview_lines as f32 * 18.0 + if has_tags { 4.0 } else { 0.0 };
+                cards[col].push(CardPlacement {
+                    index,
+                    top: bottoms[col],
+                    height,
+                    preview_lines,
+                    meta: OnceLock::new(),
+                });
+                bottoms[col] += height + EXPLORER_CARD_GAP;
+            }
             ExplorerModel {
                 is_root: true,
                 folders,
-                rows: {
-                    let mut sorted: Vec<_> = docs
-                        .iter()
-                        .filter(|doc| {
-                            !doc.trashed
-                                && (doc.journal_date.is_none() || !doc.body_preview.is_empty())
-                        })
-                        .collect();
-                    sorted.sort_by_key(|doc| {
-                        (
-                            std::cmp::Reverse(crate::state::stored_doc_time(doc.updated_at_ms)),
-                            &doc.id,
-                        )
-                    });
-                    sorted
-                        .into_iter()
-                        .map(|doc| doc_row(ws, doc, locale, true))
-                        .collect()
-                },
+                rows,
                 trash_count: docs.iter().filter(|d| d.trashed).count(),
+                cards,
                 ..ExplorerModel::default()
             }
         }
@@ -453,32 +459,6 @@ fn build_model(
         NavTarget::Collection(id) | NavTarget::Tag(id) => id.is_empty(),
         _ => model.is_root,
     };
-    if model.is_root {
-        let mut bottoms = [0.0_f32; 2];
-        for (index, row) in model.rows.iter().enumerate() {
-            let RowAction::Doc(id) = &row.action else {
-                continue;
-            };
-            let Some(doc) = ws.doc(id) else {
-                continue;
-            };
-            let col = usize::from(bottoms[1] < bottoms[0]);
-            let preview_lines = doc.body_preview.chars().count().div_ceil(24).clamp(1, 4);
-            let has_tags = doc
-                .tags
-                .iter()
-                .any(|id| ws.tags.iter().any(|(tag, _)| tag == id));
-            // The tag pills need more room than the timestamp and preview text.
-            let height = 108.0 + preview_lines as f32 * 18.0 + if has_tags { 4.0 } else { 0.0 };
-            model.cards[col].push(CardPlacement {
-                index,
-                top: bottoms[col],
-                height,
-                preview_lines,
-            });
-            bottoms[col] += height + EXPLORER_CARD_GAP;
-        }
-    }
     model
 }
 
@@ -676,10 +656,12 @@ mod tests {
 
 #[cfg(test)]
 mod collection_tests {
-    use affine_client::{DirectKind, Origin};
+    use affine_client::{DirectKind, Origin, domain::CollectionRule};
+    use ui::{Application, HeadlessPlatform, prelude::*};
     use ui_tokens::ThemeMode;
 
     use super::*;
+    use crate::{MobileTab, register_mobile_fonts, views::MobileShellView};
 
     #[test]
     fn collection_counts_and_rows_apply_saved_rules_and_explicit_members() {
@@ -716,5 +698,124 @@ mod collection_tests {
             ]
         );
         assert_eq!(count, docs.len());
+
+        // Explicit doc_ids that were trashed must be excluded from both count and rows.
+        state
+            .active_workspace_mut()
+            .doc_mut("doc-arch")
+            .unwrap()
+            .trashed = true;
+        state.navigate_target(
+            NavTarget::Collection(String::new()),
+            Origin::Direct(DirectKind::AllDocs),
+        );
+        let trashed_count = explorer_model(&mut state)
+            .rows
+            .iter()
+            .find(|row| row.id == "mobile.explorer.collection.col-core")
+            .unwrap()
+            .count;
+        state.navigate_target(
+            NavTarget::Collection("col-core".into()),
+            Origin::Direct(DirectKind::AllDocs),
+        );
+        let active_docs = explorer_model(&mut state).rows.len();
+        assert_eq!(trashed_count, 1);
+        assert_eq!(active_docs, 1);
+    }
+
+    #[test]
+    fn scoped_doc_id_and_tag_dedup_counts_match_exact_semantics() {
+        let mut state = crate::seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
+        let ws_id = state.active_workspace_id().to_string();
+        for row in &explorer_model(&mut state).rows {
+            if let RowAction::Doc(doc_id) = &row.action {
+                assert_eq!(
+                    row.id.as_ref(),
+                    format!(
+                        "mobile.explorer.doc.{}",
+                        crate::encode_scoped_doc_target(&ws_id, doc_id)
+                    )
+                );
+            }
+        }
+        {
+            let ws = state.active_workspace_mut();
+            ws.tags = vec![("t-dup".into(), "Dup".into())];
+            if let Some(doc) = ws.doc_mut("doc-arch") {
+                doc.tags = vec!["t-dup".into(), "t-dup".into()];
+            }
+            if let Some(doc) = ws.doc_mut("doc-sync") {
+                doc.tags = vec!["t-dup".into()];
+                doc.trashed = true;
+            }
+        }
+        state.navigate_target(
+            NavTarget::Tag(String::new()),
+            Origin::Direct(DirectKind::AllDocs),
+        );
+        let model = explorer_model(&mut state);
+        let count = model
+            .rows
+            .iter()
+            .find(|row| row.id == "mobile.explorer.tag.t-dup")
+            .unwrap()
+            .count;
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn offscreen_card_meta_remains_lazy_until_rendered_in_viewport() {
+        let mut state = crate::seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
+        {
+            let ws = state.active_workspace_mut();
+            for idx in 0..40 {
+                let mut doc = ws.docs()[0].clone();
+                doc.id = format!("doc-lazy-{idx:03}");
+                doc.title = format!("Lazy Card {idx:03}");
+                doc.body_preview = format!("Preview {idx:03}");
+                doc.updated_at_ms = 1_764_000_000_000 - (idx as i64) * 1_000;
+                ws.docs_mut().push(doc);
+            }
+        }
+        state.switch_tab(MobileTab::Explorer, 0.0);
+        let model = explorer_model(&mut state);
+        assert!(
+            model
+                .cards
+                .iter()
+                .flatten()
+                .all(|card| card.meta.get().is_none())
+        );
+
+        let platform = HeadlessPlatform::new(390, 844, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {
+            register_mobile_fonts(cx).unwrap();
+            let _ = cx
+                .open_window(ui::WindowOptions::default(), |_, cx| {
+                    cx.new(|cx| MobileShellView::new(state, cx))
+                })
+                .unwrap();
+        });
+        platform.windows()[0].request_frame();
+        platform.run_until_parked();
+        drop(app);
+
+        let all_cards: Vec<_> = model.cards.iter().flatten().collect();
+        let initialized: Vec<_> = all_cards
+            .iter()
+            .filter(|c| c.meta.get().is_some())
+            .collect();
+        let uninitialized = all_cards.iter().filter(|c| c.meta.get().is_none()).count();
+        assert!(!initialized.is_empty());
+        assert!(uninitialized > 0);
+        for card in initialized {
+            let meta = card.meta.get().unwrap();
+            let row = &model.rows[card.index];
+            assert_eq!(
+                meta.card_menu_id.as_ref(),
+                format!("mobile.explorer.card_menu.{}", row.id)
+            );
+        }
     }
 }

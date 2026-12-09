@@ -12,7 +12,8 @@ use ui_tokens::icons;
 use crate::{
     a11y::{a11y_bounds_probe_clipped, a11y_bounds_probe_clipped_border},
     explorer_model::{
-        CardPlacement, EXPLORER_CARD_GAP, EXPLORER_TAB_GAP, ExplorerModel, RowAction, fully_visible,
+        CardPlacement, CardRenderMeta, EXPLORER_CARD_GAP, EXPLORER_TAB_GAP, ExplorerModel,
+        RowAction, fully_visible,
     },
     state::{MobileAppState, MobileSheet},
 };
@@ -121,20 +122,22 @@ pub(super) fn render_cards(
     cx: &mut Context<MobileShellView>,
 ) -> ui::Div {
     let column = || div().relative().flex_1().min_w(px(0.0)).h(relative(1.0));
-    let mut columns = [column(), column()];
+    let mut col_cards = [Vec::new(), Vec::new()];
     for (col, card) in model.cards_in_view(scroll_y - docs_top, avail_h, 100.0) {
         let published = fully_visible(docs_top + card.top, card.height, scroll_y, avail_h);
         if let Some(el) = render_card(state, model, card, published, env, cx) {
-            columns[col] = std::mem::replace(&mut columns[col], column()).child(el);
+            col_cards[col].push(el);
             *mounted += 1;
         }
     }
+    let [left, right] = col_cards;
     row_dir(env.dir)
         .w_full()
         .h(px(model.cards_height()))
         .items_start()
         .gap(px(EXPLORER_CARD_GAP))
-        .children(columns)
+        .child(column().children(left))
+        .child(column().children(right))
 }
 
 fn render_card(
@@ -152,13 +155,21 @@ fn render_card(
         return None;
     };
     let workspace = state.active_workspace();
-    let tag_ids = workspace
-        .doc(doc_id)
-        .map_or(&[][..], |doc| doc.tags.as_slice());
+    let doc = workspace.doc(doc_id);
+    let tag_ids = doc.map_or(&[][..], |d| d.tags.as_slice());
     let tags = workspace_tags(workspace, tag_ids);
+    let meta = card.meta.get_or_init(|| CardRenderMeta {
+        card_menu_id: ui::SharedString::from(format!("mobile.explorer.card_menu.{}", row.id)),
+        updated_label: doc
+            .and_then(|d| crate::state::stored_doc_time(d.updated_at_ms))
+            .map(|time| ui::SharedString::from(super::format_utc_ms(time))),
+        body_preview: doc.map_or_else(ui::SharedString::default, |d| {
+            ui::SharedString::from(d.body_preview.as_str())
+        }),
+    });
     let doc_id = doc_id.clone();
     let writable = state.can_write_doc(state.active_workspace_id(), &doc_id);
-    let actions_id = &row.card_menu_id;
+    let actions_id = &meta.card_menu_id;
     let menu = writable.then(|| {
         let trigger = actions_id.clone();
         let doc_id = doc_id.clone();
@@ -197,7 +208,7 @@ fn render_card(
     let palette = env.palette;
     Some(
         div()
-            .id(row.element_id.clone())
+            .id(row.id.clone())
             .when(published, |el| {
                 el.snapshot(
                     ui::snap_id!("{}", row.id),
@@ -217,7 +228,7 @@ fn render_card(
             .flex_col()
             .gap(px(6.0))
             .child(a11y_bounds_probe_clipped_border(
-                row.element_id.clone(),
+                row.id.clone(),
                 env.a11y_bounds.clone(),
                 1.0,
             ))
@@ -230,7 +241,7 @@ fn render_card(
                     .font_weight(ui::FontWeight::SEMIBOLD)
                     .text_size(px(14.0))
                     .align_start_for(env.dir)
-                    .child(row.label_shared.clone()),
+                    .child(row.label.clone()),
             )
             .child(
                 div()
@@ -242,9 +253,9 @@ fn render_card(
                     .text_size(px(12.0))
                     .text_color(palette.text_secondary)
                     .align_start_for(env.dir)
-                    .child(row.body_preview.clone()),
+                    .child(meta.body_preview.clone()),
             )
-            .children(row.updated_label.clone().map(|label| {
+            .children(meta.updated_label.clone().map(|label| {
                 div()
                     .truncate()
                     .text_size(px(11.0))

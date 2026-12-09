@@ -153,7 +153,7 @@ fn folder_row(
     };
     let folder_id = folder_id.clone();
     let mut el = row_dir(dir)
-        .id(row.element_id.clone())
+        .id(row.id.clone())
         .relative()
         .w_full()
         .h(px(row_h))
@@ -187,15 +187,12 @@ fn folder_row(
                 .text_size(px(14.0))
                 .text_color(palette.text_primary)
                 .align_start_for(dir)
-                .child(row.label_shared.clone()),
+                .child(row.label.clone()),
         );
     if publish_visible {
         el = el
             .snapshot(ui::snap_id!("{}", row.id), Some("mobile.shell.root"))
-            .child(a11y_bounds_probe(
-                row.element_id.clone(),
-                env.a11y_bounds.clone(),
-            ));
+            .child(a11y_bounds_probe(row.id.clone(), env.a11y_bounds.clone()));
     }
     if top_border {
         el = el.border_t(px(1.0)).border_color(palette.border);
@@ -309,7 +306,7 @@ fn index_row(
     let trailing_pad = if star_btn.is_some() { 6.0 } else { 14.0 };
     let target = target.clone();
     let mut el = row_dir(dir)
-        .id(row.element_id.clone())
+        .id(row.id.clone())
         .relative()
         .w_full()
         .h(px(LIST_ROW_H))
@@ -331,7 +328,7 @@ fn index_row(
                 .text_size(px(14.0))
                 .text_color(palette.text_primary)
                 .align_start_for(dir)
-                .child(row.label_shared.clone()),
+                .child(row.label.clone()),
         )
         .child(
             div()
@@ -348,10 +345,7 @@ fn index_row(
     if publish_visible {
         el = el
             .snapshot(ui::snap_id!("{}", row.id), Some("mobile.shell.root"))
-            .child(a11y_bounds_probe(
-                row.element_id.clone(),
-                env.a11y_bounds.clone(),
-            ));
+            .child(a11y_bounds_probe(row.id.clone(), env.a11y_bounds.clone()));
     }
     if top_border {
         el = el.border_t(px(1.0)).border_color(palette.border);
@@ -377,9 +371,9 @@ fn doc_row(
             HomeDocIcon::from_doc(doc, &state.today_date)
         });
     explorer_doc_row(
-        row.element_id.clone(),
+        row.id.clone(),
         doc_id.clone(),
-        row.label_shared.clone(),
+        row.label.clone(),
         doc_icon,
         row_h,
         top_border,
