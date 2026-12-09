@@ -180,7 +180,31 @@ struct CachedProjection {
     root_revision: u64,
     props_revision: Option<u64>,
     entries: Vec<DocDirectoryEntry>,
-    titles_lower: Vec<String>,
+    titles_lower: Option<Vec<String>>,
+    id_order: Option<Vec<usize>>,
+}
+
+impl CachedProjection {
+    fn get_doc(&mut self, doc_id: &DocId) -> Option<&DocDirectoryEntry> {
+        let entries = &self.entries;
+        let order = self.id_order.get_or_insert_with(|| {
+            let mut order: Vec<usize> = (0..entries.len()).collect();
+            order.sort_unstable_by(|&a, &b| {
+                entries[a]
+                    .id
+                    .as_str()
+                    .cmp(entries[b].id.as_str())
+                    .then_with(|| a.cmp(&b))
+            });
+            order
+        });
+        let pos = order.partition_point(|&idx| entries[idx].id.as_str() < doc_id.as_str());
+        order
+            .get(pos)
+            .copied()
+            .filter(|&idx| entries[idx].id == *doc_id)
+            .map(|idx| &entries[idx])
+    }
 }
 
 #[derive(Default)]
@@ -253,34 +277,56 @@ impl WorkspaceDirectory {
             return Err(StoreError::Cancelled);
         }
 
-        let prefix_lower = query.title_prefix.as_deref().map(str::to_lowercase);
-        let contains_lower = query.title_contains.as_deref().map(str::to_lowercase);
+        let prefix_lower = query
+            .title_prefix
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(str::to_lowercase);
+        let contains_lower = query
+            .title_contains
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(str::to_lowercase);
+        let has_title_filter = prefix_lower.is_some() || contains_lower.is_some();
 
         self.with_projection(|projection| {
             let mut matched_indices = Vec::new();
-            for (idx, (entry, title_lower)) in projection
-                .entries
-                .iter()
-                .zip(projection.titles_lower.iter())
-                .enumerate()
-            {
-                if cancel.is_some_and(CancelToken::is_cancelled) {
-                    return Err(StoreError::Cancelled);
-                }
-                if !query.include_trashed && entry.trashed {
-                    continue;
-                }
-                if let Some(ref prefix) = prefix_lower
-                    && !title_lower.starts_with(prefix)
+            if has_title_filter {
+                let entries = &projection.entries;
+                let titles_lower = projection.titles_lower.get_or_insert_with(|| {
+                    entries.iter().map(|e| e.title.to_lowercase()).collect()
+                });
+                for (idx, (entry, title_lower)) in
+                    entries.iter().zip(titles_lower.iter()).enumerate()
                 {
-                    continue;
+                    if cancel.is_some_and(CancelToken::is_cancelled) {
+                        return Err(StoreError::Cancelled);
+                    }
+                    if !query.include_trashed && entry.trashed {
+                        continue;
+                    }
+                    if let Some(ref prefix) = prefix_lower
+                        && !title_lower.starts_with(prefix)
+                    {
+                        continue;
+                    }
+                    if let Some(ref substr) = contains_lower
+                        && !title_lower.contains(substr)
+                    {
+                        continue;
+                    }
+                    matched_indices.push(idx);
                 }
-                if let Some(ref substr) = contains_lower
-                    && !title_lower.contains(substr)
-                {
-                    continue;
+            } else {
+                for (idx, entry) in projection.entries.iter().enumerate() {
+                    if cancel.is_some_and(CancelToken::is_cancelled) {
+                        return Err(StoreError::Cancelled);
+                    }
+                    if !query.include_trashed && entry.trashed {
+                        continue;
+                    }
+                    matched_indices.push(idx);
                 }
-                matched_indices.push(idx);
             }
 
             let total = matched_indices.len();
@@ -341,13 +387,7 @@ impl WorkspaceDirectory {
 
     /// Look up a single projected document entry by canonical `DocId`.
     pub fn get_doc(&self, doc_id: &DocId) -> StoreResult<Option<DocDirectoryEntry>> {
-        self.with_projection(|projection| {
-            projection
-                .entries
-                .iter()
-                .find(|entry| &entry.id == doc_id)
-                .cloned()
-        })
+        self.with_projection(|projection| projection.get_doc(doc_id).cloned())
     }
 
     /// Create a document in `WorkspaceDb`, recording root (and non-`Page` `DocProperties`) updates
@@ -423,7 +463,7 @@ impl WorkspaceDirectory {
         Ok(self.db.delete_page(doc_id.as_str())?.is_some())
     }
 
-    fn with_projection<R>(&self, f: impl FnOnce(&CachedProjection) -> R) -> StoreResult<R> {
+    fn with_projection<R>(&self, f: impl FnOnce(&mut CachedProjection) -> R) -> StoreResult<R> {
         let root_revision = self.db.root().revision();
         let props_revision = self
             .db
@@ -431,8 +471,8 @@ impl WorkspaceDirectory {
             .map(|table| table.revision());
 
         {
-            let guard = self.cache.lock().unwrap_or_else(|err| err.into_inner());
-            if let Some(ref cached) = guard.cached
+            let mut guard = self.cache.lock().unwrap_or_else(|err| err.into_inner());
+            if let Some(ref mut cached) = guard.cached
                 && cached.root_revision == root_revision
                 && cached.props_revision == props_revision
             {
@@ -441,7 +481,6 @@ impl WorkspaceDirectory {
         }
 
         let entries = self.build_projection()?;
-        let titles_lower = entries.iter().map(|e| e.title.to_lowercase()).collect();
 
         let mut guard = self.cache.lock().unwrap_or_else(|err| err.into_inner());
         guard.rebuilds = guard.rebuilds.saturating_add(1);
@@ -449,7 +488,8 @@ impl WorkspaceDirectory {
             root_revision,
             props_revision,
             entries,
-            titles_lower,
+            titles_lower: None,
+            id_order: None,
         });
         Ok(f(projection))
     }
@@ -1172,5 +1212,209 @@ mod tests {
                 .mode,
             DocMode::Edgeless
         );
+    }
+
+    #[test]
+    fn lazy_projection_indexes_send_sync_empty_queries_and_duplicate_id_leftmost_match() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<WorkspaceDirectory>();
+
+        let mut dir = new_initialized_directory();
+        assert!(
+            dir.get_doc(&DocId::new("missing").unwrap())
+                .unwrap()
+                .is_none()
+        );
+
+        for (id, title, now_ms) in [
+            ("doc-c", "Gamma Notes", 300),
+            ("doc-a", "Alpha Spec", 100),
+            ("doc-b", "Über Plan", 200),
+        ] {
+            dir.create_doc(CreateDocRequest {
+                id: CreateDocId::explicit(DocId::new(id).unwrap()),
+                title: title.into(),
+                mode: DocMode::Page,
+                now_ms,
+            })
+            .unwrap();
+        }
+
+        // Empty title filters and non-title reads must keep `titles_lower` unallocated.
+        assert_eq!(dir.with_entries(|entries| entries.len()).unwrap(), 3);
+        assert_eq!(dir.visible_doc_ids().unwrap().len(), 3);
+        {
+            let guard = dir.cache.lock().unwrap();
+            let cached = guard.cached.as_ref().unwrap();
+            assert!(cached.titles_lower.is_none());
+            assert!(cached.id_order.is_none());
+        }
+
+        let empty_queries = [
+            DocQuery::default(),
+            DocQuery {
+                title_prefix: Some(String::new()),
+                title_contains: Some(String::new()),
+                ..DocQuery::default()
+            },
+        ];
+        for query in &empty_queries {
+            let page = dir.query_docs(query, None).unwrap();
+            assert_eq!(page.total, 3);
+        }
+        {
+            let guard = dir.cache.lock().unwrap();
+            let cached = guard.cached.as_ref().unwrap();
+            assert!(cached.titles_lower.is_none());
+            assert!(cached.id_order.is_none());
+        }
+
+        // Indexed `get_doc` initializes only `id_order`, not `titles_lower`.
+        assert_eq!(
+            dir.get_doc(&DocId::new("doc-b").unwrap())
+                .unwrap()
+                .unwrap()
+                .title,
+            "Über Plan"
+        );
+        for missing_id in ["000-before", "doc-ab", "zzz-after"] {
+            assert!(
+                dir.get_doc(&DocId::new(missing_id).unwrap())
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        {
+            let guard = dir.cache.lock().unwrap();
+            let cached = guard.cached.as_ref().unwrap();
+            assert!(cached.titles_lower.is_none());
+            assert!(cached.id_order.is_some());
+        }
+
+        // Non-empty title filter initializes `titles_lower` once.
+        let filtered = dir
+            .query_docs(
+                &DocQuery {
+                    title_contains: Some("über".into()),
+                    ..DocQuery::default()
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(filtered.total, 1);
+        assert_eq!(filtered.entries[0].id.as_str(), "doc-b");
+        assert!(
+            dir.cache
+                .lock()
+                .unwrap()
+                .cached
+                .as_ref()
+                .unwrap()
+                .titles_lower
+                .is_some()
+        );
+
+        // Mutation resets both lazy caches on the next rebuild.
+        assert!(
+            dir.rename_doc(&DocId::new("doc-a").unwrap(), "Alpha v2")
+                .unwrap()
+        );
+        assert_eq!(dir.with_entries(|entries| entries.len()).unwrap(), 3);
+        {
+            let guard = dir.cache.lock().unwrap();
+            let cached = guard.cached.as_ref().unwrap();
+            assert!(cached.titles_lower.is_none());
+            assert!(cached.id_order.is_none());
+        }
+
+        // Duplicate IDs in `meta.pages` must resolve to the leftmost entry in projection order.
+        let mut raw_session = y_octo::DocSession::<()>::with_config(
+            y_octo::DocOptions::from_identity(1, "ws-dup".to_string()),
+            y_octo::SessionConfig {
+                undo: y_octo::SessionUndoConfig::Disabled,
+            },
+        );
+        let meta = y_octo::TypeTarget::from(
+            raw_session
+                .ensure_root("meta", y_octo::YTypeKind::Map)
+                .unwrap(),
+        );
+        raw_session
+            .begin_tx(y_octo::SessionTxOrigin::Untracked)
+            .unwrap();
+        raw_session
+            .map_set(
+                &meta,
+                "pages".to_string(),
+                y_octo::SessionValue::Array(Vec::new()),
+            )
+            .unwrap();
+        let pages_target = y_octo::TypeTarget::Path(y_octo::TypePath::root("meta").key("pages"));
+        let mut raw_pages = Vec::new();
+        raw_pages.push(y_octo::SessionValue::Map(vec![
+            (
+                "id".to_string(),
+                y_octo::SessionValue::Any(Any::String("aaa".into())),
+            ),
+            (
+                "title".to_string(),
+                y_octo::SessionValue::Any(Any::String("Before".into())),
+            ),
+            (
+                "createDate".to_string(),
+                y_octo::SessionValue::Any(Any::BigInt64(50)),
+            ),
+        ]));
+        for i in 0..9_i64 {
+            raw_pages.push(y_octo::SessionValue::Map(vec![
+                (
+                    "id".to_string(),
+                    y_octo::SessionValue::Any(Any::String("dup-id".into())),
+                ),
+                (
+                    "title".to_string(),
+                    y_octo::SessionValue::Any(Any::String(format!("dup-{i}"))),
+                ),
+                (
+                    "createDate".to_string(),
+                    y_octo::SessionValue::Any(Any::BigInt64(100 + i * 10)),
+                ),
+            ]));
+        }
+        raw_pages.push(y_octo::SessionValue::Map(vec![
+            (
+                "id".to_string(),
+                y_octo::SessionValue::Any(Any::String("zzz".into())),
+            ),
+            (
+                "title".to_string(),
+                y_octo::SessionValue::Any(Any::String("After".into())),
+            ),
+            (
+                "createDate".to_string(),
+                y_octo::SessionValue::Any(Any::BigInt64(105)),
+            ),
+        ]));
+        raw_session.array_push(&pages_target, raw_pages).unwrap();
+        let dup_root = raw_session.commit_tx().unwrap().unwrap().update;
+        let dup_db = WorkspaceDb::from_root_update_v1("ws-dup", "u1", 2, &dup_root, &[]).unwrap();
+        let dup_dir = WorkspaceDirectory::new(dup_db);
+
+        let expected = dup_dir
+            .with_entries(|entries| {
+                entries
+                    .iter()
+                    .find(|entry| entry.id.as_str() == "dup-id")
+                    .cloned()
+            })
+            .unwrap()
+            .unwrap();
+        let actual = dup_dir
+            .get_doc(&DocId::new("dup-id").unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(actual.title, "dup-0");
+        assert_eq!(actual.create_date_ms, 100);
     }
 }

@@ -3,7 +3,10 @@
 //! Mirrors `packages/common/nbstore/src/impls/idb/v1/{db,doc,blob}.ts` and
 //! `packages/frontend/core/src/modules/workspace-engine/impls/local.ts:197-210`.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 
 use y_octo::merge_updates_v1;
 
@@ -66,6 +69,7 @@ pub struct IdbV1DocRecord {
 pub struct IdbV1DocStorage {
     space_id: String,
     workspace_rows: BTreeMap<String, Vec<IdbV1RawUpdate>>,
+    converter_cache: Arc<Mutex<Option<Arc<IdConverter>>>>,
 }
 
 impl IdbV1DocStorage {
@@ -76,6 +80,7 @@ impl IdbV1DocStorage {
         Self {
             space_id: space_id.into(),
             workspace_rows,
+            converter_cache: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -83,14 +88,38 @@ impl IdbV1DocStorage {
         true
     }
 
-    pub fn id_converter(&self) -> StoreResult<IdConverter> {
+    fn cached_converter(&self) -> StoreResult<Arc<IdConverter>> {
+        {
+            let guard = self
+                .converter_cache
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            if let Some(cached) = guard.as_ref() {
+                return Ok(Arc::clone(cached));
+            }
+        }
+
         let root_buf = self.raw_get_doc(&self.space_id)?;
-        IdConverter::from_root_doc_bytes(&self.space_id, None, root_buf.as_deref())
+        let built = Arc::new(IdConverter::from_root_doc_bytes(
+            &self.space_id,
+            None,
+            root_buf.as_deref(),
+        )?);
+
+        let mut guard = self
+            .converter_cache
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        Ok(Arc::clone(guard.get_or_insert_with(|| built)))
+    }
+
+    pub fn id_converter(&self) -> StoreResult<IdConverter> {
+        Ok((*self.cached_converter()?).clone())
     }
 
     /// Read a document by normalized local `doc_id`, resolving legacy GUIDs via [`IdConverter`].
     pub fn get_doc(&self, doc_id: &str) -> StoreResult<Option<IdbV1DocRecord>> {
-        let converter = self.id_converter()?;
+        let converter = self.cached_converter()?;
         let old_id = converter.legacy_storage_key(doc_id);
         let Some(bin) = self.raw_get_doc(&old_id)? else {
             return Ok(None);
@@ -109,16 +138,12 @@ impl IdbV1DocStorage {
 
     /// Enumerate all normalized document IDs belonging to this workspace in V1 storage.
     pub fn get_doc_timestamps(&self) -> StoreResult<BTreeMap<String, i64>> {
-        let converter = self.id_converter()?;
+        let converter = self.cached_converter()?;
         let mut old_ids = vec![self.space_id.clone()];
 
-        if let Some(root_bin) = self.raw_get_doc(&self.space_id)? {
-            let root_converter =
-                IdConverter::from_root_doc_bytes(&self.space_id, None, Some(&root_bin))?;
-            for (_, subdoc_guid) in root_converter.page_mappings() {
-                if self.workspace_rows.contains_key(subdoc_guid) {
-                    old_ids.push(subdoc_guid.to_string());
-                }
+        for (_, subdoc_guid) in converter.page_mappings() {
+            if self.workspace_rows.contains_key(subdoc_guid) {
+                old_ids.push(subdoc_guid.to_string());
             }
         }
 
@@ -402,5 +427,138 @@ mod tests {
         blobs.set("k2", vec![3]);
         assert!(blobs.get("k2").is_none());
         assert_eq!(blobs.list().len(), 1);
+    }
+
+    #[test]
+    fn cached_converter_shares_across_clones_and_never_caches_corrupt_root_errors() {
+        fn assert_traits<T: Clone + std::fmt::Debug + Send + Sync>() {}
+        assert_traits::<IdbV1DocStorage>();
+
+        let mut root_session = y_octo::DocSession::<()>::with_config(
+            y_octo::DocOptions::from_identity(1, "ws-cache".to_string()),
+            y_octo::SessionConfig {
+                undo: y_octo::SessionUndoConfig::Disabled,
+            },
+        );
+        let meta = y_octo::TypeTarget::from(
+            root_session
+                .ensure_root("meta", y_octo::YTypeKind::Map)
+                .unwrap(),
+        );
+        let spaces = y_octo::TypeTarget::from(
+            root_session
+                .ensure_root("spaces", y_octo::YTypeKind::Map)
+                .unwrap(),
+        );
+        root_session
+            .begin_tx(y_octo::SessionTxOrigin::Untracked)
+            .unwrap();
+        root_session
+            .map_set(
+                &meta,
+                "pages".to_string(),
+                y_octo::SessionValue::Array(Vec::new()),
+            )
+            .unwrap();
+        let pages_target = y_octo::TypeTarget::Path(y_octo::TypePath::root("meta").key("pages"));
+        root_session
+            .array_push(
+                &pages_target,
+                vec![y_octo::SessionValue::Map(vec![(
+                    "id".to_string(),
+                    y_octo::SessionValue::Any(y_octo::Any::String("page-a".into())),
+                )])],
+            )
+            .unwrap();
+        root_session
+            .map_set(
+                &spaces,
+                "page-a".to_string(),
+                y_octo::SessionValue::Doc {
+                    guid: "legacy-a".into(),
+                    gc: true,
+                },
+            )
+            .unwrap();
+        let root_bin = root_session.commit_tx().unwrap().unwrap().update;
+
+        let rows = BTreeMap::from([
+            (
+                "ws-cache".to_string(),
+                vec![IdbV1RawUpdate {
+                    timestamp_ms: 1,
+                    update: root_bin,
+                }],
+            ),
+            (
+                "legacy-a".to_string(),
+                vec![IdbV1RawUpdate {
+                    timestamp_ms: 2,
+                    update: vec![0, 0],
+                }],
+            ),
+        ]);
+
+        let storage = IdbV1DocStorage::new("ws-cache", rows);
+        let cloned_before_warm = storage.clone();
+        assert!(storage.converter_cache.lock().unwrap().is_none());
+        assert!(cloned_before_warm.converter_cache.lock().unwrap().is_none());
+
+        let ts = storage.get_doc_timestamps().unwrap();
+        assert_eq!(ts.get("page-a"), Some(&IDB_V1_CONST_TIMESTAMP_MS));
+        let arc_a = storage.cached_converter().unwrap();
+        let arc_b = cloned_before_warm.cached_converter().unwrap();
+        assert!(Arc::ptr_eq(&arc_a, &arc_b));
+
+        let cloned_after_warm = storage.clone();
+        let arc_c = cloned_after_warm.cached_converter().unwrap();
+        assert!(Arc::ptr_eq(&arc_a, &arc_c));
+        assert_eq!(
+            cloned_before_warm
+                .get_doc("page-a")
+                .unwrap()
+                .unwrap()
+                .doc_id,
+            "legacy-a"
+        );
+        assert_eq!(cloned_after_warm.id_converter().unwrap(), *arc_a);
+        assert!(!format!("{storage:?}").is_empty());
+
+        // Corrupt root bytes must return InvalidBinary and never populate the cache.
+        let bad_rows = BTreeMap::from([(
+            "ws-bad".to_string(),
+            vec![IdbV1RawUpdate {
+                timestamp_ms: 1,
+                update: vec![1, 1, 1, 0, 0x20 | 9, 1],
+            }],
+        )]);
+        let corrupt = IdbV1DocStorage::new("ws-bad", bad_rows);
+        assert!(matches!(
+            corrupt.get_doc("page-a"),
+            Err(StoreError::InvalidBinary(_))
+        ));
+        assert!(corrupt.converter_cache.lock().unwrap().is_none());
+        assert!(matches!(
+            corrupt.get_doc_timestamps(),
+            Err(StoreError::InvalidBinary(_))
+        ));
+        assert!(corrupt.converter_cache.lock().unwrap().is_none());
+        assert!(matches!(
+            corrupt.id_converter(),
+            Err(StoreError::InvalidBinary(_))
+        ));
+        assert!(corrupt.converter_cache.lock().unwrap().is_none());
+
+        // Empty root updates behave identically to an absent root row.
+        let empty_root = IdbV1DocStorage::new(
+            "ws-empty",
+            BTreeMap::from([("ws-empty".to_string(), Vec::new())]),
+        );
+        let empty_ts = empty_root.get_doc_timestamps().unwrap();
+        assert_eq!(
+            empty_ts,
+            BTreeMap::from([("ws-empty".to_string(), IDB_V1_CONST_TIMESTAMP_MS)])
+        );
+        assert!(empty_root.get_doc("missing").unwrap().is_none());
     }
 }
