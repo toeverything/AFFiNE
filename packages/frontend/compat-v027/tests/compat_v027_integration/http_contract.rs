@@ -868,3 +868,80 @@ async fn workspace_root_snapshot_uses_rest_doc_endpoint_and_handles_missing_and_
             .any(|(k, v)| k.eq_ignore_ascii_case("cache-control") && v == "no-store")
     );
 }
+
+#[tokio::test]
+async fn sessions_metadata_and_revoke_all_contract_cover_web_and_native() {
+    let scope = scope();
+    let payload = json!([
+        {
+            "id": ID,
+            "platform": "ios",
+            "deviceName": "iPhone 16 Pro",
+            "appVersion": "0.27.5",
+            "lastSeenAt": "2026-12-09T10:30:00.000Z",
+            "current": true,
+            "absoluteExpiresAt": "2027-01-09T10:30:00.000Z"
+        },
+        {
+            "id": "00000000-0000-4000-8000-000000000002",
+            "platform": "   ",
+            "deviceName": " ",
+            "appVersion": "",
+            "lastSeenAt": "",
+            "current": false
+        },
+        {
+            "id": "00000000-0000-4000-8000-000000000003"
+        }
+    ]);
+
+    // Native bearer path: Bearer header, Omit credentials, zero forged CSRF header.
+    let mut native_adapter = native([reply(payload.clone()), reply(json!({}))]);
+    native_adapter.bind_bearer(Some((scope.clone(), "access-token".into())));
+    let list = native_adapter.sessions(&scope).await.unwrap();
+    assert_eq!(list.len(), 3);
+    assert_eq!(list[0].id, ID);
+    assert_eq!(list[0].platform.as_deref(), Some("ios"));
+    assert_eq!(list[0].device_name.as_deref(), Some("iPhone 16 Pro"));
+    assert_eq!(list[0].app_version.as_deref(), Some("0.27.5"));
+    assert_eq!(list[0].last_seen_at_ms, Some(1_796_812_200_000));
+    assert!(list[0].current);
+    assert_eq!(list[1].platform, None);
+    assert_eq!(list[1].device_name, None);
+    assert_eq!(list[1].app_version, None);
+    assert_eq!(list[1].last_seen_at_ms, None);
+    assert!(!list[1].current);
+    assert_eq!(list[2].platform, None);
+    assert_eq!(list[2].last_seen_at_ms, None);
+    assert!(!list[2].current);
+
+    native_adapter.revoke_all_sessions(&scope).await.unwrap();
+    let native_reqs = native_adapter.into_transport().requests;
+    assert_eq!(native_reqs.len(), 2);
+    assert_eq!(native_reqs[1].method, ApiHttpMethod::Post);
+    assert!(
+        native_reqs[1]
+            .url
+            .ends_with("/api/auth/sessions/revoke-all")
+    );
+    assert!(native_reqs[1].body.is_none());
+    assert_eq!(native_reqs[1].credentials_mode, CredentialsMode::Omit);
+    assert_eq!(
+        header(&native_reqs[1], "authorization"),
+        Some("Bearer access-token")
+    );
+    assert_eq!(header(&native_reqs[1], "x-affine-csrf-token"), None);
+
+    // Web cookie path: SameOrigin credentials, no authorization, no forged CSRF header.
+    let mut web_adapter = web([reply(json!({}))]);
+    web_adapter.bind_cookie(Some(scope.clone()));
+    web_adapter.revoke_all_sessions(&scope).await.unwrap();
+    let web_reqs = web_adapter.into_transport().requests;
+    assert_eq!(web_reqs.len(), 1);
+    assert_eq!(web_reqs[0].method, ApiHttpMethod::Post);
+    assert!(web_reqs[0].url.ends_with("/api/auth/sessions/revoke-all"));
+    assert!(web_reqs[0].body.is_none());
+    assert_eq!(web_reqs[0].credentials_mode, CredentialsMode::SameOrigin);
+    assert_eq!(header(&web_reqs[0], "authorization"), None);
+    assert_eq!(header(&web_reqs[0], "x-affine-csrf-token"), None);
+}

@@ -139,18 +139,38 @@ impl SessionPort for GalleryCloud {
     fn sign_out<'a>(&'a mut self, _: &'a AccountScope, _: &'a str) -> RemoteFuture<'a, ()> {
         Box::pin(async { Ok(()) })
     }
+    fn revoke_all_sessions<'a>(&'a mut self, _: &'a AccountScope) -> RemoteFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
     fn sessions<'a>(&'a mut self, _: &'a AccountScope) -> RemoteFuture<'a, Vec<SessionInfo>> {
         Box::pin(async {
             Ok(vec![
                 SessionInfo {
                     id: "sess-1".into(),
-                    device_name: Some("AFFiNE Desktop · macOS".into()),
+                    device_name: Some("MacBook Pro".into()),
+                    platform: Some("macos".into()),
+                    app_version: Some("0.27.5".into()),
+                    last_seen_at_ms: Some(1_796_812_200_000),
                     expires_at_ms: Some(1_798_000_000_000),
+                    current: true,
                 },
                 SessionInfo {
                     id: "sess-2".into(),
-                    device_name: Some("Chrome 131 · Web".into()),
+                    device_name: Some("iPhone 16 Pro".into()),
+                    platform: Some("ios".into()),
+                    app_version: Some("0.27.5".into()),
+                    last_seen_at_ms: Some(1_796_790_000_000),
                     expires_at_ms: Some(1_797_500_000_000),
+                    current: false,
+                },
+                SessionInfo {
+                    id: "sess-3".into(),
+                    device_name: None,
+                    platform: Some("android".into()),
+                    app_version: Some("0.27.5".into()),
+                    last_seen_at_ms: Some(1_796_725_200_000),
+                    expires_at_ms: Some(1_797_400_000_000),
+                    current: false,
                 },
             ])
         })
@@ -238,7 +258,11 @@ impl CredentialVault for GalleryCloud {
                 session: SessionInfo {
                     id: "sess-1".into(),
                     device_name: None,
+                    platform: Some("macos".into()),
+                    app_version: Some("0.27.5".into()),
+                    last_seen_at_ms: None,
                     expires_at_ms: None,
+                    current: true,
                 },
                 credential: StoredCredential::Tokens {
                     access_token: "a".into(),

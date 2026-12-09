@@ -356,7 +356,11 @@ fn credentials(user: &str, generation: u64, token: &str) -> AccountCredentials {
         session: SessionInfo {
             id: format!("{user}-session"),
             device_name: None,
+            platform: None,
+            app_version: None,
+            last_seen_at_ms: None,
             expires_at_ms: None,
+            current: true,
         },
         credential: StoredCredential::Tokens {
             access_token: token.into(),
@@ -471,7 +475,11 @@ fn a_record_that_can_never_open_restores_signed_out_and_a_new_sign_in_replaces_i
             session: SessionInfo {
                 id: "alice-session-2".into(),
                 device_name: None,
+                platform: None,
+                app_version: None,
+                last_seen_at_ms: None,
                 expires_at_ms: None,
+                current: true,
             },
             credentials: SessionCredentials::Tokens {
                 access_token: "a2".into(),

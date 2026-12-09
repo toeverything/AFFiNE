@@ -214,6 +214,7 @@ impl MockCloud {
                     id: format!("sess-{user_id}"),
                     device_name: None,
                     expires_at_ms: None,
+                    ..Default::default()
                 },
                 credential: StoredCredential::Tokens {
                     access_token: format!("access-{user_id}"),
@@ -293,6 +294,7 @@ impl SessionPort for MockCloud {
                     id: format!("sess-{user}"),
                     device_name: None,
                     expires_at_ms: None,
+                    ..Default::default()
                 },
                 credentials: SessionCredentials::Tokens {
                     access_token: "tok".into(),
@@ -312,6 +314,10 @@ impl SessionPort for MockCloud {
     }
 
     fn sign_out<'a>(&'a mut self, _: &'a AccountScope, _: &'a str) -> RemoteFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn revoke_all_sessions<'a>(&'a mut self, _: &'a AccountScope) -> RemoteFuture<'a, ()> {
         Box::pin(async { Ok(()) })
     }
 

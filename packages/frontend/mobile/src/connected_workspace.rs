@@ -155,12 +155,15 @@ impl MobileShellView {
                             if current_connection(shell, &identity).is_some()
                                 && let Some(bridge) = &shell.workspace_bridge
                                 && ticked.as_ref().is_some_and(|(t, _)| Arc::ptr_eq(t, bridge))
-                                && bridge
+                            {
+                                let changed = bridge
                                     .lock()
                                     .unwrap_or_else(|e| e.into_inner())
-                                    .sync_into_state(&mut shell.state, time)
-                            {
-                                cx.notify();
+                                    .sync_into_state(&mut shell.state, time);
+                                let resumed = shell.maybe_resume_waiting_sign_out(cx);
+                                if changed || resumed {
+                                    cx.notify();
+                                }
                             }
                         })
                         .is_err()

@@ -229,6 +229,18 @@ pub(super) fn append_cloud_sheet_a11y_nodes(
                             rows.push((id, strings.device_sign_out_label.to_string(), false, 44.0));
                         }
                     }
+                    if sessions.len() > 1 && state.cloud.device_revoke_all_supported {
+                        let id = "mobile.sheet.account.devices_sign_out_all".to_string();
+                        if state.cloud.cloud_request_in_flight {
+                            disabled.push(id.clone());
+                        }
+                        rows.push((
+                            id,
+                            strings.device_sign_out_all_label.to_string(),
+                            false,
+                            44.0,
+                        ));
+                    }
                     if state.cloud.pending_device_revoke_for(&info.scope).is_some() {
                         for (id, label) in [
                             (

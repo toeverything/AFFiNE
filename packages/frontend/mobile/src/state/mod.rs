@@ -31,6 +31,7 @@ use ui_tokens::ThemeMode;
 pub use affine_store::directory::DocMode;
 pub(crate) use cloud::{
     CLOUD_FIELD_TEXT_SIZE, avatar_initials, format_auth_error, format_client_error,
+    format_revoke_auth_error,
 };
 pub use cloud::{
     CloudShellState, CollaboratorBadge, HostFuture, MobileAccountInfo, MobileCloudHost,
@@ -38,7 +39,10 @@ pub use cloud::{
     is_supported_server_version, official_cloud_url, workspace_account_scope,
 };
 pub(crate) use cloud_accounts::workspace_pending_updates;
-pub use cloud_devices::{PendingDeviceRevoke, device_sign_out_btn_id, is_current_device_session};
+pub use cloud_devices::{
+    PendingDeviceRevoke, PendingDeviceRevokeTarget, PendingSignOutKind, PendingWaitForSyncSignOut,
+    device_sign_out_btn_id, is_current_device_session,
+};
 pub use cloud_migration::{
     LocalWorkspaceCopySource, StoredWorkspace, advance_enable_cloud_prepare,
 };

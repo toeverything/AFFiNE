@@ -20,7 +20,7 @@ use ui::Context;
 
 use super::{
     CloudDialog, DesktopAuthCallback, DesktopCloud, DesktopCloudState, DesktopReleaseChannel,
-    DesktopSignInAction,
+    DesktopSignInAction, DesktopSignOutMode,
 };
 use crate::{DesktopRoute, DesktopShellView, doc_store::WorkspaceKind};
 
@@ -75,7 +75,7 @@ impl DesktopShellView {
             completion.detach();
         }
     }
-    fn dispatch_cloud<T: 'static>(
+    pub(super) fn dispatch_cloud<T: 'static>(
         &mut self,
         task: impl AsyncFnOnce(&mut DesktopCloud) -> anyhow::Result<T> + 'static,
         complete: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
@@ -88,6 +88,7 @@ impl DesktopShellView {
         let revision = self.cloud.dialog_revision;
         self.cloud.busy = true;
         self.cloud.error = None;
+        self.cloud.web_sign_out_committed = false;
         cx.notify();
         let receipt = Rc::new(RefCell::new((None, None::<Waker>)));
         let completed = receipt.clone();
@@ -105,6 +106,14 @@ impl DesktopShellView {
                     this.begin_reopened_sign_in(&mut cloud);
                 }
                 this.cloud_runtime = Some(cloud);
+                let pending_cancels = std::mem::take(&mut this.cloud.pending_cancel_sign_out);
+                if !pending_cancels.is_empty()
+                    && let Some(runtime) = this.cloud_runtime.as_mut()
+                {
+                    for scope in pending_cancels {
+                        runtime.coordinator.cancel_pending_sign_out(&scope);
+                    }
+                }
                 this.apply_cached_workspace_names();
                 (this.cloud.busy, this.cloud.background_read) = (false, false);
                 if current_dialog
@@ -377,10 +386,12 @@ impl DesktopShellView {
         choice: Option<SignOutChoice>,
         cx: &mut Context<Self>,
     ) {
+        self.sync_editors(cx);
         #[cfg(target_arch = "wasm32")]
         if !self.begin_web_sign_out(&scope, choice, cx) {
             return;
         }
+        self.cloud.pending_cancel_sign_out.remove(&scope);
         let (now_ms, task_scope) = (self.cloud_now_ms(), scope.clone());
         self.run_cloud(
             async move |cloud| cloud.sign_out(&task_scope, choice, now_ms).await,
@@ -395,6 +406,8 @@ impl DesktopShellView {
                             scope,
                             pending_count,
                             choice: None,
+                            mode: DesktopSignOutMode::SignOut,
+                            session_epoch: None,
                         });
                     }
                     SignOutProgress::WaitingForSync { pending_count } => {
@@ -402,11 +415,14 @@ impl DesktopShellView {
                             scope: scope.clone(),
                             pending_count,
                             choice: Some(SignOutChoice::WaitUntilSynced),
+                            mode: DesktopSignOutMode::SignOut,
+                            session_epoch: None,
                         });
                         let retry = this.cloud_retry(cx, move |this, cx| {
                             if matches!(&this.cloud.dialog, Some(CloudDialog::SignOut {
                                 scope: waiting,
                                 choice: Some(SignOutChoice::WaitUntilSynced),
+                                mode: DesktopSignOutMode::SignOut,
                                 ..
                             }) if waiting == &scope)
                             {
@@ -416,6 +432,7 @@ impl DesktopShellView {
                         this.cloud.sign_out_retry_task = Some(retry);
                     }
                     SignOutProgress::SignedOut { .. } => {
+                        this.cloud.web_sign_out_committed = true;
                         this.cloud.dialog = None;
                         this.cloud.workspace_error = None;
                         this.clear_cloud_workspace_names_for_scope(&scope);
@@ -563,6 +580,14 @@ impl DesktopShellView {
         cx.notify();
     }
     pub(crate) fn leave_cloud_dialog(&mut self, cx: &mut Context<Self>) {
+        if let Some(CloudDialog::SignOut { scope, .. }) = &self.cloud.dialog {
+            self.cloud.sign_out_retry_task = None;
+            if let Some(cloud) = self.cloud_runtime.as_mut() {
+                cloud.coordinator.cancel_pending_sign_out(scope);
+            } else {
+                self.cloud.pending_cancel_sign_out.insert(scope.clone());
+            }
+        }
         self.cloud.dialog_revision = self.cloud.dialog_revision.wrapping_add(1);
         self.cloud.dialog = None;
         self.cloud.wake_sign_in_for_cloud = false;

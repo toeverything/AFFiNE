@@ -1559,8 +1559,7 @@ async fn history_previews_restores_once_and_rejects_conflicts_or_unsynced_edits(
             session_epoch: 1,
             session: affine_client::remote::SessionInfo {
                 id: "sess-1".into(),
-                device_name: None,
-                expires_at_ms: None,
+                ..Default::default()
             },
             credential: affine_client::auth::StoredCredential::Tokens {
                 access_token: "tok".into(),

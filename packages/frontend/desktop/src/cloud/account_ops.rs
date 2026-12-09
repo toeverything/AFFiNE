@@ -31,6 +31,7 @@ pub struct AccountSecurityState {
     pub sessions_loading: bool,
     pub sessions_error: Option<String>,
     pub revoking_session_id: Option<String>,
+    pub revoking_all: bool,
 }
 
 /// An account action that waits for a background read: the account settings facts, the billing of
@@ -45,12 +46,23 @@ pub(crate) enum DeferredAccountAction {
         session_id: String,
         generation: Option<u64>,
     },
+    RevokeCurrentSession {
+        generation: Option<u64>,
+        session_epoch: Option<u64>,
+    },
+    RevokeAllSessions {
+        generation: Option<u64>,
+        session_epoch: Option<u64>,
+    },
 }
 
 impl DeferredAccountAction {
     fn generation(&self) -> Option<u64> {
         match self {
-            Self::SignOut { generation } | Self::RevokeSession { generation, .. } => *generation,
+            Self::SignOut { generation }
+            | Self::RevokeSession { generation, .. }
+            | Self::RevokeCurrentSession { generation, .. }
+            | Self::RevokeAllSessions { generation, .. } => *generation,
         }
     }
 }
@@ -74,6 +86,15 @@ impl DesktopCloud {
                 self.coordinator
                     .session_id(scope)
                     .map(|id| (scope.clone(), id.to_owned()))
+            })
+            .collect();
+        state.pending_revoke_all_cleanup = state
+            .access
+            .keys()
+            .filter_map(|scope| {
+                self.coordinator
+                    .pending_revoke_all_cleanup_epoch(scope)
+                    .map(|epoch| (scope.clone(), epoch))
             })
             .collect();
         state
@@ -121,7 +142,14 @@ impl super::DesktopCloudState {
     }
 }
 
-fn format_account_security_error(error: &RemoteError) -> String {
+pub(super) fn format_revoke_error(error: &RemoteError, all_devices: bool) -> String {
+    if all_devices && matches!(error, RemoteError::SessionExpired) {
+        return "Your session has expired. Other devices may still be signed in. Please sign in again and retry.".to_owned();
+    }
+    format_account_security_error(error)
+}
+
+pub(super) fn format_account_security_error(error: &RemoteError) -> String {
     match error {
         RemoteError::Protocol(_) => {
             "The server returned an unexpected response. Please try again.".to_owned()
@@ -345,7 +373,11 @@ impl DesktopShellView {
 
     /// Keep `action` until a background read gives the runtime back. An action that still waits
     /// keeps its place, and the new action does not wait.
-    fn defer_account_action(&mut self, scope: AccountScope, action: DeferredAccountAction) -> bool {
+    pub(super) fn defer_account_action(
+        &mut self,
+        scope: AccountScope,
+        action: DeferredAccountAction,
+    ) -> bool {
         if self.deferred_account_action() {
             return false;
         }
@@ -365,10 +397,19 @@ impl DesktopShellView {
             .cloud
             .deferred_sign_out
             .take_if(|(queued, _)| queued == scope)?;
-        if matches!(action, DeferredAccountAction::RevokeSession { .. })
-            && let Some(state) = self.cloud.account_security.get_mut(&scope)
-        {
-            state.revoking_session_id = None;
+        match &action {
+            DeferredAccountAction::RevokeSession { .. } => {
+                if let Some(state) = self.cloud.account_security.get_mut(&scope) {
+                    state.revoking_session_id = None;
+                }
+            }
+            DeferredAccountAction::RevokeCurrentSession { .. }
+            | DeferredAccountAction::RevokeAllSessions { .. } => {
+                if let Some(state) = self.cloud.account_security.get_mut(&scope) {
+                    state.revoking_all = false;
+                }
+            }
+            DeferredAccountAction::SignOut { .. } => {}
         }
         Some(action)
     }
@@ -385,6 +426,12 @@ impl DesktopShellView {
             }
             Some(DeferredAccountAction::RevokeSession { session_id, .. }) if live => {
                 self.start_revoke_session(scope, session_id, cx);
+            }
+            Some(DeferredAccountAction::RevokeCurrentSession { session_epoch, .. }) if live => {
+                self.revoke_current_cloud_session(scope, session_epoch, None, cx);
+            }
+            Some(DeferredAccountAction::RevokeAllSessions { session_epoch, .. }) if live => {
+                self.revoke_all_cloud_sessions(scope, session_epoch, None, cx);
             }
             _ => cx.notify(),
         }
@@ -419,14 +466,41 @@ impl DesktopShellView {
         session_id: String,
         cx: &mut Context<Self>,
     ) {
-        if self.cloud.current_session_id(&scope) == Some(session_id.as_str()) {
-            self.request_sign_out(scope, cx);
+        self.revoke_account_session_for_epoch(scope, session_id, None, false, cx);
+    }
+
+    pub(crate) fn revoke_account_session_for_epoch(
+        &mut self,
+        scope: AccountScope,
+        session_id: String,
+        expected_epoch: Option<u64>,
+        marked_current: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(expected) = expected_epoch
+            && self.cloud.session_epochs.get(&scope).copied() != Some(expected)
+        {
+            return;
+        }
+        let listed_current = self.cloud.account_security.get(&scope).is_some_and(|sec| {
+            sec.sessions
+                .iter()
+                .any(|sess| sess.id == session_id && sess.current)
+        });
+        let is_current = marked_current
+            || listed_current
+            || self
+                .cloud
+                .current_session_id(&scope)
+                .is_some_and(|id| !id.is_empty() && id == session_id.as_str());
+        if is_current {
+            self.request_guarded_revoke(scope, expected_epoch, false, cx);
             return;
         }
         if !self.cloud_available()
             || self.cloud.access(&scope) != AccountAccess::Active
             || (self.cloud.account_security.get(&scope))
-                .is_some_and(|state| state.revoking_session_id.is_some())
+                .is_some_and(|state| state.revoking_session_id.is_some() || state.revoking_all)
         {
             return;
         }
@@ -445,8 +519,6 @@ impl DesktopShellView {
             cx.notify();
             return;
         }
-        // A background read holds the runtime. The sign-out starts when the read ends, and the
-        // device row shows it as busy until then.
         let generation = self.cloud.auth_generation(&scope);
         let action = DeferredAccountAction::RevokeSession {
             session_id: session_id.clone(),
@@ -605,7 +677,11 @@ mod tests {
         SessionInfo {
             id: id.into(),
             device_name: None,
+            platform: None,
+            app_version: None,
+            last_seen_at_ms: None,
             expires_at_ms: None,
+            current: id == "sess-1",
         }
     }
 
@@ -616,6 +692,12 @@ mod tests {
         quota_held: RefCell<(bool, Option<Waker>)>,
         quota_error: RefCell<Option<RemoteError>>,
         sign_outs: RefCell<Vec<String>>,
+        sign_out_error: RefCell<Option<RemoteError>>,
+        revoke_all_calls: Cell<usize>,
+        revoke_all_error: RefCell<Option<RemoteError>>,
+        fail_vault_remove: Cell<bool>,
+        write_snapshot: RefCell<crate::cloud::PendingWriteSnapshot>,
+        on_save_local_copy_snapshot: RefCell<Option<crate::cloud::PendingWriteSnapshot>>,
         probes: Cell<usize>,
     }
 
@@ -676,7 +758,15 @@ mod tests {
         }
         fn sign_out<'a>(&'a mut self, _: &'a AccountScope, id: &'a str) -> RemoteFuture<'a, ()> {
             self.0.sign_outs.borrow_mut().push(id.to_owned());
-            Box::pin(async { Ok(()) })
+            let err = self.0.sign_out_error.borrow().clone();
+            Box::pin(async move { err.map_or(Ok(()), Err) })
+        }
+        fn revoke_all_sessions<'a>(&'a mut self, _: &'a AccountScope) -> RemoteFuture<'a, ()> {
+            self.0
+                .revoke_all_calls
+                .set(self.0.revoke_all_calls.get() + 1);
+            let err = self.0.revoke_all_error.borrow().clone();
+            Box::pin(async move { err.map_or(Ok(()), Err) })
         }
         fn sessions<'a>(&'a mut self, _: &'a AccountScope) -> RemoteFuture<'a, Vec<SessionInfo>> {
             Box::pin(async { Ok(vec![session("sess-1"), session("sess-2")]) })
@@ -852,17 +942,37 @@ mod tests {
             Box::pin(async { Ok(()) })
         }
         fn remove<'a>(&'a mut self, _: &'a AccountScope, _: u64) -> VaultFuture<'a, ()> {
+            if self.0.fail_vault_remove.get() {
+                return Box::pin(async { Err(VaultError::TemporarilyUnavailable) });
+            }
             *self.0.credentials.borrow_mut() = None;
             Box::pin(async { Ok(()) })
         }
     }
 
     impl DesktopCloudHost for Ports {
-        fn apply_account_effect<'a>(&'a mut self, _: AuthEffect, _: i64) -> SourceFuture<'a, ()> {
+        fn apply_account_effect<'a>(
+            &'a mut self,
+            effect: AuthEffect,
+            _: i64,
+        ) -> SourceFuture<'a, ()> {
+            if matches!(effect, AuthEffect::SaveLocalCopy { .. })
+                && let Some(next) = self.0.on_save_local_copy_snapshot.borrow_mut().take()
+            {
+                *self.0.write_snapshot.borrow_mut() = next;
+            }
             Box::pin(async { Ok(()) })
         }
         fn pending_changes<'a>(&'a mut self, _: &'a AccountScope) -> SourceFuture<'a, usize> {
-            Box::pin(async { Ok(0) })
+            let count = self.0.write_snapshot.borrow().pending_count;
+            Box::pin(async move { Ok(count) })
+        }
+        fn pending_write_snapshot<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+        ) -> SourceFuture<'a, crate::cloud::PendingWriteSnapshot> {
+            let snap = self.0.write_snapshot.borrow().clone();
+            Box::pin(async move { Ok(snap) })
         }
         fn open_workspace<'a>(
             &'a mut self,
@@ -1100,5 +1210,216 @@ mod tests {
                 });
             }
         }
+    }
+
+    #[test]
+    fn revoke_all_during_background_read_defers_and_preserves_login_on_transient_failure() {
+        let harness = Harness::reading(None);
+        *harness.fake.revoke_all_error.borrow_mut() = Some(RemoteError::TransientNetwork);
+        harness.shell(|view, cx| {
+            let epoch = view.cloud.session_epochs.get(&scope()).copied();
+            view.request_revoke_all_sessions(scope(), epoch, cx);
+            assert!(view.cloud.account_security[&scope()].revoking_all);
+            assert!(matches!(
+                &view.cloud.deferred_sign_out,
+                Some((_, DeferredAccountAction::RevokeAllSessions { .. }))
+            ));
+        });
+        harness.end_read();
+        assert_eq!(harness.fake.revoke_all_calls.get(), 1);
+        harness.shell(|view, _| {
+            assert_eq!(view.cloud.access(&scope()), AccountAccess::Active);
+            let sec = &view.cloud.account_security[&scope()];
+            assert!(!sec.revoking_all);
+            assert!(sec.sessions_error.is_some());
+        });
+
+        // Retrying once server succeeds signs out locally.
+        *harness.fake.revoke_all_error.borrow_mut() = None;
+        harness.shell(|view, cx| {
+            let epoch = view.cloud.session_epochs.get(&scope()).copied();
+            view.request_revoke_all_sessions(scope(), epoch, cx);
+        });
+        harness.platform.run_until_parked();
+        assert_eq!(harness.fake.revoke_all_calls.get(), 2);
+        harness.shell(|view, _| {
+            assert_eq!(view.cloud.access(&scope()), AccountAccess::SignedOut);
+            assert!(!view.cloud.account_security.contains_key(&scope()));
+            assert!(view.cloud.web_sign_out_committed);
+        });
+    }
+
+    #[test]
+    fn revoke_all_session_expired_marks_reauth_and_keeps_vault_and_error() {
+        let harness = Harness::reading(None);
+        harness.end_read();
+        *harness.fake.revoke_all_error.borrow_mut() = Some(RemoteError::SessionExpired);
+        harness.shell(|view, cx| {
+            let epoch = view.cloud.session_epochs.get(&scope()).copied();
+            view.request_revoke_all_sessions(scope(), epoch, cx);
+        });
+        harness.platform.run_until_parked();
+        assert_eq!(harness.fake.revoke_all_calls.get(), 1);
+        assert!(harness.fake.credentials.borrow().is_some());
+        harness.shell(|view, _| {
+            assert_eq!(view.cloud.access(&scope()), AccountAccess::ReauthRequired);
+            assert!(!view.cloud.pending_revoke_all_cleanup.contains_key(&scope()));
+            assert!(!view.cloud.web_sign_out_committed);
+            let msg = view.cloud.error.as_deref().unwrap_or("");
+            assert!(
+                msg.contains("Other devices may still be signed in"),
+                "{msg}"
+            );
+            assert_eq!(
+                view.cloud.account_security[&scope()]
+                    .sessions_error
+                    .as_deref(),
+                Some(msg)
+            );
+        });
+    }
+
+    #[test]
+    fn revoke_current_device_preserves_login_on_remote_failure_and_retries() {
+        let harness = Harness::reading(None);
+        harness.end_read();
+        *harness.fake.sign_out_error.borrow_mut() = Some(RemoteError::TransientNetwork);
+        harness.shell(|view, cx| {
+            let epoch = view.cloud.session_epochs.get(&scope()).copied();
+            view.revoke_account_session_for_epoch(scope(), "sess-1".into(), epoch, true, cx);
+        });
+        harness.platform.run_until_parked();
+        assert_eq!(*harness.fake.sign_outs.borrow(), vec!["sess-1"]);
+        assert!(harness.fake.credentials.borrow().is_some());
+        harness.shell(|view, _| {
+            assert_eq!(view.cloud.access(&scope()), AccountAccess::Active);
+            assert!(
+                view.cloud.account_security[&scope()]
+                    .sessions_error
+                    .is_some()
+            );
+            assert!(!view.cloud.web_sign_out_committed);
+        });
+
+        *harness.fake.sign_out_error.borrow_mut() = None;
+        harness.shell(|view, cx| {
+            let epoch = view.cloud.session_epochs.get(&scope()).copied();
+            view.revoke_account_session_for_epoch(scope(), "sess-1".into(), epoch, true, cx);
+        });
+        harness.platform.run_until_parked();
+        assert!(harness.fake.credentials.borrow().is_none());
+        harness.shell(|view, _| {
+            assert_eq!(view.cloud.access(&scope()), AccountAccess::SignedOut);
+            assert!(view.cloud.web_sign_out_committed);
+        });
+    }
+
+    #[test]
+    fn revoke_all_vault_cleanup_retry_surfaces_error_and_completes_without_extra_rpc() {
+        let harness = Harness::reading(None);
+        harness.end_read();
+        harness.fake.fail_vault_remove.set(true);
+        harness.shell(|view, cx| {
+            let epoch = view.cloud.session_epochs.get(&scope()).copied();
+            view.request_revoke_all_sessions(scope(), epoch, cx);
+        });
+        harness.platform.run_until_parked();
+        assert_eq!(harness.fake.revoke_all_calls.get(), 1);
+        assert!(harness.fake.credentials.borrow().is_some());
+        harness.shell(|view, _| {
+            assert_eq!(view.cloud.access(&scope()), AccountAccess::ReauthRequired);
+            assert!(view.cloud.pending_revoke_all_cleanup.contains_key(&scope()));
+            assert!(view.cloud.error.is_some());
+            assert!(
+                view.cloud.account_security[&scope()]
+                    .sessions_error
+                    .is_some()
+            );
+        });
+
+        // Retrying triggers retry_revoke_all_local_cleanup with 0 extra remote RPCs.
+        harness.fake.fail_vault_remove.set(false);
+        harness.shell(|view, cx| {
+            let epoch = view.cloud.session_epochs.get(&scope()).copied();
+            view.request_revoke_all_sessions(scope(), epoch, cx);
+        });
+        harness.platform.run_until_parked();
+        assert_eq!(harness.fake.revoke_all_calls.get(), 1);
+        assert!(harness.fake.credentials.borrow().is_none());
+        harness.shell(|view, _| {
+            assert_eq!(view.cloud.access(&scope()), AccountAccess::SignedOut);
+            assert!(!view.cloud.pending_revoke_all_cleanup.contains_key(&scope()));
+        });
+    }
+
+    #[test]
+    fn save_local_copy_detects_concurrent_ack_and_new_edit_with_same_pending_count() {
+        let harness = Harness::reading(None);
+        harness.end_read();
+        *harness.fake.write_snapshot.borrow_mut() = crate::cloud::PendingWriteSnapshot {
+            pending_count: 1,
+            doc_revisions: vec![("ws-1:doc-1".into(), 1)],
+            pending_blobs: Vec::new(),
+            editor_fingerprint: 0,
+        };
+        // During SaveLocalCopy, 1 old update is acked and 1 new edit is queued:
+        // pending_count remains 1 (delta 0), but doc_revisions advances monotonically 1 -> 2.
+        *harness.fake.on_save_local_copy_snapshot.borrow_mut() =
+            Some(crate::cloud::PendingWriteSnapshot {
+                pending_count: 1,
+                doc_revisions: vec![("ws-1:doc-1".into(), 2)],
+                pending_blobs: Vec::new(),
+                editor_fingerprint: 0,
+            });
+        harness.shell(|view, cx| {
+            let epoch = view.cloud.session_epochs.get(&scope()).copied();
+            view.revoke_all_cloud_sessions(
+                scope(),
+                epoch,
+                Some(affine_client::auth::SignOutChoice::SaveLocalCopyThenSignOut),
+                cx,
+            );
+        });
+        harness.platform.run_until_parked();
+        assert_eq!(harness.fake.revoke_all_calls.get(), 0);
+        harness.shell(|view, _| {
+            assert_eq!(view.cloud.access(&scope()), AccountAccess::Active);
+            assert!(!view.cloud.web_sign_out_committed);
+            assert!(matches!(
+                view.cloud.dialog,
+                Some(CloudDialog::SignOut {
+                    pending_count: 1,
+                    mode: crate::cloud::DesktopSignOutMode::RevokeAllDevices,
+                    ..
+                })
+            ));
+        });
+    }
+
+    #[test]
+    fn busy_revoke_all_does_not_deadlock_and_leave_dialog_defers_cancel() {
+        let harness = Harness::reading(None);
+        // Runtime is checked out: calling revoke_all_cloud_sessions must NOT lock revoking_all=true.
+        harness.shell(|view, cx| {
+            let epoch = view.cloud.session_epochs.get(&scope()).copied();
+            view.revoke_all_cloud_sessions(scope(), epoch, None, cx);
+            let sec = &view.cloud.account_security[&scope()];
+            assert!(!sec.revoking_all);
+            assert!(sec.sessions_error.is_some());
+            // Closing a SignOut dialog while cloud_runtime is checked out queues pending cancel.
+            view.cloud.dialog = Some(CloudDialog::SignOut {
+                scope: scope(),
+                pending_count: 1,
+                choice: None,
+                mode: crate::cloud::DesktopSignOutMode::RevokeAllDevices,
+                session_epoch: epoch,
+            });
+            view.leave_cloud_dialog(cx);
+            assert!(view.cloud.pending_cancel_sign_out.contains(&scope()));
+        });
+        harness.end_read();
+        harness.shell(|view, _| {
+            assert!(view.cloud.pending_cancel_sign_out.is_empty());
+        });
     }
 }

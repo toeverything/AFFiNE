@@ -122,6 +122,7 @@ impl DesktopShellView {
     }
 
     pub(super) fn finish_web_sign_out(&mut self) {
+        let committed = std::mem::take(&mut self.cloud.web_sign_out_committed);
         if let Some(id) = self.cloud.web_sign_out_fence.take()
             && self.state.store.frozen_workspace_id.as_ref() == Some(&id)
         {
@@ -131,6 +132,8 @@ impl DesktopShellView {
             return;
         };
         let copies = cloud.host.take_web_sign_out_copies();
-        self.register_web_sign_out_copies(copies);
+        if committed {
+            self.register_web_sign_out_copies(copies);
+        }
     }
 }

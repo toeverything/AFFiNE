@@ -26,7 +26,8 @@ use affine_client::{
 use affine_store::{AccountScope, CanonicalOrigin, LOCAL_USER_ID, PeerSyncEvent};
 
 use super::{
-    FieldScroll, MobileSheet, TextFieldMut, WorkspaceData, cloud_devices::PendingDeviceRevoke,
+    FieldScroll, MobileSheet, TextFieldMut, WorkspaceData,
+    cloud_devices::{PendingDeviceRevoke, PendingSignOutKind, PendingWaitForSyncSignOut},
 };
 use crate::strings::MobileLocale;
 
@@ -35,7 +36,9 @@ pub use helpers::{
     CollaboratorBadge, MobileAccountInfo, MobileOAuthProvider, PendingAuthMutation, SignInField,
     TextFieldState, WorkspaceSelectorGroup, workspace_account_scope,
 };
-pub(crate) use helpers::{avatar_initials, format_auth_error, format_client_error};
+pub(crate) use helpers::{
+    avatar_initials, format_auth_error, format_client_error, format_revoke_auth_error,
+};
 
 pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
@@ -154,6 +157,7 @@ pub struct CloudShellState {
     pub accounts: BTreeMap<AccountScope, MobileAccountInfo>,
     pub active_sessions: BTreeMap<AccountScope, Vec<SessionInfo>>,
     pub device_revoke_supported: bool,
+    pub device_revoke_all_supported: bool,
     pub pending_device_revoke: Option<PendingDeviceRevoke>,
     pub active_account: Option<AccountScope>,
     pub selected_server_id: String,
@@ -183,6 +187,14 @@ pub struct CloudShellState {
     pub enable_cloud_error: Option<String>,
     pub pending_sign_out_scope: Option<AccountScope>,
     pub pending_sign_out_guard: Option<SignOutGuard>,
+    pub pending_sign_out_kind: PendingSignOutKind,
+    pub pending_sign_out_epoch: Option<u64>,
+    pub pending_wait_for_sync_sign_out: Option<PendingWaitForSyncSignOut>,
+    pub pending_revoke_all_cleanup: BTreeMap<AccountScope, u64>,
+    pub(crate) saved_local_copy_cache:
+        Option<(AccountScope, Vec<(String, usize, u64)>, Vec<WorkspaceData>)>,
+    pub account_session_epochs: BTreeMap<AccountScope, u64>,
+    pub next_account_session_epoch: u64,
     pub awareness: AwarenessBridge,
     pub page_collaborators: Vec<CollaboratorBadge>,
     pub sealed_notice: Option<String>,
@@ -214,6 +226,7 @@ impl CloudShellState {
             accounts: BTreeMap::new(),
             active_sessions: BTreeMap::new(),
             device_revoke_supported: false,
+            device_revoke_all_supported: false,
             pending_device_revoke: None,
             active_account: None,
             selected_server_id: DEFAULT_CLOUD_SERVER_ID.to_string(),
@@ -243,6 +256,13 @@ impl CloudShellState {
             enable_cloud_error: None,
             pending_sign_out_scope: None,
             pending_sign_out_guard: None,
+            pending_sign_out_kind: PendingSignOutKind::SignOut,
+            pending_sign_out_epoch: None,
+            pending_wait_for_sync_sign_out: None,
+            pending_revoke_all_cleanup: BTreeMap::new(),
+            saved_local_copy_cache: None,
+            account_session_epochs: BTreeMap::new(),
+            next_account_session_epoch: 0,
             awareness: AwarenessBridge::new(1),
             page_collaborators: Vec::new(),
             sealed_notice: None,
@@ -278,6 +298,26 @@ impl CloudShellState {
         self.cloud_request_generation = self.cloud_request_generation.wrapping_add(1);
     }
 
+    pub fn session_epoch_for(&self, scope: &AccountScope) -> Option<u64> {
+        if !self.auth_in_flight
+            && let Some(epoch) = self.auth.session_epoch(scope)
+        {
+            return Some(epoch);
+        }
+        self.account_session_epochs.get(scope).copied()
+    }
+
+    pub(crate) fn record_account_session_epoch(&mut self, scope: &AccountScope) -> u64 {
+        if let Some(epoch) = self.auth.session_epoch(scope) {
+            self.account_session_epochs.insert(scope.clone(), epoch);
+            return epoch;
+        }
+        self.next_account_session_epoch = self.next_account_session_epoch.saturating_add(1);
+        let epoch = self.next_account_session_epoch;
+        self.account_session_epochs.insert(scope.clone(), epoch);
+        epoch
+    }
+
     /// Borrow ownership of `self.auth` across an `.await` while queuing concurrent revocations/expiries.
     pub(crate) fn checkout_auth(&mut self) -> AuthCoordinator {
         self.auth_in_flight = true;
@@ -301,6 +341,45 @@ impl CloudShellState {
         }
         self.auth = auth;
         self.auth_in_flight = false;
+        self.sync_epochs_and_cleanup_from_auth();
+    }
+
+    pub(crate) fn sync_epochs_and_cleanup_from_auth(&mut self) {
+        if self.auth_in_flight {
+            return;
+        }
+        let scopes: Vec<AccountScope> = self.accounts.keys().cloned().collect();
+        self.pending_revoke_all_cleanup.clear();
+        for scope in scopes {
+            if let Some(epoch) = self.auth.session_epoch(&scope) {
+                self.account_session_epochs.insert(scope.clone(), epoch);
+            }
+            if let Some(epoch) = self.auth.pending_revoke_all_cleanup_epoch(&scope) {
+                self.pending_revoke_all_cleanup.insert(scope, epoch);
+            }
+        }
+        self.account_session_epochs
+            .retain(|scope, _| self.accounts.contains_key(scope));
+    }
+
+    pub(crate) fn clear_pending_sign_out_prompt(&mut self) {
+        self.pending_sign_out_scope = None;
+        self.pending_sign_out_guard = None;
+        self.pending_sign_out_kind = PendingSignOutKind::SignOut;
+        self.pending_sign_out_epoch = None;
+    }
+
+    pub(crate) fn cancel_waiting_sign_out_for_scope(&mut self, scope: &AccountScope) {
+        if self
+            .pending_wait_for_sync_sign_out
+            .as_ref()
+            .is_some_and(|w| w.scope == *scope)
+        {
+            self.pending_wait_for_sync_sign_out = None;
+            if !self.auth_in_flight {
+                self.auth.cancel_pending_sign_out(scope);
+            }
+        }
     }
 
     pub fn clear_enable_cloud_state(&mut self) {

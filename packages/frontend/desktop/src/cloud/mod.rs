@@ -21,6 +21,7 @@ mod migration;
 pub(crate) mod notifications;
 pub mod public_reader;
 mod replica_clock;
+mod revoke_ops;
 mod settings_ops;
 mod share_ops;
 mod shell;
@@ -53,6 +54,8 @@ pub use migration::{DesktopMigration, DesktopMigrationHost};
 pub use public_reader::{
     PUBLIC_SECTION_PAGE_SIZE, PublicDocView, PublicParagraph, PublicReaderState, PublicReaderView,
 };
+pub(crate) use revoke_ops::DesktopSignOutMode;
+pub use revoke_ops::PendingWriteSnapshot;
 pub use settings_ops::{
     AccountSettingsState, CloudSettingsState, DeleteAccountError, NotificationMail,
     NotificationSettingsState, SettingsError, WorkspaceSettingsState,
@@ -69,7 +72,7 @@ use std::{
 
 use affine_client::{
     WorkspaceSession, WorkspaceSyncStatus,
-    auth::{AccountAccess, SignInStep, SignOutChoice},
+    auth::{AccountAccess, AuthEffect, SignInStep, SignOutChoice, SignOutProgress},
     enable_cloud::EnableCloudPhase,
     remote::{
         AccountPort, AccountProfile, CatalogPort, LoginMethod, RemoteError, RemoteWorkspace,
@@ -126,6 +129,8 @@ pub struct DesktopCloudState {
     pub(super) web_storage_failed: bool,
     #[cfg(target_arch = "wasm32")]
     pub(super) web_sign_out_fence: Option<String>,
+    /// True only when a sign-out or revoke-all flow reached `SignOutProgress::SignedOut`.
+    pub(super) web_sign_out_committed: bool,
     pub(super) web_closed_workspaces: Vec<(AccountScope, String)>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) projected: replica_clock::ProjectedRevisions,
@@ -146,6 +151,10 @@ pub struct DesktopCloudState {
     pub(crate) auth_generations: BTreeMap<AccountScope, u64>,
     /// The sign-in of each account, the same across refreshes (`AuthCoordinator::session_epoch`).
     pub(crate) session_epochs: BTreeMap<AccountScope, u64>,
+    /// Epochs whose remote revoke succeeded while local vault cleanup still remains.
+    pub(crate) pending_revoke_all_cleanup: BTreeMap<AccountScope, u64>,
+    /// Scopes whose sign-out dialog closed while `cloud_runtime` was checked out.
+    pub(crate) pending_cancel_sign_out: std::collections::BTreeSet<AccountScope>,
     pub(crate) workspace_access: BTreeMap<(AccountScope, String), AccountAccess>,
     pub(crate) write_fenced_workspaces: std::collections::BTreeSet<(AccountScope, String)>,
     pub(crate) active_scope: Option<AccountScope>,
@@ -218,6 +227,8 @@ pub(crate) enum CloudDialog {
         scope: AccountScope,
         pending_count: usize,
         choice: Option<SignOutChoice>,
+        mode: DesktopSignOutMode,
+        session_epoch: Option<u64>,
     },
     EnableCloud,
 }
@@ -531,4 +542,78 @@ pub(super) fn valid_sign_in_email(email: &str) -> bool {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
         })
+}
+
+impl DesktopCloud {
+    pub async fn sign_out(
+        &mut self,
+        scope: &AccountScope,
+        choice: Option<SignOutChoice>,
+        now_ms: i64,
+    ) -> anyhow::Result<SignOutProgress> {
+        if self.finish_pending_revoke_cleanup(scope, now_ms).await? {
+            return Ok(SignOutProgress::SignedOut {
+                effects: Vec::new(),
+            });
+        }
+        let pending = self.host.pending_changes(scope).await?;
+        if pending > 0 && choice == Some(SignOutChoice::DiscardUnsyncedAndSignOut) {
+            self.host
+                .apply_account_effect(
+                    AuthEffect::DiscardUnsynced {
+                        scope: scope.clone(),
+                    },
+                    now_ms,
+                )
+                .await?;
+        }
+        let progress = self
+            .coordinator
+            .sign_out(
+                self.vault.as_mut(),
+                account_ops::services_mut(&mut self.services)?,
+                scope,
+                pending,
+                choice,
+            )
+            .await?;
+        let progress = match progress {
+            SignOutProgress::SavingLocalCopy { effects } => {
+                let completed = async {
+                    self.apply_effects(effects, now_ms).await?;
+                    self.coordinator
+                        .complete_local_copy_sign_out(
+                            self.vault.as_mut(),
+                            account_ops::services_mut(&mut self.services)?,
+                            scope,
+                        )
+                        .await
+                        .map_err(anyhow::Error::from)
+                }
+                .await;
+                match completed {
+                    Ok(progress) => progress,
+                    Err(err) => {
+                        self.coordinator.cancel_pending_sign_out(scope);
+                        return Err(err);
+                    }
+                }
+            }
+            progress => progress,
+        };
+        if let SignOutProgress::SignedOut { effects } = &progress {
+            self.stop_migration(scope, true).await;
+            self.accounts.remove(scope);
+            self.apply_effects(
+                effects
+                    .iter()
+                    .filter(|effect| !matches!(effect, AuthEffect::DiscardUnsynced { .. }))
+                    .cloned()
+                    .collect(),
+                now_ms,
+            )
+            .await?;
+        }
+        Ok(progress)
+    }
 }

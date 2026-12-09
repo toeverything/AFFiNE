@@ -81,6 +81,10 @@ impl SessionPort for HarnessSessionPort {
             session: SessionInfo {
                 id: "sess-1".to_string(),
                 device_name: Some("Mobile".to_string()),
+                platform: Some("ios".to_string()),
+                app_version: Some("0.27.5".to_string()),
+                last_seen_at_ms: Some(1_764_310_000_000),
+                current: true,
                 expires_at_ms: None,
             },
             credentials: SessionCredentials::Tokens {
@@ -104,6 +108,10 @@ impl SessionPort for HarnessSessionPort {
         _scope: &'a AccountScope,
         _session_id: &'a str,
     ) -> RemoteFuture<'a, ()> {
+        Box::pin(ready(Ok(())))
+    }
+
+    fn revoke_all_sessions<'a>(&'a mut self, _scope: &'a AccountScope) -> RemoteFuture<'a, ()> {
         Box::pin(ready(Ok(())))
     }
 
@@ -196,11 +204,16 @@ pub(super) fn seed_signed_in_alice(state: &mut MobileAppState) -> AccountScope {
     };
     state.register_signed_in_account(scope.clone(), "alice@example.com", "Cloud", 0.0);
     state.cloud.device_revoke_supported = true;
+    state.cloud.device_revoke_all_supported = true;
     state.cloud.active_sessions.insert(
         scope.clone(),
         vec![affine_client::remote::SessionInfo {
             id: "sess-alice-ios".to_string(),
             device_name: Some("iPhone 16 Pro".to_string()),
+            platform: Some("ios".to_string()),
+            app_version: Some("0.27.5".to_string()),
+            last_seen_at_ms: Some(1_764_312_000_000),
+            current: true,
             expires_at_ms: Some(1_767_225_600_000),
         }],
     );
@@ -310,23 +323,62 @@ pub(super) fn setup_multi_server_selector(state: &mut MobileAppState) {
 
 pub(super) fn setup_account_sheet(state: &mut MobileAppState) {
     let scope = seed_signed_in_alice(state);
-    // Four devices: the sheet lists every session of the account.
+    // Four devices: the sheet lists every session with platform, app version, and last used.
     let devices = [
-        ("sess-alice-ios", "iPhone 16 Pro", None),
-        ("sess-alice-ipad", "iPad Air", Some(1_767_225_600_000)),
-        ("sess-alice-mac", "MacBook Pro", Some(1_767_312_000_000)),
-        ("sess-alice-android", "Pixel 9", Some(1_767_398_400_000)),
+        (
+            "sess-alice-ios",
+            Some("iPhone 16 Pro"),
+            Some("ios"),
+            Some("0.27.5"),
+            Some(1_764_312_000_000),
+            true,
+            None,
+        ),
+        (
+            "sess-alice-ipad",
+            Some("iPad Air"),
+            Some("ios"),
+            Some("0.27.4"),
+            Some(1_764_250_000_000),
+            false,
+            Some(1_767_225_600_000),
+        ),
+        (
+            "sess-alice-mac",
+            Some("MacBook Pro"),
+            Some("macos"),
+            Some("0.27.5"),
+            Some(1_764_290_000_000),
+            false,
+            Some(1_767_312_000_000),
+        ),
+        (
+            "sess-alice-android",
+            None,
+            Some("android"),
+            Some("0.27.5"),
+            None,
+            false,
+            Some(1_767_398_400_000),
+        ),
     ];
     state.cloud.device_revoke_supported = true;
+    state.cloud.device_revoke_all_supported = true;
     state.cloud.active_sessions.insert(
         scope,
         devices
             .into_iter()
             .map(
-                |(id, name, expires_at_ms)| affine_client::remote::SessionInfo {
-                    id: id.to_string(),
-                    device_name: Some(name.to_string()),
-                    expires_at_ms,
+                |(id, name, platform, app_version, last_seen_at_ms, current, expires_at_ms)| {
+                    affine_client::remote::SessionInfo {
+                        id: id.to_string(),
+                        device_name: name.map(str::to_string),
+                        platform: platform.map(str::to_string),
+                        app_version: app_version.map(str::to_string),
+                        last_seen_at_ms,
+                        current,
+                        expires_at_ms,
+                    }
                 },
             )
             .collect(),

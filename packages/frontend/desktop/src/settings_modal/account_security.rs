@@ -16,7 +16,7 @@ use ui_tokens::ThemeMode;
 
 use super::{
     MODAL_ID, SettingsModal,
-    controls::{FocusStops, focus_stop, focus_stop_named, section},
+    controls::{FocusStops, focus_stop_named, section},
     i18n::RowStrings,
 };
 use crate::{
@@ -27,18 +27,29 @@ use crate::{
         ConfirmAction, ConfirmFocus, ConfirmIds, ConfirmKey, ConfirmModal, OverlayScroll,
         confirm_key, float_confirm,
     },
+    views_extra::LocalZone,
     workbench::DesktopShellView,
 };
 
-pub(super) struct RevokeSessionTarget {
+#[derive(Clone)]
+pub(super) enum RevokeKind {
+    Single {
+        session_id: String,
+        device_label: String,
+        is_current: bool,
+    },
+    All,
+}
+
+#[derive(Clone)]
+pub(super) struct RevokeTarget {
     pub(super) scope: AccountScope,
-    pub(super) session_id: String,
-    pub(super) device_label: String,
-    pub(super) is_current: bool,
+    pub(super) session_epoch: Option<u64>,
+    pub(super) kind: RevokeKind,
 }
 
 pub(super) struct RevokeSessionPrompt {
-    pub(super) target: Option<RevokeSessionTarget>,
+    pub(super) target: Option<RevokeTarget>,
     pub(super) needs_focus: Cell<bool>,
     pub(super) focus: FocusHandle,
     pub(super) buttons: ConfirmFocus,
@@ -64,7 +75,7 @@ impl RevokeSessionPrompt {
 
     pub(super) fn open(
         prompt: &Entity<Self>,
-        target: RevokeSessionTarget,
+        target: RevokeTarget,
         opener: FocusHandle,
         window: &mut Window,
         app: &mut App,
@@ -81,47 +92,85 @@ impl RevokeSessionPrompt {
     }
 
     pub(super) fn close(prompt: &Entity<Self>, window: &mut Window, app: &mut App) {
-        let opener = prompt.update(app, |state, cx| {
+        if let Some(handle) = prompt.update(app, |state, cx| {
             state.target = None;
             state.needs_focus.set(false);
             cx.notify();
             state.opener.take()
-        });
-        if let Some(handle) = opener {
+        }) {
             window.focus(&handle, app);
         }
     }
 }
 
 pub(super) fn format_quota_bytes(bytes: u64) -> String {
-    const KB: f64 = 1024.0;
-    const MB: f64 = 1024.0 * 1024.0;
-    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
     let val = bytes as f64;
-    if val >= GB {
-        format!("{:.2} GB", val / GB)
-    } else if val >= MB {
-        format!("{:.1} MB", val / MB)
-    } else if val >= KB {
-        format!("{:.1} KB", val / KB)
+    if val >= 1_073_741_824.0 {
+        format!("{:.2} GB", val / 1_073_741_824.0)
+    } else if val >= 1_048_576.0 {
+        format!("{:.1} MB", val / 1_048_576.0)
+    } else if val >= 1024.0 {
+        format!("{:.1} KB", val / 1024.0)
     } else {
         format!("{bytes} B")
     }
 }
 
-fn format_session_expiry(t: &RowStrings, expires_at_ms: Option<i64>) -> String {
-    let Some(ms) = expires_at_ms else {
-        return t.active_session.to_owned();
-    };
-    let day = ms.div_euclid(86_400_000);
-    let rem_ms = ms.rem_euclid(86_400_000);
-    let hour = rem_ms / 3_600_000;
-    let minute = (rem_ms % 3_600_000) / 60_000;
-    let (year, month, dom) = civil_from_days(day);
-    t.expires.replace(
-        "{date}",
-        &format!("{year:04}-{month:02}-{dom:02} {hour:02}:{minute:02}"),
+fn format_platform_name(platform: &str) -> &str {
+    match platform.trim().to_ascii_lowercase().as_str() {
+        "ios" => "iOS",
+        "android" => "Android",
+        "web" => "Web",
+        "electron" | "desktop" => "Desktop",
+        "macos" => "macOS",
+        "windows" => "Windows",
+        "linux" => "Linux",
+        _ => platform.trim(),
+    }
+}
+
+fn format_local_datetime(ms: i64, offset_minutes: i32) -> String {
+    let local_ms = ms.saturating_add(i64::from(offset_minutes).saturating_mul(60_000));
+    let rem_ms = local_ms.rem_euclid(86_400_000);
+    let (year, month, dom) = civil_from_days(local_ms.div_euclid(86_400_000));
+    format!(
+        "{year:04}-{month:02}-{dom:02} {:02}:{:02}",
+        rem_ms / 3_600_000,
+        (rem_ms % 3_600_000) / 60_000
     )
+}
+
+fn trimmed_non_empty(s: Option<&str>) -> Option<&str> {
+    s.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn device_display_name(t: &RowStrings, session: &SessionInfo) -> String {
+    trimmed_non_empty(session.device_name.as_deref())
+        .or_else(|| trimmed_non_empty(session.platform.as_deref()).map(format_platform_name))
+        .unwrap_or(t.unknown_device)
+        .to_owned()
+}
+
+fn device_meta_parts(t: &RowStrings, session: &SessionInfo, zone: &LocalZone) -> Vec<String> {
+    let mut parts = Vec::new();
+    let has_device_name = trimmed_non_empty(session.device_name.as_deref()).is_some();
+    if has_device_name && let Some(p) = trimmed_non_empty(session.platform.as_deref()) {
+        parts.push(format_platform_name(p).to_owned());
+    }
+    if let Some(v) = trimmed_non_empty(session.app_version.as_deref()) {
+        parts.push(v.to_owned());
+    }
+    if let Some(ms) = session.last_seen_at_ms {
+        let time = format_local_datetime(ms, zone.offset_minutes(ms));
+        parts.push(t.last_used.replace("{time}", &time));
+    }
+    if parts.is_empty() {
+        parts.push(session.expires_at_ms.map_or_else(
+            || t.active_session.to_owned(),
+            |ms| t.expires.replace("{date}", &format_local_datetime(ms, 0)),
+        ));
+    }
+    parts
 }
 
 /// Kick off initial quota and session fetches once per active account while inside Account page.
@@ -160,36 +209,116 @@ pub(super) fn retry_button(
     app: &mut App,
     action: impl Fn(&mut App) + 'static,
 ) -> ui::Stateful<ui::Div> {
-    let stop = focus_stop(retry_id, stops, window, app);
+    focused_action_button(
+        retry_id.into(),
+        label,
+        palette,
+        false,
+        false,
+        stops,
+        window,
+        app,
+        move |_, _, app| action(app),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn focused_action_button(
+    btn_id: SharedString,
+    label: &'static str,
+    palette: DesktopPalette,
+    danger: bool,
+    busy: bool,
+    stops: &mut FocusStops,
+    window: &mut Window,
+    app: &mut App,
+    on_activate: impl Fn(FocusHandle, &mut Window, &mut App) + 'static,
+) -> ui::Stateful<ui::Div> {
+    let stop = focus_stop_named(ui::ElementId::Name(btn_id.clone()), stops, window, app);
     let focused = stop.handle.is_focused(window);
     let keyboard = window.last_input_was_keyboard();
     let down_focus = stop.handle.clone();
-    let action = Rc::new(action);
-    let click_action = Rc::clone(&action);
+    let on_activate = Rc::new(on_activate);
+    let click_act = Rc::clone(&on_activate);
+    let opener_click = stop.handle.clone();
     let key_stop = stop.clone();
-    let mut button = action_button(retry_id, label, palette, false, false)
+    let mut button = action_button(btn_id, label, palette, false, busy)
         .track_focus(&stop.handle)
         .snapshot_focused(focused)
         .relative()
         .on_mouse_down(MouseButton::Left, move |_, window, app| {
             window.focus(&down_focus, app);
         })
-        .on_click(move |_, _, app| click_action(app))
+        .on_click(move |_, window, app| {
+            if !busy {
+                click_act(opener_click.clone(), window, app);
+            }
+        })
         .on_key_down(move |event, window, app| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space")
+            if !busy
+                && matches!(event.keystroke.key.as_str(), "enter" | "space")
                 && !event.keystroke.modifiers.modified()
             {
                 key_stop.reveal(window);
-                action(app);
+                on_activate(key_stop.handle.clone(), window, app);
                 window.prevent_default();
                 app.stop_propagation();
             }
         })
         .child(stop.probe());
+    if danger {
+        button = button
+            .text_color(palette.danger)
+            .border_color(palette.danger);
+    }
     if focused && keyboard {
         button = button.border_color(palette.accent);
     }
     button
+}
+
+fn muted_line(text: &'static str, palette: DesktopPalette) -> Div {
+    div()
+        .text_size(px(13.0))
+        .text_color(palette.text_secondary)
+        .child(text)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn error_retry_row(
+    error_snap: ui::SnapshotId,
+    retry_id: &'static str,
+    message: String,
+    retry_label: &'static str,
+    palette: DesktopPalette,
+    stops: &mut FocusStops,
+    window: &mut Window,
+    app: &mut App,
+    action: impl Fn(&mut App) + 'static,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(10.0))
+        .snapshot(error_snap, Some(MODAL_ID))
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .text_size(px(13.0))
+                .text_color(palette.danger)
+                .child(message),
+        )
+        .child(retry_button(
+            retry_id,
+            retry_label,
+            palette,
+            stops,
+            window,
+            app,
+            action,
+        ))
 }
 
 impl SettingsModal {
@@ -209,46 +338,26 @@ impl SettingsModal {
         let quota = sec.and_then(|s| s.quota.as_ref());
 
         let content = if loading && quota.is_none() {
-            div()
-                .snapshot(
-                    ui::snap_id!("desktop.settings.account.quota.loading"),
-                    Some(MODAL_ID),
-                )
-                .text_size(px(13.0))
-                .text_color(palette.text_secondary)
-                .child(t.quota_loading)
+            muted_line(t.quota_loading, palette).snapshot(
+                ui::snap_id!("desktop.settings.account.quota.loading"),
+                Some(MODAL_ID),
+            )
         } else if let Some(err) = error.filter(|_| quota.is_none()) {
-            let weak = self.shell.downgrade();
-            let retry_scope = scope.clone();
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .snapshot(
-                    ui::snap_id!("desktop.settings.account.quota.error"),
-                    Some(MODAL_ID),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .text_size(px(13.0))
-                        .text_color(palette.danger)
-                        .child(t.quota_failed.replace("{reason}", err)),
-                )
-                .child(retry_button(
-                    "desktop.settings.account.quota.retry",
-                    retry_label,
-                    palette,
-                    stops,
-                    window,
-                    app,
-                    move |app| {
-                        let s = retry_scope.clone();
-                        let _ = weak.update(app, |view, cx| view.fetch_account_quota(s, cx));
-                    },
-                ))
+            let (weak, retry_scope) = (self.shell.downgrade(), scope.clone());
+            error_retry_row(
+                ui::snap_id!("desktop.settings.account.quota.error"),
+                "desktop.settings.account.quota.retry",
+                t.quota_failed.replace("{reason}", err),
+                retry_label,
+                palette,
+                stops,
+                window,
+                app,
+                move |app| {
+                    let s = retry_scope.clone();
+                    let _ = weak.update(app, |view, cx| view.fetch_account_quota(s, cx));
+                },
+            )
         } else if let Some(Quota {
             storage_used_bytes,
             storage_limit_bytes,
@@ -256,13 +365,10 @@ impl SettingsModal {
         {
             let used_label = format_quota_bytes(*storage_used_bytes);
             let (summary, ratio) = match storage_limit_bytes {
-                Some(limit) if *limit > 0 => {
-                    let pct = ((*storage_used_bytes as f64) / (*limit as f64)).clamp(0.0, 1.0);
-                    (
-                        format!("{used_label} / {}", format_quota_bytes(*limit)),
-                        pct as f32,
-                    )
-                }
+                Some(limit) if *limit > 0 => (
+                    format!("{used_label} / {}", format_quota_bytes(*limit)),
+                    ((*storage_used_bytes as f64) / (*limit as f64)).clamp(0.0, 1.0) as f32,
+                ),
                 _ => (t.used.replace("{used}", &used_label), 0.0_f32),
             };
             let bar_fill = if ratio >= 0.9 {
@@ -310,12 +416,8 @@ impl SettingsModal {
                         ),
                 )
         } else {
-            div()
-                .text_size(px(13.0))
-                .text_color(palette.text_secondary)
-                .child(t.quota_unavailable)
+            muted_line(t.quota_unavailable, palette)
         };
-
         section(Some(t.storage), [content], palette)
     }
 
@@ -335,80 +437,97 @@ impl SettingsModal {
         let error = sec.and_then(|s| s.sessions_error.as_deref());
         let sessions = sec.map(|s| s.sessions.as_slice()).unwrap_or(&[]);
         let loaded = sec.is_some_and(|s| s.sessions_loaded);
-        let revoking = sec.and_then(|s| s.revoking_session_id.as_deref());
+        let revoking = sec.is_some_and(|s| s.revoking_session_id.is_some() || s.revoking_all);
 
         let mut rows: Vec<Div> = Vec::new();
         if loading && !loaded {
-            rows.push(
-                div()
-                    .snapshot(
-                        ui::snap_id!("desktop.settings.account.devices.loading"),
-                        Some(MODAL_ID),
-                    )
-                    .text_size(px(13.0))
-                    .text_color(palette.text_secondary)
-                    .child(t.devices_loading),
-            );
+            rows.push(muted_line(t.devices_loading, palette).snapshot(
+                ui::snap_id!("desktop.settings.account.devices.loading"),
+                Some(MODAL_ID),
+            ));
+        } else if let Some(err) = error
+            && (!loaded || sessions.is_empty())
+        {
+            let (weak, retry_scope) = (self.shell.downgrade(), scope.clone());
+            rows.push(error_retry_row(
+                ui::snap_id!("desktop.settings.account.devices.error"),
+                "desktop.settings.account.devices.retry",
+                t.devices_failed.replace("{reason}", err),
+                retry_label,
+                palette,
+                stops,
+                window,
+                app,
+                move |app| {
+                    let s = retry_scope.clone();
+                    let _ = weak.update(app, |view, cx| view.fetch_account_sessions(s, cx));
+                },
+            ));
+        } else if sessions.is_empty() {
+            rows.push(muted_line(t.no_devices, palette));
         } else if let Some(err) = error {
-            let weak = self.shell.downgrade();
-            let retry_scope = scope.clone();
             rows.push(
                 div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.0))
                     .snapshot(
                         ui::snap_id!("desktop.settings.account.devices.error"),
                         Some(MODAL_ID),
                     )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .text_size(px(13.0))
-                            .text_color(palette.danger)
-                            .child(t.devices_failed.replace("{reason}", err)),
-                    )
-                    .child(retry_button(
-                        "desktop.settings.account.devices.retry",
-                        retry_label,
-                        palette,
-                        stops,
-                        window,
-                        app,
-                        move |app| {
-                            let s = retry_scope.clone();
-                            let _ = weak.update(app, |view, cx| view.fetch_account_sessions(s, cx));
-                        },
-                    )),
-            );
-        } else if sessions.is_empty() {
-            rows.push(
-                div()
-                    .text_size(px(13.0))
-                    .text_color(palette.text_secondary)
-                    .child(t.no_devices),
+                    .snapshot_text(err.to_owned())
+                    .text_size(px(12.0))
+                    .line_height(px(18.0))
+                    .text_color(palette.danger)
+                    .child(err.to_owned()),
             );
         }
 
         let prompt = RevokeSessionPrompt::keyed(window, app);
-        // The row of this device signs the account out, as the account action does.
-        let sign_out_busy = self.shell.read(app).cloud_action_busy();
+        let (sign_out_busy, session_epoch) = {
+            let view = self.shell.read(app);
+            (
+                view.cloud_action_busy(),
+                view.cloud.session_epochs.get(scope).copied(),
+            )
+        };
+        let zone = LocalZone::system();
         for (idx, session) in sessions.iter().enumerate() {
-            let is_current = current_session_id == Some(session.id.as_str());
+            let is_current = session.current
+                || current_session_id.is_some_and(|id| !id.is_empty() && id == session.id.as_str());
             rows.push(self.device_row(
                 t,
                 idx,
                 session,
                 is_current,
-                revoking.is_some() || (is_current && sign_out_busy),
+                revoking || (is_current && sign_out_busy),
                 scope,
+                session_epoch,
+                &zone,
                 &prompt,
                 stops,
                 window,
                 app,
             ));
+        }
+        if sessions.len() > 1 {
+            let prompt_all = prompt.clone();
+            let target = RevokeTarget {
+                scope: scope.clone(),
+                session_epoch,
+                kind: RevokeKind::All,
+            };
+            let btn = focused_action_button(
+                "desktop.settings.account.devices.sign_out_all".into(),
+                t.sign_out_all,
+                palette,
+                true,
+                revoking || sign_out_busy,
+                stops,
+                window,
+                app,
+                move |opener, window, app| {
+                    RevokeSessionPrompt::open(&prompt_all, target.clone(), opener, window, app);
+                },
+            );
+            rows.push(div().flex().pt(px(4.0)).child(div().flex_1()).child(btn));
         }
 
         section(Some(t.devices), rows, palette).pb(px(4.0))
@@ -423,44 +542,46 @@ impl SettingsModal {
         is_current: bool,
         busy: bool,
         scope: &AccountScope,
+        session_epoch: Option<u64>,
+        zone: &LocalZone,
         prompt: &Entity<RevokeSessionPrompt>,
         stops: &mut FocusStops,
         window: &mut Window,
         app: &mut App,
     ) -> Div {
         let palette = self.palette;
-        let device_name = session
-            .device_name
-            .as_deref()
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or(t.unknown_device)
-            .to_owned();
-        let expiry = format_session_expiry(t, session.expires_at_ms);
-
-        let btn_id: SharedString = format!("desktop.settings.account.device_sign_out.{idx}").into();
-        let stop = focus_stop_named(ui::ElementId::Name(btn_id.clone()), stops, window, app);
-        let focused = stop.handle.is_focused(window);
-        let keyboard = window.last_input_was_keyboard();
-        let make_target = || RevokeSessionTarget {
+        let device_name = device_display_name(t, session);
+        let meta = device_meta_parts(t, session, zone).join(" · ");
+        let target = RevokeTarget {
             scope: scope.clone(),
-            session_id: session.id.clone(),
-            device_label: device_name.clone(),
-            is_current,
+            session_epoch,
+            kind: RevokeKind::Single {
+                session_id: session.id.clone(),
+                device_label: device_name.clone(),
+                is_current,
+            },
         };
-        let prompt_click = prompt.clone();
-        let target_click = make_target();
-        let opener_click = stop.handle.clone();
-        let prompt_key = prompt.clone();
-        let target_key = make_target();
-        let down_focus = stop.handle.clone();
-        let key_stop = stop.clone();
+        let prompt_row = prompt.clone();
+        let button = focused_action_button(
+            format!("desktop.settings.account.device_sign_out.{idx}").into(),
+            t.sign_out,
+            palette,
+            false,
+            busy,
+            stops,
+            window,
+            app,
+            move |opener, window, app| {
+                RevokeSessionPrompt::open(&prompt_row, target.clone(), opener, window, app);
+            },
+        );
 
         let mut header_line = div().flex().items_center().gap(px(8.0)).min_w_0().child(
             div()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(14.0))
                 .truncate()
-                .child(device_name.clone()),
+                .child(device_name),
         );
         if is_current {
             header_line = header_line.child(
@@ -475,56 +596,6 @@ impl SettingsModal {
                     .text_color(palette.text_primary)
                     .child(t.current),
             );
-        }
-
-        let mut button = action_button(btn_id, t.sign_out, palette, false, busy)
-            .track_focus(&stop.handle)
-            .snapshot_focused(focused)
-            .relative()
-            .on_mouse_down(MouseButton::Left, move |_, window, app| {
-                window.focus(&down_focus, app);
-            })
-            .on_click(move |_, window, app| {
-                if !busy {
-                    RevokeSessionPrompt::open(
-                        &prompt_click,
-                        RevokeSessionTarget {
-                            scope: target_click.scope.clone(),
-                            session_id: target_click.session_id.clone(),
-                            device_label: target_click.device_label.clone(),
-                            is_current: target_click.is_current,
-                        },
-                        opener_click.clone(),
-                        window,
-                        app,
-                    );
-                }
-            })
-            .on_key_down(move |event, window, app| {
-                if !busy
-                    && matches!(event.keystroke.key.as_str(), "enter" | "space")
-                    && !event.keystroke.modifiers.modified()
-                {
-                    key_stop.reveal(window);
-                    RevokeSessionPrompt::open(
-                        &prompt_key,
-                        RevokeSessionTarget {
-                            scope: target_key.scope.clone(),
-                            session_id: target_key.session_id.clone(),
-                            device_label: target_key.device_label.clone(),
-                            is_current: target_key.is_current,
-                        },
-                        key_stop.handle.clone(),
-                        window,
-                        app,
-                    );
-                    window.prevent_default();
-                    app.stop_propagation();
-                }
-            })
-            .child(stop.probe());
-        if focused && keyboard {
-            button = button.border_color(palette.accent);
         }
 
         let row = div()
@@ -553,7 +624,7 @@ impl SettingsModal {
                             .text_color(palette.text_secondary)
                             .whitespace_nowrap()
                             .truncate()
-                            .child(expiry),
+                            .child(meta),
                     ),
             )
             .child(button);
@@ -581,61 +652,72 @@ pub(super) fn render_revoke_session_overlay(
         window.focus(&handle, app);
     }
     let state = prompt.read(app);
-    let target = state.target.as_ref()?;
-    let scope = target.scope.clone();
-    let session_id = target.session_id.clone();
-    let device_label = target.device_label.clone();
-    let is_current = target.is_current;
-    let shell_read = shell.read(app);
-    let lang = shell_read.state().display_language.as_str();
+    let target = state.target.clone()?;
+    let lang = shell.read(app).state().display_language.as_str();
 
     let dismiss: ConfirmAction = {
         let prompt = prompt.clone();
         Rc::new(move |window, app| RevokeSessionPrompt::close(&prompt, window, app))
     };
     let accept: ConfirmAction = {
-        let (prompt, shell) = (prompt.clone(), shell.clone());
-        let (scope, session_id) = (scope.clone(), session_id.clone());
+        let (prompt, shell, target) = (prompt.clone(), shell.clone(), target.clone());
         Rc::new(move |window, app| {
             RevokeSessionPrompt::close(&prompt, window, app);
-            shell.update(app, |view, cx| {
-                view.revoke_account_session(scope.clone(), session_id.clone(), cx);
+            let target = target.clone();
+            shell.update(app, |view, cx| match target.kind {
+                RevokeKind::Single {
+                    session_id,
+                    is_current,
+                    ..
+                } => view.revoke_account_session_for_epoch(
+                    target.scope,
+                    session_id,
+                    target.session_epoch,
+                    is_current,
+                    cx,
+                ),
+                RevokeKind::All => {
+                    view.request_revoke_all_sessions(target.scope, target.session_epoch, cx);
+                }
             });
         })
     };
     let keys = {
-        let (prompt, shell) = (prompt.clone(), shell.clone());
+        let (prompt, dismiss, accept) = (prompt.clone(), dismiss.clone(), accept.clone());
         move |event: &KeyDownEvent, window: &mut Window, app: &mut App| {
             let buttons = prompt.read(app).buttons.clone();
             match confirm_key(&buttons, true, event, window, app) {
-                Some(ConfirmKey::Dismiss) => {
-                    RevokeSessionPrompt::close(&prompt, window, app);
-                    window.prevent_default();
-                    app.stop_propagation();
-                }
-                Some(ConfirmKey::Confirm) => {
-                    RevokeSessionPrompt::close(&prompt, window, app);
-                    shell.update(app, |view, cx| {
-                        view.revoke_account_session(scope.clone(), session_id.clone(), cx);
-                    });
-                    window.prevent_default();
-                    app.stop_propagation();
-                }
-                None if event.keystroke.key == "tab" => {
-                    window.prevent_default();
-                    app.stop_propagation();
-                }
-                None => {}
+                Some(ConfirmKey::Dismiss) => dismiss(window, app),
+                Some(ConfirmKey::Confirm) => accept(window, app),
+                None if event.keystroke.key == "tab" => {}
+                None => return,
             }
+            window.prevent_default();
+            app.stop_propagation();
         }
     };
 
     let viewport = window.viewport_size();
     let t = super::i18n::strings_for(lang).rows;
-    let description = if is_current {
-        t.sign_out_this_device.replace("{device}", &device_label)
-    } else {
-        t.sign_out_other_device.replace("{device}", &device_label)
+    let (title, description, confirm_label) = match &target.kind {
+        RevokeKind::Single {
+            device_label,
+            is_current,
+            ..
+        } => (
+            t.sign_out_title,
+            if *is_current {
+                t.sign_out_this_device.replace("{device}", device_label)
+            } else {
+                t.sign_out_other_device.replace("{device}", device_label)
+            },
+            t.sign_out,
+        ),
+        RevokeKind::All => (
+            t.sign_out_all_title,
+            t.sign_out_all_confirm.to_owned(),
+            t.sign_out_all,
+        ),
     };
     let card = ConfirmModal {
         ids: ConfirmIds {
@@ -648,9 +730,9 @@ pub(super) fn render_revoke_session_overlay(
             body: ui::snap_id!("desktop.settings.account.revoke_confirm.body"),
             description: ui::snap_id!("desktop.settings.account.revoke_confirm.description"),
         },
-        title: t.sign_out_title.into(),
+        title: title.into(),
         description: description.into(),
-        confirm_label: t.sign_out,
+        confirm_label,
         language: lang,
         writable: true,
         focus: &state.buttons,

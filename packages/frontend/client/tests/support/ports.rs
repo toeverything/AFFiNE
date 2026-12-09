@@ -54,7 +54,11 @@ pub fn grant(user: &str, session: &str, access: &str, refresh: &str) -> SessionG
         session: SessionInfo {
             id: session.into(),
             device_name: None,
+            platform: None,
+            app_version: None,
+            last_seen_at_ms: None,
             expires_at_ms: None,
+            current: true,
         },
         credentials: tokens(access, refresh),
     }
@@ -140,6 +144,8 @@ pub struct ScriptedSessionPort {
     pub captchas: usize,
     pub sign_outs: Vec<String>,
     pub sign_out_error: Option<RemoteError>,
+    pub revoke_all_calls: usize,
+    pub revoke_all_results: VecDeque<RemoteResult<()>>,
 }
 
 impl SessionPort for ScriptedSessionPort {
@@ -239,6 +245,12 @@ impl SessionPort for ScriptedSessionPort {
     ) -> RemoteFuture<'a, ()> {
         self.sign_outs.push(session_id.to_string());
         let result = self.sign_out_error.clone().map_or(Ok(()), Err);
+        Box::pin(async move { result })
+    }
+
+    fn revoke_all_sessions<'a>(&'a mut self, _scope: &'a AccountScope) -> RemoteFuture<'a, ()> {
+        self.revoke_all_calls += 1;
+        let result = self.revoke_all_results.pop_front().unwrap_or(Ok(()));
         Box::pin(async move { result })
     }
 

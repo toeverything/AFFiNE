@@ -256,6 +256,7 @@ pub struct MobileStrings {
     pub device_fallback_name: &'static str,
     pub device_current_label: &'static str,
     pub device_sign_out_label: &'static str,
+    pub device_sign_out_all_label: &'static str,
 }
 
 impl MobileStrings {
@@ -309,11 +310,27 @@ impl MobileStrings {
         }
     }
 
+    pub fn device_last_used_label(&self, locale: MobileLocale, formatted: &str) -> String {
+        match locale {
+            MobileLocale::En | MobileLocale::RtlFallback => format!("Last used {formatted}"),
+            MobileLocale::ZhHans => format!("上次使用 {formatted}"),
+            MobileLocale::Ar => format!("آخر استخدام {formatted}"),
+        }
+    }
+
     pub fn device_confirm_title(&self, locale: MobileLocale, device_name: &str) -> String {
         match locale {
             MobileLocale::En | MobileLocale::RtlFallback => format!("Sign out {device_name}?"),
             MobileLocale::ZhHans => format!("确认退出 {device_name}？"),
             MobileLocale::Ar => format!("تسجيل الخروج من {device_name}؟"),
+        }
+    }
+
+    pub fn device_confirm_all_title(&self, locale: MobileLocale) -> String {
+        match locale {
+            MobileLocale::En | MobileLocale::RtlFallback => "Sign out every device?".to_string(),
+            MobileLocale::ZhHans => "退出所有设备？".to_string(),
+            MobileLocale::Ar => "تسجيل الخروج من جميع الأجهزة؟".to_string(),
         }
     }
 

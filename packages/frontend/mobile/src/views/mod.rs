@@ -1,6 +1,7 @@
 //! L4 mobile shell GPU UI views (`MobileShellView`, 4-TabBar, routes, modal sheets,
 //! `Focusable` + `EntityInputHandler` for Search IME, and live `AccessibilityTree` publication).
 
+mod account_devices;
 mod account_sheet;
 mod app_tabs;
 mod cloud_sheets;

@@ -1253,8 +1253,7 @@ impl SessionPort for FallbackSessionProbeHost {
             },
             session: SessionInfo {
                 id: "s-fallback".to_owned(),
-                device_name: None,
-                expires_at_ms: None,
+                ..Default::default()
             },
             credentials: SessionCredentials::Tokens {
                 access_token: "acc-fallback".to_owned(),
@@ -1277,6 +1276,10 @@ impl SessionPort for FallbackSessionProbeHost {
         _scope: &'a AccountScope,
         _session_id: &'a str,
     ) -> RemoteFuture<'a, ()> {
+        Box::pin(ready(Ok(())))
+    }
+
+    fn revoke_all_sessions<'a>(&'a mut self, _scope: &'a AccountScope) -> RemoteFuture<'a, ()> {
         Box::pin(ready(Ok(())))
     }
 

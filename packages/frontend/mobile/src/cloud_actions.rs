@@ -69,6 +69,7 @@ impl MobileShellView {
     pub fn set_cloud_host(&mut self, mut host: Box<dyn MobileCloudHost>) {
         self.native_auth.host_has_probe = host.probe_port().is_some();
         self.state.cloud.device_revoke_supported = host.session_port().is_some();
+        self.state.cloud.device_revoke_all_supported = host.session_and_vault().is_some();
         self.state.discussion.comments_supported = host.comments_port().is_some();
         self.state.discussion.inbox.supported = host.notifications_port().is_some();
         self.cloud_host = Some(Arc::new(Mutex::new(Some(host))));
@@ -735,41 +736,6 @@ impl MobileShellView {
                             );
                         }
                     }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(crate) fn refresh_account_sessions_action(
-        &mut self,
-        scope: AccountScope,
-        cx: &mut ui::Context<Self>,
-    ) {
-        let Some(shared) = self.cloud_host.clone() else {
-            return;
-        };
-        let Some(req_gen) = self.state.cloud.begin_cloud_request() else {
-            return;
-        };
-        let Some(mut checkout) = HostCheckout::take(&shared) else {
-            self.state.cloud.finish_cloud_request(req_gen);
-            return;
-        };
-        cx.spawn(async move |view, cx| {
-            let sessions = match checkout.as_mut() {
-                Some(host) => host.account_sessions(&scope).await.ok(),
-                None => None,
-            };
-            drop(checkout);
-            let _ = view.update(cx, |shell, cx| {
-                shell.state.cloud.finish_cloud_request(req_gen);
-                if let Some(list) = sessions
-                    && shell.state.cloud.effective_access(&scope)
-                        == affine_client::AccountAccess::Active
-                {
-                    shell.state.cloud.active_sessions.insert(scope, list);
                 }
                 cx.notify();
             });

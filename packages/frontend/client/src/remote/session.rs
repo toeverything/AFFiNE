@@ -52,11 +52,15 @@ pub struct RefreshAttempt {
     pub credential: RefreshCredential,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SessionInfo {
     pub id: String,
     pub device_name: Option<String>,
+    pub platform: Option<String>,
+    pub app_version: Option<String>,
+    pub last_seen_at_ms: Option<i64>,
     pub expires_at_ms: Option<i64>,
+    pub current: bool,
 }
 
 pub enum RefreshCredential {
@@ -133,6 +137,8 @@ pub trait SessionPort {
         scope: &'a AccountScope,
         session_id: &'a str,
     ) -> RemoteFuture<'a, ()>;
+
+    fn revoke_all_sessions<'a>(&'a mut self, scope: &'a AccountScope) -> RemoteFuture<'a, ()>;
 
     fn sessions<'a>(&'a mut self, scope: &'a AccountScope) -> RemoteFuture<'a, Vec<SessionInfo>>;
 }

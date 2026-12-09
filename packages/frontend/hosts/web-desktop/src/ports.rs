@@ -176,6 +176,7 @@ forward! {
     exchange(origin: &'a CanonicalOrigin, exchange: LoginExchange) -> SessionGrant;
     refresh(scope: &'a AccountScope, attempt: RefreshAttempt) -> SessionGrant;
     sign_out(scope: &'a AccountScope, session_id: &'a str) -> ();
+    revoke_all_sessions(scope: &'a AccountScope) -> ();
     sessions(scope: &'a AccountScope) -> Vec<SessionInfo>;
 }
 

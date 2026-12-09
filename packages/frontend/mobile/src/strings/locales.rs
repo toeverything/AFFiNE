@@ -191,6 +191,7 @@ pub(super) const EN_STRINGS: MobileStrings = MobileStrings {
     device_fallback_name: "Mobile Device",
     device_current_label: "Current",
     device_sign_out_label: "Sign out",
+    device_sign_out_all_label: "Sign out all devices",
 };
 
 pub(super) const ZH_STRINGS: MobileStrings = MobileStrings {
@@ -384,6 +385,7 @@ pub(super) const ZH_STRINGS: MobileStrings = MobileStrings {
     device_fallback_name: "移动设备",
     device_current_label: "当前",
     device_sign_out_label: "退出登录",
+    device_sign_out_all_label: "登出所有设备",
 };
 
 pub(super) const AR_STRINGS: MobileStrings = MobileStrings {
@@ -577,4 +579,5 @@ pub(super) const AR_STRINGS: MobileStrings = MobileStrings {
     device_fallback_name: "جهاز محمول",
     device_current_label: "الحالي",
     device_sign_out_label: "تسجيل الخروج",
+    device_sign_out_all_label: "تسجيل الخروج من جميع الأجهزة",
 };

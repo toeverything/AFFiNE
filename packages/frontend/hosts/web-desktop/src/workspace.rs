@@ -149,6 +149,46 @@ impl Replica {
             ))
             .saturating_add(editor.len()))
     }
+
+    fn collect_write_snapshot(
+        &self,
+        workspace_id: &str,
+        out: &mut affine_desktop::cloud::PendingWriteSnapshot,
+    ) -> ClientResult<()> {
+        out.pending_count = out.pending_count.saturating_add(self.pending()?);
+        let session = self.session.lock().map_err(Self::lock_error)?;
+        let editor = self.editor.lock().map_err(Self::lock_error)?;
+        for (doc_id, rev) in session.open_doc_revisions() {
+            out.doc_revisions
+                .push((format!("{workspace_id}:{doc_id}"), rev));
+        }
+        for key in session.unpersisted_blob_keys() {
+            out.pending_blobs.push(format!("{workspace_id}:{key}"));
+        }
+        for id in &self.deleted {
+            out.pending_blobs.push(format!("{workspace_id}:del:{id}"));
+        }
+        if !editor.is_empty() {
+            let mut h = if out.editor_fingerprint == 0 {
+                0xcbf29ce484222325_u64
+            } else {
+                out.editor_fingerprint
+            };
+            for (doc_id, update) in editor.iter() {
+                for &b in workspace_id
+                    .as_bytes()
+                    .iter()
+                    .chain(doc_id.as_bytes())
+                    .chain(update)
+                {
+                    h ^= u64::from(b);
+                    h = h.wrapping_mul(0x100000001b3);
+                }
+            }
+            out.editor_fingerprint = h.max(1);
+        }
+        Ok(())
+    }
 }
 
 fn storage_op(id: &str, key: &str, value: JsValue, local: bool) -> JsValue {
@@ -357,6 +397,21 @@ impl DesktopCloudHost for WebHost {
                 .try_fold(0usize, |total, (_, replica)| {
                     Ok(total.saturating_add(replica.pending()?))
                 })
+        })
+    }
+
+    fn pending_write_snapshot<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+    ) -> SourceFuture<'a, affine_desktop::cloud::PendingWriteSnapshot> {
+        Box::pin(async move {
+            let mut snap = affine_desktop::cloud::PendingWriteSnapshot::default();
+            for ((account, ws_id), replica) in self.replicas.borrow().iter() {
+                if account == scope {
+                    replica.collect_write_snapshot(ws_id, &mut snap)?;
+                }
+            }
+            Ok(snap)
         })
     }
 

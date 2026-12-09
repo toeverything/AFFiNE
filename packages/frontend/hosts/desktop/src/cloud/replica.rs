@@ -234,6 +234,44 @@ impl Replica {
             .saturating_add(editor.len()))
     }
 
+    /// Collect monotonic doc revisions, pending blobs, and editor queue fingerprint for one replica.
+    pub(crate) fn collect_write_snapshot(
+        &self,
+        workspace_id: &str,
+        out: &mut affine_desktop::cloud::PendingWriteSnapshot,
+    ) -> ClientResult<()> {
+        out.pending_count = out.pending_count.saturating_add(self.pending()?);
+        let session = self.session.lock().map_err(lock_error)?;
+        let editor = self.editor.lock().map_err(lock_error)?;
+        for (doc_id, rev) in session.open_doc_revisions() {
+            out.doc_revisions
+                .push((format!("{workspace_id}:{doc_id}"), rev));
+        }
+        for key in session.unpersisted_blob_keys() {
+            out.pending_blobs.push(format!("{workspace_id}:{key}"));
+        }
+        if !editor.is_empty() {
+            let mut h = if out.editor_fingerprint == 0 {
+                0xcbf29ce484222325_u64
+            } else {
+                out.editor_fingerprint
+            };
+            for (doc_id, update) in editor.iter() {
+                for &b in workspace_id
+                    .as_bytes()
+                    .iter()
+                    .chain(doc_id.as_bytes())
+                    .chain(update)
+                {
+                    h ^= u64::from(b);
+                    h = h.wrapping_mul(0x100000001b3);
+                }
+            }
+            out.editor_fingerprint = h.max(1);
+        }
+        Ok(())
+    }
+
     /// Report the result of the last tick and start the next one unless one still runs.
     /// Return the account error that the replica met in the current epoch.
     pub(crate) fn tick(&mut self, now_ms: i64) -> Option<RemoteError> {

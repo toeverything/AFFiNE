@@ -128,7 +128,11 @@ impl RecordWire {
             session: SessionInfo {
                 id: self.session_id,
                 device_name: self.device_name,
+                platform: None,
+                app_version: None,
+                last_seen_at_ms: None,
                 expires_at_ms: self.expires_at_ms,
+                current: true,
             },
             credential: match self.credential {
                 CredentialWire::Cookie => StoredCredential::Cookie,
@@ -498,7 +502,11 @@ pub(crate) mod tests {
             session: SessionInfo {
                 id: "session".into(),
                 device_name: Some("Pixel".into()),
+                platform: None,
+                app_version: None,
+                last_seen_at_ms: None,
                 expires_at_ms: Some(1_800_000_000_000),
+                current: true,
             },
             credential: StoredCredential::Tokens {
                 access_token: format!("access-{generation}"),

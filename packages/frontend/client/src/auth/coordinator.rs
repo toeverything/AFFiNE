@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use affine_store::AccountScope;
 
 use super::{
-    AuthError,
+    AuthError, SignOutMode,
     vault::{AccountCredentials, CredentialVault, PendingRefreshRecord, VaultError},
 };
 use crate::remote::{RefreshAttempt, RemoteError, SessionGrant, SessionPort};
@@ -81,64 +81,48 @@ pub enum RefreshOutcome {
     },
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SignOutChoice {
-    WaitUntilSynced,
-    SaveLocalCopyThenSignOut,
-    DiscardUnsyncedAndSignOut,
-}
-
-impl SignOutChoice {
-    pub const ALL: [Self; 3] = [
-        Self::WaitUntilSynced,
-        Self::SaveLocalCopyThenSignOut,
-        Self::DiscardUnsyncedAndSignOut,
-    ];
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum SignOutGuard {
-    Clear,
-    UnsyncedChanges {
-        pending_count: usize,
-        choices: [SignOutChoice; 3],
-    },
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum SignOutProgress {
-    /// The person must pick a [`SignOutChoice`] first.
-    Blocked(SignOutGuard),
-    /// Sign-out continues when a later call reports zero pending updates.
-    WaitingForSync {
-        pending_count: usize,
-    },
-    /// The account stays signed in until the host stores the local copy and calls
-    /// [`AuthCoordinator::complete_local_copy_sign_out`].
-    SavingLocalCopy {
-        effects: Vec<AuthEffect>,
-    },
-    SignedOut {
-        effects: Vec<AuthEffect>,
-    },
-}
-
 #[derive(Clone, Debug)]
-struct AccountState {
-    access: AccountAccess,
-    generation: Option<u64>,
-    access_token: Option<String>,
-    session_id: Option<String>,
+pub(super) struct AccountState {
+    pub(super) access: AccountAccess,
+    pub(super) generation: Option<u64>,
+    pub(super) access_token: Option<String>,
+    pub(super) session_id: Option<String>,
     /// Stays the same across refreshes and changes with each sign-in.
-    session_epoch: Option<u64>,
-    sign_out_after_sync: bool,
-    sign_out_after_local_copy: bool,
+    pub(super) session_epoch: Option<u64>,
+    pub(super) sign_out_after_sync: Option<SignOutMode>,
+    pub(super) sign_out_after_local_copy: Option<SignOutMode>,
+    /// Epoch whose remote revoke succeeded while local vault cleanup is still pending.
+    pub(super) revoke_all_local_cleanup_epoch: Option<u64>,
+    /// Whether the pending local vault cleanup must still emit `AuthEffect::DiscardUnsynced`.
+    pub(super) revoke_all_local_cleanup_discard: bool,
+}
+
+impl AccountState {
+    fn new(
+        access: AccountAccess,
+        generation: Option<u64>,
+        access_token: Option<String>,
+        session_id: Option<String>,
+        session_epoch: Option<u64>,
+    ) -> Self {
+        Self {
+            access,
+            generation,
+            access_token,
+            session_id,
+            session_epoch,
+            sign_out_after_sync: None,
+            sign_out_after_local_copy: None,
+            revoke_all_local_cleanup_epoch: None,
+            revoke_all_local_cleanup_discard: false,
+        }
+    }
 }
 
 /// The account lifecycle shared by the desktop sign-in modal and the mobile sign-in sheet.
 #[derive(Debug, Default)]
 pub struct AuthCoordinator {
-    accounts: BTreeMap<AccountScope, AccountState>,
+    pub(super) accounts: BTreeMap<AccountScope, AccountState>,
     sealed: BTreeSet<(AccountScope, Option<String>)>,
 }
 
@@ -185,15 +169,13 @@ impl AuthCoordinator {
         let mut effects = Vec::new();
         for scope in vault.accounts().await? {
             let state = match vault.load(&scope).await {
-                Ok(record) if record.session_expired => AccountState {
-                    access: AccountAccess::ReauthRequired,
-                    generation: Some(record.generation),
-                    access_token: None,
-                    session_id: None,
-                    session_epoch: Some(record.session_epoch),
-                    sign_out_after_sync: false,
-                    sign_out_after_local_copy: false,
-                },
+                Ok(record) if record.session_expired => AccountState::new(
+                    AccountAccess::ReauthRequired,
+                    Some(record.generation),
+                    None,
+                    None,
+                    Some(record.session_epoch),
+                ),
                 Ok(record) => {
                     let access_token = record.credential.access_token().map(str::to_string);
                     let session_id = Some(record.session.id.clone());
@@ -201,25 +183,17 @@ impl AuthCoordinator {
                         scope: scope.clone(),
                         access_token: access_token.clone(),
                     });
-                    AccountState {
-                        access: AccountAccess::Active,
-                        generation: Some(record.generation),
+                    AccountState::new(
+                        AccountAccess::Active,
+                        Some(record.generation),
                         access_token,
                         session_id,
-                        session_epoch: Some(record.session_epoch),
-                        sign_out_after_sync: false,
-                        sign_out_after_local_copy: false,
-                    }
+                        Some(record.session_epoch),
+                    )
                 }
-                Err(VaultError::TemporarilyUnavailable) => AccountState {
-                    access: AccountAccess::VaultLocked,
-                    generation: None,
-                    access_token: None,
-                    session_id: None,
-                    session_epoch: None,
-                    sign_out_after_sync: false,
-                    sign_out_after_local_copy: false,
-                },
+                Err(VaultError::TemporarilyUnavailable) => {
+                    AccountState::new(AccountAccess::VaultLocked, None, None, None, None)
+                }
                 Err(VaultError::NotFound | VaultError::Revoked) => continue,
                 Err(err) => return Err(err.into()),
             };
@@ -262,15 +236,13 @@ impl AuthCoordinator {
         vault.compare_and_swap(expected, record).await?;
         self.accounts.insert(
             scope.clone(),
-            AccountState {
-                access: AccountAccess::Active,
-                generation: Some(generation),
-                access_token: access_token.clone(),
+            AccountState::new(
+                AccountAccess::Active,
+                Some(generation),
+                access_token.clone(),
                 session_id,
-                session_epoch: Some(session_epoch),
-                sign_out_after_sync: false,
-                sign_out_after_local_copy: false,
-            },
+                Some(session_epoch),
+            ),
         );
         if self.sealed.contains(&(scope.clone(), None)) {
             return Ok(Vec::new());
@@ -375,15 +347,10 @@ impl AuthCoordinator {
             }
             Err(err) => return Err(err.into()),
         }
-        let account = self.accounts.entry(scope.clone()).or_insert(AccountState {
-            access: AccountAccess::Active,
-            generation: None,
-            access_token: None,
-            session_id: None,
-            session_epoch: None,
-            sign_out_after_sync: false,
-            sign_out_after_local_copy: false,
-        });
+        let account = self
+            .accounts
+            .entry(scope.clone())
+            .or_insert_with(|| AccountState::new(AccountAccess::Active, None, None, None, None));
         account.access = AccountAccess::Active;
         account.generation = Some(generation);
         account.access_token = access_token.clone();
@@ -460,14 +427,8 @@ impl AuthCoordinator {
             let account = self
                 .accounts
                 .entry(record.scope.clone())
-                .or_insert(AccountState {
-                    access: AccountAccess::ReauthRequired,
-                    generation: None,
-                    access_token: None,
-                    session_id: None,
-                    session_epoch: None,
-                    sign_out_after_sync: false,
-                    sign_out_after_local_copy: false,
+                .or_insert_with(|| {
+                    AccountState::new(AccountAccess::ReauthRequired, None, None, None, None)
                 });
             account.generation = Some(record.generation);
             account.access_token = None;
@@ -483,15 +444,7 @@ impl AuthCoordinator {
         let account = self
             .accounts
             .entry(record.scope.clone())
-            .or_insert(AccountState {
-                access: AccountAccess::Active,
-                generation: None,
-                access_token: None,
-                session_id: None,
-                session_epoch: None,
-                sign_out_after_sync: false,
-                sign_out_after_local_copy: false,
-            });
+            .or_insert_with(|| AccountState::new(AccountAccess::Active, None, None, None, None));
         account.generation = Some(record.generation);
         account.access_token = access_token.clone();
         account.session_id = session_id;
@@ -574,109 +527,6 @@ impl AuthCoordinator {
         }
     }
 
-    pub fn sign_out_guard(pending_count: usize) -> SignOutGuard {
-        if pending_count == 0 {
-            SignOutGuard::Clear
-        } else {
-            SignOutGuard::UnsyncedChanges {
-                pending_count,
-                choices: SignOutChoice::ALL,
-            }
-        }
-    }
-
-    /// The person asked to sign out. `pending_count` counts the unsynced updates and blobs of
-    /// every workspace of the account.
-    pub async fn sign_out(
-        &mut self,
-        vault: &mut dyn CredentialVault,
-        port: &mut dyn SessionPort,
-        scope: &AccountScope,
-        pending_count: usize,
-        choice: Option<SignOutChoice>,
-    ) -> Result<SignOutProgress, AuthError> {
-        let account = self
-            .accounts
-            .get_mut(scope)
-            .ok_or(AuthError::UnknownAccount)?;
-        let mut effects = Vec::new();
-        if pending_count > 0 {
-            match choice {
-                None if account.sign_out_after_sync => {
-                    return Ok(SignOutProgress::WaitingForSync { pending_count });
-                }
-                None => {
-                    return Ok(SignOutProgress::Blocked(Self::sign_out_guard(
-                        pending_count,
-                    )));
-                }
-                Some(SignOutChoice::WaitUntilSynced) => {
-                    account.sign_out_after_sync = true;
-                    return Ok(SignOutProgress::WaitingForSync { pending_count });
-                }
-                Some(SignOutChoice::SaveLocalCopyThenSignOut) => {
-                    // The session ends only after the copy is durable, so a failed copy
-                    // leaves everything as it was.
-                    account.sign_out_after_local_copy = true;
-                    return Ok(SignOutProgress::SavingLocalCopy {
-                        effects: vec![AuthEffect::SaveLocalCopy {
-                            scope: scope.clone(),
-                        }],
-                    });
-                }
-                Some(SignOutChoice::DiscardUnsyncedAndSignOut) => {
-                    effects.push(AuthEffect::DiscardUnsynced {
-                        scope: scope.clone(),
-                    });
-                }
-            }
-        }
-        self.end_session(vault, port, scope, effects).await
-    }
-
-    /// End the session after the host stored the local copy that
-    /// [`SignOutProgress::SavingLocalCopy`] asked for.
-    pub async fn complete_local_copy_sign_out(
-        &mut self,
-        vault: &mut dyn CredentialVault,
-        port: &mut dyn SessionPort,
-        scope: &AccountScope,
-    ) -> Result<SignOutProgress, AuthError> {
-        if !self
-            .accounts
-            .get(scope)
-            .is_some_and(|account| account.sign_out_after_local_copy)
-        {
-            return Err(AuthError::InvalidStep);
-        }
-        self.end_session(vault, port, scope, Vec::new()).await
-    }
-
-    async fn end_session(
-        &mut self,
-        vault: &mut dyn CredentialVault,
-        port: &mut dyn SessionPort,
-        scope: &AccountScope,
-        mut effects: Vec<AuthEffect>,
-    ) -> Result<SignOutProgress, AuthError> {
-        match vault.load(scope).await {
-            Ok(record) => {
-                // The local sign-out does not depend on the server. A server that cannot be
-                // reached expires the session on its own.
-                let _ = port.sign_out(scope, &record.session.id).await;
-                vault.remove(scope, record.generation).await?;
-            }
-            Err(VaultError::NotFound | VaultError::Revoked) => {}
-            Err(err) => return Err(err.into()),
-        }
-        self.accounts.remove(scope);
-        effects.push(AuthEffect::StopSync {
-            scope: scope.clone(),
-            workspace_id: None,
-        });
-        Ok(SignOutProgress::SignedOut { effects })
-    }
-
     /// Apply the session part of an effect. Returns `false` for an effect that the host runs on
     /// its storage (sealing, local copies, and discards) or that does not concern `session`.
     #[cfg(feature = "cloud-sync")]
@@ -736,7 +586,7 @@ fn new_attempt_id() -> Result<String, AuthError> {
 mod tests {
     use super::*;
     use crate::{
-        auth::vault::VaultFuture,
+        auth::{SignOutChoice, SignOutGuard, SignOutProgress, vault::VaultFuture},
         test_ports::{MemoryVault, ScriptedSessionPort, block_on, grant, scope},
     };
 
@@ -1309,5 +1159,315 @@ mod tests {
             session.auth().connection_auth(),
             crate::auth::ConnectionAuth::SignedOut
         ));
+    }
+
+    #[test]
+    fn revoke_all_sessions_guards_unsynced_changes_and_requires_remote_success() {
+        let alice = scope("alice");
+        let (mut auth, mut vault) = signed_in("alice");
+        let mut port = ScriptedSessionPort::default();
+
+        // 1. Unsynced changes block before any remote revoke-all RPC.
+        let blocked = block_on(auth.revoke_all_sessions(&mut vault, &mut port, &alice, 3, None));
+        assert_eq!(
+            blocked,
+            Ok(SignOutProgress::Blocked(SignOutGuard::UnsyncedChanges {
+                pending_count: 3,
+                choices: SignOutChoice::ALL,
+            }))
+        );
+        assert_eq!(port.revoke_all_calls, 0);
+        assert_eq!(auth.access(&alice), AccountAccess::Active);
+
+        // 2. SavingLocalCopy performs zero remote calls; new edits during copy re-block.
+        let saving = block_on(auth.revoke_all_sessions(
+            &mut vault,
+            &mut port,
+            &alice,
+            3,
+            Some(SignOutChoice::SaveLocalCopyThenSignOut),
+        ));
+        assert_eq!(
+            saving,
+            Ok(SignOutProgress::SavingLocalCopy {
+                effects: vec![AuthEffect::SaveLocalCopy {
+                    scope: alice.clone()
+                }],
+            })
+        );
+        assert_eq!(port.revoke_all_calls, 0);
+        let new_edits = block_on(
+            auth.complete_local_copy_revoke_all_sessions(&mut vault, &mut port, &alice, 1),
+        );
+        assert_eq!(
+            new_edits,
+            Ok(SignOutProgress::Blocked(SignOutGuard::UnsyncedChanges {
+                pending_count: 1,
+                choices: SignOutChoice::ALL,
+            }))
+        );
+        assert_eq!(port.revoke_all_calls, 0);
+
+        // 3. TransientNetwork / RateLimited keeps local login intact (unlike single-device sign_out).
+        for err in [
+            RemoteError::TransientNetwork,
+            RemoteError::RateLimited {
+                retry_after_ms: Some(5_000),
+            },
+        ] {
+            port.revoke_all_results.push_back(Err(err.clone()));
+            let res = block_on(auth.revoke_all_sessions(&mut vault, &mut port, &alice, 0, None));
+            assert_eq!(res, Err(AuthError::Remote(err)));
+            assert_eq!(auth.access(&alice), AccountAccess::Active);
+            assert!(vault.records.contains_key(&alice));
+        }
+        assert_eq!(port.revoke_all_calls, 2);
+
+        // 4. Remote Ok(()) clears vault and signs out locally.
+        port.revoke_all_results.push_back(Ok(()));
+        let done = block_on(auth.revoke_all_sessions(&mut vault, &mut port, &alice, 0, None));
+        assert_eq!(
+            done,
+            Ok(SignOutProgress::SignedOut {
+                effects: vec![AuthEffect::StopSync {
+                    scope: alice.clone(),
+                    workspace_id: None,
+                }],
+            })
+        );
+        assert_eq!(auth.access(&alice), AccountAccess::SignedOut);
+        assert!(!vault.records.contains_key(&alice));
+
+        // 5. Remote SessionExpired MUST NOT claim success or clear local credentials:
+        // other devices may still be signed in, so transition to ReauthRequired and return Err.
+        let (mut auth, mut vault) = signed_in("alice");
+        let mut port = ScriptedSessionPort::default();
+        port.revoke_all_results
+            .push_back(Err(RemoteError::SessionExpired));
+        let expired = block_on(auth.revoke_all_sessions(&mut vault, &mut port, &alice, 0, None));
+        assert_eq!(expired, Err(AuthError::Remote(RemoteError::SessionExpired)));
+        assert_eq!(auth.access(&alice), AccountAccess::ReauthRequired);
+        assert_eq!(auth.access_token(&alice), None);
+        assert!(vault.records.contains_key(&alice));
+        assert!(!auth.has_pending_revoke_all_cleanup(&alice));
+    }
+
+    #[test]
+    fn revoke_current_session_guards_unsynced_and_preserves_remote_errors() {
+        let alice = scope("alice");
+        let (mut auth, mut vault) = signed_in("alice");
+        let mut port = ScriptedSessionPort::default();
+
+        // 1. Unsynced changes block before any remote sign-out RPC.
+        let blocked = block_on(auth.revoke_current_session(&mut vault, &mut port, &alice, 2, None));
+        assert_eq!(
+            blocked,
+            Ok(SignOutProgress::Blocked(SignOutGuard::UnsyncedChanges {
+                pending_count: 2,
+                choices: SignOutChoice::ALL,
+            }))
+        );
+        assert!(port.sign_outs.is_empty());
+
+        // 2. SavingLocalCopy re-blocks when new edits arrive during copy.
+        let saving = block_on(auth.revoke_current_session(
+            &mut vault,
+            &mut port,
+            &alice,
+            2,
+            Some(SignOutChoice::SaveLocalCopyThenSignOut),
+        ));
+        assert!(matches!(
+            saving,
+            Ok(SignOutProgress::SavingLocalCopy { .. })
+        ));
+        let reblocked = block_on(
+            auth.complete_local_copy_revoke_current_session(&mut vault, &mut port, &alice, 1),
+        );
+        assert!(matches!(
+            reblocked,
+            Ok(SignOutProgress::Blocked(SignOutGuard::UnsyncedChanges {
+                pending_count: 1,
+                ..
+            }))
+        ));
+        assert!(port.sign_outs.is_empty());
+
+        // 3. Remote failure keeps local login active and vault intact for retry.
+        port.sign_out_error = Some(RemoteError::TransientNetwork);
+        let failed = block_on(auth.revoke_current_session(&mut vault, &mut port, &alice, 0, None));
+        assert_eq!(
+            failed,
+            Err(AuthError::Remote(RemoteError::TransientNetwork))
+        );
+        assert_eq!(auth.access(&alice), AccountAccess::Active);
+        assert!(vault.records.contains_key(&alice));
+
+        // 4. Remote SessionExpired marks ReauthRequired and does not silently clear vault.
+        port.sign_out_error = Some(RemoteError::SessionExpired);
+        let expired = block_on(auth.revoke_current_session(&mut vault, &mut port, &alice, 0, None));
+        assert_eq!(expired, Err(AuthError::Remote(RemoteError::SessionExpired)));
+        assert_eq!(auth.access(&alice), AccountAccess::ReauthRequired);
+        assert!(vault.records.contains_key(&alice));
+
+        // 5. Remote Ok(()) clears vault and signs out locally.
+        let (mut auth, mut vault) = signed_in("alice");
+        let mut port = ScriptedSessionPort::default();
+        let done = block_on(auth.revoke_current_session(&mut vault, &mut port, &alice, 0, None));
+        assert!(matches!(done, Ok(SignOutProgress::SignedOut { .. })));
+        assert_eq!(auth.access(&alice), AccountAccess::SignedOut);
+        assert!(!vault.records.contains_key(&alice));
+    }
+
+    #[test]
+    fn revoke_all_vault_cleanup_failure_seals_old_epoch_and_never_clears_new_sign_in() {
+        struct FailRemoveOnceVault {
+            inner: MemoryVault,
+            fail_remove: bool,
+        }
+        impl CredentialVault for FailRemoveOnceVault {
+            fn accounts(&mut self) -> VaultFuture<'_, Vec<AccountScope>> {
+                self.inner.accounts()
+            }
+            fn load<'a>(
+                &'a mut self,
+                scope: &'a AccountScope,
+            ) -> VaultFuture<'a, AccountCredentials> {
+                self.inner.load(scope)
+            }
+            fn compare_and_swap(
+                &mut self,
+                expected_generation: Option<u64>,
+                next: AccountCredentials,
+            ) -> VaultFuture<'_, ()> {
+                self.inner.compare_and_swap(expected_generation, next)
+            }
+            fn remove<'a>(
+                &'a mut self,
+                scope: &'a AccountScope,
+                expected_generation: u64,
+            ) -> VaultFuture<'a, ()> {
+                if self.fail_remove {
+                    self.fail_remove = false;
+                    return Box::pin(async { Err(VaultError::TemporarilyUnavailable) });
+                }
+                self.inner.remove(scope, expected_generation)
+            }
+        }
+
+        let alice = scope("alice");
+        let mut auth = AuthCoordinator::new();
+        let mut vault = FailRemoveOnceVault {
+            inner: MemoryVault::default(),
+            fail_remove: true,
+        };
+        block_on(auth.complete_sign_in(&mut vault, grant("alice", "s-1", "a-1", "r-1"))).unwrap();
+        let old_epoch = auth.session_epoch(&alice).unwrap();
+        let mut port = ScriptedSessionPort::default();
+        port.revoke_all_results.push_back(Ok(()));
+
+        // Remote succeeds with DiscardUnsynced, vault.remove fails -> old login sealed off,
+        // retry does not re-hit RPC AND preserves AuthEffect::DiscardUnsynced!
+        let err = block_on(auth.revoke_all_sessions(
+            &mut vault,
+            &mut port,
+            &alice,
+            2,
+            Some(SignOutChoice::DiscardUnsyncedAndSignOut),
+        ));
+        assert_eq!(
+            err,
+            Err(AuthError::Vault(VaultError::TemporarilyUnavailable))
+        );
+        assert_eq!(port.revoke_all_calls, 1);
+        assert_eq!(auth.access(&alice), AccountAccess::ReauthRequired);
+        assert_eq!(auth.access_token(&alice), None);
+        assert!(auth.has_pending_revoke_all_cleanup(&alice));
+        assert_eq!(
+            auth.pending_revoke_all_cleanup_epoch(&alice),
+            Some(old_epoch)
+        );
+
+        // Retrying local cleanup for old_epoch removes old vault record with zero extra RPCs
+        // and still emits DiscardUnsynced + StopSync.
+        let retried = block_on(auth.retry_revoke_all_local_cleanup(&mut vault, &alice, old_epoch));
+        assert_eq!(
+            retried,
+            Ok(Some(SignOutProgress::SignedOut {
+                effects: vec![
+                    AuthEffect::DiscardUnsynced {
+                        scope: alice.clone()
+                    },
+                    AuthEffect::StopSync {
+                        scope: alice.clone(),
+                        workspace_id: None,
+                    },
+                ],
+            }))
+        );
+        assert_eq!(port.revoke_all_calls, 1);
+        assert!(!vault.inner.records.contains_key(&alice));
+
+        // Re-entrant revoke_all_sessions retry also preserves DiscardUnsynced with 0 extra RPCs.
+        let mut auth_re = AuthCoordinator::new();
+        let mut vault_re = FailRemoveOnceVault {
+            inner: MemoryVault::default(),
+            fail_remove: true,
+        };
+        block_on(auth_re.complete_sign_in(&mut vault_re, grant("alice", "s-1", "a-1", "r-1")))
+            .unwrap();
+        let mut port_re = ScriptedSessionPort::default();
+        port_re.revoke_all_results.push_back(Ok(()));
+        assert!(
+            block_on(auth_re.revoke_all_sessions(
+                &mut vault_re,
+                &mut port_re,
+                &alice,
+                1,
+                Some(SignOutChoice::DiscardUnsyncedAndSignOut),
+            ))
+            .is_err()
+        );
+        let reentrant =
+            block_on(auth_re.revoke_all_sessions(&mut vault_re, &mut port_re, &alice, 0, None));
+        assert_eq!(
+            reentrant,
+            Ok(SignOutProgress::SignedOut {
+                effects: vec![
+                    AuthEffect::DiscardUnsynced {
+                        scope: alice.clone()
+                    },
+                    AuthEffect::StopSync {
+                        scope: alice.clone(),
+                        workspace_id: None,
+                    },
+                ],
+            })
+        );
+        assert_eq!(port_re.revoke_all_calls, 1);
+
+        // Case B: a new sign-in happens before late retry of old_epoch -> new login stays intact.
+        let mut auth = AuthCoordinator::new();
+        let mut vault = FailRemoveOnceVault {
+            inner: MemoryVault::default(),
+            fail_remove: true,
+        };
+        block_on(auth.complete_sign_in(&mut vault, grant("alice", "s-1", "a-1", "r-1"))).unwrap();
+        let old_epoch = auth.session_epoch(&alice).unwrap();
+        let mut port = ScriptedSessionPort::default();
+        port.revoke_all_results.push_back(Ok(()));
+        assert!(
+            block_on(auth.revoke_all_sessions(&mut vault, &mut port, &alice, 0, None)).is_err()
+        );
+
+        block_on(auth.complete_sign_in(&mut vault, grant("alice", "s-2", "a-2", "r-2"))).unwrap();
+        let new_epoch = auth.session_epoch(&alice).unwrap();
+        assert_ne!(old_epoch, new_epoch);
+        let stale_retry =
+            block_on(auth.retry_revoke_all_local_cleanup(&mut vault, &alice, old_epoch));
+        assert_eq!(stale_retry, Ok(None));
+        assert_eq!(auth.access(&alice), AccountAccess::Active);
+        assert_eq!(auth.access_token(&alice), Some("a-2"));
+        assert_eq!(vault.inner.records[&alice].session.id, "s-2");
     }
 }

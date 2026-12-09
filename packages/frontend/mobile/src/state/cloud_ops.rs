@@ -10,7 +10,9 @@ use affine_client::{
 };
 use affine_store::{AccountScope, CanonicalOrigin};
 
-use super::{MobileAppState, MobileSheet, SignInField, WorkspaceSelectorGroup, cloud::*};
+use super::{
+    MobileAppState, MobileSheet, PendingSignOutKind, SignInField, WorkspaceSelectorGroup, cloud::*,
+};
 
 impl CloudShellState {
     /// Resolves enabled OAuth providers for the currently selected server entry.
@@ -614,8 +616,26 @@ impl MobileAppState {
         }
         if !is_sealed {
             if finish_sign_in {
+                self.cloud.record_account_session_epoch(&scope);
                 self.cloud.active_account = Some(scope.clone());
                 self.cloud.pending_device_revoke = None;
+                self.cloud.clear_pending_sign_out_prompt();
+                self.cloud.cancel_waiting_sign_out_for_scope(&scope);
+                self.cloud.pending_revoke_all_cleanup.remove(&scope);
+                if self
+                    .cloud
+                    .saved_local_copy_cache
+                    .as_ref()
+                    .is_some_and(|(s, _, _)| s == &scope)
+                {
+                    self.cloud.saved_local_copy_cache = None;
+                }
+            } else if let Some(epoch) = self.cloud.auth.session_epoch(&scope) {
+                self.cloud
+                    .account_session_epochs
+                    .insert(scope.clone(), epoch);
+            } else if !self.cloud.account_session_epochs.contains_key(&scope) {
+                self.cloud.record_account_session_epoch(&scope);
             }
             for ws in &mut self.workspace_store {
                 if workspace_account_scope(ws).as_ref() == Some(&scope) && ws.summary.is_cloud {
@@ -667,6 +687,8 @@ impl MobileAppState {
         now_ms: f64,
     ) {
         self.cloud.pending_device_revoke = None;
+        self.cloud.pending_sign_out_kind = PendingSignOutKind::SignOut;
+        self.cloud.pending_sign_out_epoch = None;
         self.cloud.sign_out_error = None;
         match affine_client::AuthCoordinator::sign_out_guard(pending_count) {
             SignOutGuard::Clear => {
@@ -686,11 +708,24 @@ impl MobileAppState {
     }
 
     pub fn resolve_sign_out_choice(&mut self, choice: SignOutChoice, now_ms: f64) {
-        let Some(scope) = self.cloud.pending_sign_out_scope.take() else {
+        let Some(scope) = self.cloud.pending_sign_out_scope.clone() else {
             self.close_sheet(now_ms);
             return;
         };
-        self.cloud.pending_sign_out_guard = None;
+        let kind = self.cloud.pending_sign_out_kind;
+        if kind != PendingSignOutKind::SignOut {
+            if matches!(choice, SignOutChoice::WaitUntilSynced) {
+                self.cloud.clear_pending_sign_out_prompt();
+                self.cloud.sign_out_error = None;
+                self.close_sheet(now_ms);
+            } else {
+                // Keep pending_sign_out_* intact so the sheet stays retryable and never degrades
+                // to single-device offline sign-out on subsequent taps.
+                self.cloud.sign_out_error = Some("Server port is not connected.".to_string());
+            }
+            return;
+        }
+        self.cloud.clear_pending_sign_out_prompt();
         self.cloud.sign_out_error = None;
         match choice {
             SignOutChoice::WaitUntilSynced => {

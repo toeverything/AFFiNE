@@ -139,7 +139,11 @@ impl Secret {
             session: SessionInfo {
                 id: self.session_id,
                 device_name: self.device_name,
+                platform: None,
+                app_version: None,
+                last_seen_at_ms: None,
                 expires_at_ms: self.session_expires_at_ms,
+                current: true,
             },
             credential: self.tokens.map_or(StoredCredential::Cookie, |tokens| {
                 StoredCredential::Tokens {

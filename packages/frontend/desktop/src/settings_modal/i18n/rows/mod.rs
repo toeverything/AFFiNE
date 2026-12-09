@@ -51,11 +51,15 @@ compact_strings! {
         pub unknown_device: str,
         pub current: str,
         pub sign_out: str,
+        pub sign_out_all: str,
+        pub last_used: str,
         pub active_session: str,
         pub expires: str,
         pub sign_out_title: str,
         pub sign_out_this_device: str,
         pub sign_out_other_device: str,
+        pub sign_out_all_title: str,
+        pub sign_out_all_confirm: str,
     }
 }
 
@@ -97,11 +101,15 @@ pub(crate) const EN: RowStrings = RowStrings {
     unknown_device: "Unknown device",
     current: "Current",
     sign_out: "Sign out",
+    sign_out_all: "Sign out all devices",
+    last_used: "Last used {time}",
     active_session: "Active session",
     expires: "Expires {date} UTC",
     sign_out_title: "Sign out device?",
     sign_out_this_device: "Sign out from this device ({device})? Any synced workspace credentials will be removed.",
     sign_out_other_device: "Sign out {device}? This session will lose access immediately.",
+    sign_out_all_title: "Sign out all devices?",
+    sign_out_all_confirm: "Sign out every device?",
 };
 
 /// Return the copy table of `locale`, falling back to English.

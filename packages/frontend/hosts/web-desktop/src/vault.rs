@@ -103,7 +103,11 @@ fn unpack(value: &JsValue, scope: &AccountScope) -> VaultResult<AccountCredentia
         session: SessionInfo {
             id: string(&session, "id")?,
             device_name: property(&session, "deviceName").as_string(),
+            platform: None,
+            app_version: None,
+            last_seen_at_ms: None,
             expires_at_ms: number(&property(&session, "expiresAtMs")).map(|ms| ms as i64),
+            current: true,
         },
         credential: StoredCredential::Cookie,
         pending_refresh: if pending.is_null() || pending.is_undefined() {

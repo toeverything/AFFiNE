@@ -38,11 +38,15 @@ pub(crate) const FR: &str = compact_pool!(RowStrings {
     unknown_device: "Appareil inconnu",
     current: "Actuel",
     sign_out: "Se déconnecter",
+    sign_out_all: "Déconnecter tous les appareils",
+    last_used: "Dernière utilisation le {time}",
     active_session: "Session active",
     expires: "Expire le {date} UTC",
     sign_out_title: "Déconnecter l’appareil ?",
     sign_out_this_device: "Se déconnecter de cet appareil ({device}) ? Les identifiants des espaces de travail synchronisés seront supprimés.",
     sign_out_other_device: "Déconnecter {device} ? Cette session perdra l’accès immédiatement.",
+    sign_out_all_title: "Déconnecter tous les appareils ?",
+    sign_out_all_confirm: "Déconnecter chaque appareil ?",
 });
 
 pub(crate) const DE: &str = compact_pool!(RowStrings {
@@ -83,11 +87,15 @@ pub(crate) const DE: &str = compact_pool!(RowStrings {
     unknown_device: "Unbekanntes Gerät",
     current: "Aktuell",
     sign_out: "Abmelden",
+    sign_out_all: "Alle Geräte abmelden",
+    last_used: "Zuletzt verwendet {time}",
     active_session: "Aktive Session",
     expires: "Läuft am {date} UTC ab",
     sign_out_title: "Gerät abmelden?",
     sign_out_this_device: "Von diesem Gerät ({device}) abmelden? Die Zugangsdaten synchronisierter Workspaces werden entfernt.",
     sign_out_other_device: "{device} abmelden? Diese Session verliert sofort den Zugriff.",
+    sign_out_all_title: "Alle Geräte abmelden?",
+    sign_out_all_confirm: "Jedes Gerät abmelden?",
 });
 
 pub(crate) const ES: &str = compact_pool!(RowStrings {
@@ -128,11 +136,15 @@ pub(crate) const ES: &str = compact_pool!(RowStrings {
     unknown_device: "Dispositivo desconocido",
     current: "Actual",
     sign_out: "Cerrar sesión",
+    sign_out_all: "Cerrar sesión en todos los dispositivos",
+    last_used: "Último uso {time}",
     active_session: "Sesión activa",
     expires: "Caduca el {date} UTC",
     sign_out_title: "¿Cerrar la sesión del dispositivo?",
     sign_out_this_device: "¿Cerrar sesión en este dispositivo ({device})? Se eliminarán las credenciales de los espacios de trabajo sincronizados.",
     sign_out_other_device: "¿Cerrar la sesión de {device}? Esta sesión perderá el acceso de inmediato.",
+    sign_out_all_title: "¿Cerrar sesión en todos los dispositivos?",
+    sign_out_all_confirm: "¿Cerrar sesión en todos los dispositivos?",
 });
 
 pub(crate) const PT_BR: &str = compact_pool!(RowStrings {
@@ -173,9 +185,13 @@ pub(crate) const PT_BR: &str = compact_pool!(RowStrings {
     unknown_device: "Dispositivo desconhecido",
     current: "Atual",
     sign_out: "Sair",
+    sign_out_all: "Desconectar todos os dispositivos",
+    last_used: "Usado por último em {time}",
     active_session: "Sessão ativa",
     expires: "Expira em {date} UTC",
     sign_out_title: "Desconectar o dispositivo?",
     sign_out_this_device: "Sair deste dispositivo ({device})? As credenciais dos espaços de trabalho sincronizados serão removidas.",
     sign_out_other_device: "Desconectar {device}? Esta sessão perderá o acesso imediatamente.",
+    sign_out_all_title: "Desconectar todos os dispositivos?",
+    sign_out_all_confirm: "Desconectar todos os dispositivos?",
 });

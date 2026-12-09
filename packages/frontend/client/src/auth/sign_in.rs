@@ -872,7 +872,11 @@ mod tests {
                         session: crate::remote::SessionInfo {
                             id: "session-1".into(),
                             device_name: None,
+                            platform: None,
+                            app_version: None,
+                            last_seen_at_ms: None,
                             expires_at_ms: None,
+                            current: true,
                         },
                         credentials: crate::remote::SessionCredentials::Cookie,
                     })
@@ -891,6 +895,13 @@ mod tests {
                 &'a mut self,
                 _scope: &'a affine_store::AccountScope,
                 _session_id: &'a str,
+            ) -> crate::remote::RemoteFuture<'a, ()> {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn revoke_all_sessions<'a>(
+                &'a mut self,
+                _scope: &'a affine_store::AccountScope,
             ) -> crate::remote::RemoteFuture<'a, ()> {
                 Box::pin(async { Ok(()) })
             }

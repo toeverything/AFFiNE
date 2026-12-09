@@ -295,6 +295,30 @@ pub(crate) fn format_client_error(err: &ClientError, locale: MobileLocale) -> St
     }
 }
 
+pub(crate) fn format_revoke_auth_error(
+    err: &AuthError,
+    now_ms: i64,
+    locale: MobileLocale,
+    all_devices: bool,
+) -> String {
+    if all_devices && matches!(err, AuthError::Remote(RemoteError::SessionExpired)) {
+        return match locale {
+            MobileLocale::En | MobileLocale::RtlFallback => {
+                "Your session has expired. Other devices may still be signed in. Please sign in again and retry."
+                    .to_string()
+            }
+            MobileLocale::ZhHans => {
+                "会话已失效，其他设备可能仍在登录，请重新登录后再试。".to_string()
+            }
+            MobileLocale::Ar => {
+                "انتهت صلاحية الجلسة. قد تبقى الأجهزة الأخرى مسجّلة للدخول. يرجى تسجيل الدخول مرة أخرى والمحاولة."
+                    .to_string()
+            }
+        };
+    }
+    format_auth_error(err, now_ms, locale)
+}
+
 pub(crate) fn format_auth_error(err: &AuthError, now_ms: i64, locale: MobileLocale) -> String {
     let s = locale.strings();
     match err {

@@ -701,6 +701,7 @@ mod tests {
                         id: "sess".into(),
                         device_name: None,
                         expires_at_ms: None,
+                        ..Default::default()
                     },
                     credentials: SessionCredentials::Cookie,
                 })
@@ -716,6 +717,10 @@ mod tests {
         fn sign_out<'a>(&'a mut self, _: &'a AccountScope, _: &'a str) -> RemoteFuture<'a, ()> {
             Box::pin(async { Ok(()) })
         }
+        fn revoke_all_sessions<'a>(&'a mut self, _: &'a AccountScope) -> RemoteFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+
         fn sessions<'a>(&'a mut self, _: &'a AccountScope) -> RemoteFuture<'a, Vec<SessionInfo>> {
             Box::pin(async { Ok(Vec::new()) })
         }
@@ -1045,6 +1050,7 @@ mod tests {
                 id: "sess".into(),
                 device_name: None,
                 expires_at_ms: None,
+                ..Default::default()
             },
             credential: StoredCredential::Cookie,
             pending_refresh: None,

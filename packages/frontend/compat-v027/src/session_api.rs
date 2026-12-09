@@ -67,8 +67,19 @@ struct LoginMethods {
 #[serde(rename_all = "camelCase")]
 struct WireSession {
     id: String,
+    #[serde(default)]
+    platform: Option<String>,
+    #[serde(default)]
     device_name: Option<String>,
+    #[serde(default)]
+    app_version: Option<String>,
+    #[serde(default)]
+    last_seen_at: Option<String>,
+    #[serde(default)]
+    current: bool,
+    #[serde(default)]
     absolute_expires_at: Option<String>,
+    #[serde(default)]
     idle_expires_at: Option<String>,
 }
 
@@ -191,7 +202,11 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
             session: SessionInfo {
                 id: String::new(),
                 device_name: None,
+                platform: None,
+                app_version: None,
+                last_seen_at_ms: None,
                 expires_at_ms: None,
+                current: true,
             },
             credentials: SessionCredentials::Cookie,
         })
@@ -554,6 +569,19 @@ impl<T: RawHttpTransport> SessionPort for CompatV027Adapter<T> {
         })
     }
 
+    fn revoke_all_sessions<'a>(&'a mut self, scope: &'a AccountScope) -> RemoteFuture<'a, ()> {
+        Box::pin(async move {
+            let request = rest(
+                &self.scoped_context(scope)?,
+                ApiHttpMethod::Post,
+                "/api/auth/sessions/revoke-all",
+                None,
+            );
+            self.checked(&scope.origin, request).await?;
+            Ok(())
+        })
+    }
+
     fn sessions<'a>(&'a mut self, scope: &'a AccountScope) -> RemoteFuture<'a, Vec<SessionInfo>> {
         Box::pin(async move {
             let request = rest(
@@ -567,16 +595,22 @@ impl<T: RawHttpTransport> SessionPort for CompatV027Adapter<T> {
                 .into_iter()
                 .map(|session| {
                     let expires_at_ms = match (
-                        parse_time(session.absolute_expires_at.as_deref())?,
-                        parse_time(session.idle_expires_at.as_deref())?,
+                        parse_time(non_blank_str(session.absolute_expires_at.as_deref()))?,
+                        parse_time(non_blank_str(session.idle_expires_at.as_deref()))?,
                     ) {
                         (Some(a), Some(b)) => Some(a.min(b)),
                         (a, b) => a.or(b),
                     };
+                    let last_seen_at_ms =
+                        parse_time(non_blank_str(session.last_seen_at.as_deref()))?;
                     Ok(SessionInfo {
                         id: session.id,
-                        device_name: session.device_name,
+                        device_name: non_blank(session.device_name),
+                        platform: non_blank(session.platform),
+                        app_version: non_blank(session.app_version),
+                        last_seen_at_ms,
                         expires_at_ms,
+                        current: session.current,
                     })
                 })
                 .collect()
@@ -623,6 +657,17 @@ fn magic_link_body(email: &str, token: &str, nonce: Option<&str>) -> Value {
     body
 }
 
+fn non_blank(value: Option<String>) -> Option<String> {
+    value.and_then(|s| {
+        let trimmed = s.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    })
+}
+
+fn non_blank_str(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|s| !s.is_empty())
+}
+
 fn parse_time(value: Option<&str>) -> RemoteResult<Option<i64>> {
     value
         .map(|text| {
@@ -648,8 +693,12 @@ pub(crate) fn grant_from_pair(
         scope,
         session: SessionInfo {
             id,
-            device_name,
+            device_name: non_blank(device_name),
+            platform: None,
+            app_version: None,
+            last_seen_at_ms: None,
             expires_at_ms,
+            current: true,
         },
         credentials: SessionCredentials::Tokens {
             access_token: pair.access_token,

@@ -467,6 +467,7 @@ pub(super) fn perform_sheet_a11y_action(
                 }
                 state.cloud.pending_device_revoke.take().is_some()
             }
+            "mobile.sheet.account.devices_sign_out_all" => state.cloud.trigger_revoke_all_devices(),
             "mobile.sheet.account.device_revoke_confirm" => {
                 if state.cloud.cloud_request_in_flight {
                     return false;
@@ -477,27 +478,57 @@ pub(super) fn perform_sheet_a11y_action(
                 let Some(info) = state.cloud.active_account_info().cloned() else {
                     return false;
                 };
-                if pending.scope != info.scope {
+                if pending.scope != info.scope
+                    || pending.session_epoch != state.cloud.session_epoch_for(&info.scope)
+                {
                     return false;
                 }
-                let Some(sess) = state
-                    .cloud
-                    .active_sessions
-                    .get(&info.scope)
-                    .and_then(|list| list.iter().find(|s| s.id == pending.session_id))
-                    .cloned()
-                else {
-                    return false;
-                };
-                if crate::state::is_current_device_session(
-                    &sess,
-                    state.cloud.auth.session_id(&info.scope),
-                ) {
-                    let pending_count = state.pending_updates_for_scope(&info.scope);
-                    state.request_sign_out(&info.scope, pending_count, now_ms);
-                    true
-                } else {
-                    false
+                match pending.target {
+                    crate::state::PendingDeviceRevokeTarget::Single {
+                        session_id,
+                        is_current,
+                        ..
+                    } => {
+                        let Some(sess) = state
+                            .cloud
+                            .active_sessions
+                            .get(&info.scope)
+                            .and_then(|list| list.iter().find(|s| s.id == session_id))
+                            .cloned()
+                        else {
+                            return false;
+                        };
+                        if is_current
+                            || crate::state::is_current_device_session(
+                                &sess,
+                                state.cloud.auth.session_id(&info.scope),
+                            )
+                        {
+                            let pending_count = state.pending_updates_for_scope(&info.scope);
+                            state.request_sign_out(&info.scope, pending_count, now_ms);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    crate::state::PendingDeviceRevokeTarget::All => {
+                        let has_multiple = state
+                            .cloud
+                            .active_sessions
+                            .get(&info.scope)
+                            .is_some_and(|list| list.len() > 1);
+                        if !state.cloud.device_revoke_all_supported || !has_multiple {
+                            return false;
+                        }
+                        let pending_count = state.pending_updates_for_scope(&info.scope);
+                        state.request_revoke_all_sessions(
+                            &info.scope,
+                            pending.session_epoch,
+                            pending_count,
+                            now_ms,
+                        );
+                        true
+                    }
                 }
             }
             id if id.starts_with("mobile.sheet.account.device_sign_out.") => {

@@ -6,7 +6,7 @@ use affine_client::{
     ClientError, ClientResult,
     auth::{
         AccountAccess, AuthCoordinator, AuthEffect, AuthError, CredentialVault, SignInFlow,
-        SignInStep, SignOutChoice, SignOutProgress,
+        SignInStep,
     },
     host::PlatformKind,
     remote::{
@@ -20,7 +20,8 @@ use affine_store::{AccountScope, CanonicalOrigin};
 
 use super::{
     DesktopCloudAccount, DesktopCloudServices, DesktopCloudState, DesktopCloudWorkspace,
-    DesktopMigration, DesktopReleaseChannel, account_ops::services_mut, valid_sign_in_email,
+    DesktopMigration, DesktopReleaseChannel, PendingWriteSnapshot, account_ops::services_mut,
+    valid_sign_in_email,
 };
 
 /// Host work that applies account changes to storage and the running transports.
@@ -65,6 +66,20 @@ pub trait DesktopCloudHost {
         scope: &'a AccountScope,
     ) -> affine_client::enable_cloud::SourceFuture<'a, usize>;
 
+    /// Monotonic write/snapshot state across all documents, editor queues, and pending blobs of
+    /// `scope` so concurrent acks and new writes cannot alias to the same pending count.
+    fn pending_write_snapshot<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+    ) -> affine_client::enable_cloud::SourceFuture<'a, PendingWriteSnapshot> {
+        Box::pin(async move {
+            Ok(PendingWriteSnapshot {
+                pending_count: self.pending_changes(scope).await?,
+                ..PendingWriteSnapshot::default()
+            })
+        })
+    }
+
     fn open_workspace<'a>(
         &'a mut self,
         scope: &'a AccountScope,
@@ -103,7 +118,7 @@ pub enum DesktopSignInAction {
 pub struct DesktopCloud {
     pub(crate) registry: ServerRegistry,
     pub(super) services: Rc<RefCell<Box<dyn DesktopCloudServices>>>,
-    vault: Box<dyn CredentialVault>,
+    pub(super) vault: Box<dyn CredentialVault>,
     pub(super) host: Box<dyn DesktopCloudHost>,
     pub(super) coordinator: AuthCoordinator,
     flow: Option<SignInFlow>,
@@ -490,6 +505,7 @@ impl DesktopCloud {
             }
             return Err(AuthError::ScopeMismatch.into());
         }
+        self.finish_pending_revoke_cleanup(&scope, now_ms).await?;
         let effects = self
             .coordinator
             .complete_sign_in(self.vault.as_mut(), grant)
@@ -511,69 +527,15 @@ impl DesktopCloud {
         Ok(())
     }
 
-    async fn apply_effects(&mut self, effects: Vec<AuthEffect>, now_ms: i64) -> ClientResult<()> {
+    pub(super) async fn apply_effects(
+        &mut self,
+        effects: Vec<AuthEffect>,
+        now_ms: i64,
+    ) -> ClientResult<()> {
         for effect in effects {
             self.host.apply_account_effect(effect, now_ms).await?;
         }
         Ok(())
-    }
-
-    pub async fn sign_out(
-        &mut self,
-        scope: &AccountScope,
-        choice: Option<SignOutChoice>,
-        now_ms: i64,
-    ) -> anyhow::Result<SignOutProgress> {
-        let pending = self.host.pending_changes(scope).await?;
-        // Drop pending changes before the coordinator removes the credential, so a failed
-        // storage operation leaves the account available to retry.
-        if pending > 0 && choice == Some(SignOutChoice::DiscardUnsyncedAndSignOut) {
-            self.host
-                .apply_account_effect(
-                    AuthEffect::DiscardUnsynced {
-                        scope: scope.clone(),
-                    },
-                    now_ms,
-                )
-                .await?;
-        }
-        let progress = self
-            .coordinator
-            .sign_out(
-                self.vault.as_mut(),
-                services_mut(&mut self.services)?,
-                scope,
-                pending,
-                choice,
-            )
-            .await?;
-        let progress = match progress {
-            SignOutProgress::SavingLocalCopy { effects } => {
-                self.apply_effects(effects, now_ms).await?;
-                self.coordinator
-                    .complete_local_copy_sign_out(
-                        self.vault.as_mut(),
-                        services_mut(&mut self.services)?,
-                        scope,
-                    )
-                    .await?
-            }
-            progress => progress,
-        };
-        if let SignOutProgress::SignedOut { effects } = &progress {
-            self.stop_migration(scope, true).await;
-            self.accounts.remove(scope);
-            self.apply_effects(
-                effects
-                    .iter()
-                    .filter(|effect| !matches!(effect, AuthEffect::DiscardUnsynced { .. }))
-                    .cloned()
-                    .collect(),
-                now_ms,
-            )
-            .await?;
-        }
-        Ok(progress)
     }
 
     pub async fn open_workspace(
@@ -781,6 +743,10 @@ impl SessionPort for EmailPreflightPort<'_> {
 
     fn sign_out<'a>(&'a mut self, scope: &'a AccountScope, id: &'a str) -> RemoteFuture<'a, ()> {
         self.inner.sign_out(scope, id)
+    }
+
+    fn revoke_all_sessions<'a>(&'a mut self, scope: &'a AccountScope) -> RemoteFuture<'a, ()> {
+        self.inner.revoke_all_sessions(scope)
     }
 
     fn sessions<'a>(&'a mut self, scope: &'a AccountScope) -> RemoteFuture<'a, Vec<SessionInfo>> {

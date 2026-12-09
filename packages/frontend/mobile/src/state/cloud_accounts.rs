@@ -135,14 +135,24 @@ impl MobileAppState {
         {
             info.access = AccountAccess::Sealed;
         }
-        if workspace_id.is_none()
-            && self
+        if workspace_id.is_none() {
+            self.cloud.cancel_waiting_sign_out_for_scope(scope);
+            if self
+                .cloud
+                .saved_local_copy_cache
+                .as_ref()
+                .is_some_and(|(s, _, _)| s == scope)
+            {
+                self.cloud.saved_local_copy_cache = None;
+            }
+            if self
                 .cloud
                 .pending_device_revoke
                 .as_ref()
                 .is_some_and(|p| p.scope == *scope)
-        {
-            self.cloud.pending_device_revoke = None;
+            {
+                self.cloud.pending_device_revoke = None;
+            }
         }
         let active_revoked = workspace_account_scope(self.active_workspace()).as_ref()
             == Some(scope)
@@ -356,6 +366,17 @@ impl MobileAppState {
         );
         self.cloud.accounts.remove(scope);
         self.cloud.active_sessions.remove(scope);
+        self.cloud.account_session_epochs.remove(scope);
+        self.cloud.pending_revoke_all_cleanup.remove(scope);
+        self.cloud.cancel_waiting_sign_out_for_scope(scope);
+        if self
+            .cloud
+            .saved_local_copy_cache
+            .as_ref()
+            .is_some_and(|(s, _, _)| s == scope)
+        {
+            self.cloud.saved_local_copy_cache = None;
+        }
         self.cloud.sign_out_error = None;
         if self
             .cloud

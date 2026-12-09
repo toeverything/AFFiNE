@@ -109,13 +109,25 @@ impl RenderOnce for CloudModal {
                 scope,
                 pending_count,
                 choice,
+                mode,
+                session_epoch,
             } => {
                 let scope = scope.clone();
                 let pending_count = *pending_count;
                 let waiting = *choice == Some(SignOutChoice::WaitUntilSynced);
+                let mode = *mode;
+                let session_epoch = *session_epoch;
                 (
                     copy.sign_out_title,
-                    self.sign_out(scope, pending_count, waiting, busy, app),
+                    self.sign_out(
+                        scope,
+                        pending_count,
+                        waiting,
+                        mode,
+                        session_epoch,
+                        busy,
+                        app,
+                    ),
                 )
             }
             CloudDialog::EnableCloud => {
@@ -456,11 +468,14 @@ impl ui::Element for SignInScrollElement {
 }
 
 impl CloudModal {
+    #[allow(clippy::too_many_arguments)]
     fn sign_out(
         &self,
         scope: affine_store::AccountScope,
         pending: usize,
         waiting: bool,
+        mode: super::DesktopSignOutMode,
+        session_epoch: Option<u64>,
         busy: bool,
         app: &mut App,
     ) -> AnyElement {
@@ -495,8 +510,26 @@ impl CloudModal {
                     label,
                     choice == SignOutChoice::WaitUntilSynced,
                     busy,
-                    move |shell, cx| {
-                        shell.sign_out_cloud(scope.clone(), Some(choice), cx);
+                    move |shell, cx| match mode {
+                        super::DesktopSignOutMode::RevokeAllDevices => {
+                            shell.revoke_all_cloud_sessions(
+                                scope.clone(),
+                                session_epoch,
+                                Some(choice),
+                                cx,
+                            )
+                        }
+                        super::DesktopSignOutMode::RevokeCurrentDevice => {
+                            shell.revoke_current_cloud_session(
+                                scope.clone(),
+                                session_epoch,
+                                Some(choice),
+                                cx,
+                            )
+                        }
+                        super::DesktopSignOutMode::SignOut => {
+                            shell.sign_out_cloud(scope.clone(), Some(choice), cx);
+                        }
                     },
                     app,
                 ));

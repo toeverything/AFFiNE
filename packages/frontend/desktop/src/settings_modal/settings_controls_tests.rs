@@ -65,6 +65,8 @@ pub(super) struct MockState {
     pub(super) unsynced: usize,
     pub(super) sessions: Vec<SessionInfo>,
     pub(super) revoked_sessions: Vec<String>,
+    pub(super) revoke_all_calls: usize,
+    pub(super) fail_revoke_all: bool,
     pub(super) left_workspaces: Vec<String>,
     pub(super) fail_leave: bool,
     pub(super) is_owner: bool,
@@ -93,15 +95,25 @@ impl Default for MockState {
                 SessionInfo {
                     id: "sess-1".into(),
                     device_name: Some("AFFiNE Desktop · macOS".into()),
+                    platform: Some("macos".into()),
+                    app_version: Some("0.27.5".into()),
+                    last_seen_at_ms: Some(1_796_812_200_000),
                     expires_at_ms: Some(1_798_000_000_000),
+                    current: true,
                 },
                 SessionInfo {
                     id: "sess-2".into(),
                     device_name: Some("Chrome 131 · Web".into()),
+                    platform: Some("web".into()),
+                    app_version: Some("0.27.5".into()),
+                    last_seen_at_ms: Some(1_796_790_000_000),
                     expires_at_ms: Some(1_797_500_000_000),
+                    current: false,
                 },
             ],
             revoked_sessions: Vec::new(),
+            revoke_all_calls: 0,
+            fail_revoke_all: false,
             left_workspaces: Vec::new(),
             fail_leave: false,
             is_owner: false,
@@ -224,6 +236,15 @@ impl SessionPort for MockCloud {
         s.sessions.retain(|item| item.id != id);
         Box::pin(async { Ok(()) })
     }
+    fn revoke_all_sessions<'a>(&'a mut self, _: &'a AccountScope) -> RemoteFuture<'a, ()> {
+        let mut s = self.0.borrow_mut();
+        s.revoke_all_calls += 1;
+        if s.fail_revoke_all {
+            return Box::pin(async { Err(RemoteError::TransientNetwork) });
+        }
+        s.sessions.clear();
+        Box::pin(async { Ok(()) })
+    }
     fn sessions<'a>(&'a mut self, _: &'a AccountScope) -> RemoteFuture<'a, Vec<SessionInfo>> {
         let s = self.0.borrow();
         let res = if s.fail_sessions {
@@ -332,7 +353,11 @@ impl CredentialVault for MockCloud {
                 session: SessionInfo {
                     id: "sess-1".into(),
                     device_name: Some("AFFiNE Desktop · macOS".into()),
+                    platform: Some("macos".into()),
+                    app_version: Some("0.27.5".into()),
+                    last_seen_at_ms: Some(1_796_812_200_000),
                     expires_at_ms: Some(1_798_000_000_000),
+                    current: true,
                 },
                 credential: StoredCredential::Tokens {
                     access_token: "a".into(),
@@ -1415,12 +1440,95 @@ mod cases {
             cx.notify();
         });
         session.window.request_frame();
+        assert_eq!(
+            session.shell(|view, _, _| view
+                .page_footer_cache
+                .borrow()
+                .builds_for(&ws_id, "doc-sync")),
+            initial_footer_builds + 1
+        );
+    }
+
+    #[test]
+    fn desktop_devices_sign_out_all_guards_unsynced_changes_and_hides_on_single_session() {
+        let shared = Rc::new(RefCell::new(MockState {
+            unsynced: 2,
+            ..Default::default()
+        }));
+        let session = Session::new(1280, 860, ThemeMode::Light);
+        attach_mock_cloud(&session, &shared);
+
+        session.click(Page::Account.id());
+        session.run_until_parked();
+        scroll_settings_down(&session);
+
+        // Multiple sessions show "Sign out all devices"; clicking opens shared RevokeSessionPrompt.
+        session.shell(|_, window, _| {
+            assert!(
+                window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key("desktop.settings.account.devices.sign_out_all")
+            );
+        });
+        session.click("desktop.settings.account.devices.sign_out_all");
+        session.shell(|_, window, _| {
+            assert!(
+                window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key("desktop.settings.account.revoke_confirm")
+            );
+        });
+        session.click("desktop.settings.account.revoke_confirm.confirm");
+        session.run_until_parked();
+
+        // Unsynced changes block before any remote revoke-all RPC.
+        assert_eq!(shared.borrow().revoke_all_calls, 0);
         session.shell(|view, _, _| {
-            assert_eq!(
-                view.page_footer_cache
-                    .borrow()
-                    .builds_for(&ws_id, "doc-sync"),
-                initial_footer_builds + 1
+            assert!(matches!(
+                view.cloud.dialog,
+                Some(crate::cloud::CloudDialog::SignOut {
+                    pending_count: 2,
+                    mode: crate::cloud::DesktopSignOutMode::RevokeAllDevices,
+                    ..
+                })
+            ));
+        });
+
+        // Choosing Discard with remote TransientNetwork keeps account signed in and shows error.
+        shared.borrow_mut().fail_revoke_all = true;
+        session.click("desktop.shell.cloud_discard");
+        session.run_until_parked();
+        assert_eq!(shared.borrow().revoke_all_calls, 1);
+        session.shell(|view, _, _| {
+            assert_eq!(view.cloud.access(&test_scope()), AccountAccess::Active);
+            assert!(view.cloud.error.is_some());
+        });
+
+        // Retrying once server succeeds signs out all devices cleanly.
+        shared.borrow_mut().fail_revoke_all = false;
+        session.click("desktop.shell.cloud_discard");
+        session.run_until_parked();
+        assert_eq!(shared.borrow().revoke_all_calls, 2);
+        session.shell(|view, _, _| {
+            assert_eq!(view.cloud.access(&test_scope()), AccountAccess::SignedOut);
+        });
+
+        // Single-session list hides the "Sign out all devices" button.
+        let single_shared = Rc::new(RefCell::new(MockState::default()));
+        single_shared.borrow_mut().sessions.truncate(1);
+        let single_session = Session::new(1280, 860, ThemeMode::Light);
+        attach_mock_cloud(&single_session, &single_shared);
+        single_session.click(Page::Account.id());
+        single_session.run_until_parked();
+        scroll_settings_down(&single_session);
+        single_session.shell(|_, window, _| {
+            assert!(
+                !window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key("desktop.settings.account.devices.sign_out_all")
             );
         });
     }

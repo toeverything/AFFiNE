@@ -514,6 +514,17 @@ void test('Desktop cloud and public transports enforce separate cookie and CSRF 
     ['/graphql', 'omit', []],
     ['/graphql', 'same-origin', [['x-affine-csrf-token', 'verified']]],
   ]);
+  await authenticated.request({
+    url: '/api/auth/sessions/revoke-all',
+    method: 'POST',
+    credentials: 'same-origin',
+    accountId: 'lin',
+  });
+  assert.deepEqual(calls.at(-1), [
+    '/api/auth/sessions/revoke-all',
+    'same-origin',
+    [['x-affine-csrf-token', 'verified']],
+  ]);
 });
 
 void test('HTTP streams give each chunk as it arrives and cancel the fetch', async () => {

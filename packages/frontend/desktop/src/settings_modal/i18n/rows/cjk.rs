@@ -38,11 +38,15 @@ pub(crate) const ZH_HANS: &str = compact_pool!(RowStrings {
     unknown_device: "未知设备",
     current: "当前",
     sign_out: "退出登录",
+    sign_out_all: "退出所有设备",
+    last_used: "上次使用于 {time}",
     active_session: "会话有效",
     expires: "{date} UTC 过期",
     sign_out_title: "退出该设备的登录？",
     sign_out_this_device: "在此设备（{device}）上退出登录？已同步工作区的凭据将被移除。",
     sign_out_other_device: "让 {device} 退出登录？该会话将立即失去访问权限。",
+    sign_out_all_title: "退出所有设备？",
+    sign_out_all_confirm: "退出所有设备？",
 });
 
 pub(crate) const ZH_HANT: &str = compact_pool!(RowStrings {
@@ -83,11 +87,15 @@ pub(crate) const ZH_HANT: &str = compact_pool!(RowStrings {
     unknown_device: "未知裝置",
     current: "目前裝置",
     sign_out: "登出",
+    sign_out_all: "登出所有裝置",
+    last_used: "上次使用 {time}",
     active_session: "工作階段有效",
     expires: "{date} UTC 到期",
     sign_out_title: "登出該裝置？",
     sign_out_this_device: "在此裝置（{device}）上登出？已同步工作區的憑證將被移除。",
     sign_out_other_device: "讓 {device} 登出？該工作階段將立即失去存取權限。",
+    sign_out_all_title: "登出所有裝置？",
+    sign_out_all_confirm: "登出所有裝置？",
 });
 
 pub(crate) const JA: &str = compact_pool!(RowStrings {
@@ -128,11 +136,15 @@ pub(crate) const JA: &str = compact_pool!(RowStrings {
     unknown_device: "不明なデバイス",
     current: "このデバイス",
     sign_out: "サインアウト",
+    sign_out_all: "すべてのデバイスからサインアウト",
+    last_used: "最終使用：{time}",
     active_session: "有効なセッション",
     expires: "{date} UTC に期限切れ",
     sign_out_title: "デバイスをサインアウトしますか？",
     sign_out_this_device: "このデバイス（{device}）からサインアウトしますか？同期したワークスペースの認証情報は削除されます。",
     sign_out_other_device: "{device} をサインアウトしますか？このセッションはすぐにアクセスできなくなります。",
+    sign_out_all_title: "すべてのデバイスからサインアウトしますか？",
+    sign_out_all_confirm: "すべてのデバイスからサインアウトしますか？",
 });
 
 pub(crate) const KO: &str = compact_pool!(RowStrings {
@@ -173,9 +185,13 @@ pub(crate) const KO: &str = compact_pool!(RowStrings {
     unknown_device: "알 수 없는 기기",
     current: "현재 기기",
     sign_out: "로그아웃",
+    sign_out_all: "모든 기기에서 로그아웃",
+    last_used: "마지막 사용 {time}",
     active_session: "활성 세션",
     expires: "{date} UTC 만료",
     sign_out_title: "기기에서 로그아웃할까요?",
     sign_out_this_device: "이 기기({device})에서 로그아웃할까요? 동기화된 워크스페이스 자격 증명이 제거됩니다.",
     sign_out_other_device: "{device}에서 로그아웃할까요? 이 세션은 즉시 접근 권한을 잃습니다.",
+    sign_out_all_title: "모든 기기에서 로그아웃할까요?",
+    sign_out_all_confirm: "모든 기기에서 로그아웃할까요?",
 });

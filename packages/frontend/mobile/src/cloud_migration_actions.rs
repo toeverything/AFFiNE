@@ -15,8 +15,8 @@ use crate::{
     cloud_actions::HostCheckout,
     cloud_source::{CopyStore, sample_copy_source},
     state::{
-        LocalWorkspaceCopySource, MobileOAuthProvider, MobileSheet, WorkspaceData,
-        WorkspaceSummary, apply_enable_cloud_prepare_outcome, build_copy_source,
+        LocalWorkspaceCopySource, MobileOAuthProvider, MobileSheet, PendingSignOutKind,
+        WorkspaceData, WorkspaceSummary, apply_enable_cloud_prepare_outcome, build_copy_source,
         complete_saving_local_copy_sign_out_on_host, drive_enable_cloud_fenced_switch,
         drive_enable_cloud_initial_copy, format_auth_error, format_client_error,
         poll_enable_cloud_switch_step, prepare_and_create_on_host,
@@ -107,6 +107,7 @@ impl MobileShellView {
             (MobileSheet::Account, id)
                 if id == "mobile.sheet.account.device_revoke_cancel"
                     || id == "mobile.sheet.account.device_revoke_confirm"
+                    || id == "mobile.sheet.account.devices_sign_out_all"
                     || id.starts_with("mobile.sheet.account.device_sign_out.") =>
             {
                 self.perform_device_a11y_action(id, now_ms, cx)
@@ -197,10 +198,24 @@ impl MobileShellView {
                 }
                 _ => self.state.pending_updates_for_scope(&scope),
             };
-            self.state.cloud.pending_sign_out_scope = None;
-            self.state.cloud.pending_sign_out_guard = None;
-            self.state.cloud.sign_out_error = None;
-            self.spawn_sign_out(scope, pending_count, Some(choice), now_ms, cx);
+            let kind = self.state.cloud.pending_sign_out_kind;
+            let session_epoch = self.state.cloud.pending_sign_out_epoch;
+            match kind {
+                PendingSignOutKind::RevokeAllDevices | PendingSignOutKind::RevokeCurrentDevice => {
+                    self.resolve_guarded_revoke_choice_action(
+                        scope,
+                        session_epoch,
+                        pending_count,
+                        choice,
+                        kind,
+                        now_ms,
+                        cx,
+                    );
+                }
+                PendingSignOutKind::SignOut => {
+                    self.spawn_sign_out(scope, pending_count, Some(choice), now_ms, cx);
+                }
+            }
             return;
         }
         self.state.resolve_sign_out_choice(choice, now_ms);
@@ -216,6 +231,7 @@ impl MobileShellView {
     ) {
         let locale = self.state.locale();
         let Some(shared) = self.cloud_host.clone() else {
+            self.state.cloud.clear_pending_sign_out_prompt();
             self.state.remove_account_and_cloud_workspaces(
                 &scope,
                 matches!(choice, Some(SignOutChoice::SaveLocalCopyThenSignOut)),
@@ -225,12 +241,18 @@ impl MobileShellView {
             return;
         };
         let Some(req_gen) = self.state.cloud.begin_cloud_request() else {
+            self.state.cloud.sign_out_error =
+                Some("Another account operation is in progress. Please try again.".to_string());
             return;
         };
         let Some(mut checkout) = HostCheckout::take(&shared) else {
             self.state.cloud.finish_cloud_request(req_gen);
+            self.state.cloud.sign_out_error =
+                Some("Another account operation is in progress. Please try again.".to_string());
             return;
         };
+        self.state.cloud.clear_pending_sign_out_prompt();
+        self.state.cloud.sign_out_error = None;
         let mut auth = self.state.cloud.checkout_auth();
 
         cx.spawn(async move |view, cx| {
@@ -241,66 +263,73 @@ impl MobileShellView {
             }
             let outcome = match checkout.as_mut().and_then(|h| h.session_and_vault()) {
                 None => SignOutOutcome::Err("Server port is not connected.".to_string()),
-                Some((port, vault)) => match auth
-                    .sign_out(vault, port, &scope, pending_count, choice)
-                    .await
-                {
-                    Err(err) => {
-                        SignOutOutcome::Err(format_auth_error(&err, now_ms as i64, locale))
-                    }
-                    Ok(SignOutProgress::SavingLocalCopy { effects }) => {
-                        let should_save = effects.iter().any(
-                            |e| matches!(e, AuthEffect::SaveLocalCopy { scope: s } if *s == scope),
-                        );
-                        let copies = if should_save {
-                            match view.update(cx, |shell, _| {
-                                shell.state.build_local_copies_for_scope(&scope)
-                            }) {
-                                Ok(copies) => copies,
-                                Err(_) => {
-                                    drop(checkout);
-                                    let _ = view.update(cx, |shell, cx| {
-                                        shell.state.cloud.return_auth(auth);
-                                        shell.state.cloud.finish_cloud_request(req_gen);
-                                        shell.state.cloud.sign_out_error = Some(
-                                            "Failed to collect local workspace copy before sign-out."
-                                                .to_string(),
-                                        );
-                                        cx.notify();
-                                    });
-                                    return;
-                                }
-                            }
-                        } else {
-                            Vec::new()
-                        };
-                        let res = match checkout.as_mut() {
-                            Some(host) => {
-                                complete_saving_local_copy_sign_out_on_host(
-                                    &mut auth,
-                                    host,
-                                    &scope,
-                                    &effects,
-                                    copies,
-                                    now_ms as i64,
-                                    locale,
-                                )
-                                .await
-                            }
-                            None => Err("Local copy host is not connected.".to_string()),
-                        };
-                        match res {
-                            Ok((saved_copies, final_progress)) => {
-                                SignOutOutcome::LocalCopiesSavedThenSignedOut(
-                                    saved_copies,
-                                    final_progress,
-                                )
-                            }
-                            Err(msg) => SignOutOutcome::Err(msg),
+                Some((port, vault)) => {
+                    let res = if let Some(epoch) = auth.pending_revoke_all_cleanup_epoch(&scope) {
+                        auth.retry_revoke_all_local_cleanup(vault, &scope, epoch)
+                            .await
+                            .and_then(|opt| opt.ok_or(affine_client::AuthError::InvalidStep))
+                    } else {
+                        auth.sign_out(vault, port, &scope, pending_count, choice)
+                            .await
+                    };
+                    match res {
+                        Err(err) => {
+                            SignOutOutcome::Err(format_auth_error(&err, now_ms as i64, locale))
                         }
+                        Ok(SignOutProgress::SavingLocalCopy { effects }) => {
+                            let should_save = effects.iter().any(|e| {
+                                matches!(e, AuthEffect::SaveLocalCopy { scope: s } if *s == scope)
+                            });
+                            let copies = if should_save {
+                                match view.update(cx, |shell, _| {
+                                    shell.state.build_local_copies_for_scope(&scope)
+                                }) {
+                                    Ok(copies) => copies,
+                                    Err(_) => {
+                                        drop(checkout);
+                                        let _ = view.update(cx, |shell, cx| {
+                                            shell.state.cloud.return_auth(auth);
+                                            shell.state.cloud.finish_cloud_request(req_gen);
+                                            shell.state.cloud.sign_out_error = Some(
+                                                "Failed to collect local workspace copy before sign-out."
+                                                    .to_string(),
+                                            );
+                                            cx.notify();
+                                        });
+                                        return;
+                                    }
+                                }
+                            } else {
+                                Vec::new()
+                            };
+                            let res = match checkout.as_mut() {
+                                Some(host) => {
+                                    complete_saving_local_copy_sign_out_on_host(
+                                        &mut auth,
+                                        host,
+                                        &scope,
+                                        &effects,
+                                        copies,
+                                        now_ms as i64,
+                                        locale,
+                                    )
+                                    .await
+                                }
+                                None => Err("Local copy host is not connected.".to_string()),
+                            };
+                            match res {
+                                Ok((saved_copies, final_progress)) => {
+                                    SignOutOutcome::LocalCopiesSavedThenSignedOut(
+                                        saved_copies,
+                                        final_progress,
+                                    )
+                                }
+                                Err(msg) => SignOutOutcome::Err(msg),
+                            }
+                        }
+                        Ok(progress) => SignOutOutcome::Progress(progress),
                     }
-                    Ok(progress) => SignOutOutcome::Progress(progress),
-                },
+                }
             };
             drop(checkout);
             let _ = view.update(cx, |shell, cx| {

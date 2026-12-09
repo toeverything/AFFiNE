@@ -154,6 +154,10 @@ impl SessionPort for Host {
     fn sign_out<'a>(&'a mut self, _: &'a AccountScope, _: &'a str) -> RemoteFuture<'a, ()> {
         unsupported()
     }
+    fn revoke_all_sessions<'a>(&'a mut self, _: &'a AccountScope) -> RemoteFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
     fn sessions<'a>(&'a mut self, _: &'a AccountScope) -> RemoteFuture<'a, Vec<SessionInfo>> {
         unsupported()
     }

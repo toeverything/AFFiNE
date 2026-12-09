@@ -191,6 +191,14 @@ impl MobileShellView {
     }
 }
 
+fn export_format_icon(format: ExportFormat) -> ui_tokens::icons::IconDef {
+    match format {
+        ExportFormat::Markdown => icons::EXPORT_TO_MARKDOWN,
+        ExportFormat::Png => icons::EXPORT_TO_PNG,
+        ExportFormat::Pdf => icons::EXPORT_TO_PDF,
+    }
+}
+
 pub(super) fn render_sheet(
     state: &MobileAppState,
     accepts_input: bool,
@@ -210,11 +218,7 @@ pub(super) fn render_sheet(
         .border_color(palette.border)
         .overflow_hidden();
     for (index, format) in state.export_formats().enumerate() {
-        let icon = match format {
-            ExportFormat::Markdown => icons::EXPORT_TO_MARKDOWN,
-            ExportFormat::Png => icons::EXPORT_TO_PNG,
-            ExportFormat::Pdf => icons::FILE,
-        };
+        let icon = export_format_icon(format);
         let mut row = action_row(
             format.id(),
             icon,
@@ -263,4 +267,19 @@ pub(super) fn render_sheet(
         );
     }
     content.child(rows).into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_sheet_uses_dedicated_pdf_and_markdown_icons() {
+        assert_eq!(export_format_icon(ExportFormat::Pdf), icons::EXPORT_TO_PDF);
+        assert_eq!(
+            export_format_icon(ExportFormat::Markdown),
+            icons::EXPORT_TO_MARKDOWN
+        );
+        assert_eq!(export_format_icon(ExportFormat::Png), icons::EXPORT_TO_PNG);
+    }
 }

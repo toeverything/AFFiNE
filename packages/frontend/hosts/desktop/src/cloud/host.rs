@@ -329,6 +329,21 @@ impl DesktopCloudHost for NativeCloudHost {
         })
     }
 
+    fn pending_write_snapshot<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+    ) -> SourceFuture<'a, affine_desktop::cloud::PendingWriteSnapshot> {
+        Box::pin(async move {
+            let mut snap = affine_desktop::cloud::PendingWriteSnapshot::default();
+            for ((account, ws_id), replica) in self.0.replicas.borrow().iter() {
+                if account == scope {
+                    replica.collect_write_snapshot(ws_id, &mut snap)?;
+                }
+            }
+            Ok(snap)
+        })
+    }
+
     fn open_workspace<'a>(
         &'a mut self,
         scope: &'a AccountScope,
