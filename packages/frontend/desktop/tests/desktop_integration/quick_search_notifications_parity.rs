@@ -4,8 +4,8 @@ use std::{rc::Rc, time::Duration};
 
 use affine_client::search::{BlockSearchHit, SnippetPart};
 use affine_desktop::{
-    DesktopAppState, DesktopShellView, Locale, QuickCommandId, QuickSearchItem,
-    i18n::{quick_command_label, workbench},
+    DesktopAppState, DesktopShellView, DocViewMode, Locale, QuickCommandId, QuickSearchItem,
+    i18n::{create_new_doc_as, workbench},
     register_desktop_fonts,
 };
 use affine_store::directory::DocMode;
@@ -95,31 +95,213 @@ impl ParityHost {
 #[test]
 fn quick_search_23_locale_creation_group_and_sidebar_toggle_copy() -> Result<()> {
     let locales = [
-        ("en", "New", "Collapse left sidebar", "Expand left sidebar"),
-        ("zh-Hans", "新建", "折叠左侧边栏", "展开左侧边栏"),
         (
-            "fr",
-            "Nouveau",
-            "Rabattre la barre latérale de gauche",
-            "Agrandir la barre latérale de gauche",
+            "en",
+            "New",
+            "Collapse left sidebar",
+            "Expand left sidebar",
+            "New \"quasar\" page",
+            "New \"quasar\" edgeless",
+        ),
+        (
+            "zh-Hans",
+            "新建",
+            "折叠左侧边栏",
+            "展开左侧边栏",
+            "新建 “quasar” 为标题的文档",
+            "新建 “quasar” 为标题的无界页面",
+        ),
+        (
+            "zh-Hant",
+            "新建",
+            "收起左側邊欄",
+            "展開左側邊欄",
+            "新建 “quasar” 为标题的文档",
+            "新建 “quasar” 为标题的無界页面",
         ),
         (
             "ja",
             "新しい",
             "左側のサイドバーを折りたたむ",
             "左側のサイドバーを展開",
+            "新しい「quasar」ページ",
+            "新しい \"quasar\" エッジレス",
+        ),
+        (
+            "ko",
+            "새로 만들기",
+            "왼쪽 사이드바 접기",
+            "왼쪽 사이드바 펼치기",
+            "새 \"quasar\" 페이지",
+            "새 \"quasar\" 엣지리스",
         ),
         (
             "de",
             "Neu",
             "Linke Seitenleiste zuklappen",
             "Linke Seitenleiste aufklappen",
+            "Neue \"quasar\" Seite",
+            "Neues \"quasar\" Edgeless",
+        ),
+        (
+            "fr",
+            "Nouveau",
+            "Rabattre la barre latérale de gauche",
+            "Agrandir la barre latérale de gauche",
+            "Nouveau document \"quasar\"",
+            "Nouvelle page sans bords \"quasar\"",
+        ),
+        (
+            "es",
+            "Nuevo",
+            "Ocultar panel lateral izquierdo",
+            "Mostrar panel lateral izquierdo",
+            "Nueva página \"quasar\"",
+            "Nuevo \"quasar\" sin bordes",
+        ),
+        (
+            "pt-BR",
+            "Novo",
+            "Recolher barra lateral esquerda",
+            "Expandir barra lateral esquerda",
+            "Nova página \"quasar\"",
+            "Nova página sem bordas \"quasar\"",
+        ),
+        (
+            "ru",
+            "Новая",
+            "Свернуть левую боковую панель",
+            "Развернуть левую боковую панель",
+            "Новый документ \"quasar\"",
+            "Новый Холст \"quasar\"\n",
+        ),
+        (
+            "pl",
+            "Nowy",
+            "Zwiń lewy pasek boczny",
+            "Rozwiń lewy pasek boczny",
+            "Nowa strona \"quasar\"",
+            "Nowy \"quasar\" bez krawędzi",
+        ),
+        (
+            "uk",
+            "Новий",
+            "Згорнути ліву бокову панель",
+            "Розгорнути ліву бокову панель",
+            "Нова сторінка \"quasar\"",
+            "Новий \"quasar\" без країв",
+        ),
+        (
+            "it",
+            "Nuovo",
+            "Nascondi sidebar sinistra",
+            "Mostra sidebar sinistra",
+            "Nuova pagina \"quasar\"",
+            "Nuova \"quasar\" senza bordi",
+        ),
+        (
+            "ca",
+            "Nou",
+            "Oculta el panell lateral esquerre",
+            "Mostra el panell lateral esquerre",
+            "Nova pàgina \"quasar\"",
+            "Nou \"quasar\" edgeless",
+        ),
+        (
+            "da",
+            "Ny",
+            "Skjul venstre sidepanel",
+            "Udvid venstre sidepanel",
+            "New \"quasar\" page",
+            "New \"quasar\" edgeless",
+        ),
+        (
+            "nb-NO",
+            "Ny",
+            "Skjul venstre sidepanel",
+            "Utvid venstre sidepanel",
+            "New \"quasar\" page",
+            "New \"quasar\" edgeless",
+        ),
+        (
+            "sv-SE",
+            "Ny",
+            "Minimera vänster sidofält",
+            "Expandera vänster sidofält",
+            "Ny \"quasar\" sida",
+            "Nytt \"quasar\" edgeless",
+        ),
+        (
+            "ar",
+            "جديد",
+            "طي الشريط الجانبي الأيسر",
+            "توسيع الشريط الجانبي الأيسر",
+            "جديد \"quasar\" صفحة",
+            "جديد \"quasar\" بدون حدود",
+        ),
+        (
+            "fa",
+            "جدید",
+            "جمع کردن نوار کناری چپ",
+            "گسترش نوار کناری چپ",
+            "صفحه جدید \"quasar\"",
+            "بدون حاشیه جدید \"quasar\"",
+        ),
+        (
+            "tr",
+            "Yeni",
+            "Sol kenar çubuğunu daralt",
+            "Sol kenar çubuğunu genişlet",
+            "Yeni \"quasar\" sayfası",
+            "Yeni \"quasar\" sonsuz tuvali",
+        ),
+        (
+            "hi",
+            "नया",
+            "बायाँ साइडबार संक्षिप्त करें",
+            "बायाँ साइडबार विस्तृत करें",
+            "New \"quasar\" page",
+            "New \"quasar\" edgeless",
+        ),
+        (
+            "kk",
+            "Жаңа",
+            "Сол жақ бүйірлік тақтаны жина",
+            "Сол жақ бүйірлік тақтаны жаз",
+            "Жаңа «quasar» беті",
+            "Жаңа «quasar» кенебі",
+        ),
+        (
+            "ur",
+            "نیا",
+            "بائیں سائڈبار کو سکیڑیں۔",
+            "بائیں سائڈبار کو پھیلائیں۔",
+            "نیا \"quasar\" صفحہ",
+            "نیا \"quasar\" بے کنارہ",
         ),
     ];
 
-    for (code, _creation_label, collapse_label, expand_label) in locales {
+    for (code, creation_label, collapse_label, expand_label, page, edgeless) in locales {
         let locale = Locale::parse_exact(code).context("valid locale")?;
-        assert_ne!(quick_command_label(locale, QuickCommandId::NewPage), "");
+        for (command, is_edgeless, expected) in [
+            (QuickCommandId::NewPage, false, page),
+            (QuickCommandId::NewEdgeless, true, edgeless),
+        ] {
+            assert_eq!(
+                QuickSearchItem::Command(command).localized_group_for_query(
+                    workbench(code),
+                    locale,
+                    true
+                ),
+                creation_label,
+                "{code}: Creation group"
+            );
+            assert_eq!(
+                create_new_doc_as(locale, "quasar", is_edgeless),
+                expected,
+                "{code}: Creation title"
+            );
+        }
         assert_eq!(
             QuickCommandId::ToggleSidebar.label_for_sidebar(locale, true),
             collapse_label
@@ -128,8 +310,6 @@ fn quick_search_23_locale_creation_group_and_sidebar_toggle_copy() -> Result<()>
             QuickCommandId::ToggleSidebar.label_for_sidebar(locale, false),
             expand_label
         );
-        let t = workbench(code);
-        assert_ne!(t.qs_group_actions, _creation_label);
 
         let host = ParityHost::open(ThemeMode::Light, code)?;
         host.app.update(|cx| {
@@ -227,7 +407,46 @@ fn quick_search_block_hits_preserve_doc_mode_and_open_target_document() -> Resul
     host.platform.run_until_parked();
     host.frame();
 
-    assert!(host.has(&format!("desktop.qs.block.{edgeless_id}.blk-e"))?);
-    assert!(host.has(&format!("desktop.qs.block.{journal_id}.blk-j"))?);
+    for (id, block, mode) in [
+        (&edgeless_id, "blk-e", DocViewMode::Edgeless),
+        (&journal_id, "blk-j", DocViewMode::Page),
+    ] {
+        let row = format!("desktop.qs.block.{id}.{block}");
+        assert!(host.has(&row)?);
+        let center = host.app.update(|cx| {
+            host.handle.update(cx, |shell, window, _| {
+                assert_ne!(
+                    shell.state.split.active().active_route().doc_id(),
+                    Some(id.as_str())
+                );
+                let bounds = window.frame_snapshot().elements[&row].bounds;
+                point(
+                    px(bounds.x + bounds.width / 2.0),
+                    px(bounds.y + bounds.height / 2.0),
+                )
+            })
+        })?;
+        host.window.simulate_click(center);
+        host.frame();
+        host.app.update(|cx| {
+            host.handle.update(cx, |shell, _, _| {
+                let pane = shell.state.split.active();
+                assert_eq!(pane.active_route().doc_id(), Some(id.as_str()));
+                assert_eq!(pane.active_mode(), mode);
+                assert!(!shell.state.quick_search.open);
+            })
+        })?;
+        if mode == DocViewMode::Edgeless {
+            host.app.update(|cx| {
+                host.handle
+                    .update(cx, |shell, window, cx| shell.open_search(window, cx))
+            })?;
+            host.frame();
+            host.type_query("quasar")?;
+            host.platform.advance_clock(Duration::from_millis(120));
+            host.platform.run_until_parked();
+            host.frame();
+        }
+    }
     Ok(())
 }

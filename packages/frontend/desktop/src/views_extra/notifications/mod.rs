@@ -5,9 +5,9 @@ mod entry;
 use std::{cell::Cell, rc::Rc};
 
 use ui::{
-    AnyElement, App, Bounds, Context, Entity, FontWeight, Global, InteractiveElement, IntoElement,
-    KeyBinding, MouseButton, ParentElement, Pixels, RenderOnce, StatefulInteractiveElement, Styled,
-    Window, actions, canvas, div, prelude::FluentBuilder as _, px, svg,
+    AnyElement, App, Bounds, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Pixels, RenderOnce, StatefulInteractiveElement, Styled, Window, canvas, div,
+    prelude::FluentBuilder as _, px, svg,
 };
 
 use super::{button, button_with_fill, display_time, vertical_scroll};
@@ -232,7 +232,7 @@ pub(crate) fn popup(
                 Some(SNAPSHOT_ROOT),
             )
             .on_click(cx.listener(|shell, _, _, cx| {
-                shell.cloud.notifications.visible = false;
+                shell.cloud.notifications.close();
                 shell.open_cloud_sign_in(None, None, String::new(), cx);
             })),
         )
@@ -318,7 +318,7 @@ pub(crate) fn popup(
                     .inset_0()
                     .id("notifications-dismiss")
                     .on_click(cx.listener(|shell, _, _, cx| {
-                        shell.cloud.notifications.visible = false;
+                        shell.cloud.notifications.close();
                         cx.notify();
                     })),
             )
@@ -358,20 +358,6 @@ pub(crate) fn popup(
         .into_any_element()
 }
 
-actions!(inbox_menu, [CloseInboxMenu]);
-
-#[derive(Default)]
-struct InboxMenuBinding;
-
-impl Global for InboxMenuBinding {}
-
-fn ensure_inbox_menu_keybinding(app: &mut App) {
-    if !app.has_global::<InboxMenuBinding>() {
-        app.set_global(InboxMenuBinding);
-        app.bind_keys([KeyBinding::new("escape", CloseInboxMenu, Some("InboxMenu"))]);
-    }
-}
-
 struct InboxMenu {
     shell: Entity<DesktopShellView>,
     label: &'static str,
@@ -381,18 +367,16 @@ struct InboxMenu {
 impl RenderOnce for InboxMenu {
     fn render(self, window: &mut Window, app: &mut App) -> impl IntoElement {
         let state = window.use_keyed_state("notifications-actions", app, |_, cx| {
-            (false, cx.focus_handle(), Rc::new(Cell::new(None)))
+            (cx.focus_handle(), Rc::new(Cell::new(None)))
         });
-        let (open, focus, bounds) = state.read(app).clone();
-        let close = state.clone();
-        let outside = state.clone();
-        let keyboard = state.clone();
-        let action_close = state.clone();
-        let action_focus = focus.clone();
-        let trigger_focus = focus.clone();
-        let menu_focus = focus.clone();
+        let (focus, bounds) = state.read(app).clone();
+        let inbox = &self.shell.read(app).cloud.notifications;
+        let open = inbox.menu_open;
+        let busy = inbox.busy;
         let palette = self.palette;
-        let busy = self.shell.read(app).cloud.notifications.busy;
+        let trigger_shell = self.shell.clone();
+        let outside_shell = self.shell.clone();
+        let trigger_bounds = bounds.clone();
         let trigger = div()
             .id("notifications-more-actions")
             .snapshot(
@@ -416,18 +400,20 @@ impl RenderOnce for InboxMenu {
                     .text_color(palette.text_secondary),
             )
             .child(
-                canvas(move |area, _, _| bounds.set(Some(area)), |_, (), _, _| {})
-                    .absolute()
-                    .inset_0(),
+                canvas(
+                    move |area, _, _| trigger_bounds.set(Some(area)),
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .inset_0(),
             )
             .on_click(move |_, window, app| {
-                ensure_inbox_menu_keybinding(app);
-                window.focus(&trigger_focus, app);
-                state.update(app, |state, cx| {
-                    state.0 = !state.0;
+                window.focus(&focus, app);
+                trigger_shell.update(app, |shell, cx| {
+                    let inbox = &mut shell.cloud.notifications;
+                    inbox.menu_open = inbox.visible && !inbox.menu_open;
                     cx.notify();
                 });
-                window.refresh();
             });
         let menu = open.then(|| {
             div()
@@ -445,19 +431,15 @@ impl RenderOnce for InboxMenu {
                     "--affine-menu-shadow",
                 ))
                 .occlude()
-                .on_mouse_down(MouseButton::Left, move |_, window, app| {
-                    window.focus(&menu_focus, app);
-                })
                 .on_mouse_down_out(move |event, _, app| {
-                    if !outside
-                        .read(app)
-                        .2
+                    if !bounds
                         .get()
-                        .is_some_and(|bounds| bounds.contains(&event.position))
+                        .is_some_and(|area| area.contains(&event.position))
                     {
-                        outside.update(app, |state, cx| {
-                            state.0 = false;
-                            cx.notify();
+                        outside_shell.update(app, |shell, cx| {
+                            if std::mem::take(&mut shell.cloud.notifications.menu_open) {
+                                cx.notify();
+                            }
                         });
                     }
                 })
@@ -477,50 +459,19 @@ impl RenderOnce for InboxMenu {
                                 .text_color(palette.text_secondary),
                         )
                         .child(self.label)
-                        .on_click(move |_, window, app| {
-                            if busy {
-                                return;
-                            }
-                            close.update(app, |state, cx| {
-                                state.0 = false;
-                                cx.notify();
-                            });
+                        .on_click(move |_, _, app| {
                             self.shell.update(app, |shell, cx| {
-                                if shell.cloud.notifications.visible {
+                                let inbox = &mut shell.cloud.notifications;
+                                if inbox.visible && !inbox.busy {
+                                    inbox.menu_open = false;
                                     shell.run_inbox_action(InboxAction::ReadAll, cx);
+                                    cx.notify();
                                 }
                             });
-                            window.refresh();
                         }),
                 )
         });
-        div()
-            .relative()
-            .when(open, |el| el.key_context("InboxMenu"))
-            .on_action(move |_: &CloseInboxMenu, window, app| {
-                if action_close.read(app).0 {
-                    action_close.update(app, |state, cx| {
-                        state.0 = false;
-                        cx.notify();
-                    });
-                    window.focus(&action_focus, app);
-                    window.prevent_default();
-                    window.refresh();
-                }
-            })
-            .child(trigger)
-            .children(menu)
-            .capture_key_down(move |event, window, app| {
-                if event.keystroke.key == "escape" && keyboard.read(app).0 {
-                    keyboard.update(app, |state, cx| {
-                        state.0 = false;
-                        cx.notify();
-                    });
-                    window.focus(&focus, app);
-                    window.prevent_default();
-                    app.stop_propagation();
-                }
-            })
+        div().relative().child(trigger).children(menu)
     }
 }
 
@@ -1018,6 +969,11 @@ mod tests {
         assert!(has_id("desktop.notifications"));
         click_id("desktop.notifications.actions");
         assert!(has_id("desktop.notifications.read_all"));
+        app.update(|cx| {
+            handle
+                .update(cx, |view, window, cx| window.focus(&view.focus_handle, cx))
+                .expect("view")
+        });
         press_escape();
         assert!(
             !has_id("desktop.notifications.read_all"),

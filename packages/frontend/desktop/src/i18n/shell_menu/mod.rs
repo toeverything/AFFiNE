@@ -28,7 +28,11 @@ pub(crate) struct ShellMenuStrings {
 }
 
 pub(crate) fn shell_menu(language: &str) -> ShellMenuStrings {
-    match Locale::parse(language) {
+    shell_menu_for(Locale::parse(language))
+}
+
+pub(crate) fn shell_menu_for(locale: Locale) -> ShellMenuStrings {
+    match locale {
         Locale::En => ShellMenuStrings {
             desktop: desktop::strings(Locale::En),
             journal: journal::strings(Locale::En),

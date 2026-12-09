@@ -272,12 +272,12 @@ pub fn permanent_delete_desc(locale: Locale, count: usize) -> String {
 
 pub fn create_new_doc_as(locale: Locale, query: &str, edgeless: bool) -> String {
     let t = workbench_for(locale);
-    let prefix = if edgeless {
-        t.create_new_edgeless_prefix
+    let template = if edgeless {
+        t.create_new_edgeless
     } else {
-        t.create_new_page_prefix
+        t.create_new_page
     };
-    format!("{prefix}{query}")
+    template.replacen("{}", query, 1)
 }
 
 pub fn qa_state(locale: Locale, active: bool) -> &'static str {

@@ -22,6 +22,7 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 pub(crate) struct Inbox {
     session: NotificationInboxSession,
     pub(crate) visible: bool,
+    pub(crate) menu_open: bool,
     pub(crate) entries: Vec<Notification>,
     pub(crate) busy: bool,
     pub(crate) error: Option<String>,
@@ -94,6 +95,11 @@ impl PendingTarget {
 }
 
 impl Inbox {
+    pub(crate) fn close(&mut self) {
+        self.visible = false;
+        self.menu_open = false;
+    }
+
     pub(crate) fn available(&self) -> bool {
         self.session.request().is_some()
     }
@@ -180,9 +186,14 @@ impl DesktopShellView {
 
     pub(crate) fn toggle_notifications(&mut self, cx: &mut Context<Self>) {
         let inbox = &mut self.cloud.notifications;
-        inbox.visible = !inbox.visible;
-        if inbox.visible
-            && !inbox.busy
+        if inbox.visible {
+            inbox.close();
+            cx.notify();
+            return;
+        }
+        inbox.menu_open = false;
+        inbox.visible = true;
+        if !inbox.busy
             && let Some(request) = inbox.session.request()
         {
             if inbox.loaded {
@@ -528,7 +539,7 @@ impl DesktopShellView {
         if notification.kind == NotificationKind::Invitation
             && let Some(invite) = notification.target.invite_id.as_deref()
         {
-            self.cloud.notifications.visible = false;
+            self.cloud.notifications.close();
             self.open_invite(scope.origin, InviteToken::new(invite), cx);
         } else if let Some(target) = PendingTarget::from_notification(scope.clone(), &notification)
         {
@@ -549,7 +560,7 @@ impl DesktopShellView {
                 })
                 .cloned();
             if active || remote.is_some() {
-                self.cloud.notifications.visible = false;
+                self.cloud.notifications.close();
                 self.cloud.notifications.pending_target = Some(target);
                 if !active && let Some(remote) = remote {
                     self.select_cloud_workspace(scope, remote.id, remote.name, cx);

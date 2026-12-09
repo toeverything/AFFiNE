@@ -193,7 +193,7 @@ impl QuickSearchState {
         split: &SplitLayout,
     ) -> QuickSearchItems {
         let page_width = page_width_for_split(store, split);
-        let (recent_ids, recent_len) = if self.tag_filter_mode || !self.query.trim().is_empty() {
+        let (recent_ids, recent_len) = if self.tag_filter_mode || self.has_query() {
             ([""; RECENT_COUNT], 0)
         } else {
             collect_recent_refs(store, split, &store.active_workspace().id)
@@ -244,8 +244,7 @@ impl QuickSearchState {
             readonly,
             sidebar_open,
         );
-        let has_query = !self.tag_filter_mode && !self.query.trim().is_empty();
-        let ends = row_ends(&built, has_query);
+        let ends = row_ends(&built, self.has_query());
         let output = QuickSearchItems::new(built.into(), ends.into());
         let recent_owned = std::array::from_fn(|idx| {
             recent

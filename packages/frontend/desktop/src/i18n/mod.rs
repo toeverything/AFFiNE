@@ -44,7 +44,7 @@ pub use labels::*;
 pub(crate) use live_surfaces::*;
 pub use page_header::*;
 pub use share::*;
-pub(crate) use shell_menu::shell_menu;
+pub(crate) use shell_menu::{shell_menu, shell_menu_for};
 pub use sign_in::*;
 use ui::SharedString;
 
@@ -302,9 +302,8 @@ pub struct WorkbenchStrings {
     pub cmd_goto_journals: &'static str,
     pub cmd_goto_trash: &'static str,
     pub cmd_open_settings: &'static str,
-    pub cmd_toggle_sidebar: &'static str,
-    pub create_new_page_prefix: &'static str,
-    pub create_new_edgeless_prefix: &'static str,
+    pub create_new_page: &'static str,
+    pub create_new_edgeless: &'static str,
     pub page: &'static str,
     pub edgeless: &'static str,
     pub all: &'static str,
@@ -462,9 +461,8 @@ pub(super) static EN: WorkbenchStrings = WorkbenchStrings {
     cmd_goto_journals: "Go to Journals",
     cmd_goto_trash: "Go to trash",
     cmd_open_settings: "Go to Settings",
-    cmd_toggle_sidebar: "Expand/collapse sidebar",
-    create_new_page_prefix: "Create new doc: ",
-    create_new_edgeless_prefix: "Create new edgeless: ",
+    create_new_page: "New \"{}\" page",
+    create_new_edgeless: "New \"{}\" edgeless",
     page: "Page",
     edgeless: "Edgeless",
     all: "All",

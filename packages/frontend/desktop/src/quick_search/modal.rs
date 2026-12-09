@@ -79,7 +79,7 @@ impl RenderOnce for QuickSearchModal {
         let (vp_w, vp_h) = (f32::from(viewport.width), f32::from(viewport.height));
         let compact = vp_w < 640.0;
         let query = qs.query.trim();
-        let has_query = !query.is_empty();
+        let has_query = qs.has_query();
         let needle = if qs.tag_filter_mode {
             query.strip_prefix('#').unwrap_or(query).trim()
         } else {
@@ -202,15 +202,10 @@ impl RenderOnce for QuickSearchModal {
                     } else {
                         command_icon(*cmd)
                     };
-                    let fragments = if !create_mode || !has_query {
-                        keybinding_fragments(cmd.shortcut(), is_mac)
-                    } else {
-                        Vec::new()
-                    };
-                    let trailing = if fragments.is_empty() {
+                    let trailing = if cmd.shortcut().is_empty() {
                         RowTrailing::Empty
                     } else {
-                        RowTrailing::Keycaps(fragments)
+                        RowTrailing::Keycaps(cmd.shortcut(), is_mac)
                     };
                     (
                         ElementId::from(("quick-search-command", index)),
@@ -544,7 +539,7 @@ enum Leading {
 enum RowTrailing {
     Empty,
     Timestamp(String),
-    Keycaps(Vec<String>),
+    Keycaps(&'static str, bool),
 }
 
 impl RowTrailing {
@@ -559,14 +554,14 @@ impl RowTrailing {
                     .child(text)
                     .into_any_element()
             }),
-            Self::Keycaps(fragments) => (!fragments.is_empty()).then(|| {
+            Self::Keycaps(shortcut, is_mac) => Some({
                 div()
                     .flex_shrink(0.0)
                     .flex()
                     .items_center()
                     .gap(px(2.0))
                     .text_size(px(12.0))
-                    .children(fragments.into_iter().map(|fragment| {
+                    .children(shortcut.split('+').map(|fragment| {
                         div()
                             .flex()
                             .items_center()
@@ -577,7 +572,7 @@ impl RowTrailing {
                             .rounded(px(4.0))
                             .bg(keycap_bg)
                             .text_color(palette.text_secondary)
-                            .child(fragment)
+                            .child(keybinding_fragment(fragment, is_mac))
                     }))
                     .into_any_element()
             }),
@@ -595,44 +590,16 @@ fn doc_mode_icon(is_edgeless: bool, is_journal: bool) -> &'static [u8] {
     }
 }
 
-fn map_keybinding_fragment(fragment: &str, is_mac: bool) -> String {
+fn keybinding_fragment(fragment: &str, is_mac: bool) -> String {
     match fragment {
-        "$mod" | "⌘" => if is_mac { "⌘" } else { "Ctrl" }.into(),
-        "Alt" | "⌥" => if is_mac { "⌥" } else { "Alt" }.into(),
-        "Shift" | "⇧" => "⇧".into(),
-        "Enter" => "↵".into(),
+        "$mod" => if is_mac { "⌘" } else { "CTRL" }.into(),
+        "Alt" => if is_mac { "⌥" } else { "ALT" }.into(),
         "ArrowUp" => "↑".into(),
         "ArrowDown" => "↓".into(),
         "ArrowLeft" => "←".into(),
         "ArrowRight" => "→".into(),
         other => other.strip_prefix("Key").unwrap_or(other).to_uppercase(),
     }
-}
-
-fn keybinding_fragments(shortcut: &str, is_mac: bool) -> Vec<String> {
-    if shortcut.is_empty() {
-        return Vec::new();
-    }
-    if shortcut.contains('+') {
-        return shortcut
-            .split('+')
-            .filter(|part| !part.is_empty())
-            .map(|part| map_keybinding_fragment(part, is_mac))
-            .collect();
-    }
-    let mut out = Vec::new();
-    let mut rest = shortcut;
-    while let Some(first) = rest.chars().next() {
-        if matches!(first, '⌘' | '⌥' | '⇧' | '⌃') {
-            let len = first.len_utf8();
-            out.push(map_keybinding_fragment(&rest[..len], is_mac));
-            rest = &rest[len..];
-        } else {
-            out.push(map_keybinding_fragment(rest, is_mac));
-            break;
-        }
-    }
-    out
 }
 
 fn hashed_id(prefix: &'static str, key: impl Hash) -> ElementId {
@@ -1861,24 +1828,16 @@ mod tests {
     }
 
     #[test]
-    fn keybinding_fragments_split_modifiers_and_keys_for_mac_and_other_platforms() {
-        for (shortcut, is_mac, expected) in [
-            ("$mod+/", true, vec!["⌘", "/"]),
-            ("$mod+/", false, vec!["Ctrl", "/"]),
-            ("⌘/", true, vec!["⌘", "/"]),
-            ("⌘/", false, vec!["Ctrl", "/"]),
-            ("⇧↵", true, vec!["⇧", "↵"]),
-            ("Shift+Enter", false, vec!["⇧", "↵"]),
-            ("Alt+ArrowUp", true, vec!["⌥", "↑"]),
-            ("Alt+ArrowUp", false, vec!["Alt", "↑"]),
-            ("$mod+Shift+KeyC", true, vec!["⌘", "⇧", "C"]),
-            ("", true, Vec::new()),
+    fn keybinding_fragments_follow_cmdk_display_rules() {
+        for (fragment, is_mac, expected) in [
+            ("$mod", true, "⌘"),
+            ("$mod", false, "CTRL"),
+            ("Alt", true, "⌥"),
+            ("Alt", false, "ALT"),
+            ("KeyK", false, "K"),
+            ("ArrowUp", false, "↑"),
         ] {
-            assert_eq!(
-                keybinding_fragments(shortcut, is_mac),
-                expected,
-                "shortcut={shortcut:?} is_mac={is_mac}"
-            );
+            assert_eq!(keybinding_fragment(fragment, is_mac), expected);
         }
     }
 
@@ -1887,25 +1846,12 @@ mod tests {
         use affine_client::search::{BlockSearchHit, SnippetPart};
         use ui::Background;
 
-        // 1. Non-empty creation commands use NewXxxPageIcon / NewXxxEdgelessIcon and doc mode icons match.
-        assert_eq!(doc_mode_icon(false, false), DOC_ICON_SVG, "page doc icon");
-        assert_eq!(
-            doc_mode_icon(true, false),
-            EDGELESS_ICON_SVG,
-            "edgeless doc icon"
-        );
-        assert_eq!(
-            doc_mode_icon(false, true),
-            JOURNAL_ICON_SVG,
-            "journal doc icon"
-        );
-        assert_eq!(
-            doc_mode_icon(true, true),
-            JOURNAL_ICON_SVG,
-            "journal priority over edgeless"
-        );
+        let bounds_for = |window: &Window, id: &str| {
+            let b = window.frame_snapshot().elements[id].bounds;
+            Bounds::new(point(px(b.x), px(b.y)), size(px(b.width), px(b.height))).scale(1.0)
+        };
 
-        // 2. Dynamic Collapse/Expand left sidebar filtering & split keycap quads in Light & Dark.
+        // Dynamic Collapse/Expand labels and split keycaps in both themes.
         for theme in [ThemeMode::Light, ThemeMode::Dark] {
             let tokens = crate::theme_tokens_for(theme);
             let keycap_bg = Background::from(rgba_to_hsla(tokens.background_tertiary));
@@ -1932,7 +1878,7 @@ mod tests {
 
                 app.update(|cx| {
                     handle
-                        .update(cx, |shell, window, _| {
+                        .update(cx, |shell, window, cx| {
                             let state = shell.state();
                             let items = state
                                 .quick_search
@@ -1961,12 +1907,7 @@ mod tests {
                             );
 
                             let row_id = format!("desktop.qs.cmd.{cmd_idx}");
-                            let row = window.frame_snapshot().elements[row_id.as_str()].bounds;
-                            let row_bounds = Bounds::new(
-                                point(px(row.x), px(row.y)),
-                                size(px(row.width), px(row.height)),
-                            )
-                            .scale(1.0);
+                            let row_bounds = bounds_for(window, &row_id);
                             let mut keycaps: Vec<_> = window
                                 .rendered_scene()
                                 .quads
@@ -1980,6 +1921,7 @@ mod tests {
                                         q.bounds.origin.x.as_f32(),
                                         q.bounds.size.width.as_f32(),
                                         q.bounds.size.height.as_f32(),
+                                        q.bounds,
                                     )
                                 })
                                 .collect();
@@ -1989,10 +1931,18 @@ mod tests {
                                 2,
                                 "{theme:?} sidebar_open={sidebar_open}: expected 2 split keycap pills, got {keycaps:?}"
                             );
-                            for &(_, w, h) in &keycaps {
+                            for &(_, w, h, _) in &keycaps {
                                 assert!(w >= 24.0, "keycap min_w 24px, got {w}");
                                 assert!((h - 20.0).abs() < 0.01, "keycap height 20px, got {h}");
                             }
+                            let mac = cx.platform_info().is_mac();
+                            assert_eq!(keybinding_fragment("$mod", mac), if mac { "⌘" } else { "CTRL" });
+                            let scene = window.rendered_scene();
+                            let modifier_glyphs = scene.monochrome_sprites.iter().map(|s| s.bounds)
+                                .chain(scene.subpixel_sprites.iter().map(|s| s.bounds))
+                                .filter(|bounds| keycaps[0].3.contains(&bounds.center()))
+                                .count();
+                            assert_eq!(modifier_glyphs, if mac { 1 } else { 4 });
                             let gap = keycaps[1].0 - (keycaps[0].0 + keycaps[0].1);
                             assert!(
                                 (gap - 2.0).abs() < 0.5,
@@ -2028,7 +1978,7 @@ mod tests {
                 });
             }
 
-            // 3. Block hits render with doc mode metadata + updatedDate and Creation items stay in Creation group.
+            // Block and Creation rows paint their icons and Block rows show the updated time.
             let (edgeless_id, journal_id) = app.update(|cx| {
                 handle
                     .update(cx, |shell, window, cx| {
@@ -2076,16 +2026,73 @@ mod tests {
                     .expect("desktop view")
             });
             window.request_frame();
+            let atlas = window.sprite_atlas();
             app.update(|cx| {
                 handle
-                    .update(cx, |_, window, _| {
-                        let elements = &window.frame_snapshot().elements;
-                        assert!(
-                            elements.contains_key(&format!("desktop.qs.block.{edgeless_id}.blk-e"))
-                        );
-                        assert!(
-                            elements.contains_key(&format!("desktop.qs.block.{journal_id}.blk-j"))
-                        );
+                    .update(cx, |shell, window, _| {
+                        let state = shell.state();
+                        let items = state
+                            .quick_search
+                            .items_with_split(&state.store, &state.split);
+                        let scene = window.rendered_scene();
+                        let assert_icon = |row_id: &str, icon: &[u8]| {
+                            let row = bounds_for(window, row_id);
+                            let mut hasher = DefaultHasher::new();
+                            icon.hash(&mut hasher);
+                            let edge =
+                                ui::DevicePixels::from((20.0 * ui::SMOOTH_SVG_SCALE_FACTOR) as i32);
+                            let params = ui::RenderSvgParams {
+                                path: format!("__binary_svg__{}", hasher.finish()).into(),
+                                size: size(edge, edge),
+                            };
+                            let tile = atlas
+                                .get_or_insert_with(params.into(), &mut || Ok(None))
+                                .expect("SVG atlas lookup")
+                                .expect("expected icon rendered");
+                            assert!(
+                                scene
+                                    .monochrome_sprites
+                                    .iter()
+                                    .any(|sprite| sprite.tile == tile
+                                        && row.contains(&sprite.bounds.center())),
+                                "{row_id}: wrong icon"
+                            );
+                            row
+                        };
+
+                        for (command, icon) in [
+                            (QuickCommandId::NewPage, ui_tokens::icons::NEW_XXX_PAGE.svg),
+                            (
+                                QuickCommandId::NewEdgeless,
+                                ui_tokens::icons::NEW_XXX_EDGELESS.svg,
+                            ),
+                        ] {
+                            let index = items
+                                .iter()
+                                .position(|item| *item == QuickSearchItem::Command(command))
+                                .expect("Creation command");
+                            assert_icon(&format!("desktop.qs.cmd.{index}"), icon.as_bytes());
+                        }
+
+                        for (doc, block, icon) in [
+                            (&edgeless_id, "blk-e", EDGELESS_ICON_SVG),
+                            (&journal_id, "blk-j", JOURNAL_ICON_SVG),
+                        ] {
+                            let row_id = format!("desktop.qs.block.{doc}.{block}");
+                            let row = assert_icon(&row_id, icon);
+                            let timestamp_glyphs = scene
+                                .monochrome_sprites
+                                .iter()
+                                .map(|s| s.bounds)
+                                .chain(scene.subpixel_sprites.iter().map(|s| s.bounds))
+                                .filter(|bounds| {
+                                    row.contains(&bounds.center())
+                                        && bounds.center().x > row.center().x
+                                })
+                                .count();
+                            // Twelve digits and three separators in yyyy/MM/dd HH:mm.
+                            assert_eq!(timestamp_glyphs, 15, "{row_id}: timestamp");
+                        }
                     })
                     .expect("desktop view");
             });

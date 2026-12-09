@@ -56,7 +56,7 @@ impl QuickCommandId {
     pub fn label_for_sidebar(self, locale: Locale, sidebar_open: bool) -> &'static str {
         match self {
             Self::ToggleSidebar => {
-                let desktop = crate::i18n::shell_menu(locale_tag(locale)).desktop;
+                let desktop = crate::i18n::shell_menu_for(locale).desktop;
                 if sidebar_open {
                     desktop.collapse_sidebar
                 } else {
@@ -166,7 +166,8 @@ impl QuickSearchItem {
         }
     }
 
-    pub(crate) fn localized_group_for_query(
+    /// Return the heading for this item in the current search mode.
+    pub fn localized_group_for_query(
         &self,
         t: &'static WorkbenchStrings,
         locale: Locale,
@@ -178,40 +179,12 @@ impl QuickSearchItem {
             Self::Collection { .. } => t.qs_group_collections,
             Self::Tag { .. } => t.qs_group_tags,
             Self::Command(QuickCommandId::NewPage | QuickCommandId::NewEdgeless) if has_query => {
-                crate::i18n::shell_menu(locale_tag(locale))
+                crate::i18n::shell_menu_for(locale)
                     .desktop
                     .qs_creation_group
             }
             Self::Command(_) => t.qs_group_actions,
         }
-    }
-}
-
-const fn locale_tag(locale: Locale) -> &'static str {
-    match locale {
-        Locale::En => "en",
-        Locale::ZhHans => "zh-Hans",
-        Locale::ZhHant => "zh-Hant",
-        Locale::Ja => "ja",
-        Locale::Ko => "ko",
-        Locale::De => "de",
-        Locale::Fr => "fr",
-        Locale::Es => "es",
-        Locale::PtBr => "pt-BR",
-        Locale::Ru => "ru",
-        Locale::Pl => "pl",
-        Locale::Uk => "uk",
-        Locale::It => "it",
-        Locale::Ca => "ca",
-        Locale::Da => "da",
-        Locale::NbNo => "nb-NO",
-        Locale::SvSe => "sv-SE",
-        Locale::Ar => "ar",
-        Locale::Fa => "fa",
-        Locale::Tr => "tr",
-        Locale::Hi => "hi",
-        Locale::Kk => "kk",
-        Locale::Ur => "ur",
     }
 }
 
@@ -367,6 +340,10 @@ impl QuickSearchState {
         self.scroll_y = 0.0;
     }
 
+    fn has_query(&self) -> bool {
+        !self.tag_filter_mode && !self.query.trim().is_empty()
+    }
+
     pub fn set_sidebar_open(&self, open: bool) {
         self.sidebar_open.set(open);
     }
@@ -482,17 +459,35 @@ impl DesktopShellView {
             .get(workspace)
             .cloned()
             .unwrap_or_else(playground::default_block_link_origin);
-        let url = playground::BlockLink::document_url(
-            &origin,
-            workspace,
-            doc_id,
-            None,
-            &[block_id],
-            &[] as &[&str],
-            false,
-        );
-        playground::BlockLink::parse(&url)
-            .is_some_and(|target| self.open_document_block_link(target, cx))
+        if block_id.is_empty() {
+            return false;
+        }
+        let block_ids = vec![block_id.to_owned()];
+        let edgeless = self
+            .state
+            .store
+            .get_doc(doc_id)
+            .is_some_and(|entry| entry.meta.default_mode == DocMode::Edgeless);
+        let target = if edgeless {
+            playground::ParsedBlockLink::Edgeless {
+                origin,
+                workspace_id: workspace.clone(),
+                doc_id: doc_id.to_owned(),
+                block_ids,
+                element_ids: Vec::new(),
+            }
+        } else {
+            playground::ParsedBlockLink::Page {
+                link: playground::BlockLink {
+                    origin,
+                    workspace_id: workspace.clone(),
+                    doc_id: doc_id.to_owned(),
+                    block_id: block_id.to_owned(),
+                },
+                block_ids,
+            }
+        };
+        self.open_document_block_link(target, cx)
     }
 
     pub(crate) fn query_search_blocks(&self, cx: &mut Context<Self>) {

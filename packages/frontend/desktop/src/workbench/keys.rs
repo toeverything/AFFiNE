@@ -12,10 +12,20 @@ impl DesktopShellView {
         cx: &mut Context<Self>,
     ) {
         let key = event.keystroke.key.as_str();
-        if self.cloud.dialog.is_some()
-            || (key == "escape" && crate::cloud::handle_collab_escape(self, window, cx))
-        {
+        if self.cloud.dialog.is_some() {
             return;
+        }
+        if key == "escape" {
+            let inbox = &mut self.cloud.notifications;
+            if inbox.visible && std::mem::take(&mut inbox.menu_open) {
+                window.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if crate::cloud::handle_collab_escape(self, window, cx) {
+                return;
+            }
         }
         if self.header_overlay.is_some() {
             self.capture_header_overlay_key(event, window, cx);

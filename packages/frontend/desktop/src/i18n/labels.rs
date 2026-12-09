@@ -157,6 +157,6 @@ pub fn quick_command_label(locale: Locale, cmd: QuickCommandId) -> &'static str 
         QuickCommandId::ColorMode(ThemePreference::Light) => l.cmd_color_light,
         QuickCommandId::FilterDocsByTag => l.cmd_filter_tag,
         QuickCommandId::OpenTodayJournal => l.cmd_today_journal,
-        QuickCommandId::ToggleSidebar => t.cmd_toggle_sidebar,
+        QuickCommandId::ToggleSidebar => super::shell_menu_for(locale).desktop.collapse_sidebar,
     }
 }
