@@ -353,6 +353,7 @@ impl WorkspaceMembersPort for Cloud {
                 is_admin: false,
                 seat_limit: None,
                 member_count,
+                is_team: false,
                 is_selfhosted: true,
             })
         })

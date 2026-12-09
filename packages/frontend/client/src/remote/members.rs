@@ -49,6 +49,7 @@ pub struct WorkspaceCapabilities {
     pub is_admin: bool,
     pub seat_limit: Option<u32>,
     pub member_count: u32,
+    pub is_team: bool,
     pub is_selfhosted: bool,
 }
 
@@ -512,6 +513,7 @@ mod tests {
             is_admin,
             seat_limit: None,
             member_count: 4,
+            is_team: false,
             is_selfhosted: true,
         }
     }

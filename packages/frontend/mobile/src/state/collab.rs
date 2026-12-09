@@ -703,6 +703,7 @@ mod tests {
             is_admin: admin,
             seat_limit,
             member_count: 4,
+            is_team: false,
             is_selfhosted: true,
         }
     }

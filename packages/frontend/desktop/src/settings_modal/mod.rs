@@ -35,6 +35,7 @@ mod shortcuts_page;
 mod storage_page;
 mod template_picker;
 mod text_input;
+mod workspace_labels;
 mod workspace_pages;
 mod workspace_profile;
 mod workspace_sharing;

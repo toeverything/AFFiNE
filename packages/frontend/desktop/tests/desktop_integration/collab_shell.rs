@@ -644,6 +644,7 @@ impl Default for MockMembersInner {
                 is_admin: true,
                 seat_limit: None,
                 member_count: 25,
+                is_team: false,
                 is_selfhosted: true,
             },
             members: (0..25)

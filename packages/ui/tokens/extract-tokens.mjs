@@ -210,6 +210,9 @@ const CORE_ICONS = [
   ['EXPORT_TO_MARKDOWN', 'ExportToMarkdownIcon'],
   ['EXPORT_TO_PNG', 'ExportToPngIcon'],
   ['IMPORT', 'ImportIcon'],
+  ['NOTION', 'NotionIcon'],
+  ['ZIP', 'ZipIcon'],
+  ['HELP', 'HelpIcon'],
   ['PRINTER', 'PrinterIcon'],
   // Sign-in and sharing
   ['LOGO_1', 'Logo1Icon'],

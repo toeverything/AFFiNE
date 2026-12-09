@@ -933,6 +933,8 @@ mod cases {
                 win.update(cx, |view, window, _| {
                     let frame = window.frame_snapshot();
                     let title = &frame.elements[DOCUMENT_TITLE];
+                    let card = &frame.elements["edgeless.note.note-page.header"];
+                    assert_eq!(title.bounds.y, card.bounds.y + 50.0);
                     assert_eq!(title.text.as_deref(), Some("Architecture Design Spec"));
                     assert!(
                         !frame

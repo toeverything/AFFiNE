@@ -85,6 +85,7 @@ fn members_sheet(view: &mut MobileShellView, _: &mut Context<MobileShellView>) -
             is_admin: false,
             seat_limit: Some(10),
             member_count: 5,
+            is_team: true,
             is_selfhosted: false,
         }),
         members: vec![

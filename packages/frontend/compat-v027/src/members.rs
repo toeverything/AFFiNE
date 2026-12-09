@@ -16,7 +16,7 @@ use crate::{
     probe_api::decode_server_deployment,
 };
 
-const CAPABILITIES: &str = "query workspaceCapabilities($id: String!) { serverConfig { type } workspace(id: $id) { role memberCount permissions { Workspace_Users_Read Workspace_Users_Manage Workspace_Administrators_Manage Workspace_TransferOwner } quota { memberLimit } } }";
+const CAPABILITIES: &str = "query workspaceCapabilities($id: String!) { serverConfig { type } workspace(id: $id) { role team memberCount permissions { Workspace_Users_Read Workspace_Users_Manage Workspace_Administrators_Manage Workspace_TransferOwner } quota { memberLimit } } }";
 /// The Rust server returns at most 500 members. One more member than the page tells if more exist.
 const MAX_MEMBER_PAGE: u32 = 499;
 const MEMBERS: &str = "query workspaceMembers($id: String!, $skip: Int, $take: Int, $query: String) { workspace(id: $id) { memberCount members(skip: $skip, take: $take, query: $query) { id name email avatarUrl role status createdAt hasPassword } } }";
@@ -309,6 +309,8 @@ impl<T: RawHttpTransport> WorkspaceMembersPort for CompatV027Adapter<T> {
             #[serde(rename_all = "camelCase")]
             struct Ws {
                 role: WireRole,
+                #[serde(default)]
+                team: bool,
                 member_count: i64,
                 permissions: Permissions,
                 quota: Quota,
@@ -348,6 +350,7 @@ impl<T: RawHttpTransport> WorkspaceMembersPort for CompatV027Adapter<T> {
                 is_admin: role == WorkspaceRole::Admin,
                 seat_limit: ws.quota.member_limit.map(count).transpose()?,
                 member_count: count(ws.member_count)?,
+                is_team: ws.team,
                 is_selfhosted: decode_server_deployment(&data.server_config.kind)?
                     == ServerDeployment::Selfhosted,
             })

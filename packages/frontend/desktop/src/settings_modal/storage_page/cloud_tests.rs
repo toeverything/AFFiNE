@@ -205,6 +205,7 @@ fn cloud_storage_session(blob_ports: bool) -> (Session, Rc<RefCell<ServerBlobs>>
             is_admin: false,
             seat_limit: None,
             member_count: 1,
+            is_team: false,
             is_selfhosted: false,
         });
         let blob_management = blob_ports.then(|| {

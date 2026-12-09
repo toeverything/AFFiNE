@@ -728,6 +728,7 @@ mod tests {
                             is_admin: true,
                             seat_limit: None,
                             member_count: 1,
+                            is_team: false,
                             is_selfhosted: false,
                         });
                     view.state.sidebar.workspace_menu_open = true;

@@ -737,6 +737,7 @@ fn capabilities(owner: bool, seat_limit: Option<u32>, member_count: u32) -> Work
         is_admin: !owner,
         seat_limit,
         member_count,
+        is_team: false,
         is_selfhosted: true,
     }
 }

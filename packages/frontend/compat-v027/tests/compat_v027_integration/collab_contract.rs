@@ -145,6 +145,33 @@ fn share(public: bool, mode: PublicDocViewMode) -> DocShareState {
 }
 
 #[tokio::test]
+async fn workspace_capabilities_read_team_for_collaborator() {
+    let mut adapter = adapter([data(json!({
+        "serverConfig": { "type": "Affine" },
+        "workspace": {
+            "role": "Collaborator", "team": true, "memberCount": 3,
+            "permissions": {
+                "Workspace_Users_Read": true,
+                "Workspace_Users_Manage": false,
+                "Workspace_Administrators_Manage": false,
+                "Workspace_TransferOwner": false
+            },
+            "quota": { "memberLimit": 10 }
+        }
+    }))]);
+    let capabilities = adapter
+        .workspace_capabilities(&scope(), "ws")
+        .await
+        .unwrap();
+    assert!(capabilities.is_team);
+    assert!(!capabilities.is_owner && !capabilities.is_admin);
+    let tape = adapter.into_transport();
+    let request = graphql_body(&tape.requests[0]);
+    let query = request["query"].as_str().unwrap();
+    assert!(query.split_whitespace().any(|field| field == "team"));
+}
+
+#[tokio::test]
 async fn capabilities_and_member_pages_read_both_server_dialects() {
     let scope = scope();
     let permissions = json!({
@@ -195,6 +222,7 @@ async fn capabilities_and_member_pages_read_both_server_dialects() {
 
     let selfhosted = adapter.workspace_capabilities(&scope, "ws").await.unwrap();
     assert!(selfhosted.is_selfhosted && selfhosted.is_admin && !selfhosted.is_owner);
+    assert!(!selfhosted.is_team);
     assert!(selfhosted.users_read && selfhosted.users_manage);
     assert!(!selfhosted.administrators_manage && !selfhosted.transfer_owner);
     assert_eq!(

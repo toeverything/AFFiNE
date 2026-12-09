@@ -127,6 +127,7 @@ impl WorkspaceMembersPort for Ports {
             is_admin: false,
             seat_limit: None,
             member_count: self.0.len() as u32,
+            is_team: false,
             is_selfhosted: true,
         })))
     }

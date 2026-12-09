@@ -68,6 +68,9 @@ pub(super) struct MockState {
     pub(super) left_workspaces: Vec<String>,
     pub(super) fail_leave: bool,
     pub(super) is_owner: bool,
+    pub(super) is_admin: bool,
+    pub(super) is_team: bool,
+    pub(super) is_selfhosted: bool,
     pub(super) pending_pushes: Arc<AtomicUsize>,
     pub(super) reset_inventory_calls: Arc<AtomicUsize>,
     pub(super) settings: super::settings_cloud_ui_tests::SettingsMock,
@@ -102,6 +105,9 @@ impl Default for MockState {
             left_workspaces: Vec::new(),
             fail_leave: false,
             is_owner: false,
+            is_admin: true,
+            is_team: false,
+            is_selfhosted: false,
             pending_pushes: Arc::new(AtomicUsize::new(0)),
             reset_inventory_calls: Arc::new(AtomicUsize::new(0)),
             settings: Default::default(),
@@ -468,9 +474,15 @@ impl WorkspaceMembersPort for MockMembers {
         _: &'a AccountScope,
         _: &'a str,
     ) -> RemoteFuture<'a, WorkspaceCapabilities> {
-        let (is_owner, fail) = {
+        let (is_owner, is_admin, is_team, is_selfhosted, fail) = {
             let state = self.0.borrow();
-            (state.is_owner, state.settings.fail_capabilities)
+            (
+                state.is_owner,
+                state.is_admin,
+                state.is_team,
+                state.is_selfhosted,
+                state.settings.fail_capabilities,
+            )
         };
         Box::pin(async move {
             if fail {
@@ -482,10 +494,11 @@ impl WorkspaceMembersPort for MockMembers {
                 administrators_manage: true,
                 transfer_owner: is_owner,
                 is_owner,
-                is_admin: true,
+                is_admin,
                 seat_limit: Some(10),
                 member_count: 2,
-                is_selfhosted: false,
+                is_team,
+                is_selfhosted,
             })
         })
     }

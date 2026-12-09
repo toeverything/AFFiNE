@@ -119,12 +119,15 @@ impl SettingsModal {
         let palette = self.palette;
         let t = strings_for(&state.display_language);
         let c = t.cloud;
-        let ls = crate::i18n::local_share(crate::i18n::Locale::parse(&state.display_language));
+        let locale = crate::i18n::Locale::parse(&state.display_language);
+        let ls = crate::i18n::local_share(locale);
         let template_settings = state.store.template_settings();
-        let profile_row = self.workspace_profile(t, stops, window, app);
         let cloud_owner = (ws_meta.kind == crate::WorkspaceKind::Cloud)
-            .then(|| super::workspace_profile::workspace_owner(self.shell.read(app)));
+            .then(|| super::workspace_profile::workspace_owner(shell_read));
+        let labels = super::workspace_labels::render(shell_read, palette);
+        let profile_row = self.workspace_profile(t, stops, window, app);
         let mut info_rows = vec![profile_row];
+        info_rows.extend(labels);
         if ws_meta.kind == crate::WorkspaceKind::Local
             && !readonly
             && storage != super::WorkspaceStorage::Server

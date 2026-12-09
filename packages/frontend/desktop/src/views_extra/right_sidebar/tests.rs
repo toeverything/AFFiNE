@@ -2099,15 +2099,14 @@ mod collaboration_popovers {
             desktop.frame();
             desktop.update(|_, window, _| {
                 let frame = window.frame_snapshot();
-                let markdown = frame.elements["desktop.header.import.markdown"].bounds;
-                let html = frame.elements["desktop.header.import.html"].bounds;
-                let snapshot = frame.elements["desktop.header.import.snapshot"].bounds;
-                assert_eq!(markdown.x, html.x);
-                assert_eq!(html.x, snapshot.x);
-                assert_eq!(markdown.width, html.width);
-                assert_eq!(html.width, snapshot.width);
-                assert_eq!(html.y - markdown.bottom(), 12.0);
-                assert_eq!(snapshot.y - html.bottom(), 12.0);
+                let rows = ["markdown", "markdown_zip", "html", "notion", "snapshot"]
+                    .map(|id| frame.elements[&format!("desktop.header.import.{id}")].bounds);
+                for pair in rows.windows(2) {
+                    let [upper, lower] = [pair[0], pair[1]];
+                    assert_eq!(lower.x, upper.x);
+                    assert_eq!(lower.width, upper.width);
+                    assert_eq!(lower.y - upper.bottom(), 12.0);
+                }
             });
             save("import");
 
