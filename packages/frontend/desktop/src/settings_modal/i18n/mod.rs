@@ -447,28 +447,31 @@ mod tests {
     #[test]
     fn translated_languages_have_localized_delete_confirm_storage_and_row_copy() {
         for lang in super::super::language::supported_languages() {
-            let t = strings_for(lang.code);
-            if !has_translation(lang.code) {
+            let t = strings_for(lang.code());
+            if !has_translation(lang.code()) {
                 assert_eq!(
-                    t.settings, EN.settings,
+                    t.settings,
+                    EN.settings,
                     "settings fallback for {} must resolve to EN",
-                    lang.code
+                    lang.code()
                 );
                 assert_eq!(t.close, EN.close);
                 continue;
             }
-            if !lang.code.eq_ignore_ascii_case("en") {
-                assert_ne!(t.close, EN.close, "missing close label for {}", lang.code);
+            if !lang.code().eq_ignore_ascii_case("en") {
+                assert_ne!(t.close, EN.close, "missing close label for {}", lang.code());
                 assert_ne!(
-                    t.cancel, EN.cancel,
+                    t.cancel,
+                    EN.cancel,
                     "missing cancel label for {}",
-                    lang.code
+                    lang.code()
                 );
-                assert_ne!(t.settings, EN.settings, "missing title for {}", lang.code);
+                assert_ne!(t.settings, EN.settings, "missing title for {}", lang.code());
                 assert_ne!(
-                    t.delete_workspace_confirm_suffix, EN.delete_workspace_confirm_suffix,
+                    t.delete_workspace_confirm_suffix,
+                    EN.delete_workspace_confirm_suffix,
                     "missing delete confirm copy for {}",
-                    lang.code
+                    lang.code()
                 );
                 for (copy, en, what) in [
                     (t.storage.unused_blobs, EN.storage.unused_blobs, "storage"),
@@ -480,7 +483,7 @@ mod tests {
                     (t.rows.auto_title, EN.rows.auto_title, "editor rows"),
                     (t.rows.devices, EN.rows.devices, "account devices"),
                 ] {
-                    assert_ne!(copy, en, "missing {what} copy for {}", lang.code);
+                    assert_ne!(copy, en, "missing {what} copy for {}", lang.code());
                 }
             }
         }

@@ -26,7 +26,6 @@ pub mod draft_store;
 pub mod enable_cloud;
 pub mod history;
 pub mod host;
-pub mod i18n;
 mod ids;
 pub mod links;
 pub mod nav;
@@ -82,7 +81,6 @@ pub use history::{
     HistoryRevertError, PreparedHistoryRevert, prepare_revert,
 };
 pub use host::{BuildChannel, HostBridge, HostKind, MemoryHostBridge, PlatformKind, WsHandle};
-pub use i18n::{I18nCatalog, LanguageMeta, SUPPORTED_LANGUAGES, resolve_fallback_chain};
 pub use ids::random_uuid_v4;
 pub use links::{BacklinkCompleteness, BacklinkItem, BacklinksResult, CloudBacklinkHit, LinkGraph};
 pub use nav::{

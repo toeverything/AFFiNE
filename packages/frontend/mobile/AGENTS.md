@@ -17,7 +17,7 @@
 ## Domain boundaries and invariants
 
 - Keep `#![forbid(unsafe_code)]` at the crate root.
-- Depend only on workspace crates allowed by `packages/frontend/scripts/check-invariants.sh` (`ui-tokens`, `ui`, `ui-kit`, `affine-store`, `affine-legacy-import`, `affine-client`, and `blocksuite/crates/*`). Never depend on `packages/frontend/hosts/*` or `packages/frontend/desktop`.
+- Depend only on workspace crates allowed by `packages/frontend/scripts/check-invariants.sh` (`ui-tokens`, `ui-i18n`, `ui`, `ui-kit`, `affine-store`, `affine-legacy-import`, `affine-client`, `affine-i18n`, and `blocksuite/crates/*`). Never depend on `packages/frontend/hosts/*` or `packages/frontend/desktop`.
 - Use logical inline geometry (`ui_kit::LogicalEdges`, `ui_kit::LogicalStyled`, `ui_kit::SafeArea`, `inline_start`, `inline_end`) instead of physical left/right layout helpers so `ar`/`fa`/`ur` locales mirror cleanly.
 - Drive all transitions from closed-form scheduler time (`ui::Motion`, `ui_kit::Sheet`, `ui_kit::evaluate_micro_icon`). Never call system wall clocks (`Instant::now`, `SystemTime::now`, `Zoned::now`, `Timestamp::now`).
 - Keep `Settings` aligned with the 10-section mobile contract and never expose `enable_editor_rtl` in Experimental settings.

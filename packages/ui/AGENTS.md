@@ -1,6 +1,6 @@
 # Working in `packages/ui/` (for agents)
 
-`packages/ui/` holds the zero-dependency token crate (`packages/ui/tokens`), the domain-neutral GPU UI library (`packages/ui/ui`), the cross-platform component kit (`packages/ui/kit`), and the headless screenshot runner (`packages/ui/harness`).
+`packages/ui/` holds the zero-dependency token crate (`packages/ui/tokens`), the zero-dependency locale crate (`packages/ui/i18n`), the domain-neutral GPU UI library (`packages/ui/ui`), the cross-platform component kit (`packages/ui/kit`), and the headless screenshot runner (`packages/ui/harness`).
 This directory belongs to the client Cargo workspace rooted at `packages/frontend/Cargo.toml`.
 
 ## Active Invariants (enforced now)
@@ -9,6 +9,7 @@ This directory belongs to the client Cargo workspace rooted at `packages/fronten
 - `packages/ui/tokens` (`ui-tokens`): Zero-dependency crate (`#![forbid(unsafe_code)]`) exposing generated `tokens` (`tokens.rs`), `icons` (`icons.rs`), and the five tracked repository font slices via `bundled_font_bytes()`, while keeping `extract-tokens.mjs --check` and standalone `rustc --edition 2024 --test` gates intact.
 - `packages/ui/ui`: Single fused internal GPU UI library (vendored once without upstream sync hooks, zero internal `proc-macro = true` crates, zero external UI-kit dependencies). It knows **nothing** about BlockSuite or AFFiNE (`packages/frontend/scripts/check-invariants.sh` rejects `blocksuite` and `affine` inside `packages/ui/ui`) and embeds zero fonts (fonts are registered by the application via `cx.text_system().add_fonts(...)`).
 - `packages/ui/kit` (`ui-kit`): Domain-neutral cross-platform component library (`#![forbid(unsafe_code)]`) depending only on `ui` and `ui-tokens`. Provides `LogicalEdges`, `LogicalStyled`, `SafeArea`, `VirtualList`, `SwipeDialog` (`Sheet`), and `colorful_avatar` (`colorful_avatar_variant`, `colorful_avatar_image`, `render_colorful_avatar`). `packages/frontend/scripts/check-invariants.sh` rejects BlockSuite/AFFiNE terms and physical left/right layout helpers inside `packages/ui/kit/src`.
+- `packages/ui/i18n` (`ui-i18n`): Zero-dependency, domain-neutral locale crate (`#![forbid(unsafe_code)]`): `Locale` with its metadata, tag parsing, and fallback chains, CLDR plural categories, `{name}` text templates, and the compact text pools of generated catalogs, plus the catalog generator `scripts/generate-i18n.mjs`. `packages/frontend/scripts/check-invariants.sh` rejects BlockSuite/AFFiNE terms in it. See `packages/ui/i18n/AGENTS.md`.
 - `packages/ui/harness` (`ui-harness`): Domain-neutral screenshot script runner and CPU image comparison (`#![forbid(unsafe_code)]`) depending only on `ui` and `ui-tokens`, used only by the `harness` builds of `bs-harness`, `desktop-harness`, and `mobile-harness`. See `packages/ui/harness/AGENTS.md`.
 
 ### Platform matrix

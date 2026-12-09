@@ -189,6 +189,7 @@ jobs:
               - 'packages/ui/**'
               - 'packages/frontend/**'
               - 'packages/common/store/**'
+              - 'packages/common/i18n/**'
               - 'tools/frame-audit/**'
               - 'Cargo.toml'
               - 'Cargo.lock'

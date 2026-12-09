@@ -666,10 +666,10 @@ impl DesktopShellView {
 }
 
 fn property_language(locale: crate::i18n::Locale) -> &'static str {
-    affine_client::i18n::SUPPORTED_LANGUAGES
-        .iter()
-        .find(|language| crate::i18n::Locale::parse(language.code) == locale)
-        .map_or("en", |language| language.code)
+    ui_i18n::Locale::ALL
+        .into_iter()
+        .find(|language| crate::i18n::Locale::parse(language.code()) == locale)
+        .map_or("en", ui_i18n::Locale::code)
 }
 
 impl DesktopShellView {

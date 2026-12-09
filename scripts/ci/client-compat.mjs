@@ -33,11 +33,13 @@ const clientWireFields = [
 ];
 
 const guardedRoots = [
+  'packages/common/i18n/src',
   'packages/common/store/src',
   'packages/frontend/client',
   'packages/frontend/desktop/src',
   'packages/frontend/hosts/desktop/src',
   'packages/frontend/mobile/src',
+  'packages/ui/i18n/src',
   'blocksuite/crates',
 ];
 
@@ -45,11 +47,12 @@ const guardedRoots = [
 // through the host `entry` features, so these words never occur in the client workspace trees.
 const forbiddenAiTerms = [
   /copilot/i,
-  /(?<![a-z])llms?(?![a-z])|(?<![A-Z])LLM|AILLM|Llms?(?![a-z])/,
+  /(?<![A-Za-z])llms?(?![a-z])|(?<![A-Z])LLM|AILLM|Llms?(?![a-z])/,
   /(?<![A-Za-z0-9])ai[-_]?chat(?![a-z])|(?<![A-Z])AI[-_]?CHAT(?![A-Z])|(?<![A-Z])AIChat|AiChat|(?<![a-z])aiChat/,
   /(?<![A-Za-z0-9])affine[-_]ai(?![A-Za-z0-9])/,
 ];
 const zeroAiRoots = [
+  'packages/common/i18n',
   'packages/common/store',
   'packages/frontend/block-search',
   'packages/frontend/client',
@@ -64,6 +67,12 @@ const zeroAiRoots = [
 // Text that a file may keep, each with the reason. The gate removes it before it checks
 // the line, so every other occurrence in the file still fails.
 const zeroAiExemptions = [
+  {
+    path: 'packages/ui/i18n/scripts/generate-i18n.mjs',
+    pattern: /^const AI_TEXT_RE = .*$/g,
+    reason:
+      'the catalog generator rejects locale texts that name an assistant, so its pattern names the terms',
+  },
   {
     path: 'packages/ui/tokens/tokens.rs',
     pattern: /"--affine-ai-[a-z-]+"/g,
@@ -88,6 +97,9 @@ const zeroAiExtensions = [
   '.plist',
   '.sh',
 ];
+// Text catalogs are JSON. Only the locale files of a catalog are read, so the JSON fixtures
+// of other tools (for example `blocksuite/crates/oracle/*.json`) stay out of this gate.
+export const zeroAiLocaleFile = /(?:^|[\\/])locales[\\/][^\\/]+\.json$/;
 
 function* sourceFiles(root, extensions) {
   for (const entry of readdirSync(root, { withFileTypes: true })) {
@@ -163,6 +175,9 @@ export function checkZeroAiBoundary(root) {
   const paths = [
     ...zeroAiRoots.flatMap(dir => [
       ...sourceFiles(join(root, dir), zeroAiExtensions),
+      ...[...sourceFiles(join(root, dir), ['.json'])].filter(path =>
+        zeroAiLocaleFile.test(path)
+      ),
     ]),
     ...zeroAiFiles.map(file => join(root, file)),
   ];
@@ -229,6 +244,8 @@ export function checkClientWireBoundary(root, backlog) {
 }
 
 const corePackages = [
+  'ui-i18n',
+  'affine-i18n',
   'affine-store',
   'affine-client',
   'affine-desktop',

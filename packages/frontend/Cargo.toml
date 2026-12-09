@@ -2,10 +2,12 @@
 resolver = "3"
 members = [
     "../ui/tokens",
+    "../ui/i18n",
     "../ui/ui",
     "../ui/kit",
     "../ui/harness",
     "../common/store",
+    "../common/i18n",
     "legacy-import",
     "block-search",
     "client",
@@ -25,9 +27,11 @@ members = [
 ]
 default-members = [
     "../ui/tokens",
+    "../ui/i18n",
     "../ui/ui",
     "../ui/kit",
     "../common/store",
+    "../common/i18n",
     "legacy-import",
     "block-search",
     "client",
@@ -256,6 +260,8 @@ opt-level = 0
 opt-level = 0
 [profile.dev.package.affine-desktop-host]
 opt-level = 0
+[profile.dev.package.affine-i18n]
+opt-level = 0
 [profile.dev.package.affine-ios-host]
 opt-level = 0
 [profile.dev.package.affine-legacy-import]
@@ -283,6 +289,8 @@ opt-level = 0
 [profile.dev.package.ui]
 opt-level = 0
 [profile.dev.package.ui-harness]
+opt-level = 0
+[profile.dev.package.ui-i18n]
 opt-level = 0
 [profile.dev.package.ui-kit]
 opt-level = 0

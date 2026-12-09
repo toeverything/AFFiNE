@@ -1597,7 +1597,7 @@ mod tests {
             let last_lang = language::supported_languages()
                 .last()
                 .expect("last language")
-                .code;
+                .code();
             app.click(&format!(
                 "desktop.settings.appearance.language.menu.{last_lang}"
             ));

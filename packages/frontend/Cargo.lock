@@ -99,6 +99,7 @@ name = "affine-desktop"
 version = "0.1.0"
 dependencies = [
  "affine-client",
+ "affine-i18n",
  "affine-store",
  "anyhow",
  "blocksuite-editor",
@@ -114,6 +115,7 @@ dependencies = [
  "tokio",
  "ui",
  "ui-harness",
+ "ui-i18n",
  "ui-kit",
  "ui-tokens",
  "unicode-normalization",
@@ -145,6 +147,13 @@ dependencies = [
  "ui-tokens",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "affine-i18n"
+version = "0.1.0"
+dependencies = [
+ "ui-i18n",
 ]
 
 [[package]]
@@ -189,6 +198,7 @@ name = "affine-mobile"
 version = "0.1.0"
 dependencies = [
  "affine-client",
+ "affine-i18n",
  "affine-store",
  "anyhow",
  "blocksuite-playground-doc",
@@ -199,6 +209,7 @@ dependencies = [
  "tokio",
  "ui",
  "ui-harness",
+ "ui-i18n",
  "ui-kit",
  "ui-tokens",
  "unicode-segmentation",
@@ -710,6 +721,7 @@ dependencies = [
  "serde_json",
  "ttf-parser",
  "ui",
+ "ui-i18n",
  "ui-tokens",
  "unicode-bidi",
  "unicode-linebreak",
@@ -4432,6 +4444,7 @@ dependencies = [
  "tokio-tungstenite",
  "ui",
  "ui-harness",
+ "ui-i18n",
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -6861,6 +6874,10 @@ dependencies = [
  "ui",
  "ui-tokens",
 ]
+
+[[package]]
+name = "ui-i18n"
+version = "0.1.0"
 
 [[package]]
 name = "ui-kit"

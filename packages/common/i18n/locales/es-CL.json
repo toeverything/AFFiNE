@@ -1,0 +1,19 @@
+{
+  "collab.discussion.delete": "Borrar",
+  "collab.local_share.copied_toast": "Link copiado!",
+  "doc.page_header.copied_link_toast": "Link copiado!",
+  "doc.page_header.prop_date": "Fecha",
+  "mobile.discussion.delete": "Borrar",
+  "mobile.shell.confirm_trash_action": "Borrar",
+  "mobile.shell.official_cloud_name": "AFFiNE en la Nube",
+  "mobile.shell.property_date": "Fecha",
+  "settings.backup.delete": "Borrar",
+  "settings.cloud.delete_button": "Borrar",
+  "settings.general.delete": "Borrar",
+  "settings.storage.delete": "Borrar",
+  "settings.workspace.property_kinds.date": "Fecha",
+  "shell.workbench.all_docs": "Todas las páginas",
+  "shell.workbench.all_docs_header": "Todas las páginas",
+  "shell.workbench.create": "Crear",
+  "shell.workbench.delete": "Borrar"
+}

@@ -1,10 +1,10 @@
 //! Interactive language selector for `Settings -> Appearance`.
 
-use affine_client::i18n::{LanguageMeta, SUPPORTED_LANGUAGES, find_language};
 use ui::{
     Anchor, App, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px, svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::icons;
 
 use super::{
@@ -59,22 +59,24 @@ pub(super) fn close_if_open(menu: &Entity<LanguageMenuState>, app: &mut App) -> 
     }
 }
 
-static SUPPORTED_SETTINGS_LANGUAGES: std::sync::LazyLock<Vec<&'static LanguageMeta>> =
+static SUPPORTED_SETTINGS_LANGUAGES: std::sync::LazyLock<Vec<Locale>> =
     std::sync::LazyLock::new(|| {
-        SUPPORTED_LANGUAGES
-            .iter()
-            .filter(|lang| crate::i18n::Locale::parse_exact(lang.code).is_some())
+        Locale::ALL
+            .into_iter()
+            .filter(|lang| crate::i18n::Locale::parse_exact(lang.code()).is_some())
             .collect()
     });
 
-pub(super) fn supported_languages() -> &'static [&'static LanguageMeta] {
+pub(super) fn supported_languages() -> &'static [Locale] {
     &SUPPORTED_SETTINGS_LANGUAGES
 }
 
+/// Row of the language that `code` selects. A stored `zh-Hant` selects `zh-TW`.
 fn language_index(code: &str) -> usize {
+    let locale = Locale::parse(code);
     supported_languages()
         .iter()
-        .position(|lang| lang.code.eq_ignore_ascii_case(code))
+        .position(|&lang| lang == locale)
         .unwrap_or(0)
 }
 
@@ -109,10 +111,11 @@ pub(super) fn selector(
     let menu_state = menu_state(window, app);
     let menu_scroll = ScrollRegion::use_state(SCROLL_STATE_RUNTIME_ID, window, app);
     let snapshot_state = menu_state.read(app).clone();
-    let current = find_language(&shell.read(app).state().display_language);
-    let current_code: &'static str = current.map_or("en", |lang| lang.code);
+    let current = Locale::parse_exact(&shell.read(app).state().display_language)
+        .filter(|lang| supported_languages().contains(lang));
+    let current_code: &'static str = current.map_or("en", Locale::code);
     let stop = focus_stop(TRIGGER_RUNTIME_ID, stops, window, app);
-    let current_label = current.map_or("English", |lang| lang.original_name);
+    let current_label = current.map_or("English", Locale::original_name);
     let focused = stop.handle.is_focused(window);
     let keyboard = window.last_input_was_keyboard();
 
@@ -194,7 +197,7 @@ pub(super) fn selector(
                     key_stop.reveal(window);
                     let idx = key_state.read(app).highlight;
                     if let Some(lang) = key_languages.get(idx) {
-                        select_language(&key_shell, &key_state, lang.code, &key_scroll, app);
+                        select_language(&key_shell, &key_state, lang.code(), &key_scroll, app);
                     }
                 }
                 (false, "enter" | "space" | "down") => {
@@ -250,12 +253,12 @@ pub(super) fn selector(
             .gap(px(ROW_GAP))
             .p(px(LIST_PADDING));
         for (idx, lang) in languages.iter().enumerate() {
-            let selected = lang.code.eq_ignore_ascii_case(&current_code);
+            let selected = lang.code().eq_ignore_ascii_case(current_code);
             let highlighted = idx == snapshot_state.highlight;
             let pick_state = menu_state.clone();
             let pick_shell = shell.downgrade();
             let pick_scroll = menu_scroll.clone();
-            let code = lang.code;
+            let code = lang.code();
             list = list.child(
                 div()
                     .id(("settings-lang-opt", idx))
@@ -283,7 +286,7 @@ pub(super) fn selector(
                     .on_click(move |_, _, app| {
                         select_language(&pick_shell, &pick_state, code, &pick_scroll, app);
                     })
-                    .child(div().min_w_0().truncate().child(lang.original_name))
+                    .child(div().min_w_0().truncate().child(lang.original_name()))
                     .children(selected.then(|| {
                         svg()
                             .data(icons::DONE.svg.as_bytes())
@@ -441,8 +444,8 @@ mod tests {
     fn language_menu_keyboard_navigation_reveals_rows_and_selects_language() {
         let app = Workbench::new("en", ThemeMode::Light);
         let languages = supported_languages();
-        let first = languages.first().unwrap().code;
-        let last = languages.last().unwrap().code;
+        let first = languages.first().unwrap().code();
+        let last = languages.last().unwrap().code();
 
         app.click(TRIGGER);
         app.assert_visible(first);
@@ -452,7 +455,7 @@ mod tests {
         }
         for language in languages.iter().skip(1).chain(languages.first()) {
             app.key("down");
-            app.assert_visible(language.code);
+            app.assert_visible(language.code());
         }
         app.key("up");
         app.assert_visible(last);
@@ -474,8 +477,8 @@ mod tests {
     #[test]
     fn language_menu_first_frame_reveals_saved_language() {
         let languages = supported_languages();
-        let last = languages.last().unwrap().code;
-        let penultimate = languages[languages.len() - 2].code;
+        let last = languages.last().unwrap().code();
+        let penultimate = languages[languages.len() - 2].code();
         for (opener, code) in [
             (None, last),
             (Some("enter"), penultimate),
@@ -494,15 +497,15 @@ mod tests {
     }
 
     #[test]
-    fn all_23_workbench_locales_are_selectable_and_switch_copy() {
+    fn all_workbench_locales_are_selectable_and_switch_copy() {
         let codes = [
-            "en", "zh-Hans", "zh-Hant", "ja", "ko", "de", "fr", "es", "pt-BR", "ru", "pl", "uk",
-            "it", "ca", "da", "nb-NO", "sv-SE", "ar", "fa", "tr", "hi", "kk", "ur",
+            "en", "zh-Hans", "zh-HK", "zh-TW", "ja", "ko", "de", "fr", "es", "pt-BR", "ru", "pl",
+            "uk", "it", "ca", "da", "nb-NO", "sv-SE", "ar", "fa", "tr", "hi", "kk", "ur",
         ];
         let supported = supported_languages();
         for code in codes {
             assert!(
-                supported.iter().any(|lang| lang.code == code),
+                supported.iter().any(|lang| lang.code() == code),
                 "missing locale {code} from Display Language dropdown"
             );
         }

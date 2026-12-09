@@ -7,6 +7,7 @@ import {
   checkWireSources,
   checkZeroAiSources,
   checkZeroAiWorkspaceCoverage,
+  zeroAiLocaleFile,
 } from './client-compat.mjs';
 
 void test('the source gate rejects protocol syntax and untracked or duplicate markers', () => {
@@ -136,6 +137,8 @@ void test('the zero assistant gate rejects assistant terms and allows lookalike 
     ['SQLITE_OPEN_FULLMUTEX', 0],
     ['nativeShellMountWorkspaces', 0],
     ['"Aggiungi ai preferiti"', 0],
+    ['"Allmänt"', 0],
+    ['"Allmän information"', 0],
     ['const MAIL_CHAT: u8 = 0;', 0],
     ['"affine-air"', 0],
     ['("--affine-ai-empty-shadow", &[', 1],
@@ -158,6 +161,18 @@ void test('the zero assistant gate honors explicit file exemptions without hidin
       errors,
       source
     );
+  }
+});
+
+void test('the zero assistant gate reads the locale files of text catalogs only', () => {
+  for (const [path, read] of [
+    ['packages/common/i18n/locales/en.json', true],
+    ['packages/common/i18n/locales/zh-HK.json', true],
+    ['packages\\common\\i18n\\locales\\ja.json', true],
+    ['blocksuite/crates/oracle/style-oracle.json', false],
+    ['packages/common/i18n/locales/nested/en.json.bak', false],
+  ]) {
+    assert.equal(zeroAiLocaleFile.test(path), read, path);
   }
 });
 
@@ -290,6 +305,8 @@ void test('the source gate rejects comment and notification DTOs and operation s
 
 void test('the graph gate follows transitive normal edges for each platform', () => {
   const members = [
+    'ui-i18n',
+    'affine-i18n',
     'affine-store',
     'affine-client',
     'affine-desktop',

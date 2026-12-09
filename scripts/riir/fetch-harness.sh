@@ -75,7 +75,7 @@ esac
 TARGET_SHA=""
 if [ -n "$REPO_DIR" ]; then
   TARGET_SHA=$(git -C "$REPO_DIR" rev-parse --verify "${SHA}^{commit}" 2>/dev/null) || die "invalid rev: $SHA"
-  EFFECTIVE_UI_SHA=$(git -C "$REPO_DIR" log -n 1 --format=%H "$TARGET_SHA" -- blocksuite packages/ui packages/frontend packages/common/store tools/frame-audit Cargo.toml Cargo.lock 2>/dev/null || true)
+  EFFECTIVE_UI_SHA=$(git -C "$REPO_DIR" log -n 1 --format=%H "$TARGET_SHA" -- blocksuite packages/ui packages/frontend packages/common/store packages/common/i18n tools/frame-audit Cargo.toml Cargo.lock 2>/dev/null || true)
   [ -n "$EFFECTIVE_UI_SHA" ] || EFFECTIVE_UI_SHA="$TARGET_SHA"
 else
   [ "$SHA" != "HEAD" ] || die "--repo-dir required when --sha is HEAD"

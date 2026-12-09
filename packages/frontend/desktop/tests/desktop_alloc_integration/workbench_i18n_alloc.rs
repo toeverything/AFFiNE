@@ -133,7 +133,9 @@ fn preferences_json_reloads_saved_display_language() {
 
     for (raw, expected) in [
         (r#"{"language":"zh-Hans"}"#, "zh-Hans"),
-        (r#"{"language":"zh-Hant"}"#, "zh-Hant"),
+        (r#"{"language":"zh-Hant"}"#, "zh-TW"),
+        (r#"{"language":"zh-HK"}"#, "zh-HK"),
+        (r#"{"language":"hu"}"#, "hu"),
         (r#"{"language":"ru"}"#, "ru"),
         (r#"{"language":"pt-BR"}"#, "pt-BR"),
         (r#"{"language":"unknown-tag"}"#, "en"),

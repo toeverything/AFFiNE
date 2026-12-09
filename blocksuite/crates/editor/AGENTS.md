@@ -4,7 +4,7 @@
 
 ## Invariants
 
-- Depend only on `blocksuite-playground-doc`, `blocksuite-preview`, `ui-kit`, `ui`, `ui-tokens`, and general utility crates.
+- Depend only on `blocksuite-playground-doc`, `blocksuite-preview`, `ui-kit`, `ui`, `ui-tokens`, `ui-i18n`, and general utility crates. Never depend on `affine-i18n`: the texts of the AFFiNE shells are not editor texts.
 - Never depend on `affine-store` and never leak `db$*`, `userdata$*`, legacy subdoc GUIDs, or network ACK concepts into this crate.
 - Use `WorkspaceDocDirectory` as the narrow host port for linked-document queries, page title updates, and linked-document creation.
 - Load design tokens, icons, and bundled font bytes exclusively from `ui-tokens`. Never add cross-tree `include_bytes!` paths.

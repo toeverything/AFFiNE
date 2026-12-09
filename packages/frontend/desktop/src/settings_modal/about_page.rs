@@ -397,12 +397,12 @@ mod tests {
     #[test]
     fn about_strings_cover_all_supported_languages() {
         for lang in crate::settings_modal::language::supported_languages() {
-            if !crate::settings_modal::i18n::has_translation(lang.code)
-                || lang.code.eq_ignore_ascii_case("en")
+            if !crate::settings_modal::i18n::has_translation(lang.code())
+                || lang.code().eq_ignore_ascii_case("en")
             {
                 continue;
             }
-            let s = about_strings(lang.code);
+            let s = about_strings(lang.code());
             let pairs = [
                 ("contact_title", s.contact_title, ABOUT_EN.contact_title),
                 (
@@ -425,11 +425,11 @@ mod tests {
                 ("legal_tos", s.legal_tos, ABOUT_EN.legal_tos),
             ];
             for (field, actual, en) in pairs {
-                if lang.code.eq_ignore_ascii_case("de") && field == "community_title" {
-                    assert!(!actual.is_empty(), "{field} in {}", lang.code);
+                if lang.code().eq_ignore_ascii_case("de") && field == "community_title" {
+                    assert!(!actual.is_empty(), "{field} in {}", lang.code());
                     continue;
                 }
-                assert_ne!(actual, en, "missing {field} for {}", lang.code);
+                assert_ne!(actual, en, "missing {field} for {}", lang.code());
             }
         }
     }

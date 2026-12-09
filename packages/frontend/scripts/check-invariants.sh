@@ -130,6 +130,7 @@ CLIENT_TREES=(
   "$REPO_ROOT/packages/ui"
   "$REPO_ROOT/blocksuite/crates"
   "$REPO_ROOT/packages/common/store"
+  "$REPO_ROOT/packages/common/i18n"
 )
 
 for tree in "${CLIENT_TREES[@]}"; do
@@ -198,24 +199,31 @@ import os
 from pathlib import Path
 
 UI_ALL = {"packages/ui/tokens", "packages/ui/ui", "packages/ui/kit"}
+# Locale data, plural rules, and the text pools of generated catalogs: a sink with no edges.
+UI_I18N = "packages/ui/i18n"
+# The texts of the AFFiNE shells. BlockSuite crates must not read them.
+PRODUCT_I18N = "packages/common/i18n"
 BS_LOWER = {"blocksuite/crates/doc", "blocksuite/crates/preview", "blocksuite/crates/editor"}
 # The headless screenshot runner: only harness builds of the app shells use it.
 UI_HARNESS = "packages/ui/harness"
 
 ALLOWED_DEPS = {
     "packages/ui/tokens": set(),
+    UI_I18N: set(),
     "packages/ui/ui": {"packages/ui/tokens"},
     "packages/ui/kit": {"packages/ui/tokens", "packages/ui/ui"},
     UI_HARNESS: {"packages/ui/tokens", "packages/ui/ui"},
     "blocksuite/crates/doc": set(),
     "blocksuite/crates/preview": {"packages/ui/tokens", "packages/ui/ui", "blocksuite/crates/doc"},
-    "blocksuite/crates/editor": UI_ALL | {"blocksuite/crates/doc", "blocksuite/crates/preview"},
-    "blocksuite/crates/playground": UI_ALL | BS_LOWER | {UI_HARNESS},
-    "blocksuite/crates/oracle": UI_ALL | BS_LOWER,
+    "blocksuite/crates/editor": UI_ALL | {UI_I18N, "blocksuite/crates/doc", "blocksuite/crates/preview"},
+    "blocksuite/crates/playground": UI_ALL | BS_LOWER | {UI_HARNESS, UI_I18N},
+    "blocksuite/crates/oracle": UI_ALL | BS_LOWER | {UI_I18N},
     "packages/common/store": {"blocksuite/crates/doc"},
+    PRODUCT_I18N: {UI_I18N},
     "packages/frontend/legacy-import": {"blocksuite/crates/doc", "packages/common/store"},
     "packages/frontend/block-search": {"blocksuite/crates/doc"},
     "packages/frontend/client": UI_ALL | BS_LOWER | {
+        UI_I18N,
         "packages/common/store",
         "packages/frontend/block-search",
         "packages/frontend/legacy-import",
@@ -226,6 +234,8 @@ ALLOWED_DEPS = {
     },
     "packages/frontend/mobile": UI_ALL | BS_LOWER | {
         UI_HARNESS,
+        UI_I18N,
+        PRODUCT_I18N,
         "blocksuite/crates/playground",
         "packages/common/store",
         "packages/frontend/legacy-import",
@@ -233,6 +243,8 @@ ALLOWED_DEPS = {
     },
     "packages/frontend/desktop": UI_ALL | BS_LOWER | {
         UI_HARNESS,
+        UI_I18N,
+        PRODUCT_I18N,
         "blocksuite/crates/playground",
         "packages/common/store",
         "packages/frontend/legacy-import",
@@ -250,6 +262,8 @@ ALLOWED_DEPS[MOBILE_CLOUD] = {"packages/common/store"}
 ALLOWED_DEPS[SEARCH_WORKER] = {"packages/frontend/block-search", "blocksuite/crates/doc"}
 
 HOST_ALLOWED = UI_ALL | BS_LOWER | {
+    UI_I18N,
+    PRODUCT_I18N,
     "blocksuite/crates/playground",
     "packages/common/store",
     "packages/frontend/legacy-import",
@@ -303,6 +317,13 @@ POSITIVE_FIXTURES = [
     ("packages/frontend/hosts/ios", "packages/frontend/mobile"),
     ("packages/frontend/hosts/android", "packages/frontend/compat-v027"),
     ("packages/frontend/compat-v027", "packages/frontend/client"),
+    ("blocksuite/crates/editor", UI_I18N),
+    ("blocksuite/crates/playground", UI_I18N),
+    (PRODUCT_I18N, UI_I18N),
+    ("packages/frontend/desktop", PRODUCT_I18N),
+    ("packages/frontend/mobile", PRODUCT_I18N),
+    ("packages/frontend/hosts/ios", PRODUCT_I18N),
+    (WEB_DESKTOP, UI_I18N),
 ]
 NEGATIVE_FIXTURES = [
     (SEARCH_WORKER, "packages/ui/ui"),
@@ -348,6 +369,18 @@ NEGATIVE_FIXTURES = [
     ("packages/frontend/client", "packages/frontend/compat-v027"),
     ("packages/frontend/desktop", "packages/frontend/compat-v027"),
     ("packages/frontend/hosts/web", "packages/frontend/compat-v027"),
+    ("blocksuite/crates/editor", PRODUCT_I18N),
+    ("blocksuite/crates/playground", PRODUCT_I18N),
+    (UI_I18N, "packages/ui/tokens"),
+    (UI_I18N, PRODUCT_I18N),
+    (PRODUCT_I18N, "blocksuite/crates/doc"),
+    (PRODUCT_I18N, "packages/frontend/client"),
+    (PRODUCT_I18N, "packages/ui/ui"),
+    ("packages/ui/kit", UI_I18N),
+    ("packages/ui/ui", UI_I18N),
+    ("packages/frontend/client", PRODUCT_I18N),
+    (SEARCH_WORKER, UI_I18N),
+    (MOBILE_CLOUD, PRODUCT_I18N),
 ]
 
 for s_rel, d_rel in POSITIVE_FIXTURES:
@@ -435,6 +468,7 @@ done <<< "$MEMBER_LINES"
 UI_DIR="$REPO_ROOT/packages/ui/ui"
 UI_KIT_DIR="$REPO_ROOT/packages/ui/kit"
 UI_TOKENS_DIR="$REPO_ROOT/packages/ui/tokens"
+UI_I18N_DIR="$REPO_ROOT/packages/ui/i18n"
 DOC_DIR="$REPO_ROOT/blocksuite/crates/doc"
 EDITOR_DIR="$REPO_ROOT/blocksuite/crates/editor"
 PLAYGROUND_DIR="$REPO_ROOT/blocksuite/crates/playground"
@@ -461,6 +495,11 @@ fi
 echo "==> Checking packages/ui/ui domain isolation (no blocksuite/affine words)"
 if grep -rniE '\b(blocksuite|affine)\b' "$UI_DIR/src" "$UI_DIR/Cargo.toml" 2>/dev/null; then
   fail "packages/ui/ui must not reference BlockSuite or AFFiNE domain terms"
+fi
+
+echo "==> Checking packages/ui/i18n domain isolation (no blocksuite/affine words)"
+if grep -rniE '\b(blocksuite|affine)\b' "$UI_I18N_DIR/src" "$UI_I18N_DIR/scripts" "$UI_I18N_DIR/Cargo.toml" 2>/dev/null; then
+  fail "packages/ui/i18n must not reference BlockSuite or AFFiNE domain terms"
 fi
 
 echo "==> Checking packages/ui/kit domain isolation and logical-geometry guard"
@@ -875,7 +914,7 @@ done
   || fail "affine-desktop-host must have pinyin for block search"
 # The Web Desktop search worker is the only Wasm build with the index. It has no UI, no shell,
 # and no C toolchain package. CI keeps its optimized gzip-9 size at or below 720 KiB.
-reject_in_tree "ui|ui-kit|playground|affine-desktop|affine-client|affine-store|wgpu|$C_TOOLCHAIN_PACKAGES" \
+reject_in_tree "ui|ui-kit|ui-i18n|affine-i18n|playground|affine-desktop|affine-client|affine-store|wgpu|$C_TOOLCHAIN_PACKAGES" \
   "${WASM_TREE[@]}" -p affine-web-search-worker
 [[ -n "$(tree_matches 'memory-indexer' "${WASM_TREE[@]}" -p affine-web-search-worker)" ]] \
   || fail "affine-web-search-worker must have memory-indexer for block search"
@@ -917,6 +956,13 @@ fi
 
 echo "==> Checking snapshot prefix liveness"
 node "$SCRIPT_DIR/check-snapshot-prefixes.mjs" --source-only
+
+echo "==> Checking text catalogs against their locale files"
+node --test "$REPO_ROOT/packages/ui/i18n/scripts/generate-i18n.test.mjs"
+node "$REPO_ROOT/packages/ui/i18n/scripts/generate-i18n.mjs" --check \
+  --dir "$REPO_ROOT/packages/common/i18n/locales" \
+  --out "$REPO_ROOT/packages/common/i18n/catalog.rs" \
+  --namespace common,shell,doc,settings,cloud,collab,desktop,mobile
 
 echo "==> Checking desktop hardcoded English UI literals ratchet"
 node --test "$SCRIPT_DIR/check-i18n-literals.test.mjs"

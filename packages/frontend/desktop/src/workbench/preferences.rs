@@ -1,11 +1,12 @@
 //! Desktop appearance, sidebar, and creation preferences.
 
-use affine_client::{HostKind, WorkspaceSession, i18n::find_language};
+use affine_client::{HostKind, WorkspaceSession};
 use affine_store::{
     directory::DocMode,
     workspace_db::{PendingDocUpdate, WorkspaceDb},
 };
 use blocksuite_playground_doc::try_random_client_id;
+use ui_i18n::Locale;
 
 use super::DesktopShellView;
 use crate::{
@@ -151,14 +152,14 @@ pub(crate) fn load_language_from(path: Option<&std::path::Path>) -> String {
         let prefs = prefs_file::read(path);
         prefs.get(prefs_file::LANGUAGE)?.as_str().map(str::to_owned)
     });
-    code.and_then(|code| find_language(&code).map(|meta| meta.code.to_owned()))
-        .unwrap_or_else(|| "en".to_owned())
+    code.and_then(|code| Locale::parse_exact(&code))
+        .map_or("en", Locale::code)
+        .to_owned()
 }
 
 pub(crate) fn save_language_to(path: Option<&std::path::Path>, code: &str) -> String {
-    let canonical = find_language(code)
-        .map(|meta| meta.code)
-        .unwrap_or("en")
+    let canonical = Locale::parse_exact(code)
+        .map_or("en", Locale::code)
         .to_owned();
     #[cfg(target_arch = "wasm32")]
     {
