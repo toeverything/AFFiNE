@@ -414,6 +414,7 @@ impl DesktopDocStore {
         };
         let snap = entry.snapshot.clone();
         populate_note_and_surface_ids(&mut entry, &snap);
+        let _ = super::mutations::sync_entry_links(&mut entry);
         self.docs.insert(id.clone(), entry);
         self.index_doc_links(&id);
         self.touch_meta();
@@ -529,6 +530,7 @@ impl DesktopDocStore {
         if let Ok(snapshot) = target_entry.session.read_page_snapshot() {
             target_entry.snapshot = snapshot;
         }
+        let _ = super::mutations::sync_entry_links(&mut target_entry);
         target_entry.revision += 1;
         target_entry.meta.updated_at_ms = now_ms;
         let current_title_empty = target_entry.meta.title.trim().is_empty()
@@ -538,6 +540,7 @@ impl DesktopDocStore {
                 .trim()
                 .eq_ignore_ascii_case("Untitled");
         self.docs.insert(target_id.to_owned(), target_entry);
+        self.index_doc_links(target_id);
 
         if !diff_bytes.is_empty() {
             let _ = self.with_session(now_ms, |ws_session| {
@@ -747,5 +750,130 @@ mod tests {
             texts,
             vec!["Authoritative session text", "", "Stale projection text"]
         );
+    }
+
+    #[test]
+    fn template_creation_and_apply_sync_outgoing_refs_and_backlinks() {
+        use y_octo::{TextAttributes, TextDeltaOp, TextInsert};
+
+        let mut store = DesktopDocStore::seed_showcase("2026-12-09");
+        let target_mention = store.create_doc("Mention Target", DocMode::Page, None, 100);
+        let target_embed = store.create_doc("Embed Target", DocMode::Page, None, 101);
+        let tpl_id = store.create_doc("Linked Template", DocMode::Page, None, 102);
+
+        {
+            let tpl_entry = store.docs.get_mut(&tpl_id).expect("tpl");
+            let note_id = tpl_entry.note_id.clone();
+            tpl_entry
+                .session
+                .add_block(
+                    "tpl-p-mention",
+                    BlockSpec::Paragraph {
+                        paragraph_type: ParagraphType::Text,
+                        text: String::new(),
+                    },
+                    Some(&note_id),
+                    None,
+                    103,
+                )
+                .expect("mention paragraph");
+            let reference = Any::Object(Box::new(
+                [
+                    ("type".into(), Any::String("LinkedPage".into())),
+                    ("pageId".into(), Any::String(target_mention.clone())),
+                ]
+                .into_iter()
+                .collect(),
+            ));
+            tpl_entry
+                .session
+                .apply_text_delta(
+                    "tpl-p-mention",
+                    "prop:text",
+                    &[TextDeltaOp::Insert {
+                        insert: TextInsert::Text(" ".into()),
+                        format: Some(TextAttributes::from([("reference".into(), reference)])),
+                    }],
+                    104,
+                )
+                .expect("mention delta");
+            tpl_entry
+                .session
+                .add_block(
+                    "tpl-embed-synced",
+                    BlockSpec::EmbedSyncedDoc {
+                        page_id: target_embed.clone(),
+                        caption: String::new(),
+                    },
+                    Some(&note_id),
+                    None,
+                    105,
+                )
+                .expect("embed synced doc");
+            tpl_entry.snapshot = tpl_entry.session.read_page_snapshot().expect("tpl snap");
+            tpl_entry.revision = tpl_entry.session.revision();
+            let _ = crate::doc_store::mutations::sync_entry_links(tpl_entry);
+        }
+        store.index_doc_links(&tpl_id);
+
+        let expected_refs = vec![target_mention.clone(), target_embed.clone()];
+        let assert_doc_synced = |store: &DesktopDocStore, doc_id: &str| {
+            let entry = store.get_doc(doc_id).expect("doc");
+            assert_eq!(entry.meta.outgoing_refs, expected_refs);
+            assert!(
+                store
+                    .backlinks_for(&target_mention)
+                    .iter()
+                    .any(|m| m.id == doc_id),
+                "{doc_id} missing from mention backlinks"
+            );
+            assert!(
+                store
+                    .backlinks_for(&target_embed)
+                    .iter()
+                    .any(|m| m.id == doc_id),
+                "{doc_id} missing from embed backlinks"
+            );
+        };
+
+        // 1. apply_template_to_empty_doc onto a titled empty doc (does not call rename_doc).
+        let titled_target = store.create_doc("Existing Title", DocMode::Page, None, 200);
+        assert!(store.apply_template_to_empty_doc(&tpl_id, &titled_target, 201));
+        assert_eq!(
+            store.get_doc(&titled_target).expect("titled").meta.title,
+            "Existing Title"
+        );
+        assert_doc_synced(&store, &titled_target);
+
+        // 2. apply_template_to_empty_doc onto an untitled empty doc (calls rename_doc).
+        let untitled_target = store.create_doc("", DocMode::Page, None, 210);
+        assert!(store.apply_template_to_empty_doc(&tpl_id, &untitled_target, 211));
+        assert_eq!(
+            store
+                .get_doc(&untitled_target)
+                .expect("untitled")
+                .meta
+                .title,
+            "Linked Template"
+        );
+        assert_doc_synced(&store, &untitled_target);
+
+        // 3. create_doc_from_template.
+        let from_tpl = store
+            .create_doc_from_template(&tpl_id, 220)
+            .expect("create_doc_from_template");
+        assert_doc_synced(&store, &from_tpl);
+
+        // 4. Default page template via create_doc (mutations::create_doc_with_intent).
+        assert!(store.set_doc_is_template(&tpl_id, true));
+        assert!(
+            store.set_template_settings(crate::doc_store::TemplateDocSettings {
+                enable_page_template: true,
+                page_template_id: Some(tpl_id.clone()),
+                journal_template_id: None,
+            })
+        );
+        let default_tpl_doc = store.create_doc("From Default Tpl", DocMode::Page, None, 230);
+        assert_doc_synced(&store, &default_tpl_doc);
     }
 }

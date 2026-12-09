@@ -335,6 +335,7 @@ fn inspector_properties_virtualizes_1002_backlinks_and_updates_across_mutations(
             let refs = &mut state.store.docs.get_mut(&id).unwrap().meta.outgoing_refs;
             refs.push("doc-arch".into());
             refs.push("doc-arch".into());
+            state.store.index_doc_links(&id);
         }
         state.store.touch_meta();
         assert_eq!(state.store.backlinks_for("doc-arch").len(), 1002);

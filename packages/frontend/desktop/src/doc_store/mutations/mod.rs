@@ -1,23 +1,21 @@
-//! Document creation, rename, trash, outline, and link index methods for
+//! Document creation, rename, trash, and workspace mutation methods for
 //! [`DesktopDocStore`].
 //!
 //! When the active workspace has a connected session, each command writes to that session
 //! first and the store projects the session result.
 
-use std::rc::Rc;
+mod links_outline;
 
-use affine_client::{ClientError, EditorDocMode, LinkGraph};
+use affine_client::{ClientError, EditorDocMode};
 use affine_store::{
     directory::{CreateDocId, CreateDocRequest, DocId, DocMode},
     workspace_db::{PendingDocUpdate, derive_page_id_for_op},
 };
 use blocksuite_playground_doc::{
-    refs::{DocRefEdge, OutboundRefKind, extract_outbound_doc_refs},
     schema::{BlockSpec, ParagraphType},
     session::PageDocSession,
     try_random_client_id,
 };
-use y_octo::{Any, TextAttributes, TextDeltaOp, TextInsert};
 
 use super::template::clone_template_body;
 pub(super) use super::template::{read_root_workspace_name, write_root_workspace_name};
@@ -25,42 +23,9 @@ use super::{
     DesktopDocMeta, DesktopDocStore, DocHydrationState, LiveDocEntry, OutlineHeading,
     WorkspaceKind, build_basic_doc_session, populate_note_and_surface_ids,
 };
+pub(super) use links_outline::sync_entry_links;
 
 const NEW_DOC_SUMMARY: &str = "New document ready for collaborative Page and Edgeless editing.";
-
-pub(super) fn sync_entry_links(entry: &mut LiveDocEntry) -> (bool, Vec<DocRefEdge>) {
-    let edges = extract_outbound_doc_refs(&entry.snapshot);
-    let mut next_refs = Vec::with_capacity(edges.len());
-    for edge in &edges {
-        if !next_refs
-            .iter()
-            .any(|existing| existing == &edge.target_doc_id)
-        {
-            next_refs.push(edge.target_doc_id.clone());
-        }
-    }
-    let changed = entry.meta.outgoing_refs != next_refs;
-    entry.meta.outgoing_refs = next_refs;
-    (changed, edges)
-}
-
-fn doc_edges(entry: &LiveDocEntry) -> Vec<DocRefEdge> {
-    let extracted = extract_outbound_doc_refs(&entry.snapshot);
-    if !extracted.is_empty() {
-        return extracted;
-    }
-    entry
-        .meta
-        .outgoing_refs
-        .iter()
-        .map(|target| DocRefEdge {
-            source_doc_id: entry.meta.id.clone(),
-            target_doc_id: target.clone(),
-            source_block_id: entry.note_id.clone(),
-            kind: OutboundRefKind::InlineMention,
-        })
-        .collect()
-}
 
 /// Give a store replica a fresh client ID when merged history reuses its current one.
 pub(crate) fn adopt_client_if_required(page: &mut PageDocSession) {
@@ -240,6 +205,7 @@ impl DesktopDocStore {
         };
         let snap = entry.snapshot.clone();
         populate_note_and_surface_ids(&mut entry, &snap);
+        let _ = sync_entry_links(&mut entry);
         self.docs.insert(id.clone(), entry);
         if let Some(ref tpl_id) = template_id {
             self.apply_copied_template_properties(tpl_id, &id, now_ms);
@@ -359,62 +325,6 @@ impl DesktopDocStore {
         true
     }
 
-    /// Add a `LinkedPage` reference to `child` in a new paragraph at the end of the note of
-    /// `parent`, like `0.27.5` `DocsService.addLinkedDoc`. Returns whether `parent` changed.
-    pub(crate) fn link_child_doc(&mut self, parent: &str, child: &str, now_ms: i64) -> bool {
-        if parent == child
-            || self.is_readonly_sqlite()
-            || !self.get_doc(child).is_some_and(|entry| !entry.meta.trashed)
-            || !self.ensure_doc_hydrated(parent).unwrap_or(false)
-        {
-            return false;
-        }
-        let Some(entry) = self.get_doc(parent).filter(|entry| !entry.meta.trashed) else {
-            return false;
-        };
-        let note = entry.note_id.clone();
-        let (Ok(client_id), Ok(state)) = (try_random_client_id(), entry.session.encode_update_v1())
-        else {
-            return false;
-        };
-        if note.is_empty() || entry.meta.outgoing_refs.iter().any(|id| id == child) {
-            return false;
-        }
-        let Ok(mut page) = PageDocSession::new(parent, client_id) else {
-            return false;
-        };
-        if page.apply_remote_update_v1(&state).is_err() {
-            return false;
-        }
-        let now = now_ms.max(0) as u64;
-        let block = format!("p-{client_id:x}");
-        let reference = Any::Object(Box::new(
-            [
-                ("type".into(), Any::String("LinkedPage".into())),
-                ("pageId".into(), Any::String(child.to_owned())),
-            ]
-            .into_iter()
-            .collect(),
-        ));
-        let commit = page.structural_edit(now, |page| {
-            let spec = BlockSpec::Paragraph {
-                paragraph_type: ParagraphType::Text,
-                text: String::new(),
-            };
-            page.add_block(&block, spec, Some(&note), None, now)?;
-            let insert = TextDeltaOp::Insert {
-                insert: TextInsert::Text(" ".into()),
-                format: Some(TextAttributes::from([("reference".into(), reference)])),
-            };
-            page.apply_text_delta(&block, "prop:text", &[insert], now)?;
-            Ok(())
-        });
-        match commit {
-            Ok(Some(commit)) => self.apply_remote_doc_update(parent, &commit.update),
-            _ => false,
-        }
-    }
-
     /// Soft-delete a document into Trash.
     pub fn trash_doc(&mut self, doc_id: &str, now_ms: i64) -> bool {
         self.set_trashed(doc_id, true, now_ms)
@@ -503,164 +413,6 @@ impl DesktopDocStore {
         true
     }
 
-    /// Extract H1-H6 outline headings from a live document snapshot.
-    pub fn outline_headings(&self, doc_id: &str) -> Vec<OutlineHeading> {
-        let Some(root) = self.docs.get(doc_id).and_then(|e| e.snapshot.root.as_ref()) else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        for node in root.walk() {
-            if let Some((block_id, level, text)) = heading_from_node(node) {
-                out.push(OutlineHeading {
-                    block_id: block_id.to_owned(),
-                    level,
-                    text: text.to_owned(),
-                });
-            }
-        }
-        out
-    }
-
-    /// Refresh a cached heading projection when `(workspace, doc_id, revision)` changes,
-    /// keeping the shared slice intact when an edit left all headings identical.
-    pub(crate) fn sync_outline_headings(
-        &self,
-        doc_id: &str,
-        cached_workspace: &mut String,
-        cached_doc: &mut String,
-        cached_rev: &mut Option<u64>,
-        headings: &mut Rc<[OutlineHeading]>,
-    ) -> bool {
-        let workspace = &self.active_workspace().id;
-        let Some(entry) = self.docs.get(doc_id) else {
-            let changed = !headings.is_empty();
-            cached_workspace.clear();
-            cached_doc.clear();
-            *cached_rev = None;
-            if changed {
-                *headings = Rc::from([]);
-            }
-            return changed;
-        };
-        if cached_workspace == workspace
-            && cached_doc == doc_id
-            && *cached_rev == Some(entry.revision)
-        {
-            return false;
-        }
-        if cached_workspace != workspace {
-            *cached_workspace = workspace.clone();
-        }
-        if cached_doc != doc_id {
-            *cached_doc = doc_id.to_owned();
-        }
-        *cached_rev = Some(entry.revision);
-
-        let Some(root) = &entry.snapshot.root else {
-            if headings.is_empty() {
-                return false;
-            }
-            *headings = Rc::from([]);
-            return true;
-        };
-
-        let mut matched = 0usize;
-        let mut rebuilt: Option<Vec<OutlineHeading>> = None;
-        for node in root.walk() {
-            let Some((block_id, level, text)) = heading_from_node(node) else {
-                continue;
-            };
-            if let Some(out) = &mut rebuilt {
-                out.push(OutlineHeading {
-                    block_id: block_id.to_owned(),
-                    level,
-                    text: text.to_owned(),
-                });
-                continue;
-            }
-            if let Some(existing) = headings.get(matched)
-                && existing.block_id == block_id
-                && existing.level == level
-                && existing.text == text
-            {
-                matched += 1;
-                continue;
-            }
-            let mut out = headings[..matched].to_vec();
-            out.push(OutlineHeading {
-                block_id: block_id.to_owned(),
-                level,
-                text: text.to_owned(),
-            });
-            rebuilt = Some(out);
-        }
-
-        if let Some(out) = rebuilt {
-            *headings = out.into();
-            return true;
-        }
-        if matched != headings.len() {
-            *headings = Rc::from(&headings[..matched]);
-            return true;
-        }
-        false
-    }
-
-    /// Return backlinks pointing to `doc_id`.
-    pub fn backlinks_for(&self, doc_id: &str) -> Vec<&DesktopDocMeta> {
-        self.docs
-            .values()
-            .filter(|e| !e.meta.trashed && e.meta.outgoing_refs.iter().any(|r| r == doc_id))
-            .map(|e| &e.meta)
-            .collect()
-    }
-
-    pub(super) fn update_link_graph(
-        &mut self,
-        doc_id: &str,
-        edges: Vec<DocRefEdge>,
-        trashed: bool,
-        rev: u64,
-        count_update: bool,
-    ) {
-        if trashed {
-            self.link_graph.mark_trashed(doc_id);
-        } else {
-            self.link_graph.replace_edges(doc_id, edges, rev);
-        }
-        if count_update {
-            self.derived.count_link_update();
-        }
-    }
-
-    /// Replace the outbound link edges of one document.
-    pub(crate) fn index_doc_links(&mut self, doc_id: &str) {
-        match self.docs.get(doc_id) {
-            Some(entry) if entry.meta.trashed => self.link_graph.mark_trashed(doc_id),
-            Some(entry) => self
-                .link_graph
-                .replace_edges(doc_id, doc_edges(entry), entry.revision),
-            None => self.link_graph.remove_doc(doc_id),
-        }
-        self.derived.count_link_update();
-    }
-
-    /// Index every document link and resolve the folder forest after a bulk load.
-    pub(crate) fn reindex_all(&mut self) {
-        self.load_navigation();
-        self.sync_active_workspace_name_from_root();
-        self.link_graph = LinkGraph::default();
-        for entry in self.docs.values() {
-            if entry.meta.trashed {
-                continue;
-            }
-            self.link_graph
-                .replace_edges(&entry.meta.id, doc_edges(entry), entry.revision);
-            self.derived.count_link_update();
-        }
-        self.folders_changed();
-    }
-
     pub(crate) fn sync_active_workspace_name_from_root(&mut self) {
         if let Some(name) = read_root_workspace_name(self.directory.db().root()) {
             let trimmed = name.trim();
@@ -733,207 +485,13 @@ impl DesktopDocStore {
         self.touch_meta();
         true
     }
-
-    pub(crate) fn register_seeded(
-        &mut self,
-        meta: DesktopDocMeta,
-        session: PageDocSession,
-        note_id: String,
-        surface_id: String,
-    ) {
-        let Ok(doc_id) = DocId::new(meta.id.clone()) else {
-            return;
-        };
-        let Ok(snapshot) = session.read_page_snapshot() else {
-            return;
-        };
-        let _ = self.directory.create_doc(CreateDocRequest {
-            id: CreateDocId::explicit(doc_id.clone()),
-            title: meta.title.clone(),
-            mode: meta.default_mode,
-            now_ms: meta.updated_at_ms,
-        });
-        if meta.trashed {
-            let _ = self.directory.trash_doc(&doc_id, meta.updated_at_ms);
-        }
-        let revision = session.revision();
-        let doc_id_str = meta.id.clone();
-        let mut entry = LiveDocEntry {
-            meta,
-            session,
-            note_id,
-            surface_id,
-            snapshot,
-            revision,
-            hydration: DocHydrationState::Hydrated,
-        };
-        if entry.meta.outgoing_refs.is_empty() {
-            let _ = sync_entry_links(&mut entry);
-        }
-        self.docs.insert(doc_id_str.clone(), entry);
-        self.index_doc_links(&doc_id_str);
-        self.touch_meta();
-    }
-}
-
-fn heading_from_node(
-    node: &blocksuite_playground_doc::read::BlockNode,
-) -> Option<(&str, u8, &str)> {
-    let blocksuite_playground_doc::read::BlockContent::Paragraph { kind, text, .. } = &node.content
-    else {
-        return None;
-    };
-    let level = match kind {
-        ParagraphType::H1 => 1,
-        ParagraphType::H2 => 2,
-        ParagraphType::H3 => 3,
-        ParagraphType::H4 => 4,
-        ParagraphType::H5 => 5,
-        ParagraphType::H6 => 6,
-        _ => return None,
-    };
-    Some((node.id.as_str(), level, text.plain.as_str()))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
-
     use affine_store::directory::DocMode;
-    use blocksuite_playground_doc::{
-        client_id_from_seed,
-        schema::{BlockSpec, ParagraphType},
-        session::PageDocSession,
-    };
-    use y_octo::{TextDeltaOp, TextInsert};
 
     use super::*;
-
-    #[test]
-    fn sync_outline_headings_hits_on_unchanged_rev_and_preserves_slice_on_body_edits() {
-        let mut store = DesktopDocStore::seed_showcase("2026-12-02");
-        let doc_id = store.create_doc("Outline Doc", DocMode::Page, None, 1_000);
-        let note_id = store.get_doc(&doc_id).expect("doc").note_id.clone();
-
-        let mut peer = PageDocSession::new(&doc_id, client_id_from_seed(55)).expect("peer");
-        let init = store
-            .get_doc(&doc_id)
-            .expect("doc")
-            .session
-            .encode_update_v1()
-            .expect("encode");
-        peer.apply_remote_update_v1(&init).expect("apply");
-        let mut sv = peer.encode_state_vector_v1().expect("sv");
-
-        peer.add_block(
-            "h-1",
-            BlockSpec::Paragraph {
-                paragraph_type: ParagraphType::H1,
-                text: "First Section".into(),
-            },
-            Some(&note_id),
-            None,
-            1_010,
-        )
-        .expect("h1");
-        peer.add_block(
-            "body-1",
-            BlockSpec::Paragraph {
-                paragraph_type: ParagraphType::Text,
-                text: "Initial paragraph".into(),
-            },
-            Some(&note_id),
-            None,
-            1_020,
-        )
-        .expect("body");
-        let diff = peer.encode_diff_v1(&sv).expect("diff");
-        sv = peer.encode_state_vector_v1().expect("sv");
-        assert!(store.apply_remote_doc_update(&doc_id, &diff));
-
-        let mut cached_ws = String::new();
-        let mut cached_doc = String::new();
-        let mut cached_rev = None;
-        let mut headings: Rc<[OutlineHeading]> = Rc::from([]);
-
-        // Cold fill.
-        assert!(store.sync_outline_headings(
-            &doc_id,
-            &mut cached_ws,
-            &mut cached_doc,
-            &mut cached_rev,
-            &mut headings,
-        ));
-        assert_eq!(headings.len(), 1);
-        assert_eq!(headings[0].text, "First Section");
-        let ptr_cold = Rc::clone(&headings);
-
-        // Same revision (scroll/hover): cache hit, zero recompute.
-        assert!(!store.sync_outline_headings(
-            &doc_id,
-            &mut cached_ws,
-            &mut cached_doc,
-            &mut cached_rev,
-            &mut headings,
-        ));
-        assert!(Rc::ptr_eq(&headings, &ptr_cold));
-
-        // Pure body edit (revision bumps, headings unchanged): projection stays identical with zero reallocation.
-        peer.apply_text_delta(
-            "body-1",
-            "prop:text",
-            &[
-                TextDeltaOp::Retain {
-                    retain: 17,
-                    format: None,
-                },
-                TextDeltaOp::Insert {
-                    insert: TextInsert::Text(" edited".into()),
-                    format: None,
-                },
-            ],
-            1_030,
-        )
-        .expect("edit body");
-        let diff = peer.encode_diff_v1(&sv).expect("diff body");
-        sv = peer.encode_state_vector_v1().expect("sv body");
-        assert!(store.apply_remote_doc_update(&doc_id, &diff));
-        assert!(!store.sync_outline_headings(
-            &doc_id,
-            &mut cached_ws,
-            &mut cached_doc,
-            &mut cached_rev,
-            &mut headings,
-        ));
-        assert!(Rc::ptr_eq(&headings, &ptr_cold));
-
-        // Heading edit: immediately invalidates and updates projection.
-        peer.add_block(
-            "h-2",
-            BlockSpec::Paragraph {
-                paragraph_type: ParagraphType::H2,
-                text: "Second Section".into(),
-            },
-            Some(&note_id),
-            None,
-            1_040,
-        )
-        .expect("h2");
-        let diff = peer.encode_diff_v1(&sv).expect("diff h2");
-        assert!(store.apply_remote_doc_update(&doc_id, &diff));
-        assert!(store.sync_outline_headings(
-            &doc_id,
-            &mut cached_ws,
-            &mut cached_doc,
-            &mut cached_rev,
-            &mut headings,
-        ));
-        assert!(!Rc::ptr_eq(&headings, &ptr_cold));
-        assert_eq!(headings.len(), 2);
-        assert_eq!(headings[1].block_id, "h-2");
-        assert_eq!(headings[1].level, 2);
-        assert_eq!(headings[1].text, "Second Section");
-    }
 
     #[test]
     fn rename_doc_preserves_seeded_outgoing_refs_and_backlinks() {

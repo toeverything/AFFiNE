@@ -111,6 +111,10 @@ impl LinkGraph {
             .unwrap_or(&[])
     }
 
+    pub fn inbound_edges(&self, target_doc_id: &str) -> &[DocRefEdge] {
+        self.reverse.get(target_doc_id).map_or(&[], Vec::as_slice)
+    }
+
     pub fn indexed_clock(&self, doc_id: &str) -> Option<u64> {
         self.indexed_clocks.get(doc_id).copied()
     }
@@ -472,6 +476,12 @@ mod tests {
         graph.remove_doc("doc-src");
         assert_eq!(graph.indexed_clock("doc-src"), None);
         assert!(graph.outbound_edges("doc-src").is_empty());
+        assert!(graph.inbound_edges("target-b").is_empty());
+        assert_eq!(graph.inbound_edges("target-a").len(), 1);
+        assert_eq!(
+            graph.inbound_edges("target-a")[0].source_doc_id,
+            "doc-other"
+        );
         assert_eq!(
             graph.backlinks("target-a", &live_clocks, true, None).items,
             vec![BacklinkItem {
