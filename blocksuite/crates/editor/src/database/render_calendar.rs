@@ -9,7 +9,7 @@ use crate::{
 };
 
 use super::{
-    CalendarEntry, DatabaseAuthoringHit, DatabaseHitKind, DatabaseHitTarget, InlineAxis,
+    DatabaseAuthoringHit, DatabaseHitKind, DatabaseHitTarget, InlineAxis,
     create_calendar_month_layout, isolate_ltr, local_day_index,
     render::{DatabasePrim, DbRenderCtx},
     resolve_tag_accent,
@@ -74,8 +74,6 @@ pub(super) fn render_calendar_view(
 
     // Determine displayed month via the single authoritative resolver.
     let today_day = local_day_index(ctx.now_ms, ctx.offset_at_ms);
-    let mut entries = super::calendar_edit::collect_calendar_entries(ctx, start_col_id, end_col_id);
-
     let is_phone = ctx.form_factor == crate::block_flow::FormFactor::Phone;
     let (year, month) = resolve_calendar_display_month(
         ctx.view,
@@ -85,6 +83,14 @@ pub(super) fn render_calendar_view(
         ctx.form_factor,
         ctx.now_ms,
         ctx.offset_at_ms,
+    );
+    let visible_range = super::get_calendar_visible_month_range(year, month, 0);
+    let mut entries = super::calendar_edit::collect_calendar_entries(
+        ctx,
+        start_col_id,
+        end_col_id,
+        visible_range,
+        is_phone,
     );
 
     let preview_range = ctx
@@ -251,18 +257,8 @@ pub(super) fn render_calendar_view(
 
     // 3. Phone compact month dots + selected-day agenda list, or full week grid.
     if is_phone {
-        let entries_on_day = |day_index: i64| -> Vec<&CalendarEntry> {
-            entries
-                .iter()
-                .filter(|e| {
-                    let s = local_day_index(e.start_at_ms, ctx.offset_at_ms);
-                    let end = e
-                        .end_at_ms
-                        .map_or(s, |em| local_day_index(em, ctx.offset_at_ms).max(s));
-                    day_index >= s && day_index <= end
-                })
-                .collect()
-        };
+        let day_buckets =
+            super::calendar::PhoneDayBuckets::build(&entries, layout.range, ctx.offset_at_ms);
         let in_month_today = layout
             .weeks
             .iter()
@@ -276,7 +272,9 @@ pub(super) fn render_calendar_view(
                     .weeks
                     .iter()
                     .flatten()
-                    .find(|d| d.in_month && !entries_on_day(d.day_index).is_empty())
+                    .find(|d| {
+                        d.in_month && day_buckets.get(d.day_index).is_some_and(|b| !b.is_empty())
+                    })
                     .or_else(|| layout.weeks.iter().flatten().find(|d| d.in_month))
                     .map_or(today_day, |d| d.day_index)
             }
@@ -347,8 +345,8 @@ pub(super) fn render_calendar_view(
                 ));
 
                 // Up to 3 colored event dots centered below the day number.
-                let day_events = entries_on_day(day.day_index);
-                let dot_count = day_events.len().min(3);
+                let day_indices = day_buckets.get(day.day_index).unwrap_or(&[]);
+                let dot_count = day_indices.len().min(3);
                 if dot_count > 0 {
                     let dot_d = 5.0_f32;
                     let dot_gap = 3.0_f32;
@@ -356,7 +354,8 @@ pub(super) fn render_calendar_view(
                         dot_count as f32 * dot_d + (dot_count.saturating_sub(1)) as f32 * dot_gap;
                     let mut dot_x = cell_rect.x + (cell_rect.w - total_dots_w) * 0.5;
                     let dot_y = cell_rect.y + 31.0;
-                    for entry in day_events.iter().take(3) {
+                    for &entry_idx in &day_indices[..dot_count] {
+                        let entry = &entries[entry_idx];
                         let dot_color = entry
                             .color
                             .as_deref()
@@ -385,8 +384,8 @@ pub(super) fn render_calendar_view(
         // Selected-day agenda card list below the calendar grid.
         y += 12.0;
         let (sy, sm, sd) = civil_from_days(selected_day);
-        let agenda_entries = entries_on_day(selected_day);
-        let agenda_header = format!("{sy:04}-{sm:02}-{sd:02} ({})", agenda_entries.len());
+        let agenda_indices = day_buckets.agenda_for_day(selected_day, &entries, ctx.offset_at_ms);
+        let agenda_header = format!("{sy:04}-{sm:02}-{sd:02} ({})", agenda_indices.len());
         prims.push(ctx.single_line_clipped(
             &agenda_header,
             InlineStyle::new(
@@ -407,7 +406,7 @@ pub(super) fn render_calendar_view(
         ));
         y += 26.0;
 
-        if agenda_entries.is_empty() {
+        if agenda_indices.is_empty() {
             let empty_rect = FlowRect::new(PAD_X, y, actual_grid_w, 44.0);
             prims.push(DatabasePrim::Quad {
                 rect: empty_rect,
@@ -432,7 +431,8 @@ pub(super) fn render_calendar_view(
             ));
             y += 48.0;
         } else {
-            for entry in agenda_entries {
+            for &entry_idx in agenda_indices.iter() {
+                let entry = &entries[entry_idx];
                 let card_h = 48.0_f32;
                 let card_rect = FlowRect::new(PAD_X, y, actual_grid_w, card_h);
                 let accent = entry

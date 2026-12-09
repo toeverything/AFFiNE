@@ -197,8 +197,11 @@ pub fn create_calendar_month_layout(
         }
     }
 
-    let weeks: Vec<Vec<CalendarDayLayout>> =
-        days.chunks(7).map(<[CalendarDayLayout]>::to_vec).collect();
+    let mut weeks = Vec::with_capacity(days.len().div_ceil(7));
+    let mut day_iter = days.into_iter();
+    while day_iter.len() > 0 {
+        weeks.push(day_iter.by_ref().take(7).collect());
+    }
     CalendarMonthLayout {
         year,
         month,
@@ -208,24 +211,91 @@ pub fn create_calendar_month_layout(
     }
 }
 
-fn assign_segment_slots(week_count: usize, segments: &mut [CalendarRangeSegment]) {
-    for week_index in 0..week_count {
-        let mut slots: Vec<[bool; 7]> = Vec::new();
-        for seg in segments.iter_mut().filter(|s| s.week_index == week_index) {
-            let mut slot = 0usize;
-            while slots.get(slot).is_some_and(|occ| {
-                (seg.start_index..seg.start_index + seg.span).any(|idx| occ[idx])
-            }) {
-                slot += 1;
+pub(super) struct PhoneDayBuckets {
+    from_day: i64,
+    buckets: Vec<Vec<usize>>,
+}
+
+impl PhoneDayBuckets {
+    pub(super) fn build(
+        entries: &[CalendarEntry],
+        range: CalendarVisibleRange,
+        offset_at_ms: &dyn Fn(i64) -> i32,
+    ) -> Self {
+        let total_days = (range.to_day - range.from_day + 1).max(0) as usize;
+        let mut buckets = vec![Vec::new(); total_days];
+        if total_days > 0 {
+            for (idx, entry) in entries.iter().enumerate() {
+                let s = local_day_index(entry.start_at_ms, offset_at_ms);
+                let end = entry
+                    .end_at_ms
+                    .map_or(s, |em| local_day_index(em, offset_at_ms).max(s));
+                if end < range.from_day || s > range.to_day {
+                    continue;
+                }
+                let clamped_s = (s.max(range.from_day) - range.from_day) as usize;
+                let clamped_e = (end.min(range.to_day) - range.from_day) as usize;
+                for bucket in &mut buckets[clamped_s..=clamped_e] {
+                    bucket.push(idx);
+                }
             }
-            if slot == slots.len() {
-                slots.push([false; 7]);
-            }
-            for idx in seg.start_index..seg.start_index + seg.span {
-                slots[slot][idx] = true;
-            }
-            seg.slot = slot;
         }
+        Self {
+            from_day: range.from_day,
+            buckets,
+        }
+    }
+
+    pub(super) fn get(&self, day_index: i64) -> Option<&[usize]> {
+        let offset = usize::try_from(day_index.checked_sub(self.from_day)?).ok()?;
+        self.buckets.get(offset).map(Vec::as_slice)
+    }
+
+    pub(super) fn agenda_for_day<'a>(
+        &'a self,
+        day_index: i64,
+        entries: &[CalendarEntry],
+        offset_at_ms: &dyn Fn(i64) -> i32,
+    ) -> std::borrow::Cow<'a, [usize]> {
+        if let Some(bucket) = self.get(day_index) {
+            return std::borrow::Cow::Borrowed(bucket);
+        }
+        let filtered: Vec<usize> = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, e)| {
+                let s = local_day_index(e.start_at_ms, offset_at_ms);
+                let end = e
+                    .end_at_ms
+                    .map_or(s, |em| local_day_index(em, offset_at_ms).max(s));
+                (day_index >= s && day_index <= end).then_some(idx)
+            })
+            .collect();
+        std::borrow::Cow::Owned(filtered)
+    }
+}
+
+fn assign_segment_slots(week_count: usize, segments: &mut [CalendarRangeSegment]) {
+    if week_count == 0 {
+        return;
+    }
+    let mut week_slots: Vec<Vec<u8>> = vec![Vec::new(); week_count];
+    for seg in segments.iter_mut() {
+        let Some(slots) = week_slots.get_mut(seg.week_index) else {
+            continue;
+        };
+        let mut mask = 0u8;
+        for idx in seg.start_index..(seg.start_index + seg.span).min(7) {
+            mask |= 1u8 << idx;
+        }
+        let slot = if let Some(slot) = slots.iter().position(|&occ| (occ & mask) == 0) {
+            slots[slot] |= mask;
+            slot
+        } else {
+            slots.push(mask);
+            slots.len() - 1
+        };
+        seg.slot = slot;
     }
 }
 

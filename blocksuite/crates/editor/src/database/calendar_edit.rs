@@ -2,9 +2,11 @@
 //! create a new row pre-populated with a day cell's local midnight timestamp, and reschedule
 //! single-day or multi-day events across days while preserving duration.
 
+use std::collections::HashMap;
+
 use blocksuite_playground_doc::{
     DocResult,
-    read::{DatabaseCellValue, DatabaseData, DatabaseView},
+    read::{DatabaseCellValue, DatabaseColumn, DatabaseData, DatabaseSelectOption, DatabaseView},
     schema::DatabaseCellSpec,
     session::PageDocSession,
 };
@@ -37,42 +39,112 @@ pub(super) fn preview_event_range(
     local_day_index(a.min(b), offset)..=local_day_index(a.max(b), offset)
 }
 
+enum BadgeColKind<'a> {
+    Select(HashMap<&'a str, (&'a str, &'a str)>),
+    Progress,
+    Checkbox(&'a str),
+    Other(&'a DatabaseColumn),
+}
+
+struct BadgeColSpec<'a> {
+    col_id: &'a str,
+    kind: BadgeColKind<'a>,
+}
+
+fn build_select_lookup(options: &[DatabaseSelectOption]) -> HashMap<&str, (&str, &str)> {
+    let mut map = HashMap::with_capacity(options.len() * 2);
+    for opt in options {
+        let val_color = (opt.value.as_str(), opt.color.as_str());
+        map.entry(opt.id.as_str()).or_insert(val_color);
+        map.entry(opt.value.as_str()).or_insert(val_color);
+    }
+    map
+}
+
 pub(super) fn collect_calendar_entries(
     ctx: &DbRenderCtx<'_>,
     start_col_id: &str,
     end_col_id: Option<&str>,
+    visible_range: super::CalendarVisibleRange,
+    is_phone: bool,
 ) -> Vec<CalendarEntry> {
+    let extra_day = is_phone
+        .then_some(ctx.ui_state.calendar_selected_day)
+        .flatten();
+    let drag_row_id = ctx
+        .ui_state
+        .authoring
+        .calendar_drag
+        .as_ref()
+        .map(|d| d.row_id.as_str());
+    let first_select_opts = ctx
+        .data
+        .columns
+        .iter()
+        .find(|c| c.column_type == "select")
+        .map(|c| (c.id.as_str(), c.select_options()));
+    let first_select_map = first_select_opts
+        .as_ref()
+        .map(|(col_id, opts)| (*col_id, build_select_lookup(opts)));
+
+    let badge_raw: Vec<(&DatabaseColumn, Option<Vec<DatabaseSelectOption>>)> =
+        ctx.view.card.as_ref().map_or_else(Vec::new, |card| {
+            card.visible_property_ids
+                .iter()
+                .filter_map(|id| {
+                    let col = ctx.data.columns.iter().find(|c| c.id == *id)?;
+                    let opts = matches!(col.column_type.as_str(), "select" | "multi-select")
+                        .then(|| col.select_options());
+                    Some((col, opts))
+                })
+                .collect()
+        });
+    let badge_specs: Vec<BadgeColSpec<'_>> = badge_raw
+        .iter()
+        .map(|(col, opts)| BadgeColSpec {
+            col_id: col.id.as_str(),
+            kind: match opts.as_deref() {
+                Some(opts) => BadgeColKind::Select(build_select_lookup(opts)),
+                None => match col.column_type.as_str() {
+                    "progress" => BadgeColKind::Progress,
+                    "checkbox" => BadgeColKind::Checkbox(col.name.as_str()),
+                    _ => BadgeColKind::Other(col),
+                },
+            },
+        })
+        .collect();
+
     ctx.rows
         .iter()
         .filter_map(|row| {
             let start_at = ctx
                 .data
-                .cells
-                .get(&(row.row_id.clone(), start_col_id.to_string()))
+                .cell(&row.row_id, start_col_id)
                 .and_then(DatabaseCellValue::as_i64)?;
             let end_at = end_col_id.and_then(|eid| {
                 ctx.data
-                    .cells
-                    .get(&(row.row_id.clone(), eid.to_string()))
+                    .cell(&row.row_id, eid)
                     .and_then(DatabaseCellValue::as_i64)
                     .filter(|&e| e >= start_at)
             });
-            let color = ctx
-                .data
-                .columns
-                .iter()
-                .find(|c| c.column_type == "select")
-                .and_then(|c| {
-                    let val = ctx
-                        .data
-                        .cells
-                        .get(&(row.row_id.clone(), c.id.clone()))
-                        .and_then(DatabaseCellValue::as_str)?;
-                    c.select_options()
-                        .into_iter()
-                        .find(|o| o.id == val || o.value == val)
-                        .map(|o| o.color)
-                });
+            let start_day = local_day_index(start_at, ctx.offset_at_ms);
+            let end_day = end_at.map_or(start_day, |e| {
+                local_day_index(e, ctx.offset_at_ms).max(start_day)
+            });
+            let in_visible = end_day >= visible_range.from_day && start_day <= visible_range.to_day;
+            let matches_extra = extra_day.is_some_and(|d| d >= start_day && d <= end_day);
+            let matches_drag = drag_row_id == Some(row.row_id.as_str());
+            if !in_visible && !matches_extra && !matches_drag {
+                return None;
+            }
+
+            let color = first_select_map.as_ref().and_then(|(col_id, map)| {
+                let val = ctx
+                    .data
+                    .cell(&row.row_id, col_id)
+                    .and_then(DatabaseCellValue::as_str)?;
+                map.get(val).map(|&(_, c)| c.to_string())
+            });
             let resolved_title = resolve_rich_text_plain(&row.title, ctx.page_titles);
             Some(CalendarEntry {
                 id: format!("database:{}", row.row_id),
@@ -85,7 +157,7 @@ pub(super) fn collect_calendar_entries(
                 color,
                 start_at_ms: start_at,
                 end_at_ms: end_at,
-                badges: calendar_badges(ctx, row),
+                badges: calendar_badges(ctx, row, &badge_specs),
             })
         })
         .collect()
@@ -94,46 +166,66 @@ pub(super) fn collect_calendar_entries(
 fn calendar_badges(
     ctx: &DbRenderCtx<'_>,
     row: &blocksuite_playground_doc::read::DatabaseRow,
+    badge_specs: &[BadgeColSpec<'_>],
 ) -> Vec<(String, Option<String>)> {
     let mut badges = Vec::new();
-    let Some(card) = &ctx.view.card else {
-        return badges;
-    };
-    for id in &card.visible_property_ids {
-        let Some(col) = ctx.data.columns.iter().find(|c| c.id == *id) else {
-            continue;
-        };
+    for spec in badge_specs {
         let Some(value) = ctx
             .data
-            .cells
-            .get(&(row.row_id.clone(), id.clone()))
+            .cell(&row.row_id, spec.col_id)
             .filter(|v| !v.is_empty())
         else {
             continue;
         };
-        if matches!(col.column_type.as_str(), "select" | "multi-select") {
-            let options = col.select_options();
-            for id in value.as_string_list() {
-                let option = options.iter().find(|o| o.id == id || o.value == id);
-                badges.push(
-                    option.map_or_else(|| (id, None), |o| (o.value.clone(), Some(o.color.clone()))),
-                );
+        match &spec.kind {
+            BadgeColKind::Select(map) => {
+                let push_opt = |key: &str, out: &mut Vec<(String, Option<String>)>| {
+                    if let Some(&(val, color)) = map.get(key) {
+                        out.push((val.to_string(), Some(color.to_string())));
+                    } else {
+                        out.push((key.to_string(), None));
+                    }
+                };
+                match value {
+                    DatabaseCellValue::MultiSelect(items) => {
+                        for key in items {
+                            push_opt(key, &mut badges);
+                        }
+                    }
+                    DatabaseCellValue::Text(s) if !s.is_empty() => {
+                        push_opt(s, &mut badges);
+                    }
+                    DatabaseCellValue::Json(serde_json::Value::Array(items)) => {
+                        for item in items {
+                            if let Some(key) = item.as_str() {
+                                push_opt(key, &mut badges);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
             }
-        } else {
-            let label = match col.column_type.as_str() {
-                "progress" => value.as_i64().map(|v| super::format_database_progress(v).1),
-                "checkbox" => value
-                    .as_bool()
-                    .map(|checked| format!("{} {}", if checked { "☑" } else { "□" }, col.name)),
-                _ => Some(super::initial_cell_draft(
-                    ctx.data,
-                    row,
-                    col,
-                    ctx.offset_at_ms,
-                )),
-            };
-            if let Some(label) = label.filter(|s| !s.is_empty()) {
-                badges.push((label, None));
+            BadgeColKind::Progress => {
+                if let Some(v) = value.as_i64() {
+                    let label = super::format_database_progress(v).1;
+                    if !label.is_empty() {
+                        badges.push((label, None));
+                    }
+                }
+            }
+            BadgeColKind::Checkbox(col_name) => {
+                if let Some(checked) = value.as_bool() {
+                    badges.push((
+                        format!("{} {}", if checked { "☑" } else { "□" }, col_name),
+                        None,
+                    ));
+                }
+            }
+            BadgeColKind::Other(col) => {
+                let label = super::initial_cell_draft(ctx.data, row, col, ctx.offset_at_ms);
+                if !label.is_empty() {
+                    badges.push((label, None));
+                }
             }
         }
     }
@@ -162,8 +254,7 @@ pub fn resolve_calendar_display_month(
     let (start_col_id, _) = resolve_calendar_date_columns(view, data);
     if let Some(col_id) = start_col_id
         && let Some(first_ts) = ordered_rows.iter().find_map(|row| {
-            data.cells
-                .get(&(row.row_id.clone(), col_id.to_string()))
+            data.cell(&row.row_id, col_id)
                 .and_then(DatabaseCellValue::as_i64)
         })
     {
@@ -467,14 +558,11 @@ pub fn reschedule_calendar_row_to_day(
         return Ok(false);
     };
     let old_start_ms = data
-        .cells
-        .get(&(row_id.to_string(), start_col.to_string()))
+        .cell(row_id, start_col)
         .and_then(DatabaseCellValue::as_i64);
-    let old_end = end_col.filter(|id| *id != start_col).and_then(|id| {
-        data.cells
-            .get(&(row_id.to_string(), id.to_string()))
-            .and_then(DatabaseCellValue::as_i64)
-    });
+    let old_end = end_col
+        .filter(|id| *id != start_col)
+        .and_then(|id| data.cell(row_id, id).and_then(DatabaseCellValue::as_i64));
     let (new_start_ms, new_end_ms) = match (old_start_ms, old_end) {
         (Some(start), Some(end)) if end >= start => {
             let (a, b) = move_event_times(start, end, target_day_index, offset_at_ms);
@@ -524,6 +612,8 @@ pub(crate) fn format_calendar_month_title(year: i32, month: u32) -> String {
 
 #[cfg(test)]
 mod tests {
+    use ui::AppContext;
+
     use super::{
         day_index_to_local_midnight_ms, format_calendar_month_title, local_day_index,
         local_wall_ms_to_utc_ms,
@@ -768,6 +858,522 @@ mod tests {
             (2026, 12, "December 2026"),
         ] {
             assert_eq!(format_calendar_month_title(year, month), expected);
+        }
+    }
+
+    fn make_calendar_test_data(
+        rows: Vec<(&str, &str, i64, Option<i64>, Option<&str>, Vec<&str>)>,
+        select_options: serde_json::Value,
+    ) -> blocksuite_playground_doc::read::DatabaseData {
+        use blocksuite_playground_doc::read::{
+            DatabaseCalendarCard, DatabaseCalendarDate, DatabaseCellValue, DatabaseColumn,
+            DatabaseData, DatabaseRow, DatabaseView, DatabaseViewMode, RichText,
+        };
+        use std::collections::BTreeMap;
+
+        let rt = |s: &str| RichText {
+            plain: s.to_string(),
+            delta: Vec::new(),
+        };
+        let mut cells = BTreeMap::new();
+        let mut db_rows = Vec::with_capacity(rows.len());
+        for (row_id, title, start_ms, end_ms, sel, multi) in rows {
+            db_rows.push(DatabaseRow {
+                row_id: row_id.to_string(),
+                title: rt(title),
+                created_at: None,
+            });
+            cells.insert(
+                (row_id.to_string(), "col-start".to_string()),
+                DatabaseCellValue::Integer(start_ms),
+            );
+            if let Some(end_ms) = end_ms {
+                cells.insert(
+                    (row_id.to_string(), "col-end".to_string()),
+                    DatabaseCellValue::Integer(end_ms),
+                );
+            }
+            if let Some(sel) = sel {
+                cells.insert(
+                    (row_id.to_string(), "col-sel".to_string()),
+                    DatabaseCellValue::Text(sel.to_string()),
+                );
+            }
+            if !multi.is_empty() {
+                cells.insert(
+                    (row_id.to_string(), "col-multi".to_string()),
+                    DatabaseCellValue::MultiSelect(multi.into_iter().map(str::to_string).collect()),
+                );
+            }
+        }
+
+        DatabaseData {
+            title: rt("Cal"),
+            columns: vec![
+                DatabaseColumn {
+                    id: "col-start".into(),
+                    column_type: "date".into(),
+                    name: "Start".into(),
+                    data: serde_json::json!({}),
+                },
+                DatabaseColumn {
+                    id: "col-end".into(),
+                    column_type: "date".into(),
+                    name: "End".into(),
+                    data: serde_json::json!({}),
+                },
+                DatabaseColumn {
+                    id: "col-sel".into(),
+                    column_type: "select".into(),
+                    name: "Status".into(),
+                    data: select_options.clone(),
+                },
+                DatabaseColumn {
+                    id: "col-multi".into(),
+                    column_type: "multi-select".into(),
+                    name: "Tags".into(),
+                    data: select_options,
+                },
+            ],
+            rows: db_rows,
+            cells,
+            views: vec![DatabaseView {
+                id: "cal".into(),
+                name: "Calendar".into(),
+                mode: DatabaseViewMode::Calendar,
+                group_by: None,
+                group_properties: Vec::new(),
+                filter: None,
+                sort: None,
+                columns: Vec::new(),
+                header: None,
+                date: Some(DatabaseCalendarDate {
+                    start_column_id: Some("col-start".into()),
+                    end_column_id: Some("col-end".into()),
+                }),
+                card: Some(DatabaseCalendarCard {
+                    title_column_id: None,
+                    visible_property_ids: vec!["col-sel".into(), "col-multi".into()],
+                }),
+                ui: None,
+                extra: BTreeMap::new(),
+            }],
+        }
+    }
+
+    #[test]
+    fn phone_out_of_range_selected_day_and_cross_month_drag_preview_render_full_agenda() {
+        use crate::block_flow::FormFactor;
+        use crate::database::{
+            CalendarDragState, DatabaseHitKind, DatabaseUiState, days_from_civil,
+            layout_database_block,
+        };
+        use crate::theme::PlaygroundTheme;
+        use std::collections::BTreeMap;
+
+        let jan_day = days_from_civil(2026, 1, 15);
+        let mar_day = days_from_civil(2026, 3, 12);
+        let may_day = days_from_civil(2026, 5, 20);
+        let data = make_calendar_test_data(
+            vec![
+                (
+                    "r-jan",
+                    "Jan Event",
+                    jan_day * 86_400_000,
+                    None,
+                    None,
+                    vec![],
+                ),
+                (
+                    "r-mar",
+                    "Mar Event",
+                    mar_day * 86_400_000,
+                    None,
+                    None,
+                    vec![],
+                ),
+                (
+                    "r-may",
+                    "May Event",
+                    may_day * 86_400_000,
+                    None,
+                    None,
+                    vec![],
+                ),
+            ],
+            serde_json::json!({}),
+        );
+        let platform = ui::HeadlessPlatform::new(390, 844, 1.0);
+        let app = ui::Application::with_platform(platform).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).expect("register fonts");
+        });
+        let win = app
+            .update(|cx| {
+                cx.open_window(ui::WindowOptions::default(), |_, cx| {
+                    cx.new(|_| ui::EmptyView)
+                })
+            })
+            .expect("open window");
+        let page_titles = BTreeMap::new();
+        let utc = |_: i64| 0;
+
+        // 1. Phone selected_day before and after visible March 2026 range.
+        for (selected_day, expected_row) in [(jan_day, "r-jan"), (may_day, "r-may")] {
+            let ui_state = DatabaseUiState {
+                active_view_id: Some("cal".into()),
+                calendar_month: Some((2026, 3)),
+                calendar_selected_day: Some(selected_day),
+                ..Default::default()
+            };
+            let out = app.update(|cx| {
+                win.update(cx, |_, window, _| {
+                    layout_database_block(
+                        &data,
+                        &ui_state,
+                        390.0,
+                        PlaygroundTheme::Light,
+                        ui::Direction::Ltr,
+                        FormFactor::Phone,
+                        false,
+                        mar_day * 86_400_000,
+                        &utc,
+                        &page_titles,
+                        window,
+                    )
+                })
+                .expect("update window")
+            });
+            let open_rows: Vec<&str> = out
+                .hits
+                .iter()
+                .filter_map(|h| match &h.kind {
+                    DatabaseHitKind::OpenRecord { row_id } => Some(row_id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(open_rows, vec![expected_row], "selected_day={selected_day}");
+        }
+
+        // 2. Active cross-month drag from Jan into March 15 reflects in Phone buckets & agenda.
+        let mar_target = days_from_civil(2026, 3, 15);
+        let mut ui_state = DatabaseUiState {
+            active_view_id: Some("cal".into()),
+            calendar_month: Some((2026, 3)),
+            calendar_selected_day: Some(mar_target),
+            ..Default::default()
+        };
+        ui_state.authoring.calendar_drag = Some(CalendarDragState {
+            row_id: "r-jan".into(),
+            origin_day: jan_day,
+            target_day: mar_target,
+        });
+        let out = app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                layout_database_block(
+                    &data,
+                    &ui_state,
+                    390.0,
+                    PlaygroundTheme::Light,
+                    ui::Direction::Ltr,
+                    FormFactor::Phone,
+                    false,
+                    mar_day * 86_400_000,
+                    &utc,
+                    &page_titles,
+                    window,
+                )
+            })
+            .expect("update window")
+        });
+        let open_rows: Vec<&str> = out
+            .hits
+            .iter()
+            .filter_map(|h| match &h.kind {
+                DatabaseHitKind::OpenRecord { row_id } => Some(row_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(open_rows, vec!["r-jan"]);
+    }
+
+    #[test]
+    fn select_option_lookup_prefers_earliest_index_on_id_value_collision() {
+        use crate::block_flow::FormFactor;
+        use crate::database::{DatabaseUiState, days_from_civil, get_calendar_visible_month_range};
+        use crate::theme::PlaygroundTheme;
+        use std::collections::BTreeMap;
+
+        let mar_day = days_from_civil(2026, 3, 10);
+        let options = serde_json::json!({
+            "options": [
+                { "id": "opt-0", "value": "shared", "color": "var(--affine-tag-red)" },
+                { "id": "shared", "value": "later-val", "color": "var(--affine-tag-blue)" }
+            ]
+        });
+        let data = make_calendar_test_data(
+            vec![(
+                "r1",
+                "Collision",
+                mar_day * 86_400_000,
+                None,
+                Some("shared"),
+                vec!["shared"],
+            )],
+            options,
+        );
+        let ui_state = DatabaseUiState {
+            active_view_id: Some("cal".into()),
+            calendar_month: Some((2026, 3)),
+            ..Default::default()
+        };
+        let platform = ui::HeadlessPlatform::new(1024, 768, 1.0);
+        let app = ui::Application::with_platform(platform).run_embedded(|_| {});
+        let win = app
+            .update(|cx| {
+                cx.open_window(ui::WindowOptions::default(), |_, cx| {
+                    cx.new(|_| ui::EmptyView)
+                })
+            })
+            .expect("open window");
+        let page_titles = BTreeMap::new();
+        let utc = |_: i64| 0;
+        let palette = PlaygroundTheme::Light.palette();
+        let range = get_calendar_visible_month_range(2026, 3, 0);
+        let entries = app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                let ctx = super::DbRenderCtx {
+                    data: &data,
+                    view: &data.views[0],
+                    rows: &data.rows,
+                    selectable_rows: &[],
+                    ui_state: &ui_state,
+                    width: 1024.0,
+                    theme: PlaygroundTheme::Light,
+                    palette,
+                    direction: ui::Direction::Ltr,
+                    form_factor: FormFactor::Desktop,
+                    mobile_readonly: false,
+                    now_ms: mar_day * 86_400_000,
+                    offset_at_ms: &utc,
+                    page_titles: &page_titles,
+                    pointer_in_view: ui::Point::default(),
+                    window,
+                };
+                super::collect_calendar_entries(&ctx, "col-start", Some("col-end"), range, false)
+            })
+            .expect("update window")
+        });
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].color.as_deref(), Some("var(--affine-tag-red)"));
+        assert_eq!(
+            entries[0].badges,
+            vec![
+                (
+                    "shared".to_string(),
+                    Some("var(--affine-tag-red)".to_string())
+                ),
+                (
+                    "shared".to_string(),
+                    Some("var(--affine-tag-red)".to_string())
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn calendar_1k_multi_month_and_300_single_month_match_reference_field_by_field() {
+        use crate::block_flow::FormFactor;
+        use crate::database::{
+            CalendarEntry, DatabaseUiState, create_calendar_month_layout, days_from_civil,
+            get_calendar_visible_month_range,
+        };
+        use crate::theme::PlaygroundTheme;
+        use std::collections::BTreeMap;
+
+        let options = serde_json::json!({
+            "options": [
+                { "id": "opt-a", "value": "Alpha", "color": "var(--affine-tag-red)" },
+                { "id": "opt-b", "value": "Beta", "color": "var(--affine-tag-blue)" },
+                { "id": "opt-c", "value": "Gamma", "color": "var(--affine-tag-green)" }
+            ]
+        });
+
+        let build_dataset = |count: usize, single_month: bool| {
+            let mut rows = Vec::with_capacity(count);
+            let mut owned_ids = Vec::with_capacity(count);
+            for i in 0..count {
+                owned_ids.push((format!("r-{i}"), format!("Event {i}")));
+            }
+            for (i, (rid, title)) in owned_ids.iter().enumerate() {
+                let day = if single_month {
+                    days_from_civil(2026, 3, (i % 28) as u32 + 1)
+                } else {
+                    days_from_civil(2026, (i % 12) as u32 + 1, ((i * 7) % 27) as u32 + 1)
+                };
+                let end = (i % 5 == 0).then_some((day + (i % 4) as i64 + 1) * 86_400_000);
+                let sel = match i % 3 {
+                    0 => Some("opt-a"),
+                    1 => Some("opt-b"),
+                    _ => Some("opt-c"),
+                };
+                let multi = if i % 2 == 0 {
+                    vec!["opt-a", "opt-b"]
+                } else {
+                    vec!["opt-c"]
+                };
+                rows.push((
+                    rid.as_str(),
+                    title.as_str(),
+                    day * 86_400_000,
+                    end,
+                    sel,
+                    multi,
+                ));
+            }
+            make_calendar_test_data(rows, options.clone())
+        };
+
+        let ref_collect_all = |ctx: &super::DbRenderCtx<'_>| -> Vec<CalendarEntry> {
+            ctx.rows
+                .iter()
+                .filter_map(|row| {
+                    let start_at = ctx
+                        .data
+                        .cells
+                        .get(&(row.row_id.clone(), "col-start".to_string()))
+                        .and_then(super::DatabaseCellValue::as_i64)?;
+                    let end_at = ctx
+                        .data
+                        .cells
+                        .get(&(row.row_id.clone(), "col-end".to_string()))
+                        .and_then(super::DatabaseCellValue::as_i64)
+                        .filter(|&e| e >= start_at);
+                    let color = ctx
+                        .data
+                        .columns
+                        .iter()
+                        .find(|c| c.column_type == "select")
+                        .and_then(|c| {
+                            let val = ctx
+                                .data
+                                .cells
+                                .get(&(row.row_id.clone(), c.id.clone()))
+                                .and_then(super::DatabaseCellValue::as_str)?;
+                            c.select_options()
+                                .into_iter()
+                                .find(|o| o.id == val || o.value == val)
+                                .map(|o| o.color)
+                        });
+                    let mut badges = Vec::new();
+                    for id in &ctx.view.card.as_ref().unwrap().visible_property_ids {
+                        let col = ctx.data.columns.iter().find(|c| c.id == *id).unwrap();
+                        if let Some(v) = ctx.data.cells.get(&(row.row_id.clone(), id.clone())) {
+                            let opts = col.select_options();
+                            for k in v.as_string_list() {
+                                let opt = opts.iter().find(|o| o.id == k || o.value == k);
+                                badges.push(opt.map_or_else(
+                                    || (k, None),
+                                    |o| (o.value.clone(), Some(o.color.clone())),
+                                ));
+                            }
+                        }
+                    }
+                    Some(CalendarEntry {
+                        id: format!("database:{}", row.row_id),
+                        row_id: row.row_id.clone(),
+                        title: row.title.plain.clone(),
+                        color,
+                        start_at_ms: start_at,
+                        end_at_ms: end_at,
+                        badges,
+                    })
+                })
+                .collect()
+        };
+
+        let platform = ui::HeadlessPlatform::new(1024, 768, 1.0);
+        let app = ui::Application::with_platform(platform).run_embedded(|_| {});
+        let win = app
+            .update(|cx| {
+                cx.open_window(ui::WindowOptions::default(), |_, cx| {
+                    cx.new(|_| ui::EmptyView)
+                })
+            })
+            .expect("open window");
+        let page_titles = BTreeMap::new();
+        let utc = |_: i64| 0;
+        let palette = PlaygroundTheme::Light.palette();
+        let ui_state = DatabaseUiState {
+            active_view_id: Some("cal".into()),
+            calendar_month: Some((2026, 3)),
+            ..Default::default()
+        };
+        let range = get_calendar_visible_month_range(2026, 3, 0);
+
+        for (label, count, single_month) in [
+            ("1k-multi-month", 1000usize, false),
+            ("300-single-month", 300usize, true),
+        ] {
+            let data = build_dataset(count, single_month);
+            let (all_entries, filtered_entries) = app.update(|cx| {
+                win.update(cx, |_, window, _| {
+                    let ctx = super::DbRenderCtx {
+                        data: &data,
+                        view: &data.views[0],
+                        rows: &data.rows,
+                        selectable_rows: &[],
+                        ui_state: &ui_state,
+                        width: 1024.0,
+                        theme: PlaygroundTheme::Light,
+                        palette,
+                        direction: ui::Direction::Ltr,
+                        form_factor: FormFactor::Phone,
+                        mobile_readonly: false,
+                        now_ms: days_from_civil(2026, 3, 10) * 86_400_000,
+                        offset_at_ms: &utc,
+                        page_titles: &page_titles,
+                        pointer_in_view: ui::Point::default(),
+                        window,
+                    };
+                    (
+                        ref_collect_all(&ctx),
+                        super::collect_calendar_entries(
+                            &ctx,
+                            "col-start",
+                            Some("col-end"),
+                            range,
+                            true,
+                        ),
+                    )
+                })
+                .expect("update window")
+            });
+
+            let layout_ref = create_calendar_month_layout(2026, 3, &all_entries, 0, &utc);
+            let layout_new = create_calendar_month_layout(2026, 3, &filtered_entries, 0, &utc);
+            assert_eq!(layout_new, layout_ref, "{label}: layout mismatch");
+
+            let buckets =
+                crate::database::calendar::PhoneDayBuckets::build(&filtered_entries, range, &utc);
+            for day in range.from_day..=range.to_day {
+                let ref_day: Vec<&CalendarEntry> = all_entries
+                    .iter()
+                    .filter(|e| {
+                        let s = super::local_day_index(e.start_at_ms, &utc);
+                        let end = e
+                            .end_at_ms
+                            .map_or(s, |em| super::local_day_index(em, &utc).max(s));
+                        day >= s && day <= end
+                    })
+                    .collect();
+                let new_day: Vec<&CalendarEntry> = buckets
+                    .get(day)
+                    .unwrap_or(&[])
+                    .iter()
+                    .map(|&idx| &filtered_entries[idx])
+                    .collect();
+                assert_eq!(new_day, ref_day, "{label}: day {day} bucket mismatch");
+            }
         }
     }
 }
