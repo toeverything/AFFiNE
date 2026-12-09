@@ -19,7 +19,7 @@ use super::{
 use crate::{
     DesktopFlexExt as _,
     doc_store::{DesktopDocStore, SYSTEM_PROPERTIES, WorkspaceKind},
-    motion::anchored_overlay::AnchoredOverlay,
+    motion::anchored_overlay::{AnchoredOverlay, OverlayPlacement},
 };
 
 /// The height of one menu row.
@@ -342,7 +342,7 @@ pub(crate) fn render(
 ) -> Option<ui::AnyElement> {
     let (palette, root) = (fcx.palette, fcx.root);
     let state = fcx.menu.read(app);
-    let (menu, position) = state.menu?;
+    let (menu, trigger) = state.menu?;
     let (title, rows) = menu_rows(menu, filters, store, fcx)?;
     if menu == FilterMenu::AddFilter {
         let mut rendered = state.rendered_add_rows.borrow_mut();
@@ -471,12 +471,14 @@ pub(crate) fn render(
             })
             .child(list),
     );
+    let missing = fcx.clone();
     Some(
-        AnchoredOverlay::at_point(position, panel)
+        AnchoredOverlay::for_trigger(fcx.trigger(trigger, app), OverlayPlacement::Start, panel)
             .margin(px(WINDOW_MARGIN))
             .priority(2)
             .enter_key("desktop.explorer.filters.menu")
             .on_dismiss(move |_, app| close.set_menu(app, None))
+            .on_missing_trigger(move |_, app| missing.set_menu(app, None))
             .into_any_element(),
     )
 }

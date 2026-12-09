@@ -8,6 +8,8 @@ use crate::{
     DesktopFlexExt,
     i18n::{ExportMenuStrings, export_menu},
     import_export::{ExportFormat, deliver, export, show_error},
+    motion::anchored_overlay::{AnchoredOverlay, OverlayPlacement, TriggerBounds, trigger_probe},
+    widgets::menu_item::menu_label,
 };
 
 use super::{
@@ -16,7 +18,6 @@ use super::{
 };
 
 pub(super) struct ExportSubmenu {
-    top: f32,
     scroll: OverlayScroll,
 }
 
@@ -64,15 +65,23 @@ fn available(
         .map(move |(format, id, icon)| (format, id, action_label(format, strings), icon))
 }
 
-pub(super) fn trigger(palette: DesktopPalette, cx: &Context<DesktopShellView>) -> impl IntoElement {
+/// The `Export` row of the `More` menu. It writes its bounds to `bounds`, which anchors the
+/// export submenu.
+pub(super) fn trigger(
+    bounds: TriggerBounds,
+    palette: DesktopPalette,
+    cx: &Context<DesktopShellView>,
+) -> impl IntoElement {
     ui::ViewElement::new(ExportTrigger {
         shell: cx.entity(),
+        bounds,
         palette,
     })
 }
 
 struct ExportTrigger {
     shell: Entity<DesktopShellView>,
+    bounds: TriggerBounds,
     palette: DesktopPalette,
 }
 
@@ -85,14 +94,13 @@ impl RenderOnce for ExportTrigger {
             "desktop.header.menu.export",
             false,
             self.palette,
-            move |event: &ui::ClickEvent, _, app| {
-                let y = event.position().y;
-                let _ = click_shell.update(app, |shell, cx| {
-                    open_submenu(shell, y, cx);
-                });
+            move |_: &ui::ClickEvent, _, app| {
+                let _ = click_shell.update(app, open_submenu);
             },
         )
         .snapshot_text(strings.export)
+        .relative()
+        .child(trigger_probe(self.bounds))
         .px(px(8.0))
         .text_size(px(14.0))
         .text_color(self.palette.text_primary)
@@ -105,84 +113,61 @@ impl RenderOnce for ExportTrigger {
                 .child(
                     div()
                         .flex()
+                        .flex_grow(1.0)
+                        .flex_shrink(1.0)
+                        .min_w_0()
                         .items_center()
                         .gap(px(8.0))
                         .child(glyph(
                             icons::EXPORT.svg.as_bytes(),
                             self.palette.text_primary,
                         ))
-                        .child(strings.export),
+                        .child(menu_label(strings.export)),
                 )
-                .child(glyph(
+                .child(div().flex_shrink(0.0).child(glyph(
                     icons::ARROW_RIGHT_SMALL.svg.as_bytes(),
                     self.palette.text_secondary,
-                )),
+                ))),
         );
-        row.interactivity().on_hover(move |hovered, window, app| {
+        row.interactivity().on_hover(move |hovered, _, app| {
             if *hovered {
-                let y = window.mouse_position().y;
-                let _ = hover_shell.update(app, |shell, cx| {
-                    open_submenu(shell, y, cx);
-                });
+                let _ = hover_shell.update(app, open_submenu);
             }
         });
         row
     }
 }
 
-fn open_submenu(
-    shell: &mut DesktopShellView,
-    position: ui::Pixels,
-    cx: &mut Context<DesktopShellView>,
-) {
+fn open_submenu(shell: &mut DesktopShellView, cx: &mut Context<DesktopShellView>) {
     if let Some(overlay) = &mut shell.header_overlay
         && let OverlayKind::Menu { export, .. } = &mut overlay.kind
         && export.is_none()
     {
         *export = Some(ExportSubmenu {
-            top: f32::from(position) - 16.0,
             scroll: OverlayScroll::default(),
         });
         cx.notify();
     }
 }
 
+/// The export submenu beside the `Export` row at `row`. It opens on the right of the menu, or on
+/// the left when the window has no room on the right, and follows the row on each frame.
 pub(super) fn submenu(
     target: &DocTarget,
-    (parent_left, parent_width, submenu): (f32, f32, &ExportSubmenu),
-    (width, height): (f32, f32),
+    row: TriggerBounds,
+    submenu: &ExportSubmenu,
     is_page: bool,
     palette: DesktopPalette,
     theme: ThemeMode,
     cx: &mut Context<DesktopShellView>,
 ) -> impl IntoElement {
-    let panel_width = (width - 16.0).clamp(0.0, 218.0);
-    let right = parent_left + parent_width + 4.0;
-    let left = if right + panel_width + 8.0 <= width {
-        right
-    } else {
-        (parent_left - panel_width - 4.0).max(8.0)
-    };
-    let rows = available(
-        is_page,
-        crate::i18n::export_menu_for(crate::i18n::Locale::En),
-    )
-    .count() as f32;
-    let separator_height = if is_page { 9.0 } else { 0.0 };
-    let top = submenu.top.clamp(
-        8.0,
-        (height - 19.0 - rows * 32.0 - separator_height).max(8.0),
-    );
-    let mut panel = div()
+    let panel = div()
         .id("export-submenu")
         .snapshot(
             ui::snap_id!("desktop.header.export"),
             Some("desktop.shell.root"),
         )
-        .absolute()
-        .left(px(left))
-        .top(px(top))
-        .w(px(panel_width))
+        .min_w(px(218.0))
         .flex()
         .flex_col()
         .overflow_hidden()
@@ -203,8 +188,25 @@ pub(super) fn submenu(
             palette,
             cx,
         ));
-    panel.style().max_size.height = Some(px((height - top - 8.0).max(0.0)).into());
-    panel
+    let shell = cx.entity();
+    // A row that the menu scrolls out of view closes the submenu and leaves the menu open. The
+    // submenu opens again only on a new hover or click on the row.
+    AnchoredOverlay::for_trigger(row, OverlayPlacement::Submenu, panel)
+        .margin(px(8.0))
+        .priority(1)
+        .on_missing_trigger(move |window, app| {
+            let shell = shell.clone();
+            window.defer(app, move |_, app| {
+                shell.update(app, |shell, cx| {
+                    if let Some(overlay) = &mut shell.header_overlay
+                        && let OverlayKind::Menu { export, .. } = &mut overlay.kind
+                        && export.take().is_some()
+                    {
+                        cx.notify();
+                    }
+                });
+            });
+        })
 }
 
 pub(super) fn share_tabs(
@@ -446,7 +448,7 @@ impl RenderOnce for ExportRows {
                         .items_center()
                         .gap(px(8.0))
                         .child(glyph(icon.svg.as_bytes(), palette.text_primary))
-                        .child(label),
+                        .child(menu_label(label)),
                 )
                 .into_any_element();
                 separator.into_iter().chain([row])

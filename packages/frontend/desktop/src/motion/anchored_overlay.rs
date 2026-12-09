@@ -3,9 +3,10 @@
 use std::{cell::Cell, rc::Rc};
 
 use ui::{
-    AnyElement, App, AvailableSpace, Bounds, Div, Element, ElementId, GlobalElementId,
-    InspectorElementId, InteractiveElement, IntoElement, LayoutId, Pixels, Point, Position, Size,
-    Stateful, Style, Styled, Window, point, px, size,
+    AbsoluteLength, AnyElement, App, AvailableSpace, Bounds, DefiniteLength, Div, Element,
+    ElementId, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId,
+    Length, Pixels, Point, Position, Size, Stateful, Style, Styled, Window, canvas, point, px,
+    size,
 };
 use ui_kit::motion::POPOVER_SLIDE_FADE;
 
@@ -13,6 +14,22 @@ use super::{OverlayPresenceStyle, OverlayTransform};
 
 pub(crate) type TriggerBounds = Rc<Cell<Option<Bounds<Pixels>>>>;
 type Callback = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// A canvas that fills its parent and writes the part of the parent that shows to `bounds`. A
+/// trigger that a scroll container clips away writes nothing, so its overlay finds no trigger.
+pub(crate) fn trigger_probe(bounds: TriggerBounds) -> impl IntoElement {
+    canvas(
+        move |area, window, _| {
+            let visible = window.content_mask().bounds.intersect(&area);
+            if visible.size.width > px(0.0) && visible.size.height > px(0.0) {
+                bounds.set(Some(visible));
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
 
 #[derive(Clone)]
 pub(crate) enum OverlayAnchor {
@@ -228,7 +245,17 @@ impl Element for PlacedOverlay {
         }
         let mut panel = this.panel.take()?;
         let vp = w.viewport_size();
-        panel.style().max_size.width = Some((vp.width - this.margin * 2.0).max(px(0.0)).into());
+        let max_width = (vp.width - this.margin * 2.0).max(px(0.0));
+        let style = panel.style();
+        style.max_size.width = Some(max_width.into());
+        // A minimum width wins over the maximum width in the layout, so a panel narrower than
+        // its minimum width keeps the window margins only with a smaller minimum.
+        if let Some(Length::Definite(DefiniteLength::Absolute(AbsoluteLength::Pixels(min)))) =
+            style.min_size.width
+            && min > max_width
+        {
+            style.min_size.width = Some(max_width.into());
+        }
         if matches!(this.placement, OverlayPlacement::ScrollableEnd) {
             let (min_h, max_h) = (px(180.0), (vp.height - this.margin * 2.0).max(px(0.0)));
             let (above, below) = match &this.anchor {

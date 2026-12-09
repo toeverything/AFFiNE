@@ -1,6 +1,6 @@
 use ui::{
-    Div, ElementId, Hsla, InteractiveElement, ParentElement, SharedString, Stateful, Styled, Svg,
-    div, prelude::FluentBuilder as _, px, svg,
+    Div, ElementId, Hsla, InteractiveElement, Length, ParentElement, SharedString, Stateful,
+    Styled, Svg, div, prelude::FluentBuilder as _, px, svg,
 };
 use ui_tokens::ThemeMode;
 
@@ -159,7 +159,20 @@ pub(crate) fn menu_row(
         danger && enabled,
         palette,
     ))
-    .child(div().flex_1().min_w_0().truncate().child(label.into()))
+    .child(menu_label(label))
+}
+
+/// The label of a menu row on one line. Its flex basis is its text width, so a menu that sizes to
+/// its content widens for a long label; `flex_1` would set the basis to zero and keep the menu at
+/// its minimum width. A narrower menu cuts the label with an ellipsis.
+pub(crate) fn menu_label(label: impl Into<SharedString>) -> Div {
+    div()
+        .flex_grow(1.0)
+        .flex_shrink(1.0)
+        .flex_basis(Length::Auto)
+        .min_w_0()
+        .truncate()
+        .child(label.into())
 }
 
 /// Renders the shared floating menu container with border, background, and menu shadow.

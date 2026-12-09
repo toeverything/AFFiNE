@@ -1,11 +1,9 @@
 //! The header of a pane: the mode switch, the title, and the actions of a document, or the
 //! navigation and the actions of a document list.
 
-use std::{cell::Cell, rc::Rc};
-
 use ui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    Stateful, Styled, canvas, div, prelude::FluentBuilder, px, svg,
+    AnyElement, Bounds, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    SharedString, Stateful, Styled, canvas, div, point, prelude::FluentBuilder, px, svg,
 };
 
 use super::{
@@ -453,8 +451,10 @@ pub(in crate::workbench) fn render_detail_header(
         )));
     }
     let menu_target = target.clone();
-    let menu_right = Rc::new(Cell::new(right - inset));
-    let more_bounds = menu_right.clone();
+    // The open menu of this header keeps its anchor, so the menu follows the button on each frame.
+    let menu_anchor = shell.header_menu_anchor(&target).unwrap_or_default();
+    let more_bounds = menu_anchor.clone();
+    let header_top = bottom - HEADER_HEIGHT;
     header = header.child(
         block_split_target(icon_button(
             id("more"),
@@ -464,12 +464,7 @@ pub(in crate::workbench) fn render_detail_header(
             cx.listener(move |this, _, window, cx| {
                 if menu_target.activate(this) {
                     this.show_header_overlay(
-                        HeaderOverlay::menu(
-                            menu_target.clone(),
-                            menu_right.get(),
-                            bottom,
-                            hide_share,
-                        ),
+                        HeaderOverlay::menu(menu_target.clone(), menu_anchor.clone(), hide_share),
                         window,
                         cx,
                     );
@@ -480,7 +475,13 @@ pub(in crate::workbench) fn render_detail_header(
         .relative()
         .child(
             canvas(
-                move |bounds, _, _| more_bounds.set(f32::from(bounds.right())),
+                // The menu opens below the header row, at the right edge of the button.
+                move |bounds, _, _| {
+                    more_bounds.set(Some(Bounds::from_corners(
+                        point(bounds.left(), px(header_top)),
+                        point(bounds.right(), px(bottom)),
+                    )))
+                },
                 |_, _, _, _| {},
             )
             .absolute()

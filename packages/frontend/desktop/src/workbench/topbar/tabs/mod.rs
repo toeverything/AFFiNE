@@ -1633,6 +1633,51 @@ mod tests {
     }
 
     #[test]
+    fn tab_menu_rows_keep_one_line_and_a_resize_closes_it_without_taking_the_focus() {
+        let mut shell = Shell::with_tabs(3);
+        let tab = "desktop.app_tabs.tab.0";
+        let shell_focused =
+            |shell: &Shell| shell.update(|shell, window, _| shell.focus_handle.is_focused(window));
+
+        // A resize closes the menu, and the shell takes the focus back from the menu.
+        shell.press(tab, MouseButton::Right);
+        assert!(shell.has("desktop.app_tabs.menu"));
+        shell.window.resize(size(px(1400.0), px(820.0)));
+        shell.frame();
+        assert!(!shell.has("desktop.app_tabs.menu"));
+        assert!(shell_focused(&shell));
+
+        // A focus that moved away from the menu stays where it is.
+        shell.press(tab, MouseButton::Right);
+        assert!(shell.has("desktop.app_tabs.menu"));
+        let field = shell.update(|_, window, cx| {
+            let field = cx.focus_handle();
+            window.focus(&field, cx);
+            field
+        });
+        shell.window.resize(size(px(1280.0), px(800.0)));
+        shell.frame();
+        assert!(!shell.has("desktop.app_tabs.menu"));
+        assert!(shell.update(|_, window, _| field.is_focused(window)));
+        assert!(!shell_focused(&shell));
+
+        // Each row keeps one line inside the panel, which keeps its width for short labels.
+        shell.press(tab, MouseButton::Right);
+        let menu = shell.bounds("desktop.app_tabs.menu").expect("tab menu");
+        assert_eq!(menu.width, 200.0, "{menu:?}");
+        for item in ["pin", "duplicate", "close", "close_others"] {
+            let row = shell
+                .bounds(&format!("desktop.app_tabs.menu.{item}"))
+                .expect(item);
+            assert_eq!(row.height, 28.0, "{item}");
+            assert!(
+                row.x + row.width <= menu.x + menu.width,
+                "{item}: {row:?} {menu:?}"
+            );
+        }
+    }
+
+    #[test]
     fn app_tab_focus_follows_its_tab_when_an_earlier_tab_closes_and_after_scrolling() {
         let shell = Shell::with_tabs(20);
         for _ in 0..32 {

@@ -192,9 +192,10 @@ pub(super) fn quick_actions(
                 .absolute()
                 .inset_0(),
             )
-            .child(dropdown_for_trigger(
+            .child(command_dropdown(
                 "desktop.sidebar.new_doc_dropdown",
                 bounds,
+                164.0,
                 new_doc_menu(store, language, templates, palette, trigger_bounds, cx),
             ))
     });
@@ -277,11 +278,11 @@ fn new_doc_menu(
     }
     let panel_bounds = PopupTriggerBounds::default();
     let panel = if templates {
-        popup_surface(id, 164.0, palette)
+        surface(id, palette)
             .relative()
             .child(trigger_hit_area(panel_bounds.clone()))
     } else {
-        popup_panel(id, 164.0, palette, trigger_bounds.clone(), cx)
+        command_popup_panel(id, palette, trigger_bounds.clone(), cx)
     };
     panel
         .children(
@@ -390,6 +391,23 @@ fn dropdown_for_trigger(
         .enter_key(key)
 }
 
+/// A dropdown of a command menu at least `width` wide.
+fn command_dropdown(
+    key: &'static str,
+    bounds: PopupTriggerBounds,
+    width: f32,
+    panel: Stateful<ui::Div>,
+) -> impl IntoElement {
+    AnchoredOverlay::for_trigger(
+        bounds,
+        OverlayPlacement::Start,
+        command_root(key, width, panel),
+    )
+    .gap(px(4.0))
+    .margin(px(8.0))
+    .enter_key(key)
+}
+
 fn button(
     id: &'static str,
     icon: &'static [u8],
@@ -431,32 +449,67 @@ pub(super) fn popup_panel(
     trigger: Option<PopupTriggerBounds>,
     cx: &Context<DesktopShellView>,
 ) -> Stateful<ui::Div> {
-    popup_surface(id, width, palette).on_mouse_down_out(cx.listener(
-        move |this, event: &ui::MouseDownEvent, _, cx| {
-            if !trigger
-                .as_ref()
-                .and_then(|bounds| bounds.get())
-                .is_some_and(|bounds| bounds.contains(&event.position))
-            {
-                this.state.sidebar.dismiss_popups();
-                cx.notify();
-            }
-        },
-    ))
+    dismiss_outside(popup_surface(id, width, palette), trigger, cx)
 }
 
+/// A popup panel of commands for [`command_root`] that closes the popups of the sidebar on a
+/// press outside it and outside `trigger`.
+pub(super) fn command_popup_panel(
+    id: &'static str,
+    palette: DesktopPalette,
+    trigger: Option<PopupTriggerBounds>,
+    cx: &Context<DesktopShellView>,
+) -> Stateful<ui::Div> {
+    dismiss_outside(surface(id, palette), trigger, cx)
+}
+
+fn dismiss_outside(
+    panel: Stateful<ui::Div>,
+    trigger: Option<PopupTriggerBounds>,
+    cx: &Context<DesktopShellView>,
+) -> Stateful<ui::Div> {
+    panel.on_mouse_down_out(cx.listener(move |this, event: &ui::MouseDownEvent, _, cx| {
+        if !trigger
+            .as_ref()
+            .and_then(|bounds| bounds.get())
+            .is_some_and(|bounds| bounds.contains(&event.position))
+        {
+            this.state.sidebar.dismiss_popups();
+            cx.notify();
+        }
+    }))
+}
+
+/// A popup panel `width` wide for user data such as workspace names and document titles: a long
+/// name ends with an ellipsis. The panel shrinks to the room that its overlay gives it.
 fn popup_surface(id: &'static str, width: f32, palette: DesktopPalette) -> Stateful<ui::Div> {
+    surface(id, palette).w(px(width))
+}
+
+/// The root of an overlay with a command `panel` at least `width` wide: a long label of a
+/// language widens it up to the room in the window, and the overlay limits the minimum width in a
+/// narrow window. The root is a block, so the panel takes its definite width and rows with a
+/// relative width fill the panel; as the root of the overlay, the panel would leave them at the
+/// width of their content.
+pub(super) fn command_root(
+    key: &'static str,
+    width: f32,
+    panel: impl IntoElement,
+) -> Stateful<ui::Div> {
+    div().id(key).min_w(px(width)).child(panel)
+}
+
+fn surface(id: &'static str, palette: DesktopPalette) -> Stateful<ui::Div> {
     let mode = if palette.bg_canvas.l < 0.5 {
         ThemeMode::Dark
     } else {
         ThemeMode::Light
     };
-    div()
+    let mut panel = div()
         .id(id)
         .snapshot(id, Some("desktop.sidebar"))
         .occlude()
         .on_click(|_, _, app| app.stop_propagation())
-        .w(px(width))
         .flex()
         .flex_col()
         .p(px(4.0))
@@ -464,7 +517,9 @@ fn popup_surface(id: &'static str, width: f32, palette: DesktopPalette) -> State
         .bg(palette.bg_elevated)
         .border_1()
         .border_color(palette.border)
-        .shadow(crate::theme_shadow(mode, "--affine-menu-shadow"))
+        .shadow(crate::theme_shadow(mode, "--affine-menu-shadow"));
+    panel.style().max_size.width = Some(ui::relative(1.0).into());
+    panel
 }
 
 #[cfg(test)]
@@ -1023,5 +1078,94 @@ mod tests {
             light_empty_head, dark_empty_head,
             "light and dark workspace avatars must render distinct theme palettes"
         );
+    }
+
+    #[test]
+    fn user_data_popups_keep_their_width_and_command_popups_widen_and_both_fit_a_narrow_window() {
+        struct Dropdown {
+            command: bool,
+            label: &'static str,
+        }
+        impl ui::Render for Dropdown {
+            fn render(&mut self, _: &mut ui::Window, _: &mut Context<Self>) -> impl IntoElement {
+                let trigger: PopupTriggerBounds = Default::default();
+                trigger.set(Some(Bounds::new(
+                    point(px(8.0), px(8.0)),
+                    size(px(28.0), px(28.0)),
+                )));
+                let palette = crate::palette_for(ThemeMode::Light);
+                // Rows of the sidebar menus fill the panel with a relative width.
+                let row = div()
+                    .id("test.row")
+                    .snapshot("test.row", Some("test.popup"))
+                    .w_full()
+                    .flex()
+                    .child(crate::widgets::menu_item::menu_label(self.label));
+                let root = div().size_full();
+                if self.command {
+                    let panel = surface("test.popup", palette).child(row);
+                    root.child(command_dropdown("test.dropdown", trigger, 164.0, panel))
+                } else {
+                    let panel = popup_surface("test.popup", 240.0, palette).child(row);
+                    root.child(dropdown_for_trigger("test.dropdown", trigger, panel))
+                }
+            }
+        }
+
+        let long = "A label much longer than the popup is wide in any language";
+        // (command menu, window width, label, expected width; `None` for a wider panel)
+        for (command, width, label, expected) in [
+            (false, 1280, long, Some(240.0)),
+            (false, 150, "Workspace", Some(134.0)),
+            (true, 1280, "Page", Some(164.0)),
+            (true, 1280, long, None),
+            (true, 150, "Page", Some(134.0)),
+        ] {
+            let platform = HeadlessPlatform::new(width, 400, 1.0);
+            let app = Application::with_platform(platform.clone()).run_embedded(|cx| {
+                register_desktop_fonts(cx).expect("fonts");
+            });
+            let window = app.update(|cx| {
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(width as f32), px(400.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    |_, cx| cx.new(|_| Dropdown { command, label }),
+                )
+                .expect("window")
+            });
+            platform.windows().remove(0).request_frame();
+            let (panel, row) = app.update(|cx| {
+                window
+                    .update(cx, |_, window, _| {
+                        let snapshot = window.frame_snapshot();
+                        (
+                            snapshot.elements["test.popup"].bounds,
+                            snapshot.elements["test.row"].bounds,
+                        )
+                    })
+                    .expect("frame")
+            });
+            let context = format!("command {command} at {width}: {panel:?}");
+            match expected {
+                Some(expected) => assert_eq!(panel.width, expected, "{context}"),
+                None => assert!(
+                    panel.width > 164.0 && panel.width <= width as f32 - 16.0,
+                    "{context}"
+                ),
+            }
+            assert!(
+                panel.x >= 8.0 && panel.x + panel.width <= width as f32 - 8.0,
+                "{context}"
+            );
+            // A command row fills the panel within its 4 px padding and 1 px border.
+            if command {
+                assert_eq!(row.width, panel.width - 10.0, "{context}: {row:?}");
+            }
+        }
     }
 }

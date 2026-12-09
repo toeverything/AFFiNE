@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use affine_store::workspace_db::CollectionFilter;
 use ui::{
-    App, Div, ElementId, Entity, InteractiveElement, ParentElement, Pixels, Point, SharedString,
+    App, Div, ElementId, Entity, InteractiveElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 
@@ -127,13 +127,8 @@ impl Controls {
         }
     }
 
-    /// `Filter`: show the filter bar on `All`, and open `Add Filter Rule` at `position`.
-    pub(super) fn start_filters(
-        &self,
-        position: Point<Pixels>,
-        window: &mut Window,
-        app: &mut App,
-    ) {
+    /// `Filter`: show the filter bar on `All`, and open `Add Filter Rule` below its button.
+    pub(super) fn start_filters(&self, window: &mut Window, app: &mut App) {
         self.set_active_pinned(None, app);
         self.filters.update(app, |filters, cx| {
             filters.filters = Some(Vec::new());
@@ -141,7 +136,7 @@ impl Controls {
             cx.notify();
         });
         self.filter_cx(app)
-            .open_menu(FilterMenu::AddFilter, position, window, app);
+            .open_menu(FilterMenu::AddFilter, window, app);
     }
 
     /// Drop the temporary filters and close their menu.

@@ -14,7 +14,10 @@ use ui::{
 };
 
 use crate::{
-    WorkspaceKind, split_view::DocViewMode, state::DocInspectorTab,
+    WorkspaceKind,
+    motion::anchored_overlay::{AnchoredOverlay, OverlayPlacement, TriggerBounds},
+    split_view::DocViewMode,
+    state::DocInspectorTab,
     views_extra::render_doc_info_body,
 };
 
@@ -27,6 +30,11 @@ use super::{
 use crate::widgets::menu_item::{MenuRowStyle, menu_divider, menu_row, menu_surface};
 
 use trash_confirm::{OverlayScroll, TrashConfirm, center_dialog};
+
+/// The width of the `More` menu for short labels.
+const MENU_WIDTH: f32 = 228.0;
+/// The space that the `More` menu keeps from the edges of the window.
+const MENU_MARGIN: f32 = 8.0;
 
 pub(in crate::workbench) struct HeaderOverlay {
     target: DocTarget,
@@ -46,8 +54,12 @@ pub(super) struct ShareOverlayBounds {
 
 enum OverlayKind {
     Menu {
-        right: f32,
-        top: f32,
+        /// The `More` button of the header, with the height of the header row. The button
+        /// writes it on each frame, so the menu follows the button when the window or the pane
+        /// changes size.
+        anchor: TriggerBounds,
+        /// The `Export` row, which anchors the export submenu.
+        export_row: TriggerBounds,
         show_share: bool,
         scroll: OverlayScroll,
         export: Option<export_menu::ExportSubmenu>,
@@ -65,12 +77,12 @@ enum OverlayKind {
 }
 
 impl HeaderOverlay {
-    pub(super) fn menu(target: DocTarget, right: f32, top: f32, show_share: bool) -> Self {
+    pub(super) fn menu(target: DocTarget, anchor: TriggerBounds, show_share: bool) -> Self {
         Self {
             target,
             kind: OverlayKind::Menu {
-                right,
-                top,
+                anchor,
+                export_row: TriggerBounds::default(),
                 show_share,
                 scroll: OverlayScroll::default(),
                 export: None,
@@ -114,6 +126,15 @@ impl HeaderOverlay {
 }
 
 impl DesktopShellView {
+    /// The anchor of the open `More` menu of `target`, which its button keeps up to date.
+    pub(super) fn header_menu_anchor(&self, target: &DocTarget) -> Option<TriggerBounds> {
+        let overlay = self.header_overlay.as_ref()?;
+        match &overlay.kind {
+            OverlayKind::Menu { anchor, .. } if overlay.target == *target => Some(anchor.clone()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn show_sidebar_doc_dialog(
         &mut self,
         doc: &str,
@@ -414,8 +435,8 @@ pub(in crate::workbench) fn render_header_overlay(
     let locked = !shell.can_edit_doc(&entry.meta.id);
     let (width, height) = size;
     if let OverlayKind::Menu {
-        right,
-        top,
+        ref anchor,
+        ref export_row,
         show_share,
         ref scroll,
         ref export,
@@ -424,6 +445,10 @@ pub(in crate::workbench) fn render_header_overlay(
         if entry.meta.trashed {
             return None;
         }
+        // The button and the `Export` row write their bounds again while this frame paints. A
+        // button that this frame does not show leaves no bounds, so the menu closes.
+        anchor.set(None);
+        export_row.set(None);
         let is_page =
             shell.state.split.panes[target.pane_index(shell)?].active_mode() == DocViewMode::Page;
         let is_journal = entry.meta.journal_date.is_some();
@@ -519,26 +544,15 @@ pub(in crate::workbench) fn render_header_overlay(
             .iter()
             .filter(|group| group.iter().any(Option::is_some));
 
-        let menu_width = (width - 16.0).clamp(0.0, 228.0);
         let row_height = if height < 520.0 { 26.0 } else { 32.0 };
-        let menu_height = 1.0
-            + groups
-                .clone()
-                .map(|group| 9.0 + row_height * group.iter().flatten().count() as f32)
-                .sum::<f32>();
-        let top = top.min((height - menu_height - 8.0).max(8.0));
-        let left = (right - menu_width).clamp(8.0, (width - menu_width - 8.0).max(8.0));
         let mut menu = menu_surface("desktop.header.menu", shell.state.theme, palette)
             .snapshot(
                 ui::snap_id!("desktop.header.menu"),
                 Some("desktop.shell.root"),
             )
             .track_focus(&shell.header_focus)
-            .absolute()
-            .left(px(left))
-            .top(px(top))
-            .w(px(menu_width));
-        menu.style().max_size.height = Some(px((height - top - 8.0).max(0.0)).into());
+            .min_w(px(MENU_WIDTH));
+        menu.style().max_size.height = Some(px((height - 2.0 * MENU_MARGIN).max(0.0)).into());
         let mut rows = div().flex().flex_col();
         for (index, group) in groups.enumerate() {
             if index != 0 {
@@ -555,7 +569,7 @@ pub(in crate::workbench) fn render_header_overlay(
                     palette.text_primary
                 };
                 if matches!(action, Export) {
-                    rows = rows.child(export_menu::trigger(palette, cx));
+                    rows = rows.child(export_menu::trigger(export_row.clone(), palette, cx));
                     continue;
                 }
                 let target = target.clone();
@@ -614,12 +628,31 @@ pub(in crate::workbench) fn render_header_overlay(
                             shell.close_header_overlay(window, cx)
                         })),
                 )
-                .child(menu.child(scroll.viewport(rows, cx.entity_id())))
-                .children(export.as_ref().map(|anchor| {
+                .child(
+                    AnchoredOverlay::for_trigger(
+                        anchor.clone(),
+                        OverlayPlacement::End,
+                        menu.child(scroll.viewport(rows, cx.entity_id())),
+                    )
+                    .gap(px(0.0))
+                    .margin(px(MENU_MARGIN))
+                    .on_missing_trigger({
+                        let shell = cx.entity();
+                        move |window, app| {
+                            let shell = shell.clone();
+                            window.defer(app, move |window, app| {
+                                shell.update(app, |shell, cx| {
+                                    shell.close_header_overlay(window, cx)
+                                });
+                            });
+                        }
+                    }),
+                )
+                .children(export.as_ref().map(|submenu| {
                     export_menu::submenu(
                         target,
-                        (left, menu_width, anchor),
-                        size,
+                        export_row.clone(),
+                        submenu,
                         is_page,
                         palette,
                         shell.state.theme,
@@ -964,7 +997,7 @@ mod tests {
                             .meta
                             .default_mode = stored;
                         shell.show_header_overlay(
-                            HeaderOverlay::menu(target, 1200.0, 80.0, false),
+                            HeaderOverlay::menu(target, TriggerBounds::default(), false),
                             window,
                             cx,
                         );
@@ -1021,12 +1054,13 @@ mod tests {
                     };
                     shell.state.store.docs.get_mut(&doc).unwrap().meta.trashed = true;
                     shell.show_header_overlay(
-                        HeaderOverlay::menu(target.clone(), 1200.0, 80.0, false),
+                        HeaderOverlay::menu(target.clone(), TriggerBounds::default(), false),
                         window,
                         cx,
                     );
                     assert!(shell.header_overlay.is_none());
-                    shell.header_overlay = Some(HeaderOverlay::menu(target, 1200.0, 80.0, false));
+                    shell.header_overlay =
+                        Some(HeaderOverlay::menu(target, TriggerBounds::default(), false));
                     assert!(
                         render_header_overlay(
                             shell,
@@ -1182,5 +1216,208 @@ mod tests {
                 "{theme:?} hover must paint red label pixels (got {label_red})"
             );
         }
+    }
+
+    #[test]
+    fn more_menu_and_export_submenu_follow_the_button_when_the_window_or_split_view_resizes() {
+        use ui::PlatformWindow as _;
+
+        for split in [false, true] {
+            let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+            if split {
+                let doc = state
+                    .split
+                    .active()
+                    .active_route()
+                    .doc_id()
+                    .unwrap()
+                    .to_owned();
+                state.open_doc_in_split_with_mode(doc, DocViewMode::Page);
+                assert_eq!(state.split.panes.len(), 2);
+            }
+            let (_, app, handle, mut window) = open_test_shell(state, 1024, 768);
+            window.request_frame();
+            let (more, topbar) = if split {
+                ("desktop.pane.1.topbar.more", "desktop.pane.1.topbar")
+            } else {
+                ("desktop.topbar.more", "desktop.workbench.topbar")
+            };
+            let rect = |id: &str| {
+                app.update(|app| {
+                    handle
+                        .update(app, |_, window, _| {
+                            window.frame_snapshot().elements.get(id).map(|e| e.bounds)
+                        })
+                        .unwrap()
+                })
+            };
+            let click = |id: &str| {
+                let b = rect(id).unwrap_or_else(|| panic!("{id}"));
+                window.simulate_click(ui::point(px(b.x + b.width / 2.0), px(b.y + b.height / 2.0)));
+                window.request_frame();
+            };
+            click(more);
+            click("desktop.header.menu.export");
+            for (width, height) in [(1024.0, 768.0), (1600.0, 900.0), (1180.0, 700.0)] {
+                window.resize(ui::size(px(width), px(height)));
+                window.request_frame();
+                let context = format!("split {split} at {width}x{height}");
+                let button = rect(more).expect("more button");
+                let header = rect(topbar).expect("topbar");
+                let menu = rect("desktop.header.menu").expect(&context);
+                let export = rect("desktop.header.export").expect(&context);
+                assert!(
+                    (menu.x + menu.width - (button.x + button.width)).abs() < 0.5,
+                    "{context}: the menu ends at the button {menu:?} {button:?}"
+                );
+                assert!(
+                    (menu.y - (header.y + header.height)).abs() < 1.0,
+                    "{context}: the menu opens below the header {menu:?} {header:?}"
+                );
+                assert!(menu.width >= MENU_WIDTH, "{context}: {menu:?}");
+                // The submenu opens on the right of the menu, or on its left when the window
+                // has no room on the right.
+                let right = export.x - (menu.x + menu.width + 4.0);
+                let left = menu.x - 4.0 - (export.x + export.width);
+                assert!(
+                    right.abs() < 0.5 && export.x + export.width <= width - 8.0
+                        || left.abs() < 0.5
+                            && menu.x + menu.width + 4.0 + export.width > width - 8.0,
+                    "{context}: the submenu opens beside the menu {export:?} {menu:?}"
+                );
+            }
+        }
+    }
+
+    /// The shell of a showcase document at `width` x `height` with the texts of `language`, and
+    /// helpers that read element bounds, click, and scroll.
+    struct MenuShell {
+        app: ui::ApplicationHandle,
+        handle: ui::WindowHandle<DesktopShellView>,
+        window: ui::HeadlessWindow,
+    }
+
+    impl MenuShell {
+        fn open(language: &str, width: u32, height: u32) -> Self {
+            let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+            state.display_language = language.to_owned();
+            let (_, app, handle, window) = open_test_shell(state, width, height);
+            window.request_frame();
+            Self {
+                app,
+                handle,
+                window,
+            }
+        }
+
+        fn rect(&self, id: &str) -> Option<ui::SnapshotRect> {
+            self.app.update(|app| {
+                self.handle
+                    .update(app, |_, window, _| {
+                        window.frame_snapshot().elements.get(id).map(|e| e.bounds)
+                    })
+                    .unwrap()
+            })
+        }
+
+        fn click(&self, id: &str) {
+            let b = self.rect(id).unwrap_or_else(|| panic!("{id}"));
+            self.window
+                .simulate_click(ui::point(px(b.x + b.width / 2.0), px(b.y + b.height / 2.0)));
+            self.window.request_frame();
+        }
+
+        fn pointer(&self, x: f32, y: f32) {
+            self.window
+                .dispatch_input(ui::PlatformInput::MouseMove(ui::MouseMoveEvent {
+                    position: ui::point(px(x), px(y)),
+                    pressed_button: None,
+                    modifiers: ui::Modifiers::default(),
+                }));
+            self.window.request_frame();
+        }
+
+        fn scroll(&self, x: f32, y: f32, dy: f32) {
+            self.window
+                .dispatch_input(ui::PlatformInput::Scroll(ui::ScrollEvent {
+                    position: ui::point(px(x), px(y)),
+                    delta: ui::ScrollDelta::Pixels(ui::point(px(0.0), px(dy))),
+                    modifiers: ui::Modifiers::default(),
+                    touch_phase: ui::TouchPhase::Moved,
+                    source: ui::ScrollSource::Pointer,
+                }));
+            // The first frame finds the trigger gone and defers the close; the second frame
+            // shows the result.
+            self.window.request_frame();
+            self.window.request_frame();
+        }
+    }
+
+    #[test]
+    fn more_menu_and_export_submenu_widen_for_long_labels_and_keep_rows_on_one_line() {
+        // A Turkish row of the menu and a Kazakh row of the submenu are wider than the minimum
+        // widths of 228 and 218 px.
+        for (language, panel, rows, min_width) in [
+            (
+                "tr",
+                "desktop.header.menu",
+                &["switch_mode", "favorite", "export", "trash"][..],
+                MENU_WIDTH,
+            ),
+            (
+                "kk",
+                "desktop.header.export",
+                &["markdown", "copy_markdown", "html"][..],
+                218.0,
+            ),
+        ] {
+            let shell = MenuShell::open(language, 1280, 800);
+            shell.click("desktop.topbar.more");
+            if panel == "desktop.header.export" {
+                shell.click("desktop.header.menu.export");
+            }
+            let bounds = shell.rect(panel).unwrap_or_else(|| panic!("{panel}"));
+            assert!(bounds.width > min_width, "{language}: {bounds:?}");
+            assert!(bounds.x + bounds.width <= 1272.0, "{language}: {bounds:?}");
+            let mut heights = Vec::new();
+            for row in rows {
+                let id = format!("{panel}.{row}");
+                let row = shell.rect(&id).unwrap_or_else(|| panic!("{id}"));
+                assert!(
+                    row.x + row.width <= bounds.x + bounds.width,
+                    "{id}: {row:?}"
+                );
+                heights.push(row.height);
+            }
+            // Rows of one menu have one height: a label that wraps would make its row taller.
+            assert!(
+                heights.windows(2).all(|pair| pair[0] == pair[1]),
+                "{heights:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn export_submenu_closes_when_the_menu_scrolls_its_row_away_and_stays_closed() {
+        // In a short window the menu scrolls, and the `Export` row starts below its fold.
+        let shell = MenuShell::open("en", 1024, 360);
+        shell.click("desktop.topbar.more");
+        let menu = shell.rect("desktop.header.menu").expect("menu");
+        let (x, top) = (menu.x + menu.width / 2.0, menu.y + 12.0);
+        shell.scroll(x, top, -10_000.0);
+        shell.click("desktop.header.menu.export");
+        assert!(shell.rect("desktop.header.export").is_some());
+        // The pointer leaves the menu, so no hover opens or closes the submenu.
+        shell.pointer(2.0, 340.0);
+
+        shell.scroll(x, top, 10_000.0);
+        assert!(shell.rect("desktop.header.menu").is_some());
+        assert!(shell.rect("desktop.header.export").is_none());
+
+        // The row shows again, and the submenu waits for a new hover or click.
+        shell.scroll(x, top, -10_000.0);
+        assert!(shell.rect("desktop.header.export").is_none());
+        shell.click("desktop.header.menu.export");
+        assert!(shell.rect("desktop.header.export").is_some());
     }
 }

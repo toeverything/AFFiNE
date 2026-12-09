@@ -10,7 +10,7 @@ use ui::{
 use super::{
     Popup, SidebarSection, SidebarState, close_drawer,
     collection_confirm::CollectionConfirm,
-    controls::popup_panel,
+    controls::{command_popup_panel, command_root},
     icon_picker::rename_icon_button,
     link_picker::LinkPicker,
     name_input::NameInput,
@@ -198,7 +198,7 @@ pub(super) fn tree_popup(
     let Some(Popup::Tree(tree)) = &sidebar.popup else {
         return None;
     };
-    let mut panel = popup_panel("desktop.sidebar.tree_menu", 214.0, palette, None, cx);
+    let mut panel = command_popup_panel("desktop.sidebar.tree_menu", palette, None, cx);
     let mut commands = Vec::new();
     if let Some(rename) = &tree.rename {
         let mut row = div()
@@ -307,7 +307,8 @@ impl RenderOnce for TreePopup {
                     });
             }
         }
-        AnchoredOverlay::at_point(self.tree.position, panel)
+        let root = command_root("desktop.sidebar.tree_menu.root", 214.0, panel);
+        AnchoredOverlay::at_point(self.tree.position, root)
             .margin(px(8.0))
             .enter_key("desktop.sidebar.tree_menu")
             .into_any_element()

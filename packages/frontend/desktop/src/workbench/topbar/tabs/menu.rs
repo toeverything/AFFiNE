@@ -2,22 +2,26 @@
 
 use ui::{
     AnyElement, App, Context, Entity, FocusHandle, InteractiveElement, IntoElement, MouseDownEvent,
-    ParentElement, Pixels, Point, StatefulInteractiveElement, Styled, Window, anchored, deferred,
-    div, point, prelude::FluentBuilder as _, px,
+    ParentElement, Pixels, Point, Size, StatefulInteractiveElement, Styled, Window, anchored,
+    deferred, div, point, prelude::FluentBuilder as _, px,
 };
 
 use super::{DesktopPalette, DesktopShellView, SPLIT_BREAKPOINT, TabStripScroll};
-use crate::motion::anchored_overlay::AnchoredOverlay;
+use crate::{motion::anchored_overlay::AnchoredOverlay, widgets::menu_item::menu_label};
 
 const MENU_WIDTH: f32 = 200.0;
 const ROW_HEIGHT: f32 = 28.0;
 const PADDING: f32 = 4.0;
+/// The space that the menu keeps from the edges of the window.
+const MARGIN: f32 = 8.0;
 
-/// An open tab menu: the tab and the view that the pointer opened it on.
+/// An open tab menu: the tab and the view that the pointer opened it on, and the size of the
+/// window then. The menu stays at the point of the click, so a new window size closes it.
 pub(super) struct TabMenu {
     tab: u64,
     view: usize,
     position: Point<Pixels>,
+    viewport: Size<Pixels>,
     focus: FocusHandle,
 }
 
@@ -46,6 +50,7 @@ pub(super) fn open_listener(
                 tab,
                 view,
                 position: event.position,
+                viewport: window.viewport_size(),
                 focus,
             });
             cx.notify();
@@ -55,18 +60,27 @@ pub(super) fn open_listener(
     }
 }
 
+/// Close the menu. A second close does nothing. The shell takes the focus back only from the
+/// menu, so a close keeps a focus that moved to the editor or to a field.
 fn close_menu(
     state: &Entity<TabStripScroll>,
     shell: &Entity<DesktopShellView>,
     window: &mut Window,
     app: &mut App,
 ) {
-    state.update(app, |stored, cx| {
-        stored.menu = None;
-        cx.notify();
-    });
-    let focus = shell.read(app).focus_handle.clone();
-    window.focus(&focus, app);
+    let Some(menu) = state.update(app, |stored, cx| {
+        let menu = stored.menu.take();
+        if menu.is_some() {
+            cx.notify();
+        }
+        menu
+    }) else {
+        return;
+    };
+    if menu.focus.contains_focused(window, app) {
+        let focus = shell.read(app).focus_handle.clone();
+        window.focus(&focus, app);
+    }
 }
 
 fn run(action: Action, tab: u64, view: usize, shell: &mut DesktopShellView) {
@@ -138,8 +152,16 @@ pub(super) fn render_tab_menu(
     let (tab, view, position, focus) = (menu.tab, menu.view, menu.position, menu.focus.clone());
     let accepts_input = true;
     let viewport = window.viewport_size();
-    let groups = groups(shell, tab, f32::from(viewport.width) >= SPLIT_BREAKPOINT)?;
+    let resized = menu.viewport != viewport;
     let shell_entity = cx.entity();
+    if resized {
+        let (state, shell) = (state.clone(), shell_entity);
+        window.defer(cx, move |window, app| {
+            close_menu(&state, &shell, window, app)
+        });
+        return None;
+    }
+    let groups = groups(shell, tab, f32::from(viewport.width) >= SPLIT_BREAKPOINT)?;
     let mut panel = div()
         .id("desktop.app_tabs.menu")
         .snapshot(
@@ -147,7 +169,8 @@ pub(super) fn render_tab_menu(
             Some("desktop.shell.root"),
         )
         .track_focus(&focus)
-        .w(px(MENU_WIDTH))
+        .min_w(px(MENU_WIDTH))
+        .overflow_hidden()
         .flex()
         .flex_col()
         .p(px(PADDING))
@@ -210,7 +233,7 @@ pub(super) fn render_tab_menu(
                         });
                         close_menu(&state, &shell, window, app);
                     })
-                    .child(label),
+                    .child(menu_label(label)),
             );
         }
     }
@@ -243,7 +266,7 @@ pub(super) fn render_tab_menu(
             )
             .child(
                 AnchoredOverlay::at_point(position, panel)
-                    .margin(px(8.0))
+                    .margin(px(MARGIN))
                     .priority(1)
                     .enter_key("desktop.app_tabs.menu"),
             )

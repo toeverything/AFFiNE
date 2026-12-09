@@ -5,7 +5,7 @@
 mod definition;
 mod menu;
 
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::HashMap};
 
 use definition::{definition, method_label};
 
@@ -14,31 +14,34 @@ use super::resolve_overview_tag_color;
 use affine_store::workspace_db::CollectionFilter;
 use ui::{
     App, Div, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
-    svg,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
 use ui_tokens::{ThemeMode, icons};
 
-use super::{all_docs_filters::AllDocsFilters, text_field::TextField};
+use super::{all_docs_filters::AllDocsFilters, popup_anchor::TriggerBounds, text_field::TextField};
 use crate::{
-    DesktopFlexExt as _, DesktopPalette, doc_store::DesktopDocStore, workbench::DesktopShellView,
+    DesktopFlexExt as _, DesktopPalette, doc_store::DesktopDocStore,
+    motion::anchored_overlay::trigger_probe, workbench::DesktopShellView,
 };
 
 pub(super) use menu::{choose, move_highlight, render as render_menu};
 
-/// The open menu of a filter bar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The open menu of a filter bar, or the button that opens it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum FilterMenu {
     AddFilter,
     Method(usize),
     Value(usize),
 }
 
-/// The open menu of one filter bar, the menu row that the arrow keys moved to, and the scroll
-/// of a tall menu.
+/// The open menu of one filter bar and the button that opened it, the menu row that the arrow
+/// keys moved to, and the scroll of a tall menu.
 #[derive(Default)]
 pub(crate) struct FilterMenuState {
-    pub(super) menu: Option<(FilterMenu, Point<Pixels>)>,
+    pub(super) menu: Option<(FilterMenu, FilterMenu)>,
+    /// The bounds of each button that opens a menu. A button writes them while the bar paints,
+    /// so the open menu follows its button.
+    triggers: RefCell<HashMap<FilterMenu, TriggerBounds>>,
     pub(super) highlight: Option<usize>,
     highlighted_property: Option<String>,
     rendered_add_rows: RefCell<Vec<Option<String>>>,
@@ -141,7 +144,20 @@ impl FilterCx {
         }
     }
 
-    pub(super) fn set_menu(&self, app: &mut App, menu: Option<(FilterMenu, Point<Pixels>)>) {
+    /// The bounds of the button that opens `menu`.
+    fn trigger(&self, menu: FilterMenu, app: &App) -> TriggerBounds {
+        self.menu
+            .read(app)
+            .triggers
+            .borrow_mut()
+            .entry(menu)
+            .or_default()
+            .clone()
+    }
+
+    /// Set the open menu and the button that opened it. A menu that a row opens keeps the
+    /// button of the menu before it.
+    pub(super) fn set_menu(&self, app: &mut App, menu: Option<(FilterMenu, FilterMenu)>) {
         self.menu.update(app, |state, cx| {
             if state.menu.map(|(open, _)| open) != menu.map(|(open, _)| open) {
                 state.highlight = None;
@@ -155,17 +171,11 @@ impl FilterCx {
         self.shell.update(app, |_, cx| cx.notify());
     }
 
-    /// Open `menu` at `position`, and move the focus to the owner so that the arrow keys,
+    /// Open `menu` below its button, and move the focus to the owner so that the arrow keys,
     /// `Enter`, and `Escape` reach the menu.
-    pub(super) fn open_menu(
-        &self,
-        menu: FilterMenu,
-        position: Point<Pixels>,
-        window: &mut Window,
-        app: &mut App,
-    ) {
+    pub(super) fn open_menu(&self, menu: FilterMenu, window: &mut Window, app: &mut App) {
         window.focus(&self.focus, app);
-        self.set_menu(app, Some((menu, position)));
+        self.set_menu(app, Some((menu, menu)));
     }
 
     /// A one-line field whose edits write the value of condition `index`. A new `slot` makes a
@@ -471,6 +481,11 @@ pub(super) fn render(
     app: &mut App,
 ) -> Div {
     let (palette, root) = (fcx.palette, fcx.root);
+    // Each button writes its bounds again while this frame paints. The bounds of a button that
+    // this frame does not show stay empty, so its open menu closes.
+    for bounds in fcx.menu.read(app).triggers.borrow().values() {
+        bounds.set(None);
+    }
     let mut bar = div().flex().flex_wrap().items_center().gap(px(10.0));
     for (index, filter) in filters.iter().enumerate() {
         bar = bar.child(condition(
@@ -484,9 +499,9 @@ pub(super) fn render(
     }
     let open = {
         let fcx = fcx.clone();
-        move |event: &ui::ClickEvent, window: &mut Window, app: &mut App| {
+        move |_: &ui::ClickEvent, window: &mut Window, app: &mut App| {
             app.stop_propagation();
-            fcx.open_menu(FilterMenu::AddFilter, event.position(), window, app);
+            fcx.open_menu(FilterMenu::AddFilter, window, app);
         }
     };
     let plus = svg()
@@ -503,7 +518,9 @@ pub(super) fn render(
         .rounded(px(6.0))
         .cursor_pointer()
         .hover(move |style| style.bg(palette.hover_color))
-        .on_click(open);
+        .on_click(open)
+        .relative()
+        .child(trigger_probe(fcx.trigger(FilterMenu::AddFilter, app)));
     bar.child(if filters.is_empty() {
         add.h(px(32.0))
             .px(px(12.0))
@@ -527,7 +544,10 @@ fn condition(
 ) -> Stateful<Div> {
     let (palette, root) = (fcx.palette, fcx.root);
     let def = definition(filter, store);
-    let segment = |id: &'static str, label: SharedString, menu: FilterMenu, muted: bool| {
+    let segment = |id: &'static str,
+                   label: SharedString,
+                   (menu, trigger): (FilterMenu, TriggerBounds),
+                   muted: bool| {
         let fcx = fcx.clone();
         div()
             .id((id, index))
@@ -546,9 +566,11 @@ fn condition(
             .cursor_pointer()
             .hover(move |style| style.bg(palette.hover_color))
             .child(label)
-            .on_click(move |event, window, app| {
+            .relative()
+            .child(trigger_probe(trigger))
+            .on_click(move |_, window, app| {
                 app.stop_propagation();
-                fcx.open_menu(menu, event.position(), window, app);
+                fcx.open_menu(menu, window, app);
             })
     };
     let mut chip = super::max_width(div(), ui::relative(1.0))
@@ -598,10 +620,11 @@ fn condition(
         .find(|method| **method == filter.method)
         .map_or("unknown", |method| method_label(fcx.locale, method));
     if def.methods.len() > 1 || matches!(def.value, ValueKind::People) {
+        let menu = FilterMenu::Method(index);
         chip = chip.child(segment(
             "filter.method",
             method.into(),
-            FilterMenu::Method(index),
+            (menu, fcx.trigger(menu, app)),
             true,
         ));
     }
@@ -652,6 +675,7 @@ fn condition(
             kind => {
                 let label = value_label(kind, &value, store, fcx.locale, fcx.t);
                 let empty = label.is_empty();
+                let menu = FilterMenu::Value(index);
                 segment(
                     "filter.value",
                     if empty {
@@ -659,7 +683,7 @@ fn condition(
                     } else {
                         label.into()
                     },
-                    FilterMenu::Value(index),
+                    (menu, fcx.trigger(menu, app)),
                     empty,
                 )
                 .into_any_element()

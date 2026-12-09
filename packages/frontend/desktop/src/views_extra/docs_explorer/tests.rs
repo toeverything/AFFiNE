@@ -1887,3 +1887,54 @@ mod pinned_bar {
         assert!(shell.contains("desktop.explorer.pinned.item.col-rust-core"));
     }
 }
+
+#[test]
+fn filter_menus_follow_their_button_through_resizes_and_keep_it_for_the_next_menu() {
+    use ui::PlatformWindow as _;
+
+    const MENU: &str = "desktop.explorer.filters.menu";
+    let mut shell = ExplorerShell::open(
+        1024,
+        768,
+        DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-03"),
+    );
+    // A menu opens 4 px below its button, at the start edge of the button. The bounds of the
+    // button exclude a border of at most 1 px.
+    let assert_below = |shell: &ExplorerShell, trigger: &str, context: &str| {
+        let (menu, button) = (shell.bounds(MENU), shell.bounds(trigger));
+        assert!(
+            (menu.x - button.x).abs() <= 1.0,
+            "{context}: {menu:?} {button:?}"
+        );
+        let gap = menu.y - (button.y + button.height);
+        assert!((3.0..=5.0).contains(&gap), "{context}: {menu:?} {button:?}");
+    };
+    shell.click("desktop.explorer.pinned.add");
+    shell.click("desktop.explorer.pinned.filter");
+    assert_below(&shell, "desktop.explorer.filters.add_filter", "add filter");
+    // `Add Filter Rule` lists `Tags` at index 1.
+    shell.click("desktop.explorer.filters.menu.item.1");
+    let method = "desktop.explorer.filters.filter.method.0";
+    shell.click(method);
+    assert_below(&shell, method, "method");
+    for (step, (width, height, sidebar)) in [(1600.0, 900.0, true), (1100.0, 720.0, false)]
+        .into_iter()
+        .enumerate()
+    {
+        shell.window.resize(size(px(width), px(height)));
+        shell.update(|view, _, cx| {
+            view.state.sidebar.open = sidebar;
+            cx.notify();
+        });
+        shell.window.request_frame();
+        shell.window.request_frame();
+        assert_below(&shell, method, &format!("resize {step}"));
+    }
+    // The value menu that a method row opens keeps the method button as its anchor.
+    shell.click("desktop.explorer.filters.menu.item.0");
+    if shell.contains(MENU) {
+        assert_below(&shell, method, "next menu");
+    }
+    shell.key("escape");
+    assert!(!shell.contains(MENU));
+}

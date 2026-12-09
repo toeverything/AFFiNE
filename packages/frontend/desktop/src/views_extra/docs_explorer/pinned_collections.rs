@@ -280,9 +280,9 @@ pub(super) fn render_add_pinned_menu(
                 .text_size(px(13.0))
                 .cursor_pointer()
                 .hover(move |s| s.bg(palette.hover_color))
-                .on_click(move |event: &ClickEvent, window, app| {
+                .on_click(move |_: &ClickEvent, window, app| {
                     app.stop_propagation();
-                    start.start_filters(event.position(), window, app);
+                    start.start_filters(window, app);
                 })
                 .child(
                     svg()
