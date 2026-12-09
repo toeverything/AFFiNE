@@ -761,6 +761,7 @@ mod tests {
                         group: "Host",
                         icon: "TextIcon",
                         keywords: &[],
+                        ..HostAction::default()
                     }],
                     ..HostActions::default()
                 },
@@ -916,6 +917,7 @@ mod tests {
                         group: "Host",
                         icon: "TextIcon",
                         keywords: &[],
+                        ..HostAction::default()
                     }],
                     ..HostActions::default()
                 },
