@@ -172,7 +172,7 @@ fn cardinal_neighbors(
     cur: usize,
     blocks: &[WorldBounds],
     expanded: &[WorldBounds],
-) -> Vec<usize> {
+) -> ([usize; 5], usize) {
     let p = nodes[cur].p;
     let mut dirs = [None; 4];
     let mut dist = [f64::INFINITY; 4];
@@ -204,17 +204,21 @@ fn cardinal_neighbors(
         let (u0, u1, v, lo, hi, bottom, top) = axes(q, b);
         bottom <= v && v <= top && u0 <= lo && hi <= u1
     };
-    dirs.into_iter()
-        .flatten()
-        .filter(|&i| {
-            let q = nodes[i].p;
-            !blocks.iter().any(|&b| {
-                let (u0, u1, v, lo, hi, bottom, top) = axes(q, b);
-                let overlaps_side = (near(v, bottom) || near(v, top)) && u0 <= hi && lo <= u1;
-                crosses(q, b) || b.contains(p, 0.) || b.contains(q, 0.) || overlaps_side
-            }) && !expanded.iter().any(|&b| crosses(q, b.expand(-0.5)))
-        })
-        .collect()
+    let mut out = [0; 5];
+    let mut len = 0;
+    for i in dirs.into_iter().flatten() {
+        let q = nodes[i].p;
+        let blocked = blocks.iter().any(|&b| {
+            let (u0, u1, v, lo, hi, bottom, top) = axes(q, b);
+            let overlaps_side = (near(v, bottom) || near(v, top)) && u0 <= hi && lo <= u1;
+            crosses(q, b) || b.contains(p, 0.) || b.contains(q, 0.) || overlaps_side
+        });
+        if !blocked && !expanded.iter().any(|&b| crosses(q, b.expand(-0.5))) {
+            out[len] = i;
+            len += 1;
+        }
+    }
+    (out, len)
 }
 #[derive(Clone, Copy, Default)]
 struct Cost {
@@ -276,15 +280,80 @@ impl Frontier {
         Some(first.0)
     }
 }
+const NONE_LINK: u32 = u32::MAX;
+
 #[derive(Clone, Copy)]
 struct Step {
     cost: Cost,
     from: usize,
     index: usize,
 }
-fn best(costs: &[Cost]) -> usize {
+
+/// Tail-inserted singly linked parent chains in one flat arena, preserving
+/// insertion order so `get(node, 0)` is never shadowed by a later self-loop.
+struct ParentPool {
+    links: Vec<(u32, u32)>,
+    pool: Vec<(Step, u32)>,
+}
+
+impl ParentPool {
+    fn new(node_count: usize) -> Self {
+        Self {
+            links: vec![(NONE_LINK, NONE_LINK); node_count],
+            pool: Vec::with_capacity(node_count * 2),
+        }
+    }
+
+    fn push(&mut self, node: usize, step: Step) {
+        let idx = self.pool.len() as u32;
+        self.pool.push((step, NONE_LINK));
+        let (head, tail) = &mut self.links[node];
+        if *head == NONE_LINK {
+            *head = idx;
+            *tail = idx;
+        } else {
+            self.pool[*tail as usize].1 = idx;
+            *tail = idx;
+        }
+    }
+
+    fn is_empty(&self, node: usize) -> bool {
+        self.links[node].0 == NONE_LINK
+    }
+
+    fn get(&self, node: usize, j: usize) -> Option<Step> {
+        let mut cur = self.links[node].0;
+        let mut k = 0;
+        while cur != NONE_LINK {
+            let (step, next) = self.pool[cur as usize];
+            if k == j {
+                return Some(step);
+            }
+            cur = next;
+            k += 1;
+        }
+        None
+    }
+
+    fn has_from(&self, node: usize, nodes: &[Node], p: P) -> bool {
+        let mut cur = self.links[node].0;
+        while cur != NONE_LINK {
+            let (step, next) = self.pool[cur as usize];
+            if same(nodes[step.from].p, p) {
+                return true;
+            }
+            cur = next;
+        }
+        false
+    }
+}
+
+fn best(costs: &[Cost], indices: &mut Vec<usize>) -> usize {
+    if costs.len() <= 1 {
+        return 0;
+    }
+    indices.clear();
     let mut min = f64::INFINITY;
-    let mut indices = Vec::new();
     for (i, cost) in costs.iter().enumerate() {
         if cost.dist + 0.01 < min {
             min = cost.dist;
@@ -294,23 +363,29 @@ fn best(costs: &[Cost]) -> usize {
             indices.push(i);
         }
     }
-    if indices.len() == 1 {
-        return indices[0];
+    if indices.len() <= 1 {
+        return indices.first().copied().unwrap_or(0);
     }
-    let bends = indices.iter().map(|&i| costs[i].bends).min().unwrap();
-    let tied: Vec<_> = indices
-        .into_iter()
-        .filter(|&i| costs[i].bends == bends)
-        .collect();
-    if tied.len() == 1 {
-        return tied[0];
+    let mut min_bends = i32::MAX;
+    for &i in indices.iter() {
+        min_bends = min_bends.min(costs[i].bends);
+    }
+    indices.retain(|&i| costs[i].bends == min_bends);
+    if indices.len() <= 1 {
+        return indices.first().copied().unwrap_or(0);
     }
     // AStarRunner returns the index within the final priority shortlist.
-    let highest = tied.iter().map(|&i| costs[i].priority).max().unwrap();
-    tied.iter()
-        .position(|&i| costs[i].priority == highest)
-        .unwrap()
+    let mut best_pos = 0;
+    let mut highest = i32::MIN;
+    for (pos, &i) in indices.iter().enumerate() {
+        if pos == 0 || costs[i].priority > highest {
+            highest = costs[i].priority;
+            best_pos = pos;
+        }
+    }
+    best_pos
 }
+
 fn search(
     nodes: &[Node],
     active: &[usize],
@@ -319,55 +394,70 @@ fn search(
     expanded: &[WorldBounds],
 ) -> Vec<P> {
     let [sp, ep, origin, mut target] = endpoints;
-    let mut parents = vec![Vec::<Step>::new(); nodes.len()];
-    parents[sp].push(Step {
-        cost: Cost::default(),
-        from: origin,
-        index: 0,
-    });
-    let mut frontier = Frontier::default();
+    let mut parents = ParentPool::new(nodes.len());
+    parents.push(
+        sp,
+        Step {
+            cost: Cost::default(),
+            from: origin,
+            index: 0,
+        },
+    );
+    let mut frontier = Frontier(Vec::with_capacity(nodes.len()));
     frontier.push(sp, Cost::default());
+    let mut costs = Vec::with_capacity(8);
+    let mut indices = Vec::with_capacity(8);
     let manhattan = |a: P, b: P| (a.0 - b.0).abs() + (a.1 - b.1).abs();
     while let Some(cur) = frontier.pop() {
         let p = nodes[cur].p;
         if cur == ep && same(p, nodes[target].p) {
             target = ep;
         }
-        let mut neighbors = cardinal_neighbors(nodes, active, cur, blocks, expanded);
-        neighbors.retain(|&i| {
-            !parents[cur]
-                .iter()
-                .any(|s| same(nodes[s.from].p, nodes[i].p))
-        });
-        if cur == ep {
-            neighbors.push(target);
+        let (mut neighbors, mut neighbor_len) =
+            cardinal_neighbors(nodes, active, cur, blocks, expanded);
+        let mut write = 0;
+        for idx in 0..neighbor_len {
+            let i = neighbors[idx];
+            if !parents.has_from(cur, nodes, nodes[i].p) {
+                neighbors[write] = i;
+                write += 1;
+            }
         }
-        for next in neighbors {
+        neighbor_len = write;
+        if cur == ep {
+            neighbors[neighbor_len] = target;
+            neighbor_len += 1;
+        }
+        for &next in &neighbors[..neighbor_len] {
             let q = nodes[next].p;
-            let costs: Vec<_> = parents[cur]
-                .iter()
-                .map(|s| {
-                    let prev = nodes[s.from].p;
-                    let aligned = |(a, b, c): (f64, f64, f64)| {
-                        (a - b).abs() < 0.0001 && (a - c).abs() < 0.0001
-                    };
-                    Cost {
-                        dist: s.cost.dist + manhattan(p, q),
-                        bends: s.cost.bends
-                            + i32::from(
-                                !(aligned((q.0, p.0, prev.0)) || aligned((q.1, p.1, prev.1))),
-                            ),
-                        priority: s.cost.priority + nodes[next].priority,
-                    }
-                })
-                .collect();
-            let index = best(&costs);
+            costs.clear();
+            let mut ptr = parents.links[cur].0;
+            while ptr != NONE_LINK {
+                let (s, next_ptr) = parents.pool[ptr as usize];
+                let prev = nodes[s.from].p;
+                let aligned =
+                    |(a, b, c): (f64, f64, f64)| (a - b).abs() < 0.0001 && (a - c).abs() < 0.0001;
+                costs.push(Cost {
+                    dist: s.cost.dist + manhattan(p, q),
+                    bends: s.cost.bends
+                        + i32::from(!(aligned((q.0, p.0, prev.0)) || aligned((q.1, p.1, prev.1)))),
+                    priority: s.cost.priority + nodes[next].priority,
+                });
+                ptr = next_ptr;
+            }
+            if costs.is_empty() {
+                continue;
+            }
+            let index = best(&costs, &mut indices);
             let cost = costs[index];
-            parents[next].push(Step {
-                cost,
-                from: cur,
-                index,
-            });
+            parents.push(
+                next,
+                Step {
+                    cost,
+                    from: cur,
+                    index,
+                },
+            );
             frontier.push(
                 next,
                 Cost {
@@ -380,7 +470,7 @@ fn search(
                 break;
             }
         }
-        if same(p, nodes[ep].p) && !parents[target].is_empty() {
+        if same(p, nodes[ep].p) && !parents.is_empty(target) {
             break;
         }
     }
@@ -389,7 +479,7 @@ fn search(
     let mut j = 0;
     loop {
         path.push(nodes[i].p);
-        let Some(s) = parents[i].get(j) else {
+        let Some(s) = parents.get(i, j) else {
             break;
         };
         (i, j) = (s.from, s.index);
@@ -423,7 +513,7 @@ pub(super) fn path_with_node_count(a: Port, b: Port) -> (Vec<P>, usize) {
     }
     let (s, e) = (precision(a.p), precision(b.p));
     let (ns, ne) = (precision(extrude(a, ao)), precision(extrude(b, bo)));
-    let mut channels = Channels::default();
+    let mut channels = Channels(Vec::with_capacity(64));
     channels.point(ns, 0);
     channels.point(ne, 0);
     let line = extent(&[s, e]);
@@ -448,15 +538,35 @@ pub(super) fn path_with_node_count(a: Port, b: Port) -> (Vec<P>, usize) {
     let (Some(sp), Some(ep)) = (locate(ns), locate(ne)) else {
         return (vec![], nodes.len());
     };
-    let blocks: Vec<_> = [a.bound, b.bound].into_iter().flatten().collect();
-    let expanded: Vec<_> = [ea, eb].into_iter().flatten().collect();
-    let active: Vec<_> = (0..nodes.len())
-        .filter(|&i| {
-            !expanded
-                .iter()
-                .any(|r| r.expand(-1.).contains(nodes[i].p, 0.01))
-        })
-        .collect();
+    let mut blocks_buf = [WorldBounds {
+        xywh: [0.; 4],
+        rotate: 0.,
+    }; 2];
+    let mut blocks_len = 0;
+    for b in [a.bound, b.bound].into_iter().flatten() {
+        blocks_buf[blocks_len] = b;
+        blocks_len += 1;
+    }
+    let blocks = &blocks_buf[..blocks_len];
+    let mut expanded_buf = [WorldBounds {
+        xywh: [0.; 4],
+        rotate: 0.,
+    }; 2];
+    let mut expanded_len = 0;
+    for b in [ea, eb].into_iter().flatten() {
+        expanded_buf[expanded_len] = b;
+        expanded_len += 1;
+    }
+    let expanded = &expanded_buf[..expanded_len];
+    let mut active = Vec::with_capacity(nodes.len());
+    for i in 0..nodes.len() {
+        if !expanded
+            .iter()
+            .any(|r| r.expand(-1.).contains(nodes[i].p, 0.01))
+        {
+            active.push(i);
+        }
+    }
     let mut origin = s;
     let mut target = e;
     let shift = |from: P, to: P| {
@@ -487,17 +597,19 @@ pub(super) fn path_with_node_count(a: Port, b: Port) -> (Vec<P>, usize) {
             priority: 0,
         },
     ]);
-    let mut p = search(&nodes, &active, [sp, ep, n, n + 1], &blocks, &expanded);
+    let p = search(&nodes, &active, [sp, ep, n, n + 1], blocks, expanded);
+    let mut p = p;
     if b.bound.is_none() {
         p.pop();
     }
     if a.bound.is_none() && !p.is_empty() {
         p.remove(0);
     }
-    if p.is_empty() {
+    let Some(&first) = p.first() else {
         return (p, nodes.len());
-    }
-    let mut out = vec![p[0]];
+    };
+    let mut out = Vec::with_capacity(p.len());
+    out.push(first);
     for s in p.windows(3) {
         if !(near(s[0].0, s[1].0) && near(s[1].0, s[2].0)
             || near(s[0].1, s[1].1) && near(s[1].1, s[2].1))
@@ -505,6 +617,106 @@ pub(super) fn path_with_node_count(a: Port, b: Port) -> (Vec<P>, usize) {
             out.push(s[1]);
         }
     }
-    out.push(*p.last().unwrap());
+    if let Some(&last) = p.last() {
+        out.push(last);
+    }
     (out, nodes.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn box_bounds(x: f64, y: f64, w: f64, h: f64) -> WorldBounds {
+        WorldBounds {
+            xywh: [x, y, w, h],
+            rotate: 0.,
+        }
+    }
+
+    #[test]
+    fn best_preserves_sticky_min_and_shortlist_index() {
+        let mut indices = Vec::new();
+        let cases: &[(&[Cost], usize)] = &[
+            // Single parent fast path
+            (
+                &[Cost {
+                    dist: 5.0,
+                    bends: 2,
+                    priority: 1,
+                }],
+                0,
+            ),
+            // Returns offset within `tied` shortlist (index 1 in [1, 2]), not original index 2.
+            (
+                &[
+                    Cost {
+                        dist: 10.0,
+                        bends: 3,
+                        priority: 9,
+                    },
+                    Cost {
+                        dist: 10.015,
+                        bends: 1,
+                        priority: 2,
+                    },
+                    Cost {
+                        dist: 10.01,
+                        bends: 1,
+                        priority: 5,
+                    },
+                ],
+                1,
+            ),
+            // Sticky min updates only when `dist + 0.01 < min`, then `near(dist, min)` (< 0.02) joins.
+            (
+                &[
+                    Cost {
+                        dist: 10.01,
+                        bends: 1,
+                        priority: 1,
+                    },
+                    Cost {
+                        dist: 10.0,
+                        bends: 2,
+                        priority: 10,
+                    },
+                    Cost {
+                        dist: 10.025,
+                        bends: 1,
+                        priority: 8,
+                    },
+                ],
+                1,
+            ),
+        ];
+        for &(costs, expected) in cases {
+            assert_eq!(best(costs, &mut indices), expected);
+        }
+    }
+
+    #[test]
+    fn orthogonal_touching_zero_expansion_and_free_ports() {
+        let a = Port {
+            p: P(100., 50.),
+            normal: P(1., 0.),
+            bound: Some(box_bounds(0., 0., 100., 100.)),
+        };
+        let b = Port {
+            p: P(100., 50.),
+            normal: P(-1., 0.),
+            bound: Some(box_bounds(100., 0., 100., 100.)),
+        };
+        let free_end = Port {
+            p: P(250., 150.),
+            normal: P(0., 1.),
+            bound: None,
+        };
+        for (start, end) in [(a, b), (a, free_end), (free_end, a)] {
+            let (pts, _) = path_with_node_count(start, end);
+            assert!(pts.len() >= 2);
+            assert!(same(pts[0], start.p));
+            assert!(same(*pts.last().unwrap_or(&P(0., 0.)), end.p));
+        }
+    }
 }

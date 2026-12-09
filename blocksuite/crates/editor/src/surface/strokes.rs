@@ -23,9 +23,9 @@ fn stroke_points(stroke: &SurfaceStroke) -> Vec<StrokePoint> {
     let Some(&(first, pressure)) = input.first() else {
         return vec![];
     };
-    if input.len() == 2 {
-        let target = input.pop().unwrap().0;
-        input.extend((1..=4).map(|i| (first.lerp(target, i as f64 / 4.), 0.5)));
+    if let [(first_p, _), (target, _)] = *input.as_slice() {
+        input.truncate(1);
+        input.extend((1..=4).map(|i| (first_p.lerp(target, i as f64 / 4.), 0.5)));
     } else if input.len() == 1 {
         input.push((first.add(P(1., 1.)), pressure));
     }
@@ -40,7 +40,8 @@ fn stroke_points(stroke: &SurfaceStroke) -> Vec<StrokePoint> {
         distance: 0.,
         length: 0.,
     };
-    let mut points = vec![prev];
+    let mut points = Vec::with_capacity(input.len());
+    points.push(prev);
     let mut length = 0.;
     for (i, &(target, pressure)) in input.iter().enumerate().skip(1) {
         let point = prev.point.lerp(target, 0.15 + 0.5 * 0.85);
@@ -74,23 +75,22 @@ fn per(p: P) -> P {
 fn dot(p: P, q: P) -> f64 {
     p.0 * q.0 + p.1 * q.1
 }
-fn arc(
+fn push_arc(
+    out: &mut Vec<P>,
     center: P,
     offset: P,
     angle: f64,
     steps: usize,
     include_start: bool,
     include_end: bool,
-) -> Vec<P> {
+) {
     let step = 1. / steps as f64;
     let mut t = if include_start { 0. } else { step };
-    let mut out = vec![];
     while t < 1. || (include_end && t == 1.) {
         let (s, c) = (angle * t).sin_cos();
         out.push(center.add(P(offset.0 * c - offset.1 * s, offset.0 * s + offset.1 * c)));
         t += step;
     }
-    out
 }
 pub(super) fn outline_points(stroke: &SurfaceStroke) -> Vec<P> {
     let size = stroke.line_width;
@@ -114,8 +114,8 @@ pub(super) fn outline_points(stroke: &SurfaceStroke) -> Vec<P> {
     });
     let mut previous_vector = first.vector;
     let mut radius = 0.;
-    let mut left = vec![];
-    let mut right = vec![];
+    let mut left = Vec::with_capacity(points.len() * 2 + 48);
+    let mut right = Vec::with_capacity(points.len());
     let mut pl = first.point;
     let mut pr = pl;
     let mut sharp = false;
@@ -134,10 +134,14 @@ pub(super) fn outline_points(stroke: &SurfaceStroke) -> Vec<P> {
         };
         if (dot(p.vector, previous_vector) < 0. && !sharp) || d < 0. {
             let off = per(previous_vector).scale(radius);
-            left.extend(arc(p.point, off.scale(-1.), FIXED_PI, 13, true, true));
-            right.extend(arc(p.point, off, -FIXED_PI, 13, true, true));
-            pl = *left.last().unwrap();
-            pr = *right.last().unwrap();
+            push_arc(&mut left, p.point, off.scale(-1.), FIXED_PI, 13, true, true);
+            push_arc(&mut right, p.point, off, -FIXED_PI, 13, true, true);
+            if let Some(&l_last) = left.last() {
+                pl = l_last;
+            }
+            if let Some(&r_last) = right.last() {
+                pr = r_last;
+            }
             sharp |= d < 0.;
             continue;
         }
@@ -163,7 +167,9 @@ pub(super) fn outline_points(stroke: &SurfaceStroke) -> Vec<P> {
         previous_vector = p.vector;
     }
     if points.len() == 1 {
-        return arc(
+        let mut out = Vec::with_capacity(14);
+        push_arc(
+            &mut out,
             first.point,
             per(P(-1., -1.)).unit().scale(-radius),
             FIXED_PI * 2.,
@@ -171,25 +177,28 @@ pub(super) fn outline_points(stroke: &SurfaceStroke) -> Vec<P> {
             false,
             true,
         );
+        return out;
     }
-    let start = arc(
-        first.point,
-        right[0].sub(first.point),
-        FIXED_PI,
-        13,
-        false,
-        true,
-    );
-    left.extend(arc(
+    let start_offset = right.first().map_or(P(0., 0.), |&r0| r0.sub(first.point));
+    push_arc(
+        &mut left,
         last.point,
         per(last.vector).scale(-radius),
         FIXED_PI * 3.,
         29,
         false,
         false,
-    ));
+    );
     left.extend(right.into_iter().rev());
-    left.extend(start);
+    push_arc(
+        &mut left,
+        first.point,
+        start_offset,
+        FIXED_PI,
+        13,
+        false,
+        true,
+    );
     left
 }
 
@@ -202,7 +211,7 @@ pub(super) fn svg_contour(points: &[P]) -> Option<Contour> {
     let rounded = |p: P| P(super::hundredths(p.0), super::hundredths(p.1));
     let start = rounded(points[0]);
     let mut control = rounded(points[1]);
-    let mut edges = vec![];
+    let mut edges = Vec::with_capacity(points.len().saturating_sub(2));
     for pair in points[1..].windows(2) {
         let end = rounded(pair[0].lerp(pair[1], 0.5));
         edges.push(Edge::Quad(control, end));
@@ -332,5 +341,37 @@ mod tests {
             group_bounds(&["grp".into()], &elements, &bounds),
             Some(expected)
         );
+    }
+
+    #[test]
+    fn outline_points_handles_empty_single_two_and_reversal_strokes() {
+        let make_stroke = |points: Vec<[f64; 3]>, line_width: f64| {
+            let e = SurfaceElement::from_properties(
+                "st".into(),
+                json!({ "type": "brush", "points": points, "lineWidth": line_width }),
+                RichText::default(),
+            );
+            let SurfaceElementKind::Brush(s) = e.kind else {
+                panic!()
+            };
+            s
+        };
+        assert!(outline_points(&make_stroke(vec![], 4.)).is_empty());
+        assert!(outline_points(&make_stroke(vec![[0., 0., 0.5]], 0.)).is_empty());
+        for pts in [
+            vec![[10., 10., 0.5]],
+            vec![[0., 0., 0.5], [40., 0., 0.5]],
+            vec![
+                [0., 0., 0.5],
+                [30., 0., 0.5],
+                [60., 0., 0.5],
+                [30., 1., 0.5],
+                [0., 2., 0.5],
+            ],
+        ] {
+            let outline = outline_points(&make_stroke(pts, 6.));
+            assert!(outline.len() >= 4);
+            assert!(svg_contour(&outline).is_some());
+        }
     }
 }

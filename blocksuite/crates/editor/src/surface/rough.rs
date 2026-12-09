@@ -152,8 +152,9 @@ fn ellipse(w: f64, h: f64, rng: &mut Random, roughness: f64) -> (Vec<Contour>, V
         points.extend([sample(0.), sample(increment)]);
         return (vec![curve(&points)], estimated);
     }
-    let mut contours = vec![];
+    let mut contours = Vec::with_capacity(2);
     let mut estimated = vec![];
+    let mut points = Vec::with_capacity(steps.min(4096.) as usize + 8);
     for (offset, overlap) in [(1., first_overlap), (1.5, 0.)] {
         let start = rng.offset(0.5 * roughness) - FRAC_PI_2;
         let mut sample = |angle: f64, factor: f64| {
@@ -161,7 +162,8 @@ fn ellipse(w: f64, h: f64, rng: &mut Random, roughness: f64) -> (Vec<Contour>, V
             rng.jitter(P(rx * c * factor, ry * s * factor), offset * roughness)
                 .add(center)
         };
-        let mut points = vec![sample(start - increment, 0.9)];
+        points.clear();
+        points.push(sample(start - increment, 0.9));
         let mut angle = start;
         while angle < start + TAU - 0.01 {
             points.push(sample(angle, 1.));
@@ -200,8 +202,9 @@ fn sample_cubic([a, b, c, d]: [P; 4], out: &mut Vec<P>) {
     }
 }
 fn simplify(vertices: &[P], distance: f64, out: &mut Vec<P>) {
-    let a = vertices[0];
-    let b = *vertices.last().unwrap();
+    let (Some(&a), Some(&b)) = (vertices.first(), vertices.last()) else {
+        return;
+    };
     let v = b.sub(a);
     let len = v.0 * v.0 + v.1 * v.1;
     let mut best = distance;
@@ -235,7 +238,9 @@ fn simplify(vertices: &[P], distance: f64, out: &mut Vec<P>) {
     }
 }
 fn points_on_path(contour: &Contour, roughness: f64) -> Vec<P> {
-    let mut points = vec![contour.start];
+    let mut points = Vec::with_capacity(contour.edges.len() + 2);
+    points.push(contour.start);
+    let mut curve = Vec::new();
     let mut a = contour.start;
     for edge in &contour.edges {
         match *edge {
@@ -244,16 +249,21 @@ fn points_on_path(contour: &Contour, roughness: f64) -> Vec<P> {
                 a = p;
             }
             Edge::Cubic(b, c, d) => {
-                let mut curve = vec![];
+                curve.clear();
                 sample_cubic([a, b, c, d], &mut curve);
-                points.extend(curve);
+                points.extend_from_slice(&curve);
                 a = d;
             }
-            Edge::Quad(..) => unreachable!("shape outline uses cubic controls"),
+            Edge::Quad(c, d) => {
+                curve.clear();
+                sample_cubic([a, a.lerp(c, 2. / 3.), d.lerp(c, 2. / 3.), d], &mut curve);
+                points.extend_from_slice(&curve);
+                a = d;
+            }
         }
     }
     points.push(contour.start);
-    let mut simplified = vec![];
+    let mut simplified = Vec::with_capacity(points.len());
     simplify(&points, (1. + roughness) / 2., &mut simplified);
     simplified
 }
@@ -266,18 +276,41 @@ struct ScanEdge {
     slope: f64,
 }
 fn hachure(poly: &[P], width: f64, roughness: f64, rng: &mut Random) -> Vec<Contour> {
-    let rotated: Vec<_> = poly.iter().map(|p| p.rotate(49.)).collect();
-    let mut edges = vec![];
-    for (&a, &b) in rotated.iter().zip(rotated.iter().cycle().skip(1)) {
-        if a.1 == b.1 {
-            continue;
+    let Some(first_pt) = poly.first() else {
+        return vec![];
+    };
+    let mut edges = Vec::with_capacity(poly.len());
+    let first_rot = first_pt.rotate(49.);
+    let mut prev = first_rot;
+    for (idx, p) in poly.iter().skip(1).enumerate() {
+        let next = p.rotate(49.);
+        if prev.1 != next.1 {
+            let (lo, hi) = if prev.1 < next.1 {
+                (prev, next)
+            } else {
+                (next, prev)
+            };
+            edges.push(ScanEdge {
+                ymin: lo.1,
+                ymax: hi.1,
+                x: lo.0,
+                slope: (next.0 - prev.0) / (next.1 - prev.1),
+            });
         }
-        let (lo, hi) = if a.1 < b.1 { (a, b) } else { (b, a) };
+        prev = next;
+        let _ = idx;
+    }
+    if prev.1 != first_rot.1 {
+        let (lo, hi) = if prev.1 < first_rot.1 {
+            (prev, first_rot)
+        } else {
+            (first_rot, prev)
+        };
         edges.push(ScanEdge {
             ymin: lo.1,
             ymax: hi.1,
             x: lo.0,
-            slope: (b.0 - a.0) / (b.1 - a.1),
+            slope: (first_rot.0 - prev.0) / (first_rot.1 - prev.1),
         });
     }
     edges.sort_by(|a, b| {
@@ -292,11 +325,12 @@ fn hachure(poly: &[P], width: f64, roughness: f64, rng: &mut Random) -> Vec<Cont
     };
     let mut y = first.ymin;
     let gap = (width * 4.).max(0.1);
-    let mut pending = edges.into_iter().peekable();
-    let mut active = vec![];
-    while pending.peek().is_some() || !active.is_empty() {
-        while pending.peek().is_some_and(|e| e.ymin <= y) {
-            active.push(pending.next().unwrap());
+    let mut next_edge = 0;
+    let mut active = Vec::with_capacity(edges.len().min(16));
+    while next_edge < edges.len() || !active.is_empty() {
+        while let Some(&edge) = edges.get(next_edge).filter(|e| e.ymin <= y) {
+            active.push(edge);
+            next_edge += 1;
         }
         active.retain(|e| e.ymax > y);
         active.sort_by(|a, b| a.x.total_cmp(&b.x));
@@ -353,13 +387,15 @@ pub(super) fn shape(s: &SurfaceShape, seed: i32) -> (Vec<Contour>, Vec<Contour>)
             }
         }
         ShapeType::Triangle | ShapeType::Diamond => {
-            let points = if s.shape_type == ShapeType::Triangle {
-                vec![P(w * 0.5, 0.), P(w, h), P(0., h)]
+            let tri = [P(w * 0.5, 0.), P(w, h), P(0., h)];
+            let dia = [P(w * 0.5, 0.), P(w, h * 0.5), P(w * 0.5, h), P(0., h * 0.5)];
+            let points: &[P] = if s.shape_type == ShapeType::Triangle {
+                &tri
             } else {
-                vec![P(w * 0.5, 0.), P(w, h * 0.5), P(w * 0.5, h), P(0., h * 0.5)]
+                &dia
             };
             trace(
-                &Contour::polygon(&points, true),
+                &Contour::polygon(points, true),
                 &mut outline,
                 &mut rng,
                 s.roughness,
@@ -369,7 +405,7 @@ pub(super) fn shape(s: &SurfaceShape, seed: i32) -> (Vec<Contour>, Vec<Contour>)
                 outline.clear();
             }
             if s.filled {
-                fill = hachure(&points, s.stroke_width, s.roughness, &mut rng);
+                fill = hachure(points, s.stroke_width, s.roughness, &mut rng);
             }
         }
     }
@@ -385,5 +421,31 @@ mod tests {
         for expected in [48271, 182605793, 1291342511] {
             assert_eq!((r.next() * 2147483648.) as i32, expected);
         }
+    }
+
+    #[test]
+    fn simplify_and_points_on_path_handle_boundary_contours() {
+        let mut out = Vec::new();
+        simplify(&[], 1.0, &mut out);
+        assert!(out.is_empty());
+
+        simplify(&[P(3., 4.)], 1.0, &mut out);
+        assert_eq!(out, vec![P(3., 4.), P(3., 4.)]);
+
+        let multi_cubic = Contour {
+            start: P(0., 0.),
+            edges: vec![
+                Edge::Cubic(P(10., 0.), P(20., 20.), P(30., 20.)),
+                Edge::Quad(P(30., 40.), P(0., 40.)),
+                Edge::Line(P(0., 0.)),
+            ],
+            closed: true,
+        };
+        let pts = points_on_path(&multi_cubic, 1.0);
+        assert!(pts.len() >= 3);
+        assert_eq!(pts[0], P(0., 0.));
+
+        let mut rng = Random(1);
+        assert!(hachure(&[], 2.0, 1.0, &mut rng).is_empty());
     }
 }
