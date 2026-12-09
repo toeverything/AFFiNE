@@ -724,6 +724,7 @@ dependencies = [
  "ttf-parser",
  "ui",
  "ui-i18n",
+ "ui-kit",
  "ui-tokens",
  "unicode-bidi",
  "unicode-linebreak",
@@ -6893,6 +6894,7 @@ name = "ui-kit"
 version = "0.1.0"
 dependencies = [
  "ui",
+ "ui-tokens",
 ]
 
 [[package]]

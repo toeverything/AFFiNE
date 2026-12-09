@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 default = ["preview-typst"]
-harness = ["ui/harness"]
+harness = ["ui/harness", "ui-kit/harness"]
 preview-typst = ["blocksuite-preview/typst"]
 
 [dependencies]
@@ -24,6 +24,7 @@ serde_json.workspace = true
 ttf-parser.workspace = true
 ui = { path = "../../../packages/ui/ui" }
 ui-i18n = { path = "../../../packages/ui/i18n" }
+ui-kit = { path = "../../../packages/ui/kit" }
 ui-tokens = { path = "../../../packages/ui/tokens" }
 unicode-bidi.workspace = true
 unicode-linebreak = "0.1"

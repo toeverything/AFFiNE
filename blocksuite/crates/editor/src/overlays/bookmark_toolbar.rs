@@ -13,15 +13,16 @@ use crate::{
 };
 
 use super::{
-    BlockCopyRow, BlockToolbarSubmenu, ChromeIcon, MenuActionVariant, OverlayEvent, OverlayHost,
-    OverlayScene, Overlays, POPOVER_EDGE_MARGIN, Placement, TOOLBAR_CHROME_BORDER,
-    TOOLBAR_CHROME_BTN, TOOLBAR_CHROME_BTN_RADIUS, TOOLBAR_CHROME_GAP, TOOLBAR_CHROME_HEIGHT,
-    TOOLBAR_CHROME_ICON, TOOLBAR_CHROME_OFFSET, TOOLBAR_CHROME_PX, TOOLBAR_MENU_ICON,
-    TOOLBAR_MENU_MIN_W, TOOLBAR_MENU_PADDING, TOOLBAR_MENU_ROW_H, TOOLBAR_SEP_SLOT,
+    BlockCopyRow, BlockToolbarSubmenu, ChromeIcon, MeasuredOverlayRect, MenuActionVariant,
+    OverlayEvent, OverlayHost, OverlayScene, Overlays, POPOVER_EDGE_MARGIN, Placement,
+    TOOLBAR_CHROME_BORDER, TOOLBAR_CHROME_BTN, TOOLBAR_CHROME_BTN_RADIUS, TOOLBAR_CHROME_GAP,
+    TOOLBAR_CHROME_HEIGHT, TOOLBAR_CHROME_ICON, TOOLBAR_CHROME_OFFSET, TOOLBAR_CHROME_PX,
+    TOOLBAR_MENU_ICON, TOOLBAR_MENU_MIN_W, TOOLBAR_MENU_PADDING, TOOLBAR_SEP_SLOT, TriggerKey,
     append_toolbar_groups, block_copy_rows, chrome_icon, chrome_link_color,
     dismiss_submenu_outside, embed_toolbar::choice_row, embed_view_kind_for_url, emit,
-    hostname_preview, icon, menu_horizontal_separator, place_popover, toolbar_chrome_container,
-    toolbar_dropdown_panel, toolbar_icon_button, toolbar_menu_row,
+    hostname_preview, icon, intersect_flow_rect, measured_toolbar_dropdown_body,
+    menu_horizontal_separator, mount_measured_dropdown, place_popover, toolbar_chrome_container,
+    toolbar_icon_button, toolbar_menu_row,
 };
 
 /// Card visual style for `affine:bookmark` (`prop:style`).
@@ -105,32 +106,52 @@ impl Overlays {
         cx: &mut Context<V>,
     ) -> Vec<AnyElement> {
         self.bookmark_toolbar_rect = None;
-        self.bookmark_submenu_rect = None;
+        let close_if_bookmark = |overlays: &mut Overlays| {
+            if matches!(
+                overlays.block_submenu,
+                Some(
+                    BlockToolbarSubmenu::BookmarkView(_)
+                        | BlockToolbarSubmenu::BookmarkStyle(_)
+                        | BlockToolbarSubmenu::BookmarkMore(_)
+                )
+            ) {
+                overlays.close_block_submenu();
+            }
+        };
         if scene.page_readonly {
+            close_if_bookmark(self);
             return Vec::new();
         }
         let Some(block_id) = scene.selected_bookmark_block else {
+            close_if_bookmark(self);
             return Vec::new();
         };
         if self
             .bookmark_prompt()
             .is_some_and(|p| p.block_id == block_id)
         {
+            close_if_bookmark(self);
             return Vec::new();
         }
         let Some(flow_block) = scene.layout.block(block_id) else {
+            close_if_bookmark(self);
             return Vec::new();
         };
         let block_world = flow_block.rect();
         if !scene.anchor_visible(&block_world) {
+            close_if_bookmark(self);
             return Vec::new();
         }
         let Some(node) = scene.snapshot.block(block_id) else {
+            close_if_bookmark(self);
             return Vec::new();
         };
         let url = match &node.content {
             BlockContent::Bookmark { url, .. } => url.as_str(),
-            _ => return Vec::new(),
+            _ => {
+                close_if_bookmark(self);
+                return Vec::new();
+            }
         };
         let can_embed = embed_view_kind_for_url(url).is_some();
         let current_style =
@@ -144,6 +165,7 @@ impl Overlays {
         let hover_bg = palette.hover;
 
         if touch || max_w < desktop_raw {
+            close_if_bookmark(self);
             return self.render_bookmark_touch_bar(
                 scene,
                 palette,
@@ -167,6 +189,16 @@ impl Overlays {
         let view_w = 88.0_f32;
         let style_w = btn;
 
+        if matches!(
+            &self.block_submenu,
+            Some(
+                BlockToolbarSubmenu::BookmarkView(id)
+                    | BlockToolbarSubmenu::BookmarkStyle(id)
+                    | BlockToolbarSubmenu::BookmarkMore(id)
+            ) if id == block_id
+        ) {
+            self.dismiss_hidden_block_submenu();
+        }
         let view_open = matches!(
             &self.block_submenu,
             Some(BlockToolbarSubmenu::BookmarkView(id)) if id == block_id
@@ -195,6 +227,7 @@ impl Overlays {
         )
         .rect;
         self.bookmark_toolbar_rect = Some(rect);
+        let bar_clip = intersect_flow_rect(rect, vp);
 
         let mut cursor_x = rect.x + TOOLBAR_CHROME_BORDER + TOOLBAR_CHROME_PX;
         let btn_y = rect.y + (TOOLBAR_CHROME_HEIGHT - btn) * 0.5;
@@ -272,40 +305,44 @@ impl Overlays {
         let toggle_view = OverlayEvent::ToggleBlockSubmenu(BlockToolbarSubmenu::BookmarkView(
             block_id_owned.clone(),
         ));
-        let view_btn = div()
-            .id("bm-tb-card")
-            .relative()
-            .child(self.toolbar_bounds.measure("bm-tb-card", view_open))
-            .flex_none()
-            .w(px(view_w))
-            .h(px(btn))
-            .px(px(6.0))
-            .rounded(px(TOOLBAR_CHROME_BTN_RADIUS))
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(4.0))
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
-            .text_size(px(TYPOGRAPHY.font_xs_px))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(view_ink)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(emit(cx, move |_: &ClickEvent| toggle_view.clone()))
-            .snapshot(
-                "overlay.bookmark_toolbar.card",
-                Some("overlay.bookmark_toolbar"),
-            )
-            .snapshot_focused(view_open)
-            .snapshot_text("Card view")
-            .child("Card view")
-            .child(chrome_icon(ChromeIcon::ChevronDown, 12.0, view_ink))
-            .into_any_element();
+        let view_btn = self.trigger_bounds.probe(
+            TriggerKey::ToolbarButton("bookmark", "bm-tb-card"),
+            scene.pane_origin,
+            bar_clip,
+            div()
+                .id("bm-tb-card")
+                .flex_none()
+                .w(px(view_w))
+                .h(px(btn))
+                .px(px(6.0))
+                .rounded(px(TOOLBAR_CHROME_BTN_RADIUS))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(4.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .text_size(px(TYPOGRAPHY.font_xs_px))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(view_ink)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(emit(cx, move |_: &ClickEvent| toggle_view.clone()))
+                .snapshot(
+                    "overlay.bookmark_toolbar.card",
+                    Some("overlay.bookmark_toolbar"),
+                )
+                .snapshot_focused(view_open)
+                .snapshot_text("Card view")
+                .child("Card view")
+                .child(chrome_icon(ChromeIcon::ChevronDown, 12.0, view_ink))
+                .into_any_element(),
+        );
         cursor_x += view_w + group_gap + sep_w + group_gap;
 
-        let style_button = self.toolbar_bounds.button(
-            "bm-tb-style",
-            style_open,
+        let style_button = self.trigger_bounds.probe(
+            TriggerKey::ToolbarButton("bookmark", "bm-tb-style"),
+            scene.pane_origin,
+            bar_clip,
             toolbar_icon_button(
                 "bm-tb-style",
                 ui::snap_id!("overlay.bookmark_toolbar.style"),
@@ -352,9 +389,10 @@ impl Overlays {
         } else {
             palette.icon
         };
-        let more_btn = self.toolbar_bounds.button(
-            "bm-tb-more",
-            more_open,
+        let more_btn = self.trigger_bounds.probe(
+            TriggerKey::ToolbarButton("bookmark", "bm-tb-more"),
+            scene.pane_origin,
+            bar_clip,
             toolbar_icon_button(
                 "bm-tb-more",
                 ui::snap_id!("overlay.bookmark_toolbar.more"),
@@ -380,10 +418,6 @@ impl Overlays {
                 true,
                 ui::snap_id!("overlay.bookmark_toolbar"),
                 palette,
-            )
-            .child(
-                self.toolbar_bounds
-                    .measure("bookmark", view_open || style_open || more_open),
             ),
             vec![
                 vec![preview_chip],
@@ -398,6 +432,14 @@ impl Overlays {
         let mut out = vec![root.into_any_element()];
 
         if view_open {
+            let Some(trigger) = self
+                .trigger_bounds
+                .take(&TriggerKey::ToolbarButton("bookmark", "bm-tb-card"))
+            else {
+                self.close_block_submenu();
+                return out;
+            };
+            self.block_submenu_measure.set(MeasuredOverlayRect::Pending);
             let mut rows = vec![
                 (
                     "inline",
@@ -415,27 +457,10 @@ impl Overlays {
                     Some(BookmarkToolbarAction::ConvertToEmbed),
                 ));
             }
-            let menu_h = (2.0 * (TOOLBAR_MENU_PADDING + TOOLBAR_CHROME_BORDER)
-                + rows.len() as f32 * TOOLBAR_MENU_ROW_H)
-                .round();
-            let menu_placed = place_popover(
-                self.toolbar_bounds.anchor(
-                    "bookmark",
-                    "bm-tb-card",
-                    rect,
-                    TOOLBAR_MENU_MIN_W,
-                    scene.direction,
-                ),
-                (TOOLBAR_MENU_MIN_W, menu_h),
-                vp,
-                Placement::BelowStart,
-                4.0,
-                POPOVER_EDGE_MARGIN,
-            );
-            self.bookmark_submenu_rect = Some(menu_placed.rect);
-            let mut panel = toolbar_dropdown_panel(
+            let mut panel = measured_toolbar_dropdown_body(
                 "bm-view-menu",
-                menu_placed.rect,
+                TOOLBAR_MENU_MIN_W,
+                vp,
                 1.0,
                 true,
                 ui::snap_id!("overlay.bookmark_toolbar.view_menu"),
@@ -463,28 +488,28 @@ impl Overlays {
                     cx,
                 ));
             }
-            out.push(dismiss_submenu_outside(panel, rect, cx).into_any_element());
-        } else if style_open {
-            let size = CARD_STYLE_MENU_SIZE;
-            let menu_rect = place_popover(
-                self.toolbar_bounds.anchor(
-                    "bookmark",
-                    "bm-tb-style",
-                    rect,
-                    size.0,
-                    scene.direction,
-                ),
-                size,
+            out.push(mount_measured_dropdown(
+                dismiss_submenu_outside(panel, rect, cx),
+                trigger,
+                TOOLBAR_MENU_MIN_W,
                 vp,
-                Placement::BelowStart,
-                4.0,
-                POPOVER_EDGE_MARGIN,
-            )
-            .rect;
-            self.bookmark_submenu_rect = Some(menu_rect);
-            let panel = toolbar_dropdown_panel(
+                scene.direction,
+                true,
+                std::rc::Rc::clone(&self.block_submenu_measure),
+            ));
+        } else if style_open {
+            let Some(trigger) = self
+                .trigger_bounds
+                .take(&TriggerKey::ToolbarButton("bookmark", "bm-tb-style"))
+            else {
+                self.close_block_submenu();
+                return out;
+            };
+            self.block_submenu_measure.set(MeasuredOverlayRect::Pending);
+            let panel = measured_toolbar_dropdown_body(
                 "bm-style-menu",
-                menu_rect,
+                CARD_STYLE_MENU_SIZE.0,
+                vp,
                 1.0,
                 true,
                 ui::snap_id!("overlay.bookmark_toolbar.style_menu"),
@@ -505,32 +530,29 @@ impl Overlays {
                 palette,
                 cx,
             ));
-            out.push(dismiss_submenu_outside(panel, rect, cx).into_any_element());
-        } else if more_open {
-            let rows = block_copy_rows(scene);
-            let menu_h = (2.0 * (TOOLBAR_MENU_PADDING + TOOLBAR_CHROME_BORDER)
-                + (rows.len() + 1) as f32 * TOOLBAR_MENU_ROW_H
-                + 9.0)
-                .round();
-            let anchor = self.toolbar_bounds.anchor(
-                "bookmark",
-                "bm-tb-more",
-                rect,
-                TOOLBAR_MENU_MIN_W,
-                scene.direction,
-            );
-            let menu_placed = place_popover(
-                anchor,
-                (TOOLBAR_MENU_MIN_W, menu_h),
+            out.push(mount_measured_dropdown(
+                dismiss_submenu_outside(panel, rect, cx),
+                trigger,
+                CARD_STYLE_MENU_SIZE.0,
                 vp,
-                Placement::BelowStart,
-                4.0,
-                POPOVER_EDGE_MARGIN,
-            );
-            self.bookmark_submenu_rect = Some(menu_placed.rect);
-            let mut panel = toolbar_dropdown_panel(
+                scene.direction,
+                true,
+                std::rc::Rc::clone(&self.block_submenu_measure),
+            ));
+        } else if more_open {
+            let Some(trigger) = self
+                .trigger_bounds
+                .take(&TriggerKey::ToolbarButton("bookmark", "bm-tb-more"))
+            else {
+                self.close_block_submenu();
+                return out;
+            };
+            self.block_submenu_measure.set(MeasuredOverlayRect::Pending);
+            let rows = block_copy_rows(scene);
+            let mut panel = measured_toolbar_dropdown_body(
                 "bm-more-menu",
-                menu_placed.rect,
+                TOOLBAR_MENU_MIN_W,
+                vp,
                 1.0,
                 true,
                 ui::snap_id!("overlay.bookmark_toolbar.more_menu"),
@@ -579,7 +601,15 @@ impl Overlays {
                 palette,
                 cx,
             ));
-            out.push(dismiss_submenu_outside(panel, rect, cx).into_any_element());
+            out.push(mount_measured_dropdown(
+                dismiss_submenu_outside(panel, rect, cx),
+                trigger,
+                TOOLBAR_MENU_MIN_W,
+                vp,
+                scene.direction,
+                true,
+                std::rc::Rc::clone(&self.block_submenu_measure),
+            ));
         }
         out
     }

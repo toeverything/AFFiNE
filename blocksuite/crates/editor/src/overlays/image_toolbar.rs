@@ -10,13 +10,13 @@ use ui::{
 use crate::theme::Palette;
 
 use super::{
-    BlockCopyRow, BlockToolbarSubmenu, ChromeIcon, MenuActionVariant, OverlayEvent, OverlayHost,
-    OverlayScene, Overlays, POPOVER_BORDER, POPOVER_EDGE_MARGIN, Placement, TOOLBAR_CHROME_BORDER,
+    BlockCopyRow, BlockToolbarSubmenu, ChromeIcon, MeasuredOverlayRect, MenuActionVariant,
+    OverlayEvent, OverlayHost, OverlayScene, Overlays, POPOVER_BORDER, POPOVER_EDGE_MARGIN,
     TOOLBAR_CHROME_BTN, TOOLBAR_CHROME_BTN_RADIUS, TOOLBAR_MENU_ICON, TOOLBAR_MENU_MIN_W,
-    TOOLBAR_MENU_PADDING, TOOLBAR_MENU_ROW_H, TOOLBAR_PADDING, TOOLBAR_RADIUS, ToolbarTooltip,
-    block_copy_rows, chrome_icon, chrome_panel_bg, dismiss_submenu_outside, emit, icon,
-    menu_horizontal_separator, place, place_popover, text_align_icon, toolbar_dropdown_panel,
-    toolbar_menu_row,
+    TOOLBAR_PADDING, TOOLBAR_RADIUS, ToolbarTooltip, TriggerKey, block_copy_rows, chrome_icon,
+    chrome_panel_bg, dismiss_submenu_outside, emit, icon, intersect_flow_rect,
+    measured_toolbar_dropdown_body, menu_horizontal_separator, mount_measured_dropdown, place,
+    text_align_icon, toolbar_menu_row,
 };
 
 /// Horizontal side of an `affine:image` corner resize handle (`nw`/`sw` = `Left`, `ne`/`se` = `Right`).
@@ -128,8 +128,16 @@ impl Overlays {
         cx: &mut Context<V>,
     ) -> Vec<AnyElement> {
         self.image_toolbar_rect = None;
-        self.image_submenu_rect = None;
+        let close_if_image = |overlays: &mut Overlays| {
+            if matches!(
+                overlays.block_submenu,
+                Some(BlockToolbarSubmenu::ImageMore(_))
+            ) {
+                overlays.close_block_submenu();
+            }
+        };
         if self.image_lightbox().is_some() {
+            close_if_image(self);
             return Vec::new();
         }
         let touch = scene.is_touch || scene.form_factor != crate::block_flow::FormFactor::Desktop;
@@ -138,6 +146,7 @@ impl Overlays {
                 .then(|| self.image_hover.active_target().cloned())
                 .flatten()
         }) else {
+            close_if_image(self);
             return Vec::new();
         };
         let block_id = block_id_owned.as_str();
@@ -145,16 +154,20 @@ impl Overlays {
             .bookmark_prompt()
             .is_some_and(|p| p.block_id == block_id)
         {
+            close_if_image(self);
             return Vec::new();
         }
         let Some(flow_block) = scene.layout.block(block_id) else {
+            close_if_image(self);
             return Vec::new();
         };
         let Some(img_local) = flow_block.body.image_box() else {
+            close_if_image(self);
             return Vec::new();
         };
         let img_world = img_local.translated(flow_block.x, flow_block.y);
         if !scene.anchor_visible(&img_world) {
+            close_if_image(self);
             return Vec::new();
         }
         let Some((current_align, has_blob)) = scene.snapshot.block(block_id).and_then(|n| match &n
@@ -170,6 +183,7 @@ impl Overlays {
             )),
             _ => None,
         }) else {
+            close_if_image(self);
             return Vec::new();
         };
 
@@ -191,6 +205,7 @@ impl Overlays {
             self.host_image_toolbar_actions().to_vec()
         };
         if touch {
+            close_if_image(self);
             let btn = 44.0_f32;
             let gap = 2.0_f32;
             let sep_slot = 9.0_f32;
@@ -418,6 +433,12 @@ impl Overlays {
 
         // Desktop `placement: 'inner'`: transparent container inside top-right of the image with
         // white `24 × 24` `buttonShadow` card chips (`16px` icons, `gap = 4px`, `radius = 4px`).
+        if matches!(
+            &self.block_submenu,
+            Some(BlockToolbarSubmenu::ImageMore(id)) if id == block_id
+        ) {
+            self.dismiss_hidden_block_submenu();
+        }
         let more_open = matches!(
             &self.block_submenu,
             Some(BlockToolbarSubmenu::ImageMore(id)) if id == block_id
@@ -499,7 +520,6 @@ impl Overlays {
 
         let mut row = place(bar_rect)
             .id("image-toolbar")
-            .child(self.toolbar_bounds.measure("image", more_open))
             .block_mouse_except_scroll()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .flex()
@@ -577,9 +597,11 @@ impl Overlays {
                 cursor_x += chip + chip_gap;
             }
         }
-        row = row.child(self.toolbar_bounds.button(
-            "img-tb-more",
-            more_open,
+        let bar_clip = intersect_flow_rect(bar_rect, vp);
+        row = row.child(self.trigger_bounds.probe(
+            TriggerKey::ToolbarButton("image", "img-tb-more"),
+            scene.pane_origin,
+            bar_clip,
             make_chip(
                 "more",
                 "More",
@@ -604,35 +626,22 @@ impl Overlays {
 
         let mut out = vec![row.into_any_element()];
         if more_open {
+            let Some(trigger) = self
+                .trigger_bounds
+                .take(&TriggerKey::ToolbarButton("image", "img-tb-more"))
+            else {
+                self.close_block_submenu();
+                return out;
+            };
+            self.block_submenu_measure.set(MeasuredOverlayRect::Pending);
             let rows = block_copy_rows(scene)
                 .into_iter()
                 .filter(|row| !readonly || matches!(row, BlockCopyRow::Copy))
                 .collect::<Vec<_>>();
-            let row_count = rows.len() + usize::from(!readonly) + usize::from(can_convert);
-            let sep_count = usize::from(!readonly) + usize::from(can_convert);
-            let menu_h = (2.0 * (TOOLBAR_MENU_PADDING + TOOLBAR_CHROME_BORDER)
-                + row_count as f32 * TOOLBAR_MENU_ROW_H
-                + sep_count as f32 * 9.0)
-                .round();
-            let anchor = self.toolbar_bounds.anchor(
-                "image",
-                "img-tb-more",
-                bar_rect,
-                TOOLBAR_MENU_MIN_W,
-                scene.direction,
-            );
-            let placed = place_popover(
-                anchor,
-                (TOOLBAR_MENU_MIN_W, menu_h),
-                vp,
-                Placement::BelowStart,
-                4.0,
-                POPOVER_EDGE_MARGIN,
-            );
-            self.image_submenu_rect = Some(placed.rect);
-            let mut panel = toolbar_dropdown_panel(
+            let mut panel = measured_toolbar_dropdown_body(
                 "image-more-menu",
-                placed.rect,
+                TOOLBAR_MENU_MIN_W,
+                vp,
                 1.0,
                 true,
                 ui::snap_id!("overlay.image_toolbar.more_menu"),
@@ -702,7 +711,15 @@ impl Overlays {
                     cx,
                 ));
             }
-            out.push(dismiss_submenu_outside(panel, bar_rect, cx).into_any_element());
+            out.push(mount_measured_dropdown(
+                dismiss_submenu_outside(panel, bar_rect, cx),
+                trigger,
+                TOOLBAR_MENU_MIN_W,
+                vp,
+                scene.direction,
+                true,
+                std::rc::Rc::clone(&self.block_submenu_measure),
+            ));
         }
         out
     }

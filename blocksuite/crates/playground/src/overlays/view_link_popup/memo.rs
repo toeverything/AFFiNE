@@ -15,7 +15,7 @@ use y_octo::{Any, TextDeltaOp, TextInsert};
 
 use crate::{
     FormFactor, PlaygroundMode, PlaygroundView,
-    block_flow::{FlowLayout, FlowRect},
+    block_flow::FlowLayout,
     directory::EditorDocId,
     editor_session::{DocPoint, RangeBlocks},
     rich_text::{DecorationKind, TextBiIndex},
@@ -27,7 +27,7 @@ use super::{LinkPopupTarget, matching_link_subranges, reference_at, reference_ob
 pub(super) enum LinkHoverTransition {
     /// The pointer rests on a link or reference: open the popup at the line segment under the
     /// pointer after the enter delay.
-    Enter(LinkPopupTarget, FlowRect),
+    Enter(LinkPopupTarget, Option<usize>),
     /// The pointer left the link and the popup: close the popup after the leave delay.
     Leave,
 }
@@ -586,6 +586,7 @@ impl PlaygroundView {
             return;
         };
         let target = &popup.target;
+        let anchor_utf16 = popup.anchor_utf16;
         // The host can update its shared directory without editing this document.
         let page_title = match target {
             LinkPopupTarget::Reference { page_id, .. } => self.reference_page_title(page_id),
@@ -596,17 +597,7 @@ impl PlaygroundView {
             state.confirmed_page_title == page_title
                 && kept(&state.confirmed, key.as_ref()) == Some(target)
         });
-        let anchor = if !popup.from_hover && !self.editor.composing() {
-            self.reference_popup_anchor(target)
-                .unwrap_or(popup.anchor_world)
-        } else {
-            popup.anchor_world
-        };
         if confirmed {
-            if anchor != popup.anchor_world {
-                self.overlays
-                    .open_link_popup(target.clone(), anchor, false, now_ms);
-            }
             return;
         }
         let Some(current) = self.current_link_popup_target(target, popup.from_hover) else {
@@ -618,9 +609,9 @@ impl PlaygroundView {
             .as_ref()
             .and_then(|state| state.hover.as_ref())
             .is_some_and(|(_, hover)| hover == target);
-        if current != *target || anchor != popup.anchor_world {
+        if current != *target {
             self.overlays
-                .open_link_popup(current.clone(), anchor, popup.from_hover, now_ms);
+                .open_link_popup(current.clone(), anchor_utf16, popup.from_hover, now_ms);
         }
         if let Some(key) = key {
             let state = self.link_hover_state();
@@ -630,30 +621,6 @@ impl PlaygroundView {
             state.confirmed = Some((key, current));
             state.confirmed_page_title = page_title;
         }
-    }
-
-    fn reference_popup_anchor(&self, target: &LinkPopupTarget) -> Option<FlowRect> {
-        let LinkPopupTarget::Reference {
-            block_id,
-            utf16_offset,
-            ..
-        } = target
-        else {
-            return None;
-        };
-        let layout = self.flow_layout()?;
-        let block = layout.block(block_id)?;
-        let text = block.body.text.as_ref()?;
-        let deco = text.layout.decorations().iter().find(|deco| {
-            let offset = deco.source_utf16.start as usize;
-            offset == *utf16_offset && target_names_decoration(target, block_id, &deco.kind, offset)
-        })?;
-        Some(FlowRect::new(
-            block.x + text.x + f32::from(deco.bounds.origin.x),
-            block.y + text.y + f32::from(deco.bounds.origin.y),
-            f32::from(deco.bounds.size.width),
-            f32::from(deco.bounds.size.height),
-        ))
     }
 
     fn current_link_popup_target(

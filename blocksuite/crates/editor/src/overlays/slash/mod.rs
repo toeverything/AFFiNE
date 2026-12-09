@@ -443,8 +443,6 @@ pub struct SlashMenu {
     pub context: SlashContext,
     /// Scheduler timestamp (ms) when the current `selected` row became active (for 800 ms preview).
     pub hover_since_ms: f64,
-    /// Explicit world-space anchor; the caret of `utf16_offset` when absent.
-    pub(super) anchor_world: Option<FlowRect>,
     pub(super) scroll: f32,
     pub(super) reveal_selected: bool,
     pub(super) presence: Presence,

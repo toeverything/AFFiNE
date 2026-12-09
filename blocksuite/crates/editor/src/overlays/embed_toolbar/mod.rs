@@ -59,8 +59,20 @@ impl Overlays {
         cx: &mut Context<V>,
     ) -> Vec<AnyElement> {
         self.embed_toolbar_rect = None;
-        self.embed_submenu_rect = None;
+        let close_if_embed = |overlays: &mut Overlays| {
+            if matches!(
+                overlays.block_submenu,
+                Some(
+                    BlockToolbarSubmenu::EmbedView(_)
+                        | BlockToolbarSubmenu::EmbedStyle(_)
+                        | BlockToolbarSubmenu::EmbedMore(_)
+                )
+            ) {
+                overlays.close_block_submenu();
+            }
+        };
         if scene.page_readonly {
+            close_if_embed(self);
             return Vec::new();
         }
         // A desktop hover over a Page surface reference shows its toolbar without a selection.
@@ -68,6 +80,7 @@ impl Overlays {
             .then(|| self.surface_ref_hover.active_target().cloned())
             .flatten();
         let Some(block_id) = scene.selected_embed_block.map(str::to_owned).or(hovered) else {
+            close_if_embed(self);
             return Vec::new();
         };
         let block_id = block_id.as_str();
@@ -75,16 +88,20 @@ impl Overlays {
             .bookmark_prompt()
             .is_some_and(|p| p.block_id == block_id)
         {
+            close_if_embed(self);
             return Vec::new();
         }
         let Some(flow_block) = scene.layout.block(block_id) else {
+            close_if_embed(self);
             return Vec::new();
         };
         let block_world = flow_block.rect();
         if !scene.anchor_visible(&block_world) {
+            close_if_embed(self);
             return Vec::new();
         }
         let Some(node) = scene.snapshot.block(block_id) else {
+            close_if_embed(self);
             return Vec::new();
         };
         if let BlockContent::SurfaceRef {
@@ -139,7 +156,10 @@ impl Overlays {
                 !caption.is_empty(),
                 false,
             ),
-            _ => return Vec::new(),
+            _ => {
+                close_if_embed(self);
+                return Vec::new();
+            }
         };
         // AFFiNE linkable card actions: `Copy link` and `Edit` on linked docs and on card
         // embeds, `Copy link` alone on synced docs, `Copy original link` on an iframe.
@@ -196,7 +216,22 @@ impl Overlays {
         if !raw_view_open || hide_open || !desktop_open_menu {
             super::link_popup::clear_embed_open_menu_if_not(self, None);
         }
-        let view_open = raw_view_open && !open_menu_open;
+        if !open_menu_open
+            && matches!(
+                &self.block_submenu,
+                Some(
+                    BlockToolbarSubmenu::EmbedView(id)
+                        | BlockToolbarSubmenu::EmbedStyle(id)
+                        | BlockToolbarSubmenu::EmbedMore(id)
+                ) if id == block_id
+            )
+        {
+            self.dismiss_hidden_block_submenu();
+        }
+        let view_open = matches!(
+            &self.block_submenu,
+            Some(BlockToolbarSubmenu::EmbedView(id)) if id == block_id
+        ) && !open_menu_open;
         let style_open = matches!(
             &self.block_submenu,
             Some(BlockToolbarSubmenu::EmbedStyle(id)) if id == block_id
@@ -271,6 +306,10 @@ impl Overlays {
             .rect
         };
         self.embed_toolbar_rect = Some(rect);
+        let pinned = btn + sep_w + 2.0 * group_gap;
+        let strip_vis_w = (width - chrome_x - pinned).max(1.0);
+        let strip_vis_h = height - 2.0 * TOOLBAR_CHROME_BORDER;
+        let bar_clip = intersect_flow_rect(rect, vp);
         let (_, allow_split, _) = super::link_popup::desktop_open_items_available(self, scene);
         let split_probe =
             open_menu_open.then(|| super::link_popup::viewport_split_probe(self, allow_split));
@@ -466,42 +505,46 @@ impl Overlays {
             palette.text_primary
         };
         groups.push(vec![
-            div()
-                .id("embed-tb-view")
-                .relative()
-                .child(self.toolbar_bounds.measure("embed-tb-view", view_open))
-                .flex_none()
-                .w(px(view_w))
-                .h(px(btn))
-                .px(px(6.0))
-                .rounded(px(TOOLBAR_CHROME_BTN_RADIUS))
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(4.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .text_size(px(TYPOGRAPHY.font_xs_px))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(view_ink)
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(emit(cx, move |_: &ClickEvent| toggle_view_ev.clone()))
-                .snapshot(
-                    ui::snap_id!("overlay.embed_toolbar.view"),
-                    Some("overlay.embed_toolbar"),
-                )
-                .snapshot_focused(view_open)
-                .snapshot_text(view_label)
-                .child(view_label)
-                .child(chrome_icon(ChromeIcon::ChevronDown, 12.0, view_ink))
-                .into_any_element(),
+            self.trigger_bounds.probe(
+                TriggerKey::ToolbarButton("embed", "embed-tb-view"),
+                scene.pane_origin,
+                bar_clip,
+                div()
+                    .id("embed-tb-view")
+                    .flex_none()
+                    .w(px(view_w))
+                    .h(px(btn))
+                    .px(px(6.0))
+                    .rounded(px(TOOLBAR_CHROME_BTN_RADIUS))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(4.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .text_size(px(TYPOGRAPHY.font_xs_px))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(view_ink)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(emit(cx, move |_: &ClickEvent| toggle_view_ev.clone()))
+                    .snapshot(
+                        ui::snap_id!("overlay.embed_toolbar.view"),
+                        Some("overlay.embed_toolbar"),
+                    )
+                    .snapshot_focused(view_open)
+                    .snapshot_text(view_label)
+                    .child(view_label)
+                    .child(chrome_icon(ChromeIcon::ChevronDown, 12.0, view_ink))
+                    .into_any_element(),
+            ),
         ]);
         cursor_x += view_w + group_gap + sep_w + group_gap;
 
         if has_style {
-            let style_button = self.toolbar_bounds.button(
-                "embed-tb-style",
-                style_open,
+            let style_button = self.trigger_bounds.probe(
+                TriggerKey::ToolbarButton("embed", "embed-tb-style"),
+                scene.pane_origin,
+                bar_clip,
                 toolbar_icon_button(
                     "embed-tb-style",
                     ui::snap_id!("overlay.embed_toolbar.style"),
@@ -555,9 +598,10 @@ impl Overlays {
         } else {
             palette.icon
         };
-        let more = self.toolbar_bounds.button(
-            "embed-tb-more",
-            more_open,
+        let more = self.trigger_bounds.probe(
+            TriggerKey::ToolbarButton("embed", "embed-tb-more"),
+            scene.pane_origin,
+            bar_clip,
             toolbar_icon_button(
                 "embed-tb-more",
                 ui::snap_id!("overlay.embed_toolbar.more"),
@@ -575,13 +619,9 @@ impl Overlays {
             ),
         );
 
-        let pinned = btn + sep_w + 2.0 * group_gap;
         let strip = self.scroll_toolbar(
             "embed",
-            (
-                (width - chrome_x - pinned).max(1.0),
-                height - 2.0 * TOOLBAR_CHROME_BORDER,
-            ),
+            (strip_vis_w, strip_vis_h),
             inner_w - pinned,
             scene.direction.is_rtl(),
             append_toolbar_groups(
@@ -599,10 +639,7 @@ impl Overlays {
             ui::snap_id!("overlay.embed_toolbar"),
             palette,
         )
-        .child(self.toolbar_bounds.measure(
-            "embed",
-            view_open || style_open || more_open || open_menu_open,
-        ))
+        .child(self.toolbar_bounds.measure("embed", open_menu_open))
         .when_some(split_probe, |el, probe| el.child(probe))
         .gap(px(group_gap))
         .child(strip)
@@ -611,9 +648,18 @@ impl Overlays {
         let mut out = vec![bar.into_any_element()];
 
         if let Some((menu_rect, panel)) = open_dropdown_built {
-            self.embed_submenu_rect = Some(menu_rect);
+            self.block_submenu_measure
+                .set(MeasuredOverlayRect::Visible(menu_rect));
             out.push(panel);
         } else if view_open {
+            let Some(trigger) = self
+                .trigger_bounds
+                .take(&TriggerKey::ToolbarButton("embed", "embed-tb-view"))
+            else {
+                self.close_block_submenu();
+                return out;
+            };
+            self.block_submenu_measure.set(MeasuredOverlayRect::Pending);
             // Every view a block can convert to; the current one is the selected row. An
             // external embed converts only when its URL is a web link.
             let current = match kind_tag {
@@ -636,27 +682,10 @@ impl Overlays {
             .filter(|(_, _, action)| *action == current || convertible)
             .map(|(suffix, label, action)| (suffix, label, action == current, action))
             .collect();
-            let menu_h = (2.0 * (TOOLBAR_MENU_PADDING + TOOLBAR_CHROME_BORDER)
-                + rows.len() as f32 * TOOLBAR_MENU_ROW_H)
-                .round();
-            let menu_placed = place_popover(
-                self.toolbar_bounds.anchor(
-                    "embed",
-                    "embed-tb-view",
-                    rect,
-                    TOOLBAR_MENU_MIN_W,
-                    scene.direction,
-                ),
-                (TOOLBAR_MENU_MIN_W, menu_h),
-                vp,
-                Placement::BelowStart,
-                4.0,
-                POPOVER_EDGE_MARGIN,
-            );
-            self.embed_submenu_rect = Some(menu_placed.rect);
-            let mut panel = toolbar_dropdown_panel(
+            let mut panel = measured_toolbar_dropdown_body(
                 "embed-view-menu",
-                menu_placed.rect,
+                TOOLBAR_MENU_MIN_W,
+                vp,
                 1.0,
                 true,
                 ui::snap_id!("overlay.embed_toolbar.view_menu"),
@@ -678,28 +707,28 @@ impl Overlays {
                     cx,
                 ));
             }
-            out.push(dismiss_submenu_outside(panel, rect, cx).into_any_element());
-        } else if style_open {
-            let size = CARD_STYLE_MENU_SIZE;
-            let menu_rect = place_popover(
-                self.toolbar_bounds.anchor(
-                    "embed",
-                    "embed-tb-style",
-                    rect,
-                    size.0,
-                    scene.direction,
-                ),
-                size,
+            out.push(mount_measured_dropdown(
+                dismiss_submenu_outside(panel, rect, cx),
+                trigger,
+                TOOLBAR_MENU_MIN_W,
                 vp,
-                Placement::BelowStart,
-                4.0,
-                POPOVER_EDGE_MARGIN,
-            )
-            .rect;
-            self.embed_submenu_rect = Some(menu_rect);
-            let panel = toolbar_dropdown_panel(
+                scene.direction,
+                true,
+                std::rc::Rc::clone(&self.block_submenu_measure),
+            ));
+        } else if style_open {
+            let Some(trigger) = self
+                .trigger_bounds
+                .take(&TriggerKey::ToolbarButton("embed", "embed-tb-style"))
+            else {
+                self.close_block_submenu();
+                return out;
+            };
+            self.block_submenu_measure.set(MeasuredOverlayRect::Pending);
+            let panel = measured_toolbar_dropdown_body(
                 "embed-style-menu",
-                menu_rect,
+                CARD_STYLE_MENU_SIZE.0,
+                vp,
                 1.0,
                 true,
                 ui::snap_id!("overlay.embed_toolbar.style_menu"),
@@ -720,9 +749,19 @@ impl Overlays {
                 palette,
                 cx,
             ));
-            out.push(dismiss_submenu_outside(panel, rect, cx).into_any_element());
-        } else if more_open {
-            out.push(self.render_embed_more_menu(scene, rect, block_id, palette, cx));
+            out.push(mount_measured_dropdown(
+                dismiss_submenu_outside(panel, rect, cx),
+                trigger,
+                CARD_STYLE_MENU_SIZE.0,
+                vp,
+                scene.direction,
+                true,
+                std::rc::Rc::clone(&self.block_submenu_measure),
+            ));
+        } else if more_open
+            && let Some(el) = self.render_embed_more_menu(scene, rect, block_id, palette, cx)
+        {
+            out.push(el);
         }
 
         out

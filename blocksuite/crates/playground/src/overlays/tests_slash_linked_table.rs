@@ -195,7 +195,6 @@ mod tests {
         session.overlay(OverlayEvent::OpenSlashMenu {
             block_id: block.into(),
             utf16_offset: 0,
-            anchor: None,
         });
         let open_frame = session.settle();
         let menu_bounds = element(&open_frame, "overlay.slash_menu").bounds;
@@ -274,7 +273,6 @@ mod tests {
             session.overlay(OverlayEvent::OpenSlashMenu {
                 block_id: block.into(),
                 utf16_offset: 0,
-                anchor: None,
             });
             session.overlay(OverlayEvent::SetSlashQuery {
                 query: query.into(),
@@ -305,7 +303,6 @@ mod tests {
         session.overlay(OverlayEvent::OpenSlashMenu {
             block_id: block.into(),
             utf16_offset: 0,
-            anchor: None,
         });
         session.overlay(OverlayEvent::SetSlashQuery {
             query: "inline equation".into(),
@@ -327,7 +324,6 @@ mod tests {
         session.overlay(OverlayEvent::OpenSlashMenu {
             block_id: block.into(),
             utf16_offset: 0,
-            anchor: None,
         });
         session.overlay(OverlayEvent::SetSlashQuery {
             query: "align center".into(),
@@ -359,7 +355,6 @@ mod tests {
         session.overlay(OverlayEvent::OpenSlashMenu {
             block_id: block.into(),
             utf16_offset: 0,
-            anchor: None,
         });
         session.overlay(OverlayEvent::SetSlashQuery {
             query: "now".into(),
@@ -390,7 +385,6 @@ mod tests {
         session.overlay(OverlayEvent::OpenSlashMenu {
             block_id: block.into(),
             utf16_offset: 0,
-            anchor: None,
         });
         session.overlay(OverlayEvent::SetSlashQuery {
             query: "youtube".into(),
@@ -434,7 +428,6 @@ mod tests {
             session.overlay(OverlayEvent::OpenSlashMenu {
                 block_id: block.into(),
                 utf16_offset: 0,
-                anchor: None,
             });
             session.overlay(OverlayEvent::SetSlashQuery {
                 query: "frame".into(),
@@ -522,7 +515,6 @@ mod tests {
                             OverlayEvent::OpenSlashMenu {
                                 block_id: block.into(),
                                 utf16_offset: 0,
-                                anchor: None,
                             },
                             w,
                             cx,
@@ -1248,7 +1240,6 @@ mod tests {
                         OverlayEvent::OpenSlashMenu {
                             block_id: block.into(),
                             utf16_offset: 0,
-                            anchor: None,
                         },
                         w,
                         cx,
@@ -1313,7 +1304,6 @@ mod tests {
         desktop.overlay(OverlayEvent::OpenSlashMenu {
             block_id: block.into(),
             utf16_offset: 0,
-            anchor: None,
         });
         let _ = desktop.settle();
         desktop
@@ -1454,7 +1444,6 @@ mod tests {
             session.overlay(OverlayEvent::OpenSlashMenu {
                 block_id: block.into(),
                 utf16_offset: 0,
-                anchor: None,
             });
             session.overlay(OverlayEvent::SetSlashQuery {
                 query: query.into(),
@@ -1554,7 +1543,6 @@ mod tests {
             session.overlay(OverlayEvent::OpenSlashMenu {
                 block_id: "n2".into(),
                 utf16_offset: 0,
-                anchor: None,
             });
             session.overlay(OverlayEvent::SetSlashQuery {
                 query: query.into(),
@@ -1785,7 +1773,6 @@ mod tests {
                 session.overlay(OverlayEvent::OpenSlashMenu {
                     block_id: "showcase-intro".into(),
                     utf16_offset: 0,
-                    anchor: None,
                 });
                 session.overlay(OverlayEvent::SetSlashQuery {
                     query: query.into(),

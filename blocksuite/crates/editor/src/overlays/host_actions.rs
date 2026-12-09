@@ -225,8 +225,7 @@ impl Overlays {
         let Some(action) = self.host_image_toolbar_actions.get(index).copied() else {
             return;
         };
-        self.block_submenu = None;
-        self.image_submenu_rect = None;
+        self.close_block_submenu();
         effects.host_action = Some(HostActionRequest {
             id: action.id,
             surface: HostActionSurface::ImageBlockToolbar,

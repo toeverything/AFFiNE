@@ -172,6 +172,9 @@ impl PlaygroundView {
                 self.context_menu_target = None;
                 let now_ms = self.now_ms(cx);
                 if self.overlays.close_context_menu(now_ms) {
+                    if self.context_menu_focus.contains_focused(window, cx) {
+                        self.editor_focus.focus(window, cx);
+                    }
                     cx.notify();
                 }
                 true
@@ -180,6 +183,9 @@ impl PlaygroundView {
                 let menu_target = self.context_menu_target.take();
                 let now_ms = self.now_ms(cx);
                 self.overlays.close_context_menu(now_ms);
+                if self.context_menu_focus.contains_focused(window, cx) {
+                    self.editor_focus.focus(window, cx);
+                }
                 self.execute_context_menu_action(action.clone(), menu_target, window, cx);
                 cx.notify();
                 true

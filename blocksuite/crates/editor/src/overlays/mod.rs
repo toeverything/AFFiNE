@@ -29,7 +29,6 @@ pub use find_bar::{FindBarAction, FindBarInput, FindBarLayout, find_bar};
 mod keyboard_toolbar;
 mod link_popup;
 mod linked_doc_title_prompt;
-mod measured_popover;
 mod motion;
 mod paint_linked_doc;
 mod paint_page;
@@ -98,9 +97,9 @@ pub use keyboard_toolbar::{
 };
 pub use link_popup::{
     LINK_HOVER_DELAY_MS, LinkPopupAction, LinkPopupState, LinkPopupTarget, domain_preview,
+    live_link_popup_anchor_world,
 };
 pub use linked_doc_title_prompt::{LinkedDocSource, UNTITLED_DOC_TITLE};
-pub(crate) use measured_popover::{effective_min_width, measured_popover};
 pub use motion::{EaseOut, Presence, ease_out_cubic};
 pub use paint_linked_doc::{
     LinkedDocJournalItem, LinkedDocMenuState, LinkedDocRowKind, linked_doc_journal_entries,
@@ -143,6 +142,7 @@ pub use toolbar::{
 };
 pub use toolbar_chrome::*;
 pub use transform::OverlayScreenTransform;
+pub(crate) use ui_kit::{effective_min_width, measured_popover};
 
 pub(crate) fn text_align_icon(
     align: blocksuite_playground_doc::read::TextAlign,
@@ -509,23 +509,19 @@ pub struct Overlays {
     /// Clipped pane-local bounds of the touch code toolbar's interactive `⋮` button for the
     /// current frame `(block_id, clipped_rect)`, refreshed by `render_touch_code_toolbar`.
     pub(super) touch_code_more_anchor: Option<(String, FlowRect)>,
-    /// Frame-scoped prepaint bounds cell for the Active Note code toolbar's `⋮` trigger
-    /// button `(block_id, clipped_pane_rect_cell)`, registered by the Active Note toolbar
-    /// before `render_code_more_menu` runs in the same frame.
-    pub(super) active_note_code_more_anchor: RefCell<Option<(String, Rc<Cell<Option<FlowRect>>>)>>,
+    /// Identity-keyed frame-scoped prepaint trigger bounds probes shared across Active Note and
+    /// floating block toolbars.
+    pub(super) trigger_bounds: TriggerBounds,
     pub(super) code_more_menu: Option<CodeMoreMenuState>,
     pub(super) code_menu_open_seq: u64,
     pub(super) image_lightbox: Option<ImageLightboxState>,
     pub(super) image_toolbar_rect: Option<FlowRect>,
     pub(super) attachment_toolbar_rect: Option<FlowRect>,
-    pub(super) image_submenu_rect: Option<FlowRect>,
-    pub(super) attachment_submenu_rect: Option<FlowRect>,
     pub(super) bookmark_toolbar_rect: Option<FlowRect>,
-    pub(super) bookmark_submenu_rect: Option<FlowRect>,
     pub(super) embed_toolbar_rect: Option<FlowRect>,
-    pub(super) embed_submenu_rect: Option<FlowRect>,
     pub(super) callout_toolbar_rect: Option<FlowRect>,
-    pub(super) callout_submenu_rect: Option<FlowRect>,
+    /// Frame-scoped prepaint measured bounds for the active block toolbar dropdown submenu.
+    pub(super) block_submenu_measure: Rc<Cell<MeasuredOverlayRect>>,
     pub(super) callout_icon_picker_block: Option<String>,
     callout_picker_open_seq: u64,
     pub(super) callout_icon_picker_rect: Option<FlowRect>,
@@ -549,22 +545,47 @@ pub struct Overlays {
 }
 
 impl Overlays {
-    /// Register the current frame's Active Note `⋮` button prepaint bounds cell for `block_id`.
+    /// Wrap `child` in a frame-scoped prepaint bounds probe isolated by `key`.
     ///
-    /// Consumed by `render_code_more_menu` later in the same render pass so `MeasuredPopover`
-    /// reads the exact laid-out, viewport- and toolbar-clipped trigger rectangle during `prepaint`.
-    pub fn set_active_note_code_more_anchor(
+    /// Consumed by a sibling `ui_kit::MeasuredPopover` later in the same frame so placement reads
+    /// the exact laid-out, clipped pane-local trigger rectangle during `prepaint`.
+    pub fn probe_trigger_bounds(
         &self,
-        block_id: String,
-        anchor: Rc<Cell<Option<FlowRect>>>,
-    ) {
-        if self
-            .code_more_menu
-            .as_ref()
-            .is_some_and(|menu| menu.block_id == block_id)
-        {
-            *self.active_note_code_more_anchor.borrow_mut() = Some((block_id, anchor));
-        }
+        key: TriggerKey,
+        pane_origin: Point<Pixels>,
+        clip_pane: Option<FlowRect>,
+        child: ui::AnyElement,
+    ) -> ui::AnyElement {
+        self.trigger_bounds
+            .probe(key, pane_origin, clip_pane, child)
+    }
+
+    /// Drop any unconsumed frame-scoped trigger bounds slots when popover rendering is skipped.
+    pub fn clear_trigger_bounds(&self) {
+        self.trigger_bounds.clear();
+    }
+
+    /// Active block toolbar submenu rect measured during the current frame's `prepaint`.
+    pub(super) fn block_submenu_rect(&self) -> Option<FlowRect> {
+        self.block_submenu_measure.get().rect()
+    }
+
+    /// True when `(x, y)` lies inside the open `ImageMore` dropdown measured during `prepaint`.
+    pub(super) fn image_submenu_contains(&self, x: f32, y: f32) -> bool {
+        matches!(self.block_submenu, Some(BlockToolbarSubmenu::ImageMore(_)))
+            && self.block_submenu_rect().is_some_and(|r| r.contains(x, y))
+    }
+
+    /// True when `(x, y)` lies inside an open Embed / SurfaceRef dropdown measured during `prepaint`.
+    pub(super) fn embed_submenu_contains(&self, x: f32, y: f32) -> bool {
+        matches!(
+            self.block_submenu,
+            Some(
+                BlockToolbarSubmenu::EmbedView(_)
+                    | BlockToolbarSubmenu::EmbedStyle(_)
+                    | BlockToolbarSubmenu::EmbedMore(_)
+            )
+        ) && self.block_submenu_rect().is_some_and(|r| r.contains(x, y))
     }
 
     /// Check that the editor has not reset since a code toolbar was rendered.
@@ -583,12 +604,19 @@ impl Overlays {
     /// True when `(x, y)` in screen coordinates falls inside any open floating overlay popover
     /// or toolbar, so pointer hover does not bleed through to underlying blocks.
     pub fn shields_point(&self, x: f32, y: f32) -> bool {
-        if let Some(menu) = self.code_more_menu() {
-            // Fail closed while open before frame 1 `prepaint` writes back the measured
-            // bounds; once measured, shield only the exact pane-local menu rectangle.
-            if menu.measured_rect().is_none_or(|rect| rect.contains(x, y)) {
-                return true;
-            }
+        if let Some(menu) = self.code_more_menu()
+            && menu.shields_point(x, y)
+        {
+            return true;
+        }
+        if self.block_submenu.as_ref().is_some_and(|sub| {
+            !matches!(
+                sub,
+                BlockToolbarSubmenu::LinkPopupView | BlockToolbarSubmenu::LinkPopupMore
+            )
+        }) && self.block_submenu_measure.get().shields_point(x, y)
+        {
+            return true;
         }
         [
             self.slash_menu().and_then(|menu| menu.rect),
@@ -602,14 +630,9 @@ impl Overlays {
             self.code_toolbar_rect,
             self.image_toolbar_rect,
             self.attachment_toolbar_rect,
-            self.image_submenu_rect,
-            self.attachment_submenu_rect,
             self.bookmark_toolbar_rect,
-            self.bookmark_submenu_rect,
             self.embed_toolbar_rect,
-            self.embed_submenu_rect,
             self.callout_toolbar_rect,
-            self.callout_submenu_rect,
             self.callout_icon_picker_rect,
             self.code_lang_picker().and_then(|p| p.rect),
             self.equation_editor().and_then(|editor| editor.rect),
@@ -780,7 +803,16 @@ mod pane_dismissal_tests {
                 detached: vec![],
             };
             let layout = FlowLayout {
-                blocks: vec![],
+                blocks: vec![crate::block_flow::FlowBlock {
+                    block_id: "block".into(),
+                    is_title_block: false,
+                    x: 80.0,
+                    y: 200.0,
+                    has_gutter_chevron: false,
+                    body: std::rc::Rc::new(crate::block_flow::BlockBody::test_paragraph(
+                        40.0, 26.0,
+                    )),
+                }],
                 width: 400.0,
                 height: 800.0,
                 direction: Direction::Ltr,
@@ -843,7 +875,7 @@ mod pane_dismissal_tests {
                             end_utf16: 3,
                             url: "https://example.test/".into(),
                         },
-                        anchor,
+                        None,
                         false,
                         0.0,
                     );
@@ -853,7 +885,7 @@ mod pane_dismissal_tests {
                     children
                 }
                 Surface::Slash => {
-                    overlays.open_slash("block".into(), 0, Some(anchor), false, 0.0);
+                    overlays.open_slash("block".into(), 0, false, 0.0);
                     overlays.slash.as_mut().unwrap().submenu_open = true;
                     let children = overlays.render_slash(&scene, &palette, 200.0, cx);
                     self.exempt = vec![overlays.slash_menu().unwrap().submenu_rect.unwrap()];

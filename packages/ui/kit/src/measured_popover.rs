@@ -1,14 +1,11 @@
 //! Generic content-measured popover element (`MeasuredPopover`).
 //!
 //! This primitive intentionally does not use `ui::anchored()` for three reasons:
-//! 1. It must fit within the active SplitView editor pane bounds rather than the full window
-//!    bounds.
-//! 2. It must publish the measured, placed pane-local rectangle back to its caller during
-//!    `prepaint` so `shields_point` hit shielding uses the exact rendered box on frame 1.
-//! 3. It needs a caller-supplied placement closure matching `place_popover`'s flip and
-//!    edge-clamping policy rather than `ui::anchored()`'s built-in window-snapping rules.
-//!
-//! The module carries zero editor domain types so it can move directly to `ui-kit` later.
+//! 1. It must fit within the active container pane bounds rather than the full window bounds.
+//! 2. It must publish the measured, placed container-local rectangle back to its caller during
+//!    `prepaint` so hit shielding uses the exact rendered box on frame 1.
+//! 3. It needs a caller-supplied placement closure for custom flip and edge-clamping policies
+//!    rather than `ui::anchored()`'s built-in window-snapping rules.
 
 use ui::{
     AnyElement, App, AvailableSpace, Bounds, Display, Edges, Element, ElementId, GlobalElementId,
@@ -24,15 +21,15 @@ type OnPlacedFn = Box<dyn FnMut(Option<Bounds<Pixels>>)>;
 /// Under Taffy/CSS flex layout rules, an explicit `min-width` overrides `max-width` when
 /// `min-width > max-width`. Clamping `min_width` by `max_width` guarantees narrow viewports
 /// never overflow their container.
-pub(crate) fn effective_min_width(min_width: f32, max_width: f32) -> f32 {
+pub fn effective_min_width(min_width: f32, max_width: f32) -> f32 {
     let max_width = max_width.max(0.0);
     min_width.max(0.0).min(max_width)
 }
 
-/// Content-measured popover element that lays out its child before placing it in pane-local
-/// coordinates, reports the final pane-local rectangle during `prepaint`, and translates to
+/// Content-measured popover element that lays out its child before placing it in container-local
+/// coordinates, reports the final container-local rectangle during `prepaint`, and translates to
 /// window coordinates once via `bounds.origin`.
-pub(crate) struct MeasuredPopover {
+pub struct MeasuredPopover {
     child: AnyElement,
     min_width: Option<Pixels>,
     max_width: Option<Pixels>,
@@ -41,9 +38,9 @@ pub(crate) struct MeasuredPopover {
     on_placed: Option<OnPlacedFn>,
 }
 
-/// Build a [`MeasuredPopover`] wrapping `child` and positioned in pane-local coordinates by
+/// Build a [`MeasuredPopover`] wrapping `child` and positioned in container-local coordinates by
 /// `place`. Returning `None` from `place` suppresses prepaint and paint for this frame.
-pub(crate) fn measured_popover(
+pub fn measured_popover(
     child: impl IntoElement,
     place: impl FnMut(Size<Pixels>) -> Option<Bounds<Pixels>> + 'static,
 ) -> MeasuredPopover {
@@ -59,29 +56,26 @@ pub(crate) fn measured_popover(
 
 impl MeasuredPopover {
     /// Minimum popover width before clamping to `max_width`.
-    pub(crate) fn min_width(mut self, min_width: Pixels) -> Self {
+    pub fn min_width(mut self, min_width: Pixels) -> Self {
         self.min_width = Some(min_width);
         self
     }
 
     /// Maximum popover width (takes precedence over `min_width`).
-    pub(crate) fn max_width(mut self, max_width: Pixels) -> Self {
+    pub fn max_width(mut self, max_width: Pixels) -> Self {
         self.max_width = Some(max_width);
         self
     }
 
     /// Maximum popover height.
-    pub(crate) fn max_height(mut self, max_height: Pixels) -> Self {
+    pub fn max_height(mut self, max_height: Pixels) -> Self {
         self.max_height = Some(max_height);
         self
     }
 
-    /// Callback invoked during `prepaint` with the final pane-local popover bounds, or `None`
+    /// Callback invoked during `prepaint` with the final container-local popover bounds, or `None`
     /// when `place` suppressed rendering for this frame.
-    pub(crate) fn on_placed(
-        mut self,
-        on_placed: impl FnMut(Option<Bounds<Pixels>>) + 'static,
-    ) -> Self {
+    pub fn on_placed(mut self, on_placed: impl FnMut(Option<Bounds<Pixels>>) + 'static) -> Self {
         self.on_placed = Some(Box::new(on_placed));
         self
     }
@@ -109,12 +103,7 @@ impl Element for MeasuredPopover {
         let style = Style {
             position: Position::Absolute,
             display: Display::Flex,
-            inset: Edges {
-                top: px(0.0).into(),
-                left: px(0.0).into(),
-                ..Default::default()
-            },
-            size: size(px(0.0).into(), px(0.0).into()),
+            inset: Edges::all(px(0.0).into()),
             ..Style::default()
         };
         let layout_id = window.request_layout(style, [], cx);
@@ -234,14 +223,25 @@ impl Element for MeasuredPopover {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, rc::Rc};
+    use std::{borrow::Cow, cell::Cell, rc::Rc};
 
     use ui::{
-        AppContext, Application, Bounds, Context, HeadlessPlatform, Length, Overflow, Pixels,
-        Render, Window, WindowBounds, WindowOptions, div, point, prelude::*, px, size,
+        App, AppContext, Application, Bounds, Context, Direction, HeadlessPlatform, Length,
+        Overflow, Pixels, Render, Window, WindowBounds, WindowOptions, div, point, prelude::*, px,
+        size,
     };
 
+    use crate::LogicalStyled;
+
     use super::{effective_min_width, measured_popover};
+
+    fn register_test_fonts(cx: &mut App) {
+        let fonts: Vec<Cow<'static, [u8]>> = ui_tokens::bundled_font_bytes()
+            .into_iter()
+            .map(Cow::Borrowed)
+            .collect();
+        cx.text_system().add_fonts(fonts).expect("register fonts");
+    }
 
     #[test]
     fn effective_min_width_lets_max_width_win_on_narrow_viewports() {
@@ -256,13 +256,21 @@ mod tests {
         }
     }
 
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum PlacedSlot {
+        Pending,
+        Visible(Bounds<Pixels>),
+        Hidden,
+    }
+
     struct PopoverHost {
         pane_origin: (f32, f32),
         pane_size: (f32, f32),
         min_w: f32,
         max_w: f32,
         label: &'static str,
-        placed: Rc<Cell<Option<Bounds<Pixels>>>>,
+        suppress: bool,
+        placed: Rc<Cell<PlacedSlot>>,
     }
 
     impl Render for PopoverHost {
@@ -273,6 +281,7 @@ mod tests {
                 .flex_shrink(1.0)
                 .flex_basis(Length::Auto)
                 .min_w(px(0.0))
+                .whitespace_nowrap()
                 .truncate()
                 .child(self.label);
             let toggle = div()
@@ -302,8 +311,12 @@ mod tests {
             panel.style().overflow.x = Some(Overflow::Hidden);
 
             let pane_w = self.pane_size.0;
+            let suppress = self.suppress;
             let placed_cell = self.placed.clone();
             let popover = measured_popover(panel, move |measured| {
+                if suppress {
+                    return None;
+                }
                 let w = f32::from(measured.width);
                 let h = f32::from(measured.height);
                 let x = (pane_w - 8.0 - w).max(8.0).round();
@@ -311,11 +324,16 @@ mod tests {
             })
             .min_width(px(self.min_w))
             .max_width(px(self.max_w))
-            .on_placed(move |rect| placed_cell.set(rect));
+            .on_placed(move |rect| {
+                placed_cell.set(match rect {
+                    Some(bounds) => PlacedSlot::Visible(bounds),
+                    None => PlacedSlot::Hidden,
+                });
+            });
 
             let pane = div()
                 .absolute()
-                .left(px(self.pane_origin.0))
+                .inset_s(px(self.pane_origin.0), Direction::Ltr)
                 .top(px(self.pane_origin.1))
                 .w(px(self.pane_size.0))
                 .h(px(self.pane_size.1))
@@ -326,7 +344,7 @@ mod tests {
     }
 
     #[test]
-    fn measured_popover_grows_clamps_narrow_and_translates_pane_origin_once() {
+    fn measured_popover_grows_clamps_narrow_and_translates_container_origin_once() {
         let cases = [
             (
                 "wide_long_label",
@@ -345,7 +363,7 @@ mod tests {
                 "Cancel line number",
             ),
             (
-                "split_view_pane_origin",
+                "nonzero_container_origin",
                 (850.0, 84.0),
                 (400.0, 400.0),
                 192.0,
@@ -356,10 +374,9 @@ mod tests {
 
         for (name, pane_origin, pane_size, min_w, max_w, label) in cases {
             let platform = HeadlessPlatform::new(1400, 600, 1.0);
-            let app = Application::with_platform(platform.clone()).run_embedded(|cx| {
-                crate::theme::register_bundled_fonts(cx).expect("register fonts");
-            });
-            let placed = Rc::new(Cell::new(None));
+            let app =
+                Application::with_platform(platform.clone()).run_embedded(register_test_fonts);
+            let placed = Rc::new(Cell::new(PlacedSlot::Pending));
             let placed_for_view = placed.clone();
             let win = app
                 .update(|cx| {
@@ -378,6 +395,7 @@ mod tests {
                                 min_w,
                                 max_w,
                                 label,
+                                suppress: false,
                                 placed: placed_for_view,
                             })
                         },
@@ -399,7 +417,9 @@ mod tests {
                 })
                 .expect("snapshot")
             });
-            let pane_local = placed.get().expect("on_placed must populate on frame 1");
+            let PlacedSlot::Visible(pane_local) = placed.get() else {
+                panic!("{name}: on_placed must populate Visible on frame 1");
+            };
             assert!(
                 (panel_bounds.x - (pane_origin.0 + f32::from(pane_local.origin.x))).abs() <= 1.0,
                 "{name}: window x {} != pane_origin {} + local {}",
@@ -438,5 +458,110 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn measured_popover_is_pending_before_first_prepaint_and_suppresses_when_unplaced() {
+        let platform = HeadlessPlatform::new(800, 400, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(register_test_fonts);
+        let placed = Rc::new(Cell::new(PlacedSlot::Pending));
+        // Before any frame runs, callers see Pending so hit shielding can fail closed.
+        assert_eq!(placed.get(), PlacedSlot::Pending);
+        let placed_for_view = placed.clone();
+        let win = app
+            .update(|cx| {
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(800.0), px(400.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    |_, cx| {
+                        cx.new(|_| PopoverHost {
+                            pane_origin: (0.0, 0.0),
+                            pane_size: (800.0, 400.0),
+                            min_w: 192.0,
+                            max_w: 784.0,
+                            label: "Hidden when anchor clipped",
+                            suppress: true,
+                            placed: placed_for_view,
+                        })
+                    },
+                )
+            })
+            .expect("open window");
+        let hw = platform.windows().into_iter().next().expect("window");
+        platform.run_until_parked();
+        hw.request_frame();
+        platform.run_until_parked();
+
+        assert_eq!(placed.get(), PlacedSlot::Hidden);
+        let has_popover = app.update(|cx| {
+            win.update(cx, |_, w, _| {
+                w.frame_snapshot().elements.contains_key("test.popover")
+            })
+            .expect("snapshot")
+        });
+        assert!(
+            !has_popover,
+            "suppressed MeasuredPopover must not prepaint or paint its child"
+        );
+    }
+
+    #[test]
+    fn measured_popover_resolves_physical_origin_in_rtl_and_offset_parent() {
+        let placed = Rc::new(Cell::new(PlacedSlot::Pending));
+        let placed_for_view = placed.clone();
+        let platform = HeadlessPlatform::new(1280, 400, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(register_test_fonts);
+        let win = app
+            .update(|cx| {
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(1280.0), px(400.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    |window, cx| {
+                        window.set_root_layout_direction(Direction::Rtl);
+                        cx.new(|_| PopoverHost {
+                            pane_origin: (120.0, 40.0),
+                            pane_size: (800.0, 320.0),
+                            min_w: 176.0,
+                            max_w: 784.0,
+                            label: "Short",
+                            suppress: false,
+                            placed: placed_for_view,
+                        })
+                    },
+                )
+            })
+            .expect("open window");
+        let hw = platform.windows().into_iter().next().expect("window");
+        platform.run_until_parked();
+        hw.request_frame();
+        platform.run_until_parked();
+
+        let PlacedSlot::Visible(reported) = placed.get() else {
+            panic!("expected Visible RTL bounds, got {:?}", placed.get());
+        };
+        let panel = app.update(|cx| {
+            win.update(cx, |_, w, _| {
+                w.frame_snapshot().elements["test.popover"].bounds
+            })
+            .expect("snapshot")
+        });
+        assert!(
+            (panel.x - (120.0 + f32::from(reported.origin.x))).abs() <= 0.5,
+            "RTL MeasuredPopover must translate from physical parent origin 120.0, not right edge: panel={panel:?} reported={reported:?}",
+        );
+        assert!(
+            (panel.y - (40.0 + f32::from(reported.origin.y))).abs() <= 0.5,
+            "RTL MeasuredPopover y mismatch: panel={panel:?} reported={reported:?}",
+        );
     }
 }

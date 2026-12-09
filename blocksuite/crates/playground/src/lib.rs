@@ -181,6 +181,7 @@ pub struct PlaygroundView {
     /// Last native axis suffix per table in the current page.
     table_axis_ids: HashMap<String, String>,
     pub(crate) editor_focus: ui::FocusHandle,
+    pub(crate) context_menu_focus: ui::FocusHandle,
     pub(crate) reading_anchor: Option<(String, f32)>,
     /// Outline entry that the last outline reveal scrolled to.
     pub(crate) outline_pin: Option<page_outline::OutlinePin>,
@@ -392,6 +393,7 @@ impl PlaygroundView {
             editor: Default::default(),
             table_axis_ids: HashMap::new(),
             editor_focus: cx.focus_handle(),
+            context_menu_focus: cx.focus_handle(),
             reading_anchor: None,
             outline_pin: None,
             page_id: None,

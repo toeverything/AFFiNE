@@ -1,8 +1,6 @@
 use blocksuite_playground_doc::read::BlockContent;
 use ui::Keystroke;
 
-use crate::block_flow::FlowRect;
-
 use super::*;
 
 impl Overlays {
@@ -50,7 +48,7 @@ impl Overlays {
         self.close_code_lang_picker(now_ms);
         self.close_code_more_menu(now_ms);
         self.callout_icon_picker_block = None;
-        self.block_submenu = None;
+        self.close_block_submenu();
         self.hovered_tooltip = None;
         self.drag = None;
         self.drop_indicator_motion = None;
@@ -61,7 +59,6 @@ impl Overlays {
         &mut self,
         block_id: String,
         utf16_offset: usize,
-        anchor_world: Option<FlowRect>,
         in_document: bool,
         now_ms: f64,
     ) {
@@ -79,7 +76,6 @@ impl Overlays {
             query_in_document: in_document,
             context: SlashContext::default(),
             hover_since_ms: now_ms,
-            anchor_world,
             scroll: 0.0,
             reveal_selected: true,
             presence,
@@ -92,7 +88,7 @@ impl Overlays {
     /// Open the slash menu at a `/` the editor just typed into a block; the text after it
     /// is the filter.
     pub fn open_typed_slash(&mut self, block_id: String, slash_offset: usize, now_ms: f64) {
-        self.open_slash(block_id, slash_offset, None, true, now_ms);
+        self.open_slash(block_id, slash_offset, true, now_ms);
     }
 
     /// The `/` of the open menu now sits at `slash_offset` of its block, with `query` typed
@@ -249,7 +245,6 @@ impl Overlays {
             OverlayEvent::OpenSlashMenu {
                 block_id,
                 utf16_offset,
-                anchor,
             } => {
                 let Some(scene) = scene else {
                     return effects;
@@ -257,12 +252,8 @@ impl Overlays {
                 if scene.layout.block(&block_id).is_none() {
                     return effects;
                 }
-                let anchor_world = anchor.map(|anchor| {
-                    let (x, y) = scene.screen_to_world(anchor.x, anchor.y);
-                    FlowRect::new(x, y, anchor.w, anchor.h)
-                });
                 let utf16_offset = utf16_offset.min(text_len(scene, &block_id));
-                self.open_slash(block_id, utf16_offset, anchor_world, false, now_ms);
+                self.open_slash(block_id, utf16_offset, false, now_ms);
                 if let Some(menu) = self.open_slash_mut() {
                     menu.context.flatten_submenus = scene.form_factor.is_touch_form_factor();
                 }
@@ -516,10 +507,19 @@ impl Overlays {
             }
             OverlayEvent::ToggleBlockSubmenu(sub) => {
                 if self.block_submenu.as_ref() == Some(&sub) {
-                    self.block_submenu = None;
+                    self.close_block_submenu();
                 } else {
                     self.close_callout_icon_picker();
+                    let is_measured = !matches!(
+                        sub,
+                        BlockToolbarSubmenu::LinkPopupView | BlockToolbarSubmenu::LinkPopupMore
+                    );
                     self.block_submenu = Some(sub);
+                    self.block_submenu_measure.set(if is_measured {
+                        MeasuredOverlayRect::Pending
+                    } else {
+                        MeasuredOverlayRect::Hidden
+                    });
                 }
                 self.hovered_tooltip = None;
                 effects.redraw = true;
@@ -750,8 +750,7 @@ impl Overlays {
             return effects;
         }
 
-        if key == "escape" && (self.close_toolbar_submenu() || self.block_submenu.take().is_some())
-        {
+        if key == "escape" && (self.close_toolbar_submenu() || self.close_block_submenu()) {
             effects.handled = true;
             effects.redraw = true;
             return effects;

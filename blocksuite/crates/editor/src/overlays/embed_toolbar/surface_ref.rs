@@ -91,7 +91,7 @@ impl Overlays {
             .active_target()
             .and_then(|id| scene.layout.block(id))
             .map(|b| scene.world_to_screen(&b.rect()));
-        let kept = self.embed_submenu_rect.is_some_and(|r| r.contains(x, y))
+        let kept = self.embed_submenu_contains(x, y)
             || self
                 .embed_toolbar_rect
                 .zip(anchor)
@@ -137,6 +137,12 @@ impl Overlays {
         };
         let sep_w = TOOLBAR_SEP_SLOT;
 
+        if matches!(
+            &self.block_submenu,
+            Some(BlockToolbarSubmenu::EmbedMore(id)) if id == block_id
+        ) {
+            self.dismiss_hidden_block_submenu();
+        }
         let desktop_open_menu = super::link_popup::desktop_open_menu_active(self, scene);
         let open_menu_open = desktop_open_menu
             && target.is_some()
@@ -328,9 +334,11 @@ impl Overlays {
         } else {
             palette.icon
         };
-        let more = self.toolbar_bounds.button(
-            "embed-tb-more",
-            more_open,
+        let bar_clip = intersect_flow_rect(rect, vp);
+        let more = self.trigger_bounds.probe(
+            TriggerKey::ToolbarButton("embed", "embed-tb-more"),
+            scene.pane_origin,
+            bar_clip,
             toolbar_icon_button(
                 "embed-tb-more",
                 ui::snap_id!("overlay.embed_toolbar.more"),
@@ -391,10 +399,7 @@ impl Overlays {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .snapshot("overlay.embed_toolbar", Some("root.canvas"))
         }
-        .child(
-            self.toolbar_bounds
-                .measure("embed", more_open || open_menu_open),
-        )
+        .child(self.toolbar_bounds.measure("embed", open_menu_open))
         .when_some(split_probe, |el, probe| el.child(probe))
         .gap(px(group_gap))
         .child(strip)
@@ -403,35 +408,23 @@ impl Overlays {
         let mut out = vec![bar.into_any_element()];
 
         if let Some((menu_rect, panel)) = open_dropdown {
-            self.embed_submenu_rect = Some(menu_rect);
+            self.block_submenu_measure
+                .set(MeasuredOverlayRect::Visible(menu_rect));
             out.push(panel);
         } else if more_open {
+            let Some(trigger) = self
+                .trigger_bounds
+                .take(&TriggerKey::ToolbarButton("embed", "embed-tb-more"))
+            else {
+                self.close_block_submenu();
+                return out;
+            };
+            self.block_submenu_measure.set(MeasuredOverlayRect::Pending);
             let has_link = target_groups > 0;
-            let menu_h = (2.0 * (TOOLBAR_MENU_PADDING + TOOLBAR_CHROME_BORDER)
-                + if has_link {
-                    2.0 * TOOLBAR_MENU_ROW_H + 9.0
-                } else {
-                    TOOLBAR_MENU_ROW_H
-                })
-            .round();
-            let menu_placed = place_popover(
-                self.toolbar_bounds.anchor(
-                    "embed",
-                    "embed-tb-more",
-                    rect,
-                    TOOLBAR_MENU_MIN_W,
-                    scene.direction,
-                ),
-                (TOOLBAR_MENU_MIN_W, menu_h),
-                vp,
-                Placement::BelowStart,
-                4.0,
-                POPOVER_EDGE_MARGIN,
-            );
-            self.embed_submenu_rect = Some(menu_placed.rect);
-            let mut panel = toolbar_dropdown_panel(
+            let mut panel = measured_toolbar_dropdown_body(
                 "embed-more-menu",
-                menu_placed.rect,
+                TOOLBAR_MENU_MIN_W,
+                vp,
                 1.0,
                 true,
                 ui::snap_id!("overlay.embed_toolbar.more_menu"),
@@ -468,7 +461,15 @@ impl Overlays {
                 palette,
                 cx,
             ));
-            out.push(dismiss_submenu_outside(panel, rect, cx).into_any_element());
+            out.push(mount_measured_dropdown(
+                dismiss_submenu_outside(panel, rect, cx),
+                trigger,
+                TOOLBAR_MENU_MIN_W,
+                vp,
+                scene.direction,
+                true,
+                std::rc::Rc::clone(&self.block_submenu_measure),
+            ));
         }
         out
     }

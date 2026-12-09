@@ -18,10 +18,11 @@ use crate::{
 };
 
 use super::{
-    COPY_BUTTON_SIZE, EaseOut, OverlayEvent, OverlayHost, OverlayScene, Overlays, POPOVER_BORDER,
-    POPOVER_EDGE_MARGIN, POPOVER_GAP, Placement, Presence, TOOLBAR_CHROME_RADIUS, TOOLBAR_PADDING,
-    TOOLBAR_RADIUS, display_code_language, effective_min_width, emit, icon, measured_popover,
-    place, place_popover, place_touch_docked_toolbar,
+    COPY_BUTTON_SIZE, EaseOut, MeasuredOverlayRect, OverlayEvent, OverlayHost, OverlayScene,
+    Overlays, POPOVER_BORDER, POPOVER_EDGE_MARGIN, POPOVER_GAP, Placement, Presence,
+    TOOLBAR_CHROME_RADIUS, TOOLBAR_PADDING, TOOLBAR_RADIUS, TriggerKey, display_code_language,
+    effective_min_width, emit, icon, measured_popover, place, place_popover,
+    place_touch_docked_toolbar, rect_intersects,
 };
 
 use more_menu::CodeToolbarTarget;
@@ -94,17 +95,6 @@ pub enum CodeMoreActionKind {
     Delete,
 }
 
-/// Frame-scoped prepaint measurement state for [`CodeMoreMenuState`].
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum CodeMoreMenuMeasure {
-    /// Open before frame 1 `prepaint` has run (`shields_point` fails closed).
-    Pending,
-    /// Rendered at an exact pane-local rectangle (`shields_point` shields only this rect).
-    Visible(FlowRect),
-    /// Trigger was clipped out of its container/viewport during `prepaint` (not shown, zero shield).
-    Hidden,
-}
-
 /// Open state of the code block `⋮` More menu popover (`overlay.code_more_menu`).
 ///
 /// Persists only block identity, open sequence, transition presence, and a frame-scoped
@@ -115,28 +105,33 @@ pub struct CodeMoreMenuState {
     pub open_seq: u64,
     pub block_id: String,
     pub presence: Presence,
-    measured_state: Rc<Cell<CodeMoreMenuMeasure>>,
+    measured_state: Rc<Cell<MeasuredOverlayRect>>,
 }
 
 impl CodeMoreMenuState {
     /// Pane-local bounds measured during the current frame's `prepaint`, if rendered.
     pub fn measured_rect(&self) -> Option<FlowRect> {
-        match self.measured_state.get() {
-            CodeMoreMenuMeasure::Visible(rect) => Some(rect),
-            CodeMoreMenuMeasure::Pending | CodeMoreMenuMeasure::Hidden => None,
-        }
+        self.measured_state.get().rect()
+    }
+
+    pub(super) fn shields_point(&self, x: f32, y: f32) -> bool {
+        self.measured_state.get().shields_point(x, y)
     }
 
     pub(super) fn is_hidden(&self) -> bool {
-        matches!(self.measured_state.get(), CodeMoreMenuMeasure::Hidden)
+        self.measured_state.get().is_hidden()
     }
 
-    pub(super) fn measured_state_cell(&self) -> Rc<Cell<CodeMoreMenuMeasure>> {
+    pub(super) fn measured_state_cell(&self) -> Rc<Cell<MeasuredOverlayRect>> {
         Rc::clone(&self.measured_state)
     }
 
-    pub(super) fn clear_measured_rect(&self) {
-        self.measured_state.set(CodeMoreMenuMeasure::Pending);
+    pub(super) fn reset_measured_pending(&self) {
+        self.measured_state.set(MeasuredOverlayRect::Pending);
+    }
+
+    pub(super) fn clear_measured_hidden(&self) {
+        self.measured_state.set(MeasuredOverlayRect::Hidden);
     }
 }
 
@@ -152,7 +147,7 @@ impl Overlays {
     pub fn close_code_more_menu(&mut self, now_ms: f64) -> bool {
         match self.code_more_menu.as_mut().filter(|m| !m.presence.closing) {
             Some(menu) => {
-                menu.clear_measured_rect();
+                menu.clear_measured_hidden();
                 menu.presence.close(now_ms);
                 true
             }
@@ -180,7 +175,7 @@ impl Overlays {
         }
         let presence = match self.code_more_menu.take() {
             Some(prev) => {
-                prev.clear_measured_rect();
+                prev.clear_measured_hidden();
                 prev.presence.reopened(now_ms)
             }
             None => Presence::opening(now_ms),
@@ -190,7 +185,7 @@ impl Overlays {
             open_seq: self.code_menu_open_seq,
             block_id,
             presence,
-            measured_state: Rc::new(Cell::new(CodeMoreMenuMeasure::Pending)),
+            measured_state: Rc::new(Cell::new(MeasuredOverlayRect::Pending)),
         });
     }
 

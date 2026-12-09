@@ -69,7 +69,6 @@ mod tests {
         session.overlay(OverlayEvent::OpenSlashMenu {
             block_id: block.into(),
             utf16_offset: 0,
-            anchor: None,
         });
         let frame = session.settle();
         let menu = element(&frame, "overlay.slash_menu");
@@ -715,8 +714,6 @@ mod tests {
             session
                 .window
                 .update(cx, |v, _, cx| {
-                    let layout = v.flow_layout().unwrap();
-                    let anchor = layout.block("r").unwrap().rect();
                     v.overlays.open_link_popup(
                         blocksuite_editor::overlays::LinkPopupTarget::Link {
                             block_id: "r".into(),
@@ -724,7 +721,7 @@ mod tests {
                             end_utf16: 9,
                             url: "https://a.example".into(),
                         },
-                        anchor,
+                        None,
                         true,
                         10.0,
                     );
@@ -1033,7 +1030,6 @@ mod tests {
                     assert!(v.should_forward_ios_touch_immediately(200.0, prose_y, w));
                     v.overlays.close_linked_doc(101.0);
 
-                    let anchor = v.flow_layout().unwrap().blocks[1].rect();
                     v.overlays.open_link_popup(
                         blocksuite_editor::overlays::LinkPopupTarget::Link {
                             block_id: "showcase-intro".into(),
@@ -1041,7 +1037,7 @@ mod tests {
                             end_utf16: 4,
                             url: "https://affine.pro".into(),
                         },
-                        anchor,
+                        None,
                         false,
                         102.0,
                     );

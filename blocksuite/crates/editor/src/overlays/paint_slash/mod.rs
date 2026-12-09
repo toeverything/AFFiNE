@@ -31,6 +31,7 @@ impl Overlays {
         let Some(menu) = self.slash.as_mut() else {
             return out;
         };
+        let was_visible = menu.rect.is_some();
         menu.rect = None;
         menu.submenu_rect = None;
         menu.preview_rect = None;
@@ -44,13 +45,15 @@ impl Overlays {
         } else {
             progress
         };
-        let Some(anchor_world) = menu
-            .anchor_world
-            .or_else(|| caret_world_rect(scene.layout, &menu.block_id, menu.utf16_offset))
+        let Some(anchor_world) = caret_world_rect(scene.layout, &menu.block_id, menu.utf16_offset)
         else {
+            self.slash = None;
             return out;
         };
         if !scene.anchor_visible(&anchor_world) {
+            if was_visible {
+                self.slash = None;
+            }
             return out;
         }
         let anchor = scene.world_to_screen(&anchor_world);

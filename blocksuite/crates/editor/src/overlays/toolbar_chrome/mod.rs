@@ -12,13 +12,19 @@ use std::{
 
 mod hover;
 mod icons;
+mod trigger_bounds;
 
 pub use hover::{HoverController, HoverPhase, TableScreenBox, safe_bridge_contains};
 pub use icons::{ChromeIcon, chrome_icon, duotone_text_badge};
+pub use trigger_bounds::TriggerKey;
+pub(crate) use trigger_bounds::{
+    MeasuredOverlayRect, TriggerBounds, intersect_flow_rect, rect_intersects,
+};
 
 use ui::{
-    AnyElement, ClickEvent, Context, Div, FontWeight, Hsla, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, SharedString, SnapshotId, Stateful, div, prelude::*, px,
+    AnyElement, Bounds, ClickEvent, Context, Div, FontWeight, Hsla, Length, MouseButton,
+    MouseDownEvent, MouseMoveEvent, Overflow, ParentElement, SharedString, SnapshotId, Stateful,
+    div, point, prelude::*, px, size,
 };
 
 use crate::{
@@ -27,8 +33,8 @@ use crate::{
 };
 
 use super::{
-    OverlayEvent, OverlayHost, OverlayScene, Overlays, POPOVER_EDGE_MARGIN, Placement, emit, place,
-    place_popover,
+    OverlayEvent, OverlayHost, OverlayScene, Overlays, POPOVER_EDGE_MARGIN, Placement,
+    effective_min_width, emit, measured_popover, place, place_popover,
 };
 
 type ToolbarValue<T> = Rc<Cell<Option<T>>>;
@@ -355,9 +361,10 @@ pub fn toolbar_separator(palette: &Palette) -> AnyElement {
 pub fn menu_horizontal_separator(palette: &Palette) -> AnyElement {
     div()
         .flex_none()
-        .w_full()
+        .flex()
+        .flex_col()
         .py(px(4.0))
-        .child(div().w_full().h(px(0.5)).bg(palette.border))
+        .child(div().h(px(0.5)).bg(palette.border))
         .into_any_element()
 }
 
@@ -442,6 +449,122 @@ pub fn toolbar_icon_button<V: OverlayHost>(
     btn.into_any_element()
 }
 
+/// Build a single-line menu row label container compatible with Taffy `AvailableSpace::MaxContent`.
+///
+/// Uses `flex_grow(1.0) + flex_shrink(1.0) + flex_basis(Length::Auto)` rather than `.flex_1()`
+/// (`flex_basis: 0%`) so `MaxContent` measurement counts the full intrinsic label width while
+/// narrow `Definite` layouts still shrink and ellipsize cleanly without wrapping.
+pub(crate) fn menu_row_label_box(label: impl Into<SharedString>) -> Div {
+    div()
+        .flex_grow(1.0)
+        .flex_shrink(1.0)
+        .flex_basis(Length::Auto)
+        .min_w(px(0.0))
+        .whitespace_nowrap()
+        .truncate()
+        .child(label.into())
+}
+
+/// Build a content-measured dropdown menu body styled with `ToolbarChrome` (`padding = 8`,
+/// `min-w = effective_min_width(min_width, max_w)`, `radius = 8`, `0.5px` border,
+/// `--affine-overlay-shadow`) for mounting inside [`mount_measured_dropdown`].
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn measured_toolbar_dropdown_body(
+    id: impl Into<SharedString>,
+    min_width: f32,
+    viewport: FlowRect,
+    progress: f32,
+    interactive: bool,
+    snap_id: SnapshotId,
+    snap_parent: &'static str,
+    palette: &Palette,
+) -> Stateful<Div> {
+    let max_w = (viewport.w - 2.0 * POPOVER_EDGE_MARGIN).max(0.0);
+    let max_h = (viewport.h - 2.0 * POPOVER_EDGE_MARGIN).max(0.0);
+    let eff_min_w = effective_min_width(min_width, max_w);
+    let mut panel = div()
+        .id(id.into())
+        .min_w(px(eff_min_w))
+        .flex()
+        .flex_col()
+        .p(px(TOOLBAR_MENU_PADDING))
+        .rounded(px(TOOLBAR_CHROME_RADIUS))
+        .bg(chrome_panel_bg(palette))
+        .border(px(TOOLBAR_CHROME_BORDER))
+        .border_color(chrome_border_color(palette))
+        .shadow(palette.theme.shadows("--affine-overlay-shadow").into())
+        .opacity(progress)
+        .snapshot(snap_id, Some(snap_parent))
+        .snapshot_focused(interactive);
+    panel.style().max_size.width = Some(px(max_w).into());
+    panel.style().max_size.height = Some(px(max_h).into());
+    panel.style().overflow.x = Some(Overflow::Hidden);
+    panel.style().overflow.y = Some(Overflow::Scroll);
+    if interactive {
+        panel = panel
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    }
+    panel
+}
+
+/// Mount a content-measured dropdown panel inside `ui_kit::MeasuredPopover`, reading its live
+/// pane-local trigger rectangle from `trigger` during `prepaint` and publishing the final placed
+/// bounds into `measured_cell`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn mount_measured_dropdown(
+    panel: impl IntoElement,
+    trigger: Rc<Cell<Option<FlowRect>>>,
+    min_width: f32,
+    viewport: FlowRect,
+    direction: ui::Direction,
+    interactive: bool,
+    measured_cell: Rc<Cell<MeasuredOverlayRect>>,
+) -> AnyElement {
+    let max_w = (viewport.w - 2.0 * POPOVER_EDGE_MARGIN).max(0.0);
+    let max_h = (viewport.h - 2.0 * POPOVER_EDGE_MARGIN).max(0.0);
+    measured_popover(panel, move |measured_size| {
+        let trigger_rect = trigger
+            .get()
+            .filter(|rect| rect_intersects(*rect, viewport))?;
+        let width = f32::from(measured_size.width);
+        let height = f32::from(measured_size.height);
+        let mut anchor = trigger_rect;
+        if direction.is_rtl() {
+            anchor.x = trigger_rect.right() - width;
+        }
+        let placed = place_popover(
+            anchor,
+            (width, height),
+            viewport,
+            Placement::BelowStart,
+            4.0,
+            POPOVER_EDGE_MARGIN,
+        );
+        Some(Bounds::new(
+            point(px(placed.rect.x), px(placed.rect.y)),
+            size(px(placed.rect.w), px(placed.rect.h)),
+        ))
+    })
+    .min_width(px(min_width))
+    .max_width(px(max_w))
+    .max_height(px(max_h))
+    .on_placed(move |placed| match placed {
+        Some(placed) if interactive => {
+            measured_cell.set(MeasuredOverlayRect::Visible(FlowRect::new(
+                f32::from(placed.origin.x),
+                f32::from(placed.origin.y),
+                f32::from(placed.size.width),
+                f32::from(placed.size.height),
+            )));
+        }
+        Some(_) => {}
+        None => measured_cell.set(MeasuredOverlayRect::Hidden),
+    })
+    .into_any_element()
+}
+
 /// Build a shared dropdown menu panel (`padding = 8`, `min-w = 176`, `radius = 8`,
 /// `0.5px` border, `--affine-overlay-shadow`).
 #[inline(always)]
@@ -506,7 +629,24 @@ impl Overlays {
     pub fn close_block_submenu(&mut self) -> bool {
         let cleared_tooltip = self.hovered_tooltip.take().is_some();
         let closed_submenu = self.block_submenu.take().is_some();
+        self.block_submenu_measure.set(MeasuredOverlayRect::Hidden);
         closed_submenu || cleared_tooltip
+    }
+
+    /// Close the open block toolbar submenu when its measured trigger was clipped out during the
+    /// previous frame's `prepaint`, returning `true` if a submenu was dismissed.
+    pub(super) fn dismiss_hidden_block_submenu(&mut self) -> bool {
+        if self.block_submenu.is_some()
+            && !matches!(
+                self.block_submenu,
+                Some(BlockToolbarSubmenu::LinkPopupView | BlockToolbarSubmenu::LinkPopupMore)
+            )
+            && self.block_submenu_measure.get().is_hidden()
+        {
+            self.block_submenu = None;
+            return true;
+        }
+        false
     }
 
     /// Close the open toolbar submenu once the toolbar that owns it is no longer shown.
@@ -529,6 +669,8 @@ impl Overlays {
                 }
                 S::EmbedView(id) | S::EmbedStyle(id) | S::EmbedMore(id) => {
                     scene.selected_embed_block == Some(id.as_str())
+                        || (scene.screen_transform.is_none()
+                            && self.surface_ref_hover.active_target() == Some(id))
                 }
                 S::LinkPopupView | S::LinkPopupMore => self.link_popup.is_some(),
             };
@@ -569,7 +711,6 @@ pub fn toolbar_menu_row<V: OverlayHost>(
     let mut row = div()
         .id(id.into())
         .flex_none()
-        .w_full()
         .h(px(TOOLBAR_MENU_ROW_H))
         .px(px(8.0))
         .rounded(px(TOOLBAR_CHROME_BTN_RADIUS))
@@ -577,13 +718,14 @@ pub fn toolbar_menu_row<V: OverlayHost>(
         .items_center()
         .gap(px(8.0))
         .text_size(px(TYPOGRAPHY.font_sm_px))
+        .whitespace_nowrap()
         .text_color(palette.text_primary)
         .when(selected, |el| el.bg(palette.hover))
         .snapshot(snap_id, Some(snap_parent))
         .snapshot_focused(selected)
         .snapshot_text(&label_str)
         .child(leading)
-        .child(label_str);
+        .child(menu_row_label_box(label_str));
     if interactive {
         row = row
             .cursor_pointer()

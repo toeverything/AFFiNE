@@ -6,7 +6,7 @@ use crate::theme::{Palette, TYPOGRAPHY};
 
 use super::{
     OverlayEvent, OverlayHost, TOOLBAR_CHROME_BTN_RADIUS, TOOLBAR_MENU_ICON, TOOLBAR_MENU_ROW_H,
-    emit, icon,
+    emit, icon, menu_row_label_box,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -23,7 +23,7 @@ pub(in crate::overlays) fn choice_row<V: OverlayHost>(
     let hover = palette.hover;
     div()
         .id(SharedString::from(id))
-        .w_full()
+        .flex_none()
         .h(px(TOOLBAR_MENU_ROW_H))
         .px(px(8.0))
         .rounded(px(TOOLBAR_CHROME_BTN_RADIUS))
@@ -31,6 +31,7 @@ pub(in crate::overlays) fn choice_row<V: OverlayHost>(
         .items_center()
         .gap(px(4.0))
         .text_size(px(TYPOGRAPHY.font_sm_px))
+        .whitespace_nowrap()
         .text_color(palette.text_primary)
         .cursor_pointer()
         .hover(move |style| style.bg(hover))
@@ -39,7 +40,7 @@ pub(in crate::overlays) fn choice_row<V: OverlayHost>(
         .snapshot(snap, Some(parent))
         .snapshot_focused(selected)
         .snapshot_text(label)
-        .child(div().flex_1().child(label))
+        .child(menu_row_label_box(label))
         .when(selected, |row| {
             row.child(icon(
                 ui_tokens::icons::DONE.name,

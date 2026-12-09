@@ -335,7 +335,6 @@ mod toolbar_icon_and_align_tests {
                         OverlayEvent::OpenSlashMenu {
                             block_id: "note-p1".into(),
                             utf16_offset: 0,
-                            anchor: None,
                         },
                         window,
                         cx,

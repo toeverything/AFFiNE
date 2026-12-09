@@ -40,6 +40,8 @@ mod tests_inline_caption_and_code_toolbar;
 #[cfg(test)]
 mod tests_link_popup_and_block_submenus;
 #[cfg(test)]
+mod tests_measured_dropdowns;
+#[cfg(test)]
 mod tests_media_picker_and_touch;
 #[cfg(test)]
 mod tests_mouse_and_touch_resize;
@@ -849,7 +851,6 @@ mod tests {
             self.overlay(OverlayEvent::OpenSlashMenu {
                 block_id: block_id.to_string(),
                 utf16_offset: 0,
-                anchor: None,
             });
             self.settle()
         }
@@ -1254,7 +1255,6 @@ mod tests {
         session.overlay(OverlayEvent::OpenSlashMenu {
             block_id: "t-empty".to_string(),
             utf16_offset: 0,
-            anchor: None,
         });
         // Opening mounts on its first frame with live hitboxes and minimal non-zero opacity.
         let first = session.frame();

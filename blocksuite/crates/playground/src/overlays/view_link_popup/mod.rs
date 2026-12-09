@@ -16,7 +16,7 @@ use y_octo::{Any, TextDeltaOp, TextInsert};
 
 use crate::{
     FormFactor, PlaygroundMode, PlaygroundView,
-    block_flow::{FlowBlock, FlowLayout, FlowRect, FlowTextLayout},
+    block_flow::{FlowBlock, FlowLayout, FlowTextLayout},
     rich_text::DecorationKind,
 };
 
@@ -264,7 +264,7 @@ impl PlaygroundView {
         wx: f32,
         wy: f32,
         known: Option<&LinkPopupTarget>,
-    ) -> Option<(LinkPopupTarget, FlowRect, bool)> {
+    ) -> Option<(LinkPopupTarget, Option<usize>, bool)> {
         let text = block.body.text.as_ref()?;
         let FlowTextLayout::Rich(rich) = &text.layout else {
             return None;
@@ -277,18 +277,12 @@ impl PlaygroundView {
             if !deco.bounds.contains(&pt) {
                 continue;
             }
-            let world_rect = FlowRect::new(
-                block.x + text.x + f32::from(deco.bounds.origin.x),
-                block.y + text.y + f32::from(deco.bounds.origin.y),
-                f32::from(deco.bounds.size.width),
-                f32::from(deco.bounds.size.height),
-            );
             let deco_start = deco.source_utf16.start as usize;
             let names = |target: &LinkPopupTarget| {
                 target_names_decoration(target, &block.block_id, &deco.kind, deco_start)
             };
             if let Some(target) = known.filter(|target| names(target)) {
-                return Some((target.clone(), world_rect, false));
+                return Some((target.clone(), Some(deco_start), false));
             }
             let target = match &deco.kind {
                 DecorationKind::ReferenceChip(r) if !r.page_id.is_empty() => {
@@ -316,7 +310,7 @@ impl PlaygroundView {
             // A target found from the point under the pointer, because the layout and the text
             // disagree at the start of the decoration, does not name the decoration and is not kept.
             let keep = names(&target);
-            return Some((target, world_rect, keep));
+            return Some((target, Some(deco_start), keep));
         }
         None
     }
@@ -395,9 +389,9 @@ impl PlaygroundView {
         x: f32,
         y: f32,
         window: &Window,
-    ) -> Option<(LinkPopupTarget, FlowRect)> {
-        let (target, anchor, _) = self.link_popup_target_at(x, y, window, None)?;
-        Some((self.map_target_for_preedit_commit(target)?, anchor))
+    ) -> Option<(LinkPopupTarget, Option<usize>)> {
+        let (target, anchor_utf16, _) = self.link_popup_target_at(x, y, window, None)?;
+        Some((self.map_target_for_preedit_commit(target)?, anchor_utf16))
     }
 
     /// Hit-test active Page or Active Note target layout and world `(wx, wy)` at window `(x, y)`.
@@ -452,7 +446,7 @@ impl PlaygroundView {
         y: f32,
         window: &Window,
         known: Option<&LinkPopupTarget>,
-    ) -> Option<(LinkPopupTarget, FlowRect, bool)> {
+    ) -> Option<(LinkPopupTarget, Option<usize>, bool)> {
         self.with_overlay_world_at(x, y, window, |layout, wx, wy| {
             for block in &layout.blocks {
                 if !block.rect().contains(wx, wy) {
@@ -542,8 +536,8 @@ impl PlaygroundView {
             {
                 None
             }
-            Some((target, anchor_world, _)) => {
-                Some(LinkHoverTransition::Enter(target, anchor_world))
+            Some((target, anchor_utf16, _)) => {
+                Some(LinkHoverTransition::Enter(target, anchor_utf16))
             }
             None if self.overlays.link_popup().is_some_and(|p| p.from_hover) => {
                 Some(LinkHoverTransition::Leave)
@@ -636,35 +630,9 @@ impl PlaygroundView {
         let Ok((doc_text, _)) = page.read_editable_text(block_id) else {
             return;
         };
-        let Some(anchor_world) = block.caret_rect(sel.focus.caret) else {
+        if block.caret_rect(sel.focus.caret).is_none() {
             return;
-        };
-
-        let deco_world = |range: std::ops::Range<usize>| -> FlowRect {
-            block
-                .body
-                .text
-                .as_ref()
-                .and_then(|t| match &t.layout {
-                    FlowTextLayout::Rich(r) => r
-                        .inline_decorations()
-                        .iter()
-                        .find(|d| {
-                            (d.source_utf16.start as usize) < range.end
-                                && range.start < (d.source_utf16.end as usize)
-                        })
-                        .map(|d| {
-                            FlowRect::new(
-                                block.x + t.x + f32::from(d.bounds.origin.x),
-                                block.y + t.y + f32::from(d.bounds.origin.y),
-                                f32::from(d.bounds.size.width),
-                                f32::from(d.bounds.size.height),
-                            )
-                        }),
-                    _ => None,
-                })
-                .unwrap_or(anchor_world)
-        };
+        }
         let auto_open = !self.is_touch_host();
         if let Some((ref_off, page_id)) = reference_at(&doc_text, offset).or_else(|| {
             offset
@@ -687,7 +655,7 @@ impl PlaygroundView {
                         can_convert,
                         can_embed,
                     },
-                    deco_world(ref_off..ref_off + 1),
+                    Some(ref_off),
                     false,
                     now_ms,
                 );
@@ -701,7 +669,7 @@ impl PlaygroundView {
                         end_utf16: end,
                         url,
                     },
-                    deco_world(start..end),
+                    Some(offset),
                     false,
                     now_ms,
                 );
@@ -848,13 +816,20 @@ mod tests {
         let before = PlaygroundView::link_hit_text_reads();
         session.pointer(x, y, false);
         let reads = PlaygroundView::link_hit_text_reads() - before;
-        let pending =
-            session.view(
-                |v, _| match v.link_hover_pending.as_ref()?.transition.as_ref()? {
-                    LinkHoverTransition::Enter(target, anchor) => Some((target.clone(), *anchor)),
-                    LinkHoverTransition::Leave => None,
-                },
-            );
+        let pending = session.view(|v, _| {
+            let layout = v.flow_layout()?;
+            match v.link_hover_pending.as_ref()?.transition.as_ref()? {
+                LinkHoverTransition::Enter(target, anchor_utf16) => {
+                    let anchor = crate::overlays::live_link_popup_anchor_world(
+                        &layout,
+                        target,
+                        *anchor_utf16,
+                    )?;
+                    Some((target.clone(), anchor))
+                }
+                LinkHoverTransition::Leave => None,
+            }
+        });
         (pending, reads)
     }
 
@@ -1103,7 +1078,11 @@ mod tests {
         );
         // The timer of the first move still runs: the popup opens one delay after it.
         advance(&session, LINK_HOVER_DELAY_MS - 190.0);
-        let opened = session.view(|v, _| v.overlays.link_popup().map(|p| p.anchor_world));
+        let opened = session.view(|v, _| {
+            let layout = v.flow_layout()?;
+            let p = v.overlays.link_popup()?;
+            crate::overlays::live_link_popup_anchor_world(&layout, &p.target, p.anchor_utf16)
+        });
         assert_eq!(opened, Some(anchor));
         let mid = line_y.y + line_y.h * 0.5;
         assert!((anchor.y..anchor.y + anchor.h).contains(&mid));

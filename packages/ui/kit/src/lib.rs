@@ -8,6 +8,7 @@
 pub mod breadcrumb;
 pub mod colorful_avatar;
 pub mod logical;
+pub mod measured_popover;
 pub mod micro_icon;
 pub mod motion;
 pub mod safe_area;
@@ -22,6 +23,7 @@ pub use breadcrumb::{
 };
 pub use colorful_avatar::{colorful_avatar_image, colorful_avatar_variant, render_colorful_avatar};
 pub use logical::{LogicalEdges, LogicalStyled};
+pub use measured_popover::{MeasuredPopover, effective_min_width, measured_popover};
 pub use micro_icon::{
     BakedMicroIconSpec, BakedStroke, MicroIconFrame, MicroIconKeyframe, MicroIconKind, VecPoint,
     evaluate_micro_icon, micro_icon_spec,

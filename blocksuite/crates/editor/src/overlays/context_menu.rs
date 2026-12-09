@@ -6,8 +6,8 @@
 //! when right-clicking an inline link or Bookmark block.
 
 use ui::{
-    AnyElement, ClickEvent, Context, FontWeight, MouseButton, MouseDownEvent, SharedString, div,
-    prelude::*, px,
+    AnyElement, Bounds, ClickEvent, Context, FocusHandle, Hsla, MouseButton, MouseDownEvent,
+    SharedString, div, point, prelude::*, px, size,
 };
 
 use crate::{
@@ -16,7 +16,8 @@ use crate::{
 };
 
 use super::{
-    OverlayEvent, OverlayHost, POPOVER_BORDER, POPOVER_EDGE_MARGIN, Presence, emit, icon, place,
+    OverlayEvent, OverlayHost, POPOVER_BORDER, POPOVER_EDGE_MARGIN, Presence, emit, icon,
+    measured_popover, place,
 };
 
 /// Width of the desktop editor context menu in logical pixels.
@@ -47,6 +48,8 @@ pub enum ContextMenuAction {
 pub struct ContextMenuState {
     /// Window-space cursor position where the menu was requested.
     pub anchor: (f32, f32),
+    /// Pane viewport size when the menu opened; a change dismisses the fixed-anchor menu.
+    pub opened_viewport: Option<(f32, f32)>,
     pub can_copy: bool,
     pub can_cut: bool,
     pub can_paste: bool,
@@ -170,6 +173,7 @@ pub fn place_context_menu(
 pub(super) fn render_context_menu<V: OverlayHost>(
     menu: &mut ContextMenuState,
     viewport: FlowRect,
+    focus_handle: Option<&FocusHandle>,
     palette: &Palette,
     now_ms: f64,
     cx: &mut Context<V>,
@@ -276,6 +280,7 @@ pub(super) fn render_context_menu<V: OverlayHost>(
 
     let mut root = place(rect)
         .id("editor-context-menu")
+        .when_some(focus_handle, |el, fh| el.track_focus(fh))
         .flex()
         .flex_col()
         .p(px(CONTEXT_MENU_PADDING))
@@ -297,6 +302,7 @@ pub(super) fn render_context_menu<V: OverlayHost>(
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(emit(cx, |_: &MouseDownEvent| {
                 OverlayEvent::CloseContextMenu
             }));
@@ -367,54 +373,79 @@ pub(super) fn render_context_menu<V: OverlayHost>(
     Some(root.into_any_element())
 }
 
+/// Background and foreground colors of the inverted borderless toast pill, matching
+/// JS `0.27.5` `packages/frontend/component/src/ui/toast/toast.ts:78-84` (`--affine-tooltip`
+/// surface with `--affine-white` text in both light and dark themes).
+pub(crate) fn context_toast_colors(palette: &Palette) -> (Hsla, Hsla) {
+    let bg = palette
+        .theme
+        .css_var("--affine-tooltip")
+        .unwrap_or(palette.text_primary);
+    let fg = palette
+        .theme
+        .css_var("--affine-white")
+        .unwrap_or(palette.panel);
+    (bg, fg)
+}
+
 /// Render the transient clipboard shortcut hint toast centered near the bottom of the viewport,
-/// avoiding soft-keyboard and mobile toolbar insets.
+/// avoiding soft-keyboard and mobile toolbar insets, aligned with JS `0.27.5` `toast.ts:78-84`.
 pub(super) fn render_context_toast(
     toast: &ContextToast,
     viewport: FlowRect,
     bottom_clearance: f32,
     palette: &Palette,
 ) -> AnyElement {
-    let est_w = (toast.message.chars().count() as f32 * 7.2 + 32.0).max(228.0);
-    let width = est_w.min((viewport.w - 2.0 * POPOVER_EDGE_MARGIN).max(120.0));
-    let height = 34.0;
-    let x = (viewport.x + (viewport.w - width) * 0.5)
-        .clamp(
-            viewport.x + POPOVER_EDGE_MARGIN,
-            (viewport.right() - POPOVER_EDGE_MARGIN - width).max(viewport.x + POPOVER_EDGE_MARGIN),
-        )
-        .round();
-    let base_y = (viewport.bottom() - bottom_clearance - height - 16.0)
-        .clamp(
-            viewport.y + POPOVER_EDGE_MARGIN,
-            (viewport.bottom() - POPOVER_EDGE_MARGIN - height)
-                .max(viewport.y + POPOVER_EDGE_MARGIN),
-        )
-        .round();
-    place(FlowRect::new(x, base_y, width, height))
-        .px(px(12.0))
+    let max_w = 480.0_f32.min((viewport.w - 2.0 * POPOVER_EDGE_MARGIN).max(120.0));
+    let max_h = (viewport.h - 2.0 * POPOVER_EDGE_MARGIN).max(40.0);
+    let (bg, fg) = context_toast_colors(palette);
+    let mut pill = div()
+        .id("editor-context-toast")
+        .px(px(16.0))
+        .py(px(10.0))
         .rounded(px(8.0))
-        .bg(palette.panel)
-        .border_1()
-        .border_color(palette.border)
-        .shadow(palette.theme.shadows("--affine-toolbar-shadow").into())
+        .bg(bg)
+        .shadow(palette.theme.shadows("--affine-float-button-shadow").into())
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(TYPOGRAPHY.font_xs_px))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(palette.text_primary)
+        .text_align(ui::TextAlign::Center)
+        .text_size(px(TYPOGRAPHY.font_sm_px))
+        .text_color(fg)
         .snapshot("overlay.context_menu.toast", Some("root.canvas"))
         .snapshot_text(SharedString::from(toast.message.clone()))
-        .child(toast.message.clone())
-        .into_any_element()
+        .child(toast.message.clone());
+    pill.style().max_size.width = Some(px(max_w).into());
+    measured_popover(pill, move |measured| {
+        let w = f32::from(measured.width);
+        let h = f32::from(measured.height);
+        let x = (viewport.x + (viewport.w - w) * 0.5)
+            .clamp(
+                viewport.x + POPOVER_EDGE_MARGIN,
+                (viewport.right() - POPOVER_EDGE_MARGIN - w).max(viewport.x + POPOVER_EDGE_MARGIN),
+            )
+            .round();
+        let y = (viewport.bottom() - bottom_clearance - h - 16.0)
+            .clamp(
+                viewport.y + POPOVER_EDGE_MARGIN,
+                (viewport.bottom() - POPOVER_EDGE_MARGIN - h).max(viewport.y + POPOVER_EDGE_MARGIN),
+            )
+            .round();
+        Some(Bounds::new(point(px(x), px(y)), size(px(w), px(h))))
+    })
+    .max_width(px(max_w))
+    .max_height(px(max_h))
+    .into_any_element()
 }
 
 impl super::Overlays {
-    /// Open or reopen the desktop right-click context menu at window-space `anchor`.
+    /// Open or reopen the desktop right-click context menu at pane-local `anchor`, recording
+    /// `viewport_size` so a subsequent viewport resize dismisses the fixed-anchor menu cleanly.
+    #[allow(clippy::too_many_arguments)]
     pub fn open_context_menu(
         &mut self,
         anchor: (f32, f32),
+        viewport_size: (f32, f32),
         can_copy: bool,
         can_cut: bool,
         can_paste: bool,
@@ -427,6 +458,7 @@ impl super::Overlays {
         };
         self.context_menu = Some(ContextMenuState {
             anchor,
+            opened_viewport: Some(viewport_size),
             can_copy,
             can_cut,
             can_paste,
@@ -435,6 +467,23 @@ impl super::Overlays {
             presence,
             rect: None,
         });
+    }
+
+    /// Idempotently close the fixed-anchor context menu if the pane viewport size changed since
+    /// it opened. Returns `true` only on the transition that dismisses an open menu.
+    pub fn dismiss_context_menu_if_viewport_changed(&mut self, viewport_size: (f32, f32)) -> bool {
+        let Some(menu) = self.context_menu.as_ref() else {
+            return false;
+        };
+        let Some(opened) = menu.opened_viewport else {
+            return false;
+        };
+        if (opened.0 - viewport_size.0).abs() > 0.5 || (opened.1 - viewport_size.1).abs() > 0.5 {
+            self.context_menu = None;
+            true
+        } else {
+            false
+        }
     }
 
     /// Dismiss the desktop right-click context menu with a fade-out transition.
@@ -494,11 +543,13 @@ impl super::Overlays {
     pub fn context_overlays<V: OverlayHost>(
         &mut self,
         window_size: (f32, f32),
+        menu_focus: Option<&FocusHandle>,
         palette: &Palette,
         now_ms: f64,
         window: &mut ui::Window,
         cx: &mut Context<V>,
     ) -> Vec<AnyElement> {
+        self.dismiss_context_menu_if_viewport_changed(window_size);
         if self
             .context_menu
             .as_ref()
@@ -521,7 +572,9 @@ impl super::Overlays {
         );
         let mut elements = Vec::new();
         if let Some(menu) = self.context_menu.as_mut() {
-            elements.extend(render_context_menu(menu, viewport, palette, now_ms, cx));
+            elements.extend(render_context_menu(
+                menu, viewport, menu_focus, palette, now_ms, cx,
+            ));
         }
         let kb_clearance = self.keyboard_toolbar_reserved_height(window_size.1);
         let bottom_clearance = kb_clearance.max(48.0);
@@ -560,5 +613,126 @@ mod tests {
         // Above top bar clamps below top bar + margin.
         let top = place_context_menu((10.0, 20.0), size, vp, 8.0);
         assert_eq!(top.y, 60.0);
+    }
+
+    #[test]
+    fn context_menu_viewport_resize_dismissal_is_idempotent() {
+        let mut overlays = super::super::Overlays::new();
+        overlays.open_context_menu(
+            (120.0, 140.0),
+            (1280.0, 800.0),
+            true,
+            false,
+            true,
+            None,
+            0.0,
+        );
+        assert!(overlays.context_menu().is_some());
+        // Unchanged viewport keeps menu open.
+        assert!(!overlays.dismiss_context_menu_if_viewport_changed((1280.0, 800.0)));
+        assert!(overlays.context_menu().is_some());
+        // Resized viewport dismisses once and is idempotent on repeated calls.
+        assert!(overlays.dismiss_context_menu_if_viewport_changed((960.0, 800.0)));
+        assert!(overlays.context_menu().is_none());
+        assert!(!overlays.dismiss_context_menu_if_viewport_changed((960.0, 800.0)));
+    }
+
+    #[test]
+    fn context_toast_uses_inverted_borderless_capsule_in_light_and_dark_themes() {
+        use crate::theme::{PlaygroundTheme, register_bundled_fonts};
+        use ui::{
+            AppContext, Application, Bounds, HeadlessPlatform, Render, WindowBounds, WindowOptions,
+        };
+
+        fn relative_luminance(c: ui::Hsla) -> f32 {
+            let rgba: ui::Rgba = c.into();
+            let lin = |ch: f32| {
+                if ch <= 0.03928 {
+                    ch / 12.92
+                } else {
+                    ((ch + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * lin(rgba.r) + 0.7152 * lin(rgba.g) + 0.0722 * lin(rgba.b)
+        }
+
+        fn contrast_ratio(a: ui::Hsla, b: ui::Hsla) -> f32 {
+            let la = relative_luminance(a);
+            let lb = relative_luminance(b);
+            let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+            (hi + 0.05) / (lo + 0.05)
+        }
+
+        struct ToastHost(PlaygroundTheme);
+        impl Render for ToastHost {
+            fn render(&mut self, _: &mut ui::Window, _: &mut Context<Self>) -> impl IntoElement {
+                let palette = self.0.palette();
+                let toast = ContextToast {
+                    message: "Use Ctrl/Cmd+V to paste".into(),
+                    generation: 1,
+                };
+                let vp = FlowRect::new(0.0, 52.0, 1280.0, 748.0);
+                div()
+                    .relative()
+                    .size_full()
+                    .child(render_context_toast(&toast, vp, 48.0, &palette))
+            }
+        }
+
+        for theme in [PlaygroundTheme::Light, PlaygroundTheme::Dark] {
+            let palette = theme.palette();
+            let (bg, fg) = context_toast_colors(&palette);
+            assert_eq!(bg, palette.theme.css_var("--affine-tooltip").unwrap());
+            assert_eq!(fg, palette.theme.css_var("--affine-white").unwrap());
+            let ratio = contrast_ratio(bg, fg);
+            assert!(
+                ratio >= 15.0,
+                "{theme:?}: inverted toast pill contrast must be >= 15:1, got {ratio:.2}"
+            );
+
+            let platform = HeadlessPlatform::new(1280, 800, 1.0);
+            let app = Application::with_platform(platform.clone()).run_embedded(|cx| {
+                register_bundled_fonts(cx).expect("register fonts");
+            });
+            let win = app
+                .update(|cx| {
+                    cx.open_window(
+                        WindowOptions {
+                            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                                point(px(0.0), px(0.0)),
+                                size(px(1280.0), px(800.0)),
+                            ))),
+                            ..Default::default()
+                        },
+                        |_, cx| cx.new(|_| ToastHost(theme)),
+                    )
+                })
+                .expect("open window");
+            let hw = platform.windows().into_iter().next().expect("window");
+            platform.run_until_parked();
+            hw.request_frame();
+            platform.run_until_parked();
+            let bounds = app.update(|cx| {
+                win.update(cx, |_, w, _| {
+                    w.frame_snapshot().elements["overlay.context_menu.toast"].bounds
+                })
+                .expect("snapshot")
+            });
+            assert!(
+                bounds.width > 120.0 && bounds.width <= 480.0,
+                "{theme:?}: toast pill width should size to text within 480px, got {}",
+                bounds.width
+            );
+            assert!(
+                bounds.height >= 34.0 && bounds.height <= 56.0,
+                "{theme:?}: toast pill height should fit padding+font-sm, got {}",
+                bounds.height
+            );
+            let center_x = bounds.x + bounds.width * 0.5;
+            assert!(
+                (center_x - 640.0).abs() <= 2.0,
+                "{theme:?}: toast pill should stay centered horizontally, got center_x={center_x}"
+            );
+        }
     }
 }

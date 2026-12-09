@@ -6,10 +6,10 @@ use crate::{block_flow::FlowRect, theme::Palette};
 
 use super::EmbedToolbarAction;
 use super::{
-    BlockCopyRow, MenuActionVariant, OverlayEvent, OverlayHost, OverlayScene, Overlays,
-    POPOVER_EDGE_MARGIN, Placement, TOOLBAR_CHROME_BORDER, TOOLBAR_MENU_ICON, TOOLBAR_MENU_MIN_W,
-    TOOLBAR_MENU_PADDING, TOOLBAR_MENU_ROW_H, block_copy_rows, dismiss_submenu_outside, icon,
-    menu_horizontal_separator, place_popover, toolbar_dropdown_panel, toolbar_menu_row,
+    BlockCopyRow, MeasuredOverlayRect, MenuActionVariant, OverlayEvent, OverlayHost, OverlayScene,
+    Overlays, TOOLBAR_MENU_ICON, TOOLBAR_MENU_MIN_W, TriggerKey, block_copy_rows,
+    dismiss_submenu_outside, icon, measured_toolbar_dropdown_body, menu_horizontal_separator,
+    mount_measured_dropdown, toolbar_menu_row,
 };
 
 impl Overlays {
@@ -21,31 +21,21 @@ impl Overlays {
         block_id: &str,
         palette: &Palette,
         cx: &mut Context<V>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
+        let Some(trigger) = self
+            .trigger_bounds
+            .take(&TriggerKey::ToolbarButton("embed", "embed-tb-more"))
+        else {
+            self.close_block_submenu();
+            return None;
+        };
+        self.block_submenu_measure.set(MeasuredOverlayRect::Pending);
+        let vp = scene.popover_viewport();
         let rows = block_copy_rows(scene);
-        let menu_h = (2.0 * (TOOLBAR_MENU_PADDING + TOOLBAR_CHROME_BORDER)
-            + (rows.len() + 1) as f32 * TOOLBAR_MENU_ROW_H
-            + 9.0)
-            .round();
-        let anchor = self.toolbar_bounds.anchor(
-            "embed",
-            "embed-tb-more",
-            rect,
-            TOOLBAR_MENU_MIN_W,
-            scene.direction,
-        );
-        let menu_placed = place_popover(
-            anchor,
-            (TOOLBAR_MENU_MIN_W, menu_h),
-            scene.popover_viewport(),
-            Placement::BelowStart,
-            4.0,
-            POPOVER_EDGE_MARGIN,
-        );
-        self.embed_submenu_rect = Some(menu_placed.rect);
-        let mut panel = toolbar_dropdown_panel(
+        let mut panel = measured_toolbar_dropdown_body(
             "embed-more-menu",
-            menu_placed.rect,
+            TOOLBAR_MENU_MIN_W,
+            vp,
             1.0,
             true,
             ui::snap_id!("overlay.embed_toolbar.more_menu"),
@@ -94,6 +84,14 @@ impl Overlays {
             palette,
             cx,
         ));
-        dismiss_submenu_outside(panel, rect, cx).into_any_element()
+        Some(mount_measured_dropdown(
+            dismiss_submenu_outside(panel, rect, cx),
+            trigger,
+            TOOLBAR_MENU_MIN_W,
+            vp,
+            scene.direction,
+            true,
+            std::rc::Rc::clone(&self.block_submenu_measure),
+        ))
     }
 }

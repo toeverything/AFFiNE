@@ -521,19 +521,18 @@ impl Overlays {
         self.code_lang_picker = None;
         self.code_toolbar_hover = None;
         self.code_toolbar_rect = None;
+        self.touch_code_more_anchor = None;
         self.code_more_menu = None;
         self.image_lightbox = None;
         self.image_toolbar_rect = None;
         self.attachment_toolbar_rect = None;
-        self.image_submenu_rect = None;
-        self.attachment_submenu_rect = None;
         self.bookmark_toolbar_rect = None;
-        self.bookmark_submenu_rect = None;
         self.embed_toolbar_rect = None;
-        self.embed_submenu_rect = None;
         self.callout_toolbar_rect = None;
-        self.callout_submenu_rect = None;
         self.block_submenu = None;
+        self.block_submenu_measure
+            .set(super::MeasuredOverlayRect::Hidden);
+        self.trigger_bounds.clear();
         self.callout_icon_picker_block = None;
         self.callout_icon_picker_rect = None;
         self.context_menu = None;
@@ -768,12 +767,24 @@ mod tests {
         let rect = Some(FlowRect::new(10.0, 10.0, 20.0, 20.0));
         overlays.table_axis_scroll.set(48.0);
         overlays.block_submenu = Some(BlockToolbarSubmenu::ImageMore("image".into()));
-        let rects: [fn(&mut Overlays) -> &mut Option<FlowRect>; 6] = [
-            |o| &mut o.image_submenu_rect,
-            |o| &mut o.bookmark_submenu_rect,
+        overlays
+            .block_submenu_measure
+            .set(super::super::MeasuredOverlayRect::Visible(FlowRect::new(
+                10.0, 10.0, 20.0, 20.0,
+            )));
+        assert!(overlays.shields_point(15.0, 15.0));
+        overlays.reset();
+        assert!(!overlays.shields_point(15.0, 15.0));
+        assert!(overlays.block_submenu.is_none());
+        assert_eq!(
+            overlays.block_submenu_measure.get(),
+            super::super::MeasuredOverlayRect::Hidden
+        );
+        let rects: [fn(&mut Overlays) -> &mut Option<FlowRect>; 5] = [
+            |o| &mut o.image_toolbar_rect,
+            |o| &mut o.bookmark_toolbar_rect,
             |o| &mut o.embed_toolbar_rect,
-            |o| &mut o.embed_submenu_rect,
-            |o| &mut o.callout_submenu_rect,
+            |o| &mut o.callout_toolbar_rect,
             |o| &mut o.attachment_toolbar_rect,
         ];
         for slot in rects {

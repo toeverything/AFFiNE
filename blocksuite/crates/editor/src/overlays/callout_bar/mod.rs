@@ -22,15 +22,16 @@ use crate::{
 
 use super::input_field::single_line_scroll_x;
 use super::{
-    BlockToolbarSubmenu, ChromeIcon, DocEdit, LinkBar, MenuActionVariant, OverlayEffects,
-    OverlayEvent, OverlayHost, OverlayScene, Overlays, POPOVER_BORDER, POPOVER_EDGE_MARGIN,
-    Placement, SingleLineInputSpec, TOOLBAR_BUTTON, TOOLBAR_CHROME_BORDER, TOOLBAR_CHROME_BTN,
-    TOOLBAR_CHROME_GAP, TOOLBAR_CHROME_HEIGHT, TOOLBAR_CHROME_ICON, TOOLBAR_CHROME_OFFSET,
-    TOOLBAR_CHROME_PX, TOOLBAR_MENU_ICON, TOOLBAR_MENU_MIN_W, TOOLBAR_MENU_PADDING,
-    TOOLBAR_MENU_ROW_H, TOOLBAR_PADDING, TOOLBAR_RADIUS, TOOLBAR_SEP_SLOT, append_toolbar_groups,
+    BlockToolbarSubmenu, ChromeIcon, DocEdit, LinkBar, MeasuredOverlayRect, MenuActionVariant,
+    OverlayEffects, OverlayEvent, OverlayHost, OverlayScene, Overlays, POPOVER_BORDER,
+    POPOVER_EDGE_MARGIN, Placement, SingleLineInputSpec, TOOLBAR_BUTTON, TOOLBAR_CHROME_BORDER,
+    TOOLBAR_CHROME_BTN, TOOLBAR_CHROME_GAP, TOOLBAR_CHROME_HEIGHT, TOOLBAR_CHROME_ICON,
+    TOOLBAR_CHROME_OFFSET, TOOLBAR_CHROME_PX, TOOLBAR_MENU_ICON, TOOLBAR_MENU_MIN_W,
+    TOOLBAR_PADDING, TOOLBAR_RADIUS, TOOLBAR_SEP_SLOT, TriggerKey, append_toolbar_groups,
     chrome_border_color, chrome_icon, dismiss_submenu_outside, duotone_text_badge, emit, icon,
+    intersect_flow_rect, measured_toolbar_dropdown_body, mount_measured_dropdown,
     paint_single_line_input_inner_sized, place, place_popover, toolbar_chrome_container,
-    toolbar_dropdown_panel, toolbar_icon_button, toolbar_menu_row,
+    toolbar_icon_button, toolbar_menu_row,
 };
 
 /// 9 semantic Callout background color options matching JS `0.27.5` `callout/configs/toolbar.ts:26-36`.
@@ -161,7 +162,14 @@ impl Overlays {
     ) -> Vec<AnyElement> {
         self.callout_toolbar_rect = None;
         self.callout_icon_picker_rect = None;
-        self.callout_submenu_rect = None;
+        let close_if_callout = |overlays: &mut Overlays| {
+            if matches!(
+                overlays.block_submenu,
+                Some(BlockToolbarSubmenu::CalloutColor(_) | BlockToolbarSubmenu::CalloutMore(_))
+            ) {
+                overlays.close_block_submenu();
+            }
+        };
         if scene.page_readonly
             || self.callout_icon_picker_block.as_deref().is_some_and(|id| {
                 !matches!(
@@ -171,6 +179,7 @@ impl Overlays {
             })
         {
             self.close_callout_icon_picker();
+            close_if_callout(self);
             return Vec::new();
         }
         let Some(block_id) = self
@@ -178,14 +187,17 @@ impl Overlays {
             .as_deref()
             .or(scene.selected_callout_block)
         else {
+            close_if_callout(self);
             return Vec::new();
         };
         let block_id_owned = block_id.to_string();
         let Some(flow_block) = scene.layout.block(block_id) else {
+            close_if_callout(self);
             return Vec::new();
         };
         let block_world = flow_block.rect();
         if !scene.anchor_visible(&block_world) {
+            close_if_callout(self);
             return Vec::new();
         }
         let Some((current_icon, raw_bg)) =
@@ -208,6 +220,7 @@ impl Overlays {
                     _ => None,
                 })
         else {
+            close_if_callout(self);
             return Vec::new();
         };
 
@@ -288,6 +301,7 @@ impl Overlays {
 
         let mut out = Vec::new();
         let rect = if touch {
+            close_if_callout(self);
             let hit_box = 44.0_f32;
             let dot = 24.0_f32;
             let gap = 2.0_f32;
@@ -415,17 +429,25 @@ impl Overlays {
             rect
         } else {
             // Desktop toolbar for background, icon, and more actions.
+            if matches!(
+                &self.block_submenu,
+                Some(
+                    BlockToolbarSubmenu::CalloutColor(id) | BlockToolbarSubmenu::CalloutMore(id)
+                ) if id == &block_id_owned
+            ) {
+                self.dismiss_hidden_block_submenu();
+            }
             let btn = TOOLBAR_CHROME_BTN;
             let menu_btn_w = btn + 12.0;
             let group_gap = TOOLBAR_CHROME_GAP;
             let sep_w = TOOLBAR_SEP_SLOT;
             let color_open = matches!(
                 &self.block_submenu,
-                Some(BlockToolbarSubmenu::CalloutColor(id)) if id == block_id
+                Some(BlockToolbarSubmenu::CalloutColor(id)) if id == &block_id_owned
             );
             let more_open = matches!(
                 &self.block_submenu,
-                Some(BlockToolbarSubmenu::CalloutMore(id)) if id == block_id
+                Some(BlockToolbarSubmenu::CalloutMore(id)) if id == &block_id_owned
             );
 
             let group_widths = [menu_btn_w, menu_btn_w, btn];
@@ -446,6 +468,7 @@ impl Overlays {
             )
             .rect;
             self.callout_toolbar_rect = Some(rect);
+            let bar_clip = intersect_flow_rect(rect, vp);
 
             let mut cursor_x = rect.x + TOOLBAR_CHROME_BORDER + TOOLBAR_CHROME_PX;
             let btn_y = rect.y + (TOOLBAR_CHROME_HEIGHT - btn) * 0.5;
@@ -460,9 +483,10 @@ impl Overlays {
                     .child(chrome_icon(ChromeIcon::ChevronDown, 12.0, ink))
                     .into_any_element()
             };
-            let color_btn = self.toolbar_bounds.button(
-                "callout-tb-color",
-                color_open,
+            let color_btn = self.trigger_bounds.probe(
+                TriggerKey::ToolbarButton("callout", "callout-tb-color"),
+                scene.pane_origin,
+                bar_clip,
                 toolbar_icon_button(
                     "callout-tb-color",
                     ui::snap_id!("overlay.callout_toolbar.color"),
@@ -504,9 +528,10 @@ impl Overlays {
             } else {
                 palette.icon
             };
-            let more_btn = self.toolbar_bounds.button(
-                "callout-tb-more",
-                more_open,
+            let more_btn = self.trigger_bounds.probe(
+                TriggerKey::ToolbarButton("callout", "callout-tb-more"),
+                scene.pane_origin,
+                bar_clip,
                 toolbar_icon_button(
                     "callout-tb-more",
                     ui::snap_id!("overlay.callout_toolbar.more"),
@@ -532,10 +557,6 @@ impl Overlays {
                     true,
                     ui::snap_id!("overlay.callout_toolbar"),
                     palette,
-                )
-                .child(
-                    self.toolbar_bounds
-                        .measure("callout", color_open || more_open),
                 ),
                 vec![vec![color_btn], vec![emoji_btn], vec![more_btn]],
                 palette,
@@ -543,128 +564,123 @@ impl Overlays {
             out.push(bar.into_any_element());
 
             if color_open {
-                let heading_h = 22.0_f32;
-                let menu_w = 196.0_f32.min((vp.w - 2.0 * POPOVER_EDGE_MARGIN).max(160.0));
-                let menu_h = (2.0 * (TOOLBAR_MENU_PADDING + TOOLBAR_CHROME_BORDER)
-                    + heading_h
-                    + CALLOUT_BG_COLORS.len() as f32 * TOOLBAR_MENU_ROW_H)
-                    .min((vp.h - 2.0 * POPOVER_EDGE_MARGIN).max(180.0))
-                    .round();
-                let placed = place_popover(
-                    self.toolbar_bounds.anchor(
-                        "callout",
-                        "callout-tb-color",
-                        rect,
-                        menu_w,
+                if let Some(trigger) = self
+                    .trigger_bounds
+                    .take(&TriggerKey::ToolbarButton("callout", "callout-tb-color"))
+                {
+                    self.block_submenu_measure.set(MeasuredOverlayRect::Pending);
+                    let heading_h = 22.0_f32;
+                    let mut panel = measured_toolbar_dropdown_body(
+                        "callout-color-menu",
+                        TOOLBAR_MENU_MIN_W,
+                        vp,
+                        1.0,
+                        true,
+                        ui::snap_id!("overlay.callout_toolbar.color_menu"),
+                        "overlay.callout_toolbar",
+                        palette,
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .h(px(heading_h))
+                            .px(px(8.0))
+                            .flex()
+                            .items_center()
+                            .text_size(px(TYPOGRAPHY.font_xs_px))
+                            .whitespace_nowrap()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(palette.text_secondary)
+                            .child("Background"),
+                    );
+                    let border = chrome_border_color(palette);
+                    for (name, css_var) in CALLOUT_BG_COLORS {
+                        let selected = if name == "default" {
+                            raw_bg.is_empty() || raw_bg == "default"
+                        } else {
+                            raw_bg == name
+                        };
+                        let fill = palette.theme.css_var(css_var);
+                        let mut chars = name.chars();
+                        let label = match chars.next() {
+                            Some(first) => {
+                                format!("{}{} Background", first.to_uppercase(), chars.as_str())
+                            }
+                            None => "Background".to_string(),
+                        };
+                        panel = panel.child(toolbar_menu_row(
+                            format!("callout-bg-{name}"),
+                            ui::snap_id!("overlay.callout_toolbar.bg.{name}"),
+                            "overlay.callout_toolbar.color_menu",
+                            SharedString::from(label),
+                            duotone_text_badge(palette.text_primary, fill, border),
+                            selected,
+                            MenuActionVariant::Normal,
+                            true,
+                            OverlayEvent::CalloutAction {
+                                block_id: block_id_owned.clone(),
+                                action: CalloutAction::SetBackground(name.to_string()),
+                            },
+                            palette,
+                            cx,
+                        ));
+                    }
+                    out.push(mount_measured_dropdown(
+                        dismiss_submenu_outside(panel, rect, cx),
+                        trigger,
+                        TOOLBAR_MENU_MIN_W,
+                        vp,
                         scene.direction,
-                    ),
-                    (menu_w, menu_h),
-                    vp,
-                    Placement::BelowStart,
-                    4.0,
-                    POPOVER_EDGE_MARGIN,
-                );
-                self.callout_submenu_rect = Some(placed.rect);
-                let mut panel = toolbar_dropdown_panel(
-                    "callout-color-menu",
-                    placed.rect,
-                    1.0,
-                    true,
-                    ui::snap_id!("overlay.callout_toolbar.color_menu"),
-                    "overlay.callout_toolbar",
-                    palette,
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .h(px(heading_h))
-                        .px(px(8.0))
-                        .flex()
-                        .items_center()
-                        .text_size(px(TYPOGRAPHY.font_xs_px))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(palette.text_secondary)
-                        .child("Background"),
-                );
-                let border = chrome_border_color(palette);
-                for (name, css_var) in CALLOUT_BG_COLORS {
-                    let selected = if name == "default" {
-                        raw_bg.is_empty() || raw_bg == "default"
-                    } else {
-                        raw_bg == name
-                    };
-                    let fill = palette.theme.css_var(css_var);
-                    let mut chars = name.chars();
-                    let label = match chars.next() {
-                        Some(first) => {
-                            format!("{}{} Background", first.to_uppercase(), chars.as_str())
-                        }
-                        None => "Background".to_string(),
-                    };
-                    panel = panel.child(toolbar_menu_row(
-                        format!("callout-bg-{name}"),
-                        ui::snap_id!("overlay.callout_toolbar.bg.{name}"),
-                        "overlay.callout_toolbar.color_menu",
-                        SharedString::from(label),
-                        duotone_text_badge(palette.text_primary, fill, border),
-                        selected,
-                        MenuActionVariant::Normal,
+                        true,
+                        std::rc::Rc::clone(&self.block_submenu_measure),
+                    ));
+                } else {
+                    self.close_block_submenu();
+                }
+            } else if more_open {
+                if let Some(trigger) = self
+                    .trigger_bounds
+                    .take(&TriggerKey::ToolbarButton("callout", "callout-tb-more"))
+                {
+                    self.block_submenu_measure.set(MeasuredOverlayRect::Pending);
+                    let panel = measured_toolbar_dropdown_body(
+                        "callout-more-menu",
+                        TOOLBAR_MENU_MIN_W,
+                        vp,
+                        1.0,
+                        true,
+                        ui::snap_id!("overlay.callout_toolbar.more_menu"),
+                        "overlay.callout_toolbar",
+                        palette,
+                    )
+                    .child(toolbar_menu_row(
+                        "callout-tb-delete",
+                        ui::snap_id!("overlay.callout_toolbar.delete"),
+                        "overlay.callout_toolbar.more_menu",
+                        "Delete",
+                        icon("DeleteIcon", TOOLBAR_MENU_ICON, palette.icon).into_any_element(),
+                        false,
+                        MenuActionVariant::Destructive,
                         true,
                         OverlayEvent::CalloutAction {
                             block_id: block_id_owned.clone(),
-                            action: CalloutAction::SetBackground(name.to_string()),
+                            action: CalloutAction::Delete,
                         },
                         palette,
                         cx,
                     ));
+                    out.push(mount_measured_dropdown(
+                        dismiss_submenu_outside(panel, rect, cx),
+                        trigger,
+                        TOOLBAR_MENU_MIN_W,
+                        vp,
+                        scene.direction,
+                        true,
+                        std::rc::Rc::clone(&self.block_submenu_measure),
+                    ));
+                } else {
+                    self.close_block_submenu();
                 }
-                out.push(dismiss_submenu_outside(panel, rect, cx).into_any_element());
-            } else if more_open {
-                let menu_h = (2.0 * (TOOLBAR_MENU_PADDING + TOOLBAR_CHROME_BORDER)
-                    + TOOLBAR_MENU_ROW_H)
-                    .round();
-                let anchor = self.toolbar_bounds.anchor(
-                    "callout",
-                    "callout-tb-more",
-                    rect,
-                    TOOLBAR_MENU_MIN_W,
-                    scene.direction,
-                );
-                let placed = place_popover(
-                    anchor,
-                    (TOOLBAR_MENU_MIN_W, menu_h),
-                    vp,
-                    Placement::BelowStart,
-                    4.0,
-                    POPOVER_EDGE_MARGIN,
-                );
-                self.callout_submenu_rect = Some(placed.rect);
-                let panel = toolbar_dropdown_panel(
-                    "callout-more-menu",
-                    placed.rect,
-                    1.0,
-                    true,
-                    ui::snap_id!("overlay.callout_toolbar.more_menu"),
-                    "overlay.callout_toolbar",
-                    palette,
-                )
-                .child(toolbar_menu_row(
-                    "callout-tb-delete",
-                    ui::snap_id!("overlay.callout_toolbar.delete"),
-                    "overlay.callout_toolbar.more_menu",
-                    "Delete",
-                    icon("DeleteIcon", TOOLBAR_MENU_ICON, palette.icon).into_any_element(),
-                    false,
-                    MenuActionVariant::Destructive,
-                    true,
-                    OverlayEvent::CalloutAction {
-                        block_id: block_id_owned.clone(),
-                        action: CalloutAction::Delete,
-                    },
-                    palette,
-                    cx,
-                ));
-                out.push(dismiss_submenu_outside(panel, rect, cx).into_any_element());
             }
             rect
         };

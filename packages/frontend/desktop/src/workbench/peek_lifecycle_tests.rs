@@ -509,7 +509,6 @@ fn escape_dismisses_ime_or_slash_before_closing_peek_and_restoring_source() {
                         OverlayEvent::OpenSlashMenu {
                             block_id: "p-sync".to_owned(),
                             utf16_offset: 0,
-                            anchor: None,
                         },
                         window,
                         cx,

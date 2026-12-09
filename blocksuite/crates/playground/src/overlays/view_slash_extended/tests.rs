@@ -77,7 +77,6 @@ fn surface_ref_menu_rows_follow_registration_and_refresh_after_rename() {
     desktop.overlay(OverlayEvent::OpenSlashMenu {
         block_id: ANCHOR.into(),
         utf16_offset: 0,
-        anchor: None,
     });
     desktop.overlay(OverlayEvent::SetSlashQuery {
         query: "Set".into(),

@@ -1,8 +1,6 @@
 use blocksuite_playground_doc::read::TextAlign as BlockAlign;
 use y_octo::{Any, SessionValue};
 
-use crate::block_flow::FlowRect;
-
 use super::{
     ActiveSelection, AttachmentToolbarAction, BlockToolbarSubmenu, BookmarkToolbarAction,
     CalloutAction, CodeMoreActionKind, ContextMenuAction, EmbedToolbarAction, EquationTarget,
@@ -131,13 +129,11 @@ pub enum OverlayEvent {
         pressed: bool,
     },
     PointerUp,
-    /// Open the slash menu for a block with a filter of its own. `anchor` is a
-    /// screen-space rectangle to hang the menu from; the caret of `utf16_offset` when
-    /// absent.
+    /// Open the slash menu for a block with a filter of its own, anchored live to the caret of
+    /// `utf16_offset`.
     OpenSlashMenu {
         block_id: String,
         utf16_offset: usize,
-        anchor: Option<FlowRect>,
     },
     /// Replace the slash menu's filter. `in_document` says the filter is text typed into
     /// the block after its `/`.

@@ -17,7 +17,8 @@ impl Overlays {
         now_ms: f64,
         cx: &mut Context<V>,
     ) -> Vec<AnyElement> {
-        if self.open_toolbar().is_some()
+        if self.link_popup.is_none()
+            || self.open_toolbar().is_some()
             || self.slash_menu().is_some()
             || self.linked_doc_menu().is_some()
             || self.active_text_field().is_some()
@@ -55,14 +56,33 @@ impl Overlays {
         } else {
             None
         };
-        let precomputed = self.link_popup.as_ref().map(|p| {
-            let label_text = p.target.display_label_cow().into_owned();
-            let desired_label_w = Self::link_popup_label_width(&label_text);
-            let (placed_rect, label_w, content_width) =
-                Self::link_popup_layout(show_open_split, p, scene, desired_label_w);
-            (label_text, label_w, placed_rect, content_width)
-        });
-        let precomputed_rect = precomputed.as_ref().map(|(_, _, rect, _)| *rect);
+        let live_anchor = self
+            .link_popup
+            .as_ref()
+            .and_then(|p| live_link_popup_anchor_world(scene.layout, &p.target, p.anchor_utf16));
+        let precomputed = self
+            .link_popup
+            .as_ref()
+            .zip(live_anchor)
+            .map(|(p, anchor_world)| {
+                let label_text = p.target.display_label_cow().into_owned();
+                let desired_label_w = Self::link_popup_label_width(&label_text);
+                let (placed_rect, label_w, content_width) = Self::link_popup_layout(
+                    show_open_split,
+                    p,
+                    anchor_world,
+                    scene,
+                    desired_label_w,
+                );
+                (
+                    anchor_world,
+                    label_text,
+                    label_w,
+                    placed_rect,
+                    content_width,
+                )
+            });
+        let precomputed_rect = precomputed.as_ref().map(|(_, _, _, rect, _)| *rect);
         let open_menu_btn_measure = self
             .toolbar_bounds
             .measure("link-popup-open-menu", open_menu_open);
@@ -118,6 +138,15 @@ impl Overlays {
         };
         let split_probe = open_menu_open.then(|| viewport_split_probe(self, allow_split));
 
+        let Some((anchor_world, label_text, label_w, placed_rect, content_width)) = precomputed
+        else {
+            self.dismiss_link_popup_immediately();
+            return Vec::new();
+        };
+        if !scene.anchor_visible(&anchor_world) {
+            self.dismiss_link_popup_immediately();
+            return Vec::new();
+        }
         let Some(popup) = self.link_popup.as_mut() else {
             return Vec::new();
         };
@@ -132,16 +161,6 @@ impl Overlays {
             progress.max(0.01)
         } else {
             progress
-        };
-        if !scene.anchor_visible(&popup.anchor_world) {
-            if popup.from_hover {
-                self.link_popup = None;
-            }
-            return Vec::new();
-        }
-
-        let Some((label_text, label_w, placed_rect, content_width)) = precomputed else {
-            return Vec::new();
         };
         let touch = scene.form_factor != crate::block_flow::FormFactor::Desktop;
         let vp = scene.popover_viewport();
@@ -558,7 +577,16 @@ mod tests {
                 detached: Vec::new(),
             };
             let layout = FlowLayout {
-                blocks: Vec::new(),
+                blocks: vec![crate::block_flow::FlowBlock {
+                    block_id: self.target.block_id().to_string(),
+                    is_title_block: false,
+                    x: 220.0,
+                    y: 240.0,
+                    has_gutter_chevron: false,
+                    body: std::rc::Rc::new(crate::block_flow::BlockBody::test_paragraph(
+                        80.0, 22.0,
+                    )),
+                }],
                 width: 400.0,
                 height: 800.0,
                 direction: Direction::Ltr,
@@ -603,17 +631,12 @@ mod tests {
             };
             let palette = PlaygroundTheme::Light.palette();
             let mut overlays = Overlays::new();
-            overlays.open_link_popup(
-                self.target.clone(),
-                FlowRect::new(220.0, 240.0, 80.0, 22.0),
-                false,
-                0.0,
-            );
+            overlays.open_link_popup(self.target.clone(), None, false, 0.0);
             overlays.block_submenu = Some(self.submenu.clone());
             let expected_rect = overlays
                 .link_popup
                 .as_ref()
-                .map(|p| Overlays::compute_link_popup_rect(&overlays, p, &scene));
+                .and_then(|p| Overlays::compute_link_popup_rect(&overlays, p, &scene));
             let _ = overlays.render_link_popup(&scene, &palette, 200.0, cx);
             let popup = overlays.link_popup().expect("open link popup");
             self.expected_rect = expected_rect;

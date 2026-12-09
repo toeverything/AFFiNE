@@ -361,7 +361,7 @@ impl Overlays {
             return changed;
         }
         let on_img_bar = self.image_toolbar_rect.is_some_and(|r| r.contains(x, y))
-            || self.image_submenu_rect.is_some_and(|r| r.contains(x, y));
+            || self.image_submenu_contains(x, y);
         if on_img_bar {
             changed |= self.image_hover.keep_open();
         } else {

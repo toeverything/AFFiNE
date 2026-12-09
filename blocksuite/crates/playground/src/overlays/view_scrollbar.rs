@@ -349,6 +349,7 @@ impl PlaygroundView {
         };
         elements.extend(self.overlays.context_overlays(
             self.window_size,
+            Some(&self.context_menu_focus),
             palette,
             now_ms,
             window,

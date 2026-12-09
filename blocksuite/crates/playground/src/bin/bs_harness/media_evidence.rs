@@ -120,7 +120,6 @@ pub(super) fn render_editor_media_evidence(out_dir: &Path) -> Result<()> {
         session.overlay(OverlayEvent::OpenSlashMenu {
             block_id: "p-slash".into(),
             utf16_offset: 0,
-            anchor: None,
         })?;
         let image_idx = playground::overlays::slash_entries_in_context(
             "",

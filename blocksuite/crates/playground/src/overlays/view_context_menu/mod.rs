@@ -123,8 +123,14 @@ impl PlaygroundView {
         };
         self.context_menu_target = resolved.target;
         let pane = self.pane_origin();
+        let (_, canvas_size) = self.canvas_rect(window);
+        let viewport_size = (
+            f32::from(canvas_size.width),
+            f32::from(canvas_size.height) + self.topbar_height(),
+        );
         self.overlays.open_context_menu(
             (x - f32::from(pane.x), y - f32::from(pane.y)),
+            viewport_size,
             resolved.can_copy,
             resolved.can_cut,
             resolved.can_paste,

@@ -662,6 +662,15 @@ impl ui::Render for PlaygroundView {
             }
         }
         self.window_size = new_window_size;
+        if self
+            .overlays
+            .dismiss_context_menu_if_viewport_changed(new_window_size)
+        {
+            self.context_menu_target = None;
+            if self.context_menu_focus.contains_focused(window, cx) {
+                self.editor_focus.focus(window, cx);
+            }
+        }
         if window_resized && self.pdf_viewer.is_open() {
             self.refresh_pdf_viewer_pages();
         }
@@ -707,6 +716,8 @@ impl ui::Render for PlaygroundView {
                 cx,
             ));
             popovers.extend(self.render_pdf_viewer(&palette, window, cx));
+        } else {
+            self.overlays.clear_trigger_bounds();
         }
         if self.images.has_droppable_pending() {
             window.request_animation_frame();
@@ -729,7 +740,16 @@ impl ui::Render for PlaygroundView {
                         this.on_edgeless_pan_end(e, w, cx);
                     }
                 }),
-            );
+            )
+            .on_key_down(cx.listener(|this, event: &ui::KeyDownEvent, window, cx| {
+                if this.context_menu_focus.contains_focused(window, cx)
+                    && this.overlays.context_menu().is_some()
+                    && this.overlay_key_down(event, window, cx)
+                {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }));
         if let Some(topbar) = topbar {
             root = root.snapshot("root.canvas", None).child(topbar);
         } else {

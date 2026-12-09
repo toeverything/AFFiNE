@@ -18,9 +18,111 @@ pub(super) use open_target::OpenTarget;
 
 use std::borrow::Cow;
 
-use crate::block_flow::FlowRect;
+use crate::{
+    block_flow::{FlowLayout, FlowRect, FlowTextLayout},
+    rich_text::DecorationKind,
+};
 
 use super::*;
+
+/// Resolve the live world-space anchor rectangle for `target` from the current frame's `layout`.
+///
+/// When `anchor_utf16` is present for a wrapped link, selects the exact line-segment decoration
+/// containing that UTF-16 offset so multi-line links follow reflow on window resize.
+pub fn live_link_popup_anchor_world(
+    layout: &FlowLayout,
+    target: &LinkPopupTarget,
+    anchor_utf16: Option<usize>,
+) -> Option<FlowRect> {
+    let block = layout.block(target.block_id())?;
+    if let Some(text) = block.body.text.as_ref()
+        && let FlowTextLayout::Rich(rich) = &text.layout
+    {
+        let to_world = |bounds: ui::Bounds<ui::Pixels>| {
+            FlowRect::new(
+                block.x + text.x + f32::from(bounds.origin.x),
+                block.y + text.y + f32::from(bounds.origin.y),
+                f32::from(bounds.size.width),
+                f32::from(bounds.size.height),
+            )
+        };
+        match target {
+            LinkPopupTarget::Link {
+                start_utf16,
+                end_utf16,
+                url,
+                ..
+            } => {
+                let mut first_match = None;
+                let mut offset_match = None;
+                let clamped_off = anchor_utf16.map(|off| {
+                    let hi = end_utf16.saturating_sub(1).max(*start_utf16);
+                    off.clamp(*start_utf16, hi)
+                });
+                for deco in rich.inline_decorations() {
+                    let DecorationKind::Link(deco_url) = &deco.kind else {
+                        continue;
+                    };
+                    if deco_url != url {
+                        continue;
+                    }
+                    let deco_start = deco.source_utf16.start as usize;
+                    let deco_end = deco.source_utf16.end as usize;
+                    if deco_start >= *end_utf16 || *start_utf16 >= deco_end {
+                        continue;
+                    }
+                    if first_match.is_none() {
+                        first_match = Some(deco.bounds);
+                    }
+                    if let Some(off) = clamped_off
+                        && deco_start <= off
+                        && off < deco_end
+                    {
+                        offset_match = Some(deco.bounds);
+                        break;
+                    }
+                }
+                if let Some(bounds) = offset_match.or(first_match) {
+                    return Some(to_world(bounds));
+                }
+            }
+            LinkPopupTarget::Reference {
+                utf16_offset,
+                page_id,
+                ..
+            } => {
+                let mut overlap_match = None;
+                for deco in rich.inline_decorations() {
+                    let DecorationKind::ReferenceChip(chip) = &deco.kind else {
+                        continue;
+                    };
+                    if chip.page_id != *page_id {
+                        continue;
+                    }
+                    let deco_start = deco.source_utf16.start as usize;
+                    let deco_end = deco.source_utf16.end as usize;
+                    if deco_start == *utf16_offset {
+                        return Some(to_world(deco.bounds));
+                    }
+                    if overlap_match.is_none()
+                        && deco_start <= *utf16_offset
+                        && *utf16_offset < deco_end
+                    {
+                        overlap_match = Some(deco.bounds);
+                    }
+                }
+                if let Some(bounds) = overlap_match {
+                    return Some(to_world(bounds));
+                }
+            }
+        }
+    }
+    let fallback_offset = match target {
+        LinkPopupTarget::Link { start_utf16, .. } => anchor_utf16.unwrap_or(*start_utf16),
+        LinkPopupTarget::Reference { utf16_offset, .. } => *utf16_offset,
+    };
+    caret_world_rect(layout, target.block_id(), fallback_offset)
+}
 
 /// Desktop hover delay before opening the inline link / `@reference` floating capsule (ms).
 pub const LINK_HOVER_DELAY_MS: f64 = HOVER_ENTER_DELAY_MS;
@@ -107,10 +209,14 @@ pub enum LinkPopupAction {
 }
 
 /// Open state of the non-focus-stealing link / reference capsule.
+///
+/// Stores only target identity and an optional UTF-16 anchor offset within wrapped links;
+/// screen and world rectangles are derived live every frame from the current layout.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinkPopupState {
     pub target: LinkPopupTarget,
-    pub anchor_world: FlowRect,
+    /// Optional UTF-16 offset within `target` picking the active line segment on wrapped links.
+    pub anchor_utf16: Option<usize>,
     /// True when opened by desktop hover (dismisses after 250 ms leave delay outside bridge).
     pub from_hover: bool,
     pub presence: Presence,
@@ -130,7 +236,7 @@ impl Overlays {
     pub fn open_link_popup(
         &mut self,
         target: LinkPopupTarget,
-        anchor_world: FlowRect,
+        anchor_utf16: Option<usize>,
         from_hover: bool,
         now_ms: f64,
     ) {
@@ -138,7 +244,7 @@ impl Overlays {
             && existing.target == target
             && !existing.presence.closing
         {
-            existing.anchor_world = anchor_world;
+            existing.anchor_utf16 = anchor_utf16;
             if !from_hover {
                 existing.from_hover = false;
             }
@@ -158,12 +264,25 @@ impl Overlays {
         open_menu::clear_link_target_mode(self);
         self.link_popup = Some(LinkPopupState {
             target,
-            anchor_world,
+            anchor_utf16,
             from_hover,
             presence,
             rect: None,
             submenu_rect: None,
         });
+    }
+
+    /// Dismiss the lightweight link / reference capsule immediately without fade-out.
+    pub(super) fn dismiss_link_popup_immediately(&mut self) {
+        if matches!(
+            self.block_submenu,
+            Some(BlockToolbarSubmenu::LinkPopupView | BlockToolbarSubmenu::LinkPopupMore)
+        ) {
+            self.block_submenu = None;
+        }
+        clear_link_open_menu(self);
+        open_menu::clear_link_target_mode(self);
+        self.link_popup = None;
     }
 
     /// Dismiss the lightweight link / reference capsule.
@@ -196,6 +315,7 @@ impl Overlays {
     pub(super) fn link_popup_layout(
         show_open_split: bool,
         popup: &LinkPopupState,
+        anchor_world: FlowRect,
         scene: &OverlayScene<'_>,
         desired_label: f32,
     ) -> (FlowRect, f32, f32) {
@@ -229,7 +349,7 @@ impl Overlays {
         let width = (fixed + label).ceil().min(available);
         let height = TOOLBAR_CHROME_HEIGHT + 2.0 * TOOLBAR_CHROME_BORDER;
         let rect = place_popover(
-            scene.world_to_screen(&popup.anchor_world),
+            scene.world_to_screen(&anchor_world),
             (width, height),
             viewport,
             Placement::Above,
@@ -248,16 +368,21 @@ impl Overlays {
         overlays: &Overlays,
         popup: &LinkPopupState,
         scene: &OverlayScene<'_>,
-    ) -> FlowRect {
+    ) -> Option<FlowRect> {
+        let anchor_world =
+            live_link_popup_anchor_world(scene.layout, &popup.target, popup.anchor_utf16)?;
         let show_open_split = matches!(popup.target, LinkPopupTarget::Reference { .. })
             && desktop_open_menu_active(overlays, scene);
-        Self::link_popup_layout(
-            show_open_split,
-            popup,
-            scene,
-            Self::link_popup_label_width(&popup.target.display_label_cow()),
+        Some(
+            Self::link_popup_layout(
+                show_open_split,
+                popup,
+                anchor_world,
+                scene,
+                Self::link_popup_label_width(&popup.target.display_label_cow()),
+            )
+            .0,
         )
-        .0
     }
 
     /// True if `(x, y)` is inside the open link popup rect, its open submenu, or the safe
@@ -275,10 +400,21 @@ impl Overlays {
         if popup.presence.gone(now_ms) {
             return false;
         }
-        let rect = popup
+        let Some(anchor_world) =
+            live_link_popup_anchor_world(scene.layout, &popup.target, popup.anchor_utf16)
+        else {
+            return false;
+        };
+        if !scene.anchor_visible(&anchor_world) {
+            return false;
+        }
+        let Some(rect) = popup
             .rect
-            .unwrap_or_else(|| Self::compute_link_popup_rect(self, popup, scene));
-        let anchor = scene.world_to_screen(&popup.anchor_world);
+            .or_else(|| Self::compute_link_popup_rect(self, popup, scene))
+        else {
+            return false;
+        };
+        let anchor = scene.world_to_screen(&anchor_world);
         let in_sub = popup.submenu_rect.is_some_and(|r| r.contains(x, y));
         if !in_sub && !safe_bridge_contains(rect, anchor, x, y) {
             return false;
@@ -297,10 +433,21 @@ impl Overlays {
         let Some(popup) = self.link_popup() else {
             return false;
         };
-        let rect = popup
+        let Some(anchor_world) =
+            live_link_popup_anchor_world(scene.layout, &popup.target, popup.anchor_utf16)
+        else {
+            return false;
+        };
+        if !scene.anchor_visible(&anchor_world) {
+            return false;
+        }
+        let Some(rect) = popup
             .rect
-            .unwrap_or_else(|| Self::compute_link_popup_rect(self, popup, scene));
-        let anchor = scene.world_to_screen(&popup.anchor_world);
+            .or_else(|| Self::compute_link_popup_rect(self, popup, scene))
+        else {
+            return false;
+        };
+        let anchor = scene.world_to_screen(&anchor_world);
         popup.submenu_rect.is_some_and(|r| r.contains(x, y))
             || safe_bridge_contains(rect, anchor, x, y)
     }

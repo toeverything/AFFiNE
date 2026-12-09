@@ -244,7 +244,6 @@ pub(super) fn apply_overlay_state(session: &HeadlessSession, state: OverlayState
             session.overlay(OverlayEvent::OpenSlashMenu {
                 block_id: HEADING.to_string(),
                 utf16_offset: 0,
-                anchor: None,
             })?;
             let query = match state {
                 OverlayState::SlashMenuFiltered => "hea",
@@ -268,7 +267,6 @@ pub(super) fn apply_overlay_state(session: &HeadlessSession, state: OverlayState
             session.overlay(OverlayEvent::OpenSlashMenu {
                 block_id: slash_anchor.to_string(),
                 utf16_offset: 0,
-                anchor: None,
             })?;
         }
         OverlayState::FormatToolbarOpen => {

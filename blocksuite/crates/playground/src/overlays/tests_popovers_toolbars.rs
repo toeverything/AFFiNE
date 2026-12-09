@@ -2178,7 +2178,6 @@ mod tests {
         web_touch.overlay(OverlayEvent::OpenSlashMenu {
             block_id: "p1".into(),
             utf16_offset: 0,
-            anchor: None,
         });
         let slash_frame = web_touch.settle();
         assert!(

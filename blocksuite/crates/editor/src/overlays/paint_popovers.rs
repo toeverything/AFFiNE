@@ -180,6 +180,7 @@ impl Overlays {
                 palette,
             ));
         }
+        self.trigger_bounds.clear();
         elements
     }
 

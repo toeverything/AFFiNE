@@ -3,7 +3,7 @@
 //! non-editable media/embed block selection, inline link/`@ref` clicks, and text carets.
 
 use blocksuite_editor::{
-    block_flow::{FlowKind, FlowRect},
+    block_flow::FlowKind,
     overlays::{LinkPopupTarget, OverlayEvent},
 };
 use ui::{Context, MouseDownEvent, Window};
@@ -288,9 +288,9 @@ impl PlaygroundView {
                 self.editor.dragging = true;
             }
             self.change_selection(sel, window, cx);
-            if let Some((target, anchor_world)) = clicked_popup {
+            if let Some((target, anchor_utf16)) = clicked_popup {
                 self.overlays
-                    .open_link_popup(target, anchor_world, false, now_ms);
+                    .open_link_popup(target, anchor_utf16, false, now_ms);
                 let rev = self.page().map_or(0, |p| p.revision());
                 self.last_link_popup_caret = self
                     .editor
@@ -311,12 +311,12 @@ impl PlaygroundView {
         layout: &blocksuite_editor::block_flow::FlowLayout,
         flow_x: f32,
         flow_y: f32,
-    ) -> Option<(LinkPopupTarget, FlowRect)> {
+    ) -> Option<(LinkPopupTarget, Option<usize>)> {
         let block = layout
             .blocks
             .iter()
             .find(|b| b.rect().contains(flow_x, flow_y))?;
-        let (target, anchor, _) = self.link_or_ref_in_block(block, flow_x, flow_y, None)?;
-        Some((self.map_target_for_preedit_commit(target)?, anchor))
+        let (target, anchor_utf16, _) = self.link_or_ref_in_block(block, flow_x, flow_y, None)?;
+        Some((self.map_target_for_preedit_commit(target)?, anchor_utf16))
     }
 }

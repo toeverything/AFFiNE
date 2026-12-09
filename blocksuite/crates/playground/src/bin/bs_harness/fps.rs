@@ -123,7 +123,6 @@ pub(super) fn run_fps_check() -> Result<()> {
             session.overlay(OverlayEvent::OpenSlashMenu {
                 block_id: "showcase-h2".to_string(),
                 utf16_offset: 0,
-                anchor: None,
             })
         },
         |session| session.overlay(OverlayEvent::CloseSlashMenu),

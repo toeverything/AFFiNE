@@ -1,21 +1,19 @@
 //! Active Note controls for Code toolbars, Image selection/resize handles,
 //! and block-level `+ |` drag handles.
 
-use std::{cell::Cell, rc::Rc};
-
 use blocksuite_editor::{
     block_flow::{FlowBlock, FlowKind, FlowLayout, FlowRect, PAGE_SURFACE_ID},
     overlays::{
         ADD_BLOCK_BUTTON_GAP, ADD_BLOCK_BUTTON_SIZE, CONTROL_HIT_SIZE, DRAG_HANDLE_SIZE,
         DROP_INDICATOR_THICKNESS, ImageResizeSide, OverlayEvent, OverlayScreenTransform,
+        TriggerKey,
     },
     theme::Palette,
 };
 use blocksuite_playground_doc::read::{BlockContent, PageSnapshot};
 use ui::{
-    AnyElement, App, Bounds, ClickEvent, Context, Element, ElementId, GlobalElementId,
-    InspectorElementId, JustifyContent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    Pixels, SharedString, Window, div, prelude::*, px,
+    AnyElement, ClickEvent, Context, JustifyContent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    SharedString, div, point, prelude::*, px,
 };
 
 use crate::PlaygroundView;
@@ -62,72 +60,6 @@ fn intersect_rect(a: FlowRect, b: FlowRect) -> Option<FlowRect> {
     let x1 = a.right().min(b.right());
     let y1 = a.bottom().min(b.bottom());
     (x1 > x0 && y1 > y0).then(|| FlowRect::new(x0, y0, x1 - x0, y1 - y0))
-}
-
-/// Transparent wrapper around the Active Note code toolbar `⋮` button that publishes its real
-/// laid-out, toolbar- and viewport-clipped pane-local rectangle during `prepaint`, before
-/// `MeasuredPopover::prepaint` runs in the same frame.
-struct ActiveNoteMoreAnchorProbe {
-    child: AnyElement,
-    pane_origin: (f32, f32),
-    clip_pane: Option<FlowRect>,
-    slot: Rc<Cell<Option<FlowRect>>>,
-}
-
-impl Element for ActiveNoteMoreAnchorProbe {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, Self::RequestLayoutState) {
-        (self.child.request_layout(window, cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let raw = FlowRect::new(
-            f32::from(bounds.origin.x) - self.pane_origin.0,
-            f32::from(bounds.origin.y) - self.pane_origin.1,
-            f32::from(bounds.size.width),
-            f32::from(bounds.size.height),
-        );
-        let clipped = self.clip_pane.and_then(|clip| intersect_rect(raw, clip));
-        self.slot.set(clipped);
-        self.child.prepaint(window, cx);
-    }
-
-    fn paint(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        _bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
-        _prepaint: &mut Self::PrepaintState,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        self.child.paint(window, cx);
-    }
 }
 
 impl PlaygroundView {
@@ -320,16 +252,12 @@ impl PlaygroundView {
             FlowRect::new(0.0, topbar_h, vp_w.max(0.0), vp_h.max(0.0)),
         );
         let more_el = if !readonly {
-            let slot = Rc::new(Cell::new(None));
-            self.overlays
-                .set_active_note_code_more_anchor(block.block_id.clone(), Rc::clone(&slot));
-            ActiveNoteMoreAnchorProbe {
-                child: more_btn.into_any_element(),
-                pane_origin,
-                clip_pane: bar_clip_pane,
-                slot,
-            }
-            .into_any_element()
+            self.overlays.probe_trigger_bounds(
+                TriggerKey::ActiveNoteCodeMore(block.block_id.clone()),
+                point(px(pane_origin.0), px(pane_origin.1)),
+                bar_clip_pane,
+                more_btn.into_any_element(),
+            )
         } else {
             more_btn.into_any_element()
         };

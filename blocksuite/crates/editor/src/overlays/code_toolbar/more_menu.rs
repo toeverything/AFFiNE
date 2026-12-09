@@ -14,10 +14,10 @@ use crate::{
 };
 
 use super::{
-    CODE_MORE_MENU_MIN_WIDTH, CodeMoreActionKind, CodeMoreMenuMeasure, CodeMoreMenuState,
+    CODE_MORE_MENU_MIN_WIDTH, CodeMoreActionKind, CodeMoreMenuState, MeasuredOverlayRect,
     OverlayEvent, OverlayHost, OverlayScene, Overlays, POPOVER_EDGE_MARGIN, POPOVER_GAP, Placement,
-    TOOLBAR_CHROME_RADIUS, desktop_code_more_trigger_world, effective_min_width, icon,
-    measured_popover, place_popover,
+    TOOLBAR_CHROME_RADIUS, TriggerKey, desktop_code_more_trigger_world, effective_min_width, icon,
+    measured_popover, place_popover, rect_intersects,
 };
 
 /// Panel inner padding aligned with BlockSuite `0.27.5` `data-size="large"`.
@@ -36,10 +36,6 @@ impl MoreTriggerSource {
             Self::Live(cell) => cell.get(),
         }
     }
-}
-
-fn rect_intersects(a: FlowRect, b: FlowRect) -> bool {
-    a.bottom() > b.y && a.y < b.bottom() && a.right() > b.x && a.x < b.right()
 }
 
 /// Document identity from the frame that created the listener.
@@ -176,7 +172,7 @@ fn build_menu_row_shell(
 impl Overlays {
     fn dismiss_code_more_menu_immediately(&mut self) {
         if let Some(menu) = self.code_more_menu.take() {
-            menu.clear_measured_rect();
+            menu.clear_measured_hidden();
         }
     }
 
@@ -191,7 +187,6 @@ impl Overlays {
         // Consume frame-scoped trigger anchors unconditionally so closed frames never leak
         // stale cells into later frames.
         let touch_anchor = self.touch_code_more_anchor.take();
-        let active_note_anchor = self.active_note_code_more_anchor.borrow_mut().take();
 
         if self
             .code_more_menu
@@ -205,7 +200,7 @@ impl Overlays {
         let (block_id, open_seq, interactive, progress, measured_cell) = {
             let menu = self.code_more_menu.as_mut()?;
             // Invalidate the previous frame's measured rect before resolving this frame.
-            menu.clear_measured_rect();
+            menu.reset_measured_pending();
             let progress = menu.presence.progress(now_ms);
             if menu.presence.closing && progress <= 0.0 {
                 return None;
@@ -224,6 +219,9 @@ impl Overlays {
                 menu.measured_state_cell(),
             )
         };
+        let active_note_anchor = self
+            .trigger_bounds
+            .take(&TriggerKey::ActiveNoteCodeMore(block_id.clone()));
 
         let Some(node) = scene.snapshot.block(&block_id) else {
             self.dismiss_code_more_menu_immediately();
@@ -266,12 +264,12 @@ impl Overlays {
             }
         } else if scene.screen_transform.is_some() {
             // Active Note: `push_active_note_code_toolbar` runs before `render_code_more_menu`
-            // and wraps the rendered `⋮` button in a prepaint bounds probe that writes the exact
-            // laid-out, toolbar- and viewport-clipped pane-local rectangle into `anchor_cell`
-            // before `MeasuredPopover::prepaint` executes in the same frame.
+            // and wraps the rendered `⋮` button in `Overlays::probe_trigger_bounds` so the exact
+            // laid-out, toolbar- and viewport-clipped pane-local rectangle is written into
+            // `anchor_cell` before `MeasuredPopover::prepaint` executes in the same frame.
             match active_note_anchor {
-                Some((bid, anchor_cell)) if bid == block_id => MoreTriggerSource::Live(anchor_cell),
-                _ => {
+                Some(anchor_cell) => MoreTriggerSource::Live(anchor_cell),
+                None => {
                     self.dismiss_code_more_menu_immediately();
                     return None;
                 }
@@ -471,7 +469,7 @@ impl Overlays {
         .max_height(px(max_h))
         .on_placed(move |placed| match placed {
             Some(placed) if interactive => {
-                measured_cell.set(CodeMoreMenuMeasure::Visible(FlowRect::new(
+                measured_cell.set(MeasuredOverlayRect::Visible(FlowRect::new(
                     f32::from(placed.origin.x),
                     f32::from(placed.origin.y),
                     f32::from(placed.size.width),
@@ -479,7 +477,7 @@ impl Overlays {
                 )));
             }
             Some(_) => {}
-            None => measured_cell.set(CodeMoreMenuMeasure::Hidden),
+            None => measured_cell.set(MeasuredOverlayRect::Hidden),
         });
 
         Some(popover.into_any_element())

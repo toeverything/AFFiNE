@@ -187,6 +187,7 @@ impl Overlays {
             menu.embed_open_menu_block = Some(block_id.to_owned());
             menu.menu_scroll = 0.0;
             self.block_submenu = Some(BlockToolbarSubmenu::EmbedView(block_id.to_owned()));
+            self.block_submenu_measure.set(MeasuredOverlayRect::Pending);
             true
         }
     }
@@ -196,6 +197,7 @@ impl Overlays {
         self.hovered_tooltip = None;
         clear_embed_open_menu_if_not(self, None);
         self.block_submenu = Some(BlockToolbarSubmenu::EmbedView(block_id.to_owned()));
+        self.block_submenu_measure.set(MeasuredOverlayRect::Pending);
     }
 
     /// Whether the `Open ▾` dropdown is currently open on the `@reference` capsule.

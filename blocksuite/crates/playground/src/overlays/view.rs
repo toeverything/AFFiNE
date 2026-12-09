@@ -336,7 +336,15 @@ impl PlaygroundView {
         }
         if let Some(action) = effects.context_menu_action {
             let menu_target = self.context_menu_target.take();
+            if self.context_menu_focus.contains_focused(window, cx) {
+                self.editor_focus.focus(window, cx);
+            }
             self.execute_context_menu_action(action, menu_target, window, cx);
+        } else if self.overlays.context_menu().is_none() {
+            self.context_menu_target = None;
+            if self.context_menu_focus.contains_focused(window, cx) {
+                self.editor_focus.focus(window, cx);
+            }
         }
         if let Some(block_id) = effects.select_block {
             self.select_from_drag_handle(block_id, window, cx);
@@ -627,10 +635,10 @@ impl PlaygroundView {
                 self.ime_insets.keyboard_hidden_by_toolbar = true;
             }
         }
-        if let Some((target, anchor_world)) = clicked_popup {
+        if let Some((target, anchor_utf16)) = clicked_popup {
             let now_ms = self.now_ms(cx);
             self.overlays
-                .open_link_popup(target, anchor_world, false, now_ms);
+                .open_link_popup(target, anchor_utf16, false, now_ms);
             let rev = self.page().map_or(0, |p| p.revision());
             self.last_link_popup_caret = self
                 .editor

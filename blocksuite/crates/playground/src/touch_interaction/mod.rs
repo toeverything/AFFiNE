@@ -129,7 +129,7 @@ impl PlaygroundView {
                             }
                             cx.notify();
                         }
-                    } else if let Some((target, anchor_world)) =
+                    } else if let Some((target, anchor_utf16)) =
                         self.hit_link_popup_target_at(x, y, window)
                     {
                         let was_dismissed = self.keyboard_toolbar_dismissed;
@@ -144,7 +144,7 @@ impl PlaygroundView {
                             self.ime_insets.keyboard_hidden_by_toolbar = true;
                         }
                         self.overlays
-                            .open_link_popup(target, anchor_world, false, now_ms);
+                            .open_link_popup(target, anchor_utf16, false, now_ms);
                         let rev = self.page().map_or(0, |p| p.revision());
                         self.last_link_popup_caret = self
                             .editor

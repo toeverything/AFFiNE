@@ -14,13 +14,14 @@ use crate::{
 };
 
 use super::{
-    BlockCopyRow, BlockToolbarSubmenu, ChromeIcon, MenuActionVariant, OverlayEvent, OverlayHost,
-    OverlayScene, Overlays, POPOVER_EDGE_MARGIN, Placement, TOOLBAR_CHROME_BORDER,
-    TOOLBAR_CHROME_BTN, TOOLBAR_CHROME_BTN_RADIUS, TOOLBAR_CHROME_GAP, TOOLBAR_CHROME_HEIGHT,
-    TOOLBAR_CHROME_ICON, TOOLBAR_CHROME_OFFSET, TOOLBAR_CHROME_PX, TOOLBAR_MENU_ICON,
-    TOOLBAR_MENU_MIN_W, TOOLBAR_MENU_PADDING, TOOLBAR_MENU_ROW_H, TOOLBAR_SEP_SLOT,
+    BlockCopyRow, BlockToolbarSubmenu, ChromeIcon, MeasuredOverlayRect, MenuActionVariant,
+    OverlayEvent, OverlayHost, OverlayScene, Overlays, POPOVER_EDGE_MARGIN, Placement,
+    TOOLBAR_CHROME_BORDER, TOOLBAR_CHROME_BTN, TOOLBAR_CHROME_BTN_RADIUS, TOOLBAR_CHROME_GAP,
+    TOOLBAR_CHROME_HEIGHT, TOOLBAR_CHROME_ICON, TOOLBAR_CHROME_OFFSET, TOOLBAR_CHROME_PX,
+    TOOLBAR_MENU_ICON, TOOLBAR_MENU_MIN_W, TOOLBAR_MENU_ROW_H, TOOLBAR_SEP_SLOT, TriggerKey,
     append_toolbar_groups, block_copy_rows, chrome_icon, dismiss_submenu_outside, emit, icon,
-    menu_horizontal_separator, place_popover, toolbar_chrome_container, toolbar_dropdown_panel,
+    intersect_flow_rect, measured_toolbar_dropdown_body, menu_horizontal_separator,
+    menu_row_label_box, mount_measured_dropdown, place_popover, toolbar_chrome_container,
     toolbar_icon_button, toolbar_menu_row,
 };
 
@@ -123,9 +124,21 @@ impl Overlays {
         cx: &mut Context<V>,
     ) -> Vec<AnyElement> {
         self.attachment_toolbar_rect = None;
-        self.attachment_submenu_rect = None;
-        self.render_attachment_toolbar_parts(scene, palette, cx)
-            .unwrap_or_default()
+        match self.render_attachment_toolbar_parts(scene, palette, cx) {
+            Some(out) => out,
+            None => {
+                if matches!(
+                    self.block_submenu,
+                    Some(
+                        BlockToolbarSubmenu::AttachmentView(_)
+                            | BlockToolbarSubmenu::AttachmentMore(_)
+                    )
+                ) {
+                    self.close_block_submenu();
+                }
+                Vec::new()
+            }
+        }
     }
 
     fn render_attachment_toolbar_parts<V: OverlayHost>(
@@ -163,6 +176,14 @@ impl Overlays {
             TOOLBAR_CHROME_GAP
         };
         let sep_w = TOOLBAR_SEP_SLOT;
+        if matches!(
+            &self.block_submenu,
+            Some(
+                BlockToolbarSubmenu::AttachmentView(id) | BlockToolbarSubmenu::AttachmentMore(id)
+            ) if id == block_id
+        ) {
+            self.dismiss_hidden_block_submenu();
+        }
         let is_open = |submenu: fn(String) -> BlockToolbarSubmenu| {
             self.block_submenu.as_ref() == Some(&submenu(block_id.to_string()))
         };
@@ -200,6 +221,10 @@ impl Overlays {
         };
         self.attachment_toolbar_rect = Some(rect);
 
+        let strip_vis_w = (width - chrome_x - pinned).max(1.0);
+        let strip_vis_h = height - 2.0 * TOOLBAR_CHROME_BORDER;
+        let bar_clip = intersect_flow_rect(rect, vp);
+
         let event = |action| OverlayEvent::AttachmentToolbarAction {
             block_id: block_id.to_string(),
             action,
@@ -218,6 +243,8 @@ impl Overlays {
                         state.embed,
                         view_open,
                         btn,
+                        scene.pane_origin,
+                        bar_clip,
                         palette,
                         cx,
                     )]);
@@ -270,10 +297,7 @@ impl Overlays {
 
         let strip = self.scroll_toolbar(
             "attachment",
-            (
-                (width - chrome_x - pinned).max(1.0),
-                height - 2.0 * TOOLBAR_CHROME_BORDER,
-            ),
+            (strip_vis_w, strip_vis_h),
             strip_w,
             scene.direction.is_rtl(),
             append_toolbar_groups(
@@ -291,10 +315,6 @@ impl Overlays {
             ui::snap_id!("overlay.attachment_toolbar"),
             palette,
         )
-        .child(
-            self.toolbar_bounds
-                .measure("attachment", view_open || more_open),
-        )
         .gap(px(group_gap))
         .child(strip);
         if !readonly {
@@ -305,9 +325,10 @@ impl Overlays {
             };
             bar = bar
                 .child(super::toolbar_separator(palette))
-                .child(self.toolbar_bounds.button(
-                    "att-tb-more",
-                    more_open,
+                .child(self.trigger_bounds.probe(
+                    TriggerKey::ToolbarButton("attachment", "att-tb-more"),
+                    scene.pane_origin,
+                    bar_clip,
                     toolbar_icon_button(
                         "att-tb-more",
                         ui::snap_id!("overlay.attachment_toolbar.more"),
@@ -327,20 +348,29 @@ impl Overlays {
         }
         let mut out = vec![bar.into_any_element()];
         if view_open {
-            out.push(self.render_attachment_view_menu(scene, rect, block_id, state, palette, cx));
-        } else if more_open {
-            out.push(self.render_attachment_more_menu(scene, rect, block_id, palette, cx));
+            if let Some(el) =
+                self.render_attachment_view_menu(scene, rect, block_id, state, palette, cx)
+            {
+                out.push(el);
+            }
+        } else if more_open
+            && let Some(el) = self.render_attachment_more_menu(scene, rect, block_id, palette, cx)
+        {
+            out.push(el);
         }
         Some(out)
     }
 
     /// The `Card view ▾` / `Embed view ▾` trigger (`affine-view-dropdown-menu`).
+    #[allow(clippy::too_many_arguments)]
     fn render_attachment_view_trigger<V: OverlayHost>(
         &mut self,
         block_id: &str,
         embed: bool,
         open: bool,
         btn: f32,
+        pane_origin: ui::Point<ui::Pixels>,
+        clip_pane: Option<FlowRect>,
         palette: &Palette,
         cx: &mut Context<V>,
     ) -> AnyElement {
@@ -353,10 +383,8 @@ impl Overlays {
         let hover = palette.hover;
         let toggle =
             OverlayEvent::ToggleBlockSubmenu(BlockToolbarSubmenu::AttachmentView(block_id.into()));
-        div()
+        let trigger = div()
             .id("att-tb-view")
-            .relative()
-            .child(self.toolbar_bounds.measure("att-tb-view", open))
             .flex_none()
             .w(px(VIEW_TRIGGER_W))
             .h(px(btn))
@@ -381,7 +409,13 @@ impl Overlays {
             .snapshot_text(label)
             .child(label)
             .child(chrome_icon(ChromeIcon::ChevronDown, 12.0, ink))
-            .into_any_element()
+            .into_any_element();
+        self.trigger_bounds.probe(
+            TriggerKey::ToolbarButton("attachment", "att-tb-view"),
+            pane_origin,
+            clip_pane,
+            trigger,
+        )
     }
 
     /// The view dropdown: `Card view` and `Embed view`, the current one selected. A row that
@@ -396,7 +430,16 @@ impl Overlays {
         state: AttachmentToolbarState,
         palette: &Palette,
         cx: &mut Context<V>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
+        let Some(trigger) = self
+            .trigger_bounds
+            .take(&TriggerKey::ToolbarButton("attachment", "att-tb-view"))
+        else {
+            self.close_block_submenu();
+            return None;
+        };
+        self.block_submenu_measure.set(MeasuredOverlayRect::Pending);
+        let vp = scene.popover_viewport();
         let rows = [
             (
                 "card",
@@ -413,27 +456,10 @@ impl Overlays {
                 AttachmentToolbarAction::EmbedView,
             ),
         ];
-        let menu_h = (2.0 * (TOOLBAR_MENU_PADDING + TOOLBAR_CHROME_BORDER)
-            + rows.len() as f32 * TOOLBAR_MENU_ROW_H)
-            .round();
-        let placed = place_popover(
-            self.toolbar_bounds.anchor(
-                "attachment",
-                "att-tb-view",
-                rect,
-                TOOLBAR_MENU_MIN_W,
-                scene.direction,
-            ),
-            (TOOLBAR_MENU_MIN_W, menu_h),
-            scene.popover_viewport(),
-            Placement::BelowStart,
-            4.0,
-            POPOVER_EDGE_MARGIN,
-        );
-        self.attachment_submenu_rect = Some(placed.rect);
-        let mut panel = toolbar_dropdown_panel(
+        let mut panel = measured_toolbar_dropdown_body(
             "attachment-view-menu",
-            placed.rect,
+            TOOLBAR_MENU_MIN_W,
+            vp,
             1.0,
             true,
             ui::snap_id!("overlay.attachment_toolbar.view_menu"),
@@ -468,7 +494,6 @@ impl Overlays {
                 div()
                     .id(SharedString::from(format!("att-view-{suffix}")))
                     .flex_none()
-                    .w_full()
                     .h(px(TOOLBAR_MENU_ROW_H))
                     .px(px(8.0))
                     .rounded(px(TOOLBAR_CHROME_BTN_RADIUS))
@@ -476,6 +501,7 @@ impl Overlays {
                     .items_center()
                     .gap(px(8.0))
                     .text_size(px(TYPOGRAPHY.font_sm_px))
+                    .whitespace_nowrap()
                     .text_color(disabled_ink)
                     .when(selected, |el| el.bg(palette.hover))
                     .snapshot(snap, Some("overlay.attachment_toolbar.view_menu"))
@@ -486,12 +512,20 @@ impl Overlays {
                         TOOLBAR_MENU_ICON,
                         disabled_ink,
                     ))
-                    .child(label)
+                    .child(menu_row_label_box(label))
                     .into_any_element()
             };
             panel = panel.child(row);
         }
-        dismiss_submenu_outside(panel, rect, cx).into_any_element()
+        Some(mount_measured_dropdown(
+            dismiss_submenu_outside(panel, rect, cx),
+            trigger,
+            TOOLBAR_MENU_MIN_W,
+            vp,
+            scene.direction,
+            true,
+            std::rc::Rc::clone(&self.block_submenu_measure),
+        ))
     }
 
     /// The `More` menu: the block clipboard rows, `Reload`, then `Delete`, each group split
@@ -503,35 +537,25 @@ impl Overlays {
         block_id: &str,
         palette: &Palette,
         cx: &mut Context<V>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
+        let Some(trigger) = self
+            .trigger_bounds
+            .take(&TriggerKey::ToolbarButton("attachment", "att-tb-more"))
+        else {
+            self.close_block_submenu();
+            return None;
+        };
+        self.block_submenu_measure.set(MeasuredOverlayRect::Pending);
+        let vp = scene.popover_viewport();
         let rows = block_copy_rows(scene);
-        let action_count = 1 + usize::from(scene.can_reload_attachment);
-        let menu_h = (2.0 * (TOOLBAR_MENU_PADDING + TOOLBAR_CHROME_BORDER)
-            + (rows.len() + action_count) as f32 * TOOLBAR_MENU_ROW_H
-            + action_count as f32 * 9.0)
-            .round();
-        let placed = place_popover(
-            self.toolbar_bounds.anchor(
-                "attachment",
-                "att-tb-more",
-                rect,
-                TOOLBAR_MENU_MIN_W,
-                scene.direction,
-            ),
-            (TOOLBAR_MENU_MIN_W, menu_h),
-            scene.popover_viewport(),
-            Placement::BelowStart,
-            4.0,
-            POPOVER_EDGE_MARGIN,
-        );
-        self.attachment_submenu_rect = Some(placed.rect);
         let event = |action| OverlayEvent::AttachmentToolbarAction {
             block_id: block_id.to_string(),
             action,
         };
-        let mut panel = toolbar_dropdown_panel(
+        let mut panel = measured_toolbar_dropdown_body(
             "attachment-more-menu",
-            placed.rect,
+            TOOLBAR_MENU_MIN_W,
+            vp,
             1.0,
             true,
             ui::snap_id!("overlay.attachment_toolbar.more_menu"),
@@ -595,7 +619,15 @@ impl Overlays {
                     cx,
                 ));
         }
-        dismiss_submenu_outside(panel, rect, cx).into_any_element()
+        Some(mount_measured_dropdown(
+            dismiss_submenu_outside(panel, rect, cx),
+            trigger,
+            TOOLBAR_MENU_MIN_W,
+            vp,
+            scene.direction,
+            true,
+            std::rc::Rc::clone(&self.block_submenu_measure),
+        ))
     }
 }
 
