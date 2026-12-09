@@ -1,0 +1,1788 @@
+use std::{
+    collections::{BTreeMap, BTreeSet, hash_map::DefaultHasher},
+    hash::{Hash, Hasher},
+    rc::Rc,
+};
+
+use blocksuite_playground_doc::{
+    read::{self as doc, BlockContent, BlockNode, TextAlign as BlockAlign},
+    schema::{ListType, ParagraphType, UnknownBlock},
+};
+use y_octo::{Any, TextDeltaOp, TextInsert};
+
+use crate::database::{DatabaseAuthoringState, DatabaseUiState};
+
+use super::{BlockBody, CodePreviewKind, EquationDraft, FlowPass};
+
+impl FlowPass<'_> {
+    /// Compute the pass-wide environment fingerprint once per layout pass.
+    pub(super) fn env_fingerprint_hash(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        (
+            self.input.width.to_bits(),
+            self.input.theme,
+            self.input.env_rev,
+            self.input
+                .typography
+                .map(|t| (t.style(), t.size_px().to_bits())),
+            self.direction.is_rtl(),
+            self.input.form_factor,
+            self.input.default_code_line_numbers,
+            self.text_color_override
+                .map(|c| (c.h.to_bits(), c.s.to_bits(), c.l.to_bits(), c.a.to_bits())),
+            &self.container_text_style.font_family,
+            self.container_text_style.font_weight.map(f32::to_bits),
+            self.container_text_style.italic,
+            self.container_text_style.default_align,
+        )
+            .hash(&mut h);
+        h.finish()
+    }
+
+    pub(super) fn finish_fingerprint<T: Hash + ?Sized>(&self, content: &T) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.env_fingerprint_hash().hash(&mut h);
+        content.hash(&mut h);
+        h.finish()
+    }
+
+    pub(super) fn body<T: Hash + ?Sized>(
+        &mut self,
+        key: &str,
+        content: &T,
+        build: impl FnOnce(&mut Self) -> BlockBody,
+    ) -> Rc<BlockBody> {
+        if let Some(body) = self.reuse_clean_body(key) {
+            return body;
+        }
+        let fingerprint = self.finish_fingerprint(content);
+        self.body_with_hash(key, fingerprint, build)
+    }
+
+    pub(crate) fn node_fingerprint_hash(
+        &self,
+        node: &BlockNode,
+        width: f32,
+        list_depth: usize,
+        align: BlockAlign,
+    ) -> u64 {
+        let env_fp = self.env_fingerprint_hash();
+        self.node_fingerprint_hash_with_env(node, width, list_depth, align, env_fp)
+    }
+
+    pub(super) fn node_fingerprint_hash_with_env(
+        &self,
+        node: &BlockNode,
+        width: f32,
+        list_depth: usize,
+        align: BlockAlign,
+        env_fp: u64,
+    ) -> u64 {
+        let mut h = DefaultHasher::new();
+        env_fp.hash(&mut h);
+        node.content.shash(&mut h);
+        (node.children.is_empty(), width.to_bits(), list_depth, align).hash(&mut h);
+
+        let draft = self.input.equation_draft.filter(|d| match d {
+            EquationDraft::Block { block_id, .. } | EquationDraft::Inline { block_id, .. } => {
+                block_id == &node.id
+            }
+        });
+        let preview_rev =
+            super::preview::node_preview_fingerprint(node, draft, self.input.pdf_previews);
+        let embed_preview = match &node.content {
+            BlockContent::EmbedLinkedDoc { page_id, .. }
+            | BlockContent::EmbedSyncedDoc { page_id, .. } => {
+                self.input.doc_directory.and_then(|dir| {
+                    dir.doc_preview(&crate::directory::EditorDocId::from(page_id.as_str()))
+                })
+            }
+            _ => None,
+        };
+        let block_utc_offset = embed_preview
+            .as_ref()
+            .filter(|p| p.updated_at_ms > 0)
+            .map_or(self.input.utc_offset_minutes, |p| {
+                self.input.utc_offset_for(p.updated_at_ms)
+            });
+        let surface_ref_sig = match &node.content {
+            BlockContent::SurfaceRef { reference, .. } => {
+                super::surface_ref::surface_ref_fingerprint(
+                    self.input.snapshot,
+                    self.input.doc_directory,
+                    reference,
+                    &node.id,
+                )
+            }
+            _ => 0,
+        };
+        (
+            draft,
+            preview_rev,
+            embed_preview,
+            block_utc_offset,
+            surface_ref_sig,
+        )
+            .hash(&mut h);
+
+        if matches!(node.content, BlockContent::Database(_)) {
+            let off = i64::from(self.input.utc_offset_for(self.database_state.clock_ms));
+            let day = self
+                .database_state
+                .clock_ms
+                .saturating_add(off * 60_000)
+                .div_euclid(86_400_000);
+            (1u8, self.database_state.mobile_readonly, day).hash(&mut h);
+            self.database_state
+                .ui_state(&node.id)
+                .filter(|s| **s != DatabaseUiState::default())
+                .shash(&mut h);
+        } else {
+            0u8.hash(&mut h);
+        }
+
+        let code_preview_sig = match &node.content {
+            BlockContent::Code { language, text, .. }
+                if self.code_preview_blocks.contains(&node.id) =>
+            {
+                Some(
+                    CodePreviewKind::from_language(language)
+                        .map_or_else(super::preview_revision, |k| {
+                            super::code_preview::code_preview_revision(k, text)
+                        }),
+                )
+            }
+            _ => None,
+        };
+        let table_focused = matches!(node.content, BlockContent::Table(_))
+            && self.focused_table_block == Some(node.id.as_str());
+        let embed_card_state = matches!(node.content, BlockContent::ExternalEmbed { .. })
+            .then(|| self.effective_embed_state(&node.id));
+        let image_preview_sig = self
+            .image_resize_preview
+            .filter(|(id, _, _)| *id == node.id)
+            .map(|(_, w, h)| (w.to_bits(), h.to_bits()));
+        let extra_prop_sig: u8 = match &node.content {
+            BlockContent::Bookmark { .. } => {
+                match node.props.get("prop:style").and_then(|v| v.as_str()) {
+                    Some("list") => 1,
+                    Some("vertical") => 2,
+                    Some("cube") => 3,
+                    _ => 0,
+                }
+            }
+            BlockContent::Code { .. } => {
+                let ln = match node.props.get("prop:lineNumber").and_then(|v| v.as_bool()) {
+                    None => 0,
+                    Some(false) => 1,
+                    Some(true) => 2,
+                };
+                ln | (u8::from(
+                    node.props
+                        .get("prop:collapsed")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                ) << 2)
+            }
+            BlockContent::Callout { .. } => match node.children.first().map(|c| &c.content) {
+                Some(BlockContent::Paragraph { kind, .. }) => (*kind as u8).wrapping_add(1),
+                _ => 0,
+            },
+            _ => 0,
+        };
+        let linked_doc_alias =
+            matches!(&node.content, BlockContent::EmbedLinkedDoc { .. }).then(|| {
+                ["prop:title", "prop:description"]
+                    .map(|k| node.props.get(k).and_then(|v| v.as_str()))
+            });
+        let callout_icon_style = match &node.content {
+            BlockContent::Callout { .. } => node
+                .props
+                .get("prop:icon")
+                .map(|icon| ["type", "color"].map(|k| icon.get(k).and_then(|v| v.as_str()))),
+            _ => None,
+        };
+        let doc_id = &self.input.snapshot.doc_id;
+        let doc_display_sig = self.input.doc_directory.and_then(|dir| {
+            super::display_sig::block_doc_display_signature(
+                node,
+                dir,
+                doc_id,
+                self.embed_depth,
+                &self.visited_embeds,
+            )
+        });
+        let image_sig = super::display_sig::block_image_signature(
+            node,
+            self.input.images,
+            self.input.doc_directory,
+            doc_id,
+            self.embed_depth,
+            &self.visited_embeds,
+        );
+        (
+            code_preview_sig,
+            table_focused,
+            embed_card_state,
+            self.folded(node),
+            image_preview_sig,
+            extra_prop_sig,
+            linked_doc_alias,
+            callout_icon_style,
+            doc_display_sig,
+            image_sig,
+            self.caption_draft.filter(|d| d.block_id == node.id),
+        )
+            .hash(&mut h);
+        h.finish()
+    }
+}
+
+trait StructuralHash {
+    fn shash(&self, h: &mut impl Hasher);
+}
+
+macro_rules! impl_shash_leaf {
+    (std: $($ty:ty),* $(,)?) => { $(impl StructuralHash for $ty { fn shash(&self, h: &mut impl Hasher) { self.hash(h); } })* };
+    (unit: $($ty:ty),* $(,)?) => { $(impl StructuralHash for $ty { fn shash(&self, h: &mut impl Hasher) { (*self as u8).hash(h); } })* };
+    (bits: $($ty:ty),* $(,)?) => { $(impl StructuralHash for $ty { fn shash(&self, h: &mut impl Hasher) { self.to_bits().hash(h); } })* };
+}
+
+macro_rules! impl_shash_struct {
+    ($($ty:ty { $($field:ident),* $(,)? });* $(;)?) => {
+        $(impl StructuralHash for $ty {
+            fn shash(&self, h: &mut impl Hasher) {
+                let Self { $($field),* } = self;
+                $($field.shash(h);)*
+            }
+        })*
+    };
+}
+
+macro_rules! impl_shash_enum {
+    ($($ty:ty { $($idx:literal => $var:ident $({ $($f:ident),* })? $(( $($t:ident),* ))?),* $(,)? });* $(;)?) => {
+        $(impl StructuralHash for $ty {
+            fn shash(&self, h: &mut impl Hasher) {
+                match self {
+                    $(Self::$var $({ $($f),* })? $(( $($t),* ))? => {
+                        ($idx as u8).hash(h);
+                        $($($f.shash(h);)*)?
+                        $($($t.shash(h);)*)?
+                    })*
+                }
+            }
+        })*
+    };
+}
+
+impl_shash_leaf!(bits: f32, f64);
+impl_shash_leaf!(std: bool, u32, usize, i32, i64, String, (i32, u32), (String, String), BTreeSet<String>, BlockAlign, doc::ExternalEmbedKind, doc::DatabaseViewMode);
+impl_shash_leaf!(unit: ParagraphType, ListType, doc::NoteDisplayMode, doc::ShapeType, doc::StrokeStyle, doc::ShapeStyle, doc::VerticalAlign, doc::EndpointStyle, doc::ConnectorMode, doc::MindmapLayoutType, doc::MindmapStyle);
+
+impl<T: StructuralHash + ?Sized> StructuralHash for &T {
+    fn shash(&self, h: &mut impl Hasher) {
+        (**self).shash(h);
+    }
+}
+
+impl<T: StructuralHash> StructuralHash for Option<T> {
+    fn shash(&self, h: &mut impl Hasher) {
+        match self {
+            None => 0u8.hash(h),
+            Some(v) => {
+                1u8.hash(h);
+                v.shash(h);
+            }
+        }
+    }
+}
+
+impl<T: StructuralHash> StructuralHash for Vec<T> {
+    fn shash(&self, h: &mut impl Hasher) {
+        self.len().hash(h);
+        for v in self {
+            v.shash(h);
+        }
+    }
+}
+
+impl<T: StructuralHash, const N: usize> StructuralHash for [T; N] {
+    fn shash(&self, h: &mut impl Hasher) {
+        for v in self {
+            v.shash(h);
+        }
+    }
+}
+
+impl<K: Hash, V: StructuralHash> StructuralHash for BTreeMap<K, V> {
+    fn shash(&self, h: &mut impl Hasher) {
+        self.len().hash(h);
+        for (k, v) in self {
+            k.hash(h);
+            v.shash(h);
+        }
+    }
+}
+
+impl StructuralHash for crate::database::CellRange {
+    fn shash(&self, h: &mut impl Hasher) {
+        super::surface_ref::hash_debug(self, h);
+    }
+}
+
+impl StructuralHash for DatabaseAuthoringState {
+    fn shash(&self, h: &mut impl Hasher) {
+        if *self == Self::default() {
+            0u8.hash(h);
+        } else {
+            1u8.hash(h);
+            super::surface_ref::hash_debug(self, h);
+        }
+    }
+}
+
+impl StructuralHash for serde_json::Value {
+    fn shash(&self, h: &mut impl Hasher) {
+        match self {
+            Self::Null => 0u8.hash(h),
+            Self::Bool(b) => (1u8, b).hash(h),
+            Self::Number(n) => {
+                2u8.hash(h);
+                if let Some(i) = n.as_i64() {
+                    (0u8, i).hash(h);
+                } else if let Some(u) = n.as_u64() {
+                    (1u8, u).hash(h);
+                } else if let Some(f) = n.as_f64() {
+                    (2u8, f.to_bits()).hash(h);
+                } else {
+                    3u8.hash(h);
+                }
+            }
+            Self::String(s) => (3u8, s).hash(h),
+            Self::Array(items) => {
+                4u8.hash(h);
+                items.shash(h);
+            }
+            Self::Object(map) => {
+                (5u8, map.len()).hash(h);
+                for (k, val) in map {
+                    k.hash(h);
+                    val.shash(h);
+                }
+            }
+        }
+    }
+}
+
+impl StructuralHash for Any {
+    fn shash(&self, h: &mut impl Hasher) {
+        match self {
+            Self::Undefined => 0u8.hash(h),
+            Self::Null => 1u8.hash(h),
+            Self::Integer(v) => (2u8, v).hash(h),
+            Self::Float32(v) => (3u8, v.0.to_bits()).hash(h),
+            Self::Float64(v) => (4u8, v.0.to_bits()).hash(h),
+            Self::BigInt64(v) => (5u8, v).hash(h),
+            Self::False => 6u8.hash(h),
+            Self::True => 7u8.hash(h),
+            Self::String(s) => (8u8, s).hash(h),
+            Self::Object(map) => {
+                (9u8, map.len()).hash(h);
+                // Combine entry hashes commutatively so HashMap order never changes the digest.
+                let (mut xor_acc, mut sum_acc) = (0u64, 0u64);
+                for (k, v) in map.iter() {
+                    let mut entry = DefaultHasher::new();
+                    k.hash(&mut entry);
+                    v.shash(&mut entry);
+                    let eh = entry.finish();
+                    xor_acc ^= eh;
+                    sum_acc = sum_acc.wrapping_add(eh);
+                }
+                (xor_acc, sum_acc).hash(h);
+            }
+            Self::Array(items) => {
+                10u8.hash(h);
+                items.shash(h);
+            }
+            Self::Binary(bytes) => (11u8, bytes).hash(h),
+        }
+    }
+}
+
+impl StructuralHash for TextDeltaOp {
+    fn shash(&self, h: &mut impl Hasher) {
+        match self {
+            Self::Insert { insert, format } => {
+                0u8.hash(h);
+                match insert {
+                    TextInsert::Text(s) => (0u8, s).hash(h),
+                    TextInsert::Embed(items) => {
+                        1u8.hash(h);
+                        items.shash(h);
+                    }
+                }
+                format.shash(h);
+            }
+            Self::Retain { retain, format } => {
+                (1u8, retain).hash(h);
+                format.shash(h);
+            }
+            Self::Delete { delete } => (2u8, delete).hash(h),
+        }
+    }
+}
+
+impl_shash_struct! {
+    doc::RichText { plain, delta };
+    doc::TableRow { row_id, order, background_color };
+    doc::TableColumn { column_id, order, width, background_color };
+    doc::TableCell { text };
+    doc::TableData { rows, columns, cells };
+    doc::DatabaseColumn { id, column_type, name, data };
+    doc::DatabaseRow { row_id, title, created_at };
+    doc::DatabaseViewColumn { id, width, hide, stat_calc_type };
+    doc::DatabaseGroupBy { kind, column_id, name, sort, hide_empty };
+    doc::DatabaseGroupProperty { key, hide, manually_card_sort };
+    doc::DatabaseViewHeader { title_column, icon_column, image_column, cover_column };
+    doc::DatabaseCalendarDate { start_column_id, end_column_id };
+    doc::DatabaseCalendarCard { title_column_id, visible_property_ids };
+    doc::DatabaseView {
+        id, name, mode, columns, filter, sort, group_by, group_properties, header, date, card, ui,
+        extra,
+    };
+    doc::DatabaseData { title, columns, rows, cells, views };
+    DatabaseUiState {
+        active_view_id, calendar_month, calendar_selected_day, view_tabs_scroll_px,
+        reveal_active_tab, more_views_open, mobile_readonly_notice, collapsed_groups,
+        selected_rows, focused_cell, focused_group, cell_range, search_query, authoring,
+    };
+    doc::ConnectorEndpoint { id, position };
+    doc::ConnectorLabelOffset { distance, anchor };
+    doc::ConnectorLabelConstraints { has_max_width, max_width };
+    doc::ConnectorLabelStyle { color, font_family, font_size, font_weight, font_style, text_align };
+    doc::SurfaceShape {
+        shape_type, radius, xywh, filled, fill_color, stroke_color, stroke_width, stroke_style,
+        shape_style, roughness, text, text_display, color, font_family, font_size, font_weight,
+        font_style, text_align, text_vertical_align, padding,
+    };
+    doc::SurfaceConnector {
+        rough, mode, source, target, stroke, stroke_width, stroke_style, roughness,
+        front_endpoint_style, rear_endpoint_style, text, label_display, label_xywh, label_offset,
+        label_constraints, label_style,
+    };
+    doc::SurfaceStroke { simulated_pressure, points, xywh, color, line_width };
+    doc::SurfaceText {
+        xywh, text, color, font_family, font_size, font_weight, font_style, text_align,
+        has_max_width,
+    };
+    doc::MindmapNodeDetail { index, parent, collapsed };
+    doc::SurfaceMindmap { layout_type, style, nodes };
+    doc::SurfaceElement { id, index, hidden, locked_by_self, seed, rotate, props, kind };
+    UnknownBlock { id, flavour, version, children, prop_keys };
+}
+
+impl_shash_enum! {
+    doc::ColorValue {
+        0 => Single(s),
+        1 => Themed { light, dark },
+    };
+    doc::DatabaseCellValue {
+        0 => RichText(rt),
+        1 => Text(s),
+        2 => MultiSelect(items),
+        3 => Number(n),
+        4 => Integer(i),
+        5 => Bool(b),
+        6 => Null,
+        7 => Json(v),
+    };
+    doc::SurfaceElementKind {
+        0 => Shape(s),
+        1 => Connector(c),
+        2 => Brush(s),
+        3 => Highlighter(s),
+        4 => Text(t),
+        5 => Group { title, children },
+        6 => Mindmap(m),
+        7 => Unknown { element_type },
+    };
+    BlockContent {
+        0 => Page { title },
+        1 => Surface { element_count, elements },
+        2 => Note { display_mode, xywh, background, hidden },
+        3 => Paragraph { kind, text, collapsed, text_align },
+        4 => List { kind, checked, collapsed, text, order, numbered_index, text_align },
+        5 => Divider,
+        6 => Code { language, wrap, text, caption },
+        7 => Image { source_id, width, height, caption, text_align },
+        8 => Bookmark { url, title, description, caption },
+        9 => Frame { title, xywh },
+        10 => EdgelessText { xywh },
+        11 => Latex { latex },
+        12 => Callout { icon, text, background_color },
+        13 => Table(table),
+        14 => Attachment { name, size, mime_type, source_id, caption, embed },
+        15 => EmbedLinkedDoc { page_id, style, caption },
+        16 => EmbedSyncedDoc { page_id, caption },
+        17 => SurfaceRef { reference, ref_flavour, caption },
+        18 => ExternalEmbed { kind, url, title, description, html, caption },
+        19 => Database(db),
+        20 => Unknown(u),
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+    use blocksuite_playground_doc::{
+        read::{
+            BlockContent, BlockNode, ColorValue, DatabaseCellValue, DatabaseColumn, DatabaseData,
+            DatabaseRow, DatabaseView, DatabaseViewColumn, DatabaseViewMode, ExternalEmbedKind,
+            NoteDisplayMode, PageSnapshot, RichText, ShapeStyle, ShapeType, StrokeStyle,
+            SurfaceElement, SurfaceElementKind, SurfaceShape, TableCell, TableColumn, TableData,
+            TableRow, TextAlign, VerticalAlign,
+        },
+        schema::{ListType, ParagraphType, UnknownBlock},
+    };
+    use serde_json::json;
+    use ui::{AppContext as _, Application, Direction, HeadlessPlatform, Hsla, WindowOptions};
+    use y_octo::{AHashMap, Any, TextAttributes, TextDeltaOp, TextInsert};
+
+    use super::*;
+    use crate::block_flow::{
+        BlockFlow, CaptionDraft, ContainerTextStyle, EditorFontStyle, EditorTypography,
+        EmbedCardState, EquationDraft, FlowInput, FormFactor,
+    };
+    use crate::theme::{PlaygroundTheme, register_bundled_fonts};
+
+    fn rich(s: &str, bold: bool) -> RichText {
+        let format = bold.then(|| TextAttributes::from([("bold".into(), Any::True)]));
+        RichText {
+            plain: s.into(),
+            delta: vec![TextDeltaOp::Insert {
+                insert: TextInsert::Text(s.into()),
+                format,
+            }],
+        }
+    }
+
+    fn make_node(id: &str, flavour: &str, content: BlockContent) -> BlockNode {
+        BlockNode {
+            id: id.into(),
+            flavour: flavour.into(),
+            version: Some(1),
+            content,
+            props: BTreeMap::new(),
+            children: Vec::new(),
+        }
+    }
+
+    fn hash_content_once(content: &BlockContent) -> u64 {
+        let mut h = DefaultHasher::new();
+        content.shash(&mut h);
+        h.finish()
+    }
+
+    #[test]
+    fn block_content_structural_hash_tracks_every_variant_and_key_field() {
+        let base_table = TableData {
+            rows: vec![TableRow {
+                row_id: "r1".into(),
+                order: "a0".into(),
+                background_color: None,
+            }],
+            columns: vec![TableColumn {
+                column_id: "c1".into(),
+                order: "a0".into(),
+                width: Some(120.0),
+                background_color: None,
+            }],
+            cells: BTreeMap::from([(
+                ("r1".into(), "c1".into()),
+                TableCell {
+                    text: rich("cell", false),
+                },
+            )]),
+        };
+        let mut alt_table_cell = base_table.clone();
+        alt_table_cell.cells.insert(
+            ("r1".into(), "c1".into()),
+            TableCell {
+                text: rich("cell", true),
+            },
+        );
+        let mut alt_table_col_w = base_table.clone();
+        alt_table_col_w.columns[0].width = Some(160.0);
+
+        let base_db = DatabaseData {
+            title: rich("DB", false),
+            columns: vec![DatabaseColumn {
+                id: "c1".into(),
+                column_type: "number".into(),
+                name: "Val".into(),
+                data: json!({"format": "plain"}),
+            }],
+            rows: vec![DatabaseRow {
+                row_id: "r1".into(),
+                title: rich("Row 1", false),
+                created_at: Some(100),
+            }],
+            cells: BTreeMap::from([(("r1".into(), "c1".into()), DatabaseCellValue::Number(1.5))]),
+            views: vec![DatabaseView {
+                id: "v1".into(),
+                name: "Table".into(),
+                mode: DatabaseViewMode::Table,
+                columns: vec![DatabaseViewColumn {
+                    id: "c1".into(),
+                    width: Some(150.0),
+                    hide: Some(false),
+                    stat_calc_type: None,
+                }],
+                filter: None,
+                sort: None,
+                group_by: None,
+                group_properties: Vec::new(),
+                header: None,
+                date: None,
+                card: None,
+                ui: None,
+                extra: BTreeMap::new(),
+            }],
+        };
+        let mut alt_db_cell = base_db.clone();
+        alt_db_cell
+            .cells
+            .insert(("r1".into(), "c1".into()), DatabaseCellValue::Number(2.5));
+        let mut alt_db_view = base_db.clone();
+        alt_db_view.views[0].mode = DatabaseViewMode::Kanban;
+
+        let base_shape = SurfaceElement {
+            id: "s1".into(),
+            index: "a0".into(),
+            hidden: false,
+            locked_by_self: false,
+            seed: 7,
+            rotate: 0.0,
+            props: BTreeMap::new(),
+            kind: SurfaceElementKind::Shape(SurfaceShape {
+                shape_type: ShapeType::Rect,
+                radius: 0.0,
+                xywh: [0.0, 0.0, 100.0, 60.0],
+                filled: true,
+                fill_color: ColorValue::Single("#fff".into()),
+                stroke_color: ColorValue::Single("#000".into()),
+                stroke_width: 2.0,
+                stroke_style: StrokeStyle::Solid,
+                shape_style: ShapeStyle::General,
+                roughness: 1.4,
+                text: rich("Box", false),
+                text_display: true,
+                color: ColorValue::Single("#111".into()),
+                font_family: "Inter".into(),
+                font_size: 16.0,
+                font_weight: "400".into(),
+                font_style: "normal".into(),
+                text_align: TextAlign::Center,
+                text_vertical_align: VerticalAlign::Center,
+                padding: [10.0, 20.0],
+            }),
+        };
+        let mut alt_shape = base_shape.clone();
+        alt_shape.rotate = 15.0;
+
+        let pairs: Vec<(&str, BlockContent, BlockContent)> = vec![
+            (
+                "paragraph_text",
+                BlockContent::Paragraph {
+                    kind: ParagraphType::Text,
+                    text: rich("hello", false),
+                    collapsed: false,
+                    text_align: None,
+                },
+                BlockContent::Paragraph {
+                    kind: ParagraphType::Text,
+                    text: rich("world", false),
+                    collapsed: false,
+                    text_align: None,
+                },
+            ),
+            (
+                "paragraph_marks",
+                BlockContent::Paragraph {
+                    kind: ParagraphType::Text,
+                    text: rich("hello", false),
+                    collapsed: false,
+                    text_align: None,
+                },
+                BlockContent::Paragraph {
+                    kind: ParagraphType::Text,
+                    text: rich("hello", true),
+                    collapsed: false,
+                    text_align: None,
+                },
+            ),
+            (
+                "paragraph_heading_level",
+                BlockContent::Paragraph {
+                    kind: ParagraphType::H1,
+                    text: rich("title", false),
+                    collapsed: false,
+                    text_align: None,
+                },
+                BlockContent::Paragraph {
+                    kind: ParagraphType::H2,
+                    text: rich("title", false),
+                    collapsed: false,
+                    text_align: None,
+                },
+            ),
+            (
+                "list_checked",
+                BlockContent::List {
+                    kind: ListType::Todo,
+                    checked: false,
+                    collapsed: false,
+                    text: rich("task", false),
+                    order: None,
+                    numbered_index: None,
+                    text_align: None,
+                },
+                BlockContent::List {
+                    kind: ListType::Todo,
+                    checked: true,
+                    collapsed: false,
+                    text: rich("task", false),
+                    order: None,
+                    numbered_index: None,
+                    text_align: None,
+                },
+            ),
+            (
+                "code_language",
+                BlockContent::Code {
+                    language: "rust".into(),
+                    wrap: false,
+                    text: "let x = 1;".into(),
+                    caption: String::new(),
+                },
+                BlockContent::Code {
+                    language: "python".into(),
+                    wrap: false,
+                    text: "let x = 1;".into(),
+                    caption: String::new(),
+                },
+            ),
+            (
+                "image_dimensions",
+                BlockContent::Image {
+                    source_id: "blob-1".into(),
+                    width: Some(320.0),
+                    height: Some(200.0),
+                    caption: String::new(),
+                    text_align: None,
+                },
+                BlockContent::Image {
+                    source_id: "blob-1".into(),
+                    width: Some(360.0),
+                    height: Some(200.0),
+                    caption: String::new(),
+                    text_align: None,
+                },
+            ),
+            (
+                "callout_bg",
+                BlockContent::Callout {
+                    icon: "Info".into(),
+                    text: rich("note", false),
+                    background_color: Some("blue".into()),
+                },
+                BlockContent::Callout {
+                    icon: "Info".into(),
+                    text: rich("note", false),
+                    background_color: Some("green".into()),
+                },
+            ),
+            (
+                "table_cell_marks",
+                BlockContent::Table(base_table.clone()),
+                BlockContent::Table(alt_table_cell),
+            ),
+            (
+                "table_col_width",
+                BlockContent::Table(base_table),
+                BlockContent::Table(alt_table_col_w),
+            ),
+            (
+                "database_cell_value",
+                BlockContent::Database(base_db.clone()),
+                BlockContent::Database(alt_db_cell),
+            ),
+            (
+                "database_view_mode",
+                BlockContent::Database(base_db),
+                BlockContent::Database(alt_db_view),
+            ),
+            (
+                "surface_element_rotate",
+                BlockContent::Surface {
+                    element_count: 1,
+                    elements: vec![base_shape],
+                },
+                BlockContent::Surface {
+                    element_count: 1,
+                    elements: vec![alt_shape],
+                },
+            ),
+            (
+                "external_embed_kind",
+                BlockContent::ExternalEmbed {
+                    kind: ExternalEmbedKind::Youtube,
+                    url: "https://example.com".into(),
+                    title: None,
+                    description: None,
+                    html: None,
+                    caption: String::new(),
+                },
+                BlockContent::ExternalEmbed {
+                    kind: ExternalEmbedKind::Figma,
+                    url: "https://example.com".into(),
+                    title: None,
+                    description: None,
+                    html: None,
+                    caption: String::new(),
+                },
+            ),
+            (
+                "unknown_flavour",
+                BlockContent::Unknown(UnknownBlock {
+                    id: "u1".into(),
+                    flavour: "custom:a".into(),
+                    version: Some(1),
+                    children: Vec::new(),
+                    prop_keys: vec!["prop:x".into()],
+                }),
+                BlockContent::Unknown(UnknownBlock {
+                    id: "u1".into(),
+                    flavour: "custom:b".into(),
+                    version: Some(1),
+                    children: Vec::new(),
+                    prop_keys: vec!["prop:x".into()],
+                }),
+            ),
+        ];
+
+        for (label, left, right) in pairs {
+            assert_eq!(
+                hash_content_once(&left),
+                hash_content_once(&left),
+                "hash must be deterministic for {label}"
+            );
+            assert_ne!(
+                hash_content_once(&left),
+                hash_content_once(&right),
+                "hash must change for {label}"
+            );
+        }
+    }
+
+    #[test]
+    fn any_object_hash_is_order_independent_and_value_sensitive() {
+        let mut map_a = AHashMap::default();
+        map_a.insert("type".to_string(), Any::String("LinkedPage".into()));
+        map_a.insert("pageId".to_string(), Any::String("doc-1".into()));
+        map_a.insert("flag".to_string(), Any::True);
+
+        let mut map_b = AHashMap::default();
+        map_b.insert("flag".to_string(), Any::True);
+        map_b.insert("pageId".to_string(), Any::String("doc-1".into()));
+        map_b.insert("type".to_string(), Any::String("LinkedPage".into()));
+
+        let mut map_c = map_b.clone();
+        map_c.insert("pageId".to_string(), Any::String("doc-2".into()));
+
+        let hash_one = |m: AHashMap<String, Any>| {
+            let mut h = DefaultHasher::new();
+            Any::Object(Box::new(m)).shash(&mut h);
+            h.finish()
+        };
+        assert_eq!(hash_one(map_a), hash_one(map_b));
+        assert_ne!(hash_one(map_c), {
+            let mut m = AHashMap::default();
+            m.insert("type".to_string(), Any::String("LinkedPage".into()));
+            m.insert("pageId".to_string(), Any::String("doc-1".into()));
+            m.insert("flag".to_string(), Any::True);
+            hash_one(m)
+        });
+    }
+
+    #[test]
+    fn node_fingerprint_tracks_callout_icon_style_env_and_external_inputs() {
+        let platform = HeadlessPlatform::new(800, 600, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|cx| {
+            register_bundled_fonts(cx).expect("fonts");
+        });
+        let win = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+            })
+            .expect("window");
+
+        app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                let titles = BTreeMap::new();
+                let images = HashMap::new();
+                let snap = PageSnapshot {
+                    doc_id: "doc:fp-test".into(),
+                    root: None,
+                    detached: Vec::new(),
+                    surface_ref_registration: Default::default(),
+                };
+                let db_state = crate::database::DatabaseFlowState::default();
+                let empty_set = BTreeSet::new();
+                let embed_states = HashMap::new();
+                let container_style = ContainerTextStyle::default();
+
+                let mut base_callout = make_node(
+                    "co-1",
+                    "affine:callout",
+                    BlockContent::Callout {
+                        icon: "Info".into(),
+                        text: rich("Callout", false),
+                        background_color: Some("blue".into()),
+                    },
+                );
+                base_callout.props.insert(
+                    "prop:icon".into(),
+                    json!({"type": "affine-icon", "color": "--affine-v2-icon-primary"}),
+                );
+
+                let compute =
+                    |node: &BlockNode,
+                     width: f32,
+                     list_depth: usize,
+                     align: TextAlign,
+                     theme: PlaygroundTheme,
+                     direction: Direction,
+                     typography: Option<EditorTypography>,
+                     form_factor: FormFactor,
+                     text_color_override: Option<Hsla>,
+                     caption_draft: Option<&CaptionDraft>,
+                     equation_draft: Option<&EquationDraft>,
+                     embed_card_state: Option<EmbedCardState>| {
+                        let mut embeds = embed_states.clone();
+                        if let Some(st) = embed_card_state {
+                            embeds.insert(node.id.clone(), st);
+                        }
+                        let input = FlowInput {
+                            typography,
+                            snapshot: &snap,
+                            width,
+                            theme,
+                            page_titles: &titles,
+                            images: &images,
+                            pdf_previews: None,
+                            doc_directory: None,
+                            equation_draft,
+                            env_rev: 1,
+                            direction,
+                            form_factor,
+                            default_code_line_numbers: None,
+                            utc_offset_minutes: 0,
+                            utc_offset_at: None,
+                        };
+                        let pass = FlowPass {
+                            dirty: None,
+                            input: &input,
+                            palette: theme.palette(),
+                            window,
+                            direction,
+                            previous: HashMap::new(),
+                            next: HashMap::new(),
+                            database_state: &db_state,
+                            database_hits: HashMap::new(),
+                            database_authoring_hits: HashMap::new(),
+                            database_popover_anchors: HashMap::new(),
+                            database_active_cells: HashMap::new(),
+                            database_overflow_tabs: HashMap::new(),
+                            database_view_tabs_max_scroll: HashMap::new(),
+                            code_preview_blocks: &empty_set,
+                            local_collapsed: &empty_set,
+                            local_expanded: &empty_set,
+                            focused_table_block: None,
+                            embed_states: &embeds,
+                            embeds_shielded: false,
+                            text_color_override,
+                            container_text_style: &container_style,
+                            image_resize_preview: None,
+                            caption_draft,
+                            blocks: Vec::new(),
+                            stats: super::super::FlowStats::default(),
+                            y: 0.0,
+                            pending_margin: None,
+                            embed_depth: 0,
+                            visited_embeds: BTreeSet::new(),
+                        };
+                        pass.node_fingerprint_hash(node, width, list_depth, align)
+                    };
+
+                let base_fp = compute(
+                    &base_callout,
+                    600.0,
+                    0,
+                    TextAlign::Left,
+                    PlaygroundTheme::Light,
+                    Direction::Ltr,
+                    None,
+                    FormFactor::Desktop,
+                    None,
+                    None,
+                    None,
+                    None,
+                );
+
+                let mut alt_icon_type = base_callout.clone();
+                alt_icon_type.props.insert(
+                    "prop:icon".into(),
+                    json!({"type": "emoji", "color": "--affine-v2-icon-primary"}),
+                );
+                let mut alt_icon_color = base_callout.clone();
+                alt_icon_color.props.insert(
+                    "prop:icon".into(),
+                    json!({"type": "affine-icon", "color": "--affine-v2-icon-activated"}),
+                );
+                let alt_caption = CaptionDraft {
+                    block_id: "co-1".into(),
+                    text: "draft".into(),
+                };
+                let alt_eq = EquationDraft::Block {
+                    block_id: "co-1".into(),
+                    latex: "x^2".into(),
+                };
+
+                let variants: [(&str, u64); 11] = [
+                    (
+                        "callout_icon_type",
+                        compute(
+                            &alt_icon_type,
+                            600.0,
+                            0,
+                            TextAlign::Left,
+                            PlaygroundTheme::Light,
+                            Direction::Ltr,
+                            None,
+                            FormFactor::Desktop,
+                            None,
+                            None,
+                            None,
+                            None,
+                        ),
+                    ),
+                    (
+                        "callout_icon_color",
+                        compute(
+                            &alt_icon_color,
+                            600.0,
+                            0,
+                            TextAlign::Left,
+                            PlaygroundTheme::Light,
+                            Direction::Ltr,
+                            None,
+                            FormFactor::Desktop,
+                            None,
+                            None,
+                            None,
+                            None,
+                        ),
+                    ),
+                    (
+                        "width",
+                        compute(
+                            &base_callout,
+                            520.0,
+                            0,
+                            TextAlign::Left,
+                            PlaygroundTheme::Light,
+                            Direction::Ltr,
+                            None,
+                            FormFactor::Desktop,
+                            None,
+                            None,
+                            None,
+                            None,
+                        ),
+                    ),
+                    (
+                        "list_depth",
+                        compute(
+                            &base_callout,
+                            600.0,
+                            2,
+                            TextAlign::Left,
+                            PlaygroundTheme::Light,
+                            Direction::Ltr,
+                            None,
+                            FormFactor::Desktop,
+                            None,
+                            None,
+                            None,
+                            None,
+                        ),
+                    ),
+                    (
+                        "align",
+                        compute(
+                            &base_callout,
+                            600.0,
+                            0,
+                            TextAlign::Center,
+                            PlaygroundTheme::Light,
+                            Direction::Ltr,
+                            None,
+                            FormFactor::Desktop,
+                            None,
+                            None,
+                            None,
+                            None,
+                        ),
+                    ),
+                    (
+                        "theme",
+                        compute(
+                            &base_callout,
+                            600.0,
+                            0,
+                            TextAlign::Left,
+                            PlaygroundTheme::Dark,
+                            Direction::Ltr,
+                            None,
+                            FormFactor::Desktop,
+                            None,
+                            None,
+                            None,
+                            None,
+                        ),
+                    ),
+                    (
+                        "direction_rtl",
+                        compute(
+                            &base_callout,
+                            600.0,
+                            0,
+                            TextAlign::Left,
+                            PlaygroundTheme::Light,
+                            Direction::Rtl,
+                            None,
+                            FormFactor::Desktop,
+                            None,
+                            None,
+                            None,
+                            None,
+                        ),
+                    ),
+                    (
+                        "typography",
+                        compute(
+                            &base_callout,
+                            600.0,
+                            0,
+                            TextAlign::Left,
+                            PlaygroundTheme::Light,
+                            Direction::Ltr,
+                            Some(EditorTypography::new(EditorFontStyle::Serif, 18.0)),
+                            FormFactor::Desktop,
+                            None,
+                            None,
+                            None,
+                            None,
+                        ),
+                    ),
+                    (
+                        "form_factor",
+                        compute(
+                            &base_callout,
+                            600.0,
+                            0,
+                            TextAlign::Left,
+                            PlaygroundTheme::Light,
+                            Direction::Ltr,
+                            None,
+                            FormFactor::Phone,
+                            None,
+                            None,
+                            None,
+                            None,
+                        ),
+                    ),
+                    (
+                        "text_color_override",
+                        compute(
+                            &base_callout,
+                            600.0,
+                            0,
+                            TextAlign::Left,
+                            PlaygroundTheme::Light,
+                            Direction::Ltr,
+                            None,
+                            FormFactor::Desktop,
+                            Some(ui::rgb(0x112233).into()),
+                            None,
+                            None,
+                            None,
+                        ),
+                    ),
+                    (
+                        "caption_draft",
+                        compute(
+                            &base_callout,
+                            600.0,
+                            0,
+                            TextAlign::Left,
+                            PlaygroundTheme::Light,
+                            Direction::Ltr,
+                            None,
+                            FormFactor::Desktop,
+                            None,
+                            Some(&alt_caption),
+                            None,
+                            None,
+                        ),
+                    ),
+                ];
+                for (label, fp) in variants {
+                    assert_ne!(base_fp, fp, "fingerprint must change for {label}");
+                }
+                let eq_fp = compute(
+                    &base_callout,
+                    600.0,
+                    0,
+                    TextAlign::Left,
+                    PlaygroundTheme::Light,
+                    Direction::Ltr,
+                    None,
+                    FormFactor::Desktop,
+                    None,
+                    None,
+                    Some(&alt_eq),
+                    None,
+                );
+                assert_ne!(base_fp, eq_fp, "fingerprint must change for equation_draft");
+
+                let make_snap = |second_text: &str| PageSnapshot {
+                    doc_id: "doc:reuse".into(),
+                    surface_ref_registration: Default::default(),
+                    detached: Vec::new(),
+                    root: Some(BlockNode {
+                        id: "page".into(),
+                        flavour: "affine:page".into(),
+                        version: Some(2),
+                        props: BTreeMap::new(),
+                        content: BlockContent::Page {
+                            title: rich("Reuse", false),
+                        },
+                        children: vec![BlockNode {
+                            id: "note".into(),
+                            flavour: "affine:note".into(),
+                            version: Some(1),
+                            props: BTreeMap::new(),
+                            content: BlockContent::Note {
+                                display_mode: NoteDisplayMode::Both,
+                                xywh: String::new(),
+                                background: json!(""),
+                                hidden: false,
+                            },
+                            children: vec![
+                                make_node(
+                                    "p1",
+                                    "affine:paragraph",
+                                    BlockContent::Paragraph {
+                                        kind: ParagraphType::Text,
+                                        text: rich("unchanged", false),
+                                        collapsed: false,
+                                        text_align: None,
+                                    },
+                                ),
+                                make_node(
+                                    "p2",
+                                    "affine:paragraph",
+                                    BlockContent::Paragraph {
+                                        kind: ParagraphType::Text,
+                                        text: rich(second_text, false),
+                                        collapsed: false,
+                                        text_align: None,
+                                    },
+                                ),
+                            ],
+                        }],
+                    }),
+                };
+                let snap_a = make_snap("v1");
+                let snap_b = make_snap("v2");
+                let input_a = FlowInput {
+                    typography: None,
+                    snapshot: &snap_a,
+                    width: 600.0,
+                    theme: PlaygroundTheme::Light,
+                    page_titles: &titles,
+                    images: &images,
+                    pdf_previews: None,
+                    doc_directory: None,
+                    equation_draft: None,
+                    env_rev: 1,
+                    direction: Direction::Ltr,
+                    form_factor: FormFactor::Desktop,
+                    default_code_line_numbers: None,
+                    utc_offset_minutes: 0,
+                    utc_offset_at: None,
+                };
+                let input_b = FlowInput {
+                    snapshot: &snap_b,
+                    ..input_a
+                };
+                let mut flow = BlockFlow::new();
+                let first = flow.layout(&input_a, window);
+                assert_eq!(first.stats.laid_out, 3);
+                assert_eq!(first.stats.reused, 0);
+                let p1_key_ptr_before = flow.bodies.get_key_value("p1").expect("p1").0.as_ptr();
+                let p2_key_ptr_before = flow.bodies.get_key_value("p2").expect("p2").0.as_ptr();
+                let title_key_ptr_before = flow
+                    .bodies
+                    .get_key_value("\u{0}title")
+                    .expect("title")
+                    .0
+                    .as_ptr();
+
+                let second = flow.layout(&input_b, window);
+                assert_eq!(second.stats.laid_out, 1);
+                assert_eq!(second.stats.reused, 2);
+                assert_eq!(
+                    flow.bodies.get_key_value("p1").expect("p1").0.as_ptr(),
+                    p1_key_ptr_before,
+                    "unchanged block key must move from previous to next without reallocation"
+                );
+                assert_eq!(
+                    flow.bodies.get_key_value("p2").expect("p2").0.as_ptr(),
+                    p2_key_ptr_before,
+                    "changed block key must also reuse its existing String allocation"
+                );
+                assert_eq!(
+                    flow.bodies
+                        .get_key_value("\u{0}title")
+                        .expect("title")
+                        .0
+                        .as_ptr(),
+                    title_key_ptr_before,
+                    "title key must move from previous to next without reallocation"
+                );
+            })
+            .expect("update");
+        });
+    }
+
+    #[test]
+    fn node_fingerprint_tracks_extra_props_database_state_and_container_style() {
+        let platform = HeadlessPlatform::new(800, 600, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|cx| {
+            register_bundled_fonts(cx).expect("fonts");
+        });
+        let win = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+            })
+            .expect("window");
+
+        app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                let titles = BTreeMap::new();
+                let images = HashMap::new();
+                let snap = PageSnapshot {
+                    doc_id: "doc:extra".into(),
+                    root: None,
+                    detached: Vec::new(),
+                    surface_ref_registration: Default::default(),
+                };
+                let fp_of = |node: &BlockNode,
+                             db_state: &crate::database::DatabaseFlowState,
+                             code_preview: &BTreeSet<String>,
+                             focused_table: Option<&str>,
+                             embed_states: &HashMap<String, EmbedCardState>,
+                             image_preview: Option<(&str, f32, f32)>,
+                             container_style: &ContainerTextStyle,
+                             default_code_ln: Option<bool>| {
+                    let input = FlowInput {
+                        typography: None,
+                        snapshot: &snap,
+                        width: 600.0,
+                        theme: PlaygroundTheme::Light,
+                        page_titles: &titles,
+                        images: &images,
+                        pdf_previews: None,
+                        doc_directory: None,
+                        equation_draft: None,
+                        env_rev: 1,
+                        direction: Direction::Ltr,
+                        form_factor: FormFactor::Desktop,
+                        default_code_line_numbers: default_code_ln,
+                        utc_offset_minutes: 0,
+                        utc_offset_at: None,
+                    };
+                    let empty = BTreeSet::new();
+                    let pass = FlowPass {
+                        dirty: None,
+                        input: &input,
+                        palette: PlaygroundTheme::Light.palette(),
+                        window,
+                        direction: Direction::Ltr,
+                        previous: HashMap::new(),
+                        next: HashMap::new(),
+                        database_state: db_state,
+                        database_hits: HashMap::new(),
+                        database_authoring_hits: HashMap::new(),
+                        database_popover_anchors: HashMap::new(),
+                        database_active_cells: HashMap::new(),
+                        database_overflow_tabs: HashMap::new(),
+                        database_view_tabs_max_scroll: HashMap::new(),
+                        code_preview_blocks: code_preview,
+                        local_collapsed: &empty,
+                        local_expanded: &empty,
+                        focused_table_block: focused_table,
+                        embed_states,
+                        embeds_shielded: false,
+                        text_color_override: None,
+                        container_text_style: container_style,
+                        image_resize_preview: image_preview,
+                        caption_draft: None,
+                        blocks: Vec::new(),
+                        stats: super::super::FlowStats::default(),
+                        y: 0.0,
+                        pending_margin: None,
+                        embed_depth: 0,
+                        visited_embeds: BTreeSet::new(),
+                    };
+                    pass.node_fingerprint_hash(node, 600.0, 0, TextAlign::Left)
+                };
+
+                let default_db = crate::database::DatabaseFlowState::default();
+                let empty_set = BTreeSet::new();
+                let empty_embeds = HashMap::new();
+                let default_cs = ContainerTextStyle::default();
+
+                // Bookmark prop:style
+                let bm_a = make_node(
+                    "bm-1",
+                    "affine:bookmark",
+                    BlockContent::Bookmark {
+                        url: "https://example.com".into(),
+                        title: None,
+                        description: None,
+                        caption: String::new(),
+                    },
+                );
+                let mut bm_b = bm_a.clone();
+                bm_b.props.insert("prop:style".into(), json!("vertical"));
+                assert_ne!(
+                    fp_of(
+                        &bm_a,
+                        &default_db,
+                        &empty_set,
+                        None,
+                        &empty_embeds,
+                        None,
+                        &default_cs,
+                        None
+                    ),
+                    fp_of(
+                        &bm_b,
+                        &default_db,
+                        &empty_set,
+                        None,
+                        &empty_embeds,
+                        None,
+                        &default_cs,
+                        None
+                    ),
+                );
+
+                // Code prop:lineNumber, prop:collapsed, default_code_line_numbers, code_preview_blocks
+                let code_a = make_node(
+                    "code-1",
+                    "affine:code",
+                    BlockContent::Code {
+                        language: "mermaid".into(),
+                        wrap: false,
+                        text: "graph TD; A-->B;".into(),
+                        caption: String::new(),
+                    },
+                );
+                let mut code_ln = code_a.clone();
+                code_ln.props.insert("prop:lineNumber".into(), json!(true));
+                let mut code_col = code_a.clone();
+                code_col.props.insert("prop:collapsed".into(), json!(true));
+                let preview_set = BTreeSet::from(["code-1".to_string()]);
+                let base_code_fp = fp_of(
+                    &code_a,
+                    &default_db,
+                    &empty_set,
+                    None,
+                    &empty_embeds,
+                    None,
+                    &default_cs,
+                    None,
+                );
+                assert_ne!(
+                    base_code_fp,
+                    fp_of(
+                        &code_ln,
+                        &default_db,
+                        &empty_set,
+                        None,
+                        &empty_embeds,
+                        None,
+                        &default_cs,
+                        None
+                    )
+                );
+                assert_ne!(
+                    base_code_fp,
+                    fp_of(
+                        &code_col,
+                        &default_db,
+                        &empty_set,
+                        None,
+                        &empty_embeds,
+                        None,
+                        &default_cs,
+                        None
+                    )
+                );
+                assert_ne!(
+                    base_code_fp,
+                    fp_of(
+                        &code_a,
+                        &default_db,
+                        &empty_set,
+                        None,
+                        &empty_embeds,
+                        None,
+                        &default_cs,
+                        Some(false)
+                    )
+                );
+                assert_ne!(
+                    base_code_fp,
+                    fp_of(
+                        &code_a,
+                        &default_db,
+                        &preview_set,
+                        None,
+                        &empty_embeds,
+                        None,
+                        &default_cs,
+                        None
+                    )
+                );
+
+                // Table focus & image resize preview & ExternalEmbed card state & ContainerTextStyle
+                let tbl = make_node(
+                    "t-1",
+                    "affine:table",
+                    BlockContent::Table(TableData::default()),
+                );
+                assert_ne!(
+                    fp_of(
+                        &tbl,
+                        &default_db,
+                        &empty_set,
+                        None,
+                        &empty_embeds,
+                        None,
+                        &default_cs,
+                        None
+                    ),
+                    fp_of(
+                        &tbl,
+                        &default_db,
+                        &empty_set,
+                        Some("t-1"),
+                        &empty_embeds,
+                        None,
+                        &default_cs,
+                        None
+                    ),
+                );
+                let img = make_node(
+                    "img-1",
+                    "affine:image",
+                    BlockContent::Image {
+                        source_id: "s".into(),
+                        width: None,
+                        height: None,
+                        caption: String::new(),
+                        text_align: None,
+                    },
+                );
+                assert_ne!(
+                    fp_of(
+                        &img,
+                        &default_db,
+                        &empty_set,
+                        None,
+                        &empty_embeds,
+                        None,
+                        &default_cs,
+                        None
+                    ),
+                    fp_of(
+                        &img,
+                        &default_db,
+                        &empty_set,
+                        None,
+                        &empty_embeds,
+                        Some(("img-1", 200.0, 120.0)),
+                        &default_cs,
+                        None
+                    ),
+                );
+                let ext = make_node(
+                    "ext-1",
+                    "affine:embed-youtube",
+                    BlockContent::ExternalEmbed {
+                        kind: ExternalEmbedKind::Youtube,
+                        url: "https://example.com".into(),
+                        title: None,
+                        description: None,
+                        html: None,
+                        caption: String::new(),
+                    },
+                );
+                let active_embeds = HashMap::from([("ext-1".to_string(), EmbedCardState::Active)]);
+                assert_ne!(
+                    fp_of(
+                        &ext,
+                        &default_db,
+                        &empty_set,
+                        None,
+                        &empty_embeds,
+                        None,
+                        &default_cs,
+                        None
+                    ),
+                    fp_of(
+                        &ext,
+                        &default_db,
+                        &empty_set,
+                        None,
+                        &active_embeds,
+                        None,
+                        &default_cs,
+                        None
+                    ),
+                );
+                let italic_cs = ContainerTextStyle {
+                    italic: true,
+                    ..ContainerTextStyle::default()
+                };
+                assert_ne!(
+                    fp_of(
+                        &ext,
+                        &default_db,
+                        &empty_set,
+                        None,
+                        &empty_embeds,
+                        None,
+                        &default_cs,
+                        None
+                    ),
+                    fp_of(
+                        &ext,
+                        &default_db,
+                        &empty_set,
+                        None,
+                        &empty_embeds,
+                        None,
+                        &italic_cs,
+                        None
+                    ),
+                );
+
+                // Database UI state + clock day boundary + mobile_readonly
+                let db_node = make_node(
+                    "db-1",
+                    "affine:database",
+                    BlockContent::Database(DatabaseData::default()),
+                );
+                let db_base_fp = fp_of(
+                    &db_node,
+                    &default_db,
+                    &empty_set,
+                    None,
+                    &empty_embeds,
+                    None,
+                    &default_cs,
+                    None,
+                );
+                let mut db_day = crate::database::DatabaseFlowState::default();
+                db_day.set_calendar_selected_day("db-1", Some(42));
+                let mut db_next_day = crate::database::DatabaseFlowState::default();
+                db_next_day.clock_ms = 86_400_000;
+                let mut db_ro = crate::database::DatabaseFlowState::default();
+                db_ro.mobile_readonly = true;
+                assert_ne!(
+                    db_base_fp,
+                    fp_of(
+                        &db_node,
+                        &db_day,
+                        &empty_set,
+                        None,
+                        &empty_embeds,
+                        None,
+                        &default_cs,
+                        None
+                    )
+                );
+                assert_ne!(
+                    db_base_fp,
+                    fp_of(
+                        &db_node,
+                        &db_next_day,
+                        &empty_set,
+                        None,
+                        &empty_embeds,
+                        None,
+                        &default_cs,
+                        None
+                    )
+                );
+                assert_ne!(
+                    db_base_fp,
+                    fp_of(
+                        &db_node,
+                        &db_ro,
+                        &empty_set,
+                        None,
+                        &empty_embeds,
+                        None,
+                        &default_cs,
+                        None
+                    )
+                );
+                // Clearing UI state back to default restores exact base fingerprint.
+                db_day.set_calendar_selected_day("db-1", None);
+                assert_eq!(
+                    db_base_fp,
+                    fp_of(
+                        &db_node,
+                        &db_day,
+                        &empty_set,
+                        None,
+                        &empty_embeds,
+                        None,
+                        &default_cs,
+                        None
+                    )
+                );
+            })
+            .expect("update");
+        });
+    }
+}

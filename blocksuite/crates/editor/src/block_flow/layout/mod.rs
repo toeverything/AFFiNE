@@ -1,8 +1,8 @@
+mod fingerprint;
 mod title;
 
 use std::{
     collections::{BTreeSet, HashMap},
-    hash::{Hash, Hasher},
     rc::Rc,
 };
 
@@ -162,30 +162,25 @@ impl BlockFlow {
         self.layout_changed(input, window, None)
     }
 
-    /// The caller may identify text-only changes since the last pass when the environment
-    /// and topology are identical. All other passes fingerprint each block normally.
-    pub fn layout_changed(
+    fn run_pass(
         &mut self,
         input: &FlowInput<'_>,
         window: &Window,
         dirty: Option<&BTreeSet<String>>,
+        embed_depth: usize,
+        visited_embeds: BTreeSet<String>,
+        run: impl FnOnce(&mut FlowPass<'_>, u64),
     ) -> FlowLayout {
-        if dirty.is_none() {
-            self.prune_local_expanded(input.snapshot);
-        }
-        let direction = input.direction;
-        let default_align = self
-            .container_text_style
-            .default_align
-            .unwrap_or_else(|| input.start_align());
+        let previous = std::mem::take(&mut self.bodies);
+        let expected_blocks = previous.len();
         let mut pass = FlowPass {
             dirty,
             input,
             palette: input.theme.palette(),
             window,
-            direction,
-            previous: std::mem::take(&mut self.bodies),
-            next: HashMap::new(),
+            direction: input.direction,
+            previous,
+            next: HashMap::with_capacity(expected_blocks),
             database_state: &self.database_state,
             database_hits: std::mem::take(&mut self.database_hits),
             database_authoring_hits: std::mem::take(&mut self.database_authoring_hits),
@@ -206,41 +201,15 @@ impl BlockFlow {
                 .as_ref()
                 .map(|(id, w, h)| (id.as_str(), *w, *h)),
             caption_draft: self.caption_draft.as_ref(),
-            blocks: Vec::new(),
+            blocks: Vec::with_capacity(expected_blocks),
             stats: FlowStats::default(),
             y: 0.0,
             pending_margin: None,
-            embed_depth: 0,
-            visited_embeds: BTreeSet::new(),
+            embed_depth,
+            visited_embeds,
         };
-
-        if let Some(root) = &input.snapshot.root {
-            pass.push_title(root, TITLE_SPEC.margin_top, TITLE_SPEC.margin_bottom);
-
-            for child in &root.children {
-                if child.is_edgeless_only() {
-                    continue;
-                }
-                // Each note is its own flow root: margins never collapse across notes.
-                pass.pending_margin = None;
-                match &child.content {
-                    BlockContent::Note { hidden: true, .. } => continue,
-                    BlockContent::Note { .. } => {
-                        pass.flow(&child.children, 0.0, input.width, 0, default_align)
-                    }
-                    _ => pass.flow(
-                        std::slice::from_ref(child),
-                        0.0,
-                        input.width,
-                        0,
-                        default_align,
-                    ),
-                }
-                pass.y += pass.pending_margin.take().unwrap_or(0.0);
-            }
-            pass.y += BOTTOM_PADDING;
-        }
-
+        let env_fp = pass.env_fingerprint_hash();
+        run(&mut pass, env_fp);
         self.bodies = pass.next;
         self.database_hits = pass.database_hits;
         self.database_authoring_hits = pass.database_authoring_hits;
@@ -252,9 +221,55 @@ impl BlockFlow {
             blocks: pass.blocks,
             width: input.width,
             height: pass.y,
-            direction,
+            direction: pass.direction,
             stats: pass.stats,
         }
+    }
+
+    /// The caller may identify text-only changes since the last pass when the environment
+    /// and topology are identical. All other passes fingerprint each block normally.
+    pub fn layout_changed(
+        &mut self,
+        input: &FlowInput<'_>,
+        window: &Window,
+        dirty: Option<&BTreeSet<String>>,
+    ) -> FlowLayout {
+        if dirty.is_none() {
+            self.prune_local_expanded(input.snapshot);
+        }
+        let default_align = self
+            .container_text_style
+            .default_align
+            .unwrap_or_else(|| input.start_align());
+        self.run_pass(input, window, dirty, 0, BTreeSet::new(), |pass, env_fp| {
+            let Some(root) = &input.snapshot.root else {
+                return;
+            };
+            pass.push_title(root, TITLE_SPEC.margin_top, TITLE_SPEC.margin_bottom);
+            for child in &root.children {
+                if child.is_edgeless_only() {
+                    continue;
+                }
+                // Each note is its own flow root: margins never collapse across notes.
+                pass.pending_margin = None;
+                match &child.content {
+                    BlockContent::Note { hidden: true, .. } => continue,
+                    BlockContent::Note { .. } => {
+                        pass.flow(&child.children, 0.0, input.width, 0, default_align, env_fp)
+                    }
+                    _ => pass.flow(
+                        std::slice::from_ref(child),
+                        0.0,
+                        input.width,
+                        0,
+                        default_align,
+                        env_fp,
+                    ),
+                }
+                pass.y += pass.pending_margin.take().unwrap_or(0.0);
+            }
+            pass.y += BOTTOM_PADDING;
+        })
     }
 
     /// Lay an arbitrary slice of block nodes out in local coordinates (no page title or bottom
@@ -265,7 +280,7 @@ impl BlockFlow {
         input: &FlowInput<'_>,
         window: &Window,
     ) -> FlowLayout {
-        self.layout_nodes_nested(nodes, input, window, 0, BTreeSet::new())
+        self.layout_scoped_nodes(nodes, input, window, 0, BTreeSet::new(), None)
     }
 
     /// Lay out the document title and children of the primary Page Note in one flow.
@@ -275,14 +290,8 @@ impl BlockFlow {
         input: &FlowInput<'_>,
         window: &Window,
     ) -> FlowLayout {
-        self.layout_scoped_nodes(
-            nodes,
-            input,
-            window,
-            0,
-            BTreeSet::new(),
-            input.snapshot.root.as_ref(),
-        )
+        let root = input.snapshot.root.as_ref();
+        self.layout_scoped_nodes(nodes, input, window, 0, BTreeSet::new(), root)
     }
 
     pub(super) fn layout_nodes_nested(
@@ -305,303 +314,71 @@ impl BlockFlow {
         visited_embeds: BTreeSet<String>,
         page_note_root: Option<&BlockNode>,
     ) -> FlowLayout {
-        let direction = input.direction;
         let default_align = self
             .container_text_style
             .default_align
             .unwrap_or_else(|| input.start_align());
-        let mut pass = FlowPass {
-            dirty: None,
+        self.run_pass(
             input,
-            palette: input.theme.palette(),
             window,
-            direction,
-            previous: std::mem::take(&mut self.bodies),
-            next: HashMap::new(),
-            database_state: &self.database_state,
-            database_hits: std::mem::take(&mut self.database_hits),
-            database_authoring_hits: std::mem::take(&mut self.database_authoring_hits),
-            database_popover_anchors: std::mem::take(&mut self.database_popover_anchors),
-            database_active_cells: std::mem::take(&mut self.database_active_cells),
-            database_overflow_tabs: std::mem::take(&mut self.database_overflow_tabs),
-            database_view_tabs_max_scroll: std::mem::take(&mut self.database_view_tabs_max_scroll),
-            code_preview_blocks: &self.code_preview_blocks,
-            local_collapsed: &self.local_collapsed,
-            local_expanded: &self.local_expanded,
-            focused_table_block: self.focused_table_block.as_deref(),
-            embed_states: &self.embed_states,
-            embeds_shielded: self.embeds_shielded,
-            text_color_override: self.text_color_override,
-            container_text_style: &self.container_text_style,
-            image_resize_preview: self
-                .image_resize_preview
-                .as_ref()
-                .map(|(id, w, h)| (id.as_str(), *w, *h)),
-            caption_draft: self.caption_draft.as_ref(),
-            blocks: Vec::new(),
-            stats: FlowStats::default(),
-            y: 0.0,
-            pending_margin: None,
+            None,
             embed_depth,
             visited_embeds,
-        };
-        if let Some(root) = page_note_root {
-            const TITLE_PADDING: f32 = 26.0;
-            pass.push_title(root, TITLE_PADDING, TITLE_PADDING);
-        }
-        pass.flow(nodes, 0.0, input.width, 0, default_align);
-        pass.y += pass.pending_margin.take().unwrap_or(0.0);
-        self.bodies = pass.next;
-        self.database_hits = pass.database_hits;
-        self.database_authoring_hits = pass.database_authoring_hits;
-        self.database_popover_anchors = pass.database_popover_anchors;
-        self.database_active_cells = pass.database_active_cells;
-        self.database_overflow_tabs = pass.database_overflow_tabs;
-        self.database_view_tabs_max_scroll = pass.database_view_tabs_max_scroll;
-        FlowLayout {
-            blocks: pass.blocks,
-            width: input.width,
-            height: pass.y,
-            direction,
-            stats: pass.stats,
-        }
+            |pass, env_fp| {
+                if let Some(root) = page_note_root {
+                    const TITLE_PADDING: f32 = 26.0;
+                    pass.push_title(root, TITLE_PADDING, TITLE_PADDING);
+                }
+                pass.flow(nodes, 0.0, input.width, 0, default_align, env_fp);
+                pass.y += pass.pending_margin.take().unwrap_or(0.0);
+            },
+        )
     }
 }
 
 impl<'a> FlowPass<'a> {
-    fn reuse_clean_body(&mut self, key: &str) -> Option<Rc<BlockBody>> {
-        if self.dirty.is_some_and(|ids| !ids.contains(key))
-            && let Some((id, cached)) = self.previous.remove_entry(key)
-        {
+    pub(super) fn reuse_clean_body(&mut self, key: &str) -> Option<Rc<BlockBody>> {
+        if !self.dirty.is_some_and(|ids| !ids.contains(key)) {
+            return None;
+        }
+        if let Some((id, cached)) = self.previous.remove_entry(key) {
             self.stats.reused += 1;
             let body = cached.1.clone();
             self.next.insert(id, cached);
             return Some(body);
         }
-        None
+        let (_, body) = self.next.get(key)?;
+        self.stats.reused += 1;
+        Some(body.clone())
     }
 
-    pub(super) fn finish_fingerprint(&self, content: &dyn std::fmt::Debug) -> u64 {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        super::surface_ref::hash_debug(content, &mut hasher);
-        self.input.width.to_bits().hash(&mut hasher);
-        self.input.theme.hash(&mut hasher);
-        self.input.env_rev.hash(&mut hasher);
-        self.input
-            .typography
-            .map(|typography| (typography.style(), typography.size_px().to_bits()))
-            .hash(&mut hasher);
-        self.direction.is_rtl().hash(&mut hasher);
-        self.input.form_factor.hash(&mut hasher);
-        if let Some(c) = self.text_color_override {
-            (c.h.to_bits(), c.s.to_bits(), c.l.to_bits(), c.a.to_bits()).hash(&mut hasher);
-        }
-        self.container_text_style.font_family.hash(&mut hasher);
-        self.container_text_style
-            .font_weight
-            .map(f32::to_bits)
-            .hash(&mut hasher);
-        self.container_text_style.italic.hash(&mut hasher);
-        self.container_text_style.default_align.hash(&mut hasher);
-        hasher.finish()
-    }
-
-    fn body_with_hash(
+    pub(super) fn body_with_hash(
         &mut self,
         key: &str,
         fingerprint: u64,
         build: impl FnOnce(&mut Self) -> BlockBody,
     ) -> Rc<BlockBody> {
-        let body = match self.previous.get(key) {
-            Some((previous, body)) if *previous == fingerprint => {
-                self.stats.reused += 1;
-                body.clone()
-            }
-            _ => {
-                self.stats.laid_out += 1;
-                Rc::new(build(self))
-            }
-        };
-        self.next
-            .insert(key.to_string(), (fingerprint, body.clone()));
-        body
-    }
-
-    fn body(
-        &mut self,
-        key: &str,
-        content: &dyn std::fmt::Debug,
-        build: impl FnOnce(&mut Self) -> BlockBody,
-    ) -> Rc<BlockBody> {
-        if let Some(body) = self.reuse_clean_body(key) {
-            return body;
-        }
-        let fingerprint = self.finish_fingerprint(content);
-        self.body_with_hash(key, fingerprint, build)
-    }
-
-    pub(super) fn node_fingerprint_hash(
-        &self,
-        node: &BlockNode,
-        width: f32,
-        list_depth: usize,
-        align: BlockAlign,
-    ) -> u64 {
-        let draft_for_node = self.input.equation_draft.filter(|d| match d {
-            EquationDraft::Block { block_id, .. } | EquationDraft::Inline { block_id, .. } => {
-                block_id == &node.id
-            }
-        });
-        let preview_rev =
-            super::preview::node_preview_fingerprint(node, draft_for_node, self.input.pdf_previews);
-        let embed_preview = match &node.content {
-            BlockContent::EmbedLinkedDoc { page_id, .. }
-            | BlockContent::EmbedSyncedDoc { page_id, .. } => {
-                self.input.doc_directory.and_then(|dir| {
-                    dir.doc_preview(&crate::directory::EditorDocId::from(page_id.as_str()))
-                })
-            }
-            _ => None,
-        };
-        let surface_ref_sig = match &node.content {
-            BlockContent::SurfaceRef { reference, .. } => {
-                super::surface_ref::surface_ref_fingerprint(
-                    self.input.snapshot,
-                    self.input.doc_directory,
-                    reference,
-                    &node.id,
-                )
-            }
-            _ => 0,
-        };
-        let block_utc_offset = embed_preview
-            .as_ref()
-            .filter(|p| p.updated_at_ms > 0)
-            .map_or(self.input.utc_offset_minutes, |p| {
-                self.input.utc_offset_for(p.updated_at_ms)
-            });
-        let db_sig = matches!(node.content, BlockContent::Database(_)).then(|| {
-            let off = i64::from(self.input.utc_offset_for(self.database_state.clock_ms));
-            let day = self
-                .database_state
-                .clock_ms
-                .saturating_add(off * 60_000)
-                .div_euclid(86_400_000);
-            (
-                self.database_state.state_for(&node.id),
-                self.database_state.mobile_readonly,
-                day,
-            )
-        });
-        let code_preview_sig = match &node.content {
-            BlockContent::Code { language, text, .. }
-                if self.code_preview_blocks.contains(&node.id) =>
-            {
-                Some(
-                    CodePreviewKind::from_language(language)
-                        .map_or_else(super::preview_revision, |k| {
-                            super::code_preview::code_preview_revision(k, text)
-                        }),
-                )
-            }
-            _ => None,
-        };
-        let table_focused = matches!(node.content, BlockContent::Table(_))
-            && self.focused_table_block == Some(node.id.as_str());
-        let embed_card_state = matches!(node.content, BlockContent::ExternalEmbed { .. })
-            .then(|| self.effective_embed_state(&node.id));
-        let folded = self.folded(node);
-        let image_preview_sig = self
-            .image_resize_preview
-            .filter(|(id, _, _)| *id == node.id)
-            .map(|(_, w, h)| (w.to_bits(), h.to_bits()));
-        let extra_prop_sig: u8 = match &node.content {
-            BlockContent::Bookmark { .. } => {
-                match node.props.get("prop:style").and_then(|v| v.as_str()) {
-                    Some("list") => 1,
-                    Some("vertical") => 2,
-                    Some("cube") => 3,
-                    _ => 0,
+        let owned_key =
+            if let Some((owned_key, (prev_fp, prev_body))) = self.previous.remove_entry(key) {
+                if prev_fp == fingerprint {
+                    self.stats.reused += 1;
+                    self.next
+                        .insert(owned_key, (fingerprint, prev_body.clone()));
+                    return prev_body;
                 }
-            }
-            BlockContent::Code { .. } => {
-                let ln = match node.props.get("prop:lineNumber").and_then(|v| v.as_bool()) {
-                    None => 0,
-                    Some(false) => 1,
-                    Some(true) => 2,
-                };
-                let col = u8::from(
-                    node.props
-                        .get("prop:collapsed")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false),
-                );
-                ln | (col << 2)
-            }
-            BlockContent::Callout { .. } => match node.children.first().map(|c| &c.content) {
-                Some(BlockContent::Paragraph { kind, .. }) => (*kind as u8).wrapping_add(1),
-                _ => 0,
-            },
-            _ => 0,
-        };
-        let callout_icon_style = match &node.content {
-            BlockContent::Callout { .. } => node.props.get("prop:icon").map(|icon| {
-                ["type", "color"].map(|key| icon.get(key).and_then(serde_json::Value::as_str))
-            }),
-            _ => None,
-        };
-        let linked_doc_alias =
-            matches!(&node.content, BlockContent::EmbedLinkedDoc { .. }).then(|| {
-                ["prop:title", "prop:description"]
-                    .map(|key| node.props.get(key).and_then(|value| value.as_str()))
-            });
-        let doc_display_sig = self.input.doc_directory.and_then(|dir| {
-            super::display_sig::block_doc_display_signature(
-                node,
-                dir,
-                &self.input.snapshot.doc_id,
-                self.embed_depth,
-                &self.visited_embeds,
-            )
-        });
-        let image_sig = super::display_sig::block_image_signature(
-            node,
-            self.input.images,
-            self.input.doc_directory,
-            &self.input.snapshot.doc_id,
-            self.embed_depth,
-            &self.visited_embeds,
-        );
-        let caption_draft_for_node = self.caption_draft.filter(|d| d.block_id == node.id);
-        let fingerprint = (
-            &node.content,
-            node.children.is_empty(),
-            width.to_bits(),
-            list_depth,
-            align,
-            preview_rev,
-            draft_for_node,
-            embed_preview,
-            block_utc_offset,
-            surface_ref_sig,
-            db_sig,
-            (
-                code_preview_sig,
-                table_focused,
-                embed_card_state,
-                folded,
-                image_preview_sig,
-                (
-                    extra_prop_sig,
-                    linked_doc_alias,
-                    callout_icon_style,
-                    doc_display_sig,
-                    image_sig,
-                ),
-                caption_draft_for_node,
-            ),
-        );
-        self.finish_fingerprint(&fingerprint)
+                owned_key
+            } else if let Some((prev_fp, prev_body)) = self.next.get(key)
+                && *prev_fp == fingerprint
+            {
+                self.stats.reused += 1;
+                return prev_body.clone();
+            } else {
+                key.to_string()
+            };
+        self.stats.laid_out += 1;
+        let body = Rc::new(build(self));
+        self.next.insert(owned_key, (fingerprint, body.clone()));
+        body
     }
 
     /// Place `nodes` as siblings at horizontal offset `x` within `max_right`, collapsing
@@ -614,6 +391,7 @@ impl<'a> FlowPass<'a> {
         max_right: f32,
         list_depth: usize,
         inherited_align: BlockAlign,
+        env_fp: u64,
     ) {
         let mut collapsed_heading: Option<u8> = None;
         for (idx, node) in nodes.iter().enumerate() {
@@ -640,7 +418,8 @@ impl<'a> FlowPass<'a> {
             let body = if let Some(cached) = self.reuse_clean_body(&node.id) {
                 cached
             } else {
-                let fp = self.node_fingerprint_hash(node, width, list_depth, align);
+                let fp =
+                    self.node_fingerprint_hash_with_env(node, width, list_depth, align, env_fp);
                 self.body_with_hash(&node.id, fp, |pass| {
                     pass.block_body(node, width, list_depth, align)
                 })
@@ -695,7 +474,14 @@ impl<'a> FlowPass<'a> {
                     let child_start_idx = self.blocks.len();
                     let child_x = x + content_indent;
                     let child_max_right = (x + width - pad_x).max(child_x + 1.0);
-                    self.flow(&node.children, child_x, child_max_right, child_depth, align);
+                    self.flow(
+                        &node.children,
+                        child_x,
+                        child_max_right,
+                        child_depth,
+                        align,
+                        env_fp,
+                    );
                     // Suppress top margin of the first child so it aligns directly with the emoji.
                     if !callout_has_own_text
                         && let Some(first_child) = self.blocks.get(child_start_idx)
@@ -732,6 +518,7 @@ impl<'a> FlowPass<'a> {
                         max_right,
                         child_depth,
                         align,
+                        env_fp,
                     );
                     self.pending_margin =
                         Some(self.pending_margin.unwrap_or(0.0).max(body.margin_bottom));
