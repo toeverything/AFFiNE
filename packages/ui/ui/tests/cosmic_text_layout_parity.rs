@@ -261,6 +261,72 @@ fn reused_layout_matches_fresh_layout_across_directions_empty_lines_and_font_spa
 }
 
 #[test]
+fn fallback_chain_spans_and_char_lookups_match_primary_and_charmap() {
+    let system = test_system();
+    let plain = system.font_id(&font("Inter")).unwrap();
+    let mut chained = font("Inter");
+    chained.fallbacks = Some(FontFallbacks(Arc::new(vec!["IBM Plex Mono".into()])));
+    let primary = system.font_id(&chained).unwrap();
+    let normalize = |layout: &LineLayout, id: FontId| {
+        let mut layout = layout.clone();
+        for run in &mut layout.runs {
+            run.font_id = if run.font_id == id {
+                plain
+            } else {
+                run.font_id
+            };
+        }
+        snapshot(&layout)
+    };
+    for text in ["Quick office type", "\t a\u{7f}!~{|}", "\u{1}x\u{1f} 09"] {
+        let expected = shape(&system, text, plain, 19.);
+        assert_eq!(
+            normalize(&shape(&system, text, primary, 19.), primary),
+            snapshot(&expected)
+        );
+    }
+    let mut fallback = None;
+    for (text, cuts) in [("ab 中 cd", &[3, 6][..]), ("中x😀中 y", &[3, 4, 8, 11])] {
+        let whole = shape(&system, text, primary, 19.);
+        let mut runs = Vec::new();
+        let mut start = 0;
+        for end in cuts.iter().copied().chain([text.len()]) {
+            runs.push(FontRun {
+                len: end - start,
+                font_id: primary,
+            });
+            start = end;
+        }
+        assert_eq!(
+            snapshot(&system.layout_line(text, px(19.), &runs)),
+            snapshot(&whole)
+        );
+        for (font_id, _, glyph) in glyphs(&whole) {
+            if text[glyph.index..].starts_with('中') {
+                assert_ne!(font_id, primary, "{text:?}");
+                fallback = Some(font_id);
+            } else if text.as_bytes()[glyph.index].is_ascii() {
+                assert_eq!(font_id, primary, "{text:?}");
+            }
+        }
+    }
+    let slanted = system.font_id(&chained.italic()).unwrap();
+    let bitmap = bitmap_font();
+    for (font_id, bytes) in [
+        (primary, INTER),
+        (slanted, INTER),
+        (fallback.unwrap(), &bitmap[..]),
+    ] {
+        let charmap = swash::FontRef::from_index(bytes, 0).unwrap().charmap();
+        for ch in ['A', 'm', '\t', '\u{7f}', '中', 'א', '😀', '\u{10ffff}'] {
+            let expected = Some(charmap.map(ch)).filter(|&id| id != 0);
+            let actual = system.glyph_for_char(font_id, ch).map(|id| id.0 as u16);
+            assert_eq!(actual, expected, "{font_id:?} {ch:?}");
+        }
+    }
+}
+
+#[test]
 fn subpixel_bitmap_mask_matches_padded_alpha_bytes() {
     let system = test_system();
     let font_id = system.font_id(&font("IBM Plex Mono")).unwrap();

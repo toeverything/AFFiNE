@@ -86,6 +86,7 @@ struct CosmicTextSystemState {
 
 struct LoadedFont {
     font: Arc<CosmicTextFont>,
+    charmap: swash::proxy::CharmapProxy,
     primary_family_name: Option<SharedString>,
     stretch: Stretch,
     style: Style,
@@ -382,6 +383,7 @@ impl CosmicTextSystemState {
         let font_id = FontId(self.loaded_fonts.len());
         self.loaded_fonts.push(LoadedFont {
             upright_coords: slanted.then(|| variation_coords(&font, requested_weight, false)),
+            charmap: swash::proxy::CharmapProxy::from_font(&font.as_swash()),
             font,
             weight: requested_weight,
             primary_family_name: base.primary_family_name.clone(),
@@ -521,7 +523,8 @@ impl CosmicTextSystemState {
             // and emoji fonts often have no Latin glyphs, and they are exactly
             // what cosmic-text falls back to when the primary font lacks a
             // glyph.
-            if font.as_swash().charmap().map('m') == 0
+            let charmap = swash::proxy::CharmapProxy::from_font(&font.as_swash());
+            if charmap.materialize(&font.as_swash()).map('m') == 0
                 && !allowed_bad_font_names.contains(&postscript_name.as_str())
                 && !crate::platform::wgpu::fast::emoji_fonts::may_load_without_m(&postscript_name)
             {
@@ -533,6 +536,7 @@ impl CosmicTextSystemState {
             loaded_font_ids.push(font_id);
             self.loaded_fonts.push(LoadedFont {
                 font,
+                charmap,
                 weight: face_weight,
                 primary_family_name,
                 stretch,
@@ -562,7 +566,8 @@ impl CosmicTextSystemState {
     }
 
     fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId> {
-        let glyph_id = self.loaded_font(font_id).font.as_swash().charmap().map(ch);
+        let loaded = self.loaded_font(font_id);
+        let glyph_id = loaded.charmap.materialize(&loaded.font.as_swash()).map(ch);
         if glyph_id == 0 {
             None
         } else {
@@ -732,6 +737,7 @@ impl CosmicTextSystemState {
         let font_id = FontId(self.loaded_fonts.len());
         self.loaded_fonts.push(LoadedFont {
             upright_coords: slanted.then(|| variation_coords(&font, effective_weight, false)),
+            charmap: swash::proxy::CharmapProxy::from_font(&font.as_swash()),
             font,
             weight: effective_weight,
             primary_family_name: face
@@ -866,14 +872,16 @@ impl CosmicTextSystemState {
                 continue;
             };
             let primary_attrs = loaded.attributes(run.font_id, family);
-            if loaded.user_fallback_chain.is_empty() {
+            // fallback fonts never take ASCII (`pick_covering_slot`), so an
+            // ASCII run is one primary span.
+            if loaded.user_fallback_chain.is_empty()
+                || text.get(offs..run_end).is_some_and(str::is_ascii)
+            {
                 self.attrs_scratch.add_span(offs..run_end, &primary_attrs);
             } else {
-                let fallback_attrs: SmallVec<[Attrs<'_>; 4]> = loaded
-                    .user_fallback_chain
-                    .iter()
-                    .map(|(id, name)| loaded.attributes(*id, name))
-                    .collect();
+                let chain = &loaded.user_fallback_chain;
+                let mut fallback_attrs: SmallVec<[Option<Attrs<'_>>; 4]> =
+                    chain.iter().map(|_| None).collect();
                 let covers = |id, ch| charmap_covers(&self.loaded_fonts, id, ch);
                 for span in compute_run_spans(
                     text,
@@ -885,7 +893,8 @@ impl CosmicTextSystemState {
                 ) {
                     let attrs = match span.slot {
                         None => &primary_attrs,
-                        Some(ix) => &fallback_attrs[ix],
+                        Some(ix) => &*fallback_attrs[ix]
+                            .get_or_insert_with(|| loaded.attributes(chain[ix].0, &chain[ix].1)),
                     };
                     self.attrs_scratch.add_span(span.start..span.end, attrs);
                 }
@@ -1344,7 +1353,7 @@ fn pick_covering_slot(
 fn charmap_covers(loaded_fonts: &[LoadedFont], id: FontId, ch: char) -> bool {
     loaded_fonts
         .get(id.0)
-        .is_some_and(|loaded| loaded.font.as_swash().charmap().map(ch) != 0)
+        .is_some_and(|loaded| loaded.charmap.materialize(&loaded.font.as_swash()).map(ch) != 0)
 }
 
 fn cosmic_font_features(features: &FontFeatures) -> Result<CosmicFontFeatures> {
