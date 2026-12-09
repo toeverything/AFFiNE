@@ -549,7 +549,9 @@ impl Server {
                     let auth: Value = serde_json::from_str(auth).unwrap_or_default();
                     let token = auth["token"].as_str().unwrap_or_default().to_owned();
                     if token == "expired" {
-                        r#"44{"message":"expired"}"#.to_owned()
+                        r#"44{"message":"expired","data":{"status":401,"name":"AUTHENTICATION_REQUIRED"}}"#.to_owned()
+                    } else if token == "transient" {
+                        r#"44{"message":"transient"}"#.to_owned()
                     } else {
                         socket.user = Some(token);
                         r#"40{"sid":"socket"}"#.to_owned()
@@ -774,5 +776,22 @@ fn the_host_refuses_moves_and_local_copies_until_they_land() {
         .is_err()
     );
     assert_eq!(block_on(host.oauth_redirect_uri()).expect("redirect"), "");
+    std::fs::remove_dir_all(dir).expect("clean up");
+}
+
+#[test]
+fn a_connect_refusal_without_a_structured_code_keeps_the_session() {
+    let dir = fresh_dir("transient");
+    let runtime = runtime();
+    let server = Arc::new(Server::default());
+    let mut host = NativeCloudHost(shared(&dir, &runtime, &server));
+    resume(&mut host, "alice", "transient");
+    block_on(host.open_workspace(&scope("alice"), "ws")).expect("open");
+    assert!(
+        !settle(&mut host, &server)
+            .iter()
+            .any(|(_, _, error)| *error == RemoteError::SessionExpired)
+    );
+    host.0.close_all().expect("close");
     std::fs::remove_dir_all(dir).expect("clean up");
 }

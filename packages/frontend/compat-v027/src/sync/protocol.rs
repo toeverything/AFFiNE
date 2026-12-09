@@ -172,6 +172,28 @@ pub struct BroadcastDocInvalidationMessage {
     pub inventory_changed: Option<bool>,
 }
 
+/// Account rejection codes that ask for a new sign-in when they refuse a connection.
+const CONNECT_AUTH_CODES: [&str; 6] = [
+    "AUTHENTICATION_REQUIRED",
+    "ACCESS_TOKEN_EXPIRED",
+    "ACCESS_TOKEN_INVALID",
+    "AUTH_SESSION_EXPIRED",
+    "AUTH_SESSION_REVOKED",
+    "UNAUTHENTICATED",
+];
+
+/// Space rejection codes that pause one space when they refuse a connection, each with the
+/// pause code that it gives. The specific codes come first, because a server can send a
+/// specific `name` with a generic `type` or `code`.
+const CONNECT_DENIAL_CODES: [(&str, &str); 6] = [
+    ("SPACE_ACCESS_DENIED", "SPACE_ACCESS_DENIED"),
+    ("UNSUPPORTED_CLIENT_VERSION", "UNSUPPORTED_CLIENT_VERSION"),
+    ("ACCESS_DENIED", "ACCESS_DENIED"),
+    ("NO_PERMISSION", "FORBIDDEN"),
+    ("ACTION_FORBIDDEN", "FORBIDDEN"),
+    ("FORBIDDEN", "FORBIDDEN"),
+];
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WebsocketErrorBody {
@@ -232,6 +254,68 @@ impl WebsocketErrorBody {
         } else {
             self.canonical_code()
         }
+    }
+
+    /// Reads the structured fields of a Socket.IO `CONNECT_ERROR` payload. Each of `status`,
+    /// `code`, `type`, and `name` comes from the top level, or from the `data` object when the
+    /// top level has no value for it. A generic `Error` name counts as no value. The free-text
+    /// `message` never selects a class.
+    pub(super) fn from_connect_error(payload: &Value) -> Self {
+        let data = payload.get("data").filter(|data| data.is_object());
+        let field = |key: &str| {
+            let present = |value: &&Value| {
+                !value.is_null() && (key != "name" || value.as_str() != Some("Error"))
+            };
+            payload
+                .get(key)
+                .filter(present)
+                .or_else(|| data.and_then(|data| data.get(key)).filter(present))
+        };
+        let text = |key: &str| field(key).and_then(Value::as_str).map(str::to_owned);
+        Self {
+            status: field("status")
+                .and_then(Value::as_u64)
+                .and_then(|status| u16::try_from(status).ok()),
+            code: text("code"),
+            error_type: text("type"),
+            name: text("name").unwrap_or_default(),
+            message: payload
+                .get("message")
+                .and_then(Value::as_str)
+                .or_else(|| payload.as_str())
+                .unwrap_or_default()
+                .to_owned(),
+            data: None,
+        }
+    }
+
+    /// Returns the pause code of a connection refusal: `AUTHENTICATION_REQUIRED` for an
+    /// explicit account rejection, or a space rejection code. A `5xx` status and every refusal
+    /// without a known code or a `401` or `403` status are transient (`None`). Codes match
+    /// without regard to case, so the lowercase codes of the server errors match too.
+    pub(super) fn connect_pause_code(&self) -> Option<&'static str> {
+        if matches!(self.status, Some(500..=599)) {
+            return None;
+        }
+        let codes = [
+            self.code.as_deref(),
+            self.error_type.as_deref(),
+            Some(self.name.as_str()),
+        ];
+        let has = |code: &str| {
+            codes
+                .iter()
+                .flatten()
+                .any(|value| value.eq_ignore_ascii_case(code))
+        };
+        if self.status == Some(401) || CONNECT_AUTH_CODES.into_iter().any(has) {
+            return Some("AUTHENTICATION_REQUIRED");
+        }
+        CONNECT_DENIAL_CODES
+            .into_iter()
+            .find(|&(code, _)| has(code))
+            .map(|(_, pause)| pause)
+            .or((self.status == Some(403)).then_some("FORBIDDEN"))
     }
 
     pub fn is_permission_revoked(&self) -> bool {

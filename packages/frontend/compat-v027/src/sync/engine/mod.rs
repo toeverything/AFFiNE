@@ -248,6 +248,9 @@ pub enum SpaceSyncEvent {
     Disconnected {
         reason: String,
         next_reconnect_ms: i64,
+        /// The server refused the Socket.IO connection without a known pause code. The
+        /// credential can be stale, so a host can check it with the server.
+        connect_rejected: bool,
     },
     /// A server event that the document protocol does not handle (see [`is_reserved_event`]).
     OpaqueEvent {
@@ -1786,8 +1789,8 @@ mod tests {
             EngineIoOutput::CloseTransport
         )));
 
-        // 2. Socket.IO 44 CONNECT_ERROR pauses in AuthRequired, preserves offline queue, and
-        //    resume_with_auth sends the rotated JWT on reconnect.
+        // 2. A structured `401` Socket.IO 44 CONNECT_ERROR pauses in AuthRequired, preserves the
+        //    offline queue, and resume_with_auth sends the rotated JWT on reconnect.
         let mut cfg = SpaceSyncConfig::workspace("ws-jwt", false);
         cfg.account_id = Some("acct-1".into());
         cfg.auth_mode = SocketAuthMode::NativeJwt {
@@ -1803,13 +1806,16 @@ mod tests {
         )
         .unwrap();
         let _ = e2.drain_outbound();
-        e2.on_ws_text(r#"44{"message":"jwt expired"}"#, 1_020)
-            .unwrap();
+        e2.on_ws_text(
+            r#"44{"message":"jwt expired","data":{"status":401,"name":"AUTHENTICATION_REQUIRED"}}"#,
+            1_020,
+        )
+        .unwrap();
         assert_eq!(e2.state(), SpaceSyncState::AuthRequired);
         assert_eq!(e2.offline_queue().len(), 1);
         assert!(matches!(
             e2.drain_events().as_slice(),
-            [SpaceSyncEvent::AuthRequired { code, .. }] if code == "CONNECT_ERROR"
+            [SpaceSyncEvent::AuthRequired { code, .. }] if code == "AUTHENTICATION_REQUIRED"
         ));
 
         e2.resume_with_auth(

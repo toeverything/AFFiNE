@@ -183,18 +183,21 @@ impl SpaceSyncEngine {
                 }
             }
             SocketIoEvent::ConnectError(err) => {
-                self.clear_stale_ws_outbound();
-                self.requeue_in_flight_pushes(None);
-                self.joined_doc_ids.clear();
-                self.waiting_for_id_converter = false;
-                self.state = SpaceSyncState::AuthRequired;
-                self.engine_io.disconnect();
-                self.flush_engine_io_outputs(now_ms);
-                self.events.push(SpaceSyncEvent::AuthRequired {
-                    doc_id: None,
-                    code: "CONNECT_ERROR".to_string(),
-                    message: err.to_string(),
-                });
+                let error = super::WebsocketErrorBody::from_connect_error(&err);
+                match error.connect_pause_code() {
+                    Some(code) => self.handle_auth_or_permission_pause(
+                        None,
+                        code,
+                        error.message,
+                        None,
+                        now_ms,
+                    ),
+                    None => self.reconnect_later(
+                        &format!("socket.io connect error: {}", error.message),
+                        true,
+                        now_ms,
+                    ),
+                }
             }
             SocketIoEvent::Disconnected => {
                 self.handle_disconnect("socket.io disconnect", now_ms);
@@ -444,6 +447,10 @@ impl SpaceSyncEngine {
     }
 
     pub(super) fn handle_disconnect(&mut self, reason: &str, now_ms: i64) {
+        self.reconnect_later(reason, false, now_ms);
+    }
+
+    fn reconnect_later(&mut self, reason: &str, connect_rejected: bool, now_ms: i64) {
         self.clear_stale_ws_outbound();
         if matches!(
             self.state,
@@ -468,6 +475,7 @@ impl SpaceSyncEngine {
         self.events.push(SpaceSyncEvent::Disconnected {
             reason: reason.to_string(),
             next_reconnect_ms: next_at,
+            connect_rejected,
         });
     }
 }
@@ -477,5 +485,312 @@ pub(super) fn deferred_doc_id(deferred: Option<&DeferredAfterJoin>) -> Option<St
         Some(DeferredAfterJoin::LoadDoc { doc_id, .. }) => Some(doc_id.clone()),
         Some(DeferredAfterJoin::PushDocUpdate { entry, .. }) => Some(entry.doc_id.clone()),
         None => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::id_converter::IdConverter;
+    use crate::sync::{PushDocIntent, SPACE_PUSH_DOC_UPDATE, SpaceSyncConfig};
+
+    const OPEN: &str = r#"0{"sid":"e1","upgrades":[],"pingInterval":25000,"pingTimeout":20000}"#;
+
+    #[derive(Debug, PartialEq)]
+    enum Outcome {
+        AuthRequired,
+        PermissionRevoked(&'static str),
+        Reconnect,
+    }
+
+    /// Open a WebSocket with one queued update and answer the Socket.IO CONNECT with `payload`.
+    fn refuse_connect(payload: &str) -> SpaceSyncEngine {
+        let mut engine = SpaceSyncEngine::new(
+            SpaceSyncConfig::workspace("ws", false),
+            IdConverter::new("ws"),
+        );
+        engine
+            .push_doc_update("doc-1", vec![7, 7], PushDocIntent::Update, 10)
+            .unwrap();
+        engine.connect(1_000);
+        engine.on_ws_open(1_005);
+        engine.on_ws_text(OPEN, 1_010).unwrap();
+        let _ = engine.drain_outbound();
+        let _ = engine.drain_events();
+        engine.on_ws_text(&format!("44{payload}"), 1_020).unwrap();
+        engine
+    }
+
+    fn outcome(engine: &mut SpaceSyncEngine) -> Outcome {
+        match (engine.state(), engine.drain_events().as_slice()) {
+            (
+                SpaceSyncState::AuthRequired,
+                [
+                    SpaceSyncEvent::AuthRequired {
+                        doc_id: None, code, ..
+                    },
+                ],
+            ) if code == "AUTHENTICATION_REQUIRED" => Outcome::AuthRequired,
+            (
+                SpaceSyncState::PermissionRevoked,
+                [
+                    SpaceSyncEvent::PermissionRevoked {
+                        doc_id: None, code, ..
+                    },
+                ],
+            ) => Outcome::PermissionRevoked(match code.as_str() {
+                "SPACE_ACCESS_DENIED" => "SPACE_ACCESS_DENIED",
+                "ACCESS_DENIED" => "ACCESS_DENIED",
+                "FORBIDDEN" => "FORBIDDEN",
+                "UNSUPPORTED_CLIENT_VERSION" => "UNSUPPORTED_CLIENT_VERSION",
+                other => panic!("unexpected permission code {other}"),
+            }),
+            (
+                SpaceSyncState::ReconnectScheduled { next_attempt_at_ms },
+                [
+                    SpaceSyncEvent::Disconnected {
+                        next_reconnect_ms,
+                        connect_rejected: true,
+                        ..
+                    },
+                ],
+            ) if next_attempt_at_ms == *next_reconnect_ms => Outcome::Reconnect,
+            (state, events) => panic!("unexpected outcome {state:?} {events:?}"),
+        }
+    }
+
+    #[test]
+    fn connect_error_classifies_by_structured_fields_and_keeps_queued_writes() {
+        use Outcome::*;
+        let cases: &[(&str, Outcome)] = &[
+            // Structured refusals in the Socket.IO `data` object, with `UserFriendlyError` JSON fields.
+            (
+                r#"{"message":"You must sign in first to access this resource.","data":{"status":401,"code":"Unauthorized","type":"AUTHENTICATION_REQUIRED","name":"AUTHENTICATION_REQUIRED"}}"#,
+                AuthRequired,
+            ),
+            (
+                r#"{"message":"expired","data":{"type":"AUTHENTICATION_REQUIRED","name":"ACCESS_TOKEN_EXPIRED"}}"#,
+                AuthRequired,
+            ),
+            (
+                r#"{"message":"denied","data":{"status":403,"name":"SPACE_ACCESS_DENIED"}}"#,
+                PermissionRevoked("SPACE_ACCESS_DENIED"),
+            ),
+            (
+                r#"{"message":"old","data":{"status":403,"type":"ACTION_FORBIDDEN","name":"UNSUPPORTED_CLIENT_VERSION"}}"#,
+                PermissionRevoked("UNSUPPORTED_CLIENT_VERSION"),
+            ),
+            (
+                r#"{"message":"denied","data":{"status":403,"type":"ACTION_FORBIDDEN","name":"ACTION_FORBIDDEN"}}"#,
+                PermissionRevoked("FORBIDDEN"),
+            ),
+            (
+                r#"{"message":"busy","data":{"status":429,"name":"TOO_MANY_REQUESTS"}}"#,
+                Reconnect,
+            ),
+            (
+                r#"{"message":"down","data":{"status":503,"name":"INTERNAL_SERVER_ERROR"}}"#,
+                Reconnect,
+            ),
+            // Node and Rust `server-sync` handshake refusals today: message text only.
+            (
+                r#"{"message":"You must sign in first to access this resource."}"#,
+                Reconnect,
+            ),
+            (
+                r#"{"message":"authentication required: invalid or expired session"}"#,
+                Reconnect,
+            ),
+            (
+                r#"{"message":"internal error: An internal error occurred."}"#,
+                Reconnect,
+            ),
+            (
+                r#"{"message":"unsupported client version: 0.20.0 (required >=0.27.0)"}"#,
+                Reconnect,
+            ),
+            // Top-level structured fields.
+            (r#"{"status":401,"message":"expired"}"#, AuthRequired),
+            (
+                r#"{"code":"AUTHENTICATION_REQUIRED","message":"x"}"#,
+                AuthRequired,
+            ),
+            (
+                r#"{"status":403,"message":"x"}"#,
+                PermissionRevoked("FORBIDDEN"),
+            ),
+            (
+                r#"{"code":"ACCESS_DENIED","message":"x"}"#,
+                PermissionRevoked("ACCESS_DENIED"),
+            ),
+            (r#"{"status":502,"message":"bad gateway"}"#, Reconnect),
+            (r#"{"code":"INTERNAL_ERROR","message":"x"}"#, Reconnect),
+            // A field missing or `null` at the top level, or a generic `Error` name, comes from
+            // `data`. A top-level value wins over `data`.
+            (
+                r#"{"status":null,"message":"x","data":{"status":401}}"#,
+                AuthRequired,
+            ),
+            (
+                r#"{"name":"Error","message":"x","data":{"status":401,"name":"AUTHENTICATION_REQUIRED"}}"#,
+                AuthRequired,
+            ),
+            (
+                r#"{"name":"Error","message":"x","data":{"name":"SPACE_ACCESS_DENIED"}}"#,
+                PermissionRevoked("SPACE_ACCESS_DENIED"),
+            ),
+            (
+                r#"{"status":403,"message":"x","data":{"status":401}}"#,
+                PermissionRevoked("FORBIDDEN"),
+            ),
+            (
+                r#"{"status":503,"message":"x","data":{"status":401}}"#,
+                Reconnect,
+            ),
+            (
+                r#"{"name":"ACCESS_DENIED","message":"x","data":{"name":"AUTHENTICATION_REQUIRED"}}"#,
+                PermissionRevoked("ACCESS_DENIED"),
+            ),
+            // Lowercase codes of the server errors, and other account and space codes.
+            (
+                r#"{"message":"x","data":{"name":"authentication_required"}}"#,
+                AuthRequired,
+            ),
+            (
+                r#"{"message":"x","data":{"name":"access_token_expired"}}"#,
+                AuthRequired,
+            ),
+            (
+                r#"{"code":"AUTH_SESSION_REVOKED","message":"x"}"#,
+                AuthRequired,
+            ),
+            (r#"{"name":"Unauthenticated","message":"x"}"#, AuthRequired),
+            (
+                r#"{"message":"x","data":{"type":"action_forbidden"}}"#,
+                PermissionRevoked("FORBIDDEN"),
+            ),
+            (
+                r#"{"code":"NO_PERMISSION","message":"x"}"#,
+                PermissionRevoked("FORBIDDEN"),
+            ),
+            // A `5xx` status wins over any code.
+            (
+                r#"{"status":503,"name":"AUTHENTICATION_REQUIRED","message":"x"}"#,
+                Reconnect,
+            ),
+            (
+                r#"{"status":500,"code":"FORBIDDEN","message":"x"}"#,
+                Reconnect,
+            ),
+            // Free-text bait, timeouts, and payloads without structured fields.
+            (r#"{"message":"401 Unauthorized"}"#, Reconnect),
+            (r#"{"message":"forbidden: auth timeout"}"#, Reconnect),
+            (
+                r#"{"message":"timeout","data":{"message":"401"}}"#,
+                Reconnect,
+            ),
+            (r#"{}"#, Reconnect),
+            (r#""Not authorized""#, Reconnect),
+            ("null", Reconnect),
+        ];
+        for (payload, expected) in cases {
+            let mut engine = refuse_connect(payload);
+            assert_eq!(&outcome(&mut engine), expected, "{payload}");
+            assert_eq!(engine.offline_queue().len(), 1, "{payload}");
+            assert!(
+                engine
+                    .drain_outbound()
+                    .contains(&SpaceSyncOutbound::Transport(
+                        EngineIoOutput::CloseTransport
+                    )),
+                "{payload}"
+            );
+        }
+    }
+
+    #[test]
+    fn transient_connect_error_reconnects_and_pushes_the_queued_write() {
+        let mut engine = refuse_connect(r#"{"message":"401 Unauthorized"}"#);
+        let SpaceSyncState::ReconnectScheduled { next_attempt_at_ms } = engine.state() else {
+            panic!("expected ReconnectScheduled, got {:?}", engine.state());
+        };
+        let _ = engine.drain_outbound();
+        engine.on_tick(next_attempt_at_ms).unwrap();
+        engine.on_ws_open(next_attempt_at_ms + 5);
+        engine.on_ws_text(OPEN, next_attempt_at_ms + 10).unwrap();
+        engine
+            .on_ws_text(r#"40{"sid":"sio-2"}"#, next_attempt_at_ms + 20)
+            .unwrap();
+        let _ = engine.drain_outbound();
+        engine
+            .on_ws_text(
+                r#"430[{"data":{"clientId":"c2","success":true,"protocolVersion":1}}]"#,
+                next_attempt_at_ms + 30,
+            )
+            .unwrap();
+        assert_eq!(engine.state(), SpaceSyncState::Ready);
+        let push = engine
+            .drain_outbound()
+            .into_iter()
+            .find_map(|out| match out {
+                SpaceSyncOutbound::Transport(EngineIoOutput::SendWsText(text))
+                    if text.contains(SPACE_PUSH_DOC_UPDATE) =>
+                {
+                    Some(text)
+                }
+                _ => None,
+            })
+            .expect("the queued update goes out after the reconnect");
+        let ack_id: u64 = push
+            .strip_prefix("42")
+            .and_then(|rest| rest.split('[').next())
+            .and_then(|id| id.parse().ok())
+            .expect("the push waits for an ACK");
+        engine
+            .on_ws_text(
+                &format!(
+                    r#"43{ack_id}[{{"data":{{"accepted":true,"timestamp":5000,"created":false}}}}]"#
+                ),
+                next_attempt_at_ms + 40,
+            )
+            .unwrap();
+        assert!(engine.offline_queue().is_empty());
+        let events = engine.drain_events();
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                SpaceSyncEvent::DocUpdatePushed { doc_id, timestamp: 5000, .. } if doc_id == "doc-1"
+            )),
+            "{events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, SpaceSyncEvent::AuthRequired { .. })),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn only_a_refused_connect_marks_the_disconnect_as_connect_rejected() {
+        let mut engine = refuse_connect(r#"{"message":"transient"}"#);
+        assert_eq!(outcome(&mut engine), Outcome::Reconnect);
+
+        let mut engine = SpaceSyncEngine::new(
+            SpaceSyncConfig::workspace("ws", false),
+            IdConverter::new("ws"),
+        );
+        engine.connect(1_000);
+        engine.on_ws_open(1_005);
+        engine.on_ws_text(OPEN, 1_010).unwrap();
+        let _ = engine.drain_events();
+        engine.on_ws_error("broken pipe", 1_020);
+        assert!(matches!(
+            engine.drain_events().as_slice(),
+            [SpaceSyncEvent::Disconnected {
+                connect_rejected: false,
+                ..
+            }]
+        ));
     }
 }
