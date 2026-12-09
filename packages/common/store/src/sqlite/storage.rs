@@ -775,8 +775,7 @@ mod tests {
         };
 
         // 1. Fresh DB: 5 frozen migrations and 0 affine_search_* objects.
-        let fresh = SqliteDocStorage::new(&db_str);
-        fresh.connect().await.unwrap();
+        let fresh = SqliteDocStorage::open_single_file(&db_path).await.unwrap();
         fresh.set_space_id("ws-upgrade").await.unwrap();
         assert_migrations_and_clean_schema(&fresh, &expected_migrations).await;
 
