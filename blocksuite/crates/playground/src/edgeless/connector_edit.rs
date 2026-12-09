@@ -55,7 +55,9 @@ pub(super) fn connector_label_anchor_point(
         }
         rem -= l;
     }
-    let last = *polyline.last().unwrap();
+    let Some(&last) = polyline.last() else {
+        return (fallback_center.0 as f64, fallback_center.1 as f64);
+    };
     (last.0 as f64, last.1 as f64)
 }
 
@@ -270,10 +272,13 @@ impl PlaygroundView {
         let SurfaceElementKind::Connector(c) = &el.kind else {
             return false;
         };
+        let [first_pt, .., last_pt] = single.polyline.as_slice() else {
+            return false;
+        };
         let (fixed_ep, fixed_world) = if is_start {
-            (&c.target, *single.polyline.last().unwrap())
+            (&c.target, *last_pt)
         } else {
-            (&c.source, single.polyline[0])
+            (&c.source, *first_pt)
         };
         self.edgeless.authoring.gesture = Some(EdgelessGesture::DragConnectorEndpoint {
             id: single.id,

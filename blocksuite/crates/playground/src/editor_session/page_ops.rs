@@ -563,10 +563,9 @@ impl PlaygroundView {
                     }
             })
             .collect();
-        let Some(first) = candidates.first() else {
+        let (Some(&first), Some(&last)) = (candidates.first(), candidates.last()) else {
             return;
         };
-        let last = candidates.last().unwrap();
         let next_point = if up && target_y <= first.y {
             DocPoint::new(&first.block_id, 0)
         } else if !up && target_y >= last.rect().bottom() {
@@ -575,23 +574,23 @@ impl PlaygroundView {
                 .map_or(0, |s| s.encode_utf16().count() as u64);
             DocPoint::new(&last.block_id, len)
         } else {
-            let target = candidates
-                .iter()
-                .copied()
-                .min_by(|a, b| {
-                    let dist = |blk: &crate::block_flow::FlowBlock| {
-                        let r = blk.rect();
-                        if target_y < r.y {
-                            r.y - target_y
-                        } else if target_y > r.bottom() {
-                            target_y - r.bottom()
-                        } else {
-                            0.0
-                        }
-                    };
-                    dist(a).total_cmp(&dist(b))
-                })
-                .unwrap();
+            let dist = |blk: &crate::block_flow::FlowBlock| {
+                let r = blk.rect();
+                if target_y < r.y {
+                    r.y - target_y
+                } else if target_y > r.bottom() {
+                    target_y - r.bottom()
+                } else {
+                    0.0
+                }
+            };
+            let target = candidates[1..].iter().copied().fold(first, |best, blk| {
+                if dist(blk).total_cmp(&dist(best)).is_lt() {
+                    blk
+                } else {
+                    best
+                }
+            });
             let clamped_y =
                 target_y.clamp(target.y + 1.0, (target.rect().bottom() - 1.0).max(target.y));
             match target.hit_text(x, clamped_y) {

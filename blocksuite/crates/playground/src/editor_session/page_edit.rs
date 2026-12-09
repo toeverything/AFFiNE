@@ -211,22 +211,26 @@ impl PlaygroundView {
                 return match failed {
                     // A successful `structural_edit_checked` ran the live pass, which stored
                     // the value.
-                    Ok(_) => Ok(PageEdit {
-                        value: output
-                            .borrow_mut()
-                            .take()
-                            .expect("an edit that wrote nothing stores its value"),
-                        changed_blocks: Vec::new(),
-                    }),
+                    Ok(_) => match output.borrow_mut().take() {
+                        Some(value) => Ok(PageEdit {
+                            value,
+                            changed_blocks: Vec::new(),
+                        }),
+                        None => Err(EditRejected::Doc(DocError::InvalidState(
+                            "edit produced no output".into(),
+                        ))),
+                    },
                     Err(_) if database_rejected.get() => Err(EditRejected::ReadOnly),
                     Err(err) => Err(EditRejected::Doc(err)),
                 };
             }
         };
-        let value = output
-            .borrow_mut()
-            .take()
-            .expect("committed edit stores its value");
+        let Some(value) = output.borrow_mut().take() else {
+            self.did_edit_in(Some(commit), None, None, cx);
+            return Err(EditRejected::Doc(DocError::InvalidState(
+                "committed edit produced no output".into(),
+            )));
+        };
         if let Some(accepted) = preflight_title {
             self.preflight_renamed_title = Some((page_id, accepted));
         }

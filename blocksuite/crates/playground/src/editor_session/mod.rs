@@ -521,6 +521,9 @@ impl PlaygroundView {
         let Ok((rich, value)) = page.read_editable_text(id) else {
             return false;
         };
+        // Drop any cached preedit base Rc before Rc::make_mut so commits mutate in place
+        // instead of cloning the full PageSnapshot.
+        self.preedit_snapshot_cache.borrow_mut().take();
         let Some(root) = self
             .snapshot
             .as_mut()
@@ -660,5 +663,108 @@ impl PlaygroundView {
         self.editor.last_typing = None;
         self.did_edit(commit, Some(&id), w, cx);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use blocksuite_playground_doc::schema::{BlockSpec, ParagraphType};
+    use ui::{
+        AppContext as _, Application, EntityInputHandler as _, HeadlessPlatform, WindowOptions,
+    };
+
+    use crate::{
+        DocState, HOME_PAGE_ID, PlaygroundView,
+        editor_session::{DocPoint, DocumentSelection, text_content},
+    };
+
+    #[test]
+    fn refresh_text_block_500_blocks_ime_commit_reuses_snapshot_in_place() {
+        let mut state = DocState::new("ime-commit-500", 77).unwrap();
+        state
+            .workspace
+            .create_page(HOME_PAGE_ID, "IME 500", 1)
+            .unwrap();
+        let page = state.workspace.ensure_page(HOME_PAGE_ID).unwrap();
+        page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: "IME 500".into(),
+            },
+            None,
+            None,
+            1,
+        )
+        .unwrap();
+        page.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            2,
+        )
+        .unwrap();
+        for i in 0..500 {
+            page.add_block(
+                &format!("p{i}"),
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: format!("paragraph {i} hello world"),
+                },
+                Some("note"),
+                None,
+                (i + 3) as u64,
+            )
+            .unwrap();
+        }
+
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).unwrap();
+        });
+        let win = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| {
+                    cx.new(PlaygroundView::new)
+                })
+            })
+            .unwrap();
+
+        app.update(|cx| {
+            win.update(cx, |view, w, cx| {
+                view.set_document(state, cx);
+                let target_id = "p250";
+                let mut reused_count = 0usize;
+                for iter in 0..100 {
+                    view.editor.selection =
+                        Some(DocumentSelection::caret(DocPoint::new(target_id, 10)));
+                    view.replace_and_mark_text_in_range(None, "你", None, w, cx);
+                    let cached = view.preedit_snapshot_rc().expect("preedit_snapshot_rc");
+                    drop(cached);
+                    let before_ptr = Rc::as_ptr(view.snapshot.as_ref().unwrap());
+                    view.replace_text_in_range(None, "好", w, cx);
+                    let after_ptr = Rc::as_ptr(view.snapshot.as_ref().unwrap());
+                    if before_ptr == after_ptr {
+                        reused_count += 1;
+                    }
+                    if iter == 0 {
+                        let snap = view.page_snapshot().unwrap();
+                        assert!(
+                            text_content(snap.block(target_id).unwrap())
+                                .unwrap()
+                                .contains('好')
+                        );
+                    }
+                }
+                assert_eq!(
+                    reused_count, 100,
+                    "all 100 CJK commits must reuse PageSnapshot in place without CoW clone"
+                );
+                assert_eq!(view.doc_rev, 302);
+            })
+            .unwrap();
+        });
     }
 }
