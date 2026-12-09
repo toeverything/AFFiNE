@@ -1,14 +1,13 @@
 use crate::InspectorElementId;
 use crate::{
-    AnyElement, AnyEntity, App, AppContext, Asset, AssetLogger, Bounds, Element, ElementId, Entity,
-    GlobalElementId, ImageAssetLoader, ImageCacheError, LayoutId, ParentElement, Pixels,
-    RenderImage, Resource, Style, StyleRefinement, Styled, Window, hash,
+    AnyElement, AnyEntity, App, Bounds, Element, ElementId, Entity, GlobalElementId,
+    ImageCacheError, LayoutId, ParentElement, Pixels, RenderImage, Resource, Style,
+    StyleRefinement, Styled, Window,
 };
 
-use crate::asset_cache::CachedLoad;
 use crate::refineable::Refineable;
 use smallvec::SmallVec;
-use std::{collections::HashMap, fmt, sync::Arc};
+use std::sync::Arc;
 
 /// An image cache element, all its child img elements will use the cache specified by this element.
 /// Note that this could as simple as passing an `Entity<T: ImageCache>`
@@ -153,38 +152,6 @@ impl Element for ImageCacheElement {
     }
 }
 
-/// Owns an image load and its cached result.
-///
-/// Dropping the entry cancels a pending load. Image caches must remove loaded
-/// images from windows before discarding the entry.
-pub struct ImageCacheItem(CachedLoad<Result<Arc<RenderImage>, ImageCacheError>>);
-
-impl std::fmt::Debug for ImageCacheItem {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ImageCacheItem")
-            .field("result", &self.get())
-            .finish()
-    }
-}
-
-impl ImageCacheItem {
-    /// Starts loading an image into a new cache entry.
-    pub fn new(source: &Resource, cx: &mut App) -> Self {
-        let future = AssetLogger::<ImageAssetLoader>::load(source.clone(), cx);
-        Self(CachedLoad::new(future, cx))
-    }
-
-    /// Returns the cached result without subscribing to completion notifications.
-    pub fn get(&self) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
-        self.0.get()
-    }
-
-    /// Returns the cached result or subscribes the current view to completion.
-    pub fn use_image(&self, window: &Window) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
-        self.0.use_by(window.current_view())
-    }
-}
-
 /// An object that can handle the caching and unloading of images.
 /// Implementations of this trait should ensure that images are removed from all windows when they are no longer needed.
 pub trait ImageCache: 'static {
@@ -208,111 +175,5 @@ pub trait ImageCacheProvider: 'static {
 impl<T: ImageCache> ImageCacheProvider for Entity<T> {
     fn provide(&mut self, _window: &mut Window, _cx: &mut App) -> AnyImageCache {
         self.clone().into()
-    }
-}
-
-/// An implementation of ImageCache, that uses an LRU caching strategy to unload images when the cache is full
-pub struct RetainAllImageCache(HashMap<u64, ImageCacheItem>);
-
-impl fmt::Debug for RetainAllImageCache {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("HashMapImageCache")
-            .field("num_images", &self.0.len())
-            .finish()
-    }
-}
-
-impl RetainAllImageCache {
-    /// Create a new image cache.
-    #[inline]
-    pub fn new(cx: &mut App) -> Entity<Self> {
-        let e = cx.new(|_cx| RetainAllImageCache(HashMap::new()));
-        cx.observe_release(&e, |image_cache, cx| {
-            for (_, item) in std::mem::replace(&mut image_cache.0, HashMap::new()) {
-                if let Some(Ok(image)) = item.get() {
-                    cx.drop_image(image, None);
-                }
-            }
-        })
-        .detach();
-        e
-    }
-
-    /// Load an image from the given source.
-    ///
-    /// Returns `None` if the image is loading.
-    pub fn load(
-        &mut self,
-        source: &Resource,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
-        let hash = hash(source);
-
-        self.0
-            .entry(hash)
-            .or_insert_with(|| ImageCacheItem::new(source, cx))
-            .use_image(window)
-    }
-
-    /// Clear the image cache.
-    pub fn clear(&mut self, window: &mut Window, cx: &mut App) {
-        for (_, item) in std::mem::replace(&mut self.0, HashMap::new()) {
-            if let Some(Ok(image)) = item.get() {
-                cx.drop_image(image, Some(window));
-            }
-        }
-    }
-
-    /// Remove the image from the cache by the given source.
-    pub fn remove(&mut self, source: &Resource, window: &mut Window, cx: &mut App) {
-        let hash = hash(source);
-        if let Some(item) = self.0.remove(&hash)
-            && let Some(Ok(image)) = item.get()
-        {
-            cx.drop_image(image, Some(window));
-        }
-    }
-
-    /// Returns the number of images in the cache.
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    /// Returns true if the cache is empty.
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-}
-
-impl ImageCache for RetainAllImageCache {
-    fn load(
-        &mut self,
-        resource: &Resource,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
-        RetainAllImageCache::load(self, resource, window, cx)
-    }
-}
-
-/// A provider struct for creating a retain-all image cache inline
-pub struct RetainAllImageCacheProvider {
-    id: ElementId,
-}
-
-impl ImageCacheProvider for RetainAllImageCacheProvider {
-    fn provide(&mut self, window: &mut Window, cx: &mut App) -> AnyImageCache {
-        window
-            .with_global_id(self.id.clone(), |global_id, window| {
-                window.with_element_state::<Entity<RetainAllImageCache>, _>(
-                    global_id,
-                    |cache, _window| {
-                        let cache = cache.unwrap_or_else(|| RetainAllImageCache::new(cx));
-                        (cache.clone(), cache)
-                    },
-                )
-            })
-            .into()
     }
 }

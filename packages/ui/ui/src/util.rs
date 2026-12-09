@@ -1,11 +1,4 @@
-use crate::{BackgroundExecutor, Task};
-use std::{
-    future::Future,
-    pin::Pin,
-    sync::atomic::{AtomicUsize, Ordering::SeqCst},
-    task,
-    time::Duration,
-};
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
 /// A helper trait for building complex objects with imperative conditionals in a fluent style.
 pub trait FluentBuilder {
@@ -57,56 +50,6 @@ pub trait FluentBuilder {
         Self: Sized,
     {
         self.map(|this| if option.is_some() { this } else { then(this) })
-    }
-}
-
-/// Extensions for Future types that provide additional combinators and utilities.
-pub trait FutureExt {
-    /// Requires a Future to complete before the specified duration has elapsed.
-    /// Similar to tokio::timeout.
-    fn with_timeout(self, timeout: Duration, executor: &BackgroundExecutor) -> WithTimeout<Self>
-    where
-        Self: Sized;
-}
-
-impl<T: Future> FutureExt for T {
-    fn with_timeout(self, timeout: Duration, executor: &BackgroundExecutor) -> WithTimeout<Self>
-    where
-        Self: Sized,
-    {
-        WithTimeout {
-            future: self,
-            timer: executor.timer(timeout),
-        }
-    }
-}
-
-#[pin_project::pin_project]
-pub struct WithTimeout<T> {
-    #[pin]
-    future: T,
-    #[pin]
-    timer: Task<()>,
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("Timed out before future resolved")]
-/// Error returned by with_timeout when the timeout duration elapsed before the future resolved
-pub struct Timeout;
-
-impl<T: Future> Future for WithTimeout<T> {
-    type Output = Result<T::Output, Timeout>;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut task::Context) -> task::Poll<Self::Output> {
-        let this = self.project();
-
-        if let task::Poll::Ready(output) = this.future.poll(cx) {
-            task::Poll::Ready(Ok(output))
-        } else if this.timer.poll(cx).is_ready() {
-            task::Poll::Ready(Err(Timeout))
-        } else {
-            task::Poll::Pending
-        }
     }
 }
 

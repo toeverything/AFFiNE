@@ -1,6 +1,3 @@
-// FluentBuilder
-// pub use crate::gpui_util::{FutureExt, Timeout, arc_cow::ArcCow};
-
 use std::{
     env,
     ffi::OsStr,
@@ -10,10 +7,7 @@ use std::{
     pin::Pin,
     sync::OnceLock,
     task::{Context, Poll},
-    time::Instant,
 };
-
-pub mod arc_cow;
 
 pub fn new_std_command(program: impl AsRef<OsStr>) -> std::process::Command {
     std::process::Command::new(program)
@@ -76,12 +70,6 @@ pub trait ResultExt<E> {
     type Ok;
 
     fn log_err(self) -> Option<Self::Ok>;
-    /// Like [`ResultExt::log_err`], but uses `{:?}` formatting so `anyhow::Error` values emit their
-    /// full backtrace. Reach for this only when a backtrace is genuinely wanted — most call sites
-    /// should stick with `log_err` / `warn_on_err`, whose output is a single chained error message.
-    fn log_err_with_backtrace(self) -> Option<Self::Ok>
-    where
-        E: std::fmt::Debug;
     /// Assert that this result should never be an error in development or tests.
     fn debug_assert_ok(self, reason: &str) -> Self;
     fn warn_on_err(self) -> Option<Self::Ok>;
@@ -100,24 +88,6 @@ where
     #[track_caller]
     fn log_err(self) -> Option<T> {
         self.log_with_level(log::Level::Error)
-    }
-
-    #[track_caller]
-    fn log_err_with_backtrace(self) -> Option<T>
-    where
-        E: std::fmt::Debug,
-    {
-        match self {
-            Ok(value) => Some(value),
-            Err(error) => {
-                log_error_with_caller(
-                    *Location::caller(),
-                    format_args!("{:#}", DebugAsDisplay(&error)),
-                    log::Level::Error,
-                );
-                None
-            }
-        }
     }
 
     #[track_caller]
@@ -193,16 +163,6 @@ pub fn log_err<E: std::fmt::Display>(error: &E) {
     );
 }
 
-// Forces `{:?}` formatting through a `Display`-bounded logging helper so `anyhow::Error` emits a
-// backtrace instead of the single-line chained message produced by its `Display`/`{:#}` forms.
-struct DebugAsDisplay<'a, E>(&'a E);
-
-impl<E: std::fmt::Debug> std::fmt::Display for DebugAsDisplay<'_, E> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{:?}", self.0)
-    }
-}
-
 pub trait TryFutureExt {
     fn log_err(self) -> LogErrorFuture<Self>
     where
@@ -213,24 +173,6 @@ pub trait TryFutureExt {
         Self: Sized;
 
     fn warn_on_err(self) -> LogErrorFuture<Self>
-    where
-        Self: Sized;
-    fn unwrap(self) -> UnwrapFuture<Self>
-    where
-        Self: Sized;
-}
-
-/// `{:?}`-formatting companion to [`TryFutureExt`]; emits a backtrace for `anyhow::Error`. Prefer
-/// [`TryFutureExt`] unless a backtrace is genuinely wanted.
-pub trait TryFutureExtBacktrace {
-    fn log_err_with_backtrace(self) -> LogErrorWithBacktraceFuture<Self>
-    where
-        Self: Sized;
-
-    fn log_tracked_err_with_backtrace(
-        self,
-        location: core::panic::Location<'static>,
-    ) -> LogErrorWithBacktraceFuture<Self>
     where
         Self: Sized;
 }
@@ -264,38 +206,6 @@ where
         let location = Location::caller();
         LogErrorFuture(self, log::Level::Warn, *location)
     }
-
-    fn unwrap(self) -> UnwrapFuture<Self>
-    where
-        Self: Sized,
-    {
-        UnwrapFuture(self)
-    }
-}
-
-impl<F, T, E> TryFutureExtBacktrace for F
-where
-    F: Future<Output = Result<T, E>>,
-    E: std::fmt::Debug,
-{
-    #[track_caller]
-    fn log_err_with_backtrace(self) -> LogErrorWithBacktraceFuture<Self>
-    where
-        Self: Sized,
-    {
-        let location = Location::caller();
-        LogErrorWithBacktraceFuture(self, log::Level::Error, *location)
-    }
-
-    fn log_tracked_err_with_backtrace(
-        self,
-        location: core::panic::Location<'static>,
-    ) -> LogErrorWithBacktraceFuture<Self>
-    where
-        Self: Sized,
-    {
-        LogErrorWithBacktraceFuture(self, log::Level::Error, location)
-    }
 }
 
 #[must_use]
@@ -320,55 +230,6 @@ where
                     None
                 }
             }),
-            Poll::Pending => Poll::Pending,
-        }
-    }
-}
-
-#[must_use]
-pub struct LogErrorWithBacktraceFuture<F>(F, log::Level, core::panic::Location<'static>);
-
-impl<F, T, E> Future for LogErrorWithBacktraceFuture<F>
-where
-    F: Future<Output = Result<T, E>>,
-    E: std::fmt::Debug,
-{
-    type Output = Option<T>;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
-        let level = self.1;
-        let location = self.2;
-        let inner = unsafe { Pin::new_unchecked(&mut self.get_unchecked_mut().0) };
-        match inner.poll(cx) {
-            Poll::Ready(output) => Poll::Ready(match output {
-                Ok(output) => Some(output),
-                Err(error) => {
-                    log_error_with_caller(
-                        location,
-                        format_args!("{:#}", DebugAsDisplay(&error)),
-                        level,
-                    );
-                    None
-                }
-            }),
-            Poll::Pending => Poll::Pending,
-        }
-    }
-}
-
-pub struct UnwrapFuture<F>(F);
-
-impl<F, T, E> Future for UnwrapFuture<F>
-where
-    F: Future<Output = Result<T, E>>,
-    E: std::fmt::Debug,
-{
-    type Output = T;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
-        let inner = unsafe { Pin::new_unchecked(&mut self.get_unchecked_mut().0) };
-        match inner.poll(cx) {
-            Poll::Ready(result) => Poll::Ready(result.unwrap()),
             Poll::Pending => Poll::Pending,
         }
     }

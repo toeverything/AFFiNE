@@ -1,4 +1,4 @@
-use crate::gpui_util::{TryFutureExt, TryFutureExtBacktrace};
+use crate::gpui_util::TryFutureExt;
 use crate::scheduler::Instant;
 use crate::scheduler::Scheduler;
 use crate::{ActivityGuard, App, PlatformDispatcher, PlatformScheduler};
@@ -53,9 +53,6 @@ impl SendForegroundExecutor {
 pub trait TaskExt<T, E> {
     /// Run the task to completion in the background and log any errors that occur.
     fn detach_and_log_err(self, cx: &App);
-    /// Like [`Self::detach_and_log_err`], but uses `{:?}` formatting on failure so `anyhow::Error`
-    /// values emit their full backtrace. Prefer `detach_and_log_err` unless a backtrace is wanted.
-    fn detach_and_log_err_with_backtrace(self, cx: &App);
 }
 
 impl<T, E> TaskExt<T, E> for Task<Result<T, E>>
@@ -68,14 +65,6 @@ where
         let location = core::panic::Location::caller();
         cx.foreground_executor()
             .spawn(self.log_tracked_err(*location))
-            .detach();
-    }
-
-    #[track_caller]
-    fn detach_and_log_err_with_backtrace(self, cx: &App) {
-        let location = *core::panic::Location::caller();
-        cx.foreground_executor()
-            .spawn(self.log_tracked_err_with_backtrace(location))
             .detach();
     }
 }

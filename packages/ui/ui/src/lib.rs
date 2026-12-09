@@ -91,7 +91,6 @@ pub use gestures::{
     BackPhase, PanHandoff, ScrollAxis, TouchGesture, TouchGestureConfig, TouchGestureRecognizer,
 };
 pub use global::*;
-pub use gpui_util::arc_cow::ArcCow;
 pub use image::RgbaImage;
 pub use input::*;
 pub use interactive::*;
@@ -111,7 +110,6 @@ pub use subscription::*;
 pub use svg_renderer::*;
 pub use taffy::{AvailableSpace, LayoutId};
 pub use text_system::*;
-pub use util::{FutureExt, Timeout};
 pub use view::*;
 pub use window::*;
 

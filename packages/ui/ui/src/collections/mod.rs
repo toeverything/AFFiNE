@@ -10,5 +10,3 @@ pub type TypeIdHashSet =
 pub use indexmap::Equivalent;
 pub use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet, FxHasher};
 pub use std::collections::*;
-
-pub mod vecmap;
