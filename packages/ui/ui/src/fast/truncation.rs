@@ -19,7 +19,11 @@
 use crate::gpui_util::ResultExt as _;
 use crate::text_system::{update_runs_after_middle_truncation, update_runs_after_truncation};
 use crate::{BaseDirection, Pixels, SharedString, TextRun, TruncateFrom, Window, WrappedLine};
+use smallvec::SmallVec;
 use std::borrow::Cow;
+
+/// Lines shaped while truncating, kept for the final layout to reuse.
+pub(crate) type Shaped = Option<SmallVec<[WrappedLine; 1]>>;
 
 /// The layout room truncated text must fit within.
 #[derive(Clone, Copy, Debug)]
@@ -35,7 +39,8 @@ pub(crate) enum Room {
 
 /// Refines the line wrapper's `truncated` hint so the returned string and runs
 /// fit within `room` once shaped and slice `text` only on valid glyph-cluster
-/// boundaries.
+/// boundaries, with the lines it was shaped into if a candidate that fits was
+/// shaped. `unclipped` is `text` already shaped on one line per paragraph.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fit<'a>(
     text: &SharedString,
@@ -44,14 +49,15 @@ pub(crate) fn fit<'a>(
     affix: &str,
     truncate_from: TruncateFrom,
     room: Room,
+    unclipped: Option<&[WrappedLine]>,
     font_size: Pixels,
     base_direction: BaseDirection,
     window: &Window,
-) -> (SharedString, Cow<'a, [TextRun]>) {
-    let bounds = cluster_boundaries(text, runs, font_size, base_direction, window);
+) -> (SharedString, Cow<'a, [TextRun]>, Shaped) {
+    let bounds = cluster_boundaries(text, runs, unclipped, font_size, base_direction, window);
     let total = bounds.len().saturating_sub(1);
     if total == 0 {
-        return truncated;
+        return (truncated.0, truncated.1, None);
     }
 
     // Convert the line wrapper's kept byte span into a glyph-cluster count seed.
@@ -80,7 +86,7 @@ pub(crate) fn fit<'a>(
         (cand, Cow::Owned(cand_runs))
     };
 
-    let (mut fitting, mut overflows) = if fits(
+    let (mut fitting, mut overflows, mut shaped) = if let Ok(hint_shaped) = fits(
         &hint_text,
         &hint_runs,
         room,
@@ -90,28 +96,28 @@ pub(crate) fn fit<'a>(
     ) {
         let Some(probe_ix) = next_distinct_kept_clusters(text, &bounds, hint_ix, truncate_from)
         else {
-            return (hint_text, hint_runs);
+            return (hint_text, hint_runs, hint_shaped);
         };
         let (probe_text, probe_runs) = keep(text, runs, &bounds, probe_ix, affix, truncate_from);
-        if !fits(
+        let Ok(probe_shaped) = fits(
             &probe_text,
             &probe_runs,
             room,
             font_size,
             base_direction,
             window,
-        ) {
-            return (hint_text, hint_runs);
-        }
-        (probe_ix, total)
+        ) else {
+            return (hint_text, hint_runs, hint_shaped);
+        };
+        (probe_ix, total, probe_shaped)
     } else {
-        (0, hint_ix)
+        (0, hint_ix, None)
     };
 
     while fitting + 1 < overflows {
         let kept = (fitting + overflows) / 2;
         let (candidate, candidate_runs) = keep(text, runs, &bounds, kept, affix, truncate_from);
-        if fits(
+        if let Ok(candidate_shaped) = fits(
             &candidate,
             &candidate_runs,
             room,
@@ -119,30 +125,34 @@ pub(crate) fn fit<'a>(
             base_direction,
             window,
         ) {
-            fitting = kept;
+            (fitting, shaped) = (kept, candidate_shaped);
         } else {
             overflows = kept;
         }
     }
     let (text, runs) = keep(text, runs, &bounds, fitting, affix, truncate_from);
-    (text, Cow::Owned(runs))
+    (text, Cow::Owned(runs), shaped)
 }
 
 /// Sorted, deduplicated UTF-8 byte offsets of shaped glyph-cluster starts in
 /// `text`, beginning with `0` and ending with `text.len()`. Falls back to
-/// `char_indices` if shaping fails.
+/// `char_indices` if shaping fails. Shapes `text` unless given it `unclipped`.
 fn cluster_boundaries(
     text: &SharedString,
     runs: &[TextRun],
+    unclipped: Option<&[WrappedLine]>,
     font_size: Pixels,
     base_direction: BaseDirection,
     window: &Window,
 ) -> Vec<usize> {
-    let Some(lines) = window
-        .text_system()
-        .shape_text_with_direction(text.clone(), font_size, runs, None, None, base_direction)
-        .log_err()
-    else {
+    let shaped = unclipped.is_none().then(|| {
+        window
+            .text_system()
+            .shape_text_with_direction(text.clone(), font_size, runs, None, None, base_direction)
+            .log_err()
+    });
+    let shaped = shaped.flatten();
+    let Some(lines) = unclipped.or(shaped.as_deref()) else {
         return text
             .char_indices()
             .map(|(i, _)| i)
@@ -249,8 +259,10 @@ fn keep(
     }
 }
 
-/// Returns `true` when `text` shaped with `runs` and `base_direction` fits
-/// within `room`. Unshapeable text is treated as fitting so it is left intact.
+/// Shapes `text` with `runs` and `base_direction` for `room`: `Ok` with the
+/// lines when they fit within `room`, or `Err` with the lines when they
+/// overflow. Unshapeable text is treated as fitting, with no lines, so it is
+/// left intact.
 pub(crate) fn fits(
     text: &SharedString,
     runs: &[TextRun],
@@ -258,48 +270,53 @@ pub(crate) fn fits(
     font_size: Pixels,
     base_direction: BaseDirection,
     window: &Window,
-) -> bool {
-    match room {
-        Room::Line(width) => window
-            .text_system()
-            .shape_text_with_direction(text.clone(), font_size, runs, None, None, base_direction)
-            .log_err()
-            .is_none_or(|lines| {
-                lines
-                    .iter()
-                    .all(|line| line.unwrapped_layout.width <= width)
-            }),
+) -> Result<Shaped, SmallVec<[WrappedLine; 1]>> {
+    let (wrap_width, max_lines) = match room {
+        Room::Line(_) => (None, None),
         Room::Lines {
             wrap_width,
             max_lines,
-        } => window
-            .text_system()
-            .shape_text_with_direction(
-                text.clone(),
-                font_size,
-                runs,
-                Some(wrap_width),
-                Some(max_lines),
-                base_direction,
-            )
-            .log_err()
-            .is_none_or(|lines| {
-                let count: usize = lines
-                    .iter()
-                    .map(|line| {
-                        if !line.visual_rows.is_empty() {
-                            line.visual_rows.len()
-                        } else {
-                            line.wrap_boundaries.len() + 1
-                        }
-                    })
-                    .sum();
-                count <= max_lines
-                    && lines
-                        .last()
-                        .is_none_or(|line| last_line_width(line) <= wrap_width)
-            }),
-    }
+        } => (Some(wrap_width), Some(max_lines)),
+    };
+    let Some(lines) = window
+        .text_system()
+        .shape_text_with_direction(
+            text.clone(),
+            font_size,
+            runs,
+            wrap_width,
+            max_lines,
+            base_direction,
+        )
+        .log_err()
+    else {
+        return Ok(None);
+    };
+    let fit = match room {
+        Room::Line(width) => lines
+            .iter()
+            .all(|line| line.unwrapped_layout.width <= width),
+        Room::Lines {
+            wrap_width,
+            max_lines,
+        } => {
+            let count: usize = lines
+                .iter()
+                .map(|line| {
+                    if !line.visual_rows.is_empty() {
+                        line.visual_rows.len()
+                    } else {
+                        line.wrap_boundaries.len() + 1
+                    }
+                })
+                .sum();
+            count <= max_lines
+                && lines
+                    .last()
+                    .is_none_or(|line| last_line_width(line) <= wrap_width)
+        }
+    };
+    if fit { Ok(Some(lines)) } else { Err(lines) }
 }
 
 /// Returns the shaped width of the last visual row in `line`.

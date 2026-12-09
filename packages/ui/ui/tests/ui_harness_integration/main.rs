@@ -10,3 +10,4 @@ mod bidi_multiline_controls;
 mod hover_click_dispatch;
 mod snapshot_scroll_range;
 mod touch_dispatch;
+mod truncation_reuse_parity;

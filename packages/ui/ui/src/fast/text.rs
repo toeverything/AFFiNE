@@ -415,22 +415,18 @@ fn measure_text(
     } = inputs;
     let layout = &*layout.borrow();
     let (font_size, line_height, base_direction) = (*font_size, *line_height, *base_direction);
-    let wrap_width = if text_style.white_space == WhiteSpace::Normal {
-        known_dimensions.width.or(match available_space.width {
-            AvailableSpace::Definite(x) => Some(x),
-            _ => None,
-        })
-    } else {
-        None
-    };
-    let truncate_width = text_style.text_overflow.as_ref().and_then(|_| {
-        known_dimensions.width.or(match available_space.width {
-            AvailableSpace::Definite(x) => match text_style.line_clamp {
-                Some(max_lines) => Some(x * max_lines),
-                None => Some(x),
-            },
-            _ => None,
-        })
+    let box_width = known_dimensions.width.or(match available_space.width {
+        AvailableSpace::Definite(x) => Some(x),
+        _ => None,
+    });
+    let wrap_width = box_width.filter(|_| text_style.white_space == WhiteSpace::Normal);
+    // Both of Taffy's passes over a box must get the same budget, or the
+    // second one misses the measurement the first one kept.
+    let truncate_width = text_style.text_overflow.as_ref().and(box_width).map(|x| {
+        match (wrap_width, text_style.line_clamp) {
+            (None, Some(max_lines)) => x * max_lines,
+            _ => x,
+        }
     });
 
     // A kept measurement answers when the wrap width is one it was taken at,
@@ -441,33 +437,42 @@ fn measure_text(
     // measure a retained leaf narrow after laying it out (see
     // `text_laid_out_from_the_cache_paints_the_lines_of_its_box`): answering
     // an unconstrained probe with that would size a box as wide as its
-    // content to the narrow width, for good.
+    // content to the narrow width, for good. Truncated text answers only the
+    // wrap width and budget it was truncated at.
     if let Some(text_layout) = layout.0.borrow().as_ref()
         && let Some(size) = text_layout.size
-        && (wrap_width == text_layout.wrap_width
-            || (wrap_width.is_none()
-                && text_layout
-                    .lines
-                    .iter()
-                    .all(|line| line.wrap_boundaries.is_empty() && line.visual_rows.len() <= 1))
-            || (text_layout.wrap_width.is_none()
-                && wrap_width.is_some_and(|wrap_width| size.width <= wrap_width)))
-        && truncate_width.is_none()
-        && text_layout.truncate_width.is_none()
+        && if truncate_width.is_none() && text_layout.truncate_width.is_none() {
+            wrap_width == text_layout.wrap_width
+                || (wrap_width.is_none()
+                    && text_layout
+                        .lines
+                        .iter()
+                        .all(|line| line.wrap_boundaries.is_empty() && line.visual_rows.len() <= 1))
+                || (text_layout.wrap_width.is_none()
+                    && wrap_width.is_some_and(|wrap_width| size.width <= wrap_width))
+        } else {
+            wrap_width == text_layout.wrap_width && truncate_width == text_layout.truncate_width
+        }
     {
         return size;
     }
 
     let runs = inputs.runs();
     let runs = &*runs;
-    let (text, runs) = if let Some(truncate_width) = truncate_width {
+    // Lines shaped while truncating stand for the final layout only when they
+    // were shaped with its wrap width and line clamp.
+    let reusable = matches!(
+        (wrap_width, text_style.line_clamp),
+        (None, None) | (Some(_), Some(1..))
+    );
+    let (text, runs, shaped) = if let Some(truncate_width) = truncate_width {
         let (truncation_affix, truncate_from) = match text_style.text_overflow.clone() {
             Some(TextOverflow::Truncate(affix)) => (affix, TruncateFrom::End),
             Some(TextOverflow::TruncateStart(affix)) => (affix, TruncateFrom::Start),
             Some(TextOverflow::TruncateMiddle(affix)) => (affix, TruncateFrom::Middle),
             None => (SharedString::default(), TruncateFrom::End),
         };
-        let mut line_wrapper = cx.text_system().line_wrapper(text_style.font(), font_size);
+        let line_wrapper = || cx.text_system().line_wrapper(text_style.font(), font_size);
         if let Some(max_lines) = text_style.line_clamp
             && let Some(wrap_width) = wrap_width
         {
@@ -475,76 +480,75 @@ fn measure_text(
                 wrap_width,
                 max_lines: max_lines.max(1),
             };
-            if truncation::fits(text, runs, room, font_size, base_direction, window) {
-                (text.clone(), Cow::Borrowed(runs))
-            } else {
-                let truncated = line_wrapper.truncate_wrapped_line(
-                    text.clone(),
-                    wrap_width,
-                    max_lines,
-                    &truncation_affix,
-                    runs,
-                    truncate_from,
-                );
-                truncation::fit(
+            match truncation::fits(text, runs, room, font_size, base_direction, window) {
+                Ok(shaped) => (text.clone(), Cow::Borrowed(runs), shaped),
+                Err(_) => truncation::fit(
                     text,
                     runs,
-                    truncated,
+                    line_wrapper().truncate_wrapped_line(
+                        text.clone(),
+                        wrap_width,
+                        max_lines,
+                        &truncation_affix,
+                        runs,
+                        truncate_from,
+                    ),
                     &truncation_affix,
                     truncate_from,
                     room,
+                    None,
                     font_size,
                     base_direction,
                     window,
-                )
+                ),
             }
-        } else if let Some(unclipped) = window
-            .text_system()
-            .shape_text_with_direction(text.clone(), font_size, runs, None, None, base_direction)
-            .log_err()
-            && unclipped
-                .iter()
-                .all(|line| line.size(line_height).width <= truncate_width)
-        {
-            // Truncation sums per-character advances, which can be more than
-            // the shaped width, so text that fits once shaped is not truncated.
-            (text.clone(), Cow::Borrowed(runs))
         } else {
-            // The sum can also be less than the shaped width, so what it cuts
-            // is fitted to the shaped width.
-            let truncated = line_wrapper.truncate_line(
-                text.clone(),
-                truncate_width,
-                &truncation_affix,
-                runs,
-                truncate_from,
-            );
-            truncation::fit(
-                text,
-                runs,
-                truncated,
-                &truncation_affix,
-                truncate_from,
-                Room::Line(truncate_width),
-                font_size,
-                base_direction,
-                window,
-            )
+            let room = Room::Line(truncate_width);
+            // Truncation sums per-character advances, which can be more than
+            // the shaped width, so text that fits once shaped is not
+            // truncated. The sum can also be less than the shaped width, so
+            // what it cuts is fitted to the shaped width.
+            match truncation::fits(text, runs, room, font_size, base_direction, window) {
+                Ok(shaped) => (text.clone(), Cow::Borrowed(runs), shaped),
+                Err(unclipped) => truncation::fit(
+                    text,
+                    runs,
+                    line_wrapper().truncate_line(
+                        text.clone(),
+                        truncate_width,
+                        &truncation_affix,
+                        runs,
+                        truncate_from,
+                    ),
+                    &truncation_affix,
+                    truncate_from,
+                    room,
+                    Some(&unclipped),
+                    font_size,
+                    base_direction,
+                    window,
+                ),
+            }
         }
     } else {
-        (text.clone(), Cow::Borrowed(runs))
+        (text.clone(), Cow::Borrowed(runs), None)
     };
     let len = text.len();
 
-    let Some(lines) = window
-        .text_system()
-        .shape_text_with_direction(
-            text,
-            font_size,
-            &runs,
-            wrap_width,
-            text_style.line_clamp,
-            base_direction,
+    let Some(lines) = shaped
+        .filter(|_| reusable)
+        .map_or_else(
+            || {
+                window.text_system().shape_text_with_direction(
+                    text,
+                    font_size,
+                    &runs,
+                    wrap_width,
+                    text_style.line_clamp,
+                    base_direction,
+                )
+            },
+            Ok,
         )
         .log_err()
     else {
