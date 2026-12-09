@@ -2409,15 +2409,15 @@ final class SmokeSocketServer: @unchecked Sendable {
     return connections.removeFirst()
   }
 
-  /// Send one text message and wait until the network stack took all of it.
+  /// Queue one text message. Messages on one connection keep their order. The caller waits for
+  /// the client events, not for the network stack: a client that ends the socket in the middle
+  /// of a message never takes the rest of it.
   func send(_ text: Data, on connection: NWConnection) {
     let context = NWConnection.ContentContext(
       identifier: "text",
       metadata: [NWProtocolWebSocket.Metadata(opcode: .text)]
     )
-    let sent = DispatchSemaphore(value: 0)
-    connection.send(content: text, contentContext: context, isComplete: true, completion: .contentProcessed { _ in sent.signal() })
-    sent.wait()
+    connection.send(content: text, contentContext: context, isComplete: true, completion: .idempotent)
   }
 
   func stop() {
@@ -2642,11 +2642,13 @@ extension IosHostS3SmokeTest {
       smokeLog("socket message \(size) B reached Rust with all \(update.count) update bytes")
     }
 
-    // A message above 64 MiB ends the socket with one error and releases it.
+    // A message above 64 MiB ends the socket with one error and releases it. Rust then opens
+    // the next socket after its reconnect delay, so the bridge holds only that one.
     let oversized = broadcastDocUpdate(size: CloudHostBridge.maxSocketMessageBytes + 1).message
     server.send(oversized, on: connection)
     _ = nextPeerEvent(inbox, "disconnected", skipped: &skipped)
-    requireS3(bridge.openSocketCount == 0, "an oversized message must release the socket")
+    _ = server.nextConnection()
+    requireS3(bridge.openSocketCount == 1, "an oversized message must release its socket before the reconnect")
     skipped.removeAll()
     requireS3(bridge.disconnectWorkspace(origin: origin, userId: "u1", workspaceId: "ws"), "disconnect must reach the cloud runtime")
     while true {
