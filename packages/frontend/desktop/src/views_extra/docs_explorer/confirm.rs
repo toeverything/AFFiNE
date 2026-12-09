@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use ui::{
-    AnyElement, App, Entity, FocusHandle, Focusable as _, InteractiveElement, KeyDownEvent,
-    SharedString, Window, div,
+    AnyElement, App, ElementId, Entity, FocusHandle, Focusable as _, InteractiveElement,
+    KeyDownEvent, Window, div,
 };
 use ui_tokens::ThemeMode;
 
@@ -31,7 +31,7 @@ pub(in crate::views_extra) struct TrashPrompt {
 
 impl TrashPrompt {
     pub(in crate::views_extra) fn keyed(
-        key: SharedString,
+        key: impl Into<ElementId>,
         window: &mut Window,
         app: &mut App,
     ) -> Entity<Self> {

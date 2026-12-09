@@ -181,7 +181,7 @@ pub(super) fn grid_columns(available: f32) -> usize {
     columns.saturating_sub(1).clamp(1, 64)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum RowStyle {
     List { selecting: bool },
     Grid { selecting: bool },
@@ -642,11 +642,14 @@ where
                                 .into_any_element(),
                             _ => div().into_any_element(),
                         };
+                        let gap = spans.get(index).map_or(0.0, |span| span.gap);
+                        let row_id_hash = virtual_row_id_hash(index, keys, gap, style);
                         let mut element = div()
+                            .id(("virtual-row", row_id_hash))
                             .flex()
                             .flex_col()
                             .w_full()
-                            .pt(px(spans.get(index).map_or(0.0, |span| span.gap)))
+                            .pt(px(gap))
                             .child(content)
                             .into_any_element();
                         let height = element.layout_as_root(available, window, app).height.into();
@@ -713,6 +716,21 @@ where
             })
             .child(draw)
     }
+}
+
+fn virtual_row_id_hash(index: usize, keys: &[DocRowKey], gap: f32, style: RowStyle) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    gap.to_bits().hash(&mut hasher);
+    style.hash(&mut hasher);
+    keys.len().hash(&mut hasher);
+    for key in keys {
+        key.id.hash(&mut hasher);
+        key.full_width.hash(&mut hasher);
+        if key.id.is_empty() {
+            (key.content ^ (index as u64)).hash(&mut hasher);
+        }
+    }
+    hasher.finish()
 }
 
 #[cfg(test)]
@@ -782,6 +800,35 @@ mod tests {
                 span(2, 3, 12.0),
                 span(3, 4, 12.0),
             ]
+        );
+    }
+
+    #[test]
+    fn virtual_row_id_hash_is_stable_across_scroll_and_avoids_gap_and_empty_id_collisions() {
+        use super::{RowStyle, virtual_row_id_hash};
+
+        let row = [DocRowKey {
+            id: "doc-42".into(),
+            content: 99,
+            full_width: false,
+        }];
+        let style = RowStyle::List { selecting: false };
+        // Scrolling shifts index while non-zero gap stays 12.0: identity stays stable.
+        assert_eq!(
+            virtual_row_id_hash(5, &row, 12.0, style),
+            virtual_row_id_hash(4, &row, 12.0, style)
+        );
+        // First row (gap=0.0) vs regular row (gap=12.0) must not collide in Taffy cache.
+        assert_ne!(
+            virtual_row_id_hash(0, &row, 0.0, style),
+            virtual_row_id_hash(1, &row, 12.0, style)
+        );
+        // Empty-ID heading/placeholder rows at different indices must not collide.
+        let heading_a = [DocRowKey::overview_heading()];
+        let heading_b = [DocRowKey::overview(String::new(), 1)];
+        assert_ne!(
+            virtual_row_id_hash(0, &heading_a, 0.0, RowStyle::Overview),
+            virtual_row_id_hash(2, &heading_b, 0.0, RowStyle::Overview)
         );
     }
 }

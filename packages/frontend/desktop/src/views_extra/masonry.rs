@@ -453,6 +453,7 @@ where
                 for card in visible_cards {
                     viewport_div = viewport_div.child(
                         div()
+                            .id(("masonry-card", masonry_card_id(&card)))
                             .absolute()
                             .left(px(card.x))
                             .top(px(card.y - clamped_scroll))
@@ -468,6 +469,7 @@ where
                     }
                     viewport_div = viewport_div.child(
                         div()
+                            .id(("masonry-hdr", hdr.group_idx as u64))
                             .absolute()
                             .left(px(0.0))
                             .top(px(hdr.y - clamped_scroll))
@@ -480,6 +482,7 @@ where
                 if let Some((group_idx, push_y)) = sticky {
                     viewport_div = viewport_div.child(
                         div()
+                            .id(("masonry-sticky", group_idx as u64))
                             .absolute()
                             .left(px(0.0))
                             .top(px(push_y))
@@ -518,6 +521,11 @@ where
             .overflow_hidden()
             .child(draw)
     }
+}
+
+fn masonry_card_id(card: &PlacedCard) -> u64 {
+    let group = card.group_idx.unwrap_or(u32::MAX);
+    (u64::from(group) << 32) | u64::from(card.item_idx)
 }
 
 #[cfg(test)]
@@ -1148,5 +1156,30 @@ mod tests {
                 "odd-width scroll step {step} must never ping-pong recompute"
             );
         }
+    }
+
+    #[test]
+    fn masonry_element_ids_isolate_namespaces_and_card_indices() {
+        let ungrouped = PlacedCard {
+            group_idx: None,
+            item_idx: 0,
+            x: 0.0,
+            y: 0.0,
+            h: 100.0,
+            y_end: 100.0,
+        };
+        let grouped = PlacedCard {
+            group_idx: Some(0),
+            item_idx: 0,
+            ..ungrouped
+        };
+        assert_ne!(masonry_card_id(&ungrouped), masonry_card_id(&grouped));
+
+        let card_id = ElementId::from(("masonry-card", masonry_card_id(&grouped)));
+        let hdr_id = ElementId::from(("masonry-hdr", 0_u64));
+        let sticky_id = ElementId::from(("masonry-sticky", 0_u64));
+        assert_ne!(card_id, hdr_id);
+        assert_ne!(card_id, sticky_id);
+        assert_ne!(hdr_id, sticky_id);
     }
 }

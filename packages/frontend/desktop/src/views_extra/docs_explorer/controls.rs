@@ -1,6 +1,6 @@
 //! State and actions for `DocsExplorer`.
 
-use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
+use std::{cell::RefCell, collections::BTreeSet, ops::Deref, rc::Rc};
 
 use ui::{
     App, ClickEvent, Div, Entity, FocusHandle, ParentElement, SharedString,
@@ -116,7 +116,9 @@ pub(super) enum DocAction {
 }
 
 #[derive(Clone)]
-pub(super) struct Controls {
+pub(super) struct Controls(Rc<ControlsInner>);
+
+pub(super) struct ControlsInner {
     pub(super) shell: Entity<DesktopShellView>,
     pub(super) location: super::PaneLocation,
     pub(super) state: Entity<ExplorerState>,
@@ -133,9 +135,21 @@ pub(super) struct Controls {
     pub(super) filter_menu: Entity<super::filters::FilterMenuState>,
 }
 
+impl Deref for Controls {
+    type Target = ControlsInner;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
 impl Controls {
+    pub(super) fn new(inner: ControlsInner) -> Self {
+        Self(Rc::new(inner))
+    }
+
     fn hydrate_prefs(prefs: &mut ExplorerPrefsStore, shell: &DesktopShellView, workspace_id: &str) {
-        prefs.workspace_prefs_with_local(
+        prefs.sync_workspace_prefs_with_local(
             workspace_id,
             &shell.state.store,
             shell.explorer_prefs_binding(workspace_id),
@@ -616,12 +630,6 @@ impl Controls {
         id: SharedString,
     ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
         let this = self.clone();
-        let menu = self.change({
-            let id = id.clone();
-            move |state, event| {
-                state.open_popup(Menu::Row(id.clone()), event, false);
-            }
-        });
         move |event, window, app| match event {
             ClickEvent::Mouse(click) if click.down.button == ui::MouseButton::Middle => {
                 app.stop_propagation();
@@ -629,7 +637,107 @@ impl Controls {
             }
             // The browser back and forward buttons keep their navigation meaning.
             ClickEvent::Mouse(click) if click.down.button != ui::MouseButton::Right => {}
-            _ => menu(event, window, app),
+            _ => {
+                app.stop_propagation();
+                window.focus(&this.focus, app);
+                this.state.update(app, |state, cx| {
+                    state.open_popup(Menu::Row(id.clone()), event, false);
+                    cx.notify();
+                });
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, rc::Rc};
+
+    use ui::{
+        AppContext, Application, Bounds, Context, HeadlessPlatform, IntoElement, Render, Window,
+        WindowBounds, WindowOptions, point, px, size,
+    };
+    use ui_tokens::ThemeMode;
+
+    use super::Controls;
+    use crate::{
+        DesktopAppState, DesktopRoute, register_desktop_fonts,
+        views_extra::PaneLocation,
+        workbench::{DesktopShellView, StoredWorkspaces},
+    };
+
+    struct ControlsProbe {
+        shell: ui::Entity<DesktopShellView>,
+        location: PaneLocation,
+        same_rc: Rc<Cell<bool>>,
+    }
+
+    impl Render for ControlsProbe {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let controls = Controls::keyed(self.shell.clone(), self.location.clone(), window, cx);
+            let cloned = controls.clone();
+            self.same_rc.set(Rc::ptr_eq(&controls.0, &cloned.0));
+            ui::div()
+        }
+    }
+
+    #[test]
+    fn controls_clone_shares_rc_inner() {
+        let (mut state, _) = DesktopAppState::open_local(
+            &StoredWorkspaces::new(),
+            ThemeMode::Light,
+            "2026-12-03",
+            1_796_385_600_000,
+        )
+        .expect("open workspace");
+        state.navigate_active_pane(DesktopRoute::AllDocs);
+        let platform = HeadlessPlatform::new(800, 600, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let shell_window = app.update(|cx| {
+            register_desktop_fonts(cx).expect("desktop fonts");
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(800.0), px(600.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| cx.new(|cx| DesktopShellView::new(state, cx)),
+            )
+            .expect("desktop window")
+        });
+        let (shell_entity, location) = app.update(|cx| {
+            shell_window
+                .update(cx, |view, _, cx| {
+                    (cx.entity(), PaneLocation::read(view, 0).expect("pane 0"))
+                })
+                .expect("read shell")
+        });
+        let same_rc = Rc::new(Cell::new(false));
+        let same_rc_probe = Rc::clone(&same_rc);
+        let probe_shell = shell_entity.clone();
+        app.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(400.0), px(300.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| {
+                    cx.new(|_| ControlsProbe {
+                        shell: probe_shell,
+                        location,
+                        same_rc: same_rc_probe,
+                    })
+                },
+            )
+            .expect("probe window")
+        });
+        let probe_window = platform.windows().into_iter().nth(1).expect("probe window");
+        probe_window.request_frame();
+        assert!(same_rc.get());
     }
 }

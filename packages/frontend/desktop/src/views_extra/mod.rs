@@ -27,7 +27,10 @@ pub(crate) use trash::{
     render_trash_view,
 };
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
 use ui::{
     App, Context, Div, ElementId, Entity, EntityId, Global, InteractiveElement, ParentElement,
@@ -93,6 +96,24 @@ pub(crate) fn has_active_explorer_modal(
     shows
 }
 
+pub(crate) trait PaneKeyName {
+    fn into_shared(self) -> ui::SharedString;
+}
+
+impl PaneKeyName for &'static str {
+    #[inline]
+    fn into_shared(self) -> ui::SharedString {
+        ui::SharedString::new_static(self)
+    }
+}
+
+impl PaneKeyName for &String {
+    #[inline]
+    fn into_shared(self) -> ui::SharedString {
+        ui::SharedString::from(self)
+    }
+}
+
 #[derive(Clone)]
 struct PaneLocation {
     workspace: String,
@@ -112,12 +133,41 @@ impl PaneLocation {
         })
     }
 
-    fn tab_key(&self, name: &str) -> ui::SharedString {
-        format!("{name}.{}/{}/{}", self.workspace, self.pane, self.tab).into()
+    fn tab_key(&self, name: impl PaneKeyName) -> ElementId {
+        let mut hasher = DefaultHasher::new();
+        self.workspace.hash(&mut hasher);
+        self.pane.hash(&mut hasher);
+        self.tab.hash(&mut hasher);
+        ElementId::NamedInteger(name.into_shared(), hasher.finish())
     }
 
-    fn key(&self, name: &str) -> ui::SharedString {
-        format!("{}.{:?}", self.tab_key(name), self.route).into()
+    fn key(&self, name: impl PaneKeyName) -> ElementId {
+        let mut hasher = DefaultHasher::new();
+        self.workspace.hash(&mut hasher);
+        self.pane.hash(&mut hasher);
+        self.tab.hash(&mut hasher);
+        match &self.route {
+            DesktopRoute::Doc(id) => {
+                0_u8.hash(&mut hasher);
+                id.hash(&mut hasher);
+            }
+            DesktopRoute::AllDocs => 1_u8.hash(&mut hasher),
+            DesktopRoute::Journals => 2_u8.hash(&mut hasher),
+            DesktopRoute::Collection(id) => {
+                3_u8.hash(&mut hasher);
+                id.hash(&mut hasher);
+            }
+            DesktopRoute::Tag(tag) => {
+                4_u8.hash(&mut hasher);
+                tag.hash(&mut hasher);
+            }
+            DesktopRoute::Trash => 5_u8.hash(&mut hasher),
+            DesktopRoute::Contributed(id) => {
+                6_u8.hash(&mut hasher);
+                id.hash(&mut hasher);
+            }
+        }
+        ElementId::NamedInteger(name.into_shared(), hasher.finish())
     }
 
     fn pane_index(&self, shell: &DesktopShellView) -> Option<usize> {
@@ -288,3 +338,54 @@ fn update_tag(state: &mut crate::state::DesktopAppState, id: &str, tag: &str, ad
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod location_tests {
+    use std::collections::HashSet;
+
+    use super::PaneLocation;
+    use crate::split_view::DesktopRoute;
+
+    #[test]
+    fn pane_location_keys_distinguish_routes_and_accept_static_and_owned_names() {
+        let routes = [
+            DesktopRoute::Doc("doc-a".into()),
+            DesktopRoute::Doc("doc-b".into()),
+            DesktopRoute::AllDocs,
+            DesktopRoute::Journals,
+            DesktopRoute::Collection("col-1".into()),
+            DesktopRoute::Tag("tag-1".into()),
+            DesktopRoute::Trash,
+            DesktopRoute::Contributed("contrib.x".into()),
+        ];
+        let mut keys = HashSet::new();
+        let owned_prefix = String::from("desktop.pane.1.topbar");
+        for route in routes {
+            let loc = PaneLocation {
+                workspace: "ws-1".into(),
+                pane: 1,
+                tab: 2,
+                route,
+            };
+            assert!(keys.insert(loc.key("desktop.explorer.state")));
+            assert!(keys.insert(loc.key(&owned_prefix)));
+        }
+        let loc_a = PaneLocation {
+            workspace: "ws-1".into(),
+            pane: 1,
+            tab: 2,
+            route: DesktopRoute::AllDocs,
+        };
+        let loc_b = PaneLocation {
+            workspace: "ws-1".into(),
+            pane: 1,
+            tab: 3,
+            route: DesktopRoute::AllDocs,
+        };
+        assert_ne!(
+            loc_a.tab_key("desktop.explorer.overview"),
+            loc_b.tab_key("desktop.explorer.overview")
+        );
+        assert_ne!(loc_a.tab_key(&owned_prefix), loc_b.tab_key(&owned_prefix));
+    }
+}

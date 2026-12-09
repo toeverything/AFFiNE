@@ -398,14 +398,14 @@ impl ExplorerPrefsStore {
         self.workspaces.entry(workspace_id.to_owned()).or_default()
     }
 
-    pub(crate) fn workspace_prefs_with_local(
+    pub(crate) fn sync_workspace_prefs_with_local(
         &mut self,
         workspace_id: &str,
         store: &DesktopDocStore,
         bind_id: usize,
         load_local: impl FnOnce() -> Option<String>,
         save_local: &mut dyn FnMut(&str, &str) -> bool,
-    ) -> &mut WorkspaceExplorerPrefs {
+    ) {
         let new_workspace = !self.workspaces.contains_key(workspace_id);
         let bind_changed =
             bind_id != 0 && self.bound_ids.get(workspace_id).copied() != Some(bind_id);
@@ -420,7 +420,7 @@ impl ExplorerPrefsStore {
 
         let revision = store.derived.meta_rev;
         if !reload && !bind_changed && self.pin_revisions.get(workspace_id) == Some(&revision) {
-            return self.workspaces.entry(workspace_id.to_owned()).or_default();
+            return;
         }
         self.pin_revisions.insert(workspace_id.to_owned(), revision);
         let has_db_table = store.has_pinned_collections_table();
@@ -455,6 +455,17 @@ impl ExplorerPrefsStore {
         if save_to_new_binding || (changed && self.last_saved_json.contains_key(workspace_id)) {
             self.persist_with(workspace_id, save_local);
         }
+    }
+
+    pub(crate) fn workspace_prefs_with_local(
+        &mut self,
+        workspace_id: &str,
+        store: &DesktopDocStore,
+        bind_id: usize,
+        load_local: impl FnOnce() -> Option<String>,
+        save_local: &mut dyn FnMut(&str, &str) -> bool,
+    ) -> &mut WorkspaceExplorerPrefs {
+        self.sync_workspace_prefs_with_local(workspace_id, store, bind_id, load_local, save_local);
         self.workspaces.entry(workspace_id.to_owned()).or_default()
     }
 
@@ -830,5 +841,50 @@ mod tests {
         );
         assert!(ws_prefs.unpin_collection("col-rust-core", || true));
         assert_eq!(ws_prefs.active_pinned_collection, None);
+    }
+
+    #[test]
+    fn sync_workspace_prefs_with_local_syncs_missing_and_skips_hot_hit() {
+        let store = DesktopDocStore::seed_showcase("2026-12-03");
+        let ws = store.active_workspace().id.clone();
+        let storage = MemoryStorage::default();
+        let mut prefs_store = ExplorerPrefsStore::with_backend(Box::new(storage.clone()));
+
+        let mut loads = 0usize;
+        let mut saves = 0usize;
+        prefs_store.sync_workspace_prefs_with_local(
+            &ws,
+            &store,
+            1,
+            || {
+                loads += 1;
+                None
+            },
+            &mut |_, _| {
+                saves += 1;
+                true
+            },
+        );
+        assert_eq!(loads, 1);
+        assert!(prefs_store.workspaces.contains_key(&ws));
+
+        // Hot hit with same bind_id and meta_rev must not call load_local, save_local, or storage.
+        let writes_before = *storage.writes.borrow();
+        prefs_store.sync_workspace_prefs_with_local(
+            &ws,
+            &store,
+            1,
+            || {
+                loads += 1;
+                None
+            },
+            &mut |_, _| {
+                saves += 1;
+                true
+            },
+        );
+        assert_eq!(loads, 1);
+        assert_eq!(saves, 0);
+        assert_eq!(*storage.writes.borrow(), writes_before);
     }
 }

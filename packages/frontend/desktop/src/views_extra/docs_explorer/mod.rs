@@ -38,7 +38,7 @@ use ui_tokens::FONT_SANS;
 
 use cache::ExplorerOrderCache;
 pub(super) use confirm::{TrashPrompt, render_trash_prompt};
-use controls::{Controls, Destination, DocAction, ExplorerState, Menu, Popup};
+use controls::{Controls, ControlsInner, Destination, DocAction, ExplorerState, Menu, Popup};
 use display_menu::{DisplayMenuState, render_display_menu};
 use header::{
     DocsExplorerTopbarHeader, collection_actions, collection_header, collection_is_unconfigured,
@@ -159,7 +159,7 @@ impl Controls {
         let collection_create = collection_create::CollectionCreate::keyed(&location, window, app);
         let (filters, filter_menu) =
             all_docs_filters::AllDocsFilters::keyed(&location, window, app);
-        Self {
+        Self::new(ControlsInner {
             active_trigger_bounds: state.read(app).active_trigger_bounds.clone(),
             prefs: shell.read(app).explorer_prefs.clone(),
             shell,
@@ -174,7 +174,7 @@ impl Controls {
             collection_create,
             filters,
             filter_menu,
-        }
+        })
     }
 
     fn destination(&self, app: &App) -> Destination {
