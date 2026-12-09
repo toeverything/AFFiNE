@@ -194,18 +194,25 @@ fn avatar_key(workspace_id: &str) -> String {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn read_avatar_prefs_strict(path: &std::path::Path) -> anyhow::Result<BTreeMap<String, usize>> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(err) => return Err(err.into()),
+    };
+    Ok(serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn read_avatar_prefs(path: &std::path::Path) -> BTreeMap<String, usize> {
-    std::fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    read_avatar_prefs_strict(path).unwrap_or_default()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn save_avatar_preset(path: &std::path::Path, id: &str, index: usize) -> anyhow::Result<()> {
     use std::io::Write as _;
 
-    let mut prefs = read_avatar_prefs(path);
+    let mut prefs = read_avatar_prefs_strict(path)?;
     prefs.insert(id.to_owned(), index);
     let bytes = serde_json::to_vec(&prefs)?;
     if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
@@ -219,7 +226,7 @@ fn save_avatar_preset(path: &std::path::Path, id: &str, index: usize) -> anyhow:
 fn clear_avatar_preset(path: &std::path::Path, id: &str) -> anyhow::Result<()> {
     use std::io::Write as _;
 
-    let mut prefs = read_avatar_prefs(path);
+    let mut prefs = read_avatar_prefs_strict(path)?;
     if prefs.remove(id).is_none() {
         return Ok(());
     }
@@ -714,6 +721,76 @@ mod tests {
                 None
             );
         });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_avatar_preset_propagates_non_not_found_errors_and_preserves_state() {
+        use crate::settings_modal::{Page, tests::Session};
+        use ui_tokens::ThemeMode;
+
+        let nonce = blocksuite_playground_doc::try_random_client_id().expect("nonce");
+        let dir = std::env::temp_dir().join(format!("affine-avatar-clear-err-{nonce:x}"));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+
+        // Missing file (`NotFound`) is treated as an empty map and succeeds.
+        let missing = dir.join("missing.workspace-avatars.json");
+        assert!(clear_avatar_preset(&missing, "ws-a").is_ok());
+
+        // Corrupt JSON is treated as an empty map (matching startup reads), so clearing succeeds
+        // and saving cleanly rebuilds a valid JSON file.
+        let corrupt = dir.join("corrupt.workspace-avatars.json");
+        std::fs::write(&corrupt, b"{not valid json").expect("write corrupt");
+        assert!(clear_avatar_preset(&corrupt, "ws-a").is_ok());
+        save_avatar_preset(&corrupt, "ws-a", 2).expect("save rebuilds corrupt file");
+        assert_eq!(read_avatar_prefs(&corrupt).get("ws-a"), Some(&2));
+
+        // Non-NotFound IO error (directory at file path) must return Err on both write paths.
+        let unreadable_dir = dir.join("dir.workspace-avatars.json");
+        std::fs::create_dir_all(&unreadable_dir).expect("create dir");
+        assert!(clear_avatar_preset(&unreadable_dir, "ws-a").is_err());
+        assert!(save_avatar_preset(&unreadable_dir, "ws-a", 1).is_err());
+
+        // Clicking Default in the settings UI:
+        // 1) on a real IO error (directory at file path), must preserve the in-memory preset;
+        // 2) on corrupt JSON, must succeed and reset the in-memory preset to None.
+        let prefs_path = dir.join("ui.json");
+        let avatar_path = prefs_path.with_extension("workspace-avatars.json");
+        let session = Session::new(1280, 800, ThemeMode::Light);
+        let ws_id = session.shell(|view, _, cx| {
+            let ws_id = view.state.store.active_workspace().id.clone();
+            save_avatar_preset(&avatar_path, &ws_id, 1).expect("save preset");
+            view.state.prefs_path = Some(prefs_path.clone());
+            cx.notify();
+            ws_id
+        });
+        session.window.request_frame();
+        session.click(Page::Preference.id());
+        session.click(AVATAR);
+        // Replace file with a directory to trigger a real IO error on Default click.
+        std::fs::remove_file(&avatar_path).expect("remove avatar file");
+        std::fs::create_dir_all(&avatar_path).expect("replace with dir");
+        session.click(DEFAULT_AVATAR);
+        session.shell(|_, _, cx| {
+            assert_eq!(
+                workspace_avatar_for_id(&ws_id, "Local", Some(&prefs_path), cx).preset,
+                Some(1),
+                "real IO error on disk clear must not overwrite in-memory preset"
+            );
+        });
+
+        // Replace directory with corrupt JSON: Default click must recover cleanly and reset.
+        std::fs::remove_dir_all(&avatar_path).expect("remove dir");
+        std::fs::write(&avatar_path, b"{corrupt").expect("write corrupt avatar file");
+        session.click(DEFAULT_AVATAR);
+        session.shell(|_, _, cx| {
+            assert_eq!(
+                workspace_avatar_for_id(&ws_id, "Local", Some(&prefs_path), cx).preset,
+                None,
+                "corrupt JSON on disk clear must recover cleanly and reset in-memory preset"
+            );
+        });
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

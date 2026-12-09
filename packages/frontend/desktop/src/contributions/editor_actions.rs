@@ -1,24 +1,38 @@
 //! Editor actions of contributions and the panel that an action anchors at the editor.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
+use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
 use playground::PlaygroundView;
 use playground::{HostAction, HostActionEvent, HostActionHandler, HostActionSurface, HostActions};
 use ui::{
-    AnyElement, AnyView, App, Bounds, Context, Entity, EntityId, FocusHandle, KeyDownEvent, Pixels,
-    WeakEntity, Window, div, prelude::*, px,
+    AnyElement, AnyView, App, Bounds, ContentMask, Context, Display, Element, ElementId, Entity,
+    EntityId, FlexDirection, FocusHandle, GlobalElementId, InspectorElementId, KeyDownEvent,
+    LayoutId, Overflow, Pixels, Style, WeakEntity, Window, div, point, prelude::*, px,
 };
 
 use super::{DocScope, EditorHandle, ShellEditors};
 use crate::{
     DesktopShellView, DocInspectorTab,
     split_view::{DocViewMode, PaneId},
+    workbench::{APP_TABS_HEIGHT, HEADER_HEIGHT},
 };
 
 /// The gap between the anchor and the panel, and the least distance of the panel from the
 /// window edges.
 const PANEL_GAP: f32 = 8.0;
 const PANEL_MARGIN: f32 = 16.0;
+
+fn panel_chrome_top(shell: &DesktopShellView) -> f32 {
+    if shell.state.web_chrome {
+        HEADER_HEIGHT
+    } else {
+        APP_TABS_HEIGHT + HEADER_HEIGHT
+    }
+}
 
 /// An action on the editor surfaces of each document pane. The shell shows it where the
 /// surface flags ask for it, and only on a page that the action can edit.
@@ -172,6 +186,8 @@ pub(crate) struct AnchoredPanel {
     view: AnyView,
     /// Holds the focus of the views inside the panel.
     focus: FocusHandle,
+    /// Vertical scroll state used when the panel exceeds the available vertical space.
+    scroll: Rc<Cell<ScrollAxis>>,
     before_dismiss: Rc<RefCell<Option<BeforeDismissCallback>>>,
 }
 
@@ -493,6 +509,7 @@ pub(super) fn run_editor_action(
             anchor: started.anchor,
             view,
             focus: cx.focus_handle(),
+            scroll: Rc::new(Cell::new(ScrollAxis::default())),
             before_dismiss,
         });
         cx.notify();
@@ -527,9 +544,15 @@ fn dismiss_anchored_panel_outside(shell: &WeakEntity<DesktopShellView>, id: u64,
     });
 }
 
-/// The anchored panel of an editor action, inside the window: below the anchor, or above it
-/// when the window has less room below than above, and toward the start edge when the anchor
-/// is in the end half of the window.
+/// The anchored panel of an editor action, placed below the anchor or above it when the window
+/// has less room below than above, and toward the start edge when the anchor is in the end half
+/// of the window.
+///
+/// Placement stays below the top chrome (`APP_TABS_HEIGHT + HEADER_HEIGHT` on native, or
+/// `HEADER_HEIGHT` under web chrome) plus `PANEL_MARGIN` and clamps vertical height to the
+/// available space on the chosen side. Outer shadows remain unclipped when the panel fits; when
+/// clamped, [`AnchoredPanelViewport`] clips only the scrolling vertical bounds and wheel input
+/// scrolls the panel without propagating to the editor below.
 pub(crate) fn render_anchored_panel(
     shell: &mut DesktopShellView,
     (vp_w, vp_h): (f32, f32),
@@ -548,12 +571,36 @@ pub(crate) fn render_anchored_panel(
     let anchor_bottom = anchor_top + f32::from(anchor.size.height);
     let anchor_start = f32::from(anchor.origin.x);
     let anchor_end = anchor_start + f32::from(anchor.size.width);
+    let chrome_top = panel_chrome_top(shell);
+    let safe_top = (chrome_top + PANEL_MARGIN).min((vp_h - PANEL_MARGIN).max(0.0));
+    let safe_bottom = (vp_h - PANEL_MARGIN).max(safe_top);
+    let space_below = (safe_bottom - (anchor_bottom + PANEL_GAP)).max(0.0);
+    let space_above = (anchor_top - PANEL_GAP - safe_top).max(0.0);
     let clamp =
         |value: f32, size: f32| value.clamp(PANEL_MARGIN, (size - PANEL_MARGIN).max(PANEL_MARGIN));
+    let (max_h, place_below, edge_offset) = if space_below >= space_above {
+        let top = (anchor_bottom + PANEL_GAP).clamp(safe_top, safe_bottom);
+        ((safe_bottom - top).max(0.0), true, top)
+    } else {
+        let bottom = (anchor_top - PANEL_GAP).clamp(safe_top, safe_bottom);
+        (
+            (bottom - safe_top).max(0.0),
+            false,
+            (vp_h - bottom).max(PANEL_MARGIN),
+        )
+    };
     let shell_weak = cx.weak_entity();
+    let wheel_scroll = panel.scroll.clone();
+    let viewport = AnchoredPanelViewport {
+        content: panel.view.clone().into_any_element(),
+        scroll: panel.scroll.clone(),
+        max_height: px(max_h),
+    };
     let el = div()
         .id("anchored-panel")
         .absolute()
+        .flex()
+        .flex_col()
         .occlude()
         .snapshot(
             ui::snap_id!("desktop.anchored_panel"),
@@ -562,6 +609,16 @@ pub(crate) fn render_anchored_panel(
         .track_focus(&panel.focus)
         .on_mouse_down_out(move |_, _, cx| {
             dismiss_anchored_panel_outside(&shell_weak, id, cx);
+        })
+        // Scroll events bubble after any inner view listener; if unhandled inside the panel,
+        // drive the clamped viewport scroll and stop propagation so the editor stays still.
+        .on_scroll(move |event, window, cx| {
+            let mut current = wheel_scroll.get();
+            if current.apply(wheel_delta(event, 0.0).1) {
+                wheel_scroll.set(current);
+                window.refresh();
+            }
+            cx.stop_propagation();
         })
         // An `Escape` that no view inside the panel took closes it.
         .on_key_down(cx.listener(|shell, event: &KeyDownEvent, window, cx| {
@@ -572,16 +629,109 @@ pub(crate) fn render_anchored_panel(
                 cx.stop_propagation();
             }
         }))
-        .child(panel.view.clone());
+        .child(viewport);
     let el = if anchor_start <= vp_w / 2.0 {
         el.left(px(clamp(anchor_start, vp_w)))
     } else {
         el.right(px(clamp(vp_w - anchor_end, vp_w)))
     };
-    let el = if vp_h - anchor_bottom >= anchor_top {
-        el.top(px(clamp(anchor_bottom + PANEL_GAP, vp_h)))
+    let mut el = if place_below {
+        el.top(px(edge_offset))
     } else {
-        el.bottom(px(clamp(vp_h - anchor_top + PANEL_GAP, vp_h)))
+        el.bottom(px(edge_offset))
     };
+    el.style().max_size.height = Some(px(max_h).into());
     Some(el.into_any_element())
+}
+
+/// Measures a contributed anchored panel at its natural vertical height while capping the shell
+/// box at `max_height`. Leaves painting unclipped when the panel fits (so outer shadows render
+/// intact) and applies a vertical scroll mask only when content exceeds `max_height`.
+struct AnchoredPanelViewport {
+    content: AnyElement,
+    scroll: Rc<Cell<ScrollAxis>>,
+    max_height: Pixels,
+}
+
+impl Element for AnchoredPanelViewport {
+    type RequestLayoutState = LayoutId;
+    type PrepaintState = Option<ContentMask<Pixels>>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, LayoutId) {
+        let child_layout = self.content.request_layout(window, cx);
+        let mut style = Style {
+            display: Display::Flex,
+            flex_direction: FlexDirection::Column,
+            ..Default::default()
+        };
+        style.max_size.height = self.max_height.into();
+        style.overflow.y = Overflow::Scroll;
+        let layout_id = window.request_layout(style, [child_layout], cx);
+        (layout_id, child_layout)
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        child_layout: &mut LayoutId,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<ContentMask<Pixels>> {
+        let content_bounds = window.layout_bounds(*child_layout);
+        let max_scroll = f32::from(content_bounds.size.height - bounds.size.height).max(0.0);
+        let axis = ScrollAxis::new(self.scroll.get().offset, max_scroll);
+        self.scroll.set(axis);
+        if max_scroll <= 0.5 {
+            self.content.prepaint(window, cx);
+            return None;
+        }
+        let parent_mask = window.content_mask().bounds;
+        let clip = ContentMask {
+            bounds: Bounds::from_corners(
+                point(parent_mask.origin.x, bounds.origin.y),
+                point(parent_mask.bottom_right().x, bounds.bottom()),
+            ),
+        };
+        window.with_content_mask(Some(clip), |window| {
+            window.with_element_offset(point(px(0.0), px(-axis.offset)), |window| {
+                self.content.prepaint(window, cx);
+            });
+        });
+        Some(clip)
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut LayoutId,
+        clip: &mut Option<ContentMask<Pixels>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(mask) = *clip {
+            window.with_content_mask(Some(mask), |window| {
+                self.content.paint(window, cx);
+            });
+        } else {
+            self.content.paint(window, cx);
+        }
+    }
 }

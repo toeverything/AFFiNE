@@ -17,6 +17,7 @@ use super::{Panel, PropertyFocusStop, activate, icon, scroll_menu};
 use crate::{
     DesktopFlexExt, DesktopPalette,
     doc_store::{DatabaseBacklink, DatabaseCellEdit, select_option_rgb},
+    widgets::menu_item::{apply_menu_row_hover, menu_row_icon},
 };
 
 const PICKER_DEFAULT_W: f32 = 220.0;
@@ -471,37 +472,45 @@ impl Panel<'_> {
                 &self.properties.shell.read(self.app).state.display_language,
             )
             .delete;
-            let control = div()
-                .id(self.properties.database_key(self.target, &delete_id))
-                .group(group.clone())
-                .snapshot(snapshot, None)
-                .snapshot_focused(focused)
-                .track_focus(&stop.handle)
-                .tab_stop(true)
-                .relative()
-                .flex()
-                .flex_shrink(0.0)
-                .items_center()
-                .gap(px(6.0))
-                .min_h(px(28.0))
-                .px(px(8.0))
-                .rounded(px(6.0))
-                .border_1()
-                .border_color(if focused {
-                    palette.accent
-                } else {
-                    ui::transparent_black()
-                })
-                .text_size(px(13.0))
-                .text_color(palette.text_primary)
-                .cursor_pointer()
-                .hover(move |style| style.bg(palette.danger_soft).text_color(palette.danger))
-                .child(stop.measure())
-                .child(
-                    icon(icons::DELETE, palette.text_muted)
-                        .group_hover(group, move |style| style.text_color(palette.danger)),
-                )
-                .child(div().child(delete_label));
+            let control = apply_menu_row_hover(
+                div()
+                    .id(self.properties.database_key(self.target, &delete_id))
+                    .snapshot(snapshot, None)
+                    .snapshot_focused(focused)
+                    .track_focus(&stop.handle)
+                    .tab_stop(true)
+                    .relative()
+                    .flex()
+                    .flex_shrink(0.0)
+                    .items_center()
+                    .gap(px(6.0))
+                    .min_h(px(28.0))
+                    .px(px(8.0))
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(if focused {
+                        palette.accent
+                    } else {
+                        ui::transparent_black()
+                    })
+                    .text_size(px(13.0))
+                    .text_color(palette.text_primary)
+                    .cursor_pointer(),
+                group.clone(),
+                true,
+                true,
+                palette,
+            )
+            .child(stop.measure())
+            .child(menu_row_icon(
+                icons::DELETE.svg.as_bytes(),
+                16.0,
+                palette.text_muted,
+                group,
+                true,
+                palette,
+            ))
+            .child(div().child(delete_label));
             activate(control, stop, move |_, app| {
                 if write(DatabaseCellEdit::DeleteOption(id.clone()), app) {
                     sections.update(app, |state, cx| {

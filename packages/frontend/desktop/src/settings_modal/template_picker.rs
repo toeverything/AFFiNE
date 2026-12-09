@@ -6,7 +6,8 @@ use affine_store::workspace_db::{WorkspaceDbTableName, YjsTableDoc};
 
 use ui::{
     Anchor, App, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px, svg,
+    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point,
+    prelude::FluentBuilder as _, px, svg,
 };
 use ui_tokens::{ThemeMode, icons};
 
@@ -16,7 +17,10 @@ use super::{
     i18n::SettingsStrings,
 };
 use crate::{
-    DesktopFlexExt, DesktopPalette, doc_store::DesktopDocStore, workbench::DesktopShellView,
+    DesktopFlexExt, DesktopPalette,
+    doc_store::DesktopDocStore,
+    widgets::menu_item::{MenuRowStyle, menu_row},
+    workbench::DesktopShellView,
 };
 
 const ROW_HEIGHT: f32 = 28.0;
@@ -577,36 +581,20 @@ pub(super) fn template_selector(
                     .bg(palette.border),
             )
             .child(
-                div()
-                    .id(("settings-tpl-remove", target as usize))
-                    .group(remove_group.clone())
-                    .snapshot(remove_snap, Some(MODAL_ID))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .h(px(ROW_HEIGHT))
-                    .px(px(8.0))
-                    .rounded(px(6.0))
-                    .flex_shrink(0.0)
-                    .cursor_pointer()
-                    .bg(if highlight == remove_idx {
-                        palette.hover_color
-                    } else {
-                        ui::transparent_black()
-                    })
-                    .hover(move |s| s.bg(palette.danger_soft).text_color(palette.danger))
-                    .text_size(px(12.0))
-                    .text_color(palette.text_primary)
-                    .on_click(move |_, _, app| remove_pick(None, app))
-                    .child(
-                        svg()
-                            .data(icons::DELETE.svg.as_bytes())
-                            .size(px(14.0))
-                            .flex_shrink(0.0)
-                            .text_color(palette.text_secondary)
-                            .group_hover(remove_group, move |s| s.text_color(palette.danger)),
-                    )
-                    .child(t.none_option),
+                // Matches JS 0.27.5 `com.affine.settings.workspace.template.remove`.
+                menu_row(
+                    ("settings-tpl-remove", target as usize),
+                    remove_group,
+                    t.remove_template,
+                    icons::DELETE.svg.as_bytes(),
+                    MenuRowStyle::new(ROW_HEIGHT, 8.0, 6.0, 6.0, 12.0, 14.0, palette),
+                    true,
+                    true,
+                    palette,
+                )
+                .snapshot(remove_snap, Some(MODAL_ID))
+                .when(highlight == remove_idx, |row| row.bg(palette.hover_color))
+                .on_click(move |_, _, app| remove_pick(None, app)),
             );
 
         let mut scroll = scroll_area(scroll_id, &tpl_scroll, items_list);

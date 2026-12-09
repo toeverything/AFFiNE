@@ -28,9 +28,10 @@ use interaction::{ResizeDrag, pointer_capture};
 use motion::WorkbenchMotion;
 pub(crate) use page_footer::{show_sync_reset_toast, show_workspace_move_complete};
 pub(crate) use search_input::search_input_handler;
+pub(crate) use topbar::{APP_TABS_HEIGHT, HEADER_HEIGHT};
 use topbar::{
-    APP_TABS_HEIGHT, HEADER_HEIGHT, HeaderOverlay, HeaderPosition, SPLIT_BREAKPOINT, ThreePaneDrag,
-    TitleEdit, render_app_tabs, render_detail_header, render_header_overlay, render_split_dividers,
+    HeaderOverlay, HeaderPosition, SPLIT_BREAKPOINT, ThreePaneDrag, TitleEdit, render_app_tabs,
+    render_detail_header, render_header_overlay, render_split_dividers,
 };
 use ui::{
     Context, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render,

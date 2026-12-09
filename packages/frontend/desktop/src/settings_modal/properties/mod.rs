@@ -15,7 +15,11 @@ use super::{
     MODAL_ID,
     properties_page::{PropertiesPageState, run_entry},
 };
-use crate::{DesktopFlexExt, DesktopPalette, workbench::DesktopShellView};
+use crate::{
+    DesktopFlexExt, DesktopPalette,
+    widgets::menu_item::{apply_menu_row_hover, menu_row_icon},
+    workbench::DesktopShellView,
+};
 
 /// One item of a property menu.
 #[derive(Clone)]
@@ -134,64 +138,64 @@ pub(in crate::settings_modal) fn menu_item(
         || entry.label.clone(),
         |suffix| format!("{} {suffix}", entry.label).into(),
     );
-    let danger_group = (entry.danger && entry.enabled)
-        .then(|| SharedString::from(format!("settings-property-danger.{}", entry.id)));
-    let mut item = div()
-        .id(("desktop.settings.properties.menu.item", ui::hash(&entry.id)))
-        .snapshot(entry.snap.clone(), Some(MODAL_ID))
-        .snapshot_text(text)
-        .snapshot_focused(highlighted)
-        .flex()
-        .items_center()
-        .gap(px(8.0))
-        .p(px(4.0))
-        .rounded(px(4.0))
-        .text_color(if entry.enabled {
-            palette.text_primary
-        } else {
-            palette.text_secondary
-        });
-    if let Some(group) = danger_group.clone() {
-        item = item.group(group);
-    }
-    item = item
-        .children(entry.icon.map(|icon| {
-            let svg = glyph(icon, 20.0, icon_color);
-            if let Some(group) = danger_group.clone() {
-                svg.group_hover(group, move |s| s.text_color(palette.danger))
+    let group = SharedString::from(format!("settings-property-danger.{}", entry.id));
+    let item = apply_menu_row_hover(
+        div()
+            .id(("desktop.settings.properties.menu.item", ui::hash(&entry.id)))
+            .snapshot(entry.snap.clone(), Some(MODAL_ID))
+            .snapshot_text(text)
+            .snapshot_focused(highlighted)
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .p(px(4.0))
+            .rounded(px(4.0))
+            .text_color(if entry.enabled {
+                palette.text_primary
             } else {
-                svg
-            }
-        }))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .child(entry.label.clone()),
+                palette.text_secondary
+            }),
+        group.clone(),
+        entry.enabled,
+        entry.danger,
+        palette,
+    )
+    .children(entry.icon.map(|icon| {
+        menu_row_icon(
+            icon.svg.as_bytes(),
+            20.0,
+            icon_color,
+            group.clone(),
+            entry.danger && entry.enabled,
+            palette,
         )
-        .children(entry.suffix.map(|suffix| {
-            div()
-                .flex_shrink(0.0)
-                .text_color(palette.text_secondary)
-                .child(suffix)
-        }))
-        .children(
-            entry
-                .selected
-                .then(|| glyph(icons::DONE, 20.0, palette.accent)),
-        );
+    }))
+    .child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .child(entry.label.clone()),
+    )
+    .children(entry.suffix.map(|suffix| {
+        div()
+            .flex_shrink(0.0)
+            .text_color(palette.text_secondary)
+            .child(suffix)
+    }))
+    .children(
+        entry
+            .selected
+            .then(|| glyph(icons::DONE, 20.0, palette.accent)),
+    );
     if !entry.enabled {
         return item.cursor(ui::CursorStyle::Arrow);
     }
-    if highlighted {
-        item = item.bg(palette.hover_color);
-    }
-    if entry.danger {
-        item = item.hover(move |s| s.bg(palette.danger_soft).text_color(palette.danger));
+    let item = if highlighted {
+        item.bg(palette.hover_color)
     } else {
-        item = item.hover(move |s| s.bg(palette.hover_color));
-    }
+        item
+    };
     let (page, shell, entry) = (page.clone(), shell.clone(), entry.clone());
     item.cursor_pointer().on_click(move |_, window, app| {
         app.stop_propagation();

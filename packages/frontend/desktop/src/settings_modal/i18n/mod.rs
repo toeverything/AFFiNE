@@ -157,6 +157,7 @@ compact_strings! {
         pub select_page_template: str,
         pub select_page_template_desc: str,
         pub none_option: str,
+        pub remove_template: str,
         pub untitled: str,
         pub no_templates_yet: str,
         pub delete_workspace: str,
@@ -332,6 +333,7 @@ pub(super) const EN: SettingsStrings = SettingsStrings {
     select_page_template: "Select Page Template",
     select_page_template_desc: "Choose which template document new pages copy.",
     none_option: "None",
+    remove_template: "Remove template",
     untitled: "Untitled",
     no_templates_yet: "No template documents marked yet.",
     delete_workspace: "Delete workspace",
@@ -482,6 +484,7 @@ mod tests {
                     ),
                     (t.rows.auto_title, EN.rows.auto_title, "editor rows"),
                     (t.rows.devices, EN.rows.devices, "account devices"),
+                    (t.remove_template, EN.remove_template, "remove template"),
                 ] {
                     assert_ne!(copy, en, "missing {what} copy for {}", lang.code());
                 }

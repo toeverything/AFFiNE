@@ -20,8 +20,8 @@ use ui::{
 use super::{DesktopShellView, backdrop, interaction};
 use crate::{DesktopPalette, SIDEBAR_TOGGLE_SVG, split_view::PaneId};
 
-pub(super) const HEADER_HEIGHT: f32 = 52.0;
-pub(super) const APP_TABS_HEIGHT: f32 = 40.0;
+pub(crate) const HEADER_HEIGHT: f32 = 52.0;
+pub(crate) const APP_TABS_HEIGHT: f32 = 40.0;
 pub(super) const SPLIT_BREAKPOINT: f32 = 640.0;
 const TIGHT_SPLIT_JOURNAL_BADGE_WIDTH: f32 = 58.0;
 

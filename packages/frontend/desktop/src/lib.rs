@@ -122,6 +122,7 @@ pub struct DesktopPalette {
     pub border_strong: Hsla,
     pub accent: Hsla,
     pub accent_soft: Hsla,
+    /// `--affine-error-color`: destructive text, icons, and hover foreground.
     pub danger: Hsla,
     /// `--affine-background-error-color`: soft destructive hover fill.
     pub danger_soft: Hsla,
@@ -238,7 +239,15 @@ pub fn palette_for(mode: ThemeMode) -> DesktopPalette {
         } else {
             ui::hsla(0.58, 0.85, 0.52, 0.10)
         },
-        danger: ui::hsla(0.0, 0.76, 0.56, 1.0),
+        danger: theme_color(
+            t,
+            "--affine-error-color",
+            if is_dark {
+                Rgba::new(188, 54, 42, 255)
+            } else {
+                Rgba::new(235, 67, 53, 255)
+            },
+        ),
         danger_soft: theme_color(
             t,
             "--affine-background-error-color",
