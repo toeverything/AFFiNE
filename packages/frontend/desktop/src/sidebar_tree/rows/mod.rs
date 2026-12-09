@@ -30,7 +30,7 @@ pub(super) mod template;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_row(
-    row: &SidebarRow,
+    row: SidebarRow,
     sidebar: &SidebarState,
     store: &DesktopDocStore,
     views: &DocViews,
@@ -95,7 +95,7 @@ pub(super) fn render_row(
         .snapshot_text(learn_more)
         .on_click(|_, _, app| app.open_url("https://affine.pro/blog/tag/release-note"))
         .into_any_element(),
-        SidebarRow::Section(section) => presentation.section(*section).into_any_element(),
+        SidebarRow::Section(section) => presentation.section(section).into_any_element(),
         SidebarRow::Empty(message, depth) => {
             let theme = presentation.theme();
             div()
@@ -103,7 +103,7 @@ pub(super) fn render_row(
                 .items_center()
                 .h(px(30.0))
                 .flex_shrink(0.0)
-                .pl(px(indent(*depth) + 28.0))
+                .pl(px(indent(depth) + 28.0))
                 .text_size(px(13.0))
                 .line_height(px(22.0))
                 .text_color(theme_color(
@@ -114,44 +114,44 @@ pub(super) fn render_row(
                 .child(localize_sidebar_empty(message, t))
                 .into_any_element()
         }
-        SidebarRow::EmptySection(section) => {
-            presentation.empty_section(*section).into_any_element()
+        SidebarRow::EmptySection(section) => presentation.empty_section(section).into_any_element(),
+        SidebarRow::Favorite(doc_id) => {
+            let snap_id = ui::snap_id!("desktop.sidebar.fav.{doc_id}");
+            let path = DocPath::new(DocRoot::Favorites, &doc_id);
+            presentation.document(SidebarRowKey::Favorite(doc_id), snap_id, None, path, 0)
         }
-        SidebarRow::Favorite(doc_id) => presentation.document(
-            SidebarRowKey::Favorite(doc_id.clone()),
-            ui::snap_id!("desktop.sidebar.fav.{doc_id}"),
-            None,
-            DocPath::new(DocRoot::Favorites, doc_id),
-            0,
-        ),
         SidebarRow::FolderDoc {
             folder_id,
             link_id,
             doc_id,
             depth,
-        } => presentation.document(
-            SidebarRowKey::FolderDoc {
-                folder_id: folder_id.clone(),
-                link_id: link_id.clone(),
-                doc_id: doc_id.clone(),
-            },
-            ui::snap_id!(
+        } => {
+            let snap_id = ui::snap_id!(
                 "desktop.sidebar.fdoc.{}.{doc_id}",
                 folder_id.as_deref().unwrap_or("")
-            ),
-            folder_id.clone(),
-            DocPath::new(DocRoot::Folder(link_id.clone()), doc_id),
-            *depth,
-        ),
+            );
+            let path = DocPath::new(DocRoot::Folder(link_id.clone()), &doc_id);
+            presentation.document(
+                SidebarRowKey::FolderDoc {
+                    folder_id: folder_id.clone(),
+                    link_id,
+                    doc_id,
+                },
+                snap_id,
+                folder_id,
+                path,
+                depth,
+            )
+        }
         SidebarRow::GroupDoc { group, doc_id } => {
-            let (key, snap_id, root) = match group {
+            let (key, snap_id, path) = match group {
                 TreeGroup::Collection(id) => (
                     SidebarRowKey::CollectionDoc {
                         col_id: id.clone(),
                         doc_id: doc_id.clone(),
                     },
                     ui::snap_id!("desktop.sidebar.col_doc.{id}.{doc_id}"),
-                    DocRoot::Collection(id.clone()),
+                    DocPath::new(DocRoot::Collection(id), &doc_id),
                 ),
                 TreeGroup::Tag(tag) => (
                     SidebarRowKey::TagDoc {
@@ -159,18 +159,21 @@ pub(super) fn render_row(
                         doc_id: doc_id.clone(),
                     },
                     ui::snap_id!("desktop.sidebar.tag_doc.{tag}.{doc_id}"),
-                    DocRoot::Tag(tag.clone()),
+                    DocPath::new(DocRoot::Tag(tag), &doc_id),
                 ),
             };
-            presentation.document(key, snap_id, None, DocPath::new(root, doc_id), 1)
+            presentation.document(key, snap_id, None, path, 1)
         }
-        SidebarRow::LinkedDoc { path, depth } => presentation.document(
-            SidebarRowKey::LinkedDoc(path.clone()),
-            ui::snap_id!("desktop.sidebar.linked_doc.{path}"),
-            None,
-            path.clone(),
-            *depth,
-        ),
+        SidebarRow::LinkedDoc { path, depth } => {
+            let snap_id = ui::snap_id!("desktop.sidebar.linked_doc.{path}");
+            presentation.document(
+                SidebarRowKey::LinkedDoc(path.clone()),
+                snap_id,
+                None,
+                path,
+                depth,
+            )
+        }
         SidebarRow::FolderGroup {
             link_id,
             kind,
@@ -179,26 +182,22 @@ pub(super) fn render_row(
             favorite_path,
         } => presentation.folder_group(
             (store, views),
-            link_id,
-            (*kind, *index),
-            *depth,
-            favorite_path,
+            &link_id,
+            (kind, index),
+            depth,
+            &favorite_path,
         ),
-        SidebarRow::Folder { id, depth } => presentation.folder(
-            SidebarRowKey::Folder(id.clone()),
-            ui::snap_id!("desktop.sidebar.folder.{id}"),
-            id,
-            *depth,
-            Expand::Folder(id.clone()),
-            views,
-        ),
+        SidebarRow::Folder { id, depth } => {
+            let snap_id = ui::snap_id!("desktop.sidebar.folder.{id}");
+            let key = SidebarRowKey::Folder(id.clone());
+            let expand = Expand::Folder(id.clone());
+            presentation.folder(key, snap_id, &id, depth, expand, views)
+        }
         SidebarRow::FavoriteFolder {
             id,
-            ancestors,
+            mut ancestors,
             depth,
         } => {
-            let mut path = ancestors.clone();
-            path.push(id.clone());
             let (key, snap_id) = if ancestors.is_empty() {
                 (
                     SidebarRowKey::FavoriteNode(FavoriteRef::new(
@@ -208,17 +207,19 @@ pub(super) fn render_row(
                     ui::snap_id!("desktop.sidebar.fav_folder.{id}"),
                 )
             } else {
-                (
-                    SidebarRowKey::FavoriteFolderDescendant(path.clone()),
-                    ui::snap_id!("desktop.sidebar.fav_folder.{}", path.join(".")),
-                )
+                let mut path = ancestors.clone();
+                path.push(id.clone());
+                let snap_id = ui::snap_id!("desktop.sidebar.fav_folder.{}", path.join("."));
+                (SidebarRowKey::FavoriteFolderDescendant(path), snap_id)
             };
+            let id_ref = id.clone();
+            ancestors.push(id);
             presentation.folder(
                 key,
                 snap_id,
-                id,
-                *depth,
-                Expand::Favorite(FavoriteExpansion::Folder(path)),
+                &id_ref,
+                depth,
+                Expand::Favorite(FavoriteExpansion::Folder(ancestors)),
                 views,
             )
         }
@@ -226,20 +227,23 @@ pub(super) fn render_row(
             path,
             folder_id,
             depth,
-        } => presentation.document(
-            SidebarRowKey::LinkedDoc(path.clone()),
-            ui::snap_id!("desktop.sidebar.fav_doc.{path}"),
-            folder_id.clone(),
-            path.clone(),
-            *depth,
-        ),
+        } => {
+            let snap_id = ui::snap_id!("desktop.sidebar.fav_doc.{path}");
+            presentation.document(
+                SidebarRowKey::LinkedDoc(path.clone()),
+                snap_id,
+                folder_id,
+                path,
+                depth,
+            )
+        }
         SidebarRow::FavoriteGroup(target) => {
-            let (theme, id) = (presentation.theme(), target.id.clone());
+            let (theme, id) = (presentation.theme(), &target.id);
             let (icon, label, route) = if target.kind == FavoriteKind::Collection {
                 let name = store
                     .collections
                     .iter()
-                    .find(|c| c.id == id)
+                    .find(|c| c.id == *id)
                     .map(|c| c.name.clone());
                 (
                     NodeIcon::Svg(COLLECTION_ICON_SVG),
@@ -247,24 +251,25 @@ pub(super) fn render_row(
                     DesktopRoute::Collection(id.clone()),
                 )
             } else {
-                let tag = views.tag(&id);
+                let tag = views.tag(id);
                 (
                     NodeIcon::Dot(tag.map_or(0, |t| t.color(theme))),
                     tag.map(|t| t.definition.name.clone()),
                     DesktopRoute::Tag(id.clone()),
                 )
             };
+            let snap_id = ui::snap_id!("desktop.sidebar.fav_group.{id}");
             presentation.group(
                 SidebarRowKey::FavoriteNode(target.clone()),
-                ui::snap_id!("desktop.sidebar.fav_group.{id}"),
+                snap_id,
                 icon,
                 label.unwrap_or_default(),
-                Expand::Favorite(FavoriteExpansion::Group(target.clone())),
+                Expand::Favorite(FavoriteExpansion::Group(target)),
                 route,
             )
         }
         SidebarRow::Collection(index) => {
-            let Some(col) = store.collections.get(*index) else {
+            let Some(col) = store.collections.get(index) else {
                 return div().into_any_element();
             };
             let id = col.id.clone();
@@ -278,7 +283,7 @@ pub(super) fn render_row(
             )
         }
         SidebarRow::Tag(index) => {
-            let Some(tag) = views.tags.get(*index) else {
+            let Some(tag) = views.tags.get(index) else {
                 return div().into_any_element();
             };
             let id = &tag.definition.id;

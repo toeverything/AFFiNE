@@ -40,7 +40,7 @@ mod tests;
 pub(crate) mod wasm_external_drop;
 
 pub(crate) use preview::{DragPreview, render_split_indicator};
-pub(crate) use targets::{HitRegistry, pane_drop_zone, sidebar_drop_row};
+pub(crate) use targets::{HitRegistry, pane_drop_zone, prepare_sidebar_dnd, wrap_sidebar_dnd};
 
 /// The pointer travel in pixels that starts a drag.
 const DRAG_THRESHOLD: f32 = 4.0;
@@ -494,7 +494,11 @@ impl DesktopShellView {
         else {
             return false;
         };
+        let was_active = session.active;
         (session.active, session.pointer, session.in_strip) = (true, position, !escaped);
+        if !was_active {
+            cx.notify();
+        }
         if !self.check_drag(window_active, cx) {
             return false;
         }

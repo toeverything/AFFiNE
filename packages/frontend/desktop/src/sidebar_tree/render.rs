@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     DesktopPalette,
-    dnd::{DndState, sidebar_drop_row},
+    dnd::{DndState, prepare_sidebar_dnd, wrap_sidebar_dnd},
     doc_store::DesktopDocStore,
     sidebar::SidebarState,
     split_view::DesktopRoute,
@@ -87,8 +87,9 @@ pub(crate) fn render_tree_rows(
         let Some(row) = materialize_row(row_ref, index, &views, store) else {
             continue;
         };
+        let row_dnd = prepare_sidebar_dnd(&row, dnd, store, &views, sidebar);
         let element = render_row(
-            &row,
+            row,
             sidebar,
             store,
             &views,
@@ -97,7 +98,7 @@ pub(crate) fn render_tree_rows(
             palette,
             cx,
         );
-        let row = sidebar_drop_row(&row, element, dnd, store, &views, sidebar, palette, cx);
+        let row = wrap_sidebar_dnd(row_dnd, element, dnd, palette, cx);
         col = col.child(row);
     }
     if window.visible_range.end < index.rows.len() {
