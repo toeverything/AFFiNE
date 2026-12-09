@@ -250,96 +250,101 @@ impl WorkspaceDirectory {
             return Err(StoreError::Cancelled);
         }
 
-        self.ensure_projection_fresh()?;
-        let guard = self.cache.lock().unwrap_or_else(|err| err.into_inner());
-        let projection = guard.cached.as_ref().expect("projection initialized");
-
         let prefix_lower = query.title_prefix.as_deref().map(str::to_lowercase);
         let contains_lower = query.title_contains.as_deref().map(str::to_lowercase);
 
-        let mut matched_indices = Vec::new();
-        for (idx, (entry, title_lower)) in projection
-            .entries
-            .iter()
-            .zip(projection.titles_lower.iter())
-            .enumerate()
-        {
-            if cancel.is_some_and(CancelToken::is_cancelled) {
-                return Err(StoreError::Cancelled);
-            }
-            if !query.include_trashed && entry.trashed {
-                continue;
-            }
-            if let Some(ref prefix) = prefix_lower
-                && !title_lower.starts_with(prefix)
+        self.with_projection(|projection| {
+            let mut matched_indices = Vec::new();
+            for (idx, (entry, title_lower)) in projection
+                .entries
+                .iter()
+                .zip(projection.titles_lower.iter())
+                .enumerate()
             {
-                continue;
+                if cancel.is_some_and(CancelToken::is_cancelled) {
+                    return Err(StoreError::Cancelled);
+                }
+                if !query.include_trashed && entry.trashed {
+                    continue;
+                }
+                if let Some(ref prefix) = prefix_lower
+                    && !title_lower.starts_with(prefix)
+                {
+                    continue;
+                }
+                if let Some(ref substr) = contains_lower
+                    && !title_lower.contains(substr)
+                {
+                    continue;
+                }
+                matched_indices.push(idx);
             }
-            if let Some(ref substr) = contains_lower
-                && !title_lower.contains(substr)
-            {
-                continue;
-            }
-            matched_indices.push(idx);
-        }
 
-        let total = matched_indices.len();
-        let start = if let Some(ref cursor) = query.cursor {
-            matched_indices.partition_point(|&idx| {
-                let entry = &projection.entries[idx];
-                (entry.create_date_ms, &entry.id) <= (cursor.create_date_ms, &cursor.doc_id)
+            let total = matched_indices.len();
+            let start = if let Some(ref cursor) = query.cursor {
+                matched_indices.partition_point(|&idx| {
+                    let entry = &projection.entries[idx];
+                    (entry.create_date_ms, &entry.id) <= (cursor.create_date_ms, &cursor.doc_id)
+                })
+            } else {
+                query.offset.min(total)
+            };
+
+            let limit = if query.limit == 0 { total } else { query.limit };
+            let end = start.saturating_add(limit).min(total);
+            let entries: Vec<DocDirectoryEntry> = matched_indices[start..end]
+                .iter()
+                .map(|&idx| projection.entries[idx].clone())
+                .collect();
+            let has_more = end < total;
+            let next_cursor = if has_more {
+                entries.last().map(|entry| DocCursor {
+                    create_date_ms: entry.create_date_ms,
+                    doc_id: entry.id.clone(),
+                })
+            } else {
+                None
+            };
+
+            Ok(DocQueryPage {
+                entries,
+                total,
+                has_more,
+                next_cursor,
             })
-        } else {
-            query.offset.min(total)
-        };
+        })?
+    }
 
-        let limit = if query.limit == 0 { total } else { query.limit };
-        let end = start.saturating_add(limit).min(total);
-        let entries: Vec<DocDirectoryEntry> = matched_indices[start..end]
-            .iter()
-            .map(|&idx| projection.entries[idx].clone())
-            .collect();
-        let has_more = end < total;
-        let next_cursor = if has_more {
-            entries.last().map(|entry| DocCursor {
-                create_date_ms: entry.create_date_ms,
-                doc_id: entry.id.clone(),
-            })
-        } else {
-            None
-        };
-
-        Ok(DocQueryPage {
-            entries,
-            total,
-            has_more,
-            next_cursor,
-        })
+    /// Borrow the cached projected document entries in deterministic projection order without
+    /// cloning the full entry list.
+    ///
+    /// The closure runs while the internal projection cache lock is held; callers must not
+    /// re-enter `self` from inside `f`.
+    pub fn with_entries<R>(&self, f: impl FnOnce(&[DocDirectoryEntry]) -> R) -> StoreResult<R> {
+        self.with_projection(|projection| f(&projection.entries))
     }
 
     /// Return all non-trashed canonical document IDs in deterministic projection order.
     pub fn visible_doc_ids(&self) -> StoreResult<Vec<DocId>> {
-        self.ensure_projection_fresh()?;
-        let guard = self.cache.lock().unwrap_or_else(|err| err.into_inner());
-        let projection = guard.cached.as_ref().expect("projection initialized");
-        Ok(projection
-            .entries
-            .iter()
-            .filter(|entry| !entry.trashed)
-            .map(|entry| entry.id.clone())
-            .collect())
+        self.with_projection(|projection| {
+            projection
+                .entries
+                .iter()
+                .filter(|entry| !entry.trashed)
+                .map(|entry| entry.id.clone())
+                .collect()
+        })
     }
 
     /// Look up a single projected document entry by canonical `DocId`.
     pub fn get_doc(&self, doc_id: &DocId) -> StoreResult<Option<DocDirectoryEntry>> {
-        self.ensure_projection_fresh()?;
-        let guard = self.cache.lock().unwrap_or_else(|err| err.into_inner());
-        let projection = guard.cached.as_ref().expect("projection initialized");
-        Ok(projection
-            .entries
-            .iter()
-            .find(|entry| &entry.id == doc_id)
-            .cloned())
+        self.with_projection(|projection| {
+            projection
+                .entries
+                .iter()
+                .find(|entry| &entry.id == doc_id)
+                .cloned()
+        })
     }
 
     /// Create a document in `WorkspaceDb`, recording root (and non-`Page` `DocProperties`) updates
@@ -415,7 +420,7 @@ impl WorkspaceDirectory {
         Ok(self.db.delete_page(doc_id.as_str())?.is_some())
     }
 
-    fn ensure_projection_fresh(&self) -> StoreResult<()> {
+    fn with_projection<R>(&self, f: impl FnOnce(&CachedProjection) -> R) -> StoreResult<R> {
         let root_revision = self.db.root().revision();
         let props_revision = self
             .db
@@ -428,7 +433,7 @@ impl WorkspaceDirectory {
                 && cached.root_revision == root_revision
                 && cached.props_revision == props_revision
             {
-                return Ok(());
+                return Ok(f(cached));
             }
         }
 
@@ -436,14 +441,14 @@ impl WorkspaceDirectory {
         let titles_lower = entries.iter().map(|e| e.title.to_lowercase()).collect();
 
         let mut guard = self.cache.lock().unwrap_or_else(|err| err.into_inner());
-        guard.cached = Some(CachedProjection {
+        guard.rebuilds = guard.rebuilds.saturating_add(1);
+        let projection = guard.cached.insert(CachedProjection {
             root_revision,
             props_revision,
             entries,
             titles_lower,
         });
-        guard.rebuilds = guard.rebuilds.saturating_add(1);
-        Ok(())
+        Ok(f(projection))
     }
 
     fn build_projection(&self) -> StoreResult<Vec<DocDirectoryEntry>> {
@@ -948,5 +953,58 @@ mod tests {
                 .is_soft_deleted(created.doc_id.as_str())
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn with_entries_borrows_cached_projection_and_refreshes_on_mutation() {
+        let mut dir = new_initialized_directory();
+        let d1 = dir
+            .create_doc(CreateDocRequest {
+                id: CreateDocId::explicit(DocId::new("doc-b").unwrap()),
+                title: "Beta".into(),
+                mode: DocMode::Page,
+                now_ms: 200,
+            })
+            .unwrap()
+            .doc_id;
+        let d2 = dir
+            .create_doc(CreateDocRequest {
+                id: CreateDocId::explicit(DocId::new("doc-a").unwrap()),
+                title: "Alpha".into(),
+                mode: DocMode::Edgeless,
+                now_ms: 100,
+            })
+            .unwrap()
+            .doc_id;
+
+        let snapshot: Vec<(DocId, String, DocMode)> = dir
+            .with_entries(|entries| {
+                entries
+                    .iter()
+                    .map(|e| (e.id.clone(), e.title.clone(), e.mode))
+                    .collect()
+            })
+            .unwrap();
+        assert_eq!(
+            snapshot,
+            vec![
+                (d2.clone(), "Alpha".to_string(), DocMode::Edgeless),
+                (d1.clone(), "Beta".to_string(), DocMode::Page),
+            ]
+        );
+        assert_eq!(dir.projection_rebuilds(), 1);
+
+        // Repeated read hits the cached projection with zero rebuilds.
+        let count = dir.with_entries(|entries| entries.len()).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(dir.projection_rebuilds(), 1);
+
+        // Mutation invalidates the cache on the next `with_entries` call.
+        assert!(dir.rename_doc(&d1, "Beta Updated").unwrap());
+        let updated_title = dir
+            .with_entries(|entries| entries.iter().find(|e| e.id == d1).map(|e| e.title.clone()))
+            .unwrap();
+        assert_eq!(updated_title.as_deref(), Some("Beta Updated"));
+        assert_eq!(dir.projection_rebuilds(), 2);
     }
 }

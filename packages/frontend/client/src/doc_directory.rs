@@ -16,12 +16,13 @@ use std::{
 };
 
 use affine_store::{
-    directory::{CreateDocId, CreateDocRequest, DocId, DocMode, DocQuery, WorkspaceDirectory},
+    directory::{CreateDocId, CreateDocRequest, DocId, DocMode, WorkspaceDirectory},
     workspace_db::{PendingDocUpdate, derive_page_id_for_op},
 };
 use blocksuite_editor::{
     DirectoryError, DocQueryPage, DocQueryRequest, EditorDocId, EditorDocMode, EditorDocPreview,
-    EditorDocSummary, MatchedDocSummary, WorkspaceDocDirectory, match_exact_substring_utf16,
+    EditorDocSummary, WorkspaceDocDirectory,
+    directory::{RankedDocView, query_ranked_slice},
 };
 use blocksuite_playground_doc::{
     read::{BlockContent, PageSnapshot},
@@ -307,66 +308,33 @@ impl WorkspaceDocDirectory for StoreBackedDocDirectory {
                 cancelled: true,
             });
         }
-        let offset: usize = match &req.cursor {
-            None => 0,
-            Some(raw) => raw
-                .parse::<usize>()
-                .map_err(|_| DirectoryError::InvalidCursor(raw.clone()))?,
-        };
+        if let Some(raw) = &req.cursor
+            && raw.parse::<usize>().is_err()
+        {
+            return Err(DirectoryError::InvalidCursor(raw.clone()));
+        }
 
-        let store_page = self
-            .lock_directory()
-            .query_docs(
-                &DocQuery {
-                    include_trashed: false,
-                    ..DocQuery::default()
-                },
-                None,
-            )
-            .map_err(|e| DirectoryError::Other(e.to_string()))?;
-
-        let mut matches = Vec::new();
-        for entry in store_page.entries {
-            if req.cancel.is_cancelled() {
-                return Ok(DocQueryPage {
-                    items: Vec::new(),
-                    next_cursor: None,
-                    cancelled: true,
-                });
-            }
-            if let Some((score, title_highlights)) =
-                match_exact_substring_utf16(&entry.title, &req.query)
-            {
-                matches.push(MatchedDocSummary {
-                    doc: EditorDocSummary {
+        self.lock_directory()
+            .with_entries(|entries| {
+                query_ranked_slice(
+                    entries,
+                    req,
+                    |entry| {
+                        (!entry.trashed).then(|| RankedDocView {
+                            id: entry.id.as_str(),
+                            title: entry.title.as_str(),
+                            updated_at_ms: entry.updated_date_ms.unwrap_or(entry.create_date_ms),
+                        })
+                    },
+                    |entry| EditorDocSummary {
                         id: EditorDocId::new(entry.id.as_str()),
-                        title: entry.title,
+                        title: entry.title.clone(),
                         mode: to_editor_mode(entry.mode),
                         updated_at_ms: entry.updated_date_ms.unwrap_or(entry.create_date_ms),
                     },
-                    score,
-                    title_highlights,
-                });
-            }
-        }
-
-        matches.sort_by(|a, b| {
-            a.score
-                .total_cmp(&b.score)
-                .then_with(|| b.doc.updated_at_ms.cmp(&a.doc.updated_at_ms))
-                .then_with(|| a.doc.id.cmp(&b.doc.id))
-        });
-
-        let limit = req.limit.max(1);
-        let start = offset.min(matches.len());
-        let end = (start + limit).min(matches.len());
-        let next_cursor = (end < matches.len()).then(|| end.to_string());
-
-        Ok(DocQueryPage {
-            items: matches[start..end].to_vec(),
-            next_cursor,
-            cancelled: false,
-        })
+                )
+            })
+            .map_err(|e| DirectoryError::Other(e.to_string()))?
     }
 
     fn rename_doc_title(
@@ -792,5 +760,152 @@ mod tests {
         assert_eq!(queued[0].doc_id, created.id.as_str());
         assert_eq!(queued[0].update, update);
         assert!(dir.drain_pending_updates().is_empty());
+    }
+
+    #[test]
+    fn store_backed_query_linked_docs_matches_full_sort_across_1000_docs_and_boundaries() {
+        use affine_store::directory::DocQuery;
+        use blocksuite_editor::{
+            DocQueryCancelToken, MatchedDocSummary, match_exact_substring_utf16,
+        };
+
+        let mut db = WorkspaceDb::new("ws-1k-parity", "u1", 1);
+        db.initialize_meta().unwrap();
+        let mut ws_dir = WorkspaceDirectory::new(db);
+        for i in 0..1_000usize {
+            let doc_id = DocId::new(format!("doc-{i:04}")).unwrap();
+            let title = if i % 5 == 0 {
+                match i % 20 {
+                    0 => "Roadmap".to_string(),
+                    5 => format!("🚀 Mobile Roadmap {i:04}"),
+                    10 => "Roadmap Tie".to_string(),
+                    _ => format!("2026 Engineering Roadmap & Milestones {i:04}"),
+                }
+            } else {
+                format!("Design Spec {i:04}")
+            };
+            let mode = if i % 7 == 0 {
+                DocMode::Edgeless
+            } else {
+                DocMode::Page
+            };
+            let now_ms = 1_700_000_000_000i64 + ((i / 10) as i64) * 1_000;
+            ws_dir
+                .create_doc(CreateDocRequest {
+                    id: CreateDocId::explicit(doc_id.clone()),
+                    title,
+                    mode,
+                    now_ms,
+                })
+                .unwrap();
+            if i % 25 == 24 {
+                ws_dir.trash_doc(&doc_id, now_ms + 500).unwrap();
+            }
+        }
+        let _ = ws_dir.drain_pending_updates();
+        let dir = StoreBackedDocDirectory::new(ws_dir, 1_700_001_000_000);
+
+        // Reference full-sort implementation reading directly from `WorkspaceDirectory::query_docs`.
+        let reference = |req: &DocQueryRequest| -> DocQueryPage {
+            let offset = req
+                .cursor
+                .as_deref()
+                .map(|raw| raw.parse::<usize>().expect("valid offset"))
+                .unwrap_or(0);
+            let store_page = dir
+                .lock_directory()
+                .query_docs(
+                    &DocQuery {
+                        include_trashed: false,
+                        ..DocQuery::default()
+                    },
+                    None,
+                )
+                .unwrap();
+            let mut matches: Vec<MatchedDocSummary> = store_page
+                .entries
+                .into_iter()
+                .filter_map(|entry| {
+                    let (score, title_highlights) =
+                        match_exact_substring_utf16(&entry.title, &req.query)?;
+                    Some(MatchedDocSummary {
+                        doc: EditorDocSummary {
+                            id: EditorDocId::new(entry.id.as_str()),
+                            title: entry.title,
+                            mode: to_editor_mode(entry.mode),
+                            updated_at_ms: entry.updated_date_ms.unwrap_or(entry.create_date_ms),
+                        },
+                        score,
+                        title_highlights,
+                    })
+                })
+                .collect();
+            matches.sort_by(|a, b| {
+                a.score
+                    .total_cmp(&b.score)
+                    .then_with(|| b.doc.updated_at_ms.cmp(&a.doc.updated_at_ms))
+                    .then_with(|| a.doc.id.cmp(&b.doc.id))
+            });
+            let limit = req.limit.max(1);
+            let start = offset.min(matches.len());
+            let end = start.saturating_add(limit).min(matches.len());
+            let next_cursor = (end < matches.len()).then(|| end.to_string());
+            DocQueryPage {
+                items: matches[start..end].to_vec(),
+                next_cursor,
+                cancelled: false,
+            }
+        };
+
+        let cases: &[(&str, Option<&str>, usize)] = &[
+            ("", None, 20),
+            ("", Some("40"), 20),
+            ("", Some("940"), 20),       // end == total (960)
+            ("", Some("960"), 20),       // offset == total
+            ("", Some("2000"), 20),      // offset > total
+            ("", None, 0),               // limit == 0 clamps to 1
+            ("", Some("0"), usize::MAX), // saturating_add guard
+            ("roadmap", None, 20),
+            ("roadmap", Some("80"), 20),
+            ("roadmap", Some("180"), 20), // end == total (200)
+            ("roadmap", Some("200"), 20), // offset == total
+            ("🚀", None, 10),
+            ("zzz-no-match", None, 20),
+        ];
+
+        for &(query, cursor, limit) in cases {
+            let req = DocQueryRequest::new(query, limit).with_cursor(cursor.map(str::to_string));
+            let expected = reference(&req);
+            let actual = dir.query_linked_docs(&req).expect("query_linked_docs");
+            assert_eq!(
+                actual, expected,
+                "store parity mismatch for query={query:?} cursor={cursor:?} limit={limit}"
+            );
+        }
+
+        // `usize::MAX` offset must not overflow.
+        let max_offset = usize::MAX.to_string();
+        let overflow_page = dir
+            .query_linked_docs(&DocQueryRequest::new("roadmap", 20).with_cursor(Some(max_offset)))
+            .expect("usize::MAX offset");
+        assert!(overflow_page.items.is_empty());
+        assert_eq!(overflow_page.next_cursor, None);
+        assert!(!overflow_page.cancelled);
+
+        // Invalid cursor and pre-cancelled token.
+        assert_eq!(
+            dir.query_linked_docs(
+                &DocQueryRequest::new("roadmap", 20).with_cursor(Some("bad".into()))
+            ),
+            Err(DirectoryError::InvalidCursor("bad".into()))
+        );
+        let cancel = DocQueryCancelToken::new();
+        cancel.cancel();
+        let cancelled = dir
+            .query_linked_docs(&DocQueryRequest::new("roadmap", 20).with_cancel(cancel))
+            .expect("cancelled");
+        assert!(cancelled.cancelled);
+        assert!(cancelled.items.is_empty());
+        assert_eq!(cancelled.next_cursor, None);
     }
 }
