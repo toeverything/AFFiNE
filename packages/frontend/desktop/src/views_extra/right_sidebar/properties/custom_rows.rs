@@ -597,7 +597,34 @@ impl Panel<'_> {
         (control, focus)
     }
 
+    pub(super) fn danger_control(
+        &mut self,
+        id: &str,
+        label: &str,
+        glyph: Option<IconDef>,
+    ) -> (Stateful<Div>, PropertyFocusStop) {
+        let (control, focus) = self.control_row_with_hover(id, true);
+        let palette = self.properties.palette;
+        let color = super::icon_secondary(palette);
+        let group = SharedString::from(format!("property-danger.{id}"));
+        let control = control
+            .group(group.clone())
+            .children(glyph.map(|glyph| {
+                icon(glyph, color).group_hover(group, move |style| style.text_color(palette.danger))
+            }))
+            .children((!label.is_empty()).then(|| div().truncate().child(label.to_owned())));
+        (control, focus)
+    }
+
     pub(super) fn control_row(&mut self, id: &str) -> (Stateful<Div>, PropertyFocusStop) {
+        self.control_row_with_hover(id, false)
+    }
+
+    fn control_row_with_hover(
+        &mut self,
+        id: &str,
+        danger: bool,
+    ) -> (Stateful<Div>, PropertyFocusStop) {
         let focus = self
             .window
             .use_keyed_state(
@@ -623,7 +650,13 @@ impl Panel<'_> {
             .text_color(palette.text_primary)
             .tab_stop(true)
             .cursor_pointer()
-            .hover(move |style| style.bg(palette.hover_color))
+            .hover(move |style| {
+                if danger {
+                    style.bg(palette.danger_soft).text_color(palette.danger)
+                } else {
+                    style.bg(palette.hover_color)
+                }
+            })
             .snapshot(snapshot, None)
             .snapshot_focused(focused)
             .track_focus(&focus.handle)

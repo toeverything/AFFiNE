@@ -338,33 +338,28 @@ fn tree_menu_row(
         .px(px(6.0))
         .rounded(px(4.0))
         .overflow_hidden()
+        .text_size(px(14.0))
+        .text_color(palette.text_primary)
+        .when(danger && enabled, |row| row.group(id))
         .child(
             svg()
                 .data(icon)
                 .size(px(20.0))
                 .flex_shrink(0.0)
-                .text_color(if danger {
-                    palette.danger
-                } else {
-                    palette.text_secondary
+                .text_color(palette.text_secondary)
+                .when(danger && enabled, |icon| {
+                    icon.group_hover(id, move |s| s.text_color(palette.danger))
                 }),
         )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(14.0))
-                .text_color(if danger {
-                    palette.danger
-                } else {
-                    palette.text_primary
-                })
-                .child(label),
-        )
+        .child(div().flex_1().min_w_0().truncate().child(label))
         .when(enabled, |row| {
-            row.cursor_pointer()
-                .hover(move |s| s.bg(palette.hover_color))
+            row.cursor_pointer().hover(move |s| {
+                if danger {
+                    s.bg(palette.danger_soft).text_color(palette.danger)
+                } else {
+                    s.bg(palette.hover_color)
+                }
+            })
         })
         .when(!enabled, |row| row.cursor_default().opacity(0.3))
 }

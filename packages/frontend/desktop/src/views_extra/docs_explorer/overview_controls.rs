@@ -200,16 +200,12 @@ pub(super) fn render_popup(
                          enable: bool,
                          danger: bool,
                          action: RowAction| {
-                let text_color = if danger && enable {
-                    palette.danger
-                } else if enable {
+                let text_color = if enable {
                     palette.text_primary
                 } else {
                     palette.text_muted
                 };
-                let glyph_color = if danger {
-                    text_color
-                } else if enable {
+                let glyph_color = if enable {
                     icon_color
                 } else {
                     palette.text_muted
@@ -228,14 +224,23 @@ pub(super) fn render_popup(
                     .rounded(px(4.))
                     .text_size(px(13.))
                     .text_color(text_color)
+                    .when(danger && enable, |b| b.group(key))
                     .when(enable, |b| {
                         b.tab_stop(true)
                             .cursor_pointer()
-                            .hover(move |s| s.bg(palette.hover_color))
+                            .hover(move |s| {
+                                if danger {
+                                    s.bg(palette.danger_soft).text_color(palette.danger)
+                                } else {
+                                    s.bg(palette.hover_color)
+                                }
+                            })
                             .on_click(row_action(controls, id, action))
                     })
                     .when(!enable, |b| b.opacity(0.55))
-                    .child(glyph(icon, 16., glyph_color))
+                    .child(glyph(icon, 16., glyph_color).when(danger && enable, |g| {
+                        g.group_hover(key, move |s| s.text_color(palette.danger))
+                    }))
                     .child(div().min_w_0().truncate().child(label))
             };
             menu = menu
@@ -299,7 +304,7 @@ pub(super) fn render_popup(
                     "desktop.explorer.overview.menu.delete",
                     t.delete,
                     icons::DELETE,
-                    palette.danger,
+                    palette.text_secondary,
                     writable,
                     true,
                     RowAction::Delete,

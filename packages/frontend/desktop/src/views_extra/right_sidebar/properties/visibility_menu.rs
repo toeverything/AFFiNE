@@ -134,40 +134,33 @@ impl Panel<'_> {
                 edit(None, Some(mode), false, app);
             }));
         }
-        let (button, stop) = self.control("delete", "Delete property", Some(icons::DELETE));
+        let (button, stop) = self.danger_control("delete", "Delete property", Some(icons::DELETE));
         let controls = self.controls.clone();
         let id = row.info.id.clone();
-        menu.child(activate(
-            button.text_color(self.properties.palette.danger),
-            stop,
-            move |window, app| {
-                controls.update(app, |state, cx| {
-                    if let Some((menu, anchor)) = &mut state.menu {
-                        anchor.handle.focus(window, cx);
-                        *menu = Menu::Delete(id.clone());
-                        cx.notify();
-                    }
-                });
-            },
-        ))
+        menu.child(activate(button, stop, move |window, app| {
+            controls.update(app, |state, cx| {
+                if let Some((menu, anchor)) = &mut state.menu {
+                    anchor.handle.focus(window, cx);
+                    *menu = Menu::Delete(id.clone());
+                    cx.notify();
+                }
+            });
+        }))
     }
 
     pub(super) fn delete_menu(&mut self, row: Row<'_>) -> Div {
-        let (button, stop) = self.control("delete.confirm", "Delete property", Some(icons::DELETE));
+        let (button, stop) =
+            self.danger_control("delete.confirm", "Delete property", Some(icons::DELETE));
         let controls = self.controls.clone();
         let edit = self.edit(&row.info.id);
         let (cancel, cancel_stop) = self.control("delete.cancel", "Cancel", None);
         let cancel_controls = controls.clone();
         self.menu("delete")
             .child(self.menu_label("Delete this property from all documents?"))
-            .child(activate(
-                button.text_color(self.properties.palette.danger),
-                stop,
-                move |window, app| {
-                    close_menu(&controls, window, app);
-                    edit(None, None, true, app);
-                },
-            ))
+            .child(activate(button, stop, move |window, app| {
+                close_menu(&controls, window, app);
+                edit(None, None, true, app);
+            }))
             .child(activate(cancel, cancel_stop, move |window, app| {
                 close_menu(&cancel_controls, window, app);
             }))
@@ -358,6 +351,177 @@ mod tests {
                         assert_rgb(focused.get_pixel(x, y), halo, &case);
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn property_delete_menu_items_color_danger_only_on_hover() {
+        const DOC: &str = "doc-sync";
+        const PREFIX: &str = "desktop.inspector.custom";
+        let hsla_rgb = |color: ui::Hsla| {
+            let rgba: ui::Rgba = color.into();
+            [
+                (rgba.r * 255.0).round() as u8,
+                (rgba.g * 255.0).round() as u8,
+                (rgba.b * 255.0).round() as u8,
+            ]
+        };
+        let is_red_ink = |px: &image::Rgba<u8>| {
+            px[0] > px[1].saturating_add(25) && px[0] > px[2].saturating_add(25)
+        };
+        let near_rgb = |px: &image::Rgba<u8>, target: [u8; 3]| {
+            px[0].abs_diff(target[0]) <= 2
+                && px[1].abs_diff(target[1]) <= 2
+                && px[2].abs_diff(target[2]) <= 2
+        };
+
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            let mut state = DesktopAppState::seed_showcase(theme, "2026-12-02");
+            state.open_doc_in_active_pane(DOC);
+            state.inspector_tab = Some(DocInspectorTab::Info);
+            let prop_id = state
+                .store
+                .create_custom_property(DOC, "Priority", "text")
+                .expect("create property");
+            let palette = crate::palette_for(theme);
+            let rest_icon_expected = super::super::icon_secondary(palette);
+            let danger_soft_rgb = hsla_rgb(palette.danger_soft);
+            let platform = HeadlessPlatform::new(1280, 800, 1.0);
+            let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+            let handle = app.update(|cx| {
+                register_desktop_fonts(cx).expect("desktop fonts");
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(1280.0), px(800.0)),
+                        ))),
+                        ..WindowOptions::default()
+                    },
+                    |_, cx| cx.new(|cx| DesktopShellView::new(state, cx)),
+                )
+                .expect("desktop window")
+            });
+            let platform_window = platform.windows().pop().expect("headless window");
+            platform_window.request_frame();
+
+            let click = |id: &str| {
+                let bounds = app.update(|cx| {
+                    handle
+                        .update(cx, |_, window, _| {
+                            window.frame_snapshot().elements[id].bounds
+                        })
+                        .expect("desktop view")
+                });
+                platform_window.simulate_click(point(
+                    px(bounds.x + bounds.width / 2.0),
+                    px(bounds.y + bounds.height / 2.0),
+                ));
+                platform_window.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(0.0), px(0.0)),
+                    ..Default::default()
+                }));
+                platform_window.request_frame();
+            };
+
+            let inspect = |id: &str| {
+                app.update(|cx| {
+                    handle
+                        .update(cx, |_, window, _| {
+                            let bounds = window.frame_snapshot().elements[id].bounds;
+                            let scene = window.rendered_scene();
+                            let inside = |x: f32, y: f32| {
+                                x >= bounds.x
+                                    && x <= bounds.right()
+                                    && y >= bounds.y
+                                    && y <= bounds.bottom()
+                            };
+                            let icon_color = scene
+                                .monochrome_sprites
+                                .iter()
+                                .rev()
+                                .find(|sprite| {
+                                    let c = sprite.bounds.center();
+                                    (sprite.bounds.size.width.0 - 16.0).abs() <= 0.5
+                                        && inside(c.x.0, c.y.0)
+                                })
+                                .expect("delete icon")
+                                .color;
+                            let has_soft_quad = scene.quads.iter().any(|quad| {
+                                let c = quad.bounds.center();
+                                inside(c.x.0, c.y.0)
+                                    && quad.background == palette.danger_soft.into()
+                            });
+                            let image = window.render_to_image().expect("property menu frame");
+                            (bounds, icon_color, has_soft_quad, image)
+                        })
+                        .expect("desktop view")
+                })
+            };
+
+            click(&format!("{PREFIX}.{prop_id}.name"));
+            for (index, item_id) in [
+                format!("{PREFIX}.delete"),
+                format!("{PREFIX}.delete.confirm"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if index == 1 {
+                    click(&format!("{PREFIX}.delete"));
+                }
+                let (bounds, rest_icon, rest_soft_quad, rest_img) = inspect(&item_id);
+                assert_eq!(rest_icon, rest_icon_expected, "{theme:?} {item_id} rest");
+                assert!(!rest_soft_quad, "{theme:?} {item_id} rest soft quad");
+                let (x0, y0, x1, y1) = (
+                    bounds.x.ceil() as u32 + 1,
+                    bounds.y.ceil() as u32 + 1,
+                    bounds.right().floor() as u32 - 1,
+                    bounds.bottom().floor() as u32 - 1,
+                );
+                let mut rest_red = 0usize;
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        if is_red_ink(rest_img.get_pixel(x, y)) {
+                            rest_red += 1;
+                        }
+                    }
+                }
+                assert_eq!(rest_red, 0, "{theme:?} {item_id} resting must have 0 red");
+
+                platform_window.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(
+                        px(bounds.x + bounds.width / 2.0),
+                        px(bounds.y + bounds.height / 2.0),
+                    ),
+                    ..Default::default()
+                }));
+                platform_window.request_frame();
+
+                let (_, hover_icon, hover_soft_quad, hover_img) = inspect(&item_id);
+                assert_eq!(hover_icon, palette.danger, "{theme:?} {item_id} hover icon");
+                assert!(hover_soft_quad, "{theme:?} {item_id} hover soft quad");
+                let icon_split_x = (bounds.x + 26.0).round() as u32;
+                let (mut icon_red, mut label_red, mut soft_bg) = (0usize, 0usize, 0usize);
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let pixel = hover_img.get_pixel(x, y);
+                        if near_rgb(pixel, danger_soft_rgb) {
+                            soft_bg += 1;
+                        }
+                        if is_red_ink(pixel) {
+                            if x < icon_split_x {
+                                icon_red += 1;
+                            } else {
+                                label_red += 1;
+                            }
+                        }
+                    }
+                }
+                assert!(soft_bg > 50, "{theme:?} {item_id} hover danger_soft fill");
+                assert!(icon_red > 5, "{theme:?} {item_id} hover red icon");
+                assert!(label_red > 5, "{theme:?} {item_id} hover red label");
             }
         }
     }

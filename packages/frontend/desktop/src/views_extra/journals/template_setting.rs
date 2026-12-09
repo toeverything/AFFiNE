@@ -254,6 +254,7 @@ pub(super) fn render_journal_template_setting(
                 .child(
                     div()
                         .id("desktop.inspector.journal.template.delete")
+                        .group("journal-template-delete")
                         .snapshot(
                             ui::snap_id!("desktop.inspector.journal.template.delete"),
                             Some("desktop.inspector"),
@@ -268,14 +269,17 @@ pub(super) fn render_journal_template_setting(
                         .rounded(px(6.0))
                         .cursor_pointer()
                         .text_size(px(13.0))
-                        .text_color(palette.danger)
-                        .hover(move |s| s.bg(palette.hover_color))
+                        .text_color(palette.text_primary)
+                        .hover(move |s| s.bg(palette.danger_soft).text_color(palette.danger))
                         .child(
                             svg()
                                 .data(icons::DELETE.svg.as_bytes())
                                 .size(px(16.0))
                                 .flex_shrink(0.0)
-                                .text_color(palette.danger),
+                                .text_color(palette.text_secondary)
+                                .group_hover("journal-template-delete", move |s| {
+                                    s.text_color(palette.danger)
+                                }),
                         )
                         .child(delete_label)
                         .on_click(move |_, _, app| {

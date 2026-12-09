@@ -1473,9 +1473,45 @@ mod menu_popups {
             assert!((ix - base_icon_x).abs() <= 0.5, "{id}: icon x misaligned");
             assert!((iw - 16.0).abs() <= 0.5, "{id}: icon size != 16");
             if id.ends_with(".delete") {
-                assert_eq!(color, palette.danger, "{id}: delete icon must be danger");
+                assert_eq!(
+                    color, palette.text_secondary,
+                    "{id}: delete icon must be neutral at rest"
+                );
             }
         }
+        let col_del = shell.bounds("desktop.explorer.overview.menu.delete");
+        shell
+            .window
+            .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(
+                    px(col_del.x + col_del.width / 2.0),
+                    px(col_del.y + col_del.height / 2.0),
+                ),
+                ..Default::default()
+            }));
+        shell.window.request_frame();
+        let (_, _, col_del_hover_color) =
+            inspect_icon(&shell, "desktop.explorer.overview.menu.delete")
+                .expect("hovered collection delete icon");
+        assert_eq!(col_del_hover_color, palette.danger);
+        let col_del_hover_soft = shell.update(|_, window, _| {
+            window.rendered_scene().quads.iter().any(|quad| {
+                let c = quad.bounds.center();
+                c.x.0 >= col_del.x
+                    && c.x.0 <= col_del.right()
+                    && c.y.0 >= col_del.y
+                    && c.y.0 <= col_del.bottom()
+                    && quad.background == palette.danger_soft.into()
+            })
+        });
+        assert!(col_del_hover_soft);
+        shell
+            .window
+            .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(px(0.0), px(0.0)),
+                ..Default::default()
+            }));
+        shell.window.request_frame();
 
         // Toggle favorite -> reopen row menu -> "Remove from favorites" with accent star.
         shell.click("desktop.explorer.overview.menu.favorite");
@@ -1503,13 +1539,46 @@ mod menu_popups {
         });
         shell.key("escape");
 
-        // Tag row menu: Delete has a leading 16px danger icon.
+        // Tag row menu: Delete icon is neutral at rest and switches to danger on hover.
         shell.click("desktop.explorer.nav.tags");
         shell.click("desktop.explorer.overview.more.architecture");
         let (_, tag_del_w, tag_del_color) =
             inspect_icon(&shell, "desktop.explorer.overview.menu.delete").expect("tag delete icon");
         assert!((tag_del_w - 16.0).abs() <= 0.5);
-        assert_eq!(tag_del_color, palette.danger);
+        assert_eq!(tag_del_color, palette.text_secondary);
+        let tag_del = shell.bounds("desktop.explorer.overview.menu.delete");
+        shell
+            .window
+            .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(
+                    px(tag_del.x + tag_del.width / 2.0),
+                    px(tag_del.y + tag_del.height / 2.0),
+                ),
+                ..Default::default()
+            }));
+        shell.window.request_frame();
+        let (_, _, tag_del_hover_color) =
+            inspect_icon(&shell, "desktop.explorer.overview.menu.delete")
+                .expect("hovered tag delete icon");
+        assert_eq!(tag_del_hover_color, palette.danger);
+        let tag_del_hover_soft = shell.update(|_, window, _| {
+            window.rendered_scene().quads.iter().any(|quad| {
+                let c = quad.bounds.center();
+                c.x.0 >= tag_del.x
+                    && c.x.0 <= tag_del.right()
+                    && c.y.0 >= tag_del.y
+                    && c.y.0 <= tag_del.bottom()
+                    && quad.background == palette.danger_soft.into()
+            })
+        });
+        assert!(tag_del_hover_soft);
+        shell
+            .window
+            .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(px(0.0), px(0.0)),
+                ..Default::default()
+            }));
+        shell.window.request_frame();
         shell.update(|_, window, _| {
             let violations = ui::audit_frame_snapshot(window.frame_snapshot());
             assert!(violations.is_empty(), "{violations:?}");

@@ -10,7 +10,7 @@ use std::{cell::Cell, rc::Rc};
 use affine_store::directory::DocMode;
 use ui::{
     AnyElement, Bounds, Context, InteractiveElement, IntoElement, ParentElement, Pixels,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px, svg,
 };
 
 use crate::{
@@ -557,15 +557,9 @@ pub(in crate::workbench) fn render_header_overlay(
                 let disabled = (locked && action.edits_doc())
                     || (pane_locked && action.edits_locked_pane())
                     || (matches!(action, Duplicate) && !entry.is_hydrated());
-                let icon_color = if matches!(action, Trash) {
-                    palette.danger
-                } else if matches!(action, Favorite) && entry.meta.is_favorite {
+                let danger = matches!(action, Trash);
+                let icon_color = if matches!(action, Favorite) && entry.meta.is_favorite {
                     palette.accent
-                } else {
-                    palette.text_primary
-                };
-                let color = if matches!(action, Trash) {
-                    palette.danger
                 } else {
                     palette.text_primary
                 };
@@ -574,28 +568,66 @@ pub(in crate::workbench) fn render_header_overlay(
                     continue;
                 }
                 let target = target.clone();
-                let mut row = button(
-                    ControlId::new(id, ui::snap_id!("desktop.header.menu.{id}")),
-                    disabled,
-                    palette,
-                    cx.listener(move |shell, _, window, cx| {
-                        run_menu_action(action, &target, shell, palette, window, cx);
-                    }),
-                )
-                .h(px(row_height))
-                .snapshot_text(label)
-                .px(px(8.0))
-                .text_size(px(14.0))
-                .text_color(color)
-                .child(
-                    div()
+                let on_click = cx.listener(move |shell, _, window, cx| {
+                    run_menu_action(action, &target, shell, palette, window, cx);
+                });
+                let group = "header-menu-danger";
+                let base = if danger {
+                    let el = div()
+                        .id(id)
+                        .snapshot(
+                            ui::snap_id!("desktop.header.menu.{id}"),
+                            Some("desktop.workbench.topbar"),
+                        )
+                        .flex_shrink(0.0)
+                        .rounded(px(6.0))
                         .flex()
-                        .w_full()
                         .items_center()
-                        .gap(px(8.0))
-                        .child(glyph(icon.svg.as_bytes(), icon_color))
-                        .child(label),
-                );
+                        .justify_center();
+                    if disabled {
+                        el.opacity(0.3).cursor(ui::CursorStyle::Arrow)
+                    } else {
+                        el.group(group)
+                            .tab_index(0)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(palette.danger_soft).text_color(palette.danger))
+                            .focus_visible(move |s| s.bg(palette.bg_active))
+                            .on_click(on_click)
+                    }
+                } else {
+                    button(
+                        ControlId::new(id, ui::snap_id!("desktop.header.menu.{id}")),
+                        disabled,
+                        palette,
+                        on_click,
+                    )
+                };
+                let mut row = base
+                    .h(px(row_height))
+                    .snapshot_text(label)
+                    .px(px(8.0))
+                    .text_size(px(14.0))
+                    .text_color(palette.text_primary)
+                    .child(
+                        div()
+                            .flex()
+                            .w_full()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                svg()
+                                    .data(icon.svg.as_bytes())
+                                    .w(px(18.0))
+                                    .h(px(18.0))
+                                    .text_color(icon_color)
+                                    .when(danger && !disabled, |icon| {
+                                        icon.group_hover(group, move |s| {
+                                            s.text_color(palette.danger)
+                                        })
+                                    }),
+                            )
+                            .child(label),
+                    );
                 row.interactivity()
                     .on_hover(cx.listener(|shell, hovered, _, cx| {
                         if *hovered
@@ -1048,5 +1080,148 @@ mod tests {
                 })
                 .unwrap();
         });
+    }
+
+    #[test]
+    fn header_menu_trash_row_colors_danger_only_on_hover() {
+        const TRASH: &str = "desktop.header.menu.trash";
+        let hsla_rgb = |color: ui::Hsla| {
+            let rgba: ui::Rgba = color.into();
+            [
+                (rgba.r * 255.0).round() as u8,
+                (rgba.g * 255.0).round() as u8,
+                (rgba.b * 255.0).round() as u8,
+            ]
+        };
+        let is_red_ink = |px: &image::Rgba<u8>| {
+            px[0] > px[1].saturating_add(25) && px[0] > px[2].saturating_add(25)
+        };
+        let near_rgb = |px: &image::Rgba<u8>, target: [u8; 3]| {
+            px[0].abs_diff(target[0]) <= 2
+                && px[1].abs_diff(target[1]) <= 2
+                && px[2].abs_diff(target[2]) <= 2
+        };
+
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            let state = DesktopAppState::seed_showcase(theme, "2026-12-02");
+            let palette = palette_for(theme);
+            let danger_soft_rgb = hsla_rgb(palette.danger_soft);
+            let (_, app, handle, window) = open_test_shell(state, 1280, 800);
+            window.request_frame();
+            let more = app.update(|app| {
+                handle
+                    .update(app, |_, window, _| {
+                        window.frame_snapshot().elements["desktop.topbar.more"].bounds
+                    })
+                    .unwrap()
+            });
+            window.simulate_click(ui::point(
+                px(more.x + more.width / 2.0),
+                px(more.y + more.height / 2.0),
+            ));
+            window.dispatch_input(ui::PlatformInput::MouseMove(ui::MouseMoveEvent {
+                position: ui::point(px(4.0), px(4.0)),
+                pressed_button: None,
+                modifiers: ui::Modifiers::default(),
+            }));
+            window.request_frame();
+
+            let inspect = || {
+                app.update(|app| {
+                    handle
+                        .update(app, |_, window, _| {
+                            let bounds = window.frame_snapshot().elements[TRASH].bounds;
+                            let scene = window.rendered_scene();
+                            let inside = |x: f32, y: f32| {
+                                x >= bounds.x
+                                    && x <= bounds.right()
+                                    && y >= bounds.y
+                                    && y <= bounds.bottom()
+                            };
+                            let icon_color = scene
+                                .monochrome_sprites
+                                .iter()
+                                .rev()
+                                .find(|sprite| {
+                                    let c = sprite.bounds.center();
+                                    (sprite.bounds.size.width.0 - 18.0).abs() <= 0.5
+                                        && inside(c.x.0, c.y.0)
+                                })
+                                .expect("trash icon")
+                                .color;
+                            let has_soft_quad = scene.quads.iter().any(|quad| {
+                                let c = quad.bounds.center();
+                                inside(c.x.0, c.y.0)
+                                    && quad.background == palette.danger_soft.into()
+                            });
+                            let image = window.render_to_image().expect("header menu frame");
+                            (bounds, icon_color, has_soft_quad, image)
+                        })
+                        .unwrap()
+                })
+            };
+
+            let (bounds, rest_icon, rest_soft_quad, rest_img) = inspect();
+            assert_eq!(rest_icon, palette.text_primary, "{theme:?} rest icon");
+            assert!(!rest_soft_quad, "{theme:?} rest soft quad");
+            let (x0, y0, x1, y1) = (
+                bounds.x.ceil() as u32 + 1,
+                bounds.y.ceil() as u32 + 1,
+                bounds.right().floor() as u32 - 1,
+                bounds.bottom().floor() as u32 - 1,
+            );
+            let mut rest_red = 0usize;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    if is_red_ink(rest_img.get_pixel(x, y)) {
+                        rest_red += 1;
+                    }
+                }
+            }
+            assert_eq!(rest_red, 0, "{theme:?} resting row must have 0 red pixels");
+
+            window.dispatch_input(ui::PlatformInput::MouseMove(ui::MouseMoveEvent {
+                position: ui::point(
+                    px(bounds.x + bounds.width / 2.0),
+                    px(bounds.y + bounds.height / 2.0),
+                ),
+                pressed_button: None,
+                modifiers: ui::Modifiers::default(),
+            }));
+            window.request_frame();
+
+            let (_, hover_icon, hover_soft_quad, hover_img) = inspect();
+            assert_eq!(hover_icon, palette.danger, "{theme:?} hover icon");
+            assert!(hover_soft_quad, "{theme:?} hover soft quad");
+            let icon_split_x = (bounds.x + 28.0).round() as u32;
+            let (mut icon_red, mut label_red, mut soft_bg) = (0usize, 0usize, 0usize);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let pixel = hover_img.get_pixel(x, y);
+                    if near_rgb(pixel, danger_soft_rgb) {
+                        soft_bg += 1;
+                    }
+                    if is_red_ink(pixel) {
+                        if x < icon_split_x {
+                            icon_red += 1;
+                        } else {
+                            label_red += 1;
+                        }
+                    }
+                }
+            }
+            assert!(
+                soft_bg > 50,
+                "{theme:?} hover must paint danger_soft fill (got {soft_bg})"
+            );
+            assert!(
+                icon_red > 5,
+                "{theme:?} hover must paint red icon pixels (got {icon_red})"
+            );
+            assert!(
+                label_red > 5,
+                "{theme:?} hover must paint red label pixels (got {label_red})"
+            );
+        }
     }
 }
