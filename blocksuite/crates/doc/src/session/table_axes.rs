@@ -49,6 +49,7 @@ impl PageDocSession {
     pub(super) fn invalidate_after_inner_mut(&mut self) {
         self.bump_revision();
         self.table_extra_axis_ids.get_mut().clear();
+        self.snapshot_cache.get_mut().clear();
     }
 
     pub(super) fn record_revision(
@@ -60,6 +61,7 @@ impl PageDocSession {
         }
         self.bump_revision();
         self.record_registration(commits);
+        self.snapshot_cache.borrow_mut().invalidate_commits(commits);
         let mut cache = self.table_extra_axis_ids.borrow_mut();
         if cache.is_empty() {
             return;

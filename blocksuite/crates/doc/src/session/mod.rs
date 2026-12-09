@@ -40,7 +40,11 @@ use y_octo::{
     TextAttributes, TextDeltaOp, TextInsert, TypePath, TypeTarget, UndoStackId, YTypeKind,
 };
 
-use crate::{DocError, DocResult, read::PageSnapshot, validate_client_id};
+use crate::{
+    DocError, DocResult,
+    read::{PageSnapshot, SnapshotReadCache},
+    validate_client_id,
+};
 
 /// Default Undo capture merge timeout (500ms) driven by explicit `now_ms`.
 pub const DEFAULT_UNDO_CAPTURE_TIMEOUT_MS: u64 = 500;
@@ -238,6 +242,7 @@ pub struct PageDocSession {
     registration_order: RefCell<order::RegistrationOrder>,
     surface_element_order: RefCell<BTreeMap<String, Vec<String>>>,
     table_extra_axis_ids: RefCell<BTreeMap<String, (u64, Vec<String>, Vec<String>)>>,
+    snapshot_cache: RefCell<SnapshotReadCache>,
     revision: Cell<u64>,
     local_commits: Cell<u64>,
     order_key_counter: Cell<u64>,
@@ -279,6 +284,7 @@ impl PageDocSession {
             registration_order: RefCell::default(),
             surface_element_order: RefCell::new(BTreeMap::new()),
             table_extra_axis_ids: RefCell::new(BTreeMap::new()),
+            snapshot_cache: RefCell::default(),
             revision: Cell::new(0),
             local_commits: Cell::new(0),
             order_key_counter: Cell::new(0),
@@ -292,7 +298,7 @@ impl PageDocSession {
         page.apply_remote_update_v1(bytes)?;
         // The session owns the only document. Read the snapshot before taking the document
         // out of the session to check for pending updates.
-        let snapshot = page.read_page_snapshot();
+        let snapshot = page.read_page_snapshot_uncached();
         if page.session.into_doc()?.has_pending_updates() {
             return Err(
                 JwstCodecError::IncompleteDocument("snapshot has pending updates".into()).into(),
@@ -362,6 +368,21 @@ impl PageDocSession {
         &self.blocks_target
     }
 
+    pub(crate) fn snapshot_cache_mut(&self) -> std::cell::RefMut<'_, SnapshotReadCache> {
+        self.snapshot_cache.borrow_mut()
+    }
+
+    pub(crate) fn surface_element_order_matches(
+        &self,
+        surface_id: &str,
+        expected: &[String],
+    ) -> bool {
+        self.surface_element_order
+            .borrow()
+            .get(surface_id)
+            .is_some_and(|order| order.as_slice() == expected)
+    }
+
     pub fn inner_mut(&mut self) -> &mut DocSession<SelectionSnapshot> {
         self.last_text_deletion = None;
         if self.session.tx_depth() == 0 {
@@ -402,7 +423,26 @@ impl PageDocSession {
             .ingest_remote_v1(headers, state);
         self.record_revision(&commits);
         self.registration_order.get_mut().v1_order.clear_batch();
+        let surface_orders_before = self
+            .snapshot_cache
+            .get_mut()
+            .is_initialized()
+            .then(|| self.surface_element_order.borrow().clone());
         self.refresh_all_surface_orders();
+        if let Some(before) = surface_orders_before {
+            let after = self.surface_element_order.borrow();
+            let cache = self.snapshot_cache.get_mut();
+            for (id, order) in after.iter() {
+                if before.get(id) != Some(order) {
+                    cache.mark_dirty(id);
+                }
+            }
+            for id in before.keys() {
+                if !after.contains_key(id) {
+                    cache.mark_dirty(id);
+                }
+            }
+        }
         let outbound_updates = commits
             .iter()
             .filter(|c| {

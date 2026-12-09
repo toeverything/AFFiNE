@@ -93,10 +93,12 @@ impl TextAlign {
     }
 }
 
+mod cache;
 mod database;
 mod database_views;
 mod heading;
 mod rich_blocks;
+pub(crate) use cache::SnapshotReadCache;
 pub(crate) use rich_blocks::detect_table_storage_mode;
 mod surface;
 pub use database::{
@@ -359,143 +361,21 @@ impl PageSnapshot {
     }
 }
 
-struct RawBlock {
-    flavour: String,
-    version: Option<i64>,
-    children: Vec<String>,
-    entries: BTreeMap<String, SessionReadValue>,
+pub(super) struct RawBlock {
+    pub(super) flavour: String,
+    pub(super) version: Option<i64>,
+    pub(super) children: Vec<String>,
+    pub(super) entries: BTreeMap<String, SessionReadValue>,
 }
 
-struct SnapshotReader<'a> {
+pub(super) struct SnapshotReader<'a> {
     pub(super) page: &'a PageDocSession,
     pub(super) raw: BTreeMap<String, RawBlock>,
     pub(super) visited: BTreeSet<String>,
 }
 
-impl PageDocSession {
-    /// Read the whole `blocks` tree into a typed, ordered [`PageSnapshot`].
-    pub fn read_page_snapshot(&self) -> DocResult<PageSnapshot> {
-        let mut reader = SnapshotReader {
-            page: self,
-            raw: BTreeMap::new(),
-            visited: BTreeSet::new(),
-        };
-        reader.load()?;
-
-        let root_id = reader
-            .raw
-            .iter()
-            .find(|(_, block)| block.flavour == "affine:page")
-            .map(|(id, _)| id.clone());
-        let root = match root_id {
-            Some(id) => reader.build(&id, 0)?,
-            None => None,
-        };
-
-        // Detached subtrees start at unvisited blocks nobody else references; whatever is
-        // still unvisited afterwards sits on a reference cycle and is cut at its lowest id.
-        let referenced: BTreeSet<String> = reader
-            .raw
-            .values()
-            .flat_map(|block| block.children.iter().cloned())
-            .collect();
-        let ids: Vec<String> = reader.raw.keys().cloned().collect();
-        let mut detached = Vec::new();
-        for id in ids.iter().filter(|id| !referenced.contains(*id)) {
-            if let Some(node) = reader.build(id, 0)? {
-                detached.push(node);
-            }
-        }
-        for id in &ids {
-            if let Some(node) = reader.build(id, 0)? {
-                detached.push(node);
-            }
-        }
-
-        Ok(PageSnapshot {
-            doc_id: self.guid().to_string(),
-            root,
-            detached,
-            surface_ref_registration: self.surface_ref_registration(),
-        })
-    }
-}
-
 impl SnapshotReader<'_> {
-    fn load(&mut self) -> DocResult {
-        let session = self.page.inner();
-        for (block_id, value) in session.read_map(self.page.blocks_target())? {
-            let SessionReadValue::Map(identity) = value else {
-                continue;
-            };
-            let mut flavour = String::new();
-            let mut version = None;
-            let mut children = Vec::new();
-            let mut entries = BTreeMap::new();
-            for (key, value) in session.read_map(&TypeTarget::Identity(identity))? {
-                match (key.as_str(), value) {
-                    ("sys:flavour", SessionReadValue::Any(Any::String(s))) => flavour = s,
-                    ("sys:version", SessionReadValue::Any(any)) => {
-                        version = any_as_f64(&any).map(|v| v as i64);
-                    }
-                    ("sys:children", SessionReadValue::Array(array)) => {
-                        for item in session.read_array(&TypeTarget::Identity(array))? {
-                            if let SessionReadValue::Any(Any::String(child)) = item {
-                                children.push(child);
-                            }
-                        }
-                    }
-                    (_, value) => {
-                        entries.insert(key, value);
-                    }
-                }
-            }
-            self.raw.insert(
-                block_id,
-                RawBlock {
-                    flavour,
-                    version,
-                    children,
-                    entries,
-                },
-            );
-        }
-        Ok(())
-    }
-
-    fn build(&mut self, id: &str, depth: usize) -> DocResult<Option<BlockNode>> {
-        if depth > MAX_BLOCK_DEPTH || !self.raw.contains_key(id) || !self.visited.insert(id.into())
-        {
-            return Ok(None);
-        }
-        let child_ids = self.raw[id].children.clone();
-        let mut children = Vec::with_capacity(child_ids.len());
-        for child_id in &child_ids {
-            if let Some(child) = self.build(child_id, depth + 1)? {
-                children.push(child);
-            }
-        }
-        assign_numbered_indices(&mut children);
-
-        let block = &self.raw[id];
-        let mut props = BTreeMap::new();
-        for (key, value) in &block.entries {
-            if key.starts_with("prop:") {
-                props.insert(key.clone(), self.page.export_y_value(value)?);
-            }
-        }
-        let content = self.read_content(id, block, &props, &children)?;
-        Ok(Some(BlockNode {
-            id: id.to_string(),
-            flavour: block.flavour.clone(),
-            version: block.version,
-            content,
-            props,
-            children,
-        }))
-    }
-
-    fn read_content(
+    pub(super) fn read_content(
         &self,
         id: &str,
         block: &RawBlock,
@@ -631,7 +511,7 @@ impl SnapshotReader<'_> {
         })
     }
 
-    fn rich_text(&self, value: Option<&SessionReadValue>) -> DocResult<RichText> {
+    pub(super) fn rich_text(&self, value: Option<&SessionReadValue>) -> DocResult<RichText> {
         match value {
             Some(SessionReadValue::Text(identity)) => {
                 let raw = self
@@ -649,55 +529,6 @@ impl SnapshotReader<'_> {
             }),
             _ => Ok(RichText::default()),
         }
-    }
-
-    fn surface_elements(
-        &self,
-        surface_id: &str,
-        value: Option<&SessionReadValue>,
-        normalized: Option<&JsonValue>,
-    ) -> DocResult<Vec<SurfaceElement>> {
-        let Some(SessionReadValue::Map(elements)) = value else {
-            return Ok(vec![]);
-        };
-        let session = self.page.inner();
-        let Some(SessionReadValue::Map(value)) =
-            session.get_map_value(&TypeTarget::Identity(elements.clone()), "value")?
-        else {
-            return Ok(vec![]);
-        };
-        let Some(raw) = normalized
-            .and_then(|v| v.get("value"))
-            .and_then(JsonValue::as_object)
-        else {
-            return Ok(vec![]);
-        };
-        let map_entries = session.read_map(&TypeTarget::Identity(value))?;
-        let ordered_ids = self
-            .page
-            .refresh_surface_element_order(surface_id, &map_entries);
-        let mut by_id: BTreeMap<String, SessionReadValue> = map_entries.into_iter().collect();
-        let mut elements = Vec::with_capacity(ordered_ids.len());
-        for id in ordered_ids {
-            let Some(value) = by_id.remove(&id) else {
-                continue;
-            };
-            let properties = raw.get(&id).unwrap_or(&JsonValue::Null);
-            let (props, text) = if let SessionReadValue::Map(identity) = value {
-                let key = if properties["type"] == "group" {
-                    "title"
-                } else {
-                    "text"
-                };
-                let field = session.get_map_value(&TypeTarget::Identity(identity), key)?;
-                (properties.clone(), self.rich_text(field.as_ref())?)
-            } else {
-                (serde_json::json!({"value":properties}), RichText::default())
-            };
-            elements.push(SurfaceElement::from_properties(id, props, text));
-        }
-        elements.sort_by(|a, b| a.index.cmp(&b.index));
-        Ok(elements)
     }
 }
 
@@ -738,30 +569,6 @@ pub(crate) fn coalesce_delta(raw: Vec<TextDeltaOp>) -> RichText {
         }
     }
     RichText { plain, delta }
-}
-
-/// Number each run of consecutive `numbered` list siblings. An explicit positive
-/// `prop:order` restarts the run at that value, otherwise the run counts up from 1.
-fn assign_numbered_indices(children: &mut [BlockNode]) {
-    let mut previous: Option<u32> = None;
-    for child in children {
-        previous = match &mut child.content {
-            BlockContent::List {
-                kind: ListType::Numbered,
-                order,
-                numbered_index,
-                ..
-            } => {
-                let index = order
-                    .and_then(|value| u32::try_from(value).ok())
-                    .filter(|value| *value > 0)
-                    .unwrap_or_else(|| previous.map_or(1, |value| value.saturating_add(1)));
-                *numbered_index = Some(index);
-                Some(index)
-            }
-            _ => None,
-        };
-    }
 }
 
 use heading::{
