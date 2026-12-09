@@ -262,6 +262,64 @@ impl VisualCluster {
             self.x_end
         }
     }
+
+    fn edge(self, leading: bool) -> (usize, CaretAffinity) {
+        if leading != self.is_rtl() {
+            (self.byte_start, CaretAffinity::Downstream)
+        } else {
+            (self.byte_end, CaretAffinity::Upstream)
+        }
+    }
+}
+
+/// Stack-allocated cluster iterator `(layout, run_ix, glyph_ix, pending)` for monotonic LTR lines.
+struct LtrClusterIter<'a>(&'a LineLayout, usize, usize, Option<(usize, Pixels)>);
+
+impl LtrClusterIter<'_> {
+    fn read_group(&mut self) -> Option<(usize, Pixels)> {
+        let mut group: Option<(usize, Pixels)> = None;
+        while let Some(run) = self.0.runs.get(self.1) {
+            let Some(g) = run.glyphs.get(self.2) else {
+                (self.1, self.2) = (self.1 + 1, 0);
+                continue;
+            };
+            match &mut group {
+                None => group = Some((g.index, g.position.x)),
+                Some((ix, mx)) if g.index == *ix => *mx = (*mx).min(g.position.x),
+                Some(_) => break,
+            }
+            self.2 += 1;
+        }
+        group
+    }
+}
+
+impl Iterator for LtrClusterIter<'_> {
+    type Item = VisualCluster;
+
+    fn next(&mut self) -> Option<VisualCluster> {
+        let (byte_start, x_start) = self.3.take().or_else(|| self.read_group())?;
+        self.3 = self.read_group();
+        let (byte_end, next_x) = self.3.unwrap_or((self.0.len, self.0.width));
+        Some(VisualCluster {
+            byte_start,
+            byte_end,
+            x_start,
+            x_end: next_x.max(x_start),
+            bidi_level: 0,
+        })
+    }
+}
+
+macro_rules! with_clusters {
+    ($layout:expr, |$clusters:ident| $body:expr) => {
+        if let Some(mut $clusters) = $layout.ltr_clusters() {
+            $body
+        } else {
+            let mut $clusters = $layout.visual_clusters().into_iter();
+            $body
+        }
+    };
 }
 
 impl LineLayout {
@@ -378,113 +436,96 @@ impl LineLayout {
         }
     }
 
+    /// Streams clusters without allocation when the line is pure LTR with monotonic indices and x.
+    fn ltr_clusters(&self) -> Option<LtrClusterIter<'_>> {
+        let mut state: Option<(usize, u8, Pixels, Option<Pixels>)> = None;
+        for run in &self.runs {
+            if run.is_rtl() || !self.width.0.is_finite() {
+                return None;
+            }
+            for g in &run.glyphs {
+                if !g.position.x.0.is_finite() || g.index > self.len {
+                    return None;
+                }
+                state = Some(match state {
+                    None if g.index == 0 => (0, run.bidi_level, g.position.x, None),
+                    Some((ix, lvl, mx, px)) if g.index == ix && run.bidi_level == lvl => {
+                        (ix, lvl, mx.min(g.position.x), px)
+                    }
+                    Some((ix, _, mx, px)) if g.index > ix && px.is_none_or(|p| mx >= p) => {
+                        (g.index, run.bidi_level, g.position.x, Some(mx))
+                    }
+                    _ => return None,
+                });
+            }
+        }
+        state.filter(|&(_, _, mx, px)| px.is_none_or(|p| mx >= p))?;
+        Some(LtrClusterIter(self, 0, 0, None))
+    }
+
     /// Returns the caret x coordinate for `offset` using the requested [`CaretAffinity`].
     ///
     /// Safe for mixed LTR/RTL runs and multi-byte grapheme clusters.
     pub fn caret_x_for_index(&self, offset: usize, affinity: CaretAffinity) -> Pixels {
-        let clusters = self.visual_clusters();
-        if clusters.is_empty() {
-            return Pixels::ZERO;
-        }
         let clamped = offset.min(self.len);
-
-        if affinity == CaretAffinity::Upstream && clamped > 0 {
-            if let Some(cluster) = clusters.iter().find(|c| c.byte_end == clamped) {
-                return cluster.trailing_x();
+        let upstream = affinity == CaretAffinity::Upstream && clamped > 0;
+        with_clusters!(self, |clusters| {
+            let (mut any, mut up_cover, mut down, mut end) = (false, None, None, None);
+            for c in &mut clusters {
+                any = true;
+                if upstream && c.byte_end == clamped {
+                    return c.trailing_x();
+                }
+                if upstream && clamped > c.byte_start && clamped <= c.byte_end {
+                    up_cover.get_or_insert(c.trailing_x());
+                }
+                if clamped >= c.byte_start && clamped < c.byte_end {
+                    if !upstream {
+                        return c.leading_x();
+                    }
+                    down.get_or_insert(c.leading_x());
+                }
+                if c.byte_end == self.len {
+                    end.get_or_insert(c.trailing_x());
+                }
             }
-            if let Some(cluster) = clusters
-                .iter()
-                .find(|c| clamped > c.byte_start && clamped <= c.byte_end)
-            {
-                return cluster.trailing_x();
+            if !any {
+                return Pixels::ZERO;
             }
-        }
-
-        // Downstream (or fallback): leading edge of the cluster covering `clamped`.
-        if let Some(cluster) = clusters
-            .iter()
-            .find(|c| clamped >= c.byte_start && clamped < c.byte_end)
-        {
-            return cluster.leading_x();
-        }
-
-        // At or past end of line: trailing edge of the cluster ending at `self.len`.
-        if let Some(cluster) = clusters.iter().find(|c| c.byte_end == self.len) {
-            return cluster.trailing_x();
-        }
-
-        match self.base_direction {
-            BaseDirection::Rtl => Pixels::ZERO,
-            BaseDirection::Ltr | BaseDirection::AutoFirstStrong => self.width,
-        }
+            let fallback = match self.base_direction {
+                BaseDirection::Rtl => Pixels::ZERO,
+                BaseDirection::Ltr | BaseDirection::AutoFirstStrong => self.width,
+            };
+            up_cover.or(down).or(end).unwrap_or(fallback)
+        })
     }
 
     /// Hit-tests `x` to the nearest grapheme cluster boundary and [`CaretAffinity`].
     ///
     /// Correctly maps odd-level RTL runs in reverse logical order.
     pub fn index_for_x(&self, x: Pixels) -> (usize, CaretAffinity) {
-        let clusters = self.visual_clusters();
-        if clusters.is_empty() {
-            return (0, CaretAffinity::Downstream);
-        }
-
-        if x <= clusters[0].x_start {
-            let first = clusters[0];
-            return if first.is_rtl() {
-                (first.byte_end, CaretAffinity::Upstream)
-            } else {
-                (first.byte_start, CaretAffinity::Downstream)
+        with_clusters!(self, |clusters| {
+            let Some(first) = clusters.next() else {
+                return (0, CaretAffinity::Downstream);
             };
-        }
-
-        if x >= self.width {
-            let last = *clusters.last().unwrap();
-            return if last.is_rtl() {
-                (last.byte_start, CaretAffinity::Downstream)
-            } else {
-                (last.byte_end, CaretAffinity::Upstream)
-            };
-        }
-
-        for cluster in &clusters {
-            if x >= cluster.x_start && x <= cluster.x_end {
-                let mid = (cluster.x_start + cluster.x_end) / 2.0;
-                return if x < mid {
-                    if cluster.is_rtl() {
-                        (cluster.byte_end, CaretAffinity::Upstream)
-                    } else {
-                        (cluster.byte_start, CaretAffinity::Downstream)
-                    }
-                } else if cluster.is_rtl() {
-                    (cluster.byte_start, CaretAffinity::Downstream)
-                } else {
-                    (cluster.byte_end, CaretAffinity::Upstream)
-                };
+            if x <= first.x_start {
+                return first.edge(true);
             }
-        }
-
-        // Fallback to nearest cluster center if gaps exist between clusters.
-        let nearest = clusters
-            .iter()
-            .min_by(|a, b| {
-                let da = ((a.x_start + a.x_end) / 2.0 - x).abs();
-                let db = ((b.x_start + b.x_end) / 2.0 - x).abs();
-                da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
-            })
-            .copied()
-            .unwrap();
-        let mid = (nearest.x_start + nearest.x_end) / 2.0;
-        if x < mid {
-            if nearest.is_rtl() {
-                (nearest.byte_end, CaretAffinity::Upstream)
-            } else {
-                (nearest.byte_start, CaretAffinity::Downstream)
+            if x >= self.width {
+                return clusters.last().unwrap_or(first).edge(false);
             }
-        } else if nearest.is_rtl() {
-            (nearest.byte_start, CaretAffinity::Downstream)
-        } else {
-            (nearest.byte_end, CaretAffinity::Upstream)
-        }
+            let (mut nearest, mut nearest_dist) = (first, Pixels::MAX);
+            for c in std::iter::once(first).chain(clusters) {
+                if x >= c.x_start && x <= c.x_end {
+                    return c.edge(x < (c.x_start + c.x_end) / 2.0);
+                }
+                let dist = ((c.x_start + c.x_end) / 2.0 - x).abs();
+                if dist < nearest_dist {
+                    (nearest, nearest_dist) = (c, dist);
+                }
+            }
+            nearest.edge(x < (nearest.x_start + nearest.x_end) / 2.0)
+        })
     }
 
     /// Compatibility wrapper returning the cluster start byte index at `x`, or `None` past `width`.
@@ -492,13 +533,12 @@ impl LineLayout {
         if x >= self.width {
             return None;
         }
-        let clusters = self.visual_clusters();
-        for cluster in clusters.iter().rev() {
-            if cluster.x_start <= x {
-                return Some(cluster.byte_start);
-            }
-        }
-        Some(0)
+        Some(with_clusters!(self, |clusters| {
+            clusters
+                .take_while(|c| c.x_start <= x)
+                .last()
+                .map_or(0, |c| c.byte_start)
+        }))
     }
 
     /// Returns the grapheme boundary closest to `x`.
@@ -519,25 +559,31 @@ impl LineLayout {
         if range.start >= range.end {
             return SmallVec::new();
         }
-        let clusters = self.visual_clusters();
-        self.selection_rects_from_clusters(&clusters, range)
+        if let Some(clusters) = self.ltr_clusters() {
+            let end = range.end;
+            self.selection_rects_from_clusters(
+                clusters.take_while(move |c| c.byte_start < end),
+                range,
+            )
+        } else {
+            self.selection_rects_from_clusters(self.visual_clusters(), range)
+        }
     }
 
     fn selection_rects_from_clusters(
         &self,
-        clusters: &[VisualCluster],
+        clusters: impl IntoIterator<Item = VisualCluster>,
         range: Range<usize>,
     ) -> SmallVec<[Bounds<Pixels>; 4]> {
         let mut rects: SmallVec<[Bounds<Pixels>; 4]> = SmallVec::new();
-        if range.start >= range.end || clusters.is_empty() {
+        if range.start >= range.end {
             return rects;
         }
         let height = (self.ascent + self.descent).max(self.font_size);
         let mut last_rtl: Option<bool> = None;
 
-        for &cluster in clusters {
+        for cluster in clusters {
             if cluster.byte_start < range.end && cluster.byte_end > range.start {
-                let width = (cluster.x_end - cluster.x_start).max(Pixels::ZERO);
                 if let Some(prev) = rects.last_mut()
                     && last_rtl == Some(cluster.is_rtl())
                     && (prev.origin.x + prev.size.width - cluster.x_start).abs() <= px(0.5)
@@ -546,7 +592,7 @@ impl LineLayout {
                 } else {
                     rects.push(Bounds::new(
                         point(cluster.x_start, Pixels::ZERO),
-                        size(width, height),
+                        size((cluster.x_end - cluster.x_start).max(Pixels::ZERO), height),
                     ));
                     last_rtl = Some(cluster.is_rtl());
                 }
@@ -1279,7 +1325,7 @@ impl WrappedLineLayout {
                 for range in ranges {
                     for mut rect in row
                         .layout
-                        .selection_rects_from_clusters(&clusters, range.clone())
+                        .selection_rects_from_clusters(clusters.iter().copied(), range.clone())
                     {
                         rect.origin.y += y;
                         out.push(rect);
@@ -1288,14 +1334,19 @@ impl WrappedLineLayout {
             }
             return out;
         }
-        let clusters = self.unwrapped_layout.visual_clusters();
-        let mut unwrapped_rects: SmallVec<[Bounds<Pixels>; 4]> = SmallVec::new();
-        for range in ranges {
-            unwrapped_rects.extend(
-                self.unwrapped_layout
-                    .selection_rects_from_clusters(&clusters, range.clone()),
-            );
-        }
+        let unwrapped_rects: SmallVec<[Bounds<Pixels>; 4]> = if let [range] = ranges {
+            self.unwrapped_layout
+                .selection_rects_for_range(range.clone())
+        } else {
+            let clusters = self.unwrapped_layout.visual_clusters();
+            ranges
+                .iter()
+                .flat_map(|r| {
+                    self.unwrapped_layout
+                        .selection_rects_from_clusters(clusters.iter().copied(), r.clone())
+                })
+                .collect()
+        };
         if self.wrap_boundaries.is_empty() {
             return unwrapped_rects;
         }

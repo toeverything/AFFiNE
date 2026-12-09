@@ -1,12 +1,52 @@
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::ops::Range;
 use std::sync::Arc;
 
 use smallvec::SmallVec;
 use ui::{
-    BaseDirection, CaretAffinity, FontId, GlyphId, LineLayout, ShapedGlyph, ShapedRun,
-    WrapBoundary, WrappedLineLayout, point, px, reorder_line_visual_runs,
-    resolve_paragraph_bidi_levels,
+    BaseDirection, Bounds, CaretAffinity, FontId, GlyphId, LineLayout, Pixels, ShapedGlyph,
+    ShapedRun, WrapBoundary, WrappedLineLayout, point, px, reorder_line_visual_runs,
+    resolve_paragraph_bidi_levels, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
+
+thread_local! {
+    static THREAD_ALLOCS: Cell<usize> = const { Cell::new(0) };
+}
+
+struct CountingAlloc;
+
+unsafe impl GlobalAlloc for CountingAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let _ = THREAD_ALLOCS.try_with(|c| c.set(c.get() + 1));
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        let _ = THREAD_ALLOCS.try_with(|c| c.set(c.get() + 1));
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let _ = THREAD_ALLOCS.try_with(|c| c.set(c.get() + 1));
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static GLOBAL_ALLOC: CountingAlloc = CountingAlloc;
+
+fn measure_allocs<R>(f: impl FnOnce() -> R) -> (R, usize) {
+    let before = THREAD_ALLOCS.with(Cell::get);
+    let result = f();
+    let after = THREAD_ALLOCS.with(Cell::get);
+    (result, after - before)
+}
 
 /// Builds a synthetic `LineLayout` with whole-paragraph UAX #9 reordering and
 /// fixed per-grapheme width so bidi geometry tests are deterministic across platforms.
@@ -218,4 +258,895 @@ fn bidi_line_layout_caret_hit_test_and_selection_rects() {
     assert_eq!(ltr_sel[0].size.width, px(20.0));
     assert_eq!(ltr_sel[1].origin, point(px(0.0), px(20.0)));
     assert_eq!(ltr_sel[1].size.width, px(20.0));
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RefCluster {
+    byte_start: usize,
+    byte_end: usize,
+    x_start: Pixels,
+    x_end: Pixels,
+    bidi_level: u8,
+}
+
+impl RefCluster {
+    fn is_rtl(self) -> bool {
+        self.bidi_level % 2 == 1
+    }
+
+    fn leading_x(self) -> Pixels {
+        if self.is_rtl() {
+            self.x_end
+        } else {
+            self.x_start
+        }
+    }
+
+    fn trailing_x(self) -> Pixels {
+        if self.is_rtl() {
+            self.x_start
+        } else {
+            self.x_end
+        }
+    }
+}
+
+fn ref_visual_clusters(layout: &LineLayout) -> Vec<RefCluster> {
+    let mut unique_indices: Vec<usize> = layout
+        .runs
+        .iter()
+        .flat_map(|run| run.glyphs.iter().map(|g| g.index))
+        .collect();
+    if unique_indices.is_empty() {
+        return Vec::new();
+    }
+    unique_indices.sort_unstable();
+    unique_indices.dedup();
+
+    let byte_end_for = |start: usize| -> usize {
+        match unique_indices.binary_search(&start) {
+            Ok(pos) => unique_indices.get(pos + 1).copied().unwrap_or(layout.len),
+            Err(pos) => unique_indices.get(pos).copied().unwrap_or(layout.len),
+        }
+        .max(start)
+    };
+
+    let mut clusters: Vec<RefCluster> = Vec::with_capacity(unique_indices.len());
+    for run in &layout.runs {
+        for glyph in &run.glyphs {
+            if let Some(last) = clusters.last_mut()
+                && last.byte_start == glyph.index
+                && last.bidi_level == run.bidi_level
+            {
+                if glyph.position.x < last.x_start {
+                    last.x_start = glyph.position.x;
+                }
+                continue;
+            }
+            let byte_end = byte_end_for(glyph.index);
+            clusters.push(RefCluster {
+                byte_start: glyph.index,
+                byte_end,
+                x_start: glyph.position.x,
+                x_end: glyph.position.x,
+                bidi_level: run.bidi_level,
+            });
+        }
+    }
+
+    clusters.sort_by(|a, b| {
+        a.x_start
+            .partial_cmp(&b.x_start)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let count = clusters.len();
+    for i in 0..count {
+        let next_x = if i + 1 < count {
+            clusters[i + 1].x_start
+        } else {
+            layout.width
+        };
+        clusters[i].x_end = next_x.max(clusters[i].x_start);
+    }
+    clusters
+}
+
+fn ref_caret_x_for_index(layout: &LineLayout, offset: usize, affinity: CaretAffinity) -> Pixels {
+    let clusters = ref_visual_clusters(layout);
+    if clusters.is_empty() {
+        return Pixels::ZERO;
+    }
+    let clamped = offset.min(layout.len);
+
+    if affinity == CaretAffinity::Upstream && clamped > 0 {
+        if let Some(cluster) = clusters.iter().find(|c| c.byte_end == clamped) {
+            return cluster.trailing_x();
+        }
+        if let Some(cluster) = clusters
+            .iter()
+            .find(|c| clamped > c.byte_start && clamped <= c.byte_end)
+        {
+            return cluster.trailing_x();
+        }
+    }
+
+    if let Some(cluster) = clusters
+        .iter()
+        .find(|c| clamped >= c.byte_start && clamped < c.byte_end)
+    {
+        return cluster.leading_x();
+    }
+
+    if let Some(cluster) = clusters.iter().find(|c| c.byte_end == layout.len) {
+        return cluster.trailing_x();
+    }
+
+    match layout.base_direction {
+        BaseDirection::Rtl => Pixels::ZERO,
+        BaseDirection::Ltr | BaseDirection::AutoFirstStrong => layout.width,
+    }
+}
+
+fn ref_index_for_x(layout: &LineLayout, x: Pixels) -> (usize, CaretAffinity) {
+    let clusters = ref_visual_clusters(layout);
+    if clusters.is_empty() {
+        return (0, CaretAffinity::Downstream);
+    }
+
+    if x <= clusters[0].x_start {
+        let first = clusters[0];
+        return if first.is_rtl() {
+            (first.byte_end, CaretAffinity::Upstream)
+        } else {
+            (first.byte_start, CaretAffinity::Downstream)
+        };
+    }
+
+    if x >= layout.width {
+        let last = *clusters.last().unwrap();
+        return if last.is_rtl() {
+            (last.byte_start, CaretAffinity::Downstream)
+        } else {
+            (last.byte_end, CaretAffinity::Upstream)
+        };
+    }
+
+    for cluster in &clusters {
+        if x >= cluster.x_start && x <= cluster.x_end {
+            let mid = (cluster.x_start + cluster.x_end) / 2.0;
+            return if x < mid {
+                if cluster.is_rtl() {
+                    (cluster.byte_end, CaretAffinity::Upstream)
+                } else {
+                    (cluster.byte_start, CaretAffinity::Downstream)
+                }
+            } else if cluster.is_rtl() {
+                (cluster.byte_start, CaretAffinity::Downstream)
+            } else {
+                (cluster.byte_end, CaretAffinity::Upstream)
+            };
+        }
+    }
+
+    let nearest = clusters
+        .iter()
+        .min_by(|a, b| {
+            let da = ((a.x_start + a.x_end) / 2.0 - x).abs();
+            let db = ((b.x_start + b.x_end) / 2.0 - x).abs();
+            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .copied()
+        .unwrap();
+    let mid = (nearest.x_start + nearest.x_end) / 2.0;
+    if x < mid {
+        if nearest.is_rtl() {
+            (nearest.byte_end, CaretAffinity::Upstream)
+        } else {
+            (nearest.byte_start, CaretAffinity::Downstream)
+        }
+    } else if nearest.is_rtl() {
+        (nearest.byte_start, CaretAffinity::Downstream)
+    } else {
+        (nearest.byte_end, CaretAffinity::Upstream)
+    }
+}
+
+fn ref_legacy_index_for_x(layout: &LineLayout, x: Pixels) -> Option<usize> {
+    if x >= layout.width {
+        return None;
+    }
+    let clusters = ref_visual_clusters(layout);
+    for cluster in clusters.iter().rev() {
+        if cluster.x_start <= x {
+            return Some(cluster.byte_start);
+        }
+    }
+    Some(0)
+}
+
+fn ref_selection_rects_for_range(
+    layout: &LineLayout,
+    range: Range<usize>,
+) -> SmallVec<[Bounds<Pixels>; 4]> {
+    let mut rects: SmallVec<[Bounds<Pixels>; 4]> = SmallVec::new();
+    if range.start >= range.end {
+        return rects;
+    }
+    let clusters = ref_visual_clusters(layout);
+    if clusters.is_empty() {
+        return rects;
+    }
+    let height = (layout.ascent + layout.descent).max(layout.font_size);
+    let mut last_rtl: Option<bool> = None;
+
+    for cluster in clusters {
+        if cluster.byte_start < range.end && cluster.byte_end > range.start {
+            let width = (cluster.x_end - cluster.x_start).max(Pixels::ZERO);
+            if let Some(prev) = rects.last_mut()
+                && last_rtl == Some(cluster.is_rtl())
+                && (prev.origin.x + prev.size.width - cluster.x_start).abs() <= px(0.5)
+            {
+                prev.size.width = (cluster.x_end - prev.origin.x).max(Pixels::ZERO);
+            } else {
+                rects.push(Bounds::new(
+                    point(cluster.x_start, Pixels::ZERO),
+                    size(width, height),
+                ));
+                last_rtl = Some(cluster.is_rtl());
+            }
+        } else {
+            last_rtl = None;
+        }
+    }
+    rects
+}
+
+fn glyph(index: usize, x: f32) -> ShapedGlyph {
+    ShapedGlyph {
+        id: GlyphId(1),
+        position: point(px(x), px(0.0)),
+        index,
+        is_emoji: false,
+    }
+}
+
+fn run(bidi_level: u8, glyphs: Vec<ShapedGlyph>) -> ShapedRun {
+    ShapedRun {
+        font_id: FontId(0),
+        glyphs,
+        bidi_level,
+    }
+}
+
+fn layout_from(
+    len: usize,
+    width: f32,
+    base_direction: BaseDirection,
+    runs: Vec<ShapedRun>,
+) -> LineLayout {
+    LineLayout {
+        font_size: px(16.0),
+        width: px(width),
+        ascent: px(12.0),
+        descent: px(4.0),
+        runs,
+        len,
+        base_direction,
+    }
+}
+
+fn assert_pixels_bit_eq(actual: Pixels, expected: Pixels, ctx: &str) {
+    assert_eq!(
+        actual.as_f32().to_bits(),
+        expected.as_f32().to_bits(),
+        "pixel mismatch ({ctx}): actual={actual:?} expected={expected:?}"
+    );
+}
+
+fn assert_rects_bit_eq(actual: &[Bounds<Pixels>], expected: &[Bounds<Pixels>], ctx: &str) {
+    assert_eq!(
+        actual.len(),
+        expected.len(),
+        "rect count mismatch ({ctx}): actual={actual:?} expected={expected:?}"
+    );
+    for (i, (a, e)) in actual.iter().zip(expected.iter()).enumerate() {
+        assert_pixels_bit_eq(a.origin.x, e.origin.x, &format!("{ctx}[{i}].origin.x"));
+        assert_pixels_bit_eq(a.origin.y, e.origin.y, &format!("{ctx}[{i}].origin.y"));
+        assert_pixels_bit_eq(
+            a.size.width,
+            e.size.width,
+            &format!("{ctx}[{i}].size.width"),
+        );
+        assert_pixels_bit_eq(
+            a.size.height,
+            e.size.height,
+            &format!("{ctx}[{i}].size.height"),
+        );
+    }
+}
+
+fn dense_x_probes(layout: &LineLayout) -> Vec<Pixels> {
+    let mut xs = vec![
+        -100.0,
+        -1.0,
+        -0.001,
+        -0.0,
+        0.0,
+        0.001,
+        layout.width.as_f32() - 0.001,
+        layout.width.as_f32(),
+        layout.width.as_f32() + 0.001,
+        layout.width.as_f32() + 50.0,
+    ];
+    let mut anchors: Vec<f32> = layout
+        .runs
+        .iter()
+        .flat_map(|r| r.glyphs.iter().map(|g| g.position.x.as_f32()))
+        .filter(|x| x.is_finite())
+        .collect();
+    if layout.width.as_f32().is_finite() {
+        anchors.push(layout.width.as_f32());
+    }
+    anchors.sort_by(f32::total_cmp);
+    anchors.dedup_by(|a, b| a.to_bits() == b.to_bits());
+    for &a in &anchors {
+        xs.extend([a - 0.5, a - 0.001, a, a + 0.001, a + 0.5]);
+    }
+    for pair in anchors.windows(2) {
+        let mid = (pair[0] + pair[1]) * 0.5;
+        xs.extend([mid - 0.01, mid, mid + 0.01]);
+    }
+    xs.into_iter().map(px).collect()
+}
+
+#[test]
+fn line_layout_ltr_fast_path_bit_exact_parity_and_alloc_gate() {
+    struct Case {
+        name: &'static str,
+        layout: LineLayout,
+        expect_fast_zero_alloc: bool,
+        expect_fallback_alloc: bool,
+    }
+
+    let cases = vec![
+        Case {
+            name: "ascii_single_run",
+            layout: build_bidi_layout("Hello world", BaseDirection::Ltr, 8.5),
+            expect_fast_zero_alloc: true,
+            expect_fallback_alloc: false,
+        },
+        Case {
+            name: "ascii_multi_run_with_empty_runs",
+            layout: layout_from(
+                6,
+                60.0,
+                BaseDirection::Ltr,
+                vec![
+                    run(0, vec![]),
+                    run(0, vec![glyph(0, 0.0), glyph(1, 10.0)]),
+                    run(0, vec![]),
+                    run(0, vec![glyph(2, 20.0), glyph(4, 40.0), glyph(5, 50.0)]),
+                    run(0, vec![]),
+                ],
+            ),
+            expect_fast_zero_alloc: true,
+            expect_fallback_alloc: false,
+        },
+        Case {
+            name: "cjk_multibyte",
+            layout: build_bidi_layout("你好世界，测试", BaseDirection::Ltr, 16.0),
+            expect_fast_zero_alloc: true,
+            expect_fallback_alloc: false,
+        },
+        Case {
+            name: "combining_marks_left_and_right_overhang_monotonic",
+            layout: layout_from(
+                8,
+                38.0,
+                BaseDirection::Ltr,
+                vec![run(
+                    0,
+                    vec![
+                        glyph(0, 0.0),
+                        glyph(0, 2.5),
+                        glyph(2, 12.0),
+                        glyph(2, 8.5),
+                        glyph(5, 20.0),
+                        glyph(5, 23.0),
+                        glyph(5, 19.0),
+                    ],
+                )],
+            ),
+            expect_fast_zero_alloc: true,
+            expect_fallback_alloc: false,
+        },
+        Case {
+            name: "combining_marks_spanning_same_level_run_boundary",
+            layout: layout_from(
+                6,
+                30.0,
+                BaseDirection::Ltr,
+                vec![
+                    run(0, vec![glyph(0, 0.0), glyph(2, 12.0)]),
+                    run(0, vec![glyph(2, 9.0), glyph(4, 22.0)]),
+                ],
+            ),
+            expect_fast_zero_alloc: true,
+            expect_fallback_alloc: false,
+        },
+        Case {
+            name: "combining_mark_overhang_crosses_previous_cluster_fallback",
+            layout: layout_from(
+                6,
+                30.0,
+                BaseDirection::Ltr,
+                vec![run(
+                    0,
+                    vec![
+                        glyph(0, 10.0),
+                        glyph(2, 20.0),
+                        glyph(2, 5.0),
+                        glyph(4, 25.0),
+                    ],
+                )],
+            ),
+            expect_fast_zero_alloc: false,
+            expect_fallback_alloc: true,
+        },
+        Case {
+            name: "same_index_different_even_bidi_level_fallback",
+            layout: layout_from(
+                4,
+                20.0,
+                BaseDirection::Ltr,
+                vec![
+                    run(0, vec![glyph(0, 0.0), glyph(2, 10.0)]),
+                    run(2, vec![glyph(2, 10.0), glyph(3, 15.0)]),
+                ],
+            ),
+            expect_fast_zero_alloc: false,
+            expect_fallback_alloc: true,
+        },
+        Case {
+            name: "ligature_multi_glyph_and_byte_span",
+            layout: layout_from(
+                7,
+                42.0,
+                BaseDirection::Ltr,
+                vec![run(
+                    0,
+                    vec![
+                        glyph(0, 0.0),
+                        glyph(1, 8.0),
+                        glyph(1, 14.0),
+                        glyph(4, 22.0),
+                        glyph(6, 34.0),
+                    ],
+                )],
+            ),
+            expect_fast_zero_alloc: true,
+            expect_fallback_alloc: false,
+        },
+        Case {
+            name: "zero_width_clusters_start_middle_end",
+            layout: layout_from(
+                10,
+                30.0,
+                BaseDirection::Ltr,
+                vec![run(
+                    0,
+                    vec![
+                        glyph(0, 0.0),
+                        glyph(1, 0.0),
+                        glyph(2, 10.0),
+                        glyph(5, 10.0),
+                        glyph(8, 10.0),
+                        glyph(9, 20.0),
+                    ],
+                )],
+            ),
+            expect_fast_zero_alloc: true,
+            expect_fallback_alloc: false,
+        },
+        Case {
+            name: "empty_line_ltr",
+            layout: layout_from(0, 0.0, BaseDirection::Ltr, vec![]),
+            expect_fast_zero_alloc: true,
+            expect_fallback_alloc: false,
+        },
+        Case {
+            name: "empty_line_rtl_nonzero_len",
+            layout: layout_from(4, 20.0, BaseDirection::Rtl, vec![run(0, vec![])]),
+            expect_fast_zero_alloc: true,
+            expect_fallback_alloc: false,
+        },
+        Case {
+            name: "first_glyph_index_nonzero_fallback",
+            layout: layout_from(
+                6,
+                30.0,
+                BaseDirection::Ltr,
+                vec![run(0, vec![glyph(2, 10.0), glyph(4, 20.0)])],
+            ),
+            expect_fast_zero_alloc: false,
+            expect_fallback_alloc: true,
+        },
+        Case {
+            name: "trailing_glyph_at_len",
+            layout: layout_from(
+                5,
+                30.0,
+                BaseDirection::Ltr,
+                vec![run(0, vec![glyph(0, 0.0), glyph(2, 10.0), glyph(5, 20.0)])],
+            ),
+            expect_fast_zero_alloc: true,
+            expect_fallback_alloc: false,
+        },
+        Case {
+            name: "single_glyph_zero_len",
+            layout: layout_from(
+                0,
+                10.0,
+                BaseDirection::Ltr,
+                vec![run(0, vec![glyph(0, 0.0)])],
+            ),
+            expect_fast_zero_alloc: true,
+            expect_fallback_alloc: false,
+        },
+        Case {
+            name: "glyph_index_past_len_fallback",
+            layout: layout_from(
+                4,
+                30.0,
+                BaseDirection::Ltr,
+                vec![run(0, vec![glyph(0, 0.0), glyph(2, 10.0), glyph(6, 20.0)])],
+            ),
+            expect_fast_zero_alloc: false,
+            expect_fallback_alloc: true,
+        },
+        Case {
+            name: "mixed_rtl_fallback",
+            layout: build_bidi_layout("Hello سلام 123 world", BaseDirection::Ltr, 10.0),
+            expect_fast_zero_alloc: false,
+            expect_fallback_alloc: true,
+        },
+        Case {
+            name: "single_run_out_of_order_indices_fallback",
+            layout: layout_from(
+                4,
+                40.0,
+                BaseDirection::Ltr,
+                vec![run(
+                    0,
+                    vec![
+                        glyph(0, 0.0),
+                        glyph(3, 10.0),
+                        glyph(1, 20.0),
+                        glyph(2, 30.0),
+                    ],
+                )],
+            ),
+            expect_fast_zero_alloc: false,
+            expect_fallback_alloc: true,
+        },
+        Case {
+            name: "non_monotonic_x_fallback",
+            layout: layout_from(
+                3,
+                30.0,
+                BaseDirection::Ltr,
+                vec![run(0, vec![glyph(0, 0.0), glyph(1, 20.0), glyph(2, 10.0)])],
+            ),
+            expect_fast_zero_alloc: false,
+            expect_fallback_alloc: true,
+        },
+        Case {
+            name: "width_less_than_last_x_and_negative_start",
+            layout: layout_from(
+                4,
+                5.0,
+                BaseDirection::Ltr,
+                vec![run(0, vec![glyph(0, -4.0), glyph(2, 12.0)])],
+            ),
+            expect_fast_zero_alloc: true,
+            expect_fallback_alloc: false,
+        },
+        Case {
+            name: "signed_zero_order_monotonic",
+            layout: layout_from(
+                2,
+                10.0,
+                BaseDirection::Ltr,
+                vec![run(0, vec![glyph(0, -0.0), glyph(1, 0.0)])],
+            ),
+            expect_fast_zero_alloc: true,
+            expect_fallback_alloc: false,
+        },
+        Case {
+            name: "signed_zero_order_reversed_fallback",
+            layout: layout_from(
+                2,
+                10.0,
+                BaseDirection::Ltr,
+                vec![run(0, vec![glyph(0, 0.0), glyph(1, -0.0)])],
+            ),
+            expect_fast_zero_alloc: false,
+            expect_fallback_alloc: true,
+        },
+        Case {
+            name: "nan_glyph_x_fallback",
+            layout: layout_from(
+                2,
+                10.0,
+                BaseDirection::Ltr,
+                vec![run(0, vec![glyph(0, 0.0), glyph(1, f32::NAN)])],
+            ),
+            expect_fast_zero_alloc: false,
+            expect_fallback_alloc: true,
+        },
+        Case {
+            name: "nan_width_fallback",
+            layout: layout_from(
+                2,
+                f32::NAN,
+                BaseDirection::Ltr,
+                vec![run(0, vec![glyph(0, 0.0), glyph(1, 5.0)])],
+            ),
+            expect_fast_zero_alloc: false,
+            expect_fallback_alloc: true,
+        },
+    ];
+
+    for case in &cases {
+        let layout = &case.layout;
+        let mut fallback_saw_alloc = false;
+
+        for offset in 0..=(layout.len + 2) {
+            for affinity in [CaretAffinity::Downstream, CaretAffinity::Upstream] {
+                let expected = ref_caret_x_for_index(layout, offset, affinity);
+                let (actual, allocs) =
+                    measure_allocs(|| layout.caret_x_for_index(offset, affinity));
+                assert_pixels_bit_eq(
+                    actual,
+                    expected,
+                    &format!("{}: caret_x({offset}, {affinity:?})", case.name),
+                );
+                if case.expect_fast_zero_alloc {
+                    assert_eq!(
+                        allocs, 0,
+                        "{}: caret_x({offset}, {affinity:?}) allocated {allocs} times",
+                        case.name
+                    );
+                } else if allocs > 0 {
+                    fallback_saw_alloc = true;
+                }
+            }
+        }
+
+        let probes = dense_x_probes(layout);
+        for &x in &probes {
+            let expected_idx = ref_index_for_x(layout, x);
+            let (actual_idx, allocs_idx) = measure_allocs(|| layout.index_for_x(x));
+            assert_eq!(
+                actual_idx, expected_idx,
+                "{}: index_for_x({x:?})",
+                case.name
+            );
+            if case.expect_fast_zero_alloc {
+                assert_eq!(
+                    allocs_idx, 0,
+                    "{}: index_for_x({x:?}) allocated {allocs_idx} times",
+                    case.name
+                );
+            } else if allocs_idx > 0 {
+                fallback_saw_alloc = true;
+            }
+
+            let expected_legacy = ref_legacy_index_for_x(layout, x);
+            let (actual_legacy, allocs_legacy) = measure_allocs(|| layout.legacy_index_for_x(x));
+            assert_eq!(
+                actual_legacy, expected_legacy,
+                "{}: legacy_index_for_x({x:?})",
+                case.name
+            );
+            if case.expect_fast_zero_alloc {
+                assert_eq!(
+                    allocs_legacy, 0,
+                    "{}: legacy_index_for_x({x:?}) allocated {allocs_legacy} times",
+                    case.name
+                );
+            } else if allocs_legacy > 0 {
+                fallback_saw_alloc = true;
+            }
+        }
+
+        // Test every (start, end) selection range including empty and inverted intervals.
+        let max_bound = (layout.len + 1).min(24);
+        for start in 0..=max_bound {
+            for end in 0..=max_bound {
+                let expected = ref_selection_rects_for_range(layout, start..end);
+                let (actual, allocs) =
+                    measure_allocs(|| layout.selection_rects_for_range(start..end));
+                assert_rects_bit_eq(
+                    &actual,
+                    &expected,
+                    &format!("{}: selection_rects({start}..{end})", case.name),
+                );
+                if case.expect_fast_zero_alloc && actual.len() <= 4 {
+                    assert_eq!(
+                        allocs, 0,
+                        "{}: selection_rects({start}..{end}) allocated {allocs} times",
+                        case.name
+                    );
+                } else if allocs > 0 {
+                    fallback_saw_alloc = true;
+                }
+            }
+        }
+
+        if case.expect_fallback_alloc {
+            assert!(
+                fallback_saw_alloc,
+                "{}: expected fallback path to allocate via visual_clusters",
+                case.name
+            );
+        }
+    }
+}
+
+fn build_200_char_ltr_line() -> LineLayout {
+    let mut glyphs_a = Vec::with_capacity(110);
+    let mut glyphs_b = Vec::with_capacity(110);
+    let mut x = 0.0_f32;
+    for i in 0..200_usize {
+        let target = if i < 100 {
+            &mut glyphs_a
+        } else {
+            &mut glyphs_b
+        };
+        target.push(glyph(i, x));
+        if i % 25 == 5 {
+            // Left-overhanging combining mark on the same byte index.
+            target.push(glyph(i, x - 1.5));
+        }
+        if i % 40 != 10 {
+            x += 8.0;
+        }
+    }
+    layout_from(
+        200,
+        x,
+        BaseDirection::Ltr,
+        vec![run(0, glyphs_a), run(0, glyphs_b)],
+    )
+}
+
+#[test]
+fn line_layout_200_char_ltr_queries_are_zero_alloc_and_bit_exact() {
+    let layout = build_200_char_ltr_line();
+    let wrapped = WrappedLineLayout {
+        unwrapped_layout: Arc::new(layout.clone()),
+        wrap_boundaries: SmallVec::new(),
+        wrap_width: None,
+        visual_rows: SmallVec::new(),
+    };
+
+    let ((), allocs) = measure_allocs(|| {
+        for i in 0..200_usize {
+            let x = layout.x_for_index(i);
+            let up = layout.caret_x_for_index(i + 1, CaretAffinity::Upstream);
+            let probe = px((i as f32) * 7.8 + 1.0);
+            let hit = layout.index_for_x(probe);
+            let legacy = layout.legacy_index_for_x(probe);
+            let rects = layout.selection_rects_for_range(i..(i + 10).min(200));
+            let w_rects = wrapped.selection_rects_for_range(i..(i + 10).min(200), px(20.0));
+            std::hint::black_box((x, up, hit, legacy, rects, w_rects));
+        }
+    });
+    assert_eq!(
+        allocs, 0,
+        "200-char LTR hot queries must perform zero heap allocations"
+    );
+
+    for i in 0..=200_usize {
+        assert_pixels_bit_eq(
+            layout.x_for_index(i),
+            ref_caret_x_for_index(&layout, i, CaretAffinity::Downstream),
+            "200-char x_for_index",
+        );
+        assert_pixels_bit_eq(
+            layout.caret_x_for_index(i, CaretAffinity::Upstream),
+            ref_caret_x_for_index(&layout, i, CaretAffinity::Upstream),
+            "200-char caret_x_upstream",
+        );
+    }
+    for step in 0..200_usize {
+        let probe = px((step as f32) * 8.1 - 2.0);
+        assert_eq!(layout.index_for_x(probe), ref_index_for_x(&layout, probe));
+        assert_eq!(
+            layout.legacy_index_for_x(probe),
+            ref_legacy_index_for_x(&layout, probe)
+        );
+    }
+    for i in (0..200).step_by(7) {
+        let range = i..(i + 19).min(200);
+        assert_rects_bit_eq(
+            &layout.selection_rects_for_range(range.clone()),
+            &ref_selection_rects_for_range(&layout, range),
+            "200-char selection_rects",
+        );
+    }
+}
+
+#[test]
+#[ignore]
+fn bench_ltr_fast_path_200_char_line() {
+    use std::time::Instant;
+
+    let layout = build_200_char_ltr_line();
+    let iters = 200_usize;
+
+    let run_bench = |label: &str, mut f: Box<dyn FnMut()>| {
+        for _ in 0..10 {
+            f();
+        }
+        let (_, one_allocs) = measure_allocs(&mut f);
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            f();
+        }
+        let elapsed = t0.elapsed();
+        let per_batch_us = elapsed.as_secs_f64() * 1e6 / (iters as f64);
+        println!("{label}: {per_batch_us:.2} us / 200-query batch, allocs/batch={one_allocs}");
+    };
+
+    run_bench(
+        "ref_x_for_index_200",
+        Box::new(|| {
+            for i in 0..200 {
+                std::hint::black_box(ref_caret_x_for_index(&layout, i, CaretAffinity::Downstream));
+            }
+        }),
+    );
+    run_bench(
+        "fast_x_for_index_200",
+        Box::new(|| {
+            for i in 0..200 {
+                std::hint::black_box(layout.x_for_index(i));
+            }
+        }),
+    );
+    run_bench(
+        "ref_index_for_x_200",
+        Box::new(|| {
+            for i in 0..200 {
+                std::hint::black_box(ref_index_for_x(&layout, px((i as f32) * 7.8 + 1.0)));
+            }
+        }),
+    );
+    run_bench(
+        "fast_index_for_x_200",
+        Box::new(|| {
+            for i in 0..200 {
+                std::hint::black_box(layout.index_for_x(px((i as f32) * 7.8 + 1.0)));
+            }
+        }),
+    );
+    run_bench(
+        "ref_selection_rects_200",
+        Box::new(|| {
+            for i in 0..200 {
+                std::hint::black_box(ref_selection_rects_for_range(&layout, i..(i + 15).min(200)));
+            }
+        }),
+    );
+    run_bench(
+        "fast_selection_rects_200",
+        Box::new(|| {
+            for i in 0..200 {
+                std::hint::black_box(layout.selection_rects_for_range(i..(i + 15).min(200)));
+            }
+        }),
+    );
 }
