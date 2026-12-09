@@ -1,10 +1,13 @@
 //! Layout and paint builders for read-only embedded and reference blocks:
-//! `affine:embed-linked-doc`, `affine:embed-synced-doc`, and `affine:surface-ref`.
+//! `affine:embed-linked-doc`, `affine:embed-synced-doc`, and `affine:surface-ref`, plus the
+//! external embed cards in `external`.
 //!
 //! Strictly zero internal IDs (`doc:...`, `affine:frame`, `frame-...`) on card surfaces and
 //! strictly zero CRDT writeback.
 
-use std::collections::BTreeSet;
+mod external;
+
+use std::{borrow::Cow, collections::BTreeSet, rc::Rc};
 
 use blocksuite_playground_doc::read::{BlockContent, BlockNode, PageSnapshot};
 
@@ -14,8 +17,9 @@ use crate::{
 };
 
 use super::{
-    BlockBody, CARD_BLOCK_MARGIN, FlowKind, FlowPass, FlowRect, InlineAlign, InlineStyle, Prim,
-    embed_card_size, inline::truncate_to_width,
+    BlockBody, CARD_BLOCK_MARGIN, EmbedCardState, FlowKind, FlowPass, FlowRect, FormFactor,
+    InlineAlign, InlineStyle, Prim, bookmark_block::host_name, embed_card_size,
+    inline::truncate_to_width,
 };
 
 pub(super) const MAX_SYNCED_RECURSION_DEPTH: usize = 2;
@@ -76,10 +80,10 @@ fn extract_snapshot_snippet(snapshot: &PageSnapshot) -> String {
 }
 
 impl FlowPass<'_> {
-    pub(super) fn effective_embed_state(&self, block_id: &str) -> super::EmbedCardState {
+    pub(super) fn effective_embed_state(&self, block_id: &str) -> EmbedCardState {
         let raw = self.embed_states.get(block_id).copied().unwrap_or_default();
-        if self.embeds_shielded && raw == super::EmbedCardState::Active {
-            super::EmbedCardState::Shielded
+        if self.embeds_shielded && raw == EmbedCardState::Active {
+            EmbedCardState::Shielded
         } else {
             raw
         }
@@ -139,17 +143,17 @@ impl FlowPass<'_> {
             display.unwrap_or_default(),
         );
 
-        let snippet = (card_style != Some("list"))
+        let snippet: Option<Cow<'_, str>> = (card_style != Some("list"))
             .then(|| {
                 alias("prop:description")
-                    .map(str::to_owned)
-                    .or_else(|| preview.as_ref().map(|p| p.snippet.trim().to_string()))
+                    .map(Cow::Borrowed)
+                    .or_else(|| preview.as_ref().map(|p| Cow::Borrowed(p.snippet.trim())))
                     .filter(|s| !s.is_empty())
                     .or_else(|| {
                         self.input
                             .doc_directory
                             .and_then(|dir| dir.doc_snapshot(&doc_id))
-                            .map(|snap| extract_snapshot_snippet(&snap))
+                            .map(|snap| Cow::<str>::Owned(extract_snapshot_snippet(&snap)))
                             .filter(|s| !s.is_empty())
                     })
             })
@@ -420,11 +424,14 @@ impl FlowPass<'_> {
                     self.embed_depth + 1,
                     visited,
                 );
-                for block in &nested.blocks {
-                    let dx = block.x;
-                    let dy = content_y + block.y;
-                    for prim in &block.body.prims {
-                        prims.push(translate_prim(prim, dx, dy));
+                // Drop the nested cache first so each body has one owner and moves out uncloned.
+                drop(nested_flow);
+                prims.reserve(nested.blocks.iter().map(|b| b.body.prims.len()).sum());
+                for block in nested.blocks {
+                    let (dx, dy) = (block.x, content_y + block.y);
+                    for mut prim in Rc::unwrap_or_clone(block.body).prims {
+                        translate_prim_in_place(&mut prim, dx, dy);
+                        prims.push(prim);
                     }
                 }
                 content_y += nested.height;
@@ -515,271 +522,27 @@ impl FlowPass<'_> {
         self.push_caption(block_id, &mut body, caption);
         body
     }
-
-    /// GPU-drawn external embed card (`embed-youtube`, `embed-figma`, `embed-github`,
-    /// `embed-loom`, `embed-iframe`, `embed-html`, `embed-web`) honoring the four-state
-    /// pointer-shield contract (`Idle` / `Selected` / `Active` / `Shielded`) with zero writeback.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn external_embed_body(
-        &mut self,
-        block_id: &str,
-        kind: blocksuite_playground_doc::read::ExternalEmbedKind,
-        url: &str,
-        title: Option<&str>,
-        description: Option<&str>,
-        html: Option<&str>,
-        caption: &str,
-        state: super::EmbedCardState,
-        width: f32,
-    ) -> BlockBody {
-        use blocksuite_playground_doc::read::ExternalEmbedKind;
-
-        let badge_color = match kind {
-            ExternalEmbedKind::Youtube => ui::rgb(0xef4444).into(),
-            ExternalEmbedKind::Figma => ui::rgb(0xa855f7).into(),
-            ExternalEmbedKind::Github => self.palette.text_primary,
-            ExternalEmbedKind::Loom => ui::rgb(0x6366f1).into(),
-            ExternalEmbedKind::Html => ui::rgb(0xf97316).into(),
-            ExternalEmbedKind::Iframe | ExternalEmbedKind::Web => self.palette.brand,
-        };
-        let host = super::bookmark_block::host_name(url);
-        let display_title = title
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| (!host.trim().is_empty()).then_some(host))
-            .unwrap_or(kind.label());
-        let subtitle = if kind == ExternalEmbedKind::Html {
-            html.map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Sandboxed HTML embed (isolated origin)")
-        } else {
-            description
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or_else(|| (!url.trim().is_empty()).then_some(url))
-                .unwrap_or("External embed")
-        };
-
-        let pad = 14.0;
-        let inner_w = (width - pad * 2.0).max(60.0);
-        let active_wasm_html = cfg!(target_arch = "wasm32")
-            && kind == ExternalEmbedKind::Html
-            && state == super::EmbedCardState::Active;
-        let card_h = if active_wasm_html { 196.0 } else { 104.0 };
-        let border_color = if active_wasm_html {
-            self.palette.brand
-        } else {
-            self.palette.card_border
-        };
-
-        let mut prims = vec![Prim::Quad {
-            rect: FlowRect::new(0.0, 0.0, width, card_h),
-            fill: Some(self.palette.background),
-            border: Some(border_color),
-            radius: 10.0,
-            dashed: false,
-        }];
-
-        // Provider badge pill
-        let badge_w = (kind.label().len() as f32 * 7.5 + 18.0).clamp(56.0, 96.0);
-        prims.push(Prim::Quad {
-            rect: FlowRect::new(pad, pad, badge_w, 22.0),
-            fill: Some(badge_color.opacity(0.14)),
-            border: Some(badge_color.opacity(0.35)),
-            radius: 6.0,
-            dashed: false,
-        });
-        let badge_style = InlineStyle::new(FONT_SANS, 11.0, 600.0, badge_color);
-        prims.push(Prim::Text {
-            x: pad,
-            y: pad + 3.0,
-            layout: self.plain_inline(
-                kind.label(),
-                badge_style,
-                badge_w,
-                16.0,
-                InlineAlign::Center,
-            ),
-            clip: None,
-        });
-
-        // Clean right-aligned action pill: "Open" for http(s) URLs, or "Preview"/"Close" for
-        // sandboxed Web HTML embeds (zero internal state strings or placeholder viewports).
-        let trimmed_url = url.trim();
-        let has_http_url =
-            trimmed_url.starts_with("https://") || trimmed_url.starts_with("http://");
-        let action_label = if kind == ExternalEmbedKind::Html {
-            if cfg!(target_arch = "wasm32") {
-                Some(if active_wasm_html { "Close" } else { "Preview" })
-            } else {
-                None
-            }
-        } else if has_http_url {
-            Some("Open")
-        } else {
-            None
-        };
-        if let Some(action_label) = action_label {
-            let touch = self.input.form_factor != super::FormFactor::Desktop;
-            let pill_w = 64.0;
-            let pill_h = if touch { 32.0 } else { 22.0 };
-            let pill_x = (width - pad - pill_w).max(pad + badge_w + 8.0);
-            let pill_fill = if active_wasm_html {
-                self.palette.brand
-            } else {
-                self.palette.background_secondary
-            };
-            let pill_fg = if active_wasm_html {
-                self.palette.on_accent
-            } else {
-                self.palette.text_secondary
-            };
-            prims.push(Prim::Quad {
-                rect: FlowRect::new(pill_x, pad, pill_w, pill_h),
-                fill: Some(pill_fill),
-                border: Some(self.palette.border),
-                radius: 6.0,
-                dashed: false,
-            });
-            let pill_style = InlineStyle::new(FONT_SANS, 11.0, 500.0, pill_fg);
-            prims.push(Prim::Text {
-                x: pill_x,
-                y: pad + (pill_h - 16.0) * 0.5,
-                layout: self.plain_inline(
-                    action_label,
-                    pill_style,
-                    pill_w,
-                    16.0,
-                    InlineAlign::Center,
-                ),
-                clip: None,
-            });
-        }
-
-        let title_style = InlineStyle::new(
-            FONT_SANS,
-            TYPOGRAPHY.font_sm_px,
-            600.0,
-            self.palette.text_primary,
-        );
-        let title_str = truncate_to_width(self.window, display_title, &title_style, inner_w)
-            .text
-            .to_string();
-        prims.push(Prim::Text {
-            x: pad,
-            y: pad + 30.0,
-            layout: self.plain_inline(&title_str, title_style, inner_w, 22.0, InlineAlign::Left),
-            clip: None,
-        });
-
-        let sub_style = InlineStyle::new(
-            FONT_SANS,
-            TYPOGRAPHY.font_xs_px,
-            400.0,
-            self.palette.text_secondary,
-        );
-        let sub_str = truncate_to_width(self.window, subtitle, &sub_style, inner_w)
-            .text
-            .to_string();
-        prims.push(Prim::Text {
-            x: pad,
-            y: pad + 56.0,
-            layout: self.plain_inline(&sub_str, sub_style, inner_w, 18.0, InlineAlign::Left),
-            clip: None,
-        });
-
-        if active_wasm_html {
-            prims.push(Prim::Quad {
-                rect: FlowRect::new(pad, 48.0, inner_w, card_h - 48.0 - pad),
-                fill: Some(self.palette.background_secondary),
-                border: Some(self.palette.border),
-                radius: 6.0,
-                dashed: false,
-            });
-        }
-
-        let mut body = BlockBody {
-            kind: FlowKind::ExternalEmbed,
-            width,
-            height: card_h,
-            margin_top: CARD_BLOCK_MARGIN,
-            margin_bottom: CARD_BLOCK_MARGIN,
-            plain: display_title.to_string(),
-            prims,
-            text: None,
-            prefix: None,
-            code_scroll: None,
-            pdf_controls: None,
-            table_cells: Vec::new(),
-            caption_slot: None,
-        };
-        self.push_caption(block_id, &mut body, caption);
-        body
-    }
 }
 
-fn translate_prim(prim: &Prim, dx: f32, dy: f32) -> Prim {
+fn translate_prim_in_place(prim: &mut Prim, dx: f32, dy: f32) {
     match prim {
-        Prim::Quad {
-            rect,
-            fill,
-            border,
-            radius,
-            dashed,
-        } => Prim::Quad {
-            rect: rect.translated(dx, dy),
-            fill: *fill,
-            border: *border,
-            radius: *radius,
-            dashed: *dashed,
-        },
-        Prim::Text { x, y, layout, clip } => Prim::Text {
-            x: x + dx,
-            y: y + dy,
-            layout: layout.clone(),
-            clip: clip.map(|r| r.translated(dx, dy)),
-        },
-        Prim::CodeLine { x, y, layout, clip } => Prim::CodeLine {
-            x: x + dx,
-            y: y + dy,
-            layout: layout.clone(),
-            clip: clip.translated(dx, dy),
-        },
-        Prim::Rich { x, y, layout, clip } => Prim::Rich {
-            x: x + dx,
-            y: y + dy,
-            layout: layout.clone(),
-            clip: clip.map(|r| r.translated(dx, dy)),
-        },
-        Prim::Icon { rect, icon, color } => Prim::Icon {
-            rect: rect.translated(dx, dy),
-            icon: icon.clone(),
-            color: *color,
-        },
-        Prim::Chevron {
-            rect,
-            collapsed,
-            color,
-        } => Prim::Chevron {
-            rect: rect.translated(dx, dy),
-            collapsed: *collapsed,
-            color: *color,
-        },
-        Prim::Image { rect, image } => Prim::Image {
-            rect: rect.translated(dx, dy),
-            image: image.clone(),
-        },
-        Prim::Surface {
-            rect,
-            layout,
-            world_origin,
-            scale,
-        } => Prim::Surface {
-            rect: rect.translated(dx, dy),
-            layout: layout.clone(),
-            world_origin: *world_origin,
-            scale: *scale,
-        },
+        Prim::Quad { rect, .. }
+        | Prim::Icon { rect, .. }
+        | Prim::Chevron { rect, .. }
+        | Prim::Image { rect, .. }
+        | Prim::Surface { rect, .. } => *rect = rect.translated(dx, dy),
+        Prim::Text { x, y, clip, .. } | Prim::Rich { x, y, clip, .. } => {
+            *x += dx;
+            *y += dy;
+            if let Some(r) = clip {
+                *r = r.translated(dx, dy);
+            }
+        }
+        Prim::CodeLine { x, y, clip, .. } => {
+            *x += dx;
+            *y += dy;
+            *clip = clip.translated(dx, dy);
+        }
     }
 }
 
@@ -871,7 +634,7 @@ mod tests {
                 .open_window(ui::WindowOptions::default(), |_, cx| cx.new(|_| ui::Empty))
                 .unwrap();
             let _ = window.update(cx, |_, window, _| {
-                let mut flow = super::super::BlockFlow::new();
+                let mut flow = crate::block_flow::BlockFlow::new();
                 let titles = std::collections::BTreeMap::new();
                 let images = std::collections::HashMap::new();
                 for (style, height, expected_alignment) in [
@@ -886,7 +649,7 @@ mod tests {
                     };
                     *current = style.into();
                     embed.props.insert("prop:style".into(), style.into());
-                    let input = super::super::FlowInput {
+                    let input = crate::block_flow::FlowInput {
                         typography: Default::default(),
                         snapshot: &snap,
                         width: 600.0,
