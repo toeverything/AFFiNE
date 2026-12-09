@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use sha2::{Digest, Sha256};
 use y_octo::{
@@ -544,65 +544,15 @@ impl WorkspaceRootDoc {
             return Ok(Vec::new());
         };
 
-        let mut result = Vec::new();
-        let mut listed = BTreeSet::new();
+        let mut result = Vec::with_capacity(items.len());
+        let mut listed = HashSet::with_capacity(items.len());
         for item in items {
             let SessionReadValue::Map(map_id) = item else {
                 continue;
             };
-            let entries = self
-                .root
-                .read_map(&TypeTarget::Identity(map_id))
-                .map_err(|err| StoreError::YOcto(err.to_string()))?;
-            let mut id = String::new();
-            let mut title = String::new();
-            let mut create_date_ms = 0i64;
-            let mut updated_date_ms = None;
-            let mut tags = Vec::new();
-            let mut trashed = false;
-            let mut trash_date_ms = None;
-
-            for (key, value) in entries {
-                match key.as_str() {
-                    "id" => {
-                        if let SessionReadValue::Any(Any::String(s)) = value {
-                            id = s;
-                        }
-                    }
-                    "title" => {
-                        if let SessionReadValue::Any(Any::String(s)) = value {
-                            title = s;
-                        }
-                    }
-                    "createDate" => {
-                        if let Some(n) = any_to_i64(&value) {
-                            create_date_ms = n;
-                        }
-                    }
-                    "updatedDate" => {
-                        updated_date_ms = any_to_i64(&value);
-                    }
-                    "trash" => {
-                        trashed = matches!(value, SessionReadValue::Any(Any::True));
-                    }
-                    "trashDate" => {
-                        trash_date_ms = any_to_i64(&value);
-                    }
-                    "tags" => tags = self.read_page_tags(value)?,
-                    _ => {}
-                }
-            }
-
-            if !id.is_empty() && listed.insert(id.clone()) {
-                result.push(PageMetaEntry {
-                    id,
-                    title,
-                    create_date_ms,
-                    updated_date_ms,
-                    tags,
-                    trashed,
-                    trash_date_ms,
-                });
+            let entry = self.read_page_map(&TypeTarget::Identity(map_id))?;
+            if !entry.id.is_empty() && listed.insert(entry.id.clone()) {
+                result.push(entry);
             }
         }
 
@@ -611,10 +561,68 @@ impl WorkspaceRootDoc {
 
     /// Read a single page metadata entry by `page_id`.
     pub fn get_page(&self, page_id: &str) -> StoreResult<Option<PageMetaEntry>> {
-        Ok(self
-            .list_pages()?
-            .into_iter()
-            .find(|entry| entry.id == page_id))
+        if page_id.is_empty() {
+            return Ok(None);
+        }
+        let Some(target) = self.find_page_map_target(page_id)? else {
+            return Ok(None);
+        };
+        Ok(Some(self.read_page_map(&target)?))
+    }
+
+    fn read_page_map(&self, target: &TypeTarget) -> StoreResult<PageMetaEntry> {
+        let entries = self
+            .root
+            .read_map(target)
+            .map_err(|err| StoreError::YOcto(err.to_string()))?;
+        let mut id = String::new();
+        let mut title = String::new();
+        let mut create_date_ms = 0i64;
+        let mut updated_date_ms = None;
+        let mut tags = Vec::new();
+        let mut trashed = false;
+        let mut trash_date_ms = None;
+
+        for (key, value) in entries {
+            match key.as_str() {
+                "id" => {
+                    if let SessionReadValue::Any(Any::String(s)) = value {
+                        id = s;
+                    }
+                }
+                "title" => {
+                    if let SessionReadValue::Any(Any::String(s)) = value {
+                        title = s;
+                    }
+                }
+                "createDate" => {
+                    if let Some(n) = any_to_i64(&value) {
+                        create_date_ms = n;
+                    }
+                }
+                "updatedDate" => {
+                    updated_date_ms = any_to_i64(&value);
+                }
+                "trash" => {
+                    trashed = matches!(value, SessionReadValue::Any(Any::True));
+                }
+                "trashDate" => {
+                    trash_date_ms = any_to_i64(&value);
+                }
+                "tags" => tags = self.read_page_tags(value)?,
+                _ => {}
+            }
+        }
+
+        Ok(PageMetaEntry {
+            id,
+            title,
+            create_date_ms,
+            updated_date_ms,
+            tags,
+            trashed,
+            trash_date_ms,
+        })
     }
 
     /// Return `page_id -> subdoc_guid` from `spaces` without mutating the document.
@@ -658,6 +666,9 @@ impl WorkspaceRootDoc {
     }
 
     pub(super) fn find_page_map_target(&self, page_id: &str) -> StoreResult<Option<TypeTarget>> {
+        if page_id.is_empty() {
+            return Ok(None);
+        }
         let pages_target = TypeTarget::Path(TypePath::root("meta").key("pages"));
         let Ok(items) = self.root.read_array(&pages_target) else {
             return Ok(None);
@@ -1014,5 +1025,128 @@ mod tests {
             .apply_remote_update(created.update.as_deref().unwrap())
             .unwrap();
         assert_eq!(applied.newly_discovered_subdocs, vec![created.page_id]);
+    }
+
+    #[test]
+    fn get_page_matches_list_pages_for_empty_id_duplicates_sparse_fields_and_non_maps() {
+        let mut root = WorkspaceRootDoc::new("ws-edge", 1);
+        root.initialize_meta().unwrap();
+        let pages_target = TypeTarget::Path(TypePath::root("meta").key("pages"));
+
+        root.with_tx(|doc| {
+            doc.array_push(
+                &pages_target,
+                vec![
+                    // Non-map array item must be skipped.
+                    SessionValue::Any(Any::String("not-a-map".to_string())),
+                    // Dirty empty-id map must be ignored by both list_pages and get_page("").
+                    SessionValue::Map(vec![
+                        (
+                            "id".to_string(),
+                            SessionValue::Any(Any::String(String::new())),
+                        ),
+                        (
+                            "title".to_string(),
+                            SessionValue::Any(Any::String("Dirty Empty".to_string())),
+                        ),
+                    ]),
+                    // First entry of duplicate id wins.
+                    SessionValue::Map(vec![
+                        (
+                            "id".to_string(),
+                            SessionValue::Any(Any::String("dup-id".to_string())),
+                        ),
+                        (
+                            "title".to_string(),
+                            SessionValue::Any(Any::String("First Dup".to_string())),
+                        ),
+                        (
+                            "createDate".to_string(),
+                            SessionValue::Any(Any::BigInt64(42)),
+                        ),
+                        ("trash".to_string(), SessionValue::Any(Any::True)),
+                        (
+                            "trashDate".to_string(),
+                            SessionValue::Any(Any::Float64(99.0.into())),
+                        ),
+                        (
+                            "tags".to_string(),
+                            SessionValue::Array(vec![
+                                SessionValue::Any(Any::String("b".to_string())),
+                                SessionValue::Any(Any::String("a".to_string())),
+                                SessionValue::Any(Any::String("b".to_string())),
+                            ]),
+                        ),
+                    ]),
+                    // Second entry of duplicate id must be ignored.
+                    SessionValue::Map(vec![
+                        (
+                            "id".to_string(),
+                            SessionValue::Any(Any::String("dup-id".to_string())),
+                        ),
+                        (
+                            "title".to_string(),
+                            SessionValue::Any(Any::String("Second Dup".to_string())),
+                        ),
+                    ]),
+                    // Sparse entry with missing optional fields.
+                    SessionValue::Map(vec![(
+                        "id".to_string(),
+                        SessionValue::Any(Any::String("sparse-id".to_string())),
+                    )]),
+                ],
+            )
+            .map_err(|err| StoreError::YOcto(err.to_string()))?;
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(root.get_page("").unwrap(), None);
+        assert!(root.find_page_map_target("").unwrap().is_none());
+
+        let listed = root.list_pages().unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].id, "dup-id");
+        assert_eq!(listed[0].title, "First Dup");
+        assert_eq!(listed[0].tags, vec!["b".to_string(), "a".to_string()]);
+        assert_eq!(listed[1].id, "sparse-id");
+        assert_eq!(listed[1].title, "");
+        assert_eq!(listed[1].create_date_ms, 0);
+        assert_eq!(listed[1].updated_date_ms, None);
+        assert!(!listed[1].trashed);
+        assert_eq!(listed[1].trash_date_ms, None);
+
+        for entry in &listed {
+            assert_eq!(root.get_page(&entry.id).unwrap().as_ref(), Some(entry));
+        }
+        assert_eq!(root.get_page("missing").unwrap(), None);
+    }
+
+    #[test]
+    fn get_page_matches_list_pages_across_1000_pages() {
+        let mut root = WorkspaceRootDoc::new("ws-1000", 1);
+        root.initialize_meta().unwrap();
+        let tags = vec!["rust".to_string(), "store".to_string()];
+        for i in 0..1000 {
+            let id = format!("doc-{i:04}");
+            let title = format!("Page {i}");
+            root.create_page(PageIdSource::Explicit(&id), &title, 10_000 + i as i64)
+                .unwrap();
+            if i % 5 == 0 {
+                root.set_page_tags(&id, &tags).unwrap();
+            }
+            if i % 7 == 0 {
+                root.trash_page(&id, 20_000 + i as i64).unwrap();
+            }
+        }
+
+        let listed = root.list_pages().unwrap();
+        assert_eq!(listed.len(), 1000);
+        for (i, entry) in listed.iter().enumerate() {
+            assert_eq!(entry.id, format!("doc-{i:04}"));
+            assert_eq!(root.get_page(&entry.id).unwrap().as_ref(), Some(entry));
+        }
+        assert_eq!(root.get_page("doc-1000").unwrap(), None);
+        assert_eq!(root.get_page("").unwrap(), None);
     }
 }
