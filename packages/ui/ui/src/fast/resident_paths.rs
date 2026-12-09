@@ -45,6 +45,14 @@ const UNPLACED: u32 = u32::MAX;
 /// The identities in the pool and where their triangles are.
 #[derive(Default)]
 pub(crate) struct ResidentPaths {
+    slots: Slots,
+    /// Screen positions the CPU placed, and the last frame that drew them.
+    cpu_placed: FxHashMap<Placement, (PathVertices<Pixels>, u64)>,
+}
+
+/// Where the pool holds each identity's triangles.
+#[derive(Default)]
+struct Slots {
     placed: FxHashMap<PathGeometryId, Placed>,
     frame: u64,
     /// The vertices of the pool, those written first.
@@ -53,8 +61,6 @@ pub(crate) struct ResidentPaths {
     /// The vertices the current frame draws so far.
     drawn: u64,
     staged: Vec<PathVertex<Pixels>>,
-    /// Screen positions the CPU placed, and the last frame that drew them.
-    cpu_placed: FxHashMap<Placement, (PathVertices<Pixels>, u64)>,
 }
 
 /// The identity of triangles, and the bits of the transformation and scale
@@ -85,23 +91,25 @@ impl ResidentPaths {
     /// them. Triangles drawn more than once in the frame are uploaded once.
     /// After an error, call `reset`: the pool may lack triangles it lists.
     pub(crate) fn place_paths(&mut self, paths: &[&ScenePath], max: u32) -> Result<Upload<'_>> {
-        let frame = self.frame;
+        let frame = self.slots.frame;
         self.cpu_placed.retain(|_, (_, drawn)| *drawn == frame);
-        self.frame += 1;
-        self.drawn = 0;
-        let mut sets = Vec::with_capacity(paths.len());
-        for path in paths {
-            sets.push(path.vertices.clone());
-            if path.needs_cpu_placement() {
-                let (placed, drawn) = self
-                    .cpu_placed
-                    .entry(placement(path))
-                    .or_insert_with(|| (path.placed_on_cpu(), 0));
-                *drawn = self.frame;
-                sets.push(placed.clone());
-            }
+        self.slots.frame += 1;
+        self.slots.drawn = 0;
+        for path in paths.iter().filter(|path| path.needs_cpu_placement()) {
+            let (_, drawn) = self
+                .cpu_placed
+                .entry(placement(path))
+                .or_insert_with(|| (path.placed_on_cpu(), 0));
+            *drawn = frame + 1;
         }
-        self.place(sets.iter(), max)
+        let cpu_placed = &self.cpu_placed;
+        let sets = paths.iter().flat_map(|path| {
+            let placed = path
+                .needs_cpu_placement()
+                .then(|| cpu_placed.get(&placement(path)));
+            std::iter::once(&path.vertices).chain(placed.flatten().map(|(placed, _)| placed))
+        });
+        self.slots.place(sets, max)
     }
 
     /// Forgets every triangle, after a frame failed to upload what it placed.
@@ -122,14 +130,16 @@ impl ResidentPaths {
     /// Where the pool holds `vertices`, if the frame placed them: an empty
     /// range if not, or if there are none.
     pub(crate) fn range(&self, vertices: &PathVertices<Pixels>) -> Range<u32> {
-        match self.placed.get(&vertices.id()) {
-            Some(placed) if placed.frame == self.frame && placed.start != UNPLACED => {
+        match self.slots.placed.get(&vertices.id()) {
+            Some(placed) if placed.frame == self.slots.frame && placed.start != UNPLACED => {
                 placed.start..placed.start + vertices.len() as u32
             }
             _ => 0..0,
         }
     }
+}
 
+impl Slots {
     /// Finds a place in the pool for the triangles of each of `paths`, in
     /// order, and returns what to upload for them.
     fn place<'a, 'p>(

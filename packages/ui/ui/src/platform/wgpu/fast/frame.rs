@@ -22,10 +22,10 @@
 //! stay on the GPU from frame to frame ([`PathGeometry`]); bind groups are
 //! kept by [`BindGroupCache`]; pass state is set only when it changes; and path
 //! batches are rasterized in groups: consecutive batches that don't come near
-//! each other share one rasterization pass, the first group's before the main
-//! pass begins. Each batch's pixels in the intermediate texture are then the
-//! same as if it had been rasterized alone into the cleared texture, so the
-//! image is the same. A frame whose path batches don't overlap is drawn in two
+//! each other, in any rounded clips, share one rasterization pass, the first
+//! group's before the main pass begins. Each batch's pixels in the
+//! intermediate texture are then the same as if it had been rasterized alone
+//! into the cleared texture, so the image is the same. A frame whose path batches don't overlap is drawn in two
 //! passes; one whose batches all overlap still saves a pass, and every
 //! `write_buffer` and bind group of its paths.
 //!
@@ -68,6 +68,8 @@ pub(crate) struct FrameState {
     pub(crate) rounded_clips: crate::platform::wgpu::fast::rounded_clip::Cache,
     /// What the last frame wrote to the instance data, in bytes and calls.
     pub(crate) instance_uploads: (u64, u64),
+    /// The path rasterization passes of the last frame.
+    pub(crate) path_passes: u64,
     instances: Vec<PathInstance>,
     sprites: Vec<PathSprite>,
     path_batches: Vec<PathBatch>,
@@ -176,9 +178,9 @@ pub(crate) struct PathBatch {
     paths: Range<u32>,
     sprites: Range<u32>,
     bounds: Bounds<ScaledPixels>,
-    /// For the first batch of a group, the paths of the whole group,
-    /// rasterized together before the batch is drawn.
-    group: Option<Range<u32>>,
+    /// The paths of the batch's group, rasterized together before the first
+    /// batch of the group is drawn.
+    group: Range<u32>,
 }
 
 /// Where one scene's primitives landed in the instance buffer.
@@ -204,51 +206,65 @@ pub(crate) struct PathUpload {
     sprites: InstanceBinding,
 }
 
-/// A scene the frame draws, with its paths planned.
+/// A scene the frame draws, with the scenes of its rounded clips, in the
+/// order it draws them.
 struct PlannedScene<'a> {
     scene: &'a Scene,
-    path_batches: Vec<PathBatch>,
-    groups: Vec<GroupPlan>,
-}
-
-struct GroupPlan {
-    texture: u32,
-    content: usize,
+    groups: Vec<usize>,
 }
 
 pub(crate) struct DrawGraph<'a> {
     scenes: &'a [PlannedScene<'a>],
     uploads: &'a [SceneUpload],
+    /// The path batches of every scene, in the order the frame draws them.
+    path_batches: &'a [PathBatch],
 }
 
+/// Plans `scene` and its rounded clips in the order they draw, so that path
+/// batches of different clips share groups too.
 fn plan_scene<'a>(
     scene: &'a Scene,
     scenes: &mut Vec<PlannedScene<'a>>,
     paths: &mut Vec<&'a ScenePath>,
     sprites: &mut Vec<PathSprite>,
-    mut path_batches: Vec<PathBatch>,
+    path_batches: &mut Vec<PathBatch>,
+    group_start: &mut usize,
 ) -> usize {
     let mut groups = Vec::new();
-    for sprite in &scene.polychrome_sprites {
-        let Some(frame) =
-            crate::platform::wgpu::fast::rounded_clip::group(scene, sprite.tile.texture_id)
-        else {
-            continue;
-        };
-        let child = frame.content.scene().expect("rounded clip content");
-        let content = plan_scene(child, scenes, paths, sprites, Vec::new());
-        groups.push(GroupPlan {
-            texture: sprite.tile.texture_id.index,
-            content,
-        });
+    let clips = scene.layers.frames.iter().any(|frame| frame.tile_size == 0);
+    let batches = (clips || !scene.paths.is_empty()).then(|| scene.batches());
+    for batch in batches.into_iter().flatten() {
+        match batch {
+            PrimitiveBatch::PolychromeSprites { texture_id, range } => {
+                let Some(frame) =
+                    crate::platform::wgpu::fast::rounded_clip::group(scene, texture_id)
+                else {
+                    continue;
+                };
+                let child = frame.content.scene().expect("rounded clip content");
+                for _ in range {
+                    groups.push(plan_scene(
+                        child,
+                        scenes,
+                        paths,
+                        sprites,
+                        path_batches,
+                        group_start,
+                    ));
+                }
+            }
+            PrimitiveBatch::Paths(range) => plan_paths(
+                &scene.paths[range],
+                paths,
+                sprites,
+                path_batches,
+                group_start,
+            ),
+            _ => {}
+        }
     }
-    plan_paths(scene, paths, sprites, &mut path_batches);
     let index = scenes.len();
-    scenes.push(PlannedScene {
-        scene,
-        path_batches,
-        groups,
-    });
+    scenes.push(PlannedScene { scene, groups });
     index
 }
 
@@ -286,8 +302,17 @@ fn record_with(
     let mut sprites = std::mem::take(&mut state.sprites);
     let mut scenes = Vec::with_capacity(1);
     let mut paths = Vec::new();
-    let path_batches = std::mem::take(&mut state.path_batches);
-    plan_scene(scene, &mut scenes, &mut paths, &mut sprites, path_batches);
+    let mut path_batches = std::mem::take(&mut state.path_batches);
+    let mut group_start = 0;
+    plan_scene(
+        scene,
+        &mut scenes,
+        &mut paths,
+        &mut sprites,
+        &mut path_batches,
+        &mut group_start,
+    );
+    close_group(&mut path_batches[group_start..]);
 
     let result = host
         .target()
@@ -310,15 +335,14 @@ fn record_with(
         })
         .and_then(|(uploads, paths)| {
             let target = host.target()?;
-            Ok(record(
-                &target, state, frame_view, clear, &scenes, &uploads, &paths,
-            ))
+            let graph = DrawGraph {
+                scenes: &scenes,
+                uploads: &uploads,
+                path_batches: &path_batches,
+            };
+            Ok(record(&target, state, frame_view, clear, &graph, &paths))
         });
 
-    let mut path_batches = scenes
-        .pop()
-        .map(|main| main.path_batches)
-        .unwrap_or_default();
     instances.clear();
     sprites.clear();
     path_batches.clear();
@@ -328,69 +352,59 @@ fn record_with(
     result
 }
 
-/// Collects every path batch's paths and sprites, as upstream's
+/// Collects a path batch's paths and sprites, as upstream's
 /// `draw_paths_to_intermediate` and `draw_paths_from_intermediate` draw
-/// them, and groups the batches.
+/// them, and closes the open group, from `group_start`, if they come near it.
 fn plan_paths<'a>(
-    scene: &'a Scene,
+    paths: &'a [ScenePath],
     planned: &mut Vec<&'a ScenePath>,
     sprites: &mut Vec<PathSprite>,
     path_batches: &mut Vec<PathBatch>,
+    group_start: &mut usize,
 ) {
-    if scene.paths.is_empty() {
+    let Some(first_path) = paths.first() else {
         return;
+    };
+    let first = planned.len() as u32;
+    let mut union = first_path.clipped_bounds();
+    for path in paths {
+        union = union.union(&path.clipped_bounds());
     }
-    let mut group_start = path_batches.len();
-    for batch in scene.batches() {
-        let PrimitiveBatch::Paths(range) = batch else {
-            continue;
-        };
-        let paths = &scene.paths[range];
-        let Some(first_path) = paths.first() else {
-            continue;
-        };
+    planned.extend(paths);
 
-        let first = planned.len() as u32;
-        let mut union = first_path.clipped_bounds();
-        for path in paths {
-            union = union.union(&path.clipped_bounds());
-        }
-        planned.extend(paths);
-
-        let first_sprite = sprites.len() as u32;
-        if paths.last().map(|p| &p.order) == Some(&first_path.order) {
-            sprites.extend(paths.iter().map(|p| PathSprite {
-                bounds: p.clipped_bounds(),
-            }));
-        } else {
-            sprites.push(PathSprite { bounds: union });
-        }
-
-        let near = union.dilate(ScaledPixels(PATH_BATCH_MARGIN));
-        let group = &path_batches[group_start..];
-        if group.is_empty()
-            || group.len() >= MAX_GROUP_PATH_BATCHES
-            || group.iter().any(|batch| near.intersects(&batch.bounds))
-        {
-            close_group(&mut path_batches[group_start..]);
-            group_start = path_batches.len();
-        }
-        path_batches.push(PathBatch {
-            paths: first..planned.len() as u32,
-            sprites: first_sprite..sprites.len() as u32,
-            bounds: union,
-            group: None,
-        });
+    let first_sprite = sprites.len() as u32;
+    if paths.last().map(|p| &p.order) == Some(&first_path.order) {
+        sprites.extend(paths.iter().map(|p| PathSprite {
+            bounds: p.clipped_bounds(),
+        }));
+    } else {
+        sprites.push(PathSprite { bounds: union });
     }
-    close_group(&mut path_batches[group_start..]);
+
+    let near = union.dilate(ScaledPixels(PATH_BATCH_MARGIN));
+    let group = &path_batches[*group_start..];
+    if group.len() >= MAX_GROUP_PATH_BATCHES
+        || group.iter().any(|batch| near.intersects(&batch.bounds))
+    {
+        close_group(&mut path_batches[*group_start..]);
+        *group_start = path_batches.len();
+    }
+    path_batches.push(PathBatch {
+        paths: first..planned.len() as u32,
+        sprites: first_sprite..sprites.len() as u32,
+        bounds: union,
+        group: 0..0,
+    });
 }
 
-/// Gives the first batch of `group` the paths of all of it.
+/// Gives every batch of `group` the paths of all of it.
 fn close_group(group: &mut [PathBatch]) {
-    if let Some(end) = group.last().map(|last| last.paths.end)
-        && let Some(first) = group.first_mut()
-    {
-        first.group = Some(first.paths.start..end);
+    let (Some(first), Some(last)) = (group.first(), group.last()) else {
+        return;
+    };
+    let paths = first.paths.start..last.paths.end;
+    for batch in group {
+        batch.group = paths.clone();
     }
 }
 
@@ -555,17 +569,14 @@ unsafe fn bytes_of<T>(instances: &[T]) -> &[u8] {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn record(
     target: &FrameTarget,
     state: &mut FrameState,
     frame_view: &wgpu::TextureView,
     clear: wgpu::Color,
-    scenes: &[PlannedScene],
-    uploads: &[SceneUpload],
+    graph: &DrawGraph,
     paths: &PathUpload,
 ) -> wgpu::SubmissionIndex {
-    let graph = DrawGraph { scenes, uploads };
     let mut encoder = target
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -576,7 +587,7 @@ fn record(
         state,
         &mut encoder,
         &SceneDraw {
-            scene: scenes.len() - 1,
+            scene: graph.scenes.len() - 1,
             paths,
             view: frame_view,
             clear: Some(clear),
@@ -587,7 +598,7 @@ fn record(
                 intermediate: target.path_intermediate_view,
                 msaa: target.path_msaa_view,
             },
-            graph: &graph,
+            graph,
         },
     );
     target.queue.submit(std::iter::once(encoder.finish()))
@@ -622,15 +633,8 @@ struct DrawStep {
     scene: usize,
     batch: PrimitiveBatch,
     clip: Option<usize>,
-    /// The index of the batch in the scene's path batches.
+    /// The index of the batch in the frame's path batches.
     path: Option<usize>,
-    path_group: Option<Range<u32>>,
-}
-
-impl DrawStep {
-    fn path_key(&self) -> (usize, Option<Range<u32>>) {
-        (self.scene, self.path_group.clone())
-    }
 }
 
 fn collect_steps(
@@ -640,11 +644,11 @@ fn collect_steps(
     binding: Option<usize>,
     steps: &mut Vec<DrawStep>,
     cache: &mut crate::platform::wgpu::fast::rounded_clip::Cache,
+    next_path: &mut usize,
 ) {
     let plan = &graph.scenes[index];
     let scene = plan.scene;
-    let mut path_index = 0;
-    let mut path_group = None;
+    let mut groups = plan.groups.iter();
     for batch in scene.batches() {
         if let PrimitiveBatch::PolychromeSprites {
             texture_id,
@@ -652,15 +656,10 @@ fn collect_steps(
         } = batch
             && crate::platform::wgpu::fast::rounded_clip::group(scene, texture_id).is_some()
         {
-            let group = plan
-                .groups
-                .iter()
-                .find(|group| group.texture == texture_id.index)
-                .expect("planned clip group");
-            for index in range.clone() {
+            for (index, &content) in range.clone().zip(&mut groups) {
                 clips.push(crate::platform::wgpu::fast::rounded_clip::Clip::new(
                     &scene.polychrome_sprites[index],
-                    graph.scenes[group.content].scene,
+                    graph.scenes[content].scene,
                 ));
                 let child_binding = cache.sets.len();
                 cache
@@ -669,32 +668,24 @@ fn collect_steps(
                 cache.clips.extend_from_slice(clips);
                 collect_steps(
                     graph,
-                    group.content,
+                    content,
                     clips,
                     Some(child_binding),
                     steps,
                     cache,
+                    next_path,
                 );
                 clips.pop();
             }
             continue;
         }
-        let path = if matches!(&batch, PrimitiveBatch::Paths(range) if !range.is_empty()) {
-            path_index += 1;
-            let path = plan.path_batches.get(path_index - 1);
-            if let Some(group) = path.and_then(|path| path.group.clone()) {
-                path_group = Some(group);
-            }
-            path.map(|_| path_index - 1)
-        } else {
-            None
-        };
+        let path = matches!(&batch, PrimitiveBatch::Paths(range) if !range.is_empty())
+            .then(|| std::mem::replace(next_path, *next_path + 1));
         steps.push(DrawStep {
             scene: index,
             batch,
             clip: binding,
             path,
-            path_group: path_group.clone(),
         });
     }
 }
@@ -712,6 +703,7 @@ pub(crate) fn draw_scene(
         rounded_clips,
         steps,
         clip_stack,
+        path_passes,
         ..
     } = state;
     let pipelines = target.pipelines;
@@ -745,6 +737,7 @@ pub(crate) fn draw_scene(
         None,
         steps,
         rounded_clips,
+        &mut 0,
     );
     let clip_data = (!rounded_clips.sets.is_empty()).then(|| {
         rounded_clips.bind(
@@ -758,24 +751,19 @@ pub(crate) fn draw_scene(
         .map(|data| &data.0)
         .unwrap_or(&target.bind_group_layouts.fast_rounded_clip.unmasked);
     let clip_alignment = clip_data.as_ref().map_or(0, |data| data.1);
-    let first_path = steps.iter().find(|step| step.path.is_some());
-    let mut rasterized_group = first_path.and_then(|step| {
-        rasterize_group(
-            target,
-            encoder,
-            draw.path_targets,
-            draw.paths,
-            paths,
-            step.path_group.clone(),
-        )
-        .then_some(step.path_key())
+    let path_batches = draw.graph.path_batches;
+    let mut group = steps
+        .iter()
+        .find_map(|step| path_batches.get(step.path?))
+        .map(|batch| batch.group.clone());
+    let mut rasterized = group.clone().is_some_and(|group| {
+        rasterize_group(target, encoder, draw.path_targets, draw.paths, paths, group)
     });
+    *path_passes = u64::from(rasterized);
     let mut pass = begin_main_pass(encoder, draw.view, draw.label, draw.clear);
     let mut bound = PassState::default();
     for step in steps.drain(..) {
-        let path_key = step.path_key();
         let upload = &draw.graph.uploads[step.scene];
-        let path_batches = &draw.graph.scenes[step.scene].path_batches;
         let clip_offset = step
             .clip
             .map_or(0, |index| (index as u32 + 1) * clip_alignment);
@@ -809,21 +797,22 @@ pub(crate) fn draw_scene(
                 let Some(batch) = step.path.and_then(|path| path_batches.get(path)) else {
                     continue;
                 };
-                if rasterized_group != Some(path_key.clone()) {
+                if group.as_ref() != Some(&batch.group) {
                     drop(pass);
-                    rasterized_group = rasterize_group(
+                    group = Some(batch.group.clone());
+                    rasterized = rasterize_group(
                         target,
                         encoder,
                         draw.path_targets,
                         draw.paths,
                         paths,
-                        step.path_group.clone(),
-                    )
-                    .then_some(path_key);
+                        batch.group.clone(),
+                    );
+                    *path_passes += u64::from(rasterized);
                     pass = begin_main_pass(encoder, draw.view, "main_pass_continued", None);
                     bound.forget();
                 }
-                if rasterized_group.is_none() || !has_triangles(paths, &batch.paths) {
+                if !rasterized || !has_triangles(paths, &batch.paths) {
                     continue;
                 }
                 let (Some(intermediate), Some(sprites)) =
@@ -1017,11 +1006,11 @@ fn rasterize_group(
     targets: PathTargets,
     paths: &PathUpload,
     geometry: &PathGeometry,
-    group: Option<Range<u32>>,
+    group: Range<u32>,
 ) -> bool {
-    let Some(group) = group.filter(|group| has_triangles(geometry, group)) else {
+    if !has_triangles(geometry, &group) {
         return false;
-    };
+    }
     let (Some(path_intermediate_view), Some(pool), Some(instances)) = (
         targets.intermediate,
         geometry.bind_group(),

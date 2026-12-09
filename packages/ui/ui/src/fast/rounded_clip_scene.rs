@@ -18,7 +18,7 @@ use crate::{
 
 const CLIP_TEXTURE_BASE: u32 = 0xF100_0000;
 const GEOMETRY_KEY: LayerKey = LayerKey(u32::MAX);
-const MAX_POOLED_SCENES: usize = 16;
+const MAX_POOLED_SCENES: usize = 64;
 const MAX_POOLED_PRIMITIVES: usize = 4096;
 
 /// A cleared scene from the pool that records no operations, with `layers`.
@@ -53,8 +53,12 @@ pub(crate) fn compile(scene: &mut Scene) {
     }
     let mut clips = mem::take(&mut scene.fast_rounded_clip);
     let operations = mem::take(&mut scene.paint_operations);
-    let mut layers = scene.layers.frames.clone();
-    layers.retain(|frame| frame.tile_size != 0);
+    let tiles = scene
+        .layers
+        .frames
+        .iter()
+        .filter(|frame| frame.tile_size != 0);
+    let layers: Vec<_> = tiles.cloned().collect();
     // The root records no operations: its stream gets the original below.
     let mut stack = vec![take(&mut clips.pool, &layers)];
     let mut shapes = Vec::new();
