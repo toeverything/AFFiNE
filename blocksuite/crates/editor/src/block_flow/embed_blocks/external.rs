@@ -2,11 +2,26 @@
 //! `embed-github`, `embed-loom`, `embed-iframe`, `embed-html`, `embed-web`).
 
 use blocksuite_playground_doc::read::ExternalEmbedKind;
+use ui_tokens::icons;
+
+use crate::theme::IconPaint;
 
 use super::{
     BlockBody, CARD_BLOCK_MARGIN, EmbedCardState, FONT_SANS, FlowKind, FlowPass, FlowRect,
     FormFactor, InlineAlign, InlineStyle, Prim, TYPOGRAPHY, host_name, truncate_to_width,
 };
+
+pub(crate) fn external_embed_brand_icon(
+    kind: ExternalEmbedKind,
+) -> Option<&'static icons::IconDef> {
+    match kind {
+        ExternalEmbedKind::Youtube => Some(&icons::YOUTUBE_DUOTONE),
+        ExternalEmbedKind::Github => Some(&icons::GITHUB_DUOTONE),
+        ExternalEmbedKind::Figma => Some(&icons::FIGMA_DUOTONE),
+        ExternalEmbedKind::Loom => Some(&icons::LOOM_LOGO_DUOTONE),
+        ExternalEmbedKind::Html | ExternalEmbedKind::Iframe | ExternalEmbedKind::Web => None,
+    }
+}
 
 impl FlowPass<'_> {
     /// GPU-drawn external embed card (`embed-youtube`, `embed-figma`, `embed-github`,
@@ -71,8 +86,13 @@ impl FlowPass<'_> {
             dashed: false,
         }];
 
-        // Provider badge pill
-        let badge_w = (kind.label().len() as f32 * 7.5 + 18.0).clamp(56.0, 96.0);
+        // Provider badge pill (with brand duotone icon for YouTube / GitHub / Figma / Loom).
+        let brand_icon = external_embed_brand_icon(kind);
+        let badge_w = if brand_icon.is_some() {
+            (26.0 + kind.label().len() as f32 * 7.2 + 8.0).clamp(72.0, 114.0)
+        } else {
+            (kind.label().len() as f32 * 7.5 + 18.0).clamp(56.0, 96.0)
+        };
         prims.push(Prim::Quad {
             rect: FlowRect::new(pad, pad, badge_w, 22.0),
             fill: Some(badge_color.opacity(0.14)),
@@ -81,18 +101,38 @@ impl FlowPass<'_> {
             dashed: false,
         });
         let badge_style = InlineStyle::new(FONT_SANS, 11.0, 600.0, badge_color);
-        prims.push(Prim::Text {
-            x: pad,
-            y: pad + 3.0,
-            layout: self.plain_inline(
-                kind.label(),
-                badge_style,
-                badge_w,
-                16.0,
-                InlineAlign::Center,
-            ),
-            clip: None,
-        });
+        if let Some(icon_def) = brand_icon {
+            prims.push(Prim::Icon {
+                rect: FlowRect::new(pad + 7.0, pad + 4.0, 14.0, 14.0),
+                icon: IconPaint::from_def(icon_def),
+                color: badge_color,
+            });
+            prims.push(Prim::Text {
+                x: pad + 26.0,
+                y: pad + 3.0,
+                layout: self.plain_inline(
+                    kind.label(),
+                    badge_style,
+                    (badge_w - 32.0).max(24.0),
+                    16.0,
+                    InlineAlign::Left,
+                ),
+                clip: None,
+            });
+        } else {
+            prims.push(Prim::Text {
+                x: pad,
+                y: pad + 3.0,
+                layout: self.plain_inline(
+                    kind.label(),
+                    badge_style,
+                    badge_w,
+                    16.0,
+                    InlineAlign::Center,
+                ),
+                clip: None,
+            });
+        }
 
         // Clean right-aligned action pill: "Open" for http(s) URLs, or "Preview"/"Close" for
         // sandboxed Web HTML embeds (zero internal state strings or placeholder viewports).
@@ -214,5 +254,25 @@ impl FlowPass<'_> {
         };
         self.push_caption(block_id, &mut body, caption);
         body
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn external_embed_brand_icons_map_provider_kinds_to_duotone_icons() {
+        for (kind, expected) in [
+            (ExternalEmbedKind::Youtube, Some(&icons::YOUTUBE_DUOTONE)),
+            (ExternalEmbedKind::Github, Some(&icons::GITHUB_DUOTONE)),
+            (ExternalEmbedKind::Figma, Some(&icons::FIGMA_DUOTONE)),
+            (ExternalEmbedKind::Loom, Some(&icons::LOOM_LOGO_DUOTONE)),
+            (ExternalEmbedKind::Html, None),
+            (ExternalEmbedKind::Iframe, None),
+            (ExternalEmbedKind::Web, None),
+        ] {
+            assert_eq!(external_embed_brand_icon(kind), expected, "{kind:?}");
+        }
     }
 }

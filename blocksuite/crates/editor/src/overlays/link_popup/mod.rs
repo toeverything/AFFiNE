@@ -23,6 +23,7 @@ use crate::{
     rich_text::DecorationKind,
 };
 
+use super::embed_toolbar::choice_row;
 use super::*;
 
 /// Resolve the live world-space anchor rectangle for `target` from the current frame's `layout`.

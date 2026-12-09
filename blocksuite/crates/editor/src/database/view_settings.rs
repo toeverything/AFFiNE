@@ -52,7 +52,11 @@ pub(super) fn measure(data: &DatabaseData, menu: &ViewMenuState, touch: bool) ->
         .find(|view| view.id == menu.view_id)
         .is_some_and(|view| view.mode == DatabaseViewMode::Calendar);
     let rows = if calendar { 6 } else { 5 } + usize::from(data.views.len() > 1);
-    let dividers = if touch { 0.0 } else { 2.0 * GROUP_DIVIDER };
+    let dividers = if touch {
+        0.0
+    } else {
+        (if calendar { 5.0 } else { 4.0 }) * GROUP_DIVIDER
+    };
     (
         268.0,
         126.0 + LAYOUT_CARD - ROW + dividers + rows as f32 * ROW,
@@ -108,14 +112,24 @@ pub(super) fn render_rows(
         (DatabaseViewMode::Calendar, "Calendar", &icons::TODAY),
     ];
     let inner = bounds.w - 12.0;
+    let touch = ctx.form_factor.is_touch_form_factor();
+    let layout_top = if touch {
+        input_bottom
+    } else {
+        prims.push(DbRenderCtx::hairline(
+            FlowRect::new(bounds.x + 6.0, input_bottom + 4.0, inner, 1.0),
+            ctx.palette.border,
+        ));
+        input_bottom + GROUP_DIVIDER
+    };
     prims.push(DatabasePrim::Icon {
-        rect: FlowRect::new(bounds.x + 12.0, input_bottom + 4.0, 16.0, 16.0),
+        rect: FlowRect::new(bounds.x + 12.0, layout_top + 4.0, 16.0, 16.0),
         icon: IconPaint::from_def(&icons::LAYOUT),
         color: ctx.palette.icon,
     });
     prims.push(label(
         ctx,
-        FlowRect::new(bounds.x + 34.0, input_bottom + 2.0, inner - 28.0, 20.0),
+        FlowRect::new(bounds.x + 34.0, layout_top + 2.0, inner - 28.0, 20.0),
         "Layout",
         ctx.palette.text_secondary,
         InlineAlign::Left,
@@ -125,7 +139,7 @@ pub(super) fn render_rows(
     for (index, (mode, title, icon)) in options.into_iter().enumerate() {
         let rect = FlowRect::new(
             bounds.x + 6.0 + index as f32 * (card_w + CARD_GAP),
-            input_bottom + 24.0,
+            layout_top + 24.0,
             card_w,
             LAYOUT_CARD,
         );
@@ -257,13 +271,14 @@ pub(super) fn render_rows(
             Hit::ViewMenu(ViewMenuAction::Delete),
         ));
     }
-    let touch = ctx.form_factor.is_touch_form_factor();
-    let mut y = input_bottom + 28.0 + LAYOUT_CARD;
+    let mut y = layout_top + 28.0 + LAYOUT_CARD;
     for (title, icon, detail, kind) in rows {
         if !touch
             && matches!(
                 kind,
-                Hit::ToolbarProperties | Hit::ViewMenu(ViewMenuAction::Duplicate)
+                Hit::ToolbarProperties
+                    | Hit::View(DatabaseViewAction::OpenCalendarDate { end: false })
+                    | Hit::ViewMenu(ViewMenuAction::Duplicate)
             )
         {
             prims.push(DbRenderCtx::hairline(
@@ -487,5 +502,67 @@ pub(super) fn handle_properties(
             handled: false,
             doc_mutated: false,
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use blocksuite_playground_doc::read::RichText;
+
+    use super::*;
+    use crate::database::view_tabs::{default_table_view, measure_view_menu};
+
+    #[test]
+    fn view_settings_and_view_menu_measure_include_desktop_input_and_calendar_dividers() {
+        let table_view = default_table_view();
+        let mut cal_view = default_table_view();
+        cal_view.id = "cal-1".into();
+        cal_view.mode = DatabaseViewMode::Calendar;
+
+        let data = DatabaseData {
+            title: RichText::default(),
+            columns: Vec::new(),
+            rows: Vec::new(),
+            views: vec![table_view.clone(), cal_view.clone()],
+            cells: BTreeMap::new(),
+        };
+
+        let table_settings = ViewMenuState {
+            view_id: table_view.id.clone(),
+            name_draft: table_view.name.clone(),
+            initial_name: table_view.name.clone(),
+            settings: true,
+        };
+        let cal_settings = ViewMenuState {
+            view_id: cal_view.id.clone(),
+            name_draft: cal_view.name.clone(),
+            initial_name: cal_view.name.clone(),
+            settings: true,
+        };
+        let tab_menu = ViewMenuState {
+            view_id: table_view.id.clone(),
+            name_draft: table_view.name.clone(),
+            initial_name: table_view.name.clone(),
+            settings: false,
+        };
+
+        // Desktop view settings: 4 dividers for Table (2 around rename input + 2 group dividers),
+        // 5 dividers for Calendar (+1 Calendar date-range group divider), 0 on touch.
+        assert_eq!(
+            measure(&data, &table_settings, false).1 - measure(&data, &table_settings, true).1,
+            4.0 * GROUP_DIVIDER
+        );
+        assert_eq!(
+            measure(&data, &cal_settings, false).1 - measure(&data, &cal_settings, true).1,
+            5.0 * GROUP_DIVIDER
+        );
+        // Desktop view tab menu: 2 dividers (below rename input + before Duplicate), 0 on touch.
+        assert_eq!(
+            measure_view_menu(&data, &tab_menu, false).1
+                - measure_view_menu(&data, &tab_menu, true).1,
+            2.0 * GROUP_DIVIDER
+        );
     }
 }

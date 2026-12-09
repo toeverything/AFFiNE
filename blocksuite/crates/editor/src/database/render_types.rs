@@ -91,7 +91,7 @@ pub(super) struct DbRenderCtx<'a> {
     pub now_ms: i64,
     pub offset_at_ms: &'a dyn Fn(i64) -> i32,
     pub page_titles: &'a BTreeMap<String, String>,
-    pub pointer_in_view: Point<Pixels>,
+    pub pointer_in_view: Option<Point<Pixels>>,
     pub window: &'a Window,
 }
 
@@ -116,7 +116,10 @@ impl DbRenderCtx<'_> {
             .unwrap_or(self.palette.error);
         if self.form_factor.is_touch_form_factor() {
             (None, error_ink, self.palette.text_primary)
-        } else if rect.contains(self.pointer_in_view.x.into(), self.pointer_in_view.y.into()) {
+        } else if self
+            .pointer_in_view
+            .is_some_and(|p| rect.contains(p.x.into(), p.y.into()))
+        {
             let error_bg = self
                 .theme
                 .css_var("--affine-background-error-color")
@@ -375,13 +378,13 @@ fn bisect_cut<T>(inner: &str, mut probe: impl FnMut(usize) -> Option<T>) -> Opti
 mod tests {
     use std::collections::BTreeMap;
 
-    use blocksuite_playground_doc::read::{DatabaseData, DatabaseView, DatabaseViewMode};
-    use ui::{AppContext, Application, Direction, HeadlessPlatform, WindowOptions};
+    use blocksuite_playground_doc::read::{DatabaseData, DatabaseView, DatabaseViewMode, RichText};
+    use ui::{AppContext, Application, Direction, HeadlessPlatform, WindowOptions, point, px};
 
     use super::*;
     use crate::{
         block_flow::FormFactor,
-        database::DatabaseUiState,
+        database::{DatabaseUiState, view_tabs::default_table_view},
         theme::{FONT_SANS, TYPOGRAPHY},
     };
 
@@ -503,7 +506,7 @@ mod tests {
                     now_ms: 0,
                     offset_at_ms: &|_| 0,
                     page_titles: &titles,
-                    pointer_in_view: ui::Point::default(),
+                    pointer_in_view: None,
                     window,
                 })
             })
@@ -564,5 +567,62 @@ mod tests {
             "{} mismatches: {mismatches:#?}",
             mismatches.len()
         );
+    }
+
+    #[test]
+    fn menu_item_colors_none_pointer_never_triggers_origin_sentinel_hover() {
+        let data = DatabaseData {
+            title: RichText::default(),
+            columns: Vec::new(),
+            rows: Vec::new(),
+            views: vec![default_table_view()],
+            cells: BTreeMap::new(),
+        };
+        let ui_state = DatabaseUiState::default();
+        let titles = BTreeMap::new();
+        let theme = PlaygroundTheme::Light;
+        let platform = HeadlessPlatform::new(800, 600, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|_| {});
+        let win = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+            })
+            .expect("open window");
+        app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                let origin_rect = FlowRect::new(0.0, 0.0, 120.0, 28.0);
+                let mut ctx = DbRenderCtx {
+                    data: &data,
+                    view: &data.views[0],
+                    rows: &[],
+                    selectable_rows: &[],
+                    ui_state: &ui_state,
+                    theme,
+                    palette: theme.palette(),
+                    direction: Direction::Ltr,
+                    form_factor: crate::block_flow::FormFactor::Desktop,
+                    width: 600.0,
+                    mobile_readonly: false,
+                    now_ms: 0,
+                    offset_at_ms: &|_| 0,
+                    page_titles: &titles,
+                    pointer_in_view: None,
+                    window,
+                };
+                // None pointer never falsely highlights a rect covering (0, 0).
+                let (bg_none, icon_none, ink_none) = ctx.menu_item_colors(origin_rect, true);
+                assert_eq!(bg_none, None);
+                assert_eq!(icon_none, ctx.palette.icon);
+                assert_eq!(ink_none, ctx.palette.text_primary);
+
+                // Explicit pointer inside origin_rect highlights destructive item.
+                ctx.pointer_in_view = Some(point(px(10.0), px(10.0)));
+                let (bg_hit, icon_hit, ink_hit) = ctx.menu_item_colors(origin_rect, true);
+                assert!(bg_hit.is_some());
+                assert_ne!(icon_hit, ctx.palette.icon);
+                assert_eq!(icon_hit, ink_hit);
+            })
+            .expect("update window");
+        });
     }
 }

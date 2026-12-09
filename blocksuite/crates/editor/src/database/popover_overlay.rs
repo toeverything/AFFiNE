@@ -97,7 +97,7 @@ pub fn layout_database_popover_overlay(
     now_ms: i64,
     offset_at_ms: &dyn Fn(i64) -> i32,
     page_titles: &BTreeMap<String, String>,
-    pointer_in_view: Point<Pixels>,
+    pointer_in_view: impl Into<Option<Point<Pixels>>>,
     window: &Window,
 ) -> Option<DatabasePopoverOverlay> {
     let auth = &ui_state.authoring;
@@ -147,7 +147,7 @@ pub fn layout_database_popover_overlay(
         now_ms,
         offset_at_ms,
         page_titles,
-        pointer_in_view,
+        pointer_in_view: pointer_in_view.into(),
         window,
     };
 

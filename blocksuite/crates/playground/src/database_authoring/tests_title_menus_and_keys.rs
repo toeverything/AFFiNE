@@ -1118,8 +1118,9 @@ mod view_menu_hover_tests {
 
         fn expected_desktop_dividers(self) -> usize {
             match self {
-                Self::ViewTab | Self::ColumnMenu | Self::RowMenuTable => 1,
-                Self::ViewSettings | Self::RowMenuKanban => 2,
+                Self::ColumnMenu | Self::RowMenuTable => 1,
+                Self::ViewTab | Self::RowMenuKanban => 2,
+                Self::ViewSettings => 4,
             }
         }
 

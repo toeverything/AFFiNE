@@ -1156,7 +1156,7 @@ mod tests {
                     now_ms: mar_day * 86_400_000,
                     offset_at_ms: &utc,
                     page_titles: &page_titles,
-                    pointer_in_view: ui::Point::default(),
+                    pointer_in_view: None,
                     window,
                 };
                 super::collect_calendar_entries(&ctx, "col-start", Some("col-end"), range, false)
@@ -1332,7 +1332,7 @@ mod tests {
                         now_ms: days_from_civil(2026, 3, 10) * 86_400_000,
                         offset_at_ms: &utc,
                         page_titles: &page_titles,
-                        pointer_in_view: ui::Point::default(),
+                        pointer_in_view: None,
                         window,
                     };
                     (

@@ -424,15 +424,12 @@ impl Overlays {
                     Some(action) => OverlayEvent::LinkPopupAction(action),
                     None => OverlayEvent::ToggleBlockSubmenu(BlockToolbarSubmenu::LinkPopupView),
                 };
-                panel = panel.child(toolbar_menu_row(
+                panel = panel.child(choice_row(
                     format!("link-popup-view-{suffix}"),
                     ui::snap_id!("overlay.link_popup.{suffix}"),
                     "overlay.link_popup.view_menu",
                     label,
-                    chrome_icon(ChromeIcon::Bookmark, TOOLBAR_MENU_ICON, palette.icon),
                     selected,
-                    MenuActionVariant::Normal,
-                    interactive,
                     ev,
                     palette,
                     cx,

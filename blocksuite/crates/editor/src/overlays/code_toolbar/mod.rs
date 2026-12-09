@@ -559,12 +559,7 @@ impl Overlays {
 
         // 2. Collapse / Expand (28x28, always shown when !readonly)
         if !scene.page_readonly {
-            let fold_icon = if code_collapsed {
-                "ExpandIcon"
-            } else {
-                "CollapseIcon"
-            };
-            let fold_label = if code_collapsed { "Expand" } else { "Collapse" };
+            let (fold_icon, fold_label) = fold_button_spec(code_collapsed);
             right_group = right_group.child(make_icon_btn(
                 "collapse",
                 fold_icon,
@@ -616,5 +611,30 @@ impl Overlays {
             );
         }
         elements.push(bar.into_any_element());
+    }
+}
+
+pub(super) fn fold_button_spec(collapsed: bool) -> (&'static str, &'static str) {
+    if collapsed {
+        (ui_tokens::icons::TOGGLE_RIGHT.name, "Expand code")
+    } else {
+        (ui_tokens::icons::COLLAPSE.name, "Collapse code")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fold_button_spec_matches_blocksuite_code_toolbar_icons_and_labels() {
+        assert_eq!(
+            fold_button_spec(false),
+            (ui_tokens::icons::COLLAPSE.name, "Collapse code")
+        );
+        assert_eq!(
+            fold_button_spec(true),
+            (ui_tokens::icons::TOGGLE_RIGHT.name, "Expand code")
+        );
     }
 }

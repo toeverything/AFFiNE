@@ -140,15 +140,19 @@ impl FlowPass<'_> {
 
                 let prev_disabled = pdf.page_index == 0;
                 let next_disabled = pdf.page_count == 0 || pdf.page_index + 1 >= pdf.page_count;
-                for (rect, glyph, disabled) in [
-                    (prev_rect, "\u{2191}", prev_disabled),
-                    (next_rect, "\u{2193}", next_disabled),
-                    (peek_rect, "\u{2197}", false),
+                for (rect, icon_def, disabled) in [
+                    (prev_rect, &ui_tokens::icons::ARROW_UP_SMALL, prev_disabled),
+                    (
+                        next_rect,
+                        &ui_tokens::icons::ARROW_DOWN_SMALL,
+                        next_disabled,
+                    ),
+                    (peek_rect, &ui_tokens::icons::CENTER_PEEK, false),
                 ] {
                     let ink = if disabled {
                         self.palette.text_secondary.opacity(0.35)
                     } else {
-                        self.palette.text_primary
+                        self.palette.icon
                     };
                     prims.push(Prim::Quad {
                         rect: FlowRect::new(rect.x, rect.y + 1.0, rect.w, rect.h),
@@ -164,18 +168,10 @@ impl FlowPass<'_> {
                         radius: 8.0,
                         dashed: false,
                     });
-                    let glyph_style = InlineStyle::new(FONT_SANS, 15.0, 500.0, ink);
-                    prims.push(Prim::Text {
-                        x: rect.x,
-                        y: rect.y + 8.0,
-                        layout: self.plain_inline(
-                            glyph,
-                            glyph_style,
-                            rect.w,
-                            20.0,
-                            InlineAlign::Center,
-                        ),
-                        clip: None,
+                    prims.push(Prim::Icon {
+                        rect: FlowRect::new(rect.x + 8.0, rect.y + 8.0, 20.0, 20.0),
+                        icon: IconPaint::from_def(icon_def),
+                        color: ink,
                     });
                 }
 
@@ -468,5 +464,152 @@ impl FlowPass<'_> {
         }
         self.push_caption(block_id, &mut body, caption);
         body
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, HashMap};
+    use std::sync::Arc;
+
+    use blocksuite_playground_doc::read::{
+        BlockContent, BlockNode, NoteDisplayMode, PageSnapshot, RichText,
+    };
+    use ui::{AppContext, Application, Direction, HeadlessPlatform, RenderImage, WindowOptions};
+
+    use crate::{
+        block_flow::{BlockFlow, FlowInput, FormFactor, ImageSlot, PdfPreviewPage, Prim},
+        theme::PlaygroundTheme,
+    };
+
+    #[test]
+    fn embedded_pdf_floating_buttons_emit_registered_icons_and_disabled_alpha() {
+        let mut buf = image::RgbaImage::new(4, 4);
+        for px in buf.pixels_mut() {
+            *px = image::Rgba([255, 255, 255, 255]);
+        }
+        let image = Arc::new(RenderImage::new(vec![image::Frame::new(buf)]));
+        let snapshot = PageSnapshot {
+            doc_id: "doc-pdf".into(),
+            surface_ref_registration: Default::default(),
+            root: Some(BlockNode {
+                id: "root".into(),
+                flavour: "affine:page".into(),
+                version: None,
+                content: BlockContent::Page {
+                    title: RichText::default(),
+                },
+                props: BTreeMap::new(),
+                children: vec![BlockNode {
+                    id: "note-1".into(),
+                    flavour: "affine:note".into(),
+                    version: None,
+                    content: BlockContent::Note {
+                        display_mode: NoteDisplayMode::Both,
+                        xywh: String::new(),
+                        background: serde_json::Value::Null,
+                        hidden: false,
+                    },
+                    props: BTreeMap::new(),
+                    children: vec![BlockNode {
+                        id: "pdf-1".into(),
+                        flavour: "affine:attachment".into(),
+                        version: None,
+                        content: BlockContent::Attachment {
+                            name: "spec.pdf".into(),
+                            size: 2048,
+                            mime_type: "application/pdf".into(),
+                            source_id: "blob-pdf".into(),
+                            embed: true,
+                            caption: String::new(),
+                        },
+                        props: BTreeMap::new(),
+                        children: Vec::new(),
+                    }],
+                }],
+            }),
+            detached: Vec::new(),
+        };
+        let platform = HeadlessPlatform::new(800, 600, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).expect("register fonts");
+        });
+        let win = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+            })
+            .expect("open window");
+        let theme = PlaygroundTheme::Light;
+        let palette = theme.palette();
+        let disabled_ink = palette.text_secondary.opacity(0.35);
+        let titles = BTreeMap::new();
+        let images: HashMap<String, ImageSlot> = HashMap::new();
+
+        app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                let mut flow = BlockFlow::new();
+                for (page_index, expected_colors) in [
+                    (0usize, [disabled_ink, palette.icon, palette.icon]),
+                    (1usize, [palette.icon, disabled_ink, palette.icon]),
+                ] {
+                    let mut previews = HashMap::new();
+                    previews.insert(
+                        "pdf-1".to_string(),
+                        PdfPreviewPage {
+                            page_index,
+                            page_count: 2,
+                            image: Arc::clone(&image),
+                            width_pt: 400.0,
+                            height_pt: 300.0,
+                        },
+                    );
+                    let input = FlowInput {
+                        typography: Default::default(),
+                        snapshot: &snapshot,
+                        width: 720.0,
+                        theme,
+                        page_titles: &titles,
+                        images: &images,
+                        pdf_previews: Some(&previews),
+                        doc_directory: None,
+                        equation_draft: None,
+                        env_rev: page_index as u64 + 1,
+                        direction: Direction::Ltr,
+                        form_factor: FormFactor::Desktop,
+                        default_code_line_numbers: None,
+                        utc_offset_minutes: 0,
+                        utc_offset_at: None,
+                    };
+                    let laid = flow.layout(&input, window);
+                    let blk = laid.block("pdf-1").expect("pdf attachment block");
+                    let btn_icons: Vec<(&str, ui::Hsla)> = blk
+                        .body
+                        .prims
+                        .iter()
+                        .filter_map(|p| match p {
+                            Prim::Icon { icon, color, .. }
+                                if matches!(
+                                    icon.key(),
+                                    "ArrowUpSmallIcon" | "ArrowDownSmallIcon" | "CenterPeekIcon"
+                                ) =>
+                            {
+                                Some((icon.key(), *color))
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(
+                        btn_icons,
+                        vec![
+                            ("ArrowUpSmallIcon", expected_colors[0]),
+                            ("ArrowDownSmallIcon", expected_colors[1]),
+                            ("CenterPeekIcon", expected_colors[2]),
+                        ],
+                        "page_index={page_index}"
+                    );
+                }
+            })
+            .expect("update window");
+        });
     }
 }

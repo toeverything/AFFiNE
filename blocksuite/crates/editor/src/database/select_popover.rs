@@ -406,27 +406,13 @@ pub(super) fn render_select_popover_at(
             let del_bot = (row_rect.y + 25.0).min(list_bottom);
             let del_h = (del_bot - del_top).max(0.0);
             let del_rect = FlowRect::new(row_rect.right() - 24.0, del_top, 22.0, del_h);
-            if del_h > 0.0 {
-                let del_style = InlineStyle::new(
-                    FONT_SANS,
-                    TYPOGRAPHY.font_sm_px,
-                    500.0,
-                    ctx.palette.text_secondary,
-                );
-                let del_layout = std::rc::Rc::new(crate::block_flow::layout_inline(
-                    "···",
-                    &del_style,
-                    del_rect.w,
-                    22.0,
-                    crate::block_flow::InlineBaseline::Of(&del_style),
-                    InlineAlign::Center,
-                    ctx.window,
-                ));
-                prims.push(DatabasePrim::Text {
-                    x: del_rect.x,
-                    y: row_rect.y + 3.0,
-                    layout: del_layout,
-                    clip: Some(del_rect),
+            let more_visible =
+                del_h > 0.0 && row_rect.y + 6.0 >= list_top && row_rect.y + 22.0 <= list_bottom;
+            if more_visible {
+                prims.push(DatabasePrim::Icon {
+                    rect: FlowRect::new(row_rect.right() - 21.0, row_rect.y + 6.0, 16.0, 16.0),
+                    icon: IconPaint::from_def(&ui_tokens::icons::MORE_HORIZONTAL),
+                    color: ctx.palette.icon,
                 });
             }
 
@@ -441,7 +427,7 @@ pub(super) fn render_select_popover_at(
                 },
                 scrolls_x: false,
             });
-            if del_h > 0.0 {
+            if more_visible {
                 authoring_hits.push(DatabaseAuthoringHit {
                     rect: del_rect,
                     kind: DatabaseAuthoringHitKind::SelectOptionMenu {
@@ -598,4 +584,122 @@ pub(super) fn save_option(
         handled: true,
         doc_mutated: mutated,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use blocksuite_playground_doc::read::{DatabaseColumn, DatabaseData, RichText};
+    use serde_json::json;
+    use ui::{AppContext, Application, Direction, HeadlessPlatform, WindowOptions};
+
+    use super::*;
+    use crate::{
+        block_flow::FormFactor,
+        database::{DatabaseUiState, view_tabs::default_table_view},
+        theme::PlaygroundTheme,
+    };
+
+    #[test]
+    fn select_popover_more_icon_and_option_menu_hit_share_scroll_clip_visibility() {
+        let options: Vec<_> = (0..20)
+            .map(|i| json!({ "id": format!("opt-{i}"), "value": format!("Option {i}"), "color": "var(--affine-tag-blue)" }))
+            .collect();
+        let data = DatabaseData {
+            title: RichText::default(),
+            columns: vec![DatabaseColumn {
+                id: "col-status".into(),
+                name: "Status".into(),
+                column_type: "select".into(),
+                data: json!({ "options": options }),
+            }],
+            views: vec![default_table_view()],
+            cells: BTreeMap::new(),
+            rows: Vec::new(),
+        };
+        let editor = ActiveCellEditor {
+            row_id: "row-1".into(),
+            column_id: "col-status".into(),
+            col_type: "select".into(),
+            draft: String::new(),
+            error: None,
+            select_filter: String::new(),
+            calendar_day_index: None,
+        };
+        let titles = BTreeMap::new();
+        let theme = PlaygroundTheme::Light;
+        let platform = HeadlessPlatform::new(800, 600, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).expect("register fonts");
+        });
+        let win = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+            })
+            .expect("open window");
+
+        app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                let mut ui_state = DatabaseUiState::default();
+                let pop_rect = FlowRect::new(40.0, 40.0, 236.0, SELECT_POPOVER_MAX_HEIGHT);
+                let mut run_pass = |scroll_y: f32| {
+                    ui_state.authoring.select_scroll_y = scroll_y;
+                    let ctx = DbRenderCtx {
+                        data: &data,
+                        view: &data.views[0],
+                        rows: &[],
+                        selectable_rows: &[],
+                        ui_state: &ui_state,
+                        theme,
+                        palette: theme.palette(),
+                        direction: Direction::Ltr,
+                        form_factor: FormFactor::Desktop,
+                        width: 600.0,
+                        mobile_readonly: false,
+                        now_ms: 0,
+                        offset_at_ms: &|_| 0,
+                        page_titles: &titles,
+                        pointer_in_view: None,
+                        window,
+                    };
+                    let mut prims = Vec::new();
+                    let mut hits = Vec::new();
+                    render_select_popover_at(&ctx, &editor, pop_rect, &mut prims, &mut hits);
+                    let more_icons = prims
+                        .iter()
+                        .filter(|p| {
+                            matches!(
+                                p,
+                                DatabasePrim::Icon { icon, .. }
+                                    if icon.key() == ui_tokens::icons::MORE_HORIZONTAL.name
+                            )
+                        })
+                        .count();
+                    let menu_hits: Vec<String> = hits
+                        .iter()
+                        .filter_map(|h| match &h.kind {
+                            DatabaseAuthoringHitKind::SelectOptionMenu { option_id } => {
+                                Some(option_id.clone())
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    (more_icons, menu_hits)
+                };
+
+                // At scroll_y = 10.0, opt-0 top is clipped past row_rect.y + 6.0 < list_top:
+                // neither the MoreHorizontalIcon nor SelectOptionMenu hit is emitted for opt-0.
+                let (icons_clipped, hits_clipped) = run_pass(10.0);
+                assert_eq!(icons_clipped, hits_clipped.len());
+                assert!(!hits_clipped.iter().any(|id| id == "opt-0"));
+
+                // Scrolling back to 0.0 restores both the MoreHorizontalIcon and hit for opt-0.
+                let (icons_restored, hits_restored) = run_pass(0.0);
+                assert_eq!(icons_restored, hits_restored.len());
+                assert!(hits_restored.iter().any(|id| id == "opt-0"));
+            })
+            .expect("update window");
+        });
+    }
 }

@@ -288,25 +288,15 @@ impl Overlays {
             } else {
                 palette.icon
             };
-            let ln_glyph = div()
-                .text_size(px(14.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(ln_color)
-                .child("#")
-                .into_any_element();
             items.push(make_icon_item(
                 "line_number",
                 code_line_number,
                 "Line number",
                 OverlayEvent::ToggleCodeLineNumber(block_id.to_string()),
-                ln_glyph,
+                icon(ui_tokens::icons::NUMBERED_LIST.name, 16.0, ln_color).into_any_element(),
                 cx,
             ));
-            let fold_icon = if code_collapsed {
-                "ExpandIcon"
-            } else {
-                "CollapseIcon"
-            };
+            let (fold_icon, fold_label) = super::fold_button_spec(code_collapsed);
             let fold_color = if code_collapsed {
                 palette.brand
             } else {
@@ -315,7 +305,7 @@ impl Overlays {
             items.push(make_icon_item(
                 "collapse",
                 code_collapsed,
-                if code_collapsed { "Expand" } else { "Collapse" },
+                fold_label,
                 OverlayEvent::ToggleCodeCollapsed(block_id.to_string()),
                 icon(fold_icon, 16.0, fold_color).into_any_element(),
                 cx,

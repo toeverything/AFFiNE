@@ -13,9 +13,9 @@ use crate::{
 };
 
 use super::{
-    BookmarkCardStyle, BookmarkToolbarAction, OverlayEvent, OverlayHost, OverlayScene, Overlays,
-    POPOVER_BORDER, POPOVER_EDGE_MARGIN, POPOVER_GAP, Placement, TOOLBAR_BUTTON, TOOLBAR_PADDING,
-    TOOLBAR_RADIUS, emit, icon, place, place_popover,
+    BookmarkCardStyle, BookmarkToolbarAction, ChromeIcon, OverlayEvent, OverlayHost, OverlayScene,
+    Overlays, POPOVER_BORDER, POPOVER_EDGE_MARGIN, POPOVER_GAP, Placement, TOOLBAR_BUTTON,
+    TOOLBAR_PADDING, TOOLBAR_RADIUS, chrome_icon, emit, icon, place, place_popover,
 };
 
 impl Overlays {
@@ -46,6 +46,7 @@ impl Overlays {
         let sep_slot = 9.0_f32;
         let make_touch_text = |suffix: &'static str,
                                label: &'static str,
+                               leading_icon: Option<ChromeIcon>,
                                w: f32,
                                accent: bool,
                                active: bool,
@@ -77,10 +78,14 @@ impl Overlays {
                         .flex()
                         .items_center()
                         .justify_center()
+                        .when(leading_icon.is_some(), |el| el.gap(px(4.0)))
                         .text_size(px(TYPOGRAPHY.font_xs_px))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(text_col)
                         .when(active, |el| el.bg(active_bg))
+                        .when_some(leading_icon, |el, ic| {
+                            el.child(chrome_icon(ic, 14.0, text_col))
+                        })
                         .child(label);
                     if let Some(handler) = click_handler {
                         el = el
@@ -155,8 +160,9 @@ impl Overlays {
         let mut items: Vec<(f32, Box<dyn FnOnce(bool) -> AnyElement>)> = vec![
             make_touch_text(
                 "open",
-                "Open \u{2197}",
-                60.0,
+                "Open",
+                Some(ChromeIcon::OpenInNew),
+                66.0,
                 true,
                 false,
                 Some(BookmarkToolbarAction::Open),
@@ -165,6 +171,7 @@ impl Overlays {
             make_touch_text(
                 "edit",
                 "Edit",
+                None,
                 46.0,
                 false,
                 false,
@@ -174,18 +181,20 @@ impl Overlays {
             make_touch_text(
                 "inline",
                 "Inline",
+                None,
                 52.0,
                 false,
                 false,
                 Some(BookmarkToolbarAction::ConvertToInline),
                 cx,
             ),
-            make_touch_text("card", "Card", 48.0, false, true, None, cx),
+            make_touch_text("card", "Card", None, 48.0, false, true, None, cx),
         ];
         if can_embed {
             items.push(make_touch_text(
                 "embed",
                 "Embed",
+                None,
                 58.0,
                 false,
                 false,
@@ -196,6 +205,7 @@ impl Overlays {
         items.push(make_touch_text(
             "style",
             current_style.label(),
+            None,
             68.0,
             false,
             false,

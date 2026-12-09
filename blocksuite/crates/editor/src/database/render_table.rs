@@ -1026,7 +1026,7 @@ mod tests {
                             now_ms: 0,
                             offset_at_ms: &|_| 0,
                             page_titles: &titles,
-                            pointer_in_view: ui::Point::default(),
+                            pointer_in_view: None,
                             window,
                         };
                         let (_, _, prims, ..) = render_table_view(&ctx, None, 0.0, &mut 0.0);

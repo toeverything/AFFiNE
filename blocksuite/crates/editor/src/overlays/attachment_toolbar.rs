@@ -19,10 +19,10 @@ use super::{
     TOOLBAR_CHROME_BORDER, TOOLBAR_CHROME_BTN, TOOLBAR_CHROME_BTN_RADIUS, TOOLBAR_CHROME_GAP,
     TOOLBAR_CHROME_HEIGHT, TOOLBAR_CHROME_ICON, TOOLBAR_CHROME_OFFSET, TOOLBAR_CHROME_PX,
     TOOLBAR_MENU_ICON, TOOLBAR_MENU_MIN_W, TOOLBAR_MENU_ROW_H, TOOLBAR_SEP_SLOT, TriggerKey,
-    append_toolbar_groups, block_copy_rows, chrome_icon, dismiss_submenu_outside, emit, icon,
-    intersect_flow_rect, measured_toolbar_dropdown_body, menu_horizontal_separator,
-    menu_row_label_box, mount_measured_dropdown, place_popover, toolbar_chrome_container,
-    toolbar_icon_button, toolbar_menu_row,
+    append_toolbar_groups, block_copy_rows, chrome_icon, dismiss_submenu_outside,
+    embed_toolbar::choice_row, emit, icon, intersect_flow_rect, measured_toolbar_dropdown_body,
+    menu_horizontal_separator, menu_row_label_box, mount_measured_dropdown, place_popover,
+    toolbar_chrome_container, toolbar_icon_button, toolbar_menu_row,
 };
 
 /// Width of the `Card view ▾` / `Embed view ▾` dropdown trigger.
@@ -473,15 +473,12 @@ impl Overlays {
         for (suffix, label, selected, enabled, action) in rows {
             let snap = ui::snap_id!("overlay.attachment_toolbar.view.{suffix}");
             let row = if enabled {
-                toolbar_menu_row(
+                choice_row(
                     format!("att-view-{suffix}"),
                     snap,
                     "overlay.attachment_toolbar.view_menu",
                     label,
-                    chrome_icon(ChromeIcon::Bookmark, TOOLBAR_MENU_ICON, palette.icon),
                     selected,
-                    MenuActionVariant::Normal,
-                    true,
                     OverlayEvent::AttachmentToolbarAction {
                         block_id: block_id.to_string(),
                         action,
@@ -499,7 +496,7 @@ impl Overlays {
                     .rounded(px(TOOLBAR_CHROME_BTN_RADIUS))
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(px(4.0))
                     .text_size(px(TYPOGRAPHY.font_sm_px))
                     .whitespace_nowrap()
                     .text_color(disabled_ink)
@@ -507,11 +504,6 @@ impl Overlays {
                     .snapshot(snap, Some("overlay.attachment_toolbar.view_menu"))
                     .snapshot_focused(selected)
                     .snapshot_text(label)
-                    .child(chrome_icon(
-                        ChromeIcon::Bookmark,
-                        TOOLBAR_MENU_ICON,
-                        disabled_ink,
-                    ))
                     .child(menu_row_label_box(label))
                     .into_any_element()
             };

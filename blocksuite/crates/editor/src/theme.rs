@@ -412,11 +412,14 @@ impl Palette {
     }
 }
 
-/// An icon ready to paint through the monochrome SVG renderer.
+type IconLayer = (&'static str, &'static str, Option<u32>);
+
+/// An icon ready to paint through the monochrome or layered duotone SVG renderer.
 #[derive(Clone)]
 pub struct IconPaint {
     key: SharedString,
     svg: SharedString,
+    layers: Option<&'static [IconLayer]>,
     turn: f32,
 }
 
@@ -426,6 +429,7 @@ impl IconPaint {
         Self {
             key: SharedString::new_static(icon.name),
             svg: SharedString::new_static(icon.svg),
+            layers: ui_tokens::icons::icon_layers(icon.name),
             turn: 0.0,
         }
     }
@@ -435,8 +439,15 @@ impl IconPaint {
         Self {
             key: SharedString::new_static(key),
             svg: SharedString::new_static(svg),
+            layers: None,
             turn: 0.0,
         }
+    }
+
+    /// Return the icon's cache key / registered name.
+    #[cfg(test)]
+    pub(crate) fn key(&self) -> &str {
+        self.key.as_ref()
     }
 
     /// Return the pre-built monochrome SVG document, or `""` for a missing icon.
@@ -458,14 +469,37 @@ impl IconPaint {
         Self {
             key: SharedString::from(format!("playground-icon:missing:{name}")),
             svg: SharedString::from(""),
+            layers: None,
             turn: 0.0,
         }
     }
 
-    /// Paint the icon into `bounds`, tinted with `color`.
-    pub fn paint(&self, bounds: Bounds<Pixels>, color: Hsla, window: &mut Window, cx: &mut App) {
-        if self.turn.abs() > 1e-5 {
-            self.paint_rotated(bounds, color, self.turn, window, cx);
+    fn paint_with_transform(
+        &self,
+        bounds: Bounds<Pixels>,
+        color: Hsla,
+        transformation: TransformationMatrix,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(layers) = self.layers {
+            for &(key, data, rgb) in layers {
+                let layer_color = rgb
+                    .map(|value| {
+                        let mut c: Hsla = ui::rgb(value).into();
+                        c.a *= color.a;
+                        c
+                    })
+                    .unwrap_or(color);
+                let _ = window.paint_svg(
+                    bounds,
+                    SharedString::new_static(key),
+                    Some(data.as_bytes()),
+                    transformation,
+                    layer_color,
+                    cx,
+                );
+            }
             return;
         }
         if self.svg.is_empty() {
@@ -475,10 +509,20 @@ impl IconPaint {
             bounds,
             self.key.clone(),
             Some(self.svg.as_bytes()),
-            TransformationMatrix::unit(),
+            transformation,
             color,
             cx,
         );
+    }
+
+    /// Paint the icon into `bounds`, tinted with `color`.
+    /// Layered duotone icons paint each layer with its brand color scaled by `color.a`.
+    pub fn paint(&self, bounds: Bounds<Pixels>, color: Hsla, window: &mut Window, cx: &mut App) {
+        if self.turn.abs() > 1e-5 {
+            self.paint_rotated(bounds, color, self.turn, window, cx);
+            return;
+        }
+        self.paint_with_transform(bounds, color, TransformationMatrix::unit(), window, cx);
     }
 
     /// Paint the icon into `bounds` turned clockwise by `turn` radians around its center.
@@ -490,23 +534,13 @@ impl IconPaint {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if self.svg.is_empty() {
-            return;
-        }
         let scale = window.scale_factor();
         let center = bounds.center();
         let transformation = TransformationMatrix::unit()
             .translate(center.scale(scale))
             .rotate(ui::radians(turn))
             .translate(center.scale(-scale));
-        let _ = window.paint_svg(
-            bounds,
-            self.key.clone(),
-            Some(self.svg.as_bytes()),
-            transformation,
-            color,
-            cx,
-        );
+        self.paint_with_transform(bounds, color, transformation, window, cx);
     }
 }
 
@@ -713,6 +747,29 @@ mod tests {
         assert!(light.shadows("--affine-button-inner-shadow").is_empty());
         assert!(dark.shadows("--affine-button-inner-shadow").is_empty());
         assert!(light.shadows("--affine-not-a-shadow").is_empty());
+    }
+
+    #[test]
+    fn palette_error_colors_match_ui_tokens_error_color_in_both_themes() {
+        for theme in [PlaygroundTheme::Light, PlaygroundTheme::Dark] {
+            let palette = Palette::new(theme);
+            let tokens = theme.tokens();
+            let expected_error = hsla(
+                tokens
+                    .color("--affine-error-color")
+                    .expect("--affine-error-color token"),
+            );
+            let expected_bg = hsla(
+                tokens
+                    .color("--affine-background-error-color")
+                    .expect("--affine-background-error-color token"),
+            );
+            assert_eq!(palette.error, expected_error, "{theme:?} palette.error");
+            assert_eq!(
+                palette.error_background, expected_bg,
+                "{theme:?} palette.error_background"
+            );
+        }
     }
 
     #[test]

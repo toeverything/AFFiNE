@@ -282,10 +282,14 @@ pub(super) fn measure_view_menu(
     if menu.settings {
         return super::view_settings::measure(data, menu, touch);
     }
-    let divider = if touch { 0.0 } else { VIEW_MENU_GROUP_DIVIDER };
+    let dividers = if touch {
+        0.0
+    } else {
+        2.0 * VIEW_MENU_GROUP_DIVIDER
+    };
     (
         200.0,
-        44.0 + divider + 28.0 * view_menu_rows(data, menu).count() as f32,
+        44.0 + dividers + 28.0 * view_menu_rows(data, menu).count() as f32,
     )
 }
 
@@ -303,9 +307,18 @@ pub(super) fn render_view_menu(
         radius: 8.0,
         dashed: false,
     });
+    let touch = ctx.form_factor.is_touch_form_factor();
     let input_y = if menu.settings {
         super::view_settings::render_title(ctx, bounds, prims);
-        bounds.y + 36.0
+        if !touch {
+            prims.push(DbRenderCtx::hairline(
+                FlowRect::new(bounds.x + 6.0, bounds.y + 36.0 + 4.0, bounds.w - 12.0, 1.0),
+                ctx.palette.border,
+            ));
+            bounds.y + 36.0 + VIEW_MENU_GROUP_DIVIDER
+        } else {
+            bounds.y + 36.0
+        }
     } else {
         bounds.y + 6.0
     };
@@ -333,8 +346,14 @@ pub(super) fn render_view_menu(
         super::view_settings::render_rows(ctx, bounds, input.bottom(), prims, hits);
         return input;
     }
-    let touch = ctx.form_factor.is_touch_form_factor();
     let mut y = input.bottom() + 4.0;
+    if !touch {
+        prims.push(DbRenderCtx::hairline(
+            FlowRect::new(input.x, y + 4.0, input.w, 1.0),
+            ctx.palette.border,
+        ));
+        y += VIEW_MENU_GROUP_DIVIDER;
+    }
     for (action, label, icon) in view_menu_rows(ctx.data, menu) {
         if !touch && action == ViewMenuAction::Duplicate {
             prims.push(DbRenderCtx::hairline(

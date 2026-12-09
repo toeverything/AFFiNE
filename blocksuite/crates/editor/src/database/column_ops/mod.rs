@@ -547,7 +547,7 @@ mod tests {
                     now_ms: 0,
                     offset_at_ms: &|_| 0,
                     page_titles: &titles,
-                    pointer_in_view: ui::Point::default(),
+                    pointer_in_view: None,
                     window,
                 };
                 let mut cache = SelectColumnStyleCache::new(Some(&col), theme);

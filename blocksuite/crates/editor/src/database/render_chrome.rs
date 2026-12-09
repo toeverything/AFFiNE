@@ -36,7 +36,7 @@ pub(super) struct DesktopTabsLayout {
 fn view_icon_name(mode: &DatabaseViewMode) -> &'static str {
     match mode {
         DatabaseViewMode::Table => icons::DATABASE_TABLE_VIEW.name,
-        DatabaseViewMode::Kanban => icons::GROUPING.name,
+        DatabaseViewMode::Kanban => icons::DATABASE_KANBAN_VIEW.name,
         DatabaseViewMode::Calendar => icons::TODAY.name,
         DatabaseViewMode::Unknown(_) => icons::VIEW.name,
     }
@@ -353,7 +353,7 @@ mod icon_tests {
     fn database_tabs_use_registered_view_icons() {
         for (mode, icon) in [
             (DatabaseViewMode::Table, icons::DATABASE_TABLE_VIEW),
-            (DatabaseViewMode::Kanban, icons::GROUPING),
+            (DatabaseViewMode::Kanban, icons::DATABASE_KANBAN_VIEW),
             (DatabaseViewMode::Calendar, icons::TODAY),
             (DatabaseViewMode::Unknown("other".into()), icons::VIEW),
         ] {
