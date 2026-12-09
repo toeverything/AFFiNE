@@ -74,8 +74,8 @@ export const Component = ({
   const [searchParams] = useSearchParams();
 
   const createOnceRef = useRef(false);
-  // Set when the page opens the last workspace. A later list update must not
-  // start a second navigation, for example to another workspace.
+  // Set when the page opens the last workspace. After that, a list update must
+  // not start a second navigation or create a first workspace.
   const openedLastRef = useRef(false);
 
   const createCloudWorkspace = useCallback(() => {
@@ -162,7 +162,12 @@ export const Component = ({
   }, [desktopApi]);
 
   useEffect(() => {
-    if (listIsLoading || list.length > 0 || !enableLocalWorkspace) {
+    if (
+      openedLastRef.current ||
+      listIsLoading ||
+      list.length > 0 ||
+      !enableLocalWorkspace
+    ) {
       return;
     }
 

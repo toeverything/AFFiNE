@@ -7,7 +7,9 @@ import type * as ReactRouterDom from 'react-router-dom';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 const openPage = vi.hoisted(() => vi.fn());
+const createFirstAppData = vi.hoisted(() => vi.fn());
 const state = vi.hoisted(() => ({
+  features: [] as string[],
   list: [] as { id: string; flavour: string }[],
   listIsLoading: false,
   searchParams: new URLSearchParams(),
@@ -33,7 +35,7 @@ vi.mock('@affine/core/modules/workspace', () => ({
 
 vi.mock('@affine/core/utils/first-app-data', () => ({
   buildShowcaseWorkspace: vi.fn(),
-  createFirstAppData: vi.fn(),
+  createFirstAppData,
 }));
 
 vi.mock('@affine/graphql', () => ({
@@ -60,7 +62,7 @@ vi.mock('@toeverything/infra', () => ({
         server: {
           config$: {
             selector: (fn: (config: { features: string[] }) => boolean) => ({
-              value: fn({ features: [] }),
+              value: fn({ features: state.features }),
             }),
           },
         },
@@ -115,7 +117,9 @@ const cloud = (id: string) => ({ id, flavour: 'affine-cloud' });
 describe('index page', () => {
   beforeEach(() => {
     openPage.mockReset();
+    createFirstAppData.mockReset();
     localStorage.setItem('last_workspace_id', 'ws-2');
+    state.features = [];
     state.list = [cloud('ws-1'), cloud('ws-2')];
     state.listIsLoading = true;
     state.searchParams = new URLSearchParams();
@@ -153,5 +157,17 @@ describe('index page', () => {
 
     expect(openPage).toHaveBeenCalledTimes(1);
     expect(openPage).toHaveBeenCalledWith('ws-2', 'all', 'replace');
+  });
+
+  test('does not create a first workspace after it opened the cached workspace', () => {
+    state.features = ['local_workspace'];
+    const { rerender } = render(<Component />);
+
+    state.list = [];
+    state.listIsLoading = false;
+    rerender(<Component />);
+
+    expect(createFirstAppData).not.toHaveBeenCalled();
+    expect(openPage).toHaveBeenCalledTimes(1);
   });
 });
