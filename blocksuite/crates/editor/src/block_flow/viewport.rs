@@ -216,9 +216,13 @@ pub fn page_elements(
     paint: &PagePaint,
 ) -> Vec<AnyElement> {
     let mut elements = Vec::new();
+    let viewport_bottom = viewport.scroll_y + viewport.height;
     for block in &layout.blocks {
         let rect = block.rect();
-        if !viewport.intersects(&rect) {
+        if rect.y >= viewport_bottom {
+            break;
+        }
+        if rect.bottom() <= viewport.scroll_y {
             continue;
         }
         let body = block.body.clone();
@@ -253,6 +257,10 @@ pub fn page_elements(
                 )
                 .into_any_element(),
         );
+    }
+
+    if marks.is_empty() {
+        return elements;
     }
 
     // Presence paints after every block so name tags stay above neighbouring text. Marks
@@ -397,4 +405,175 @@ pub fn page_elements(
         }
     }
     elements
+}
+
+#[cfg(test)]
+mod tests {
+    use ui::{Application, HeadlessPlatform, WindowOptions};
+
+    use crate::theme::{PlaygroundTheme, register_bundled_fonts};
+
+    use super::layout::tests::{large_page, layout_page};
+    use super::*;
+
+    type CollectElements = Box<dyn Fn(&Window) -> Vec<AnyElement>>;
+
+    #[derive(Default)]
+    struct ViewportProbe(Option<CollectElements>);
+
+    impl ui::Render for ViewportProbe {
+        fn render(&mut self, window: &mut Window, _: &mut ui::Context<Self>) -> impl IntoElement {
+            let elements = self
+                .0
+                .as_ref()
+                .map_or_else(Vec::new, |collect| collect(window));
+            div().relative().size_full().children(elements)
+        }
+    }
+
+    #[test]
+    fn large_page_viewport_matches_full_scan_with_folds_callouts_and_presence() {
+        let platform = HeadlessPlatform::new(800, 600, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|cx| {
+            register_bundled_fonts(cx).unwrap();
+        });
+        let handle = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| {
+                    cx.new(|_| ViewportProbe::default())
+                })
+            })
+            .unwrap();
+        let headless = platform.windows().pop().unwrap();
+        let layout = app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| {
+                    let mut flow = BlockFlow::new();
+                    flow.local_collapsed.insert("folded".into());
+                    Rc::new(layout_page(&mut flow, &large_page(), window, None))
+                })
+                .unwrap()
+        });
+        assert!(layout.block("hidden").is_none());
+        let callout = layout.block("callout").unwrap().rect();
+        let tail = layout.block("callout-tail").unwrap().rect();
+        let code = layout.block("code").unwrap().rect();
+        let collect_frame = |collect: CollectElements| {
+            app.update(|cx| {
+                handle
+                    .update(cx, |view, _, cx| {
+                        view.0 = Some(collect);
+                        cx.notify();
+                    })
+                    .unwrap();
+            });
+            headless.request_frame();
+            platform.run_until_parked();
+            app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| window.frame_snapshot().elements.clone())
+                    .unwrap()
+            })
+        };
+
+        for (scroll_y, height) in [
+            (0.0, callout.y),
+            (callout.y, tail.y - callout.y),
+            (tail.y, code.bottom() - tail.y),
+            (layout.blocks[250].y + 2.0, 100.0),
+            (layout.blocks.last().unwrap().rect().bottom(), 100.0),
+        ] {
+            let viewport = PageViewport {
+                column_x: 12.0,
+                scroll_y,
+                height,
+            };
+            let expected: Vec<_> = layout
+                .blocks
+                .iter()
+                .filter(|block| viewport.intersects(&block.rect()))
+                .collect();
+            let paint = PagePaint::default();
+            let elements = page_elements(&layout, vec![], viewport, &paint);
+            assert_eq!(elements.len(), expected.len(), "{viewport:?}");
+            let rendered_layout = layout.clone();
+            let actual = collect_frame(Box::new(move |_| {
+                page_elements(&rendered_layout, vec![], viewport, &paint)
+            }));
+            let fully_visible: Vec<_> = expected
+                .iter()
+                .filter(|block| viewport.fully_visible(&block.rect()))
+                .collect();
+            assert_eq!(actual.len(), fully_visible.len(), "{viewport:?}");
+            for block in fully_visible {
+                let snapshot = &actual[&block.snapshot_id().to_string()];
+                let rect = viewport.to_local(&block.rect());
+                assert_eq!(
+                    snapshot.bounds,
+                    ui::SnapshotRect::new(rect.x, rect.y, rect.w, rect.h)
+                );
+                assert_eq!(snapshot.text.as_deref(), Some(block.body.plain.as_str()));
+            }
+        }
+
+        let viewport = PageViewport {
+            column_x: 12.0,
+            scroll_y: code.y - PRESENCE_LABEL_HEIGHT,
+            height: code.h + 2.0 * PRESENCE_LABEL_HEIGHT,
+        };
+        let make_marks = |layout: &FlowLayout, window: &Window| {
+            let palette = PlaygroundTheme::Light.palette();
+            layout.presence_marks(
+                &[RemotePresence {
+                    client_id: 1,
+                    name: "Alex".into(),
+                    color: palette.text_primary,
+                    selection: Some(RemoteSelection {
+                        from: RemotePoint {
+                            block_id: "code".into(),
+                            index: 0,
+                            length: 2,
+                        },
+                        to: None,
+                        reverse: false,
+                    }),
+                }],
+                &palette,
+                window,
+            )
+        };
+        let marks = || {
+            app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| make_marks(&layout, window))
+                    .unwrap()
+            })
+        };
+        let plain_paint = PagePaint::default();
+        let empty = page_elements(&layout, vec![], viewport, &plain_paint).len();
+        let marked = page_elements(&layout, marks(), viewport, &plain_paint);
+        assert_eq!(marked.len(), empty + 3);
+        let rendered_layout = layout.clone();
+        let marked_frame = collect_frame(Box::new(move |window| {
+            let marks = make_marks(&rendered_layout, window);
+            page_elements(&rendered_layout, marks, viewport, &plain_paint)
+        }));
+        assert!(marked_frame.contains_key("page.presence.1.caret"));
+        assert_eq!(
+            marked_frame["page.presence.1.label"].text.as_deref(),
+            Some("Alex")
+        );
+        let mut scrolled_paint = PagePaint::default();
+        scrolled_paint.blocks.insert(
+            "code".into(),
+            BlockPaint {
+                code_scroll_x: f32::MAX,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            page_elements(&layout, marks(), viewport, &scrolled_paint).len(),
+            empty,
+        );
+    }
 }

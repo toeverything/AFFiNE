@@ -26,6 +26,7 @@ pub struct ContainerTextStyle {
 #[derive(Default)]
 pub struct BlockFlow {
     pub(super) bodies: HashMap<String, (u64, Rc<BlockBody>)>,
+    bodies_scratch: HashMap<String, (u64, Rc<BlockBody>)>,
     database_hits: HashMap<String, Vec<crate::database::DatabaseHitTarget>>,
     database_authoring_hits: HashMap<String, Vec<crate::database::DatabaseAuthoringHit>>,
     database_popover_anchors: HashMap<String, crate::database::DatabasePopoverAnchor>,
@@ -65,6 +66,7 @@ pub(super) struct FlowPass<'a> {
     pub(super) palette: Palette,
     pub(super) window: &'a Window,
     pub(super) direction: ui::Direction,
+    // Incremental passes update this map in place. Full passes move live entries into next.
     pub(super) previous: HashMap<String, (u64, Rc<BlockBody>)>,
     pub(super) next: HashMap<String, (u64, Rc<BlockBody>)>,
     pub(super) database_state: &'a crate::database::DatabaseFlowState,
@@ -180,7 +182,13 @@ impl BlockFlow {
             window,
             direction: input.direction,
             previous,
-            next: HashMap::with_capacity(expected_blocks),
+            next: if dirty.is_none() {
+                let mut scratch = std::mem::take(&mut self.bodies_scratch);
+                scratch.reserve(expected_blocks);
+                scratch
+            } else {
+                HashMap::new()
+            },
             database_state: &self.database_state,
             database_hits: std::mem::take(&mut self.database_hits),
             database_authoring_hits: std::mem::take(&mut self.database_authoring_hits),
@@ -210,7 +218,14 @@ impl BlockFlow {
         };
         let env_fp = pass.env_fingerprint_hash();
         run(&mut pass, env_fp);
-        self.bodies = pass.next;
+        debug_assert!(pass.blocks.windows(2).all(|w| w[0].y <= w[1].y));
+        if dirty.is_some() {
+            self.bodies = pass.previous;
+        } else {
+            self.bodies = pass.next;
+            pass.previous.clear();
+            self.bodies_scratch = pass.previous;
+        }
         self.database_hits = pass.database_hits;
         self.database_authoring_hits = pass.database_authoring_hits;
         self.database_popover_anchors = pass.database_popover_anchors;
@@ -341,13 +356,7 @@ impl<'a> FlowPass<'a> {
         if !self.dirty.is_some_and(|ids| !ids.contains(key)) {
             return None;
         }
-        if let Some((id, cached)) = self.previous.remove_entry(key) {
-            self.stats.reused += 1;
-            let body = cached.1.clone();
-            self.next.insert(id, cached);
-            return Some(body);
-        }
-        let (_, body) = self.next.get(key)?;
+        let (_, body) = self.previous.get(key)?;
         self.stats.reused += 1;
         Some(body.clone())
     }
@@ -358,6 +367,24 @@ impl<'a> FlowPass<'a> {
         fingerprint: u64,
         build: impl FnOnce(&mut Self) -> BlockBody,
     ) -> Rc<BlockBody> {
+        if self.dirty.is_some() {
+            if let Some((prev_fp, prev_body)) = self.previous.get(key)
+                && *prev_fp == fingerprint
+            {
+                self.stats.reused += 1;
+                return prev_body.clone();
+            }
+            self.stats.laid_out += 1;
+            let body = Rc::new(build(self));
+            if let Some(slot) = self.previous.get_mut(key) {
+                *slot = (fingerprint, body.clone());
+            } else {
+                self.previous
+                    .insert(key.to_string(), (fingerprint, body.clone()));
+            }
+            return body;
+        }
+
         let owned_key =
             if let Some((owned_key, (prev_fp, prev_body))) = self.previous.remove_entry(key) {
                 if prev_fp == fingerprint {
@@ -424,10 +451,11 @@ impl<'a> FlowPass<'a> {
                     pass.block_body(node, width, list_depth, align)
                 })
             };
-            let gap = match self.pending_margin {
-                None => body.margin_top,
-                Some(previous) => previous.max(body.margin_top),
-            };
+            let (margin_top, height, margin_bottom, kind) =
+                (body.margin_top, body.height, body.margin_bottom, body.kind);
+            let gap = self
+                .pending_margin
+                .map_or(margin_top, |previous| previous.max(margin_top));
             self.y += gap;
             let block_idx = self.blocks.len();
             let block_top = self.y;
@@ -442,11 +470,11 @@ impl<'a> FlowPass<'a> {
                 is_title_block: false,
                 x: block_x,
                 y: self.y,
-                has_gutter_chevron: node_has_gutter_chevron(body.kind, node, next_sibling),
-                body: body.clone(),
+                has_gutter_chevron: node_has_gutter_chevron(kind, node, next_sibling),
+                body,
             });
-            self.y += body.height;
-            self.pending_margin = Some(body.margin_bottom);
+            self.y += height;
+            self.pending_margin = Some(margin_bottom);
 
             let folded = self.folded(node);
             let (shows_children, child_depth) = match &node.content {
@@ -521,7 +549,7 @@ impl<'a> FlowPass<'a> {
                         env_fp,
                     );
                     self.pending_margin =
-                        Some(self.pending_margin.unwrap_or(0.0).max(body.margin_bottom));
+                        Some(self.pending_margin.unwrap_or(0.0).max(margin_bottom));
                 }
             }
 
@@ -562,5 +590,240 @@ impl<'a> FlowPass<'a> {
     ) -> FlowTextLayout {
         let prepared = self.prepare_block_text(text, spec, ink, align);
         self.layout_block_text(prepared.as_ref(), &text.plain, spec, ink, width, align)
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use std::collections::BTreeMap;
+
+    use blocksuite_playground_doc::{
+        read::{NoteDisplayMode, PageSnapshot},
+        schema::ParagraphType,
+    };
+    use ui::{AppContext as _, Application, HeadlessPlatform, WindowOptions};
+    use y_octo::{TextDeltaOp, TextInsert};
+
+    use crate::theme::{PlaygroundTheme, register_bundled_fonts};
+
+    use super::*;
+
+    fn rich(text: &str) -> RichText {
+        RichText {
+            plain: text.into(),
+            delta: vec![TextDeltaOp::Insert {
+                insert: TextInsert::Text(text.into()),
+                format: None,
+            }],
+        }
+    }
+
+    fn node(
+        id: impl Into<String>,
+        flavour: &str,
+        content: BlockContent,
+        children: Vec<BlockNode>,
+    ) -> BlockNode {
+        BlockNode {
+            id: id.into(),
+            flavour: flavour.into(),
+            version: Some(1),
+            content,
+            props: BTreeMap::new(),
+            children,
+        }
+    }
+
+    fn paragraph(text: &str) -> BlockContent {
+        BlockContent::Paragraph {
+            kind: ParagraphType::Text,
+            text: rich(text),
+            collapsed: false,
+            text_align: None,
+        }
+    }
+
+    pub(in crate::block_flow) fn large_page() -> PageSnapshot {
+        let mut children: Vec<_> = (0..500)
+            .map(|i| node(format!("p{i}"), "affine:paragraph", paragraph("a"), vec![]))
+            .collect();
+        children[5] = node(
+            "callout",
+            "affine:callout",
+            BlockContent::Callout {
+                icon: "Info".into(),
+                text: rich(""),
+                background_color: None,
+            },
+            vec![
+                node("callout-text", "affine:paragraph", paragraph("a"), vec![]),
+                node("callout-tail", "affine:paragraph", paragraph("a"), vec![]),
+            ],
+        );
+        children[6] = node(
+            "folded",
+            "affine:paragraph",
+            paragraph("Folded"),
+            vec![node(
+                "hidden",
+                "affine:paragraph",
+                paragraph("Hidden"),
+                vec![],
+            )],
+        );
+        children[7] = node(
+            "code",
+            "affine:code",
+            BlockContent::Code {
+                language: "text".into(),
+                wrap: false,
+                text: "code ".repeat(50),
+                caption: String::new(),
+            },
+            vec![],
+        );
+        PageSnapshot {
+            doc_id: "page".into(),
+            root: Some(node(
+                "page",
+                "affine:page",
+                BlockContent::Page {
+                    title: rich("Page"),
+                },
+                vec![node(
+                    "note",
+                    "affine:note",
+                    BlockContent::Note {
+                        display_mode: NoteDisplayMode::Both,
+                        xywh: String::new(),
+                        background: serde_json::Value::Null,
+                        hidden: false,
+                    },
+                    children,
+                )],
+            )),
+            detached: vec![],
+            surface_ref_registration: Default::default(),
+        }
+    }
+
+    pub(in crate::block_flow) fn layout_page(
+        flow: &mut BlockFlow,
+        page: &PageSnapshot,
+        window: &Window,
+        dirty: Option<&BTreeSet<String>>,
+    ) -> FlowLayout {
+        flow.layout_changed(
+            &FlowInput {
+                typography: None,
+                snapshot: page,
+                width: 450.0,
+                theme: PlaygroundTheme::Light,
+                page_titles: &BTreeMap::new(),
+                images: &HashMap::new(),
+                pdf_previews: None,
+                doc_directory: None,
+                equation_draft: None,
+                env_rev: 0,
+                direction: ui::Direction::Ltr,
+                form_factor: FormFactor::Desktop,
+                default_code_line_numbers: None,
+                utc_offset_minutes: 0,
+                utc_offset_at: None,
+            },
+            window,
+            dirty,
+        )
+    }
+
+    #[test]
+    fn large_page_dirty_edits_reuse_bodies_and_full_layout_prunes_stale_blocks() {
+        let platform = HeadlessPlatform::new(800, 600, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|cx| {
+            register_bundled_fonts(cx).unwrap();
+        });
+        app.update(|cx| {
+            let handle = cx
+                .open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+                .unwrap();
+            handle
+                .update(cx, |_, window, _| {
+                    let mut page = large_page();
+                    let mut flow = BlockFlow::new();
+                    let before = layout_page(&mut flow, &page, window, None);
+                    let old_text = before.block("callout-text").unwrap().body.clone();
+                    let old_title = before.blocks[0].body.clone();
+                    let callout = flow.bodies["callout"].1.clone();
+                    let key_ptr = flow
+                        .bodies
+                        .get_key_value("callout-text")
+                        .unwrap()
+                        .0
+                        .as_ptr();
+                    assert!(before.block("callout").unwrap().body.height > callout.height);
+
+                    page.root.as_mut().unwrap().children[0].children[5].children[0].content =
+                        paragraph("ab");
+                    let dirty = BTreeSet::from(["callout-text".into()]);
+                    let edited = layout_page(&mut flow, &page, window, Some(&dirty));
+                    let text = &edited.block("callout-text").unwrap().body;
+                    assert_eq!(text.plain, "ab");
+                    assert!(!Rc::ptr_eq(text, &old_text));
+                    assert!(Rc::ptr_eq(&old_title, &edited.blocks[0].body));
+                    assert_eq!(edited.stats.laid_out, 1);
+                    assert_eq!(edited.stats.reused, edited.blocks.len() - 1);
+                    assert_eq!(
+                        flow.bodies
+                            .get_key_value("callout-text")
+                            .unwrap()
+                            .0
+                            .as_ptr(),
+                        key_ptr
+                    );
+
+                    let fresh = layout_page(&mut BlockFlow::new(), &page, window, None);
+                    assert_eq!(edited.height, fresh.height);
+                    assert_eq!(edited.blocks.len(), fresh.blocks.len());
+                    for (incremental, full) in edited.blocks.iter().zip(&fresh.blocks) {
+                        assert_eq!(incremental.block_id, full.block_id);
+                        assert_eq!(incremental.rect(), full.rect());
+                        assert_eq!(incremental.body.plain, full.body.plain);
+                    }
+
+                    let unchanged = layout_page(&mut flow, &page, window, Some(&dirty));
+                    assert_eq!(unchanged.stats.laid_out, 0);
+                    assert_eq!(unchanged.stats.reused, unchanged.blocks.len());
+                    assert!(Rc::ptr_eq(
+                        text,
+                        &unchanged.block("callout-text").unwrap().body
+                    ));
+                    assert!(Rc::ptr_eq(&callout, &flow.bodies["callout"].1));
+                    let wrapped = &unchanged.block("callout").unwrap().body;
+                    assert!(!Rc::ptr_eq(&callout, wrapped));
+                    assert!(wrapped.height > callout.height);
+
+                    flow.bodies.remove("p498").unwrap();
+                    let repaired = layout_page(&mut flow, &page, window, Some(&dirty));
+                    assert_eq!(repaired.stats.laid_out, 1);
+                    assert_eq!(
+                        repaired.block("p498").unwrap().body.plain,
+                        before.block("p498").unwrap().body.plain
+                    );
+                    assert!(flow.bodies.contains_key("p498"));
+
+                    let note = &mut page.root.as_mut().unwrap().children[0];
+                    note.children.pop().unwrap();
+                    flow.local_collapsed.insert("folded".into());
+                    let full = layout_page(&mut flow, &page, window, None);
+                    for absent in ["p499", "hidden"] {
+                        assert!(full.block(absent).is_none());
+                        assert!(!flow.bodies.contains_key(absent));
+                    }
+                    assert!(flow.bodies_scratch.is_empty());
+                    assert!(flow.bodies_scratch.capacity() > 0);
+                    assert!(Rc::ptr_eq(&old_title, &full.blocks[0].body));
+                })
+                .unwrap();
+        });
     }
 }
