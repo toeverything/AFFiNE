@@ -3,6 +3,7 @@
 
 use blocksuite_playground_doc::read::PageSnapshot;
 use ui::{AnyElement, Context, Window, div, point, prelude::*, px};
+use ui_tokens::icons;
 
 use crate::{
     block_flow::FlowRect,
@@ -26,8 +27,8 @@ use super::{
     popovers::{build_sub_menu_pill, frame_title_clear_top, place_toolbar_rect},
     summarize_element_toolbar,
     widgets::{
-        BAR_GAP, BAR_HEIGHT, BAR_PAD_X, BAR_RADIUS, BTN_SIZE, SEP_W, custom_icon_btn,
-        icon_action_btn, isolate_floating_chrome, more_vertical_glyph, text_action_btn,
+        BAR_GAP, BAR_HEIGHT, BAR_PAD_X, BAR_RADIUS, BTN_SIZE, ICON_SIZE, SEP_W, custom_icon_btn,
+        icon_action_btn, isolate_floating_chrome, more_vertical_glyph, text_action_btn, token_icon,
         toolbar_chrome_tokens, toolbar_separator,
     },
 };
@@ -436,13 +437,12 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
 
     if summary.can_release_from_group {
         row.push(
-            64.0,
-            text_action_btn(
+            BTN_SIZE,
+            icon_action_btn(
                 "el-tb-release-group",
                 ui::snap_id!("chrome.edgeless_element_toolbar.release_from_group"),
-                "Release",
-                64.0,
-                false,
+                "Release from group",
+                icons::RELEASE_FROM_GROUP.name,
                 false,
                 show_tooltips,
                 palette,
@@ -486,19 +486,29 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
         );
     }
     if summary.can_align {
+        const CHEVRON_SIZE: f32 = 16.0;
+        const ALIGN_WIDTH: f32 = ICON_SIZE + CHEVRON_SIZE + 4.0;
+        let color = if open_sub == Some(ElementSubMenu::Align) {
+            palette.brand
+        } else {
+            palette.icon
+        };
         row.submenu(
             ElementSubMenu::Align,
-            58.0,
-            text_action_btn(
+            ALIGN_WIDTH,
+            custom_icon_btn(
                 "el-tb-align",
                 ui::snap_id!("chrome.edgeless_element_toolbar.align"),
-                "Align",
-                58.0,
-                open_sub == Some(ElementSubMenu::Align),
-                true,
+                "Align objects",
+                ALIGN_WIDTH,
                 show_tooltips,
                 palette,
                 EdgelessElementAction::ToggleSubMenu(ElementSubMenu::Align),
+                div()
+                    .flex()
+                    .items_center()
+                    .child(token_icon(&icons::ALIGN_LEFT, ICON_SIZE, color))
+                    .child(token_icon(&icons::ARROW_DOWN_SMALL, CHEVRON_SIZE, color)),
                 cx,
             ),
         );

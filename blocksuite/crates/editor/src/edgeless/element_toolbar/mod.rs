@@ -101,7 +101,7 @@ pub enum ElementSubMenu {
     More,
 }
 
-/// Multi-select alignment, distribution, and auto-arrange operations.
+/// Multi-select alignment, distribution, and automatic layout operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlignOp {
     Left,
@@ -113,6 +113,7 @@ pub enum AlignOp {
     DistributeH,
     DistributeV,
     AutoArrange,
+    AutoResize,
 }
 
 /// Classification of a spatial media/embed block selected on the Edgeless canvas.

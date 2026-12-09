@@ -175,6 +175,19 @@ pub(super) fn toolbar_separator(border_col: Hsla) -> ui::Div {
         .child(div().w(px(0.5)).h(px(h)).bg(border_col))
 }
 
+pub(super) fn token_icon(
+    icon: &'static ui_tokens::icons::IconDef,
+    side: f32,
+    color: Hsla,
+) -> ui::Canvas<()> {
+    let icon = IconPaint::from_def(icon);
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, cx| icon.paint(bounds, color, window, cx),
+    )
+    .size(px(side))
+}
+
 pub(super) fn menu_check(color: Hsla) -> ui::Canvas<()> {
     canvas(
         |_, _, _| (),

@@ -6,6 +6,8 @@ use ui::{
     point, prelude::*, px, size,
 };
 
+use ui_tokens::icons;
+
 use crate::{
     block_flow::FlowRect,
     overlays::{Placement, place_popover},
@@ -15,7 +17,10 @@ use crate::{
 use super::{
     AlignOp, BRUSH_LINE_WIDTHS, EDGELESS_VIEWPORT_ID, EdgelessElementAction,
     EdgelessElementToolbarHost, ElementToolbarSummary, FONT_SIZE_LIST, HIGHLIGHTER_LINE_WIDTHS,
-    widgets::{attach_tooltip, isolate_floating_chrome, toolbar_chrome_tokens},
+    widgets::{
+        BTN_SIZE, ICON_SIZE, attach_tooltip, isolate_floating_chrome, token_icon,
+        toolbar_chrome_tokens,
+    },
 };
 
 fn line_widths(summary: &ElementToolbarSummary) -> &'static [f64] {
@@ -330,11 +335,11 @@ pub(super) fn build_align_grid_popover<V: EdgelessElementToolbarHost>(
     cx: &mut Context<V>,
 ) -> (AnyElement, FlowRect) {
     let (panel_bg, border_col, shadows) = toolbar_chrome_tokens(palette, theme);
-    const CELL: f32 = 30.0;
-    const GAP: f32 = 4.0;
+    const GAP: f32 = 8.0;
     const PAD: f32 = 8.0;
-    const SUB_W: f32 = 4.0 * CELL + 3.0 * GAP + 2.0 * PAD + 2.0;
-    const SUB_H: f32 = 2.0 * CELL + GAP + 9.0 + 28.0 + 2.0 * PAD + 6.0;
+    const SEPARATOR_HEIGHT: f32 = 8.0;
+    const SUB_W: f32 = 4.0 * BTN_SIZE + 3.0 * GAP + 2.0 * PAD + 2.0;
+    const SUB_H: f32 = 3.0 * BTN_SIZE + GAP + SEPARATOR_HEIGHT + 2.0 * PAD + 2.0;
     let vp_rect = FlowRect::new(0.0, 0.0, viewport_width, viewport_height);
     let placed = place_popover(
         trigger_rect,
@@ -348,43 +353,75 @@ pub(super) fn build_align_grid_popover<V: EdgelessElementToolbarHost>(
     let icon_col = palette.icon;
     let disabled_col = palette.text_secondary.opacity(0.4);
 
-    let rows: [[(&str, &str, &str, AlignOp, bool); 4]; 2] = [
-        [
-            ("left", "Align left", "L", AlignOp::Left, true),
-            (
-                "center_h",
-                "Align center horizontally",
-                "C",
-                AlignOp::CenterH,
-                true,
-            ),
-            ("right", "Align right", "R", AlignOp::Right, true),
-            (
-                "dist_h",
-                "Distribute horizontally",
-                "DH",
-                AlignOp::DistributeH,
-                summary.can_distribute,
-            ),
-        ],
-        [
-            ("top", "Align top", "T", AlignOp::Top, true),
-            (
-                "center_v",
-                "Align middle vertically",
-                "M",
-                AlignOp::CenterV,
-                true,
-            ),
-            ("bottom", "Align bottom", "B", AlignOp::Bottom, true),
-            (
-                "dist_v",
-                "Distribute vertically",
-                "DV",
-                AlignOp::DistributeV,
-                summary.can_distribute,
-            ),
-        ],
+    let horizontal = [
+        (
+            "left",
+            "Align left",
+            &icons::ALIGN_LEFT,
+            AlignOp::Left,
+            true,
+        ),
+        (
+            "center_h",
+            "Align horizontally",
+            &icons::ALIGN_HORIZONTAL_CENTER,
+            AlignOp::CenterH,
+            true,
+        ),
+        (
+            "right",
+            "Align right",
+            &icons::ALIGN_RIGHT,
+            AlignOp::Right,
+            true,
+        ),
+        (
+            "dist_h",
+            "Distribute horizontally",
+            &icons::DISTRIBUTE_HORIZONTAL,
+            AlignOp::DistributeH,
+            summary.can_distribute,
+        ),
+    ];
+    let vertical = [
+        ("top", "Align top", &icons::ALIGN_TOP, AlignOp::Top, true),
+        (
+            "center_v",
+            "Align vertically",
+            &icons::ALIGN_VERTICAL_CENTER,
+            AlignOp::CenterV,
+            true,
+        ),
+        (
+            "bottom",
+            "Align bottom",
+            &icons::ALIGN_BOTTOM,
+            AlignOp::Bottom,
+            true,
+        ),
+        (
+            "dist_v",
+            "Distribute vertically",
+            &icons::DISTRIBUTE_VERTICAL,
+            AlignOp::DistributeV,
+            summary.can_distribute,
+        ),
+    ];
+    let automatic = [
+        (
+            "auto_arrange",
+            "Auto arrange",
+            &icons::AUTO_TIDY_UP,
+            AlignOp::AutoArrange,
+            true,
+        ),
+        (
+            "auto_resize",
+            "Resize & Align",
+            &icons::RESIZE_TIDY_UP,
+            AlignOp::AutoResize,
+            true,
+        ),
     ];
 
     let mut sub = isolate_floating_chrome(
@@ -399,35 +436,47 @@ pub(super) fn build_align_grid_popover<V: EdgelessElementToolbarHost>(
             .border(px(0.5))
             .border_color(border_col)
             .flex()
-            .flex_col()
-            .gap(px(GAP)),
+            .flex_col(),
     )
     .snapshot(
         "chrome.edgeless_element_toolbar.sub_menu",
         Some(EDGELESS_VIEWPORT_ID),
     );
 
-    for row_items in rows {
+    for (row_index, row_items) in [horizontal.as_slice(), &vertical, &automatic]
+        .into_iter()
+        .enumerate()
+    {
+        if row_index == 1 {
+            sub = sub.child(div().h(px(GAP)));
+        }
+        if row_index == 2 {
+            sub = sub.child(
+                div()
+                    .w_full()
+                    .h(px(SEPARATOR_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .child(div().w_full().h(px(0.5)).bg(border_col)),
+            );
+        }
         let mut row = div().flex().items_center().gap(px(GAP));
-        for (id, tip, short, op, enabled) in row_items {
+        for &(id, tip, glyph, op, enabled) in row_items {
             let fg = if enabled { icon_col } else { disabled_col };
             let mut cell = div()
                 .id(SharedString::from(format!("el-tb-align-{id}")))
-                .w(px(CELL))
-                .h(px(CELL))
+                .flex_none()
+                .size(px(BTN_SIZE))
                 .rounded(px(4.0))
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(11.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(fg)
                 .snapshot(
                     ui::snap_id!("chrome.edgeless_element_toolbar.sub.{id}"),
                     Some("chrome.edgeless_element_toolbar.sub_menu"),
                 )
                 .snapshot_text(tip)
-                .child(short);
+                .child(token_icon(glyph, ICON_SIZE, fg));
             if enabled {
                 cell = cell
                     .cursor_pointer()
@@ -442,47 +491,6 @@ pub(super) fn build_align_grid_popover<V: EdgelessElementToolbarHost>(
         }
         sub = sub.child(row);
     }
-
-    sub = sub
-        .child(
-            div()
-                .w_full()
-                .h(px(7.0))
-                .flex()
-                .items_center()
-                .child(div().w_full().h(px(0.5)).bg(border_col)),
-        )
-        .child(
-            div()
-                .id("el-tb-align-auto-arrange")
-                .w_full()
-                .h(px(28.0))
-                .px(px(8.0))
-                .rounded(px(4.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(TYPOGRAPHY.font_xs_px))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(palette.text_primary)
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.edgeless_element_action(
-                        EdgelessElementAction::Align(AlignOp::AutoArrange),
-                        window,
-                        cx,
-                    );
-                }))
-                .snapshot(
-                    "chrome.edgeless_element_toolbar.sub.auto_arrange",
-                    Some("chrome.edgeless_element_toolbar.sub_menu"),
-                )
-                .snapshot_text("Auto arrange")
-                .child("Auto arrange"),
-        );
 
     if !shadows.is_empty() {
         sub = sub.shadow(shadows.into());

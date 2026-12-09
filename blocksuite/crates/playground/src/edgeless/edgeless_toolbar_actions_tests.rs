@@ -415,7 +415,7 @@ fn media_open_embed_doc_info_reload_download_toggle_and_canvas_block_duplicate()
 
 #[test]
 fn multi_select_step_reorder_and_bounded_release_from_group() {
-    let (_platform, app, win, hw) = start_edgeless_toolbar_view();
+    let (platform, app, win, hw) = start_edgeless_toolbar_view();
     app.update(|cx| {
         win.update(cx, |v, _, cx| {
             let commit = v
@@ -534,10 +534,16 @@ fn multi_select_step_reorder_and_bounded_release_from_group() {
     app.update(|cx| {
         win.update(cx, |v, _, cx| {
             v.edgeless_set_selection(["grp-only".into()], cx);
-            assert!(v.edgeless_release_from_group(cx));
         })
     })
     .unwrap();
+    click(
+        &app,
+        win,
+        &hw,
+        &platform,
+        "chrome.edgeless_element_toolbar.release_from_group",
+    );
     hw.request_frame();
     app.update(|cx| {
         win.update(cx, |v, _, _| {

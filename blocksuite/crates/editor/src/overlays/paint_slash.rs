@@ -294,15 +294,26 @@ impl Overlays {
                                 }),
                         );
                     if is_submenu {
+                        let glyph = ui_tokens::icons::ARROW_RIGHT_SMALL;
                         row_el = row_el.child(
                             div()
                                 .flex_none()
-                                .w(px(16.0))
-                                .h(px(16.0))
+                                .size(px(16.0))
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(icon("ToggleRightIcon", 14.0, palette.text_secondary)),
+                                .when(fully_visible, |suffix| {
+                                    suffix
+                                        .snapshot(
+                                            ui::snap_id!(
+                                                "overlay.slash_menu.item.{}.chevron",
+                                                entry.id()
+                                            ),
+                                            Some("overlay.slash_menu"),
+                                        )
+                                        .snapshot_text(glyph.name)
+                                })
+                                .child(icon(glyph.name, 14.0, palette.text_secondary)),
                         );
                     }
                     list = list.child(row_el);

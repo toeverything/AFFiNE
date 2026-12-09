@@ -271,22 +271,522 @@ fn shape_toolbar_36px_chrome_more_menu_add_text_and_hover_isolation() {
     let align_snap = app
         .update(|cx| win.update(cx, |_, w, _| w.frame_snapshot().clone()))
         .unwrap();
-    assert!(
-        align_snap
-            .elements
-            .contains_key("chrome.edgeless_element_toolbar.frame")
-    );
-    assert!(
-        align_snap
-            .elements
-            .contains_key("chrome.edgeless_element_toolbar.sub.auto_arrange")
-    );
+    for (id, label) in [
+        ("frame", "Frame"),
+        ("group", "Group"),
+        ("align", "Align objects"),
+    ] {
+        let button = &align_snap.elements[&format!("chrome.edgeless_element_toolbar.{id}")];
+        assert_eq!(button.text.as_deref(), Some(label));
+        assert!(button.interactive);
+    }
+    let button = |id| &align_snap.elements[&format!("chrome.edgeless_element_toolbar.sub.{id}")];
+    for (top, bottom) in [
+        ("left", "top"),
+        ("center_h", "center_v"),
+        ("right", "bottom"),
+        ("dist_h", "dist_v"),
+    ] {
+        assert_eq!(button(top).bounds.x, button(bottom).bounds.x);
+        assert_eq!(button(top).bounds.width, 24.0);
+        assert_eq!(button(bottom).bounds.y - button(top).bounds.y, 32.0);
+    }
+    for (id, label) in [
+        ("auto_arrange", "Auto arrange"),
+        ("auto_resize", "Resize & Align"),
+    ] {
+        assert_eq!(button(id).text.as_deref(), Some(label));
+        assert!(button(id).interactive);
+    }
+    assert_eq!(button("auto_arrange").bounds.x, button("left").bounds.x);
+    assert_eq!(button("auto_resize").bounds.x, button("center_h").bounds.x);
     app.update(|cx| {
         win.update(cx, |v, _, cx| {
             v.apply_edgeless_element_action(EdgelessElementAction::Align(AlignOp::AutoArrange), cx);
         })
     })
     .unwrap();
+}
+
+#[cfg(test)]
+mod toolbar_icon_and_align_tests {
+    use blocksuite_playground_doc::read::PageSnapshot;
+    use y_octo::{Any, SessionValue};
+
+    use super::*;
+
+    #[test]
+    fn other_headings_slash_row_uses_the_right_chevron_in_both_themes() {
+        use crate::{PlaygroundMode, overlays::OverlayEvent};
+
+        let (platform, app, win, hw) = start_edgeless_toolbar_view();
+        for theme in [PlaygroundTheme::Light, PlaygroundTheme::Dark] {
+            app.update(|cx| {
+                win.update(cx, |view, _, cx| {
+                    view.set_mode_immediate(PlaygroundMode::Page, cx);
+                    view.set_theme(theme, cx);
+                })
+            })
+            .unwrap();
+            hw.request_frame();
+            app.update(|cx| {
+                win.update(cx, |view, window, cx| {
+                    view.dispatch_overlay(
+                        OverlayEvent::OpenSlashMenu {
+                            block_id: "note-p1".into(),
+                            utf16_offset: 0,
+                            anchor: None,
+                        },
+                        window,
+                        cx,
+                    );
+                })
+            })
+            .unwrap();
+            platform.advance_clock(Duration::from_millis(200));
+            platform.run_until_parked();
+            hw.request_frame();
+            app.update(|cx| {
+                win.update(cx, |_, window, _| {
+                    let frame = window.frame_snapshot();
+                    let row = &frame.elements["overlay.slash_menu.item.other_headings"];
+                    let chevron = &frame.elements["overlay.slash_menu.item.other_headings.chevron"];
+                    assert_eq!(chevron.text.as_deref(), Some("ArrowRightSmallIcon"));
+                    assert_eq!(chevron.bounds.width, 16.0);
+                    assert!(chevron.bounds.x > row.bounds.x + row.bounds.width / 2.0);
+                    assert!(
+                        chevron.bounds.x + chevron.bounds.width <= row.bounds.x + row.bounds.width
+                    );
+                })
+            })
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn narrow_selection_toolbar_keeps_group_controls_on_one_row_and_opens_alignment() {
+        use super::super::{
+            edgeless_canvas_media_tests::{click, frame},
+            edgeless_toolbar_tests::start_edgeless_toolbar_view_sized,
+        };
+
+        let (platform, app, win, hw) = start_edgeless_toolbar_view_sized(320, 700);
+        app.update(|cx| {
+            win.update(cx, |view, _, cx| {
+                view.set_edgeless_camera(-10.0, -60.0, 0.35, cx);
+                view.edgeless_set_selection(["shape-a", "shape-b"].map(str::to_owned), cx);
+            })
+        })
+        .unwrap();
+        let snapshot = frame(&app, win, &hw);
+        let first_button = &snapshot.elements["chrome.edgeless_element_toolbar.frame"];
+        for id in ["group", "align", "more"] {
+            let button = &snapshot.elements[&format!("chrome.edgeless_element_toolbar.{id}")];
+            assert_eq!(button.bounds.y, first_button.bounds.y);
+            assert!(button.bounds.x + button.bounds.width <= 320.0);
+        }
+        click(
+            &app,
+            win,
+            &hw,
+            &platform,
+            "chrome.edgeless_element_toolbar.align",
+        );
+        let snapshot = frame(&app, win, &hw);
+        let panel = &snapshot.elements["chrome.edgeless_element_toolbar.sub_menu"];
+        assert!(panel.bounds.x >= 0.0 && panel.bounds.x + panel.bounds.width <= 320.0);
+        click(
+            &app,
+            win,
+            &hw,
+            &platform,
+            "chrome.edgeless_element_toolbar.sub.auto_resize",
+        );
+        app.update(|cx| {
+            win.update(cx, |view, _, _| {
+                let snap = view.page_snapshot().unwrap();
+                for id in ["shape-a", "shape-b"] {
+                    let SurfaceElementKind::Shape(shape) =
+                        &find_surface_element(snap, id).unwrap().1.kind
+                    else {
+                        panic!("expected a shape");
+                    };
+                    assert!((shape.xywh[3] - 200.0).abs() < 0.001);
+                }
+            })
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn auto_resize_moves_free_connectors_and_scales_brush_points_in_one_undo_step() {
+        use blocksuite_playground_doc::schema::ConnectorEndpointSpec;
+
+        let (_, app, win, hw) = start_edgeless_toolbar_view();
+        let ids = ["shape-a", "free", "bound", "brush", "highlighter"];
+        app.update(|cx| {
+            win.update(cx, |view, _, cx| {
+                let commit = view
+                    .page_mut()
+                    .unwrap()
+                    .structural_edit(100, |page| {
+                        for (id, index, target) in [
+                            ("free", "b1", ConnectorEndpointSpec::point(310.0, 510.0)),
+                            (
+                                "bound",
+                                "b2",
+                                ConnectorEndpointSpec::element("shape-a", Some([0.5, 0.5])),
+                            ),
+                        ] {
+                            page.add_surface_element(
+                                "surf",
+                                id,
+                                index,
+                                SurfaceElementSpec::Connector {
+                                    mode: 0,
+                                    seed: 5,
+                                    source: ConnectorEndpointSpec::point(260.0, 460.0),
+                                    target,
+                                    text: None,
+                                    label_xywh: None,
+                                },
+                                100,
+                            )?;
+                            page.set_surface_element_field(
+                                "surf",
+                                id,
+                                "xywh",
+                                SessionValue::Any(Any::String("[260,460,50,50]".into())),
+                                100,
+                            )?;
+                        }
+                        let points = vec![vec![0.0, 0.0, 0.25], vec![30.0, 60.0, 0.7]];
+                        page.add_surface_element(
+                            "surf",
+                            "brush",
+                            "b3",
+                            SurfaceElementSpec::Brush {
+                                seed: 6,
+                                points: points.clone(),
+                                xywh: "[180,320,30,60]".into(),
+                            },
+                            100,
+                        )?;
+                        page.add_surface_element(
+                            "surf",
+                            "highlighter",
+                            "b4",
+                            SurfaceElementSpec::Highlighter {
+                                seed: 7,
+                                points,
+                                xywh: "[380,340,30,60]".into(),
+                            },
+                            100,
+                        )?;
+                        Ok(())
+                    })
+                    .unwrap()
+                    .unwrap();
+                view.did_edgeless_doc_commit(commit, cx);
+                view.edgeless_set_selection(ids.map(str::to_owned), cx);
+            })
+        })
+        .unwrap();
+        hw.request_frame();
+        let props = |view: &crate::PlaygroundView| {
+            let snap = view.page_snapshot().unwrap();
+            ids.map(|id| find_surface_element(snap, id).unwrap().1.clone())
+        };
+        app.update(|cx| {
+            win.update(cx, |view, window, cx| {
+                let before = props(view);
+                let original = view.edgeless.authoring.painted_items.clone();
+                assert!(view.edgeless_align_selection(AlignOp::AutoResize, cx));
+                let after = props(view);
+                assert_eq!(after[2], before[2]);
+                let (SurfaceElementKind::Connector(free), SurfaceElementKind::Connector(moved)) =
+                    (&before[1].kind, &after[1].kind)
+                else {
+                    panic!("expected free connector");
+                };
+                let [x, y] = free.source.position.unwrap();
+                let [nx, ny] = moved.source.position.unwrap();
+                let (dx, dy) = (nx - x, ny - y);
+                assert!(dx.hypot(dy) > 10.0);
+                let [tx, ty] = free.target.position.unwrap();
+                assert_eq!(moved.target.position, Some([tx + dx, ty + dy]));
+                let old_xywh: [f64; 4] =
+                    serde_json::from_str(before[1].props["xywh"].as_str().unwrap()).unwrap();
+                let new_xywh: [f64; 4] =
+                    serde_json::from_str(after[1].props["xywh"].as_str().unwrap()).unwrap();
+                assert!((new_xywh[0] - old_xywh[0] - dx).abs() < 0.0051);
+                assert!((new_xywh[1] - old_xywh[1] - dy).abs() < 0.0051);
+                assert_eq!(new_xywh[2..], old_xywh[2..]);
+
+                for index in [3, 4] {
+                    let stroke =
+                        |element: &blocksuite_playground_doc::read::SurfaceElement| match &element
+                            .kind
+                        {
+                            SurfaceElementKind::Brush(stroke)
+                            | SurfaceElementKind::Highlighter(stroke) => stroke.clone(),
+                            _ => panic!("expected a stroke"),
+                        };
+                    let old = stroke(&before[index]);
+                    let new = stroke(&after[index]);
+                    let factor = 200.0 / old.xywh[3];
+                    assert!((new.xywh[2] - old.xywh[2] * factor).abs() < 0.0051);
+                    assert!((new.xywh[3] - 200.0).abs() < 0.0051);
+                    for (old, new) in old.points.iter().zip(&new.points) {
+                        assert!((new[0] - old[0] * factor).abs() < 0.001);
+                        assert!((new[1] - old[1] * factor).abs() < 0.001);
+                        assert_eq!(new[2], old[2]);
+                    }
+                }
+                for (id, factor) in [
+                    ("free", 1.0),
+                    ("brush", 200.0 / 60.0),
+                    ("highlighter", 200.0 / 60.0),
+                ] {
+                    let old = original.iter().find(|item| item.id == id).unwrap();
+                    let new = view
+                        .edgeless
+                        .authoring
+                        .painted_items
+                        .iter()
+                        .find(|item| item.id == id)
+                        .unwrap();
+                    assert!(!old.polyline.is_empty());
+                    for (&(x, y), &(nx, ny)) in old.polyline.iter().zip(&new.polyline) {
+                        assert!((nx - new.rect.x - (x - old.rect.x) * factor).abs() < 0.001);
+                        assert!((ny - new.rect.y - (y - old.rect.y) * factor).abs() < 0.001);
+                    }
+                }
+                view.history(false, window, cx).unwrap();
+                assert_eq!(props(view), before);
+            })
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn auto_resize_scales_a_bookmark_card_and_undo_restores_its_properties() {
+        let (_, app, win, hw) = start_edgeless_toolbar_view();
+        let id = "bookmark";
+        app.update(|cx| {
+            win.update(cx, |view, _, cx| {
+                let commit = view
+                    .page_mut()
+                    .unwrap()
+                    .structural_edit(100, |page| {
+                        page.add_block(
+                            id,
+                            BlockSpec::Bookmark {
+                                url: "https://example.com".into(),
+                                title: Some("Project brief".into()),
+                                description: None,
+                            },
+                            Some("surf"),
+                            None,
+                            100,
+                        )?;
+                        page.set_block_xywh(id, [340.0, 420.0, 320.0, 108.0], 100)?;
+                        page.set_block_prop(
+                            id,
+                            "prop:scale",
+                            SessionValue::Any(Any::from(1.25)),
+                            100,
+                        )?;
+                        Ok(())
+                    })
+                    .unwrap()
+                    .unwrap();
+                view.did_edgeless_doc_commit(commit, cx);
+                view.edgeless_set_selection([id, "shape-a"].map(str::to_owned), cx);
+            })
+        })
+        .unwrap();
+        hw.request_frame();
+        let values = |view: &crate::PlaygroundView| {
+            let node = view.page_snapshot().unwrap().block(id).unwrap();
+            (
+                node.props["prop:scale"].as_f64().unwrap(),
+                node.props["prop:xywh"].clone(),
+            )
+        };
+        let height = |view: &crate::PlaygroundView| {
+            view.edgeless
+                .authoring
+                .painted_items
+                .iter()
+                .find(|item| item.id == id)
+                .unwrap()
+                .rect
+                .h
+        };
+        let before = app
+            .update(|cx| {
+                win.update(cx, |view, _, cx| {
+                    let before = values(view);
+                    let expected = before.0 * 200.0 / f64::from(height(view));
+                    assert!(view.edgeless_align_selection(AlignOp::AutoResize, cx));
+                    assert!((values(view).0 - expected).abs() < 0.001);
+                    assert_ne!(values(view).1, before.1);
+                    before
+                })
+            })
+            .unwrap();
+        hw.request_frame();
+        app.update(|cx| {
+            win.update(cx, |view, window, cx| {
+                assert!((height(view) - 200.0).abs() < 1.0);
+                view.history(false, window, cx).unwrap();
+                assert_eq!(values(view), before);
+            })
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn auto_resize_scales_selection_and_undo_restores_the_original_geometry() {
+        let (_platform, app, win, hw) = start_edgeless_toolbar_view();
+        const NOTE: &str = "note-main";
+        const TEXT: &str = "resize-text";
+        const SYNCED: &str = "resize-synced";
+        const SHAPE: &str = "shape-a";
+        let ids = [NOTE, TEXT, SYNCED, SHAPE];
+        app.update(|cx| {
+            win.update(cx, |view, _, cx| {
+                let commit = view
+                    .page_mut()
+                    .unwrap()
+                    .structural_edit(100, |page| {
+                        page.set_note_edgeless_prop(
+                            NOTE,
+                            &["scale"],
+                            SessionValue::Any(Any::from(0.8)),
+                            100,
+                        )?;
+                        page.add_block(
+                            TEXT,
+                            BlockSpec::EdgelessText {
+                                xywh: Some("[80,420,240,120]".into()),
+                            },
+                            Some("surf"),
+                            None,
+                            100,
+                        )?;
+                        page.add_block(
+                            SYNCED,
+                            BlockSpec::EmbedSyncedDoc {
+                                page_id: "linked".into(),
+                                caption: String::new(),
+                            },
+                            Some("surf"),
+                            None,
+                            100,
+                        )?;
+                        page.set_block_xywh(SYNCED, [420.0, 435.0, 160.0, 80.0], 100)?;
+                        for (id, scale) in [(TEXT, 1.2), (SYNCED, 1.5)] {
+                            page.set_block_prop(
+                                id,
+                                "prop:scale",
+                                SessionValue::Any(Any::from(scale)),
+                                100,
+                            )?;
+                        }
+                        Ok(())
+                    })
+                    .unwrap()
+                    .unwrap();
+                view.did_edgeless_doc_commit(commit, cx);
+                view.edgeless_set_selection(ids.map(str::to_owned), cx);
+            })
+        })
+        .unwrap();
+        hw.request_frame();
+
+        let values = |snap: &PageSnapshot| {
+            let bounds = ids.map(|id| {
+                if id == SHAPE {
+                    let SurfaceElementKind::Shape(shape) =
+                        &find_surface_element(snap, id).unwrap().1.kind
+                    else {
+                        panic!("expected a shape");
+                    };
+                    shape.xywh
+                } else {
+                    serde_json::from_str(
+                        snap.block(id).unwrap().props["prop:xywh"].as_str().unwrap(),
+                    )
+                    .unwrap()
+                }
+            });
+            let scales = [
+                snap.block(NOTE).unwrap().props["prop:edgeless"]["scale"]
+                    .as_f64()
+                    .unwrap(),
+                snap.block(TEXT).unwrap().props["prop:scale"]
+                    .as_f64()
+                    .unwrap(),
+                snap.block(SYNCED).unwrap().props["prop:scale"]
+                    .as_f64()
+                    .unwrap(),
+            ];
+            (bounds, scales)
+        };
+        app.update(|cx| {
+            win.update(cx, |view, window, cx| {
+                let before = values(view.page_snapshot().unwrap());
+                let painted_rects = |view: &crate::PlaygroundView| {
+                    ids.map(|id| {
+                        view.edgeless
+                            .authoring
+                            .painted_items
+                            .iter()
+                            .find(|item| item.id == id)
+                            .unwrap()
+                            .rect
+                    })
+                };
+                let old_rects = painted_rects(view);
+                let commits = view.local_commits();
+                view.set_edgeless_readonly(true, window, cx);
+                assert!(!view.edgeless_align_selection(AlignOp::AutoResize, cx));
+                assert_eq!(view.local_commits(), commits);
+                assert_eq!(values(view.page_snapshot().unwrap()), before);
+
+                view.set_edgeless_readonly(false, window, cx);
+                view.edgeless_set_selection(ids.map(str::to_owned), cx);
+                assert!(view.edgeless_align_selection(AlignOp::AutoResize, cx));
+                assert_eq!(view.local_commits(), commits + 1);
+                let (bounds, scales) = values(view.page_snapshot().unwrap());
+                let rects = painted_rects(view);
+                for (index, [x, y, width, height]) in bounds.into_iter().enumerate() {
+                    let old = before.0[index];
+                    let ratio = 200.0 / f64::from(old_rects[index].h);
+                    // The wire format rounds coordinates to hundredths of a pixel.
+                    assert!((height - old[3] * ratio).abs() < 0.0051, "{}", ids[index]);
+                    assert!((width - old[2] * ratio).abs() < 0.0051, "{}", ids[index]);
+                    assert!((y - bounds[0][1]).abs() < 0.001);
+                    assert!((f64::from(rects[index].x) - x).abs() < 0.0051);
+                    assert!((rects[index].h - 200.0).abs() < 0.001);
+                }
+                let mut packed = rects;
+                packed.sort_by(|a, b| a.x.total_cmp(&b.x));
+                for next in packed.windows(2) {
+                    assert!((next[1].x - next[0].right() - 20.0).abs() < 0.001);
+                }
+                for (index, scale) in scales.into_iter().enumerate() {
+                    let expected = before.1[index] * 200.0 / f64::from(old_rects[index].h);
+                    assert!((scale - expected).abs() < 0.001, "{}", ids[index]);
+                }
+                view.history(false, window, cx).unwrap();
+                assert_eq!(values(view.page_snapshot().unwrap()), before);
+            })
+        })
+        .unwrap();
+    }
 }
 
 #[test]
