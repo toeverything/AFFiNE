@@ -54,6 +54,11 @@ use ui::{
     audit_frame_snapshot, point, prelude::*, px, size,
 };
 
+ui_harness::install_counting_allocator!();
+
+/// The environment variable that turns on a trace session (see `ui_harness::trace`).
+const TRACE_ENV: &str = "AFFINE_TRACE";
+
 pub(crate) struct HeadlessSession {
     pub(crate) platform: Rc<HeadlessPlatform>,
     pub(crate) app: ApplicationHandle,
@@ -471,6 +476,13 @@ pub(crate) fn run_audit(snapshot_path: PathBuf) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    let trace = ui_harness::trace::TraceSession::from_env(TRACE_ENV, "bs-harness")?;
+    run_command()?;
+    trace.map(|session| session.finish()).transpose()?;
+    Ok(())
+}
+
+fn run_command() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let Some(cmd) = args.next() else {
         bail!(

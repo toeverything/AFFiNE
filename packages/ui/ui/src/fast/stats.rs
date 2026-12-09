@@ -99,6 +99,8 @@ pub(crate) struct FramePhaseTimes {
     build: Duration,
     prepaint: Duration,
     paint: Duration,
+    /// The build, prepaint, and paint times of the last frame, for the frame probe.
+    pub(crate) last: [Duration; 3],
     /// When the phase being timed began.
     phase_started_at: Option<crate::scheduler::Instant>,
 }
@@ -112,27 +114,29 @@ impl FramePhaseTimes {
     /// Ends the build phase, which [`LayoutStats::build_time`] reports, and
     /// starts timing the prepaint phase.
     pub(crate) fn end_build(&mut self) {
-        let lap = self.lap();
+        let lap = self.lap(0);
         self.build += lap;
     }
 
     /// Ends the prepaint phase, which [`LayoutStats::prepaint_time`]
     /// reports, and starts timing the paint phase.
     pub(crate) fn end_prepaint(&mut self) {
-        let lap = self.lap();
+        let lap = self.lap(1);
         self.prepaint += lap;
     }
 
     /// Ends the paint phase, which [`LayoutStats::paint_time`] reports.
     pub(crate) fn end_paint(&mut self) {
-        let lap = self.lap();
+        let lap = self.lap(2);
         self.paint += lap;
     }
 
-    /// The time since the phase being timed began, starting the next one.
-    fn lap(&mut self) -> Duration {
+    /// The time since the phase being timed began, starting the next one. It
+    /// is also the last time of `phase` (an index of [`Self::last`]).
+    fn lap(&mut self, phase: usize) -> Duration {
         let now = crate::platform::clock::now();
         let started_at = self.phase_started_at.replace(now).unwrap_or(now);
+        self.last[phase] = now - started_at;
         now - started_at
     }
 
@@ -188,7 +192,6 @@ impl MeasureTally {
 
 impl TaffyLayoutEngine {
     /// Counters for the work performed since the last call to [`Self::reset_stats`].
-    #[cfg(any(test, feature = "harness"))]
     pub(crate) fn stats(&self) -> LayoutStats {
         self.retention.stats
     }
@@ -236,7 +239,6 @@ impl Window {
     /// than only moving it around: `nodes_reused` against `nodes_created` shows
     /// how much of the tree survived the frame, and `style_writes` shows how
     /// much of it was dirtied again anyway.
-    #[cfg(any(test, feature = "harness"))]
     pub fn layout_stats(&self) -> LayoutStats {
         let phases = &self.fast_layout.phase_times;
         let (lines_shaped, shape_time) = self.text_system().shaping_stats();

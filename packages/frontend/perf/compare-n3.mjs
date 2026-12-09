@@ -32,11 +32,13 @@ const BENCHMARK_TIMING_KEYS = new Set([
   'layout_single_keystroke_ms',
   'edgeless_1k_pan_zoom_frame_ms',
   'headless_frame_render_ms',
+  'telemetry_emit_ns',
 ]);
 
 const BENCHMARK_COUNTER_KEYS = new Set([
   'layout_single_keystroke_blocks_relayout',
   'edgeless_1k_pan_zoom_blocks_relayout',
+  'telemetry_emit_allocs',
 ]);
 
 const ALL_BENCHMARK_KEYS = [
@@ -48,7 +50,32 @@ const ALL_BENCHMARK_KEYS = [
   'edgeless_1k_pan_zoom_frame_ms',
   'edgeless_1k_pan_zoom_blocks_relayout',
   'headless_frame_render_ms',
+  'telemetry_emit_ns',
+  'telemetry_emit_allocs',
 ];
+
+/**
+ * Absolute hard ceilings on deterministic counters. They apply with or without a baseline, so a
+ * new counter cannot land above its budget through `bootstrap`. Timings get no absolute ceiling:
+ * CI measures them on debug builds on shared runners.
+ */
+export const ABSOLUTE_CEILINGS = new Map([
+  ['benchmarks.telemetry_emit_allocs', 0],
+]);
+
+const CEILING_EPS = 1e-9;
+
+function exceedsAbsoluteCeiling(key, value) {
+  const ceiling = ABSOLUTE_CEILINGS.get(key);
+  return ceiling !== undefined && value > ceiling + CEILING_EPS;
+}
+
+/** The unit of a benchmark key: timings end with `_ms` or `_ns`, the rest are counts. */
+function benchmarkUnit(field) {
+  if (field.endsWith('_ms')) return 'ms';
+  if (field.endsWith('_ns')) return 'ns';
+  return 'count';
+}
 
 const ARTIFACT_SIZE_KEYS = [
   'web_wasm_raw',
@@ -475,6 +502,7 @@ function evaluateSingleMetric({
   const match = accepted.find(a => a.metric === key) ?? null;
 
   if (!cur && !base) return null;
+  const overCeiling = Boolean(cur) && exceedsAbsoluteCeiling(key, cur.value);
 
   if (!cur) {
     const isAcceptedDrop = match?.action === 'drop';
@@ -526,7 +554,7 @@ function evaluateSingleMetric({
       delta: null,
       delta_pct: null,
       delta_pct_infinite: false,
-      regressed: unacknowledgedUnderStrictN3,
+      regressed: unacknowledgedUnderStrictN3 || overCeiling,
       advisory: false,
       accepted: isAcceptedBootstrap
         ? {
@@ -537,7 +565,11 @@ function evaluateSingleMetric({
           }
         : null,
       stale_acceptance: null,
-      status: isAcceptedBootstrap ? 'ACCEPTED_BOOTSTRAP' : 'BOOTSTRAP',
+      status: overCeiling
+        ? 'REGRESSED'
+        : isAcceptedBootstrap
+          ? 'ACCEPTED_BOOTSTRAP'
+          : 'BOOTSTRAP',
     };
   }
 
@@ -604,6 +636,12 @@ function evaluateSingleMetric({
   ) {
     status = 'IMPROVED';
   }
+  if (overCeiling) {
+    regressed = true;
+    advisory = false;
+    acceptanceInfo = null;
+    status = 'REGRESSED';
+  }
 
   return {
     key,
@@ -653,13 +691,13 @@ export function comparePerfMetrics({
   const metrics = [];
 
   for (const field of ALL_BENCHMARK_KEYS) {
-    const isTimingMs = field.endsWith('_ms');
+    const unit = benchmarkUnit(field);
     const row = evaluateSingleMetric({
       key: `benchmarks.${field}`,
       category: 'benchmarks',
       field,
-      unit: isTimingMs ? 'ms' : 'count',
-      isDeterministicHardGate: !isTimingMs,
+      unit,
+      isDeterministicHardGate: unit === 'count',
       current,
       baseline,
       n1,
@@ -792,6 +830,9 @@ function formatValue(value, unit) {
   if (unit === 'ms') {
     return `${Number(value).toFixed(2)} ms`;
   }
+  if (unit === 'ns') {
+    return `${Number(value).toFixed(2)} ns`;
+  }
   return String(value);
 }
 
@@ -834,7 +875,7 @@ export function renderMarkdownSummary(verdict) {
     `- **Baseline (${label})**: \`${shortSha(verdict.baseline_commit)}\``
   );
   lines.push(
-    `- **Hard gate**: deterministic byte sizes & work counters \`> ${verdict.threshold_pct}%\` | **Advisory**: \`benchmarks.*_ms\` \`> ${verdict.threshold_pct}%\`, \`ci_wall_ms\` \`> ${verdict.threshold_pct}%\` AND \`> ${verdict.ci_wall_min_delta_ms} ms\``
+    `- **Hard gate**: deterministic byte sizes & work counters \`> ${verdict.threshold_pct}%\`, absolute ceilings ${Array.from(ABSOLUTE_CEILINGS, ([key, ceiling]) => `\`${key} <= ${ceiling}\``).join(', ')} | **Advisory**: \`benchmarks.*_ms\` and \`benchmarks.*_ns\` \`> ${verdict.threshold_pct}%\`, \`ci_wall_ms\` \`> ${verdict.threshold_pct}%\` AND \`> ${verdict.ci_wall_min_delta_ms} ms\``
   );
   lines.push('');
 
@@ -854,6 +895,12 @@ export function renderMarkdownSummary(verdict) {
       if (item.current === null) {
         lines.push(
           `- \`${item.key}\`: ${item.baseline} -> missing (DROPPED vs ${label})`
+        );
+        continue;
+      }
+      if (exceedsAbsoluteCeiling(item.key, item.current)) {
+        lines.push(
+          `- \`${item.key}\`: ${item.current} is above the absolute ceiling ${ABSOLUTE_CEILINGS.get(item.key)}`
         );
         continue;
       }

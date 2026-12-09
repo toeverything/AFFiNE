@@ -9,14 +9,26 @@
 //! notes and an optional pixel difference panel, and stacks pairs into one
 //! image with no GPU texture size limit.
 //!
+//! [`trace`] profiles a harness run: spans, frames, and facts go to a Perfetto
+//! JSON file and to Parquet tables ([`parquet_v1`]). [`alloc`] counts heap
+//! allocations once a binary expands [`install_counting_allocator!`].
+//!
 //! The crate compiles to nothing on `wasm32`.
 
 #![forbid(unsafe_code)]
 
 #[cfg(not(target_family = "wasm"))]
+pub mod alloc;
+#[cfg(not(target_family = "wasm"))]
 pub mod compare;
 #[cfg(not(target_family = "wasm"))]
+pub mod parquet_v1;
+#[cfg(not(target_family = "wasm"))]
+mod perfetto;
+#[cfg(not(target_family = "wasm"))]
 pub mod script;
+#[cfg(not(target_family = "wasm"))]
+pub mod trace;
 
 #[cfg(not(target_family = "wasm"))]
 pub use compare::run_compare_cli;

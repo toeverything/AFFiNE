@@ -115,6 +115,18 @@ pub(crate) struct WindowInvalidatorInner {
     pub dirty_views: FxHashSet<EntityId>,
     pub update_count: usize,
     pub platform_waker: Option<Rc<dyn Fn()>>,
+    /// When the frame became dirty, while a frame probe listens.
+    first_dirty_at: Option<crate::platform::clock::Instant>,
+}
+
+impl WindowInvalidatorInner {
+    /// Marks the window dirty and, while a frame probe listens, notes when it became dirty.
+    fn mark_dirty_now(&mut self) {
+        if !self.dirty && telemetry::frame_probe_enabled() {
+            self.first_dirty_at = Some(crate::platform::clock::now());
+        }
+        self.dirty = true;
+    }
 }
 
 /// Per-frame invalidation bookkeeping, drained at draw time and emitted to the
@@ -137,6 +149,7 @@ impl WindowInvalidator {
                 dirty_views: FxHashSet::default(),
                 update_count: 0,
                 platform_waker: None,
+                first_dirty_at: None,
             })),
         }
     }
@@ -147,7 +160,7 @@ impl WindowInvalidator {
         inner.dirty_views.insert(entity);
         if inner.draw_phase == DrawPhase::None {
             let became_dirty = !inner.dirty;
-            inner.dirty = true;
+            inner.mark_dirty_now();
             let waker = became_dirty.then(|| inner.platform_waker.clone()).flatten();
             drop(inner);
             cx.push_effect(Effect::Notify { emitter: entity });
@@ -167,10 +180,11 @@ impl WindowInvalidator {
     pub fn set_dirty(&self, dirty: bool) {
         let mut inner = self.inner.borrow_mut();
         let became_dirty = dirty && !inner.dirty;
-        inner.dirty = dirty;
         if dirty {
+            inner.mark_dirty_now();
             inner.update_count += 1;
         }
+        inner.dirty = dirty;
         let waker = became_dirty.then(|| inner.platform_waker.clone()).flatten();
         drop(inner);
         if let Some(waker) = waker {
@@ -1181,6 +1195,8 @@ pub struct Window {
     pub(crate) viewport_size: Size<Pixels>,
     pub(crate) layout_engine: Option<TaffyLayoutEngine>,
     pub(crate) fast_layout: crate::fast::layout_key::WindowLayout,
+    /// The frame records of this window, while a frame probe listens.
+    frame_probe: Option<Box<telemetry::FrameProbe>>,
     pub(crate) root: Option<AnyView>,
     pub(crate) element_id_stack: ElementIdStack,
     pub(crate) global_ids: crate::fast::global_id::GlobalIdCache,
@@ -2155,6 +2171,7 @@ impl Window {
             viewport_size: content_size,
             layout_engine: Some(TaffyLayoutEngine::new()),
             fast_layout: crate::fast::layout_key::WindowLayout::default(),
+            frame_probe: None,
             root: None,
             element_id_stack: ElementIdStack::default(),
             global_ids: crate::fast::global_id::GlobalIdCache::default(),
@@ -3324,6 +3341,8 @@ impl Window {
         self.invalidate_entities();
         cx.entities.clear_accessed();
         debug_assert!(self.rendered_entity_stack.is_empty());
+        // When the frame became dirty, if a frame probe noted it.
+        let dirty_at = self.invalidator.inner.borrow_mut().first_dirty_at.take();
         self.invalidator.set_dirty(false);
         self.requested_autoscroll = None;
         let viewport = self.viewport_size;
@@ -3452,6 +3471,15 @@ impl Window {
         }
         self.last_touch_gestures.clear();
         self.needs_present.set(true);
+        if !cx.mode.skip_drawing() && telemetry::frame_probe_enabled() {
+            let s = self.layout_stats();
+            let work = [s.nodes_created, s.nodes_reused, s.lines_shaped];
+            self.frame_probe.get_or_insert_default().record_draw(
+                dirty_at.map(|at| crate::platform::clock::now() - at),
+                self.fast_layout.phase_times.last,
+                [work[0], work[1], work[2], s.layers_demoted],
+            );
+        }
 
         // Exit the scope to obtain the arena-clear token this draw owes; the
         // scope's teardown itself happens in `ElementArenaScope::drop`.
@@ -3479,8 +3507,20 @@ impl Window {
         self.invalidator.replace_views(views);
     }
     fn present(&mut self) {
+        let started_at = telemetry::frame_probe_enabled().then(crate::platform::clock::now);
         self.platform_window.draw(&self.rendered_frame.scene);
         self.needs_present.set(false);
+        if let (Some(at), Some(probe)) = (started_at, self.frame_probe.as_deref_mut()) {
+            probe.record_present(crate::platform::clock::now() - at);
+        }
+    }
+
+    /// Moves the frame records that no present followed (headless draws), oldest first, to
+    /// the end of `out`. Presented frames go to the installed telemetry pipeline.
+    pub fn drain_frame_records(&mut self, out: &mut Vec<telemetry::FrameRecord>) {
+        self.frame_probe
+            .iter_mut()
+            .for_each(|probe| probe.drain_into(out));
     }
 
     /// Presents the most recently drawn frame if it hasn't been presented yet.

@@ -139,11 +139,60 @@ pub(super) fn run_fps_check() -> Result<()> {
     Ok(())
 }
 
+/// Runs the mode switch at the four rates without telemetry and again under a trace session
+/// that keeps every frame (Perfetto output, `PruneTier::TierC`). The terminal `FrameSnapshot`s
+/// of both runs match byte for byte, the session collects frames and spans, and collection is
+/// back on `NullSink` after the session.
 pub(super) fn fps_check_mode_switch() -> Result<()> {
+    use ui_harness::trace::{self, TraceConfig, TraceSession};
+    let untraced = mode_switch_terminals()?;
+    let dir = std::env::temp_dir().join(format!("bs-harness-fps-trace-{}", std::process::id()));
+    let config = TraceConfig {
+        perfetto: Some(dir.join("trace.json")),
+        ..TraceConfig::default()
+    };
+    // A session from the environment keeps running; otherwise this check owns one.
+    let own = match trace::is_active() {
+        true => None,
+        false => Some(TraceSession::start(config, "bs-harness fps-check")?),
+    };
+    let traced = mode_switch_terminals();
+    let summary = trace::summary().context("the trace session stopped")?;
+    let finished = own.map(TraceSession::finish).transpose();
+    let _ = std::fs::remove_dir_all(&dir);
+    let (traced, finished) = (traced?, finished?);
+    for ((fps, untraced), traced) in FPS_RATES.iter().zip(&untraced).zip(&traced) {
+        anyhow::ensure!(
+            untraced == traced,
+            "fps-check terminal FrameSnapshot changed under tracing at {fps} fps"
+        );
+    }
+    anyhow::ensure!(
+        summary.frames > 0 && summary.spans > 0,
+        "the trace session collected no frames or spans: {summary:?}"
+    );
+    if finished.is_some() {
+        anyhow::ensure!(
+            !trace::is_active() && !ui::telemetry::frame_probe_enabled(),
+            "collection did not go back to NullSink after the trace session"
+        );
+    }
+    println!(
+        "fps-check tracing: {} frames and {} spans collected, terminal FrameSnapshots byte-identical at 60/120/24/7 fps",
+        summary.frames, summary.spans
+    );
+    Ok(())
+}
+
+/// Steps the mode switch at each of [`FPS_RATES`] and returns the terminal `FrameSnapshot` JSON
+/// of each rate, after it checks that they are equal.
+fn mode_switch_terminals() -> Result<Vec<String>> {
     let rates = FPS_RATES;
     let mut reference_terminal_json: Option<String> = None;
+    let mut terminals = Vec::with_capacity(rates.len());
 
     for fps in rates {
+        let _span = ui_harness::trace::span(&format!("mode switch at {fps} fps"));
         let dt_nanos = (1_000_000_000_u64 + u64::from(fps) / 2) / u64::from(fps);
         let dt = Duration::from_nanos(dt_nanos);
 
@@ -238,13 +287,14 @@ pub(super) fn fps_check_mode_switch() -> Result<()> {
                 bail!("fps-check terminal FrameSnapshot mismatch at {fps} fps");
             }
         } else {
-            reference_terminal_json = Some(terminal_json);
+            reference_terminal_json = Some(terminal_json.clone());
         }
+        terminals.push(terminal_json);
 
         println!(
             "fps-check {fps:>3} fps ({steps:>2} steps, {intermediate_count:>2} in-flight frames): indicator x {page_x} -> {prev_x}"
         );
     }
 
-    Ok(())
+    Ok(terminals)
 }

@@ -12,6 +12,7 @@ This directory belongs to the client Cargo workspace rooted at `packages/fronten
 - Never start a thread on `wasm32`. On `wasm32` the host calls `drain_batch` from an idle callback or a worker.
 - Without a pipeline, an emit is one relaxed atomic load. With a pipeline, the emit path takes no lock and does not allocate in the steady state (`tests/alloc.rs`).
 - Keep the resident memory at or below `RESIDENT_BUDGET_BYTES` (1.25 MiB). A full queue drops slabs and records a `GapNotice`. It never blocks the caller.
+- `FrameProbe` makes the frame records of one window. A draw records the phase times and the change of the work totals. A present adds its time and emits the frame. A frame without a present stays in the ring for `drain_into`.
 - An audit fact (`FactClass::Audit`) always has `Delivery::Durable`. It skips the ring and goes synchronously to the `DurableSink`.
 - Collection keeps all data. Only the output stage (`ProcessorChain`: the Tier-A pruner, custom processors, and `LegalRedactSlot`) folds or changes data before a sink.
 - Only add to the `ATEL` wire format: new frame kinds and new field tags. Never change the meaning of an existing one. Decoders skip unknown frame kinds and undeclared tags, and reject wire types `5` to `7`.

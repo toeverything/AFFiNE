@@ -4,12 +4,7 @@
 //! deterministic work counters (built list rows, derived rebuilds, bridge bytes read) for each
 //! case. With `--png`, it renders 1,000-document lists at several scroll offsets instead.
 
-use std::{
-    alloc::{GlobalAlloc, Layout, System},
-    cell::Cell,
-    path::PathBuf,
-    sync::atomic::{AtomicBool, Ordering},
-};
+use std::path::PathBuf;
 
 use affine_client::{DirectKind, HostKind, NavTarget, Origin, WorkspaceSession};
 use affine_mobile::{
@@ -23,59 +18,15 @@ use ui_tokens::ThemeMode;
 
 use super::{MobileSession, start_session};
 
-/// Whether `CountingAllocator` counts. It is off outside `allocations_of`.
-static COUNT_ALLOCATIONS: AtomicBool = AtomicBool::new(false);
-
-thread_local! {
-    /// Requested bytes that the thread counted.
-    static THREAD_BYTES: Cell<u64> = const { Cell::new(0) };
-}
-
-/// The system allocator with per-thread byte totals, so a probe can report what one frame
-/// allocates. The totals depend on the work only, not on timing.
-struct CountingAllocator;
-
-fn record_allocation(bytes: usize) {
-    if COUNT_ALLOCATIONS.load(Ordering::Relaxed) {
-        let _ = THREAD_BYTES.try_with(|b| b.set(b.get() + bytes as u64));
-    }
-}
-
-// SAFETY: Every call goes to `System` with its arguments unchanged, and the totals are a
-// `Cell` in thread-local storage that needs no allocation.
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        record_allocation(layout.size());
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        record_allocation(layout.size());
-        unsafe { System.alloc_zeroed(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        record_allocation(new_size);
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
-
 /// Milliseconds and requested heap bytes of `work` on this thread.
 fn measure(work: impl FnOnce()) -> (f64, u64) {
-    let before = THREAD_BYTES.with(Cell::get);
-    COUNT_ALLOCATIONS.store(true, Ordering::Relaxed);
-    let start = ui::clock_now();
-    work();
-    let ms = start.elapsed().as_secs_f64() * 1000.0;
-    COUNT_ALLOCATIONS.store(false, Ordering::Relaxed);
-    (ms, THREAD_BYTES.with(Cell::get) - before)
+    let mut ms = 0.0;
+    let totals = ui_harness::alloc::allocations_of(|| {
+        let start = ui::clock_now();
+        work();
+        ms = start.elapsed().as_secs_f64() * 1000.0;
+    });
+    (ms, totals.alloc_bytes)
 }
 
 const SIZES: [usize; 3] = [10, 100, 1_000];

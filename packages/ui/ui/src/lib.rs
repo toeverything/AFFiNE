@@ -124,6 +124,7 @@ pub use platform::clock::{now as clock_now, system_now};
 pub use platform::headless::{HeadlessDispatcher, HeadlessPlatform, HeadlessWindow};
 #[cfg(any(test, feature = "harness"))]
 pub use scheduler::{Clock, Scheduler, TestScheduler, TestSchedulerConfig};
+pub use telemetry;
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub use platform::apple::AppleTextSystem;

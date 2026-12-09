@@ -7,80 +7,79 @@ use blocksuite_playground_doc::{
 };
 use playground::{PlaygroundMode, PlaygroundOptions};
 use serde::Serialize;
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
 
 use super::*;
 
-/// Whether `CountingAllocator` counts. It is off outside `allocations_of`, so the timed
-/// benchmarks pay one relaxed load for each allocation and touch no thread-local storage.
-static COUNT_ALLOCATIONS: AtomicBool = AtomicBool::new(false);
-
-thread_local! {
-    /// Allocation calls and requested bytes that the thread counted.
-    static THREAD_ALLOCATIONS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
-}
-
-/// Allocation calls and requested bytes of the calling thread while `work` runs.
+/// Allocation calls and requested bytes of the calling thread while `work` runs (the counting
+/// allocator of `ui_harness::alloc`, installed in `main.rs`).
 fn allocations_of(work: impl FnOnce()) -> (u64, u64) {
-    struct Counting;
-    impl Drop for Counting {
-        fn drop(&mut self) {
-            COUNT_ALLOCATIONS.store(false, Ordering::Relaxed);
-        }
-    }
-    let before = THREAD_ALLOCATIONS.with(Cell::get);
-    COUNT_ALLOCATIONS.store(true, Ordering::Relaxed);
-    let _counting = Counting;
-    work();
-    let after = THREAD_ALLOCATIONS.with(Cell::get);
-    (after.0 - before.0, after.1 - before.1)
+    let totals = ui_harness::alloc::allocations_of(work);
+    (totals.alloc_calls, totals.alloc_bytes)
 }
 
-/// The system allocator with per-thread totals, so a benchmark can assert that a path
-/// allocates nothing. The totals depend on the work only, not on timing.
-struct CountingAllocator;
-
-fn record_allocation(bytes: usize) {
-    if !COUNT_ALLOCATIONS.load(Ordering::Relaxed) {
-        return;
-    }
-    // A thread that is shutting down has no totals left. Its allocations stay uncounted.
-    let _ = THREAD_ALLOCATIONS.try_with(|totals| {
-        let (calls, total) = totals.get();
-        totals.set((calls + 1, total + bytes as u64));
-    });
-}
-
-// SAFETY: Every call goes to `System` with its arguments unchanged, and the totals are a
-// `Cell` in thread-local storage that needs no allocation.
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        record_allocation(layout.size());
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        record_allocation(layout.size());
-        unsafe { System.alloc_zeroed(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        record_allocation(new_size);
-        unsafe { System.realloc(ptr, layout, new_size) }
+telemetry::define_fact! {
+    /// The fact of the telemetry emit benchmark.
+    struct BenchEdit<'a> = "bench.edit" (Product, BestEffort) {
+        1 => doc: str,
+        2 => len: u64,
+        3 => ok: bool,
     }
 }
 
-#[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
+fn emit_bench_facts(n: u64) {
+    for len in 0..n {
+        telemetry::emit!(BenchEdit {
+            doc: "doc-1",
+            len,
+            ok: true,
+        });
+    }
+}
+
+/// Nanoseconds for each `emit!` of one fact in the steady state of an installed pipeline (a
+/// manual clock and `NullSink`, so the number is the cost of the emit path alone), and the heap
+/// allocations of 10,000 such emits, which must be `0` with and without a pipeline.
+pub(super) fn bench_telemetry_emit() -> Result<(TimingStat, u64)> {
+    const EMITS: u64 = 10_000;
+    anyhow::ensure!(
+        !ui_harness::trace::is_active(),
+        "the telemetry emit benchmark installs its own pipeline: unset AFFINE_TRACE"
+    );
+    telemetry::shutdown();
+    let (null_calls, _) = allocations_of(|| emit_bench_facts(EMITS));
+    let mut pipeline = telemetry::Pipeline::new(
+        std::sync::Arc::new(telemetry::ManualClock::new(0, 0)),
+        telemetry::NullSink,
+    );
+    pipeline.drain = telemetry::DrainMode::Manual;
+    telemetry::install(pipeline);
+    // Warm up: the first emits allocate the slabs, the queue, and the schema entry.
+    emit_bench_facts(EMITS);
+    telemetry::flush();
+    let mut samples_ns = Vec::with_capacity(15);
+    for _ in 0..15 {
+        let start = ui::clock_now();
+        emit_bench_facts(EMITS);
+        samples_ns.push(start.elapsed().as_secs_f64() * 1e9 / EMITS as f64);
+        telemetry::flush();
+    }
+    let (calls, bytes) = allocations_of(|| emit_bench_facts(EMITS));
+    telemetry::flush();
+    telemetry::shutdown();
+    anyhow::ensure!(
+        null_calls == 0 && calls == 0,
+        "{EMITS} telemetry emits allocated: {null_calls} calls without a pipeline, {calls} calls ({bytes} B) with one"
+    );
+    let stat = timing_stat(samples_ns);
+    println!(
+        "telemetry emit: {EMITS} facts, median/p95 {:.2}/{:.2} ns each, 0 allocations",
+        stat.median, stat.p95
+    );
+    Ok((stat, calls))
+}
 
 #[derive(Serialize)]
 pub(super) struct TimingStat {
@@ -124,6 +123,10 @@ pub(super) struct BenchmarksV1 {
     #[serde(skip_serializing_if = "Option::is_none")]
     edgeless_1k_pan_zoom_blocks_relayout: Option<u64>,
     headless_frame_render_ms: TimingStat,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    telemetry_emit_ns: Option<TimingStat>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    telemetry_emit_allocs: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -754,6 +757,7 @@ pub(super) fn run_bench(
     bench_code_preview_revision_lookups()?;
     bench_page_find(&session)?;
     let (edgeless_ms, edgeless_relayouts) = bench_edgeless_1k()?;
+    let (telemetry_emit_ns, telemetry_emit_allocs) = bench_telemetry_emit()?;
     let metrics = PerfMetricsV1 {
         schema_version: 1,
         commit,
@@ -773,6 +777,8 @@ pub(super) fn run_bench(
             edgeless_1k_pan_zoom_frame_ms: Some(edgeless_ms),
             edgeless_1k_pan_zoom_blocks_relayout: Some(edgeless_relayouts),
             headless_frame_render_ms: timing_stat(frame_times_ms),
+            telemetry_emit_ns: Some(telemetry_emit_ns),
+            telemetry_emit_allocs: Some(telemetry_emit_allocs),
         },
     };
 

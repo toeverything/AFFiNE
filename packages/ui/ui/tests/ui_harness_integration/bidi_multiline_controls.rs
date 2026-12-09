@@ -6,7 +6,7 @@ use ui::{
 };
 
 /// Deterministic fixed-width UAX #9 shaper for integration tests (zero host font dependency).
-struct DeterministicBidiTextSystem;
+pub(crate) struct DeterministicBidiTextSystem;
 
 impl PlatformTextSystem for DeterministicBidiTextSystem {
     fn add_fonts(&self, _fonts: Vec<Cow<'static, [u8]>>) -> anyhow::Result<()> {

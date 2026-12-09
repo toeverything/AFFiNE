@@ -839,6 +839,44 @@ test('edgeless_1k_pan_zoom_blocks_relayout: 0->0 passes and 0->1 flags determini
   }
 });
 
+test('telemetry emit metrics: ns timings are advisory, and the allocation ceiling fails with and without a baseline', () => {
+  const accepted = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'accepted.json'), 'utf8')
+  );
+  const emit = (median, allocs) => ({
+    telemetry_emit_ns: { median, p95: median + 5 },
+    telemetry_emit_allocs: allocs,
+  });
+  const cases = [
+    // [name, baseline benchmarks, current benchmarks, ns status, allocs status, hard regression]
+    ['bootstrap within budget', null, emit(35, 0), 'ACCEPTED_BOOTSTRAP', 'ACCEPTED_BOOTSTRAP', false],
+    ['bootstrap of a slow debug timing', null, emit(400, 0), 'ACCEPTED_BOOTSTRAP', 'ACCEPTED_BOOTSTRAP', false],
+    ['bootstrap with an allocation', null, emit(35, 1), 'ACCEPTED_BOOTSTRAP', 'REGRESSED', true],
+    ['+14% under the ceiling', emit(35, 0), emit(40, 0), 'ADVISORY_SLOWDOWN', 'PASS', false],
+    ['+25% timing', emit(400, 0), emit(500, 0), 'ADVISORY_SLOWDOWN', 'PASS', false],
+    ['0 -> 2 allocations', emit(35, 0), emit(35, 2), 'PASS', 'REGRESSED', true],
+  ];
+  for (const [name, base, cur, nsStatus, allocsStatus, hard] of cases) {
+    const verdict = comparePerfMetrics({
+      current: makeMetrics('b'.repeat(40), { benchmarks: cur }),
+      baseline: makeMetrics('a'.repeat(40), { benchmarks: base ?? {} }),
+      accepted,
+      requireN3: true,
+    });
+    const byKey = new Map(verdict.metrics.map(m => [m.key, m]));
+    const ns = byKey.get('benchmarks.telemetry_emit_ns');
+    const allocs = byKey.get('benchmarks.telemetry_emit_allocs');
+    assert.equal(ns?.unit, 'ns', name);
+    assert.equal(ns?.deterministic_hard_gate, false, name);
+    assert.equal(allocs?.deterministic_hard_gate, true, name);
+    assert.deepEqual([ns?.status, allocs?.status], [nsStatus, allocsStatus], name);
+    assert.equal(verdict.has_hard_regression, hard, name);
+    const summary = renderMarkdownSummary(verdict);
+    assert.match(summary, new RegExp(`${cur.telemetry_emit_ns.median.toFixed(2)} ns`), name);
+    assert.equal(summary.includes('above the absolute ceiling'), hard, name);
+  }
+});
+
 test('missing baseline metric in current flags DROPPED hard regression and --require-baseline rejects missing history', () => {
   const baseline = makeMetrics('a'.repeat(40));
   const droppedCurrent = makeMetrics('b'.repeat(40));

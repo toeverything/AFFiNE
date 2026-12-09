@@ -669,10 +669,21 @@ pub fn run_steps(
         dirty: true,
         written: Vec::new(),
     };
+    let mut frames = Vec::new();
     for (index, step) in steps.iter().enumerate() {
+        let span = crate::trace::is_active().then(|| {
+            let value = serde_json::to_value(step).unwrap_or_default();
+            crate::trace::step_span(index, value["op"].as_str().unwrap_or("step"))
+        });
         runner
             .run(step)
             .with_context(|| format!("step {index}: {step:?}"))?;
+        drop(span);
+        if crate::trace::is_active() {
+            target.update(|window, _| window.drain_frame_records(&mut frames))?;
+            crate::trace::record_frames(&frames);
+            frames.clear();
+        }
     }
     Ok(runner.written)
 }

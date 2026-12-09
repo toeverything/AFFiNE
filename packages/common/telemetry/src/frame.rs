@@ -1,4 +1,7 @@
-//! The 64-byte frame record and the bounded frame ring of one window.
+//! The 64-byte frame record, the bounded frame ring of one window, and the frame probe that
+//! fills them.
+
+use std::time::Duration;
 
 /// The frame showed on screen (`present` ran).
 pub const FRAME_PRESENTED: u16 = 1 << 0;
@@ -176,6 +179,97 @@ impl FrameRing {
     }
 }
 
+/// Makes frame records from the phase times and the work totals of one window.
+///
+/// A drawn frame waits for its present. The present adds its time and emits the frame
+/// ([`crate::emit_frame`]). A frame that no present follows (a headless draw) goes into the ring,
+/// where [`FrameProbe::drain_into`] reads it.
+#[derive(Debug, Default)]
+pub struct FrameProbe {
+    ring: FrameRing,
+    pending: Option<FrameRecord>,
+    work: [u64; 4],
+    next_seq: u32,
+}
+
+/// Whole microseconds, at most `u32::MAX`.
+fn micros(duration: Duration) -> u32 {
+    u32::try_from(duration.as_micros()).unwrap_or(u32::MAX)
+}
+
+impl FrameProbe {
+    /// Records a drawn frame.
+    ///
+    /// - `input_to_frame`: the time from the first invalidation to the end of the draw.
+    /// - `phases`: the build, prepaint, and paint times of the frame.
+    /// - `work`: the running totals of created nodes, reused nodes, shaped lines, and demoted
+    ///   layers. The record keeps the change since the last frame of this probe; the first frame
+    ///   of a probe keeps the totals. A total that went down (a reset of the counters) counts
+    ///   from zero.
+    pub fn record_draw(
+        &mut self,
+        input_to_frame: Option<Duration>,
+        phases: [Duration; 3],
+        work: [u64; 4],
+    ) {
+        let last = std::mem::replace(&mut self.work, work);
+        let delta: [u32; 4] = std::array::from_fn(|i| {
+            let change = work[i].checked_sub(last[i]).unwrap_or(work[i]);
+            u32::try_from(change).unwrap_or(u32::MAX)
+        });
+        let [build_us, prepaint_us, paint_us] = phases.map(micros);
+        if let Some(stale) = self.pending.take() {
+            self.ring.push(stale);
+        }
+        self.pending = Some(FrameRecord {
+            mono_us: crate::mono_us(),
+            frame_seq: self.next_seq,
+            window_scope: crate::current_scope().0,
+            input_to_frame_us: input_to_frame.map_or(0, micros),
+            total_us: build_us
+                .saturating_add(prepaint_us)
+                .saturating_add(paint_us),
+            build_us,
+            prepaint_us,
+            paint_us,
+            nodes_created: delta[0],
+            nodes_reused: delta[1],
+            lines_shaped: delta[2],
+            layers_demoted: u16::try_from(delta[3]).unwrap_or(u16::MAX),
+            flags: if input_to_frame.is_some() {
+                FRAME_INPUT
+            } else {
+                0
+            },
+            ..FrameRecord::default()
+        });
+        self.next_seq = self.next_seq.wrapping_add(1);
+    }
+
+    /// Adds the present time to the frame that waits for it and emits that frame.
+    pub fn record_present(&mut self, present: Duration) {
+        if let Some(mut frame) = self.pending.take() {
+            frame.present_us = micros(present);
+            frame.total_us = frame.total_us.saturating_add(frame.present_us);
+            frame.flags |= FRAME_PRESENTED;
+            crate::emit_frame(&frame);
+        }
+    }
+
+    /// Moves the frames that no present followed, oldest first, to the end of `out`.
+    pub fn drain_into(&mut self, out: &mut Vec<FrameRecord>) {
+        if let Some(stale) = self.pending.take() {
+            self.ring.push(stale);
+        }
+        self.ring.drain_into(out);
+    }
+
+    /// The frames that the full ring overwrote.
+    pub fn dropped(&self) -> u64 {
+        self.ring.dropped()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,5 +319,34 @@ mod tests {
         ring.push(sample(1));
         ring.drain_into(&mut out);
         assert_eq!(out.len(), FRAME_RING_CAPACITY + 1);
+    }
+
+    #[test]
+    fn frame_probe_records_deltas_and_keeps_unpresented_frames() {
+        let ms = Duration::from_millis;
+        let mut probe = FrameProbe::default();
+        probe.record_draw(Some(ms(5)), [ms(1), ms(2), ms(3)], [10, 4, 7, 1]);
+        probe.record_draw(None, [ms(1), ms(1), ms(1)], [12, 9, 7, 1]);
+        probe.record_present(ms(4));
+        probe.record_draw(None, [ms(2), ms(0), ms(0)], [3, 0, 0, 0]);
+        let mut out = Vec::new();
+        probe.drain_into(&mut out);
+        let rows: Vec<_> = out
+            .iter()
+            .map(|f| {
+                let work = [f.nodes_created, f.nodes_reused, f.lines_shaped];
+                (f.frame_seq, f.input_to_frame_us, f.total_us, work, f.flags)
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (0, 5_000, 6_000, [10, 4, 7], FRAME_INPUT),
+                (2, 0, 2_000, [3, 0, 0], 0),
+            ]
+        );
+        assert_eq!(out[0].layers_demoted, 1);
+        probe.drain_into(&mut out);
+        assert_eq!(out.len(), 2);
     }
 }

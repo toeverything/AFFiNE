@@ -113,6 +113,18 @@
             { "$ref": "#/$defs/timingSummary" },
             { "type": "null" }
           ]
+        },
+        "telemetry_emit_ns": {
+          "oneOf": [
+            { "$ref": "#/$defs/timingSummary" },
+            { "type": "null" }
+          ],
+          "description": "Nanoseconds of one steady-state telemetry emit (advisory timing)."
+        },
+        "telemetry_emit_allocs": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "Heap allocations of 10,000 steady-state telemetry emits. Absolute ceiling: 0."
         }
       }
     }

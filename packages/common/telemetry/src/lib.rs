@@ -37,7 +37,7 @@ pub use fact::{
 };
 pub use frame::{
     FRAME_INPUT, FRAME_INTERACTION_EDGE, FRAME_PRESENTED, FRAME_RECORD_BYTES, FRAME_RING_CAPACITY,
-    FrameRecord, FrameRing,
+    FrameProbe, FrameRecord, FrameRing,
 };
 pub use pruner::{
     BUCKETS, FRAME_METRICS, LegalRedactSlot, LegalRedactor, LogLinearSketch, MAX_OPEN_WINDOWS,
@@ -148,6 +148,11 @@ pub fn is_class_enabled(class: FactClass) -> bool {
 #[inline(always)]
 pub fn frame_probe_enabled() -> bool {
     INTEREST.load(Ordering::Relaxed) & Interest::FRAMES.0 != 0
+}
+
+/// The monotonic microseconds of the clock of the installed pipeline. `0` without a pipeline.
+pub fn mono_us() -> u64 {
+    current_runtime().map_or(0, |runtime| runtime.clock.mono_us())
 }
 
 /// Replaces the installed pipeline. The old pipeline drains and flushes first.

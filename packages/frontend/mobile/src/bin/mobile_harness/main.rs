@@ -455,7 +455,16 @@ pub(crate) fn parse_jobs(value: Option<String>) -> Result<usize> {
     Ok(jobs)
 }
 
+ui_harness::install_counting_allocator!();
+
 fn main() -> Result<()> {
+    let trace = ui_harness::trace::TraceSession::from_env("AFFINE_TRACE", "mobile-harness")?;
+    run_command()?;
+    trace.map(|session| session.finish()).transpose()?;
+    Ok(())
+}
+
+fn run_command() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let Some(cmd) = args.next() else {
         bail!(
