@@ -356,7 +356,7 @@ jobs:
       - name: Install Mesa Lavapipe Vulkan runtime and CJK and emoji fonts
         run: |
           t0=$(date +%s)
-          bash "$GITHUB_WORKSPACE/scripts/ci/apt-install.sh" mesa-vulkan-drivers libvulkan1 fonts-wqy-zenhei fonts-noto-color-emoji
+          bash "$GITHUB_WORKSPACE/scripts/ci/apt-install.sh" mesa-vulkan-drivers libvulkan1 fonts-wqy-zenhei fonts-noto-color-emoji fonts-noto-cjk
           echo "Install system packages	$(( $(date +%s) - t0 ))" >> /tmp/np-wasm-timings.tsv
 
       - name: Install Rust toolchain
@@ -531,7 +531,7 @@ jobs:
       - name: Install Mesa Lavapipe Vulkan driver, headers, and CJK/Emoji fallback fonts
         run: |
           t0=$(date +%s)
-          bash "$GITHUB_WORKSPACE/scripts/ci/apt-install.sh" mesa-vulkan-drivers libvulkan1 libfontconfig1-dev libfreetype-dev lld fonts-wqy-zenhei fonts-noto-color-emoji
+          bash "$GITHUB_WORKSPACE/scripts/ci/apt-install.sh" mesa-vulkan-drivers libvulkan1 libfontconfig1-dev libfreetype-dev lld fonts-wqy-zenhei fonts-noto-color-emoji fonts-noto-cjk
           echo "Install system packages	$(( $(date +%s) - t0 ))" >> /tmp/np-headless-timings.tsv
 
       - name: Install Rust toolchain
@@ -657,6 +657,44 @@ jobs:
               awk -F'\t' '{ printf "| %s | %s |\n", $1, $2 }' /tmp/np-headless-timings.tsv
             } >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      - name: Stage stripped Linux desktop harness binary
+        if: success() && github.event_name == 'push' && (github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground') && needs.changes.outputs.desktop-host-only != 'true'
+        run: |
+          rm -rf artifacts/harness-stage-desktop
+          mkdir -p artifacts/harness-stage-desktop
+          cp target/debug/desktop-harness artifacts/harness-stage-desktop/
+          strip --strip-unneeded artifacts/harness-stage-desktop/desktop-harness
+          printf '%s\n' "$GITHUB_SHA" > artifacts/harness-stage-desktop/sha.txt
+          (cd artifacts/harness-stage-desktop && sha256sum desktop-harness > sha256sums.txt)
+
+      - name: Upload Linux desktop harness binary
+        if: success() && github.event_name == 'push' && (github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground') && needs.changes.outputs.desktop-host-only != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: harness-linux-x64-desktop
+          path: packages/frontend/artifacts/harness-stage-desktop
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Stage stripped Linux bs-harness binary
+        if: success() && github.event_name == 'push' && (github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground') && needs.changes.outputs.desktop-host-only != 'true' && needs.changes.outputs.desktop-leaf-only != 'true'
+        run: |
+          rm -rf artifacts/harness-stage-bs
+          mkdir -p artifacts/harness-stage-bs
+          cp target/debug/bs-harness artifacts/harness-stage-bs/
+          strip --strip-unneeded artifacts/harness-stage-bs/bs-harness
+          printf '%s\n' "$GITHUB_SHA" > artifacts/harness-stage-bs/sha.txt
+          (cd artifacts/harness-stage-bs && sha256sum bs-harness > sha256sums.txt)
+
+      - name: Upload Linux bs-harness binary
+        if: success() && github.event_name == 'push' && (github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground') && needs.changes.outputs.desktop-host-only != 'true' && needs.changes.outputs.desktop-leaf-only != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: harness-linux-x64-bs
+          path: packages/frontend/artifacts/harness-stage-bs
+          retention-days: 3
+          if-no-files-found: error
 
   perf-guardrail:
     name: Perf N-3 Guardrail
