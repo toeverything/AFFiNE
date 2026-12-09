@@ -3,13 +3,13 @@
 use blocksuite_playground_doc::read::BlockNode;
 use ui::{
     AnyElement, BorderStyle, Bounds, Context, Corners, Div, Edges, ElementId, Hsla, MouseButton,
-    PathBuilder, Pixels, SharedString, Stateful, Window, canvas, div, point, prelude::*, px, size,
+    Pixels, SharedString, Stateful, Window, canvas, div, point, prelude::*, px, size,
 };
 
 use crate::{
     PlaygroundTheme, PlaygroundView,
     edgeless::{self, SpatialItemInfo},
-    theme::{IconPaint, Palette},
+    theme::{IconPaint, Palette, icons},
 };
 
 const PAGE_HEADER_BUTTON: f32 = 32.0;
@@ -52,19 +52,13 @@ pub(super) fn icon_canvas(icon_name: &'static str, size_px: f32, color: Hsla) ->
 }
 
 pub(super) fn chevron_canvas(collapsed: bool, size_px: f32, color: Hsla) -> AnyElement {
-    if collapsed {
-        return icon_canvas("ArrowDownSmallIcon", size_px, color);
-    }
-    let painter = move |bounds: Bounds<Pixels>, (), window: &mut Window, _: &mut ui::App| {
-        let (ox, oy) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-        let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-        let mut pb = PathBuilder::stroke(px(1.6));
-        pb.move_to(point(px(ox + w * 0.28), px(oy + h * 0.62)));
-        pb.line_to(point(px(ox + w * 0.50), px(oy + h * 0.36)));
-        pb.line_to(point(px(ox + w * 0.72), px(oy + h * 0.62)));
-        if let Ok(path) = pb.build() {
-            window.paint_path(path, color);
-        }
+    let def = if collapsed {
+        &icons::ARROW_DOWN_SMALL
+    } else {
+        &icons::ARROW_UP_SMALL
+    };
+    let painter = move |bounds, (), window: &mut Window, cx: &mut ui::App| {
+        IconPaint::from_def(def).paint(bounds, color, window, cx);
     };
     canvas(|_, _, _| (), painter)
         .w(px(size_px))

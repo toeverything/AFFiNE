@@ -3,13 +3,13 @@
 
 use ui::{
     AnyElement, ClickEvent, Context, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ScrollEvent, SharedString, Window, canvas, div, point, prelude::*, px,
+    ScrollEvent, SharedString, Window, canvas, div, prelude::*, px,
 };
 
 use crate::{
     block_flow::{CODE_PADDING, FlowRect},
     scroll::{snap_device_pixel, wheel_delta},
-    theme::Palette,
+    theme::{IconPaint, Palette},
 };
 
 use super::{
@@ -25,36 +25,8 @@ use super::{
 fn paint_search_icon(color: Hsla) -> AnyElement {
     canvas(
         |_, _, _| (),
-        move |bounds, _, window, _| {
-            let x = f32::from(bounds.origin.x);
-            let y = f32::from(bounds.origin.y);
-            let w = f32::from(bounds.size.width);
-            let h = f32::from(bounds.size.height);
-            let cx = x + w * 0.44;
-            let cy = y + h * 0.44;
-            let r = w.min(h) * 0.28;
-            let mut ring = ui::PathBuilder::stroke(px(1.5));
-            const SEGMENTS: usize = 16;
-            for i in 0..=SEGMENTS {
-                let theta = (i as f32 / SEGMENTS as f32) * std::f32::consts::TAU;
-                let pt = point(px(cx + r * theta.cos()), px(cy + r * theta.sin()));
-                if i == 0 {
-                    ring.move_to(pt);
-                } else {
-                    ring.line_to(pt);
-                }
-            }
-            ring.close();
-            if let Ok(path) = ring.build() {
-                window.paint_path(path, color);
-            }
-            let mut handle = ui::PathBuilder::stroke(px(1.5));
-            let d = r * 0.72;
-            handle.move_to(point(px(cx + d), px(cy + d)));
-            handle.line_to(point(px(x + w * 0.84), px(y + h * 0.84)));
-            if let Ok(path) = handle.build() {
-                window.paint_path(path, color);
-            }
+        move |bounds, _, window, cx| {
+            IconPaint::from_def(&ui_tokens::icons::SEARCH).paint(bounds, color, window, cx);
         },
     )
     .flex_none()
@@ -66,18 +38,8 @@ fn paint_search_icon(color: Hsla) -> AnyElement {
 fn paint_done_icon(color: Hsla) -> AnyElement {
     canvas(
         |_, _, _| (),
-        move |bounds, _, window, _| {
-            let x = f32::from(bounds.origin.x);
-            let y = f32::from(bounds.origin.y);
-            let w = f32::from(bounds.size.width);
-            let h = f32::from(bounds.size.height);
-            let mut check = ui::PathBuilder::stroke(px(1.75));
-            check.move_to(point(px(x + w * 0.20), px(y + h * 0.52)));
-            check.line_to(point(px(x + w * 0.42), px(y + h * 0.72)));
-            check.line_to(point(px(x + w * 0.80), px(y + h * 0.30)));
-            if let Ok(path) = check.build() {
-                window.paint_path(path, color);
-            }
+        move |bounds, _, window, cx| {
+            IconPaint::from_def(&ui_tokens::icons::DONE).paint(bounds, color, window, cx);
         },
     )
     .flex_none()

@@ -190,6 +190,14 @@ const CORE_ICONS = [
   ['PROPERTY', 'PropertyIcon'],
   ['SAVE', 'SaveIcon'],
   ['COLLABORATION', 'CollaborationIcon'],
+  // Toolbar chrome & layout icons
+  ['BOOKMARK', 'BookmarkIcon'],
+  ['SMILE', 'SmileIcon'],
+  ['UNLINK', 'UnlinkIcon'],
+  ['STYLE', 'StyleIcon'],
+  ['RIGHT_LAYOUT', 'RightLayoutIcon'],
+  ['RADIANT', 'RadiantIcon'],
+  ['LAYOUT', 'LayoutIcon'],
 ];
 
 /**

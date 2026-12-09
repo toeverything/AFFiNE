@@ -1,12 +1,12 @@
 use ui::{
     AnyElement, ClickEvent, Context, FontWeight, Hsla, MouseButton, MouseDownEvent, ShapedLine,
-    SharedString, TextRun, Window, canvas, div, point, prelude::*, px,
+    SharedString, TextRun, Window, canvas, div, prelude::*, px,
 };
 
 use crate::{
     block_flow::FlowRect,
     inline_input::{Utf16ImeBuffer, utf16_len},
-    theme::{FONT_CODE, FONT_SANS, Palette, TYPOGRAPHY},
+    theme::{FONT_CODE, FONT_SANS, IconPaint, Palette, TYPOGRAPHY},
 };
 
 use super::*;
@@ -708,18 +708,8 @@ impl Overlays {
         let icon_color = palette.icon;
         let done_glyph = canvas(
             |_, _, _| (),
-            move |bounds, (), window, _| {
-                let mut builder = ui::PathBuilder::stroke(px(1.75));
-                let x = f32::from(bounds.origin.x);
-                let y = f32::from(bounds.origin.y);
-                let w = f32::from(bounds.size.width);
-                let h = f32::from(bounds.size.height);
-                builder.move_to(point(px(x + w * 0.22), px(y + h * 0.52)));
-                builder.line_to(point(px(x + w * 0.42), px(y + h * 0.72)));
-                builder.line_to(point(px(x + w * 0.78), px(y + h * 0.30)));
-                if let Ok(path) = builder.build() {
-                    window.paint_path(path, icon_color);
-                }
+            move |bounds, (), window, cx| {
+                IconPaint::from_def(&ui_tokens::icons::DONE).paint(bounds, icon_color, window, cx);
             },
         )
         .w(px(20.0))
