@@ -175,12 +175,21 @@ pub trait ParentElement {
     /// Extend this element's children with the given child elements.
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>);
 
+    /// Push a single child element onto this element's children.
+    fn push_child(&mut self, child: AnyElement) {
+        self.extend(std::iter::once(child));
+    }
+
+    /// Reserve space for at least `additional` more child elements.
+    #[doc(hidden)]
+    fn reserve_children(&mut self, _additional: usize) {}
+
     /// Add a single child element to this element.
     fn child(mut self, child: impl IntoElement) -> Self
     where
         Self: Sized,
     {
-        self.extend(std::iter::once(child.into_any_element()));
+        self.push_child(child.into_any_element());
         self
     }
 
@@ -189,7 +198,11 @@ pub trait ParentElement {
     where
         Self: Sized,
     {
-        self.extend(children.into_iter().map(|child| child.into_any_element()));
+        let iter = children.into_iter();
+        self.reserve_children(iter.size_hint().0);
+        for child in iter {
+            self.push_child(child.into_any_element());
+        }
         self
     }
 }

@@ -343,37 +343,16 @@ pub struct StyleRefinement {
 
 impl crate::refineable::IsEmpty for StyleRefinement {
     fn is_empty(&self) -> bool {
-        let mut empty = true;
-        {
-            empty = empty && self.display.is_none();
-        }
-        {
-            empty = empty && self.visibility.is_none();
-        }
-        {
-            empty = empty && self.overflow.is_empty();
-        }
-        {
-            empty = empty && self.scrollbar_width.is_none();
-        }
-        {
-            empty = empty && self.allow_concurrent_scroll.is_none();
-        }
-        {
-            empty = empty && self.restrict_scroll_to_axis.is_none();
-        }
-        {
-            empty = empty && self.position.is_none();
-        }
-        {
-            empty = empty && self.inset.is_empty();
-        }
-        {
-            empty = empty && self.size.is_empty();
-        }
-        {
-            empty = empty && self.min_size.is_empty();
-        }
+        let mut empty = self.display.is_none()
+            && self.visibility.is_none()
+            && self.overflow.is_empty()
+            && self.scrollbar_width.is_none()
+            && self.allow_concurrent_scroll.is_none()
+            && self.restrict_scroll_to_axis.is_none()
+            && self.position.is_none()
+            && self.inset.is_empty()
+            && self.size.is_empty()
+            && self.min_size.is_empty();
         {
             empty = empty && self.max_size.is_empty();
         }
@@ -1516,53 +1495,21 @@ pub struct TextStyleRefinement {
 
 impl crate::refineable::IsEmpty for TextStyleRefinement {
     fn is_empty(&self) -> bool {
-        let mut empty = true;
-        {
-            empty = empty && self.color.is_none();
-        }
-        {
-            empty = empty && self.font_family.is_none();
-        }
-        {
-            empty = empty && self.font_features.is_none();
-        }
-        {
-            empty = empty && self.font_fallbacks.is_none();
-        }
-        {
-            empty = empty && self.font_size.is_none();
-        }
-        {
-            empty = empty && self.line_height.is_none();
-        }
-        {
-            empty = empty && self.font_weight.is_none();
-        }
-        {
-            empty = empty && self.font_style.is_none();
-        }
-        {
-            empty = empty && self.background_color.is_none();
-        }
-        {
-            empty = empty && self.underline.is_none();
-        }
-        {
-            empty = empty && self.strikethrough.is_none();
-        }
-        {
-            empty = empty && self.white_space.is_none();
-        }
-        {
-            empty = empty && self.text_overflow.is_none();
-        }
-        {
-            empty = empty && self.text_align.is_none();
-        }
-        {
-            empty = empty && self.line_clamp.is_none();
-        }
-        empty
+        self.color.is_none()
+            && self.font_family.is_none()
+            && self.font_features.is_none()
+            && self.font_fallbacks.is_none()
+            && self.font_size.is_none()
+            && self.line_height.is_none()
+            && self.font_weight.is_none()
+            && self.font_style.is_none()
+            && self.background_color.is_none()
+            && self.underline.is_none()
+            && self.strikethrough.is_none()
+            && self.white_space.is_none()
+            && self.text_overflow.is_none()
+            && self.text_align.is_none()
+            && self.line_clamp.is_none()
     }
 }
 
@@ -3021,8 +2968,35 @@ impl From<Position> for taffy::style::Position {
     }
 }
 
+#[inline(never)]
+pub(crate) fn set_edges_all<T: Copy + Clone + std::fmt::Debug + Default + PartialEq>(
+    edges: &mut crate::EdgesRefinement<T>,
+    v: T,
+) {
+    edges.top = Some(v);
+    edges.right = Some(v);
+    edges.bottom = Some(v);
+    edges.left = Some(v);
+}
+
+impl StyleRefinement {
+    #[inline(never)]
+    pub(crate) fn set_box_shadow(&mut self, shadows: smallvec::SmallVec<[BoxShadow; 2]>) {
+        self.box_shadow = Some(shadows.into_vec());
+    }
+}
+
 impl TextStyleRefinement {
     pub fn is_some(&self) -> bool {
         !crate::refineable::IsEmpty::is_empty(self)
+    }
+
+    #[inline(never)]
+    pub(crate) fn set_font(&mut self, font: crate::Font) {
+        self.font_family = Some(font.family);
+        self.font_features = Some(font.features);
+        self.font_weight = Some(font.weight);
+        self.font_style = Some(font.style);
+        self.font_fallbacks = font.fallbacks;
     }
 }

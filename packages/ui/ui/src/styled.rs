@@ -83,11 +83,7 @@ pub trait Styled: Sized {
     }
 
     fn m(mut self, margin: impl Into<Length>) -> Self {
-        let margin = margin.into();
-        self.style().margin.top = Some(margin);
-        self.style().margin.right = Some(margin);
-        self.style().margin.bottom = Some(margin);
-        self.style().margin.left = Some(margin);
+        crate::style::set_edges_all(&mut self.style().margin, margin.into());
         self
     }
 
@@ -136,11 +132,7 @@ pub trait Styled: Sized {
     }
 
     fn p(mut self, padding: impl Into<DefiniteLength>) -> Self {
-        let padding = padding.into();
-        self.style().padding.top = Some(padding);
-        self.style().padding.right = Some(padding);
-        self.style().padding.bottom = Some(padding);
-        self.style().padding.left = Some(padding);
+        crate::style::set_edges_all(&mut self.style().padding, padding.into());
         self
     }
 
@@ -185,11 +177,7 @@ pub trait Styled: Sized {
         self.py(rems(0.25))
     }
     fn inset(mut self, inset: impl Into<Length>) -> Self {
-        let inset = inset.into();
-        self.style().inset.top = Some(inset);
-        self.style().inset.right = Some(inset);
-        self.style().inset.bottom = Some(inset);
-        self.style().inset.left = Some(inset);
+        crate::style::set_edges_all(&mut self.style().inset, inset.into());
         self
     }
 
@@ -284,11 +272,7 @@ pub trait Styled: Sized {
         self.rounded(px(8.))
     }
     fn border(mut self, width: impl Into<AbsoluteLength>) -> Self {
-        let width = width.into();
-        self.style().border_widths.top = Some(width);
-        self.style().border_widths.right = Some(width);
-        self.style().border_widths.bottom = Some(width);
-        self.style().border_widths.left = Some(width);
+        crate::style::set_edges_all(&mut self.style().border_widths, width.into());
         self
     }
 
@@ -322,7 +306,7 @@ pub trait Styled: Sized {
         self.border_b(px(1.))
     }
     fn shadow(mut self, shadows: SmallVec<[crate::BoxShadow; 2]>) -> Self {
-        self.style().box_shadow = Some(shadows.into_vec());
+        self.style().set_box_shadow(shadows);
         self
     }
 
@@ -564,21 +548,7 @@ pub trait Styled: Sized {
 
     /// Sets the font of this element and its children.
     fn font(mut self, font: Font) -> Self {
-        let Font {
-            family,
-            features,
-            fallbacks,
-            weight,
-            style,
-        } = font;
-
-        let text_style = self.text_style();
-        text_style.font_family = Some(family);
-        text_style.font_features = Some(features);
-        text_style.font_weight = Some(weight);
-        text_style.font_style = Some(style);
-        text_style.font_fallbacks = fallbacks;
-
+        self.text_style().set_font(font);
         self
     }
 
