@@ -13,10 +13,10 @@ use ui::{Context, IntoElement, Styled, Window, WindowInsets, canvas, px};
 use crate::{
     a11y::{
         InMemoryPlatformAccessibility, MobileA11yAction, SafeAreaMetrics,
-        build_accessibility_tree_with_layout, parse_explorer_star_id,
-        perform_a11y_action_with_layout,
+        build_accessibility_tree_with_layout, build_frame_accessibility_tree,
+        parse_explorer_star_id, perform_a11y_action_with_layout,
     },
-    state::{MobileAppState, MobileRoute, MobileSheet, SettingsOthersLink},
+    state::{DocMode, MobileAppState, MobileRoute, MobileSheet, SettingsOthersLink},
 };
 
 use super::{A11yBoundsMap, MobileShellView, apply_measured_bounds};
@@ -66,17 +66,32 @@ impl MobileShellView {
 
     /// Build the semantic tree for the current frame. The host `PlatformAccessibility` sink
     /// publishes once at paint time after `apply_measured_bounds` fills layout rects.
+    ///
+    /// While the embedded editor shows a document with blocks in Page mode, the tree leaves the
+    /// blocks to `measure_page_semantics`, which adds only the blocks that the editor paints.
     pub(super) fn sync_a11y_tree(
         &mut self,
         viewport_w: f32,
         viewport_h: f32,
         safe_metrics: SafeAreaMetrics,
     ) {
-        self.published_a11y_tree = build_accessibility_tree_with_layout(
+        let defer_page_blocks = match &self.state.route {
+            MobileRoute::Page(doc_id) => {
+                self.page_editor.entity().is_some()
+                    && self.state.page_view_mode(doc_id) == DocMode::Page
+                    && self
+                        .state
+                        .doc_by_id(doc_id)
+                        .is_some_and(|doc| !doc.blocks.is_empty())
+            }
+            _ => false,
+        };
+        self.published_a11y_tree = build_frame_accessibility_tree(
             &mut self.state,
             viewport_w,
             viewport_h,
             safe_metrics,
+            defer_page_blocks,
         );
         self.last_viewport = (viewport_w, viewport_h);
         self.last_safe_area = safe_metrics;

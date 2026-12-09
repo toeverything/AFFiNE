@@ -36,7 +36,7 @@ use affine_client::{
 use affine_i18n::Key;
 
 use crate::{
-    locale_format::SETTINGS_GROUPS,
+    locale_format::{SETTINGS_GROUPS, WEEKDAY_SHORT},
     state::{
         MobileAppState, MobileRoute, MobileSheet, MobileTab, SettingRowInteraction, SettingsGroupId,
     },
@@ -84,6 +84,19 @@ pub fn build_accessibility_tree_with_layout(
     viewport_width: f32,
     viewport_height: f32,
     safe: SafeAreaMetrics,
+) -> AccessibilityTree {
+    build_frame_accessibility_tree(state, viewport_width, viewport_height, safe, false)
+}
+
+/// Build the accessibility tree of one frame. With `defer_page_blocks`, a live editor shows the
+/// document of the `Page` route in Page mode, and `measure_page_content` adds the document
+/// blocks that it paints in this frame.
+pub(crate) fn build_frame_accessibility_tree(
+    state: &mut MobileAppState,
+    viewport_width: f32,
+    viewport_height: f32,
+    safe: SafeAreaMetrics,
+    defer_page_blocks: bool,
 ) -> AccessibilityTree {
     let locale = state.locale();
     let mut nodes: BTreeMap<String, AccessibilityNode> = BTreeMap::new();
@@ -318,6 +331,7 @@ pub fn build_accessibility_tree_with_layout(
             &doc_id,
             (content_left, content_w),
             chrome_hidden,
+            defer_page_blocks,
             viewport_height,
             safe,
             is_rtl,
@@ -509,6 +523,178 @@ pub fn build_accessibility_tree_with_layout(
     );
 
     AccessibilityTree { root_id, nodes }
+}
+
+/// Buttons of the journal week strip of `doc_id` in reading order, when the document is a
+/// journal. Painted bounds replace these estimates once the frame is laid out.
+#[allow(clippy::too_many_arguments)]
+fn insert_journal_strip_nodes(
+    state: &MobileAppState,
+    viewport_h: f32,
+    doc_id: &str,
+    content_left: f32,
+    content_w: f32,
+    safe_top: f32,
+    is_rtl: bool,
+    nodes: &mut BTreeMap<String, AccessibilityNode>,
+) -> Vec<String> {
+    let (Some(selected), Some(week_date)) = (
+        state
+            .doc_by_id(doc_id)
+            .and_then(|d| d.journal_date.as_deref()),
+        state.journal_strip_date(doc_id),
+    ) else {
+        return Vec::new();
+    };
+    let locale = state.locale();
+    let expanded = state.page_session.journal_month_expanded;
+    let top = safe_top + 52.0;
+    let inline_x = |start: f32, width: f32| {
+        if is_rtl {
+            content_left + (content_w - start - width).max(0.0)
+        } else {
+            content_left + start
+        }
+    };
+    let mut buttons = vec![(
+        "mobile.page.journal_strip.prev_btn".to_string(),
+        if expanded {
+            Key::MobileShellPrevMonth.t(locale)
+        } else {
+            Key::MobileShellPrevWeekLabel.t(locale)
+        }
+        .to_string(),
+        false,
+        (inline_x(4.0, 44.0), top, 44.0),
+    )];
+    buttons.push((
+        "mobile.page.journal_strip.calendar_btn".to_string(),
+        Key::MobileShellJournalCalendar.t(locale).to_string(),
+        false,
+        (
+            inline_x(48.0, (content_w - 96.0).max(44.0)),
+            top,
+            (content_w - 96.0).max(44.0),
+        ),
+    ));
+    if state.journal_strip_shows_today(doc_id) {
+        buttons.push((
+            "mobile.page.journal_strip.today_btn".to_string(),
+            Key::MobileShellTodayBtnLabel.t(locale).to_string(),
+            false,
+            (inline_x(content_w - 112.0, 60.0), top, 60.0),
+        ));
+    }
+    buttons.push((
+        "mobile.page.journal_strip.next_btn".to_string(),
+        if expanded {
+            Key::MobileShellNextMonth.t(locale)
+        } else {
+            Key::MobileShellNextWeekLabel.t(locale)
+        }
+        .to_string(),
+        false,
+        (inline_x(content_w - 48.0, 44.0), top, 44.0),
+    ));
+    let cell_w = ((content_w - 8.0 - 3.0) / 7.0).max(1.0);
+    let weeks = if expanded {
+        crate::views::month_weeks(&week_date)
+    } else {
+        vec![crate::views::week_days_for_date(&week_date)]
+    };
+    let grid_height = weeks.len() as f32 * 48.0;
+    let visible_height = crate::views::journal_month_viewport_height(viewport_h).min(grid_height);
+    let scroll_limit = (grid_height - visible_height).max(0.0);
+    let scroll_y = if expanded {
+        state
+            .page_session
+            .journal_month_scroll_y
+            .clamp(0.0, scroll_limit)
+    } else {
+        0.0
+    };
+    let mut region = None;
+    if expanded {
+        let id = crate::views::JOURNAL_MONTH_VIEWPORT.to_string();
+        nodes.insert(
+            id.clone(),
+            AccessibilityNode {
+                id: id.clone(),
+                role: AccessibilityRole::Region,
+                name: Key::MobileShellJournalCalendar.t(locale).to_string(),
+                value: (scroll_limit > 0.0).then(|| format!("{scroll_y:.0}/{scroll_limit:.0}")),
+                state: AccessibilityState::default(),
+                focused: false,
+                bounds: AccessibilityBounds {
+                    x: content_left + 4.0,
+                    y: top + 64.0,
+                    width: content_w - 8.0,
+                    height: visible_height,
+                },
+                children: Vec::new(),
+            },
+        );
+        region = Some(id);
+    }
+    for (row, week) in weeks.into_iter().enumerate() {
+        let row_top = row as f32 * 48.0 - scroll_y;
+        if expanded && (row_top < -0.5 || row_top + 48.0 > visible_height + 0.5) {
+            continue;
+        }
+        for (idx, (_, day, date)) in week.into_iter().enumerate() {
+            if expanded && date.get(..7) != week_date.get(..7) {
+                continue;
+            }
+            buttons.push((
+                format!("mobile.page.journal_strip.day.{date}"),
+                format!("{} {day}, {date}", WEEKDAY_SHORT[idx].t(locale)),
+                date == selected,
+                (
+                    inline_x(4.0 + idx as f32 * (cell_w + 0.5), cell_w),
+                    top + 44.0 + if expanded { 20.0 } else { 0.0 } + row_top,
+                    cell_w,
+                ),
+            ));
+        }
+    }
+    region
+        .into_iter()
+        .chain(
+            buttons
+                .into_iter()
+                .map(|(id, name, selected, (x, y, width))| {
+                    nodes.insert(
+                        id.clone(),
+                        AccessibilityNode {
+                            id: id.clone(),
+                            role: AccessibilityRole::Button,
+                            name,
+                            value: None,
+                            state: AccessibilityState {
+                                selected,
+                                expanded: id.ends_with(".calendar_btn").then_some(expanded),
+                                disabled: id
+                                    .strip_prefix("mobile.page.journal_strip.day.")
+                                    .is_some_and(|date| {
+                                        state.active_workspace_read_only()
+                                            && !state.has_journal_on(date)
+                                    }),
+                                ..AccessibilityState::default()
+                            },
+                            focused: false,
+                            bounds: AccessibilityBounds {
+                                x,
+                                y,
+                                width,
+                                height: 44.0,
+                            },
+                            children: Vec::new(),
+                        },
+                    );
+                    id
+                }),
+        )
+        .collect()
 }
 
 /// Validate that `tree` has no orphaned nodes, no missing children, and at most one `current`

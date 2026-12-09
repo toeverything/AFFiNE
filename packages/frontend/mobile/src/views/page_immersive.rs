@@ -124,24 +124,25 @@ impl MobileShellView {
         let MobileRoute::Page(doc_id) = &self.state.route else {
             return;
         };
-        let Some(editor) = self.page_editor.entity() else {
-            return;
-        };
-        let editor = editor.read(cx);
-        if editor.active_page_id() != Some(doc_id.as_str()) {
-            return;
-        }
-        let viewport = window.visual_viewport_bounds();
-        let top = editor.canvas_origin().y.max(viewport.origin.y);
-        let bottom = measured
-            .borrow()
-            .get("mobile.tab.home")
-            .map_or(viewport.bottom(), |tab| px(tab.y).min(viewport.bottom()));
-        let clip = ui::Bounds::new(
-            ui::point(viewport.origin.x, top),
-            ui::size(viewport.size.width, (bottom - top).max(px(0.0))),
-        );
-        measure_page_content(&mut self.published_a11y_tree, editor, window, clip);
+        let editor = self
+            .page_editor
+            .entity()
+            .map(|editor| editor.read(cx))
+            .filter(|editor| editor.active_page_id() == Some(doc_id.as_str()))
+            .map(|editor| {
+                let viewport = window.visual_viewport_bounds();
+                let top = editor.canvas_origin().y.max(viewport.origin.y);
+                let bottom = measured
+                    .borrow()
+                    .get("mobile.tab.home")
+                    .map_or(viewport.bottom(), |tab| px(tab.y).min(viewport.bottom()));
+                let clip = ui::Bounds::new(
+                    ui::point(viewport.origin.x, top),
+                    ui::size(viewport.size.width, (bottom - top).max(px(0.0))),
+                );
+                (editor, window, clip)
+            });
+        measure_page_content(&mut self.published_a11y_tree, &self.state, doc_id, editor);
     }
 }
 
@@ -174,4 +175,222 @@ pub(super) fn immersive_canvas_taps(
             }
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use affine_client::AccessibilityTree;
+    use ui::{
+        Application, Bounds, HeadlessPlatform, HeadlessWindow, WindowBounds, WindowHandle,
+        WindowOptions, point, prelude::*, px, size,
+    };
+    use ui_tokens::ThemeMode;
+
+    use crate::{
+        Locale, MobileDocBlock, MobileDocRecord, MobileRoute, MobileShellView,
+        a11y::build_accessibility_tree_with_layout, seed_showcase_state, state::DocMode,
+        validate_accessibility_tree,
+    };
+
+    const BLOCK: &str = "mobile.page.block.";
+
+    struct Host {
+        app: ui::ApplicationHandle,
+        platform: Rc<HeadlessPlatform>,
+        headless: HeadlessWindow,
+        window: WindowHandle<MobileShellView>,
+    }
+
+    impl Host {
+        fn open(blocks: usize, mode: DocMode) -> Self {
+            let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-10");
+            state
+                .active_workspace_mut()
+                .docs_mut()
+                .push(MobileDocRecord {
+                    id: "long".into(),
+                    title: "Long".into(),
+                    body_preview: String::new(),
+                    tags: Vec::new(),
+                    updated_at_ms: 1,
+                    is_favorite: false,
+                    trashed: false,
+                    journal_date: None,
+                    primary_mode: mode,
+                    clock: 1,
+                    outgoing_edges: Vec::new(),
+                    blocks: (0..blocks)
+                        .map(|i| MobileDocBlock::Paragraph {
+                            id: format!("p{i}"),
+                            text: format!("Line {i}"),
+                        })
+                        .collect(),
+                });
+            state.route = MobileRoute::Page("long".into());
+            let platform = HeadlessPlatform::new(390, 844, 2.0);
+            let handle: Rc<RefCell<Option<WindowHandle<MobileShellView>>>> = Rc::default();
+            let handle_out = handle.clone();
+            let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {
+                crate::register_mobile_fonts(cx).expect("register mobile fonts");
+                let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(390.0), px(844.0)));
+                let options = WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    ..WindowOptions::default()
+                };
+                let win = cx
+                    .open_window(options, move |_, cx| {
+                        cx.new(|cx| MobileShellView::new(state, cx))
+                    })
+                    .expect("open mobile window");
+                *handle_out.borrow_mut() = Some(win);
+            });
+            let window = handle.borrow_mut().take().expect("window handle");
+            let headless = platform.windows().into_iter().next().expect("window");
+            let host = Self {
+                app,
+                platform,
+                headless,
+                window,
+            };
+            host.pump();
+            host
+        }
+
+        fn pump(&self) {
+            for _ in 0..2 {
+                self.headless.request_frame();
+                self.platform.run_until_parked();
+            }
+        }
+
+        fn update<R>(
+            &self,
+            f: impl FnOnce(&mut MobileShellView, &mut ui::Context<MobileShellView>) -> R,
+        ) -> R {
+            self.app
+                .update(|cx| self.window.update(cx, |view, _, cx| f(view, cx)))
+                .expect("update shell")
+        }
+
+        fn tree(&self) -> AccessibilityTree {
+            self.update(|view, _| view.published_a11y_tree().clone())
+        }
+    }
+
+    fn main_block_ids(tree: &AccessibilityTree) -> Vec<String> {
+        tree.nodes["app.main"]
+            .children
+            .iter()
+            .filter(|id| id.starts_with(BLOCK))
+            .cloned()
+            .collect()
+    }
+
+    fn block_index(id: &str) -> usize {
+        id.strip_prefix("mobile.page.block.p")
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(usize::MAX)
+    }
+
+    /// The block nodes are the painted blocks only, in reading order between the title and
+    /// `Back`, and every painted block has a node with height.
+    fn assert_painted_blocks(tree: &AccessibilityTree, around: usize) {
+        assert!(validate_accessibility_tree(tree).is_empty());
+        let ids = main_block_ids(tree);
+        let node_ids: Vec<&String> = tree
+            .nodes
+            .keys()
+            .filter(|id| id.starts_with(BLOCK))
+            .collect();
+        assert_eq!(ids.len(), node_ids.len());
+        assert!((3..40).contains(&ids.len()), "{} painted blocks", ids.len());
+        assert!(
+            ids.windows(2)
+                .all(|w| block_index(&w[0]) < block_index(&w[1]))
+        );
+        assert!(ids.iter().any(|id| block_index(id) == around), "{ids:?}");
+        let children = &tree.nodes["app.main"].children;
+        let title = children.iter().position(|id| id == "mobile.page.title");
+        assert_eq!(
+            children.get(title.map_or(usize::MAX, |at| at + 1)),
+            ids.first()
+        );
+        assert_eq!(
+            children.last().map(String::as_str),
+            Some("mobile.page.back_btn")
+        );
+        for id in &ids {
+            assert!(tree.nodes[id].bounds.height > 0.0, "{id}");
+        }
+    }
+
+    #[test]
+    fn live_page_editor_publishes_painted_blocks_while_scrolling_and_keeps_focus() {
+        let host = Host::open(1_000, DocMode::Page);
+        // The frame leaves the blocks to the editor that paints them.
+        let deferred = host.update(|view, cx| {
+            let (width, height) = view.last_viewport;
+            let safe = view.last_safe_area;
+            view.sync_a11y_tree(width, height, safe);
+            cx.notify();
+            view.published_a11y_tree().clone()
+        });
+        assert!(main_block_ids(&deferred).is_empty());
+        assert!(!deferred.nodes.keys().any(|id| id.starts_with(BLOCK)));
+        host.pump();
+        assert_painted_blocks(&host.tree(), 0);
+
+        host.update(|view, cx| {
+            let editor = view.page_editor().cloned().expect("live editor");
+            assert!(editor.update(cx, |editor, cx| editor.scroll_to_block("p500", cx)));
+            cx.notify();
+        });
+        host.pump();
+        let scrolled = host.tree();
+        assert_painted_blocks(&scrolled, 500);
+        assert!(!scrolled.nodes.contains_key("mobile.page.block.p0"));
+
+        host.update(|view, cx| {
+            view.state.focused_a11y_id = Some("mobile.page.block.p3".into());
+            cx.notify();
+        });
+        host.pump();
+        let focused = host.tree();
+        assert!(validate_accessibility_tree(&focused).is_empty());
+        let kept = &focused.nodes["mobile.page.block.p3"];
+        assert!(kept.focused);
+        assert_eq!(kept.bounds, affine_client::AccessibilityBounds::default());
+        assert!(!focused.nodes["app.main"].focused);
+        let ids = main_block_ids(&focused);
+        assert_eq!(
+            ids.first().map(String::as_str),
+            Some("mobile.page.block.p3")
+        );
+        assert!(ids.iter().any(|id| block_index(id) == 500));
+    }
+
+    #[test]
+    fn edgeless_and_empty_pages_keep_the_frame_estimates() {
+        let host = Host::open(1_000, DocMode::Edgeless);
+        let tree = host.tree();
+        let expected = host.update(|view, _| {
+            let (width, height) = view.last_viewport;
+            let safe = view.last_safe_area;
+            build_accessibility_tree_with_layout(&mut view.state, width, height, safe)
+        });
+        assert!(validate_accessibility_tree(&tree).is_empty());
+        assert_eq!(main_block_ids(&tree), main_block_ids(&expected));
+        for id in main_block_ids(&tree) {
+            assert_eq!(tree.nodes[&id].bounds, expected.nodes[&id].bounds, "{id}");
+        }
+        assert!(tree.nodes.contains_key("mobile.page.block.p0"));
+        assert!(!tree.nodes.contains_key("mobile.page.block.p500"));
+
+        let empty = Host::open(0, DocMode::Page).tree();
+        assert!(validate_accessibility_tree(&empty).is_empty());
+        assert_eq!(main_block_ids(&empty), ["mobile.page.block.body"]);
+        assert!(empty.nodes["mobile.page.block.body"].bounds.height > 0.0);
+    }
 }

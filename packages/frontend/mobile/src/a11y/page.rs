@@ -1,24 +1,38 @@
 //! Document header and editor accessibility nodes.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::Bound};
 
-use crate::{
-    locale_format::WEEKDAY_SHORT,
-    state::{MobileAppState, MobileDocBlock, MobileSheet},
-};
+use crate::state::{MobileAppState, MobileDocBlock, MobileSheet};
 use affine_client::{
     AccessibilityBounds, AccessibilityNode, AccessibilityRole, AccessibilityState,
+    AccessibilityTree,
 };
 use affine_i18n::Key;
+use ui_i18n::Locale;
 
 use super::SafeAreaMetrics;
 
+/// ID prefix of the nodes of the document blocks.
+const BLOCK_PREFIX: &str = "mobile.page.block.";
+/// Estimated space below the viewport whose blocks the tree keeps when no editor measures them.
+const ESTIMATE_PREFETCH: f32 = 360.0;
+/// Estimated distance from the top of the title to the top of the first block.
+const ESTIMATE_TITLE_TO_BODY: f32 = 86.0;
+/// Estimated distance from the top of one block to the top of the next.
+const ESTIMATE_ROW: f32 = 72.0;
+/// Estimated block height.
+const ESTIMATE_HEIGHT: f32 = 60.0;
+
+/// Insert the page header, the title, and the document blocks. With `defer_blocks`, a live
+/// editor shows the document in Page mode, and [`measure_page_content`] adds the blocks that it
+/// paints in this frame.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn insert_page_a11y_nodes(
-    state: &mut MobileAppState,
+    state: &MobileAppState,
     doc_id: &str,
     (content_left, content_w): (f32, f32),
     chrome_hidden: bool,
+    defer_blocks: bool,
     viewport_height: f32,
     safe: SafeAreaMetrics,
     is_rtl: bool,
@@ -208,7 +222,7 @@ pub(super) fn insert_page_a11y_nodes(
     }
 
     if header && !in_trash {
-        main_children.extend(insert_journal_strip_nodes(
+        main_children.extend(super::insert_journal_strip_nodes(
             state,
             viewport_height - safe.top - safe.bottom,
             doc_id,
@@ -220,9 +234,8 @@ pub(super) fn insert_page_a11y_nodes(
         ));
     }
 
-    let doc_opt = state.doc_by_id(doc_id).cloned();
-    let ws_id = state.active_workspace_id().to_string();
-    let Some(doc) = doc_opt else {
+    let ws_id = state.active_workspace_id();
+    let Some(doc) = state.doc_by_id(doc_id) else {
         let nf_id = "mobile.page.not_found_back_btn".to_string();
         nodes.insert(
             nf_id.clone(),
@@ -246,7 +259,7 @@ pub(super) fn insert_page_a11y_nodes(
         return;
     };
 
-    let writable = state.can_write_doc(&ws_id, doc_id);
+    let writable = state.can_write_doc(ws_id, doc_id);
     if header && !writable && !in_trash {
         let id = "mobile.page.readonly_status".to_string();
         nodes.insert(
@@ -270,7 +283,7 @@ pub(super) fn insert_page_a11y_nodes(
         main_children.push(id);
     }
     if in_trash && writable {
-        let scoped = crate::encode_scoped_doc_target(&ws_id, doc_id);
+        let scoped = crate::encode_scoped_doc_target(ws_id, doc_id);
         let restore_id = format!("mobile.page.trash_restore_btn.{scoped}");
         nodes.insert(
             restore_id.clone(),
@@ -345,7 +358,7 @@ pub(super) fn insert_page_a11y_nodes(
                 name: if doc.body_preview.trim().is_empty() {
                     Key::MobileShellPageBodyPlaceholder.t(locale).to_string()
                 } else {
-                    doc.body_preview
+                    doc.body_preview.clone()
                 },
                 value: None,
                 state: AccessibilityState::default(),
@@ -360,96 +373,275 @@ pub(super) fn insert_page_a11y_nodes(
             },
         );
         main_children.push(body_id);
-    } else {
-        for (idx, block) in doc.blocks.iter().enumerate() {
-            let block_id = format!("mobile.page.block.{}", block.id());
-            let (role, name, value) = match block {
-                MobileDocBlock::Paragraph { text, .. } => {
-                    (AccessibilityRole::Document, text.clone(), None)
-                }
-                MobileDocBlock::Image {
-                    caption,
-                    width,
-                    height,
-                    mime_type,
-                    ..
-                } => (
-                    AccessibilityRole::Image,
-                    if caption.trim().is_empty() {
-                        format!(
-                            "{} {width}×{height}",
-                            Key::MobileShellMediaImageLabel.t(locale)
-                        )
-                    } else {
-                        caption.clone()
-                    },
-                    Some(mime_type.clone()),
-                ),
-                MobileDocBlock::Attachment {
-                    name, mime_type, ..
-                } => (
-                    AccessibilityRole::Region,
-                    name.clone(),
-                    Some(mime_type.clone()),
-                ),
-            };
-            nodes.insert(
-                block_id.clone(),
-                AccessibilityNode {
-                    id: block_id.clone(),
-                    role,
-                    name,
-                    value,
-                    state: AccessibilityState::default(),
-                    focused: false,
-                    bounds: AccessibilityBounds {
-                        x: content_left + 16.0,
-                        y: safe_top + 200.0 + (idx as f32) * 72.0,
-                        width: (content_w - 32.0).max(44.0),
-                        height: 60.0,
-                    },
-                    children: Vec::new(),
-                },
-            );
-            main_children.push(block_id);
-        }
+    } else if !defer_blocks {
+        insert_estimated_blocks(
+            &doc.blocks,
+            locale,
+            state.focused_a11y_id.as_deref(),
+            EstimatedRows {
+                x: content_left + 16.0,
+                width: (content_w - 32.0).max(44.0),
+                top: safe_top + 114.0 + ESTIMATE_TITLE_TO_BODY,
+                limit: viewport_height + ESTIMATE_PREFETCH,
+            },
+            nodes,
+            main_children,
+        );
     }
 }
 
-/// Replace the document projections with geometry from the editor that painted this frame.
+/// Estimated block rows of a page that no editor measures.
+#[derive(Clone, Copy)]
+struct EstimatedRows {
+    x: f32,
+    width: f32,
+    /// Top of the first block.
+    top: f32,
+    /// Blocks that start at or below this edge stay out of the tree.
+    limit: f32,
+}
+
+impl EstimatedRows {
+    fn bounds(self, idx: usize) -> AccessibilityBounds {
+        AccessibilityBounds {
+            x: self.x,
+            y: self.top + idx as f32 * ESTIMATE_ROW,
+            width: self.width,
+            height: ESTIMATE_HEIGHT,
+        }
+    }
+
+    /// Number of leading blocks that start above `limit`.
+    fn count(self, len: usize) -> usize {
+        (((self.limit - self.top) / ESTIMATE_ROW).ceil().max(0.0) as usize).min(len)
+    }
+}
+
+/// Insert the blocks whose estimated rows start above `rows.limit`, and the focused block also
+/// when it is below. Return whether the focused block is in the tree.
+fn insert_estimated_blocks(
+    blocks: &[MobileDocBlock],
+    locale: Locale,
+    focused: Option<&str>,
+    rows: EstimatedRows,
+    nodes: &mut BTreeMap<String, AccessibilityNode>,
+    out: &mut Vec<String>,
+) -> bool {
+    let focused = focused.and_then(|id| id.strip_prefix(BLOCK_PREFIX));
+    let count = rows.count(blocks.len());
+    let mut focus_in_tree = false;
+    for (idx, block) in blocks.iter().enumerate().take(count) {
+        let focus = focused == Some(block.id());
+        focus_in_tree |= focus;
+        out.push(insert_block_node(
+            block,
+            locale,
+            rows.bounds(idx),
+            focus,
+            nodes,
+        ));
+    }
+    if !focus_in_tree
+        && let Some(id) = focused
+        && let Some(offset) = blocks[count..].iter().position(|b| b.id() == id)
+    {
+        let idx = count + offset;
+        out.push(insert_block_node(
+            &blocks[idx],
+            locale,
+            rows.bounds(idx),
+            true,
+            nodes,
+        ));
+        focus_in_tree = true;
+    }
+    focus_in_tree
+}
+
+/// Insert the node of `block` and return its ID.
+fn insert_block_node(
+    block: &MobileDocBlock,
+    locale: Locale,
+    bounds: AccessibilityBounds,
+    focused: bool,
+    nodes: &mut BTreeMap<String, AccessibilityNode>,
+) -> String {
+    let id = format!("{BLOCK_PREFIX}{}", block.id());
+    let (role, name, value) = match block {
+        MobileDocBlock::Paragraph { text, .. } => (AccessibilityRole::Document, text.clone(), None),
+        MobileDocBlock::Image {
+            caption,
+            width,
+            height,
+            mime_type,
+            ..
+        } => (
+            AccessibilityRole::Image,
+            if caption.trim().is_empty() {
+                format!(
+                    "{} {width}×{height}",
+                    Key::MobileShellMediaImageLabel.t(locale)
+                )
+            } else {
+                caption.clone()
+            },
+            Some(mime_type.clone()),
+        ),
+        MobileDocBlock::Attachment {
+            name, mime_type, ..
+        } => (
+            AccessibilityRole::Region,
+            name.clone(),
+            Some(mime_type.clone()),
+        ),
+    };
+    nodes.insert(
+        id.clone(),
+        AccessibilityNode {
+            id: id.clone(),
+            role,
+            name,
+            value,
+            state: AccessibilityState::default(),
+            focused,
+            bounds,
+            children: Vec::new(),
+        },
+    );
+    id
+}
+
+/// The index of the block `id` in `blocks`, searched from `cursor` to the end and then from the
+/// start. A hit moves `cursor` past it, so blocks in document order cost one step each.
+fn find_block(blocks: &[MobileDocBlock], cursor: &mut usize, id: &str) -> Option<usize> {
+    let start = (*cursor).min(blocks.len());
+    let hit = (start..blocks.len())
+        .chain(0..start)
+        .find(|&idx| blocks[idx].id() == id)?;
+    *cursor = hit + 1;
+    Some(hit)
+}
+
+/// The blocks that reach into the band `[top, bottom)`, where `span` gives the top and the
+/// height of a block. A tall block above `top` can still reach into the band, so only the end of
+/// the range is a binary search: block tops are in order, block bottoms are not. Tops out of
+/// order or not finite scan every block.
+fn band_blocks<T>(
+    blocks: &[T],
+    span: impl Fn(&T) -> (f32, f32) + Copy,
+    top: f32,
+    bottom: f32,
+) -> impl Iterator<Item = &T> {
+    let ordered = blocks
+        .iter()
+        .try_fold(f32::NEG_INFINITY, |prev, b| {
+            let y = span(b).0;
+            (y.is_finite() && y >= prev).then_some(y)
+        })
+        .is_some();
+    let end = if ordered {
+        blocks.partition_point(|b| span(b).0 < bottom)
+    } else {
+        blocks.len()
+    };
+    blocks[..end].iter().filter(move |b| {
+        let (y, h) = span(b);
+        y < bottom && y + h > top
+    })
+}
+
+/// Put `ids` into the children of `app.main` right after the page title, in place of the block
+/// nodes that the frame had.
+fn place_block_ids(tree: &mut AccessibilityTree, ids: Vec<String>, focus_in_tree: bool) {
+    let Some(main) = tree.nodes.get_mut("app.main") else {
+        return;
+    };
+    main.children.retain(|id| !id.starts_with(BLOCK_PREFIX));
+    let at = main
+        .children
+        .iter()
+        .position(|id| id == "mobile.page.title")
+        .map_or(main.children.len(), |idx| idx + 1);
+    main.children.splice(at..at, ids);
+    if focus_in_tree {
+        main.focused = false;
+    }
+}
+
+/// IDs of the block nodes in `tree`.
+fn block_node_ids(tree: &AccessibilityTree) -> impl Iterator<Item = &String> {
+    tree.nodes
+        .range::<str, _>((Bound::Included(BLOCK_PREFIX), Bound::Unbounded))
+        .map(|(id, _)| id)
+        .take_while(|id| id.starts_with(BLOCK_PREFIX))
+}
+
+/// Put the document blocks of the page `doc_id` into `tree` with the geometry of the editor
+/// that painted this frame: only the blocks inside `clip`, and the focused block also when it is
+/// outside. Without a measurable editor, a tree whose frame left the blocks to the editor gets
+/// the estimated rows instead.
 pub(crate) fn measure_page_content(
-    tree: &mut affine_client::AccessibilityTree,
-    editor: &playground::PlaygroundView,
-    window: &ui::Window,
-    clip: ui::Bounds<ui::Pixels>,
+    tree: &mut AccessibilityTree,
+    state: &MobileAppState,
+    doc_id: &str,
+    editor: Option<(
+        &playground::PlaygroundView,
+        &ui::Window,
+        ui::Bounds<ui::Pixels>,
+    )>,
 ) {
     use playground::{PlaygroundMode, SelectionEndpointAnchor, editor_session::DocPoint};
     use ui::{Bounds, point, px, size};
 
-    if editor.mode() != PlaygroundMode::Page {
-        return;
-    }
-    let Some(layout) = editor.flow_layout() else {
+    let Some(doc) = state.doc_by_id(doc_id) else {
         return;
     };
-    let Some(anchor) = layout.blocks.iter().find(|block| block.is_title_block) else {
+    let Some(title) = tree.nodes.get("mobile.page.title").map(|n| n.bounds) else {
         return;
     };
-    let position = DocPoint::new(&anchor.block_id, 0);
-    let Some(world) = anchor.caret_rect(position.caret) else {
-        return;
-    };
-    let Some(screen) =
-        editor.caret_rect_for_anchor(&SelectionEndpointAnchor::Doc(position), window)
-    else {
+    let locale = state.locale();
+    let focused = state.focused_a11y_id.as_deref();
+    let measured = editor.and_then(|(editor, window, clip)| {
+        if editor.mode() != PlaygroundMode::Page {
+            return None;
+        }
+        let layout = editor.flow_layout()?;
+        let anchor = layout.blocks.iter().find(|block| block.is_title_block)?;
+        let position = DocPoint::new(&anchor.block_id, 0);
+        let world = anchor.caret_rect(position.caret)?;
+        let screen =
+            editor.caret_rect_for_anchor(&SelectionEndpointAnchor::Doc(position), window)?;
+        let (dx, dy, title) = (screen.x - world.x, screen.y - world.y, anchor.rect());
+        Some((layout, dx, dy, clip, title))
+    });
+    let Some((layout, dx, dy, clip, title_rect)) = measured else {
+        if !doc.blocks.is_empty() && block_node_ids(tree).next().is_none() {
+            let rows = EstimatedRows {
+                x: title.x,
+                width: title.width,
+                top: title.y + ESTIMATE_TITLE_TO_BODY,
+                limit: tree
+                    .nodes
+                    .get(&tree.root_id)
+                    .map_or(0.0, |n| n.bounds.height)
+                    + ESTIMATE_PREFETCH,
+            };
+            let mut ids = Vec::new();
+            let focus_in_tree = insert_estimated_blocks(
+                &doc.blocks,
+                locale,
+                focused,
+                rows,
+                &mut tree.nodes,
+                &mut ids,
+            );
+            place_block_ids(tree, ids, focus_in_tree);
+        }
         return;
     };
     let measure = |rect: playground::block_flow::FlowRect| {
         let visible = Bounds::new(
-            point(
-                px(screen.x - world.x + rect.x),
-                px(screen.y - world.y + rect.y),
-            ),
+            point(px(dx + rect.x), px(dy + rect.y)),
             size(px(rect.w), px(rect.h)),
         )
         .intersect(&clip);
@@ -460,200 +652,241 @@ pub(crate) fn measure_page_content(
             height: f32::from(visible.size.height).max(0.0),
         }
     };
-    if let Some(title) = tree.nodes.get_mut("mobile.page.title") {
-        title.bounds = measure(anchor.rect());
+    if let Some(node) = tree.nodes.get_mut("mobile.page.title") {
+        node.bounds = measure(title_rect);
     }
-    for (id, node) in &mut tree.nodes {
-        if id.starts_with("mobile.page.block.") {
-            node.bounds = AccessibilityBounds::default();
-        }
-    }
-    if let Some(body) = tree.nodes.get_mut("mobile.page.block.body")
-        && let Some(first) = layout
-            .blocks
-            .iter()
-            .find(|b| !b.is_title_block && b.editable())
-    {
-        body.bounds = measure(first.rect());
-    }
-    for block in layout.blocks.iter().filter(|block| !block.is_title_block) {
-        let bounds = measure(block.rect());
-        if bounds.height > 0.0
-            && let Some(node) = tree
-                .nodes
-                .get_mut(&format!("mobile.page.block.{}", block.block_id))
+    if doc.blocks.is_empty() {
+        if let Some(body) = tree.nodes.get_mut("mobile.page.block.body")
+            && let Some(first) = layout
+                .blocks
+                .iter()
+                .find(|b| !b.is_title_block && b.editable())
         {
-            node.bounds = bounds;
+            body.bounds = measure(first.rect());
         }
+        return;
     }
-}
-
-/// Buttons of the journal week strip of `doc_id` in reading order, when the document is a
-/// journal. Painted bounds replace these estimates once the frame is laid out.
-#[allow(clippy::too_many_arguments)]
-fn insert_journal_strip_nodes(
-    state: &MobileAppState,
-    viewport_h: f32,
-    doc_id: &str,
-    content_left: f32,
-    content_w: f32,
-    safe_top: f32,
-    is_rtl: bool,
-    nodes: &mut BTreeMap<String, AccessibilityNode>,
-) -> Vec<String> {
-    let (Some(selected), Some(week_date)) = (
-        state.doc_by_id(doc_id).and_then(|d| d.journal_date.clone()),
-        state.journal_strip_date(doc_id),
-    ) else {
-        return Vec::new();
-    };
-    let locale = state.locale();
-    let expanded = state.page_session.journal_month_expanded;
-    let top = safe_top + 52.0;
-    let inline_x = |start: f32, width: f32| {
-        if is_rtl {
-            content_left + (content_w - start - width).max(0.0)
-        } else {
-            content_left + start
-        }
-    };
-    let mut buttons = vec![(
-        "mobile.page.journal_strip.prev_btn".to_string(),
-        if expanded {
-            Key::MobileShellPrevMonth.t(locale)
-        } else {
-            Key::MobileShellPrevWeekLabel.t(locale)
-        }
-        .to_string(),
-        false,
-        (inline_x(4.0, 44.0), top, 44.0),
-    )];
-    buttons.push((
-        "mobile.page.journal_strip.calendar_btn".to_string(),
-        Key::MobileShellJournalCalendar.t(locale).to_string(),
-        false,
-        (
-            inline_x(48.0, (content_w - 96.0).max(44.0)),
-            top,
-            (content_w - 96.0).max(44.0),
-        ),
-    ));
-    if state.journal_strip_shows_today(doc_id) {
-        buttons.push((
-            "mobile.page.journal_strip.today_btn".to_string(),
-            Key::MobileShellTodayBtnLabel.t(locale).to_string(),
-            false,
-            (inline_x(content_w - 112.0, 60.0), top, 60.0),
-        ));
+    if !tree.nodes.contains_key("app.main") {
+        return;
     }
-    buttons.push((
-        "mobile.page.journal_strip.next_btn".to_string(),
-        if expanded {
-            Key::MobileShellNextMonth.t(locale)
-        } else {
-            Key::MobileShellNextWeekLabel.t(locale)
-        }
-        .to_string(),
-        false,
-        (inline_x(content_w - 48.0, 44.0), top, 44.0),
-    ));
-    let cell_w = ((content_w - 8.0 - 3.0) / 7.0).max(1.0);
-    let weeks = if expanded {
-        crate::views::month_weeks(&week_date)
-    } else {
-        vec![crate::views::week_days_for_date(&week_date)]
-    };
-    let grid_height = weeks.len() as f32 * 48.0;
-    let visible_height = crate::views::journal_month_viewport_height(viewport_h).min(grid_height);
-    let scroll_limit = (grid_height - visible_height).max(0.0);
-    let scroll_y = if expanded {
-        state
-            .page_session
-            .journal_month_scroll_y
-            .clamp(0.0, scroll_limit)
-    } else {
-        0.0
-    };
-    let mut region = None;
-    if expanded {
-        let id = crate::views::JOURNAL_MONTH_VIEWPORT.to_string();
-        nodes.insert(
-            id.clone(),
-            AccessibilityNode {
-                id: id.clone(),
-                role: AccessibilityRole::Region,
-                name: Key::MobileShellJournalCalendar.t(locale).to_string(),
-                value: (scroll_limit > 0.0).then(|| format!("{scroll_y:.0}/{scroll_limit:.0}")),
-                state: AccessibilityState::default(),
-                focused: false,
-                bounds: AccessibilityBounds {
-                    x: content_left + 4.0,
-                    y: top + 64.0,
-                    width: content_w - 8.0,
-                    height: visible_height,
-                },
-                children: Vec::new(),
-            },
-        );
-        region = Some(id);
+    let stale: Vec<String> = block_node_ids(tree).cloned().collect();
+    for id in &stale {
+        tree.nodes.remove(id);
     }
-    for (row, week) in weeks.into_iter().enumerate() {
-        let row_top = row as f32 * 48.0 - scroll_y;
-        if expanded && (row_top < -0.5 || row_top + 48.0 > visible_height + 0.5) {
+    let top = f32::from(clip.origin.y) - dy;
+    let bottom = f32::from(clip.bottom()) - dy;
+    let focused_block = focused.and_then(|id| id.strip_prefix(BLOCK_PREFIX));
+    let mut cursor = 0;
+    let mut shown: Vec<(usize, AccessibilityBounds)> = Vec::new();
+    let span = |b: &playground::block_flow::FlowBlock| (b.y, b.body.height);
+    for block in band_blocks(&layout.blocks, span, top, bottom) {
+        if block.is_title_block {
             continue;
         }
-        for (idx, (_, day, date)) in week.into_iter().enumerate() {
-            if expanded && date.get(..7) != week_date.get(..7) {
-                continue;
-            }
-            buttons.push((
-                format!("mobile.page.journal_strip.day.{date}"),
-                format!("{} {day}, {date}", WEEKDAY_SHORT[idx].t(locale)),
-                date == selected,
-                (
-                    inline_x(4.0 + idx as f32 * (cell_w + 0.5), cell_w),
-                    top + 44.0 + if expanded { 20.0 } else { 0.0 } + row_top,
-                    cell_w,
-                ),
-            ));
+        let bounds = measure(block.rect());
+        if bounds.height > 0.0
+            && let Some(idx) = find_block(&doc.blocks, &mut cursor, &block.block_id)
+        {
+            shown.push((idx, bounds));
         }
     }
-    region
+    if let Some(id) = focused_block
+        && !shown.iter().any(|&(idx, _)| doc.blocks[idx].id() == id)
+        && let Some(idx) = find_block(&doc.blocks, &mut cursor, id)
+    {
+        shown.push((idx, AccessibilityBounds::default()));
+    }
+    shown.sort_unstable_by_key(|&(idx, _)| idx);
+    let mut focus_in_tree = false;
+    let ids = shown
         .into_iter()
-        .chain(
-            buttons
-                .into_iter()
-                .map(|(id, name, selected, (x, y, width))| {
-                    nodes.insert(
-                        id.clone(),
-                        AccessibilityNode {
-                            id: id.clone(),
-                            role: AccessibilityRole::Button,
-                            name,
-                            value: None,
-                            state: AccessibilityState {
-                                selected,
-                                expanded: id.ends_with(".calendar_btn").then_some(expanded),
-                                disabled: id
-                                    .strip_prefix("mobile.page.journal_strip.day.")
-                                    .is_some_and(|date| {
-                                        state.active_workspace_read_only()
-                                            && !state.has_journal_on(date)
-                                    }),
-                                ..AccessibilityState::default()
-                            },
-                            focused: false,
-                            bounds: AccessibilityBounds {
-                                x,
-                                y,
-                                width,
-                                height: 44.0,
-                            },
-                            children: Vec::new(),
-                        },
-                    );
-                    id
-                }),
-        )
-        .collect()
+        .map(|(idx, bounds)| {
+            let block = &doc.blocks[idx];
+            let focus = focused_block == Some(block.id());
+            focus_in_tree |= focus;
+            insert_block_node(block, locale, bounds, focus, &mut tree.nodes)
+        })
+        .collect();
+    place_block_ids(tree, ids, focus_in_tree);
+}
+
+#[cfg(test)]
+mod tests {
+    use ui_tokens::ThemeMode;
+
+    use super::{BLOCK_PREFIX, band_blocks, find_block};
+    use crate::{
+        Locale, MobileDocBlock, MobileDocRecord, MobileRoute, SafeAreaMetrics,
+        a11y::build_accessibility_tree_with_layout, seed_showcase_state, state::DocMode,
+        validate_accessibility_tree,
+    };
+
+    fn paragraphs(count: usize) -> Vec<MobileDocBlock> {
+        (0..count)
+            .map(|i| MobileDocBlock::Paragraph {
+                id: format!("p{i}"),
+                text: format!("Line {i}"),
+            })
+            .collect()
+    }
+
+    fn page_state(blocks: Vec<MobileDocBlock>) -> crate::MobileAppState {
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-10");
+        state
+            .active_workspace_mut()
+            .docs_mut()
+            .push(MobileDocRecord {
+                id: "long".into(),
+                title: "Long".into(),
+                body_preview: String::new(),
+                tags: Vec::new(),
+                updated_at_ms: 1,
+                is_favorite: false,
+                trashed: false,
+                journal_date: None,
+                primary_mode: DocMode::Page,
+                clock: 1,
+                outgoing_edges: Vec::new(),
+                blocks,
+            });
+        state.route = MobileRoute::Page("long".into());
+        state
+    }
+
+    fn block_ids(tree: &affine_client::AccessibilityTree) -> Vec<&str> {
+        tree.nodes["app.main"]
+            .children
+            .iter()
+            .filter(|id| id.starts_with(BLOCK_PREFIX))
+            .map(String::as_str)
+            .collect()
+    }
+
+    #[test]
+    fn estimated_page_blocks_cover_the_viewport_window_focus_and_reading_order() {
+        let safe = SafeAreaMetrics {
+            top: 47.0,
+            bottom: 34.0,
+            ..SafeAreaMetrics::default()
+        };
+        // (block count, focused block, expected block IDs in reading order)
+        let window: Vec<String> = (0..14).map(|i| format!("{BLOCK_PREFIX}p{i}")).collect();
+        let mut window_and_focus = window.clone();
+        window_and_focus.push(format!("{BLOCK_PREFIX}p500"));
+        let short: Vec<String> = (0..3).map(|i| format!("{BLOCK_PREFIX}p{i}")).collect();
+        let cases: [(usize, Option<(&str, f32)>, &[String]); 4] = [
+            (1_000, None, &window),
+            (
+                1_000,
+                Some(("mobile.page.block.p500", 247.0 + 72.0 * 500.0)),
+                &window_and_focus,
+            ),
+            (
+                1_000,
+                Some(("mobile.page.block.p5", 247.0 + 72.0 * 5.0)),
+                &window,
+            ),
+            (3, None, &short),
+        ];
+        for (count, focus, expected) in cases {
+            let focused = focus.map(|(id, _)| id);
+            let mut state = page_state(paragraphs(count));
+            state.focused_a11y_id = focused.map(str::to_string);
+            let tree = build_accessibility_tree_with_layout(&mut state, 390.0, 844.0, safe);
+            assert!(validate_accessibility_tree(&tree).is_empty());
+            assert_eq!(
+                block_ids(&tree),
+                expected,
+                "{count} blocks, focus {focused:?}"
+            );
+            let children = &tree.nodes["app.main"].children;
+            let title = children.iter().position(|id| id == "mobile.page.title");
+            assert_eq!(
+                children.get(title.map_or(usize::MAX, |at| at + 1)),
+                expected.first()
+            );
+            assert_eq!(
+                children.last().map(String::as_str),
+                Some("mobile.page.back_btn")
+            );
+            let first = &tree.nodes[&format!("{BLOCK_PREFIX}p0")].bounds;
+            assert_eq!((first.y, first.height), (47.0 + 200.0, 60.0));
+            if let Some((id, y)) = focus {
+                assert!(tree.nodes[id].focused);
+                assert!(!tree.nodes["app.main"].focused);
+                assert_eq!(tree.nodes[id].bounds.y, y);
+            }
+        }
+    }
+
+    #[test]
+    fn empty_page_keeps_the_body_placeholder_node() {
+        let mut state = page_state(Vec::new());
+        let tree = build_accessibility_tree_with_layout(
+            &mut state,
+            390.0,
+            844.0,
+            SafeAreaMetrics::default(),
+        );
+        assert!(validate_accessibility_tree(&tree).is_empty());
+        assert_eq!(block_ids(&tree), ["mobile.page.block.body"]);
+    }
+
+    #[test]
+    fn band_blocks_keep_tall_blocks_across_the_top_and_scan_unordered_tops() {
+        // (top, height) of each block, band, expected block indices
+        let cases: [(&[(f32, f32)], (f32, f32), &[usize]); 5] = [
+            // A tall callout starts above the band and reaches into it.
+            (
+                &[(0.0, 900.0), (20.0, 30.0), (60.0, 30.0), (1_000.0, 30.0)],
+                (500.0, 1_100.0),
+                &[0, 3],
+            ),
+            (
+                &[(0.0, 30.0), (40.0, 30.0), (80.0, 30.0)],
+                (35.0, 75.0),
+                &[1],
+            ),
+            // A block that ends on the top edge or starts on the bottom edge stays out.
+            (
+                &[(0.0, 40.0), (40.0, 40.0), (80.0, 40.0)],
+                (40.0, 80.0),
+                &[1],
+            ),
+            (
+                &[(80.0, 30.0), (0.0, 30.0), (40.0, 30.0)],
+                (35.0, 75.0),
+                &[2],
+            ),
+            (
+                &[(0.0, 30.0), (f32::NAN, 30.0), (40.0, 30.0)],
+                (35.0, 75.0),
+                &[2],
+            ),
+        ];
+        for (blocks, (top, bottom), expected) in cases {
+            let hits: Vec<usize> = band_blocks(blocks, |b| *b, top, bottom)
+                .filter_map(|hit| blocks.iter().position(|b| std::ptr::eq(b, hit)))
+                .collect();
+            assert_eq!(hits, expected, "{blocks:?} in {top}..{bottom}");
+        }
+    }
+
+    #[test]
+    fn find_block_walks_forward_and_wraps_once() {
+        let blocks = paragraphs(6);
+        let mut cursor = 0;
+        // (wanted ID, expected index, cursor after)
+        for (id, index, after) in [
+            ("p2", Some(2), 3),
+            ("p3", Some(3), 4),
+            ("missing", None, 4),
+            ("p1", Some(1), 2),
+            ("p5", Some(5), 6),
+            ("p0", Some(0), 1),
+        ] {
+            assert_eq!(find_block(&blocks, &mut cursor, id), index, "{id}");
+            assert_eq!(cursor, after, "{id}");
+        }
+    }
 }
