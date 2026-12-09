@@ -3657,10 +3657,7 @@ mod tests {
             page.add_block("big-code", code, Some("showcase-note"), Some(0), 0)
                 .expect("add code block");
         });
-        session.overlay(OverlayEvent::ToggleCodeMoreMenu {
-            block_id: "big-code".into(),
-            anchor: FlowRect::new(400.0, 200.0, 28.0, 28.0),
-        });
+        session.overlay(OverlayEvent::ToggleCodeMoreMenu("big-code".into()));
         let mut frame = session.settle();
         for _ in 0..3 {
             frame = session.frame();
@@ -3748,10 +3745,7 @@ mod tests {
                     view.set_document(code_gesture_document("workspace-a", "first"), cx);
                 });
                 let open_menu = || {
-                    session.overlay(OverlayEvent::ToggleCodeMoreMenu {
-                        block_id: "code".into(),
-                        anchor: FlowRect::new(400.0, 200.0, 28.0, 28.0),
-                    });
+                    session.overlay(OverlayEvent::ToggleCodeMoreMenu("code".into()));
                     session.settle()
                 };
                 let id = format!("overlay.code_more_menu.{action}");

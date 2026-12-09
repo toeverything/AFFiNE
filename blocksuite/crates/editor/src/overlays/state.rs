@@ -449,8 +449,8 @@ impl Overlays {
             OverlayEvent::EditCaption { .. }
             | OverlayEvent::CaptionMouseDown { .. }
             | OverlayEvent::CodeMoreAction { .. } => {}
-            OverlayEvent::ToggleCodeMoreMenu { block_id, anchor } => {
-                self.toggle_code_more_menu(block_id, anchor, now_ms);
+            OverlayEvent::ToggleCodeMoreMenu(block_id) => {
+                self.toggle_code_more_menu(block_id, now_ms);
                 effects.redraw = true;
             }
             OverlayEvent::CloseCodeMoreMenu => {

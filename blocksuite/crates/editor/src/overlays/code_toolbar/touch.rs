@@ -45,6 +45,7 @@ impl Overlays {
         cx: &mut Context<V>,
     ) -> Option<AnyElement> {
         self.code_toolbar_rect = None;
+        self.touch_code_more_anchor = None;
         let touch =
             scene.is_touch || matches!(scene.form_factor, FormFactor::Phone | FormFactor::Tablet);
         if !touch || self.code_lang_picker().is_some() {
@@ -396,12 +397,25 @@ impl Overlays {
                 .child(del_btn);
         }
 
-        let more_anchor = FlowRect::new(
+        let raw_more_anchor = FlowRect::new(
             rect.right() - TOOLBAR_PADDING - POPOVER_BORDER - btn,
             rect.y + TOOLBAR_PADDING + POPOVER_BORDER,
             btn,
             btn,
         );
+        let clip_x0 = (rect.x + TOOLBAR_PADDING + POPOVER_BORDER).max(vp.x);
+        let clip_y0 = (rect.y + TOOLBAR_PADDING + POPOVER_BORDER).max(vp.y);
+        let clip_x1 = (rect.right() - TOOLBAR_PADDING - POPOVER_BORDER).min(vp.right());
+        let clip_y1 = (rect.bottom() - TOOLBAR_PADDING - POPOVER_BORDER).min(vp.bottom());
+        let ix0 = raw_more_anchor.x.max(clip_x0);
+        let iy0 = raw_more_anchor.y.max(clip_y0);
+        let ix1 = raw_more_anchor.right().min(clip_x1);
+        let iy1 = raw_more_anchor.bottom().min(clip_y1);
+        let clipped_more_anchor =
+            (ix1 > ix0 && iy1 > iy0).then(|| FlowRect::new(ix0, iy0, ix1 - ix0, iy1 - iy0));
+        self.touch_code_more_anchor =
+            clipped_more_anchor.map(|anchor| (block_id.to_owned(), anchor));
+
         let more_open = self
             .code_more_menu()
             .is_some_and(|menu| menu.block_id == block_id);
@@ -409,13 +423,13 @@ impl Overlays {
             "more",
             more_open,
             "More",
-            OverlayEvent::ToggleCodeMoreMenu {
-                block_id: block_id.to_owned(),
-                anchor: more_anchor,
-            },
+            OverlayEvent::ToggleCodeMoreMenu(block_id.to_owned()),
             icon("MoreVerticalIcon", 16.0, palette.icon).into_any_element(),
             cx,
         );
-        Some(root.child(more(true)).into_any_element())
+        Some(
+            root.child(more(clipped_more_anchor.is_some()))
+                .into_any_element(),
+        )
     }
 }

@@ -4,6 +4,8 @@
 mod more_menu;
 mod touch;
 
+use std::{cell::Cell, rc::Rc};
+
 use blocksuite_playground_doc::read::BlockContent;
 use ui::{AnyElement, Context, FontWeight, Hsla, MouseButton, div, prelude::*, px};
 
@@ -17,8 +19,9 @@ use crate::{
 
 use super::{
     COPY_BUTTON_SIZE, EaseOut, OverlayEvent, OverlayHost, OverlayScene, Overlays, POPOVER_BORDER,
-    POPOVER_EDGE_MARGIN, POPOVER_GAP, Placement, Presence, TOOLBAR_PADDING, TOOLBAR_RADIUS,
-    display_code_language, emit, icon, place, place_popover, place_touch_docked_toolbar,
+    POPOVER_EDGE_MARGIN, POPOVER_GAP, Placement, Presence, TOOLBAR_CHROME_RADIUS, TOOLBAR_PADDING,
+    TOOLBAR_RADIUS, display_code_language, effective_min_width, emit, icon, measured_popover,
+    place, place_popover, place_touch_docked_toolbar,
 };
 
 use more_menu::CodeToolbarTarget;
@@ -27,11 +30,26 @@ use more_menu::CodeToolbarTarget;
 pub const CODE_TOOLBAR_LEAVE_DELAY_MS: f64 = 250.0;
 /// Opacity fade duration for the code toolbar (`100 ms`).
 pub const CODE_TOOLBAR_FADE_MS: f64 = 100.0;
-/// Width of the code block `⋮` More menu popover.
-pub const CODE_MORE_MENU_WIDTH: f32 = 188.0;
+/// Minimum width of the code block `⋮` More menu popover, matching BlockSuite `0.27.5`
+/// `data-size="large"` (`176 px` content + `8 px` padding on each side).
+pub const CODE_MORE_MENU_MIN_WIDTH: f32 = 192.0;
 
 const CODE_ICON_BTN: f32 = COPY_BUTTON_SIZE;
 const CODE_TOOLBAR_H: f32 = 28.0;
+
+/// World-space rectangle of the desktop code block's top-right `⋮` More trigger button.
+pub(super) fn desktop_code_more_trigger_world(block_rect: FlowRect) -> FlowRect {
+    let (_, pad_x) = CODE_PADDING;
+    let bar_w = (block_rect.w - 2.0 * pad_x).max(40.0);
+    let bar_x = block_rect.x + pad_x;
+    let bar_y = block_rect.y + 4.0;
+    FlowRect::new(
+        bar_x + bar_w - CODE_ICON_BTN,
+        bar_y + (CODE_TOOLBAR_H - CODE_ICON_BTN) * 0.5,
+        CODE_ICON_BTN,
+        CODE_ICON_BTN,
+    )
+}
 
 /// Hover & fade state of the desktop code block toolbar.
 #[derive(Clone, Debug, PartialEq)]
@@ -76,26 +94,65 @@ pub enum CodeMoreActionKind {
     Delete,
 }
 
+/// Frame-scoped prepaint measurement state for [`CodeMoreMenuState`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum CodeMoreMenuMeasure {
+    /// Open before frame 1 `prepaint` has run (`shields_point` fails closed).
+    Pending,
+    /// Rendered at an exact pane-local rectangle (`shields_point` shields only this rect).
+    Visible(FlowRect),
+    /// Trigger was clipped out of its container/viewport during `prepaint` (not shown, zero shield).
+    Hidden,
+}
+
 /// Open state of the code block `⋮` More menu popover (`overlay.code_more_menu`).
+///
+/// Persists only block identity, open sequence, transition presence, and a frame-scoped
+/// measured bounds cell populated by `MeasuredPopover::prepaint`. Screen coordinates are
+/// never persisted across frames.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CodeMoreMenuState {
     pub open_seq: u64,
     pub block_id: String,
-    pub anchor_screen: FlowRect,
     pub presence: Presence,
-    pub rect: Option<FlowRect>,
+    measured_state: Rc<Cell<CodeMoreMenuMeasure>>,
+}
+
+impl CodeMoreMenuState {
+    /// Pane-local bounds measured during the current frame's `prepaint`, if rendered.
+    pub fn measured_rect(&self) -> Option<FlowRect> {
+        match self.measured_state.get() {
+            CodeMoreMenuMeasure::Visible(rect) => Some(rect),
+            CodeMoreMenuMeasure::Pending | CodeMoreMenuMeasure::Hidden => None,
+        }
+    }
+
+    pub(super) fn is_hidden(&self) -> bool {
+        matches!(self.measured_state.get(), CodeMoreMenuMeasure::Hidden)
+    }
+
+    pub(super) fn measured_state_cell(&self) -> Rc<Cell<CodeMoreMenuMeasure>> {
+        Rc::clone(&self.measured_state)
+    }
+
+    pub(super) fn clear_measured_rect(&self) {
+        self.measured_state.set(CodeMoreMenuMeasure::Pending);
+    }
 }
 
 impl Overlays {
-    /// Active code block `⋮` More menu state, if open (not closing).
+    /// Active code block `⋮` More menu state, if open (not closing or clipped-hidden).
     pub fn code_more_menu(&self) -> Option<&CodeMoreMenuState> {
-        self.code_more_menu.as_ref().filter(|m| !m.presence.closing)
+        self.code_more_menu
+            .as_ref()
+            .filter(|m| !m.presence.closing && !m.is_hidden())
     }
 
     /// Dismiss the code block `⋮` More menu with a fade-out transition.
     pub fn close_code_more_menu(&mut self, now_ms: f64) -> bool {
         match self.code_more_menu.as_mut().filter(|m| !m.presence.closing) {
             Some(menu) => {
+                menu.clear_measured_rect();
                 menu.presence.close(now_ms);
                 true
             }
@@ -103,13 +160,11 @@ impl Overlays {
         }
     }
 
-    /// Toggle the code block `⋮` More menu anchored to `anchor_screen`.
-    pub(super) fn toggle_code_more_menu(
-        &mut self,
-        block_id: String,
-        anchor_screen: FlowRect,
-        now_ms: f64,
-    ) {
+    /// Toggle the code block `⋮` More menu for `block_id`.
+    ///
+    /// The menu derives its live trigger anchor every frame from the current layout,
+    /// Active Note toolbar prepaint probe, or clipped touch toolbar button.
+    pub(super) fn toggle_code_more_menu(&mut self, block_id: String, now_ms: f64) {
         if self
             .code_more_menu()
             .is_some_and(|m| m.block_id == block_id)
@@ -119,26 +174,23 @@ impl Overlays {
         }
         self.close_code_lang_picker(now_ms);
         self.close_context_menu(now_ms);
-        if self.code_toolbar_rect.is_some_and(|rect| {
-            rect.contains(
-                anchor_screen.x + anchor_screen.w * 0.5,
-                anchor_screen.y + anchor_screen.h * 0.5,
-            )
-        }) {
+        if self.code_toolbar_rect.is_some() {
             // The docked menu occupies the same area as a context toast.
             self.context_toast = None;
         }
         let presence = match self.code_more_menu.take() {
-            Some(prev) => prev.presence.reopened(now_ms),
+            Some(prev) => {
+                prev.clear_measured_rect();
+                prev.presence.reopened(now_ms)
+            }
             None => Presence::opening(now_ms),
         };
         self.code_menu_open_seq = self.code_menu_open_seq.wrapping_add(1);
         self.code_more_menu = Some(CodeMoreMenuState {
             open_seq: self.code_menu_open_seq,
             block_id,
-            anchor_screen,
             presence,
-            rect: None,
+            measured_state: Rc::new(Cell::new(CodeMoreMenuMeasure::Pending)),
         });
     }
 
@@ -541,13 +593,6 @@ impl Overlays {
         }
 
         // 4. More ⋮ (28x28, MoreVerticalIcon)
-        let more_world = FlowRect::new(
-            bar_rect.right() - CODE_ICON_BTN,
-            bar_rect.y + (CODE_TOOLBAR_H - CODE_ICON_BTN) * 0.5,
-            CODE_ICON_BTN,
-            CODE_ICON_BTN,
-        );
-        let more_anchor_screen = scene.world_to_screen(&more_world);
         let more_open = self
             .code_more_menu()
             .is_some_and(|m| m.block_id == block.block_id);
@@ -556,10 +601,7 @@ impl Overlays {
             "MoreVerticalIcon",
             "More",
             more_open,
-            OverlayEvent::ToggleCodeMoreMenu {
-                block_id: block.block_id.clone(),
-                anchor: more_anchor_screen,
-            },
+            OverlayEvent::ToggleCodeMoreMenu(block.block_id.clone()),
             cx,
         ));
 

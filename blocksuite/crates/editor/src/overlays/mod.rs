@@ -29,6 +29,7 @@ pub use find_bar::{FindBarAction, FindBarInput, FindBarLayout, find_bar};
 mod keyboard_toolbar;
 mod link_popup;
 mod linked_doc_title_prompt;
+mod measured_popover;
 mod motion;
 mod paint_linked_doc;
 mod paint_page;
@@ -60,8 +61,8 @@ pub use code_lang_picker::{
     filter_code_languages_ordered,
 };
 pub use code_toolbar::{
-    CODE_MORE_MENU_WIDTH, CODE_TOOLBAR_FADE_MS, CODE_TOOLBAR_LEAVE_DELAY_MS, CodeMoreActionKind,
-    CodeMoreMenuState, CodeToolbarHover,
+    CODE_MORE_MENU_MIN_WIDTH, CODE_TOOLBAR_FADE_MS, CODE_TOOLBAR_LEAVE_DELAY_MS,
+    CodeMoreActionKind, CodeMoreMenuState, CodeToolbarHover,
 };
 pub use context_menu::{
     CONTEXT_MENU_PADDING, CONTEXT_MENU_RADIUS, CONTEXT_MENU_ROW_HEIGHT, CONTEXT_MENU_WIDTH,
@@ -99,6 +100,7 @@ pub use link_popup::{
     LINK_HOVER_DELAY_MS, LinkPopupAction, LinkPopupState, LinkPopupTarget, domain_preview,
 };
 pub use linked_doc_title_prompt::{LinkedDocSource, UNTITLED_DOC_TITLE};
+pub(crate) use measured_popover::{effective_min_width, measured_popover};
 pub use motion::{EaseOut, Presence, ease_out_cubic};
 pub use paint_linked_doc::{
     LinkedDocJournalItem, LinkedDocMenuState, LinkedDocRowKind, linked_doc_journal_entries,
@@ -504,6 +506,13 @@ pub struct Overlays {
     pub(super) recent_code_languages: Vec<String>,
     pub(super) code_toolbar_hover: Option<CodeToolbarHover>,
     pub(super) code_toolbar_rect: Option<FlowRect>,
+    /// Clipped pane-local bounds of the touch code toolbar's interactive `⋮` button for the
+    /// current frame `(block_id, clipped_rect)`, refreshed by `render_touch_code_toolbar`.
+    pub(super) touch_code_more_anchor: Option<(String, FlowRect)>,
+    /// Frame-scoped prepaint bounds cell for the Active Note code toolbar's `⋮` trigger
+    /// button `(block_id, clipped_pane_rect_cell)`, registered by the Active Note toolbar
+    /// before `render_code_more_menu` runs in the same frame.
+    pub(super) active_note_code_more_anchor: RefCell<Option<(String, Rc<Cell<Option<FlowRect>>>)>>,
     pub(super) code_more_menu: Option<CodeMoreMenuState>,
     pub(super) code_menu_open_seq: u64,
     pub(super) image_lightbox: Option<ImageLightboxState>,
@@ -540,6 +549,24 @@ pub struct Overlays {
 }
 
 impl Overlays {
+    /// Register the current frame's Active Note `⋮` button prepaint bounds cell for `block_id`.
+    ///
+    /// Consumed by `render_code_more_menu` later in the same render pass so `MeasuredPopover`
+    /// reads the exact laid-out, viewport- and toolbar-clipped trigger rectangle during `prepaint`.
+    pub fn set_active_note_code_more_anchor(
+        &self,
+        block_id: String,
+        anchor: Rc<Cell<Option<FlowRect>>>,
+    ) {
+        if self
+            .code_more_menu
+            .as_ref()
+            .is_some_and(|menu| menu.block_id == block_id)
+        {
+            *self.active_note_code_more_anchor.borrow_mut() = Some((block_id, anchor));
+        }
+    }
+
     /// Check that the editor has not reset since a code toolbar was rendered.
     pub fn code_toolbar_generation_is_current(&self, generation: u64) -> bool {
         self.reset_generation == generation
@@ -556,6 +583,13 @@ impl Overlays {
     /// True when `(x, y)` in screen coordinates falls inside any open floating overlay popover
     /// or toolbar, so pointer hover does not bleed through to underlying blocks.
     pub fn shields_point(&self, x: f32, y: f32) -> bool {
+        if let Some(menu) = self.code_more_menu() {
+            // Fail closed while open before frame 1 `prepaint` writes back the measured
+            // bounds; once measured, shield only the exact pane-local menu rectangle.
+            if menu.measured_rect().is_none_or(|rect| rect.contains(x, y)) {
+                return true;
+            }
+        }
         [
             self.slash_menu().and_then(|menu| menu.rect),
             self.slash_menu().and_then(|menu| menu.submenu_rect),
@@ -578,7 +612,6 @@ impl Overlays {
             self.callout_submenu_rect,
             self.callout_icon_picker_rect,
             self.code_lang_picker().and_then(|p| p.rect),
-            self.code_more_menu().and_then(|m| m.rect),
             self.equation_editor().and_then(|editor| editor.rect),
             self.bookmark_prompt().and_then(|prompt| prompt.rect),
             self.context_menu().and_then(|menu| menu.rect),

@@ -1107,3 +1107,943 @@ mod touch_occlusion_and_edgeless_caption {
         });
     }
 }
+
+#[cfg(test)]
+mod code_more_menu_measured_anchor {
+    use super::*;
+    use blocksuite_editor::overlays::CODE_MORE_MENU_MIN_WIDTH;
+    use ui::{
+        AppContext, Application, Bounds, Context, Entity, HeadlessPlatform, PlatformInput, Render,
+        Window, WindowBounds, WindowOptions, div, prelude::*, size,
+    };
+
+    use crate::{HOME_PAGE_ID, PlaygroundView, room_client::DocState};
+
+    fn scroll_code_into_view(session: &super::super::tests::Session, block_id: &str) {
+        session.view(|view, cx| {
+            let y = view.flow_layout().unwrap().block(block_id).unwrap().y;
+            view.scroll_y = (y - 120.0).max(0.0);
+            cx.notify();
+        });
+        let _ = session.frame();
+    }
+
+    fn hover_and_open_code_more(
+        session: &super::super::tests::Session,
+        block_id: &str,
+    ) -> ui::FrameSnapshot {
+        let f0 = session.frame();
+        let cb = element(&f0, &format!("page.block.{block_id}")).bounds;
+        session.pointer(cb.x + 20.0, cb.y + 20.0, false);
+        session
+            .platform
+            .advance_clock(Duration::from_millis(CODE_TOOLBAR_FADE_MS as u64 + 20));
+        let hovered = session.frame();
+        session.click(&hovered, &format!("page.block.{block_id}.more"));
+        session.frame()
+    }
+
+    #[test]
+    fn code_more_menu_measures_full_width_shields_fail_closed_and_keeps_toggle_inside_narrow_panes()
+    {
+        // 1. Desktop wide viewport: "Cancel line number" + toggle fit with zero overflow,
+        //    and `shields_point` fails closed before first prepaint then tracks exact bounds.
+        let wide = open(1280, 800, PlaygroundTheme::Light);
+        scroll_code_into_view(&wide, "showcase-code");
+        wide.overlay(OverlayEvent::ToggleCodeMoreMenu("showcase-code".into()));
+        assert!(
+            wide.view(|v, _| v.overlays().shields_point(12.0, 12.0)),
+            "open code_more_menu must shield fail-closed before first prepaint"
+        );
+        let frame = wide.frame();
+        let menu = element(&frame, "overlay.code_more_menu").bounds;
+        let ln_row = element(&frame, "overlay.code_more_menu.line_number").bounds;
+        let ln_toggle = element(&frame, "overlay.code_more_menu.line_number.toggle").bounds;
+        let wrap_toggle = element(&frame, "overlay.code_more_menu.wrap.toggle").bounds;
+        assert!(
+            menu.width >= CODE_MORE_MENU_MIN_WIDTH,
+            "wide menu width {} must be >= {CODE_MORE_MENU_MIN_WIDTH}",
+            menu.width
+        );
+        assert_eq!(ln_row.height, 30.0, "row must stay single-line");
+        for (name, tb) in [("line_number", ln_toggle), ("wrap", wrap_toggle)] {
+            assert!(
+                tb.width >= 27.5 && tb.width <= 28.5,
+                "{name} toggle must keep 28px width, got {}",
+                tb.width
+            );
+            assert!(
+                tb.x + tb.width <= menu.x + menu.width - 8.0 - 1.0 + 0.5,
+                "{name} toggle right {} overflowed menu inner right {}",
+                tb.x + tb.width,
+                menu.x + menu.width - 9.0
+            );
+        }
+        assert!(wide.view(|v, _| {
+            v.overlays()
+                .shields_point(menu.x + menu.width * 0.5, menu.y + menu.height * 0.5)
+        }));
+        assert!(!wide.view(|v, _| v.overlays().shields_point(4.0, 4.0)));
+        wide.overlay(OverlayEvent::CloseCodeMoreMenu);
+        assert!(!wide.view(|v, _| {
+            v.overlays()
+                .shields_point(menu.x + menu.width * 0.5, menu.y + menu.height * 0.5)
+        }));
+
+        // 2. Ultra-narrow panes (< 192px and 200px): max_w wins over min_w, toggle stays inside
+        //    menu border, and clicking the toggle flips prop:lineNumber exactly once.
+        for pane_w in [180u32, 200u32] {
+            let narrow = open(pane_w, 800, PlaygroundTheme::Light);
+            scroll_code_into_view(&narrow, "showcase-code");
+            narrow.overlay(OverlayEvent::ToggleCodeMoreMenu("showcase-code".into()));
+            let open_frame = narrow.settle();
+            let menu = element(&open_frame, "overlay.code_more_menu").bounds;
+            let toggle = element(&open_frame, "overlay.code_more_menu.line_number.toggle").bounds;
+            let max_w = pane_w as f32 - 16.0;
+            assert!(
+                menu.width <= max_w + 0.5,
+                "pane {pane_w}: menu width {} exceeded max_w {max_w}",
+                menu.width
+            );
+            assert!(
+                menu.x >= 7.5 && menu.x + menu.width <= pane_w as f32 - 7.5,
+                "pane {pane_w}: menu {menu:?} overflowed pane"
+            );
+            assert!(
+                toggle.width >= 27.5 && toggle.width <= 28.5,
+                "pane {pane_w}: toggle width must stay 28px, got {}",
+                toggle.width
+            );
+            assert!(
+                toggle.x + toggle.width <= menu.x + menu.width - 8.0 - 1.0 + 0.5,
+                "pane {pane_w}: toggle right {} overflowed inner menu right {}",
+                toggle.x + toggle.width,
+                menu.x + menu.width - 9.0
+            );
+            let before_ln = narrow.view(|v, _| {
+                v.page_snapshot()
+                    .unwrap()
+                    .block("showcase-code")
+                    .unwrap()
+                    .props
+                    .get("prop:lineNumber")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true)
+            });
+            narrow.click(&open_frame, "overlay.code_more_menu.line_number.toggle");
+            let after_ln = narrow.view(|v, _| {
+                v.page_snapshot()
+                    .unwrap()
+                    .block("showcase-code")
+                    .unwrap()
+                    .props
+                    .get("prop:lineNumber")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true)
+            });
+            assert_eq!(
+                after_ln, !before_ln,
+                "pane {pane_w}: clicking toggle must flip prop:lineNumber exactly once"
+            );
+        }
+    }
+
+    #[test]
+    fn code_more_menu_tracks_window_resize_and_page_scroll_without_drift() {
+        let session = open(960, 720, PlaygroundTheme::Light);
+        scroll_code_into_view(&session, "showcase-code");
+        let f_initial = hover_and_open_code_more(&session, "showcase-code");
+        let more_960 = element(&f_initial, "page.block.showcase-code.more").bounds;
+        let menu_960 = element(&f_initial, "overlay.code_more_menu").bounds;
+        assert!(
+            ((menu_960.x + menu_960.width) - (more_960.x + more_960.width)).abs() <= 1.0,
+            "frame 1 at 960px: menu right {} must align with trigger right {}",
+            menu_960.x + menu_960.width,
+            more_960.x + more_960.width
+        );
+        let _ = session.settle();
+
+        // Resize wider (960x720 -> 1440x900) and narrower (600x720): menu right edge tracks ⋮.
+        for (idx, (w_px, h_px)) in [(1440.0_f32, 900.0_f32), (600.0_f32, 720.0_f32)]
+            .into_iter()
+            .enumerate()
+        {
+            ui::PlatformWindow::resize(&mut session.headless.clone(), size(px(w_px), px(h_px)));
+            session.platform.run_until_parked();
+            let f_resized = session.frame();
+            let more_r = element(&f_resized, "page.block.showcase-code.more").bounds;
+            let menu_r = element(&f_resized, "overlay.code_more_menu").bounds;
+            if idx == 0 {
+                assert!(
+                    (more_r.x - more_960.x).abs() > 40.0,
+                    "resizing 960->1440 must move code block trigger horizontally"
+                );
+            }
+            assert!(
+                ((menu_r.x + menu_r.width) - (more_r.x + more_r.width)).abs() <= 1.0,
+                "resized {w_px}x{h_px}: menu right {} drifted from trigger right {}",
+                menu_r.x + menu_r.width,
+                more_r.x + more_r.width
+            );
+        }
+
+        // Scroll slightly while ⋮ remains visible: menu y tracks trigger y.
+        session.view(|v, cx| {
+            v.scroll_y += 40.0;
+            cx.notify();
+        });
+        let f_scrolled = session.frame();
+        let more_s = element(&f_scrolled, "page.block.showcase-code.more").bounds;
+        let menu_s = element(&f_scrolled, "overlay.code_more_menu").bounds;
+        assert!(
+            ((menu_s.x + menu_s.width) - (more_s.x + more_s.width)).abs() <= 1.0,
+            "scrolled: menu right {} drifted from trigger right {}",
+            menu_s.x + menu_s.width,
+            more_s.x + more_s.width
+        );
+        assert!(
+            (menu_s.y - (more_s.y + more_s.height + 8.0)).abs() <= 1.0,
+            "scrolled: menu y {} drifted from trigger bottom + gap {}",
+            menu_s.y,
+            more_s.y + more_s.height + 8.0
+        );
+
+        // Scroll ⋮ past the top edge of the viewport: menu auto-closes and drops shield.
+        let old_cx = menu_s.x + menu_s.width * 0.5;
+        let old_cy = menu_s.y + menu_s.height * 0.5;
+        session.view(|v, cx| {
+            let y = v.flow_layout().unwrap().block("showcase-code").unwrap().y;
+            v.scroll_y = y + 80.0;
+            cx.notify();
+        });
+        let f_clipped = session.frame();
+        assert!(
+            !f_clipped.elements.contains_key("overlay.code_more_menu"),
+            "menu must unmount once trigger scrolls out of viewport"
+        );
+        assert!(session.view(|v, _| v.overlays().code_more_menu().is_none()));
+        assert!(
+            !session.view(|v, _| v.overlays().shields_point(old_cx, old_cy)),
+            "auto-closed menu must leave zero ghost shield"
+        );
+    }
+
+    struct SplitOffsetHost {
+        pane_origin: (f32, f32),
+        pane_size: (f32, f32),
+        editor: Entity<PlaygroundView>,
+    }
+
+    impl Render for SplitOffsetHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().relative().size_full().child(
+                div()
+                    .absolute()
+                    .left(px(self.pane_origin.0))
+                    .top(px(self.pane_origin.1))
+                    .w(px(self.pane_size.0))
+                    .h(px(self.pane_size.1))
+                    .child(self.editor.clone()),
+            )
+        }
+    }
+
+    #[test]
+    fn code_more_menu_aligns_clicks_and_dismisses_in_nonzero_pane_origin_split_view() {
+        let pane_origin = (850.0_f32, 84.0_f32);
+        let pane_size = (550.0_f32, 700.0_f32);
+        let platform = HeadlessPlatform::new(1440, 820, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).unwrap();
+        });
+        let editor_slot: std::rc::Rc<std::cell::RefCell<Option<Entity<PlaygroundView>>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(None));
+        let slot_clone = editor_slot.clone();
+        let win = app
+            .update(|cx| {
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(1440.0), px(820.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    |_, cx| {
+                        let editor = cx.new(|cx| {
+                            PlaygroundView::with_options(
+                                PlaygroundOptions {
+                                    theme: PlaygroundTheme::Light,
+                                    hide_chrome: true,
+                                    ..Default::default()
+                                },
+                                cx,
+                            )
+                        });
+                        *slot_clone.borrow_mut() = Some(editor.clone());
+                        cx.new(|_| SplitOffsetHost {
+                            pane_origin,
+                            pane_size,
+                            editor,
+                        })
+                    },
+                )
+            })
+            .unwrap();
+        let editor = editor_slot.borrow().clone().unwrap();
+        let hw = platform.windows().into_iter().next().unwrap();
+        platform.run_until_parked();
+        hw.request_frame();
+        platform.run_until_parked();
+
+        // Scroll showcase-code into view inside the offset pane.
+        app.update(|cx| {
+            editor.update(cx, |v, cx| {
+                let y = v.flow_layout().unwrap().block("showcase-code").unwrap().y;
+                v.scroll_y = (y - 120.0).max(0.0);
+                cx.notify();
+            });
+        });
+        hw.request_frame();
+        platform.run_until_parked();
+
+        let code_bounds = app.update(|cx| {
+            win.update(cx, |_, w, _| {
+                w.frame_snapshot().elements["page.block.showcase-code"].bounds
+            })
+            .unwrap()
+        });
+        hw.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+            position: point(px(code_bounds.x + 20.0), px(code_bounds.y + 20.0)),
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        }));
+        platform.run_until_parked();
+        platform.advance_clock(Duration::from_millis(CODE_TOOLBAR_FADE_MS as u64 + 20));
+        hw.request_frame();
+        platform.run_until_parked();
+
+        let more_bounds = app.update(|cx| {
+            win.update(cx, |_, w, _| {
+                w.frame_snapshot().elements["page.block.showcase-code.more"].bounds
+            })
+            .unwrap()
+        });
+        hw.simulate_click(point(
+            px(more_bounds.x + more_bounds.width * 0.5),
+            px(more_bounds.y + more_bounds.height * 0.5),
+        ));
+        platform.run_until_parked();
+        hw.request_frame();
+        platform.run_until_parked();
+
+        let (menu_bounds, toggle_bounds) = app.update(|cx| {
+            win.update(cx, |_, w, _| {
+                let snap = w.frame_snapshot();
+                (
+                    snap.elements["overlay.code_more_menu"].bounds,
+                    snap.elements["overlay.code_more_menu.line_number.toggle"].bounds,
+                )
+            })
+            .unwrap()
+        });
+        assert!(
+            menu_bounds.x >= pane_origin.0
+                && menu_bounds.x + menu_bounds.width <= pane_origin.0 + pane_size.0,
+            "menu {menu_bounds:?} must stay inside SplitView pane [{}, {}]",
+            pane_origin.0,
+            pane_origin.0 + pane_size.0
+        );
+        assert!(
+            ((menu_bounds.x + menu_bounds.width) - (more_bounds.x + more_bounds.width)).abs()
+                <= 1.0,
+            "SplitView menu right {} must align with trigger right {}",
+            menu_bounds.x + menu_bounds.width,
+            more_bounds.x + more_bounds.width
+        );
+        let measured_local = app.update(|cx| {
+            editor
+                .read(cx)
+                .overlays()
+                .code_more_menu()
+                .and_then(|m| m.measured_rect())
+                .expect("measured_rect must be populated on frame 1")
+        });
+        assert!(
+            (menu_bounds.x - (pane_origin.0 + measured_local.x)).abs() <= 1.0
+                && (menu_bounds.y - (pane_origin.1 + measured_local.y)).abs() <= 1.0,
+            "window bounds {menu_bounds:?} must equal pane_origin {pane_origin:?} + measured_local {measured_local:?}"
+        );
+        assert!(
+            app.update(|cx| {
+                editor.read(cx).overlays().shields_point(
+                    measured_local.x + measured_local.w * 0.5,
+                    measured_local.y + measured_local.h * 0.5,
+                )
+            }),
+            "open SplitView menu must shield pane-local points inside measured_local"
+        );
+        assert!(
+            !app.update(|cx| editor.read(cx).overlays().shields_point(4.0, 4.0)),
+            "open SplitView menu must not shield pane-local points outside measured_local"
+        );
+
+        // Clicking toggle in window coords flips prop:lineNumber exactly once.
+        let before_ln = app.update(|cx| {
+            editor
+                .read(cx)
+                .page_snapshot()
+                .unwrap()
+                .block("showcase-code")
+                .unwrap()
+                .props
+                .get("prop:lineNumber")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true)
+        });
+        hw.simulate_click(point(
+            px(toggle_bounds.x + toggle_bounds.width * 0.5),
+            px(toggle_bounds.y + toggle_bounds.height * 0.5),
+        ));
+        platform.run_until_parked();
+        let after_ln = app.update(|cx| {
+            editor
+                .read(cx)
+                .page_snapshot()
+                .unwrap()
+                .block("showcase-code")
+                .unwrap()
+                .props
+                .get("prop:lineNumber")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true)
+        });
+        assert_eq!(after_ln, !before_ln);
+
+        // Clicking outside the menu inside the SplitView pane dismisses it cleanly.
+        hw.dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: point(px(pane_origin.0 + 16.0), px(pane_origin.1 + 16.0)),
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }));
+        platform.run_until_parked();
+        assert!(app.update(|cx| editor.read(cx).overlays().code_more_menu().is_none()));
+        assert!(!app.update(|cx| {
+            editor
+                .read(cx)
+                .overlays()
+                .shields_point(measured_local.x + 10.0, measured_local.y + 10.0)
+        }));
+    }
+
+    #[test]
+    fn code_more_menu_tracks_active_note_camera_and_touch_clipped_trigger() {
+        // 1. Edgeless Active Note: follows pan + zoom and auto-closes on Active Note exit.
+        let mut doc = DocState::new("active-note-more-menu", 61).unwrap();
+        doc.workspace
+            .create_page(HOME_PAGE_ID, "Active Note Menu", 1)
+            .unwrap();
+        let page = doc.workspace.ensure_page(HOME_PAGE_ID).unwrap();
+        page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: "Active Note Menu".into(),
+            },
+            None,
+            None,
+            1,
+        )
+        .unwrap();
+        page.structural_edit(100, |page| {
+            page.add_block(
+                "note-1",
+                BlockSpec::Note {
+                    xywh: Some("[0,0,640,480]".into()),
+                },
+                Some("root"),
+                None,
+                100,
+            )?;
+            page.add_block(
+                "code-1",
+                BlockSpec::Code {
+                    language: Some("rust".into()),
+                    text: "fn main() {}".into(),
+                    caption: String::new(),
+                },
+                Some("note-1"),
+                None,
+                100,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let edgeless = open_with_options(
+            1280,
+            800,
+            PlaygroundOptions {
+                theme: PlaygroundTheme::Light,
+                mode: PlaygroundMode::Edgeless,
+                ..Default::default()
+            },
+        );
+        edgeless.app.update(|cx| {
+            edgeless
+                .window
+                .update(cx, |v, _, cx| {
+                    v.set_document(doc, cx);
+                    v.set_edgeless_camera(-120.0, -80.0, 1.0, cx);
+                })
+                .unwrap();
+        });
+        let _ = edgeless.frame();
+        edgeless.app.update(|cx| {
+            edgeless
+                .window
+                .update(cx, |v, w, cx| {
+                    assert!(v.edgeless_begin_inline_edit("note-1", w, cx));
+                })
+                .unwrap();
+        });
+        let _ = edgeless.frame();
+        // Hover code block inside Active Note to mount `.toolbar.more`.
+        let hover_pt = edgeless.view(|v, _| {
+            let (_, layout, transform) = v.active_overlay_target().unwrap();
+            let rect = transform
+                .unwrap()
+                .rect_to_screen(&layout.block("code-1").unwrap().rect());
+            (rect.x + 30.0, rect.y + 30.0)
+        });
+        edgeless.pointer(hover_pt.0, hover_pt.1, false);
+        let f_hover = edgeless.frame();
+        edgeless.click(&f_hover, "page.block.code-1.toolbar.more");
+        let f_open = edgeless.frame();
+        let more_0 = element(&f_open, "page.block.code-1.toolbar.more").bounds;
+        let menu_0 = element(&f_open, "overlay.code_more_menu").bounds;
+        assert!(
+            ((menu_0.x + menu_0.width) - (more_0.x + more_0.width)).abs() <= 1.0,
+            "Active Note initial: menu right {} vs trigger right {}",
+            menu_0.x + menu_0.width,
+            more_0.x + more_0.width
+        );
+
+        // Pan & zoom Active Note camera: menu follows without drift.
+        for (pan_x, pan_y, zoom) in [(-40.0_f32, -20.0_f32, 1.35_f32), (-200.0, -100.0, 0.7)] {
+            edgeless.view(|v, cx| {
+                v.set_edgeless_camera(pan_x, pan_y, zoom, cx);
+            });
+            let f_cam = edgeless.frame();
+            let more_c = element(&f_cam, "page.block.code-1.toolbar.more").bounds;
+            let menu_c = element(&f_cam, "overlay.code_more_menu").bounds;
+            assert!(
+                ((menu_c.x + menu_c.width) - (more_c.x + more_c.width)).abs() <= 1.0,
+                "Active Note camera ({pan_x},{pan_y}@{zoom}): menu right {} drifted from trigger right {}",
+                menu_c.x + menu_c.width,
+                more_c.x + more_c.width
+            );
+        }
+
+        // Exiting Active Note automatically closes menu and clears shield.
+        edgeless.app.update(|cx| {
+            edgeless
+                .window
+                .update(cx, |v, w, cx| {
+                    v.edgeless_commit_inline_edit(w, cx);
+                })
+                .unwrap();
+        });
+        let f_exited = edgeless.frame();
+        assert!(!f_exited.elements.contains_key("overlay.code_more_menu"));
+        assert!(edgeless.view(|v, _| v.overlays().code_more_menu().is_none()));
+        assert!(
+            !edgeless.view(|v, _| { v.overlays().shields_point(menu_0.x + 10.0, menu_0.y + 10.0) })
+        );
+
+        // 2. Touch docked toolbar: anchors to real clipped ⋮ button, tracks width change,
+        //    and auto-closes with zero ghost shield when the touch toolbar unmounts.
+        let phone = open_with_options(
+            390,
+            800,
+            PlaygroundOptions {
+                form_factor: FormFactor::Phone,
+                ..Default::default()
+            },
+        );
+        scroll_code_into_view(&phone, "showcase-code");
+        phone.overlay(OverlayEvent::SetSelection(Some(ActiveSelection {
+            block_id: "showcase-code".into(),
+            start_utf16: 0,
+            end_utf16: 0,
+        })));
+        let f_bar = phone.frame();
+        let more_390 = element(&f_bar, "page.block.showcase-code.more").bounds;
+        phone.click(&f_bar, "page.block.showcase-code.more");
+        let f_menu = phone.frame();
+        let menu_390 = element(&f_menu, "overlay.code_more_menu").bounds;
+        assert!(
+            menu_390.y + menu_390.height <= more_390.y,
+            "touch menu must open above docked ⋮ trigger"
+        );
+        assert!(
+            ((menu_390.x + menu_390.width) - (more_390.x + more_390.width)).abs() <= 1.0,
+            "touch menu right {} must align with ⋮ right {}",
+            menu_390.x + menu_390.width,
+            more_390.x + more_390.width
+        );
+
+        // Resize phone viewport: menu tracks the moved docked ⋮ button on the next frame.
+        ui::PlatformWindow::resize(&mut phone.headless.clone(), size(px(430.0), px(800.0)));
+        phone.platform.run_until_parked();
+        let f_wide = phone.frame();
+        let more_430 = element(&f_wide, "page.block.showcase-code.more").bounds;
+        let menu_430 = element(&f_wide, "overlay.code_more_menu").bounds;
+        assert!(
+            (more_430.x - more_390.x).abs() > 10.0,
+            "resizing 390->430 must shift docked ⋮ trigger"
+        );
+        assert!(
+            ((menu_430.x + menu_430.width) - (more_430.x + more_430.width)).abs() <= 1.0,
+            "resized touch menu right {} drifted from ⋮ right {}",
+            menu_430.x + menu_430.width,
+            more_430.x + more_430.width
+        );
+
+        // Unmounting touch toolbar (blur focus) auto-closes menu and clears shield.
+        phone.overlay(OverlayEvent::SetSelection(None));
+        let f_unmounted = phone.frame();
+        assert!(!f_unmounted.elements.contains_key("overlay.code_more_menu"));
+        assert!(phone.view(|v, _| v.overlays().code_more_menu().is_none()));
+        assert!(!phone.view(|v, _| {
+            v.overlays()
+                .shields_point(menu_430.x + 10.0, menu_430.y + 10.0)
+        }));
+    }
+
+    #[test]
+    fn code_more_menu_tracks_narrow_active_note_with_host_actions_and_closes_when_clipped() {
+        let mut doc = DocState::new("active-note-narrow-host", 62).unwrap();
+        doc.workspace
+            .create_page(HOME_PAGE_ID, "Narrow Active Note", 1)
+            .unwrap();
+        let page = doc.workspace.ensure_page(HOME_PAGE_ID).unwrap();
+        page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: "Narrow Active Note".into(),
+            },
+            None,
+            None,
+            1,
+        )
+        .unwrap();
+        page.structural_edit(100, |page| {
+            // Narrow note (`260 px` wide) at low zoom (`0.45`) produces a code block narrower
+            // than the `120 px` base toolbar width while 2 host buttons widen `right_actions`
+            // to 5 buttons (`156 px`).
+            page.add_block(
+                "note-1",
+                BlockSpec::Note {
+                    xywh: Some("[0,0,260,300]".into()),
+                },
+                Some("root"),
+                None,
+                100,
+            )?;
+            page.add_block(
+                "code-1",
+                BlockSpec::Code {
+                    language: Some("rust".into()),
+                    text: "fn main() {}".into(),
+                    caption: String::new(),
+                },
+                Some("note-1"),
+                None,
+                100,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let session = open_with_options(
+            1280,
+            800,
+            PlaygroundOptions {
+                theme: PlaygroundTheme::Light,
+                mode: PlaygroundMode::Edgeless,
+                ..Default::default()
+            },
+        );
+        let host_actions = crate::HostActions {
+            code_block_toolbar: vec![
+                crate::HostAction {
+                    id: "host-format",
+                    label: "Format",
+                    description: "",
+                    group: "Host",
+                    icon: "WrapIcon",
+                    keywords: &[],
+                    ..crate::HostAction::default()
+                },
+                crate::HostAction {
+                    id: "host-inspect",
+                    label: "Inspect",
+                    description: "",
+                    group: "Host",
+                    icon: "NumberedListIcon",
+                    keywords: &[],
+                    ..crate::HostAction::default()
+                },
+            ],
+            ..Default::default()
+        };
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |v, _, cx| {
+                    v.set_document(doc, cx);
+                    v.set_host_actions(host_actions, Some(std::rc::Rc::new(|_, _| {})));
+                    v.set_edgeless_camera(-240.0, -140.0, 0.45, cx);
+                })
+                .unwrap();
+        });
+        let _ = session.frame();
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |v, w, cx| {
+                    assert!(v.edgeless_begin_inline_edit("note-1", w, cx));
+                })
+                .unwrap();
+        });
+        let _ = session.frame();
+
+        let code_screen = session.view(|v, _| {
+            let (_, layout, transform) = v.active_overlay_target().unwrap();
+            transform
+                .unwrap()
+                .rect_to_screen(&layout.block("code-1").unwrap().rect())
+        });
+        assert!(
+            code_screen.w <= 120.0,
+            "narrow Active Note code block must be <= 120px at low zoom, got {}",
+            code_screen.w
+        );
+        session.pointer(code_screen.x + 12.0, code_screen.y + 12.0, false);
+        let f_hover = session.frame();
+        let toolbar = element(&f_hover, "page.block.code-1.toolbar").bounds;
+        let more = element(&f_hover, "page.block.code-1.toolbar.more").bounds;
+        assert!(
+            more.x >= toolbar.x - 0.5 && more.x + more.width <= toolbar.x + toolbar.width + 0.5,
+            "Active Note ⋮ button {more:?} must stay inside toolbar {toolbar:?} with 2 host actions"
+        );
+
+        session.click(&f_hover, "page.block.code-1.toolbar.more");
+        let f_open = session.frame();
+        let more_open = element(&f_open, "page.block.code-1.toolbar.more").bounds;
+        let menu_open = element(&f_open, "overlay.code_more_menu").bounds;
+        assert!(
+            ((menu_open.x + menu_open.width) - (more_open.x + more_open.width)).abs() <= 1.0,
+            "narrow Active Note menu right {} must align with rendered ⋮ right {}",
+            menu_open.x + menu_open.width,
+            more_open.x + more_open.width
+        );
+        assert!(session.view(|v, _| {
+            v.overlays().shields_point(
+                menu_open.x + menu_open.width * 0.5,
+                menu_open.y + menu_open.height * 0.5,
+            )
+        }));
+
+        // 1. Shrink viewport narrower than the 5 right_actions buttons so `bar.overflow_hidden()`
+        //    clips `⋮` out of the visible bar: menu must hide and release `shields_point`.
+        ui::PlatformWindow::resize(&mut session.headless.clone(), size(px(120.0), px(800.0)));
+        session.platform.run_until_parked();
+        let f_bar_clipped = session.frame();
+        assert!(
+            !f_bar_clipped
+                .elements
+                .contains_key("overlay.code_more_menu"),
+            "menu must not render once narrow toolbar clips ⋮ out of view"
+        );
+        assert!(session.view(|v, _| v.overlays().code_more_menu().is_none()));
+        assert!(!session.view(|v, _| {
+            v.overlays().shields_point(
+                menu_open.x + menu_open.width * 0.5,
+                menu_open.y + menu_open.height * 0.5,
+            )
+        }));
+
+        // 2. Restore viewport, reopen menu, then pan/zoom the Active Note off-screen: menu must
+        //    close and release `shields_point`.
+        ui::PlatformWindow::resize(&mut session.headless.clone(), size(px(1280.0), px(800.0)));
+        session.platform.run_until_parked();
+        let f_restored = session.frame();
+        assert!(
+            !f_restored.elements.contains_key("overlay.code_more_menu"),
+            "dismissed menu must not reappear when viewport widens back"
+        );
+        session.overlay(OverlayEvent::ToggleCodeMoreMenu("code-1".into()));
+        let f_reopen = session.frame();
+        let menu_reopen = element(&f_reopen, "overlay.code_more_menu").bounds;
+        assert!(session.view(|v, _| {
+            v.overlays().shields_point(
+                menu_reopen.x + menu_reopen.width * 0.5,
+                menu_reopen.y + menu_reopen.height * 0.5,
+            )
+        }));
+
+        session.view(|v, cx| {
+            v.set_edgeless_camera(2000.0, 2000.0, 0.45, cx);
+        });
+        let f_panned_out = session.frame();
+        assert!(
+            !f_panned_out.elements.contains_key("overlay.code_more_menu"),
+            "menu must close once Active Note pans out of viewport"
+        );
+        assert!(session.view(|v, _| v.overlays().code_more_menu().is_none()));
+        assert!(!session.view(|v, _| {
+            v.overlays().shields_point(
+                menu_reopen.x + menu_reopen.width * 0.5,
+                menu_reopen.y + menu_reopen.height * 0.5,
+            )
+        }));
+    }
+
+    #[test]
+    fn code_more_menu_survives_second_active_note_code_toolbar_in_same_note() {
+        let mut doc = DocState::new("active-note-two-code-blocks", 63).unwrap();
+        doc.workspace
+            .create_page(HOME_PAGE_ID, "Two Code Blocks", 1)
+            .unwrap();
+        let page = doc.workspace.ensure_page(HOME_PAGE_ID).unwrap();
+        page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: "Two Code Blocks".into(),
+            },
+            None,
+            None,
+            1,
+        )
+        .unwrap();
+        page.structural_edit(100, |page| {
+            page.add_block(
+                "note-1",
+                BlockSpec::Note {
+                    xywh: Some("[0,0,640,560]".into()),
+                },
+                Some("root"),
+                None,
+                100,
+            )?;
+            for (id, body) in [("code-1", "fn first() {}"), ("code-2", "fn second() {}")] {
+                page.add_block(
+                    id,
+                    BlockSpec::Code {
+                        language: Some("rust".into()),
+                        text: body.into(),
+                        caption: String::new(),
+                    },
+                    Some("note-1"),
+                    None,
+                    100,
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        let session = open_with_options(
+            1280,
+            800,
+            PlaygroundOptions {
+                theme: PlaygroundTheme::Light,
+                mode: PlaygroundMode::Edgeless,
+                ..Default::default()
+            },
+        );
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |v, _, cx| {
+                    v.set_document(doc, cx);
+                    v.set_edgeless_camera(-120.0, -80.0, 1.0, cx);
+                })
+                .unwrap();
+        });
+        let _ = session.frame();
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |v, w, cx| {
+                    assert!(v.edgeless_begin_inline_edit("note-1", w, cx));
+                })
+                .unwrap();
+        });
+        let _ = session.frame();
+
+        // Focus `code-2` so its Active Note code toolbar stays mounted after `code-1` in the
+        // same frame, then hover `code-1` and click `code-1`'s `⋮` trigger.
+        session.overlay(OverlayEvent::SetSelection(Some(ActiveSelection {
+            block_id: "code-2".into(),
+            start_utf16: 0,
+            end_utf16: 0,
+        })));
+        let _ = session.frame();
+        let (code1_pt, code2_pt) = session.view(|v, _| {
+            let (_, layout, transform) = v.active_overlay_target().unwrap();
+            let t = transform.unwrap();
+            let r1 = t.rect_to_screen(&layout.block("code-1").unwrap().rect());
+            let r2 = t.rect_to_screen(&layout.block("code-2").unwrap().rect());
+            ((r1.x + 30.0, r1.y + 30.0), (r2.x + 30.0, r2.y + 30.0))
+        });
+        session.pointer(code1_pt.0, code1_pt.1, false);
+        let f_hover = session.frame();
+        assert!(
+            f_hover
+                .elements
+                .contains_key("page.block.code-2.toolbar.more"),
+            "focused code-2 toolbar must be mounted alongside hovered code-1"
+        );
+        session.click(&f_hover, "page.block.code-1.toolbar.more");
+        let f_open = session.frame();
+        assert!(
+            f_open
+                .elements
+                .contains_key("page.block.code-2.toolbar.more"),
+            "focused code-2 toolbar must remain mounted after opening code-1 menu"
+        );
+        let more_1 = element(&f_open, "page.block.code-1.toolbar.more").bounds;
+        let menu_1 = element(&f_open, "overlay.code_more_menu").bounds;
+        assert_eq!(
+            session.view(|v, _| {
+                v.overlays()
+                    .code_more_menu()
+                    .map(|menu| menu.block_id.clone())
+            }),
+            Some("code-1".to_string())
+        );
+        assert!(
+            ((menu_1.x + menu_1.width) - (more_1.x + more_1.width)).abs() <= 1.0,
+            "code-1 menu right {} must align with code-1 trigger right {}",
+            menu_1.x + menu_1.width,
+            more_1.x + more_1.width
+        );
+
+        // Moving hover onto `code-2` while `code-1`'s menu is open must also not dismiss it.
+        session.pointer(code2_pt.0, code2_pt.1, false);
+        let f_hover_second = session.frame();
+        let more_1_after = element(&f_hover_second, "page.block.code-1.toolbar.more").bounds;
+        let menu_1_after = element(&f_hover_second, "overlay.code_more_menu").bounds;
+        assert!(
+            ((menu_1_after.x + menu_1_after.width) - (more_1_after.x + more_1_after.width)).abs()
+                <= 1.0,
+            "hovering code-2 must keep code-1 menu aligned: {} vs {}",
+            menu_1_after.x + menu_1_after.width,
+            more_1_after.x + more_1_after.width
+        );
+    }
+}

@@ -95,7 +95,6 @@ mod tests {
 
     use crate::{
         FormFactor, PlaygroundOptions,
-        block_flow::FlowRect,
         overlays::{
             OverlayEvent,
             tests::{Session, element, open_with_options},
@@ -129,6 +128,17 @@ mod tests {
     #[test]
     fn code_toolbar_menu_edits_apply_and_undo_in_one_step() {
         let session = open_with_options(1280, 800, PlaygroundOptions::default());
+        session.view(|view, cx| {
+            let y = view
+                .flow_layout()
+                .unwrap()
+                .block("showcase-code")
+                .unwrap()
+                .y;
+            view.scroll_y = (y - 80.0).max(0.0);
+            cx.notify();
+        });
+        let _ = session.settle();
         let state = || {
             session.view(|view, _| {
                 let snapshot = view.page_snapshot().unwrap();
@@ -157,10 +167,7 @@ mod tests {
             ("duplicate", (count + 1, flags)),
             ("delete", (count - 1, None)),
         ] {
-            session.overlay(OverlayEvent::ToggleCodeMoreMenu {
-                block_id: "showcase-code".into(),
-                anchor: FlowRect::new(400.0, 200.0, 28.0, 28.0),
-            });
+            session.overlay(OverlayEvent::ToggleCodeMoreMenu("showcase-code".into()));
             let frame = session.settle();
             session.click(&frame, &format!("overlay.code_more_menu.{action}"));
             assert_eq!(state(), expected, "{action}");

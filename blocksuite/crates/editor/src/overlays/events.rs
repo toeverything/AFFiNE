@@ -342,11 +342,8 @@ pub enum OverlayEvent {
     OpenBookmarkPrompt {
         block_id: String,
     },
-    /// Toggle the code block `⋮` More menu anchored to `anchor` in screen space.
-    ToggleCodeMoreMenu {
-        block_id: String,
-        anchor: FlowRect,
-    },
+    /// Toggle the code block `⋮` More menu for `block_id` (anchored dynamically each frame).
+    ToggleCodeMoreMenu(String),
     /// Dismiss the code block `⋮` More menu.
     CloseCodeMoreMenu,
     /// Execute an action from the code block `⋮` More menu.

@@ -1222,7 +1222,7 @@ pub(crate) mod tests {
             });
             frame();
             app.update(|cx| {
-                wh.update(cx, |shell, w, cx| {
+                wh.update(cx, |shell, _, cx| {
                     let workspace_id = &shell.state.store.active_workspace().id;
                     let pane = shell
                         .editor_host()
@@ -1230,16 +1230,20 @@ pub(crate) mod tests {
                         .unwrap();
                     pane.update(cx, |pg, cx| {
                         assert_eq!(pg.document().workspace.room(), workspace_id);
-                        pg.dispatch_overlay(
-                            OverlayEvent::ToggleCodeMoreMenu {
-                                block_id: BLOCK.into(),
-                                anchor: playground::block_flow::FlowRect::new(
-                                    320.0, 120.0, 28.0, 28.0,
-                                ),
-                            },
-                            w,
-                            cx,
-                        );
+                        assert!(pg.scroll_to_block(BLOCK, cx));
+                    });
+                })
+                .unwrap()
+            });
+            frame();
+            app.update(|cx| {
+                wh.update(cx, |shell, w, cx| {
+                    let pane = shell
+                        .editor_host()
+                        .pane_entity(shell.state.split.active().id)
+                        .unwrap();
+                    pane.update(cx, |pg, cx| {
+                        pg.dispatch_overlay(OverlayEvent::ToggleCodeMoreMenu(BLOCK.into()), w, cx);
                     });
                 })
                 .unwrap()

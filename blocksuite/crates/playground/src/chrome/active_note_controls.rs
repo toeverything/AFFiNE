@@ -1,6 +1,8 @@
 //! Active Note controls for Code toolbars, Image selection/resize handles,
 //! and block-level `+ |` drag handles.
 
+use std::{cell::Cell, rc::Rc};
+
 use blocksuite_editor::{
     block_flow::{FlowBlock, FlowKind, FlowLayout, FlowRect, PAGE_SURFACE_ID},
     overlays::{
@@ -11,8 +13,9 @@ use blocksuite_editor::{
 };
 use blocksuite_playground_doc::read::{BlockContent, PageSnapshot};
 use ui::{
-    AnyElement, ClickEvent, Context, MouseButton, MouseDownEvent, MouseMoveEvent, SharedString,
-    div, prelude::*, px,
+    AnyElement, App, Bounds, ClickEvent, Context, Element, ElementId, GlobalElementId,
+    InspectorElementId, JustifyContent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Pixels, SharedString, Window, div, prelude::*, px,
 };
 
 use crate::PlaygroundView;
@@ -22,6 +25,12 @@ use super::active_note::{
 };
 
 const CODE_BUTTON_SIZE: f32 = 28.0;
+const CODE_TOOLBAR_GAP: f32 = 4.0;
+const CODE_LANG_MIN_WIDTH: f32 = 28.0;
+
+fn active_note_copy_icon(copied: bool) -> &'static str {
+    if copied { "DoneIcon" } else { "CopyIcon" }
+}
 
 fn active_note_code_toolbar_rect(
     block: FlowRect,
@@ -29,9 +38,10 @@ fn active_note_code_toolbar_rect(
     viewport_width: f32,
     viewport_height: f32,
 ) -> FlowRect {
+    let viewport_width = viewport_width.max(0.0);
     let pad_x = (12.0 * scale).clamp(6.0, 20.0);
     let width = (block.w - 2.0 * pad_x).max(120.0).min(viewport_width);
-    let x = (block.x + pad_x).clamp(0.0, viewport_width - width);
+    let x = (block.x + pad_x).clamp(0.0, (viewport_width - width).max(0.0));
     let above = block.y - CODE_BUTTON_SIZE;
     let below = block.bottom() + 2.0;
     let y = if scale >= 1.0 {
@@ -46,8 +56,78 @@ fn active_note_code_toolbar_rect(
     FlowRect::new(x, y, width, CODE_BUTTON_SIZE)
 }
 
-fn active_note_copy_icon(copied: bool) -> &'static str {
-    if copied { "DoneIcon" } else { "CopyIcon" }
+fn intersect_rect(a: FlowRect, b: FlowRect) -> Option<FlowRect> {
+    let x0 = a.x.max(b.x);
+    let y0 = a.y.max(b.y);
+    let x1 = a.right().min(b.right());
+    let y1 = a.bottom().min(b.bottom());
+    (x1 > x0 && y1 > y0).then(|| FlowRect::new(x0, y0, x1 - x0, y1 - y0))
+}
+
+/// Transparent wrapper around the Active Note code toolbar `⋮` button that publishes its real
+/// laid-out, toolbar- and viewport-clipped pane-local rectangle during `prepaint`, before
+/// `MeasuredPopover::prepaint` runs in the same frame.
+struct ActiveNoteMoreAnchorProbe {
+    child: AnyElement,
+    pane_origin: (f32, f32),
+    clip_pane: Option<FlowRect>,
+    slot: Rc<Cell<Option<FlowRect>>>,
+}
+
+impl Element for ActiveNoteMoreAnchorProbe {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let raw = FlowRect::new(
+            f32::from(bounds.origin.x) - self.pane_origin.0,
+            f32::from(bounds.origin.y) - self.pane_origin.1,
+            f32::from(bounds.size.width),
+            f32::from(bounds.size.height),
+        );
+        let clipped = self.clip_pane.and_then(|clip| intersect_rect(raw, clip));
+        self.slot.set(clipped);
+        self.child.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
 }
 
 impl PlaygroundView {
@@ -93,10 +173,26 @@ impl PlaygroundView {
             code_lang.to_string()
         };
         let vp_rect = to_viewport(transform, vp_origin, &block.rect());
-        let bar_rect = active_note_code_toolbar_rect(vp_rect, transform.scale, vp_w, vp_h);
-        if !intersects_viewport(&bar_rect, vp_w, vp_h) {
+        let base_bar_rect = active_note_code_toolbar_rect(vp_rect, transform.scale, vp_w, vp_h);
+        if !intersects_viewport(&base_bar_rect, vp_w, vp_h) {
             return;
         }
+        let host_count = if readonly {
+            0
+        } else {
+            self.host_actions.actions.code_block_toolbar.len()
+        };
+        let right_count = if readonly { 1 } else { host_count + 3 };
+        let right_actions_w = right_count as f32 * CODE_BUTTON_SIZE
+            + right_count.saturating_sub(1) as f32 * CODE_TOOLBAR_GAP;
+        let min_bar_w = if readonly {
+            right_actions_w
+        } else {
+            right_actions_w + CODE_TOOLBAR_GAP + CODE_LANG_MIN_WIDTH
+        };
+        let bar_w = base_bar_rect.w.max(min_bar_w).min(vp_w.max(0.0));
+        let bar_x = base_bar_rect.x.clamp(0.0, (vp_w - bar_w).max(0.0));
+        let bar_rect = FlowRect::new(bar_x, base_bar_rect.y, bar_w, base_bar_rect.h);
         let bid_lang = block.block_id.clone();
         let bid_copy = block.block_id.clone();
         let bid_cap = block.block_id.clone();
@@ -106,12 +202,6 @@ impl PlaygroundView {
             .theme
             .css_var("--affine-v2-button-secondary")
             .unwrap_or(palette.panel);
-        let more_anchor = FlowRect::new(
-            bar_rect.right() - CODE_BUTTON_SIZE,
-            bar_rect.y + self.topbar_height(),
-            CODE_BUTTON_SIZE,
-            CODE_BUTTON_SIZE,
-        );
 
         let mut lang_btn = div()
             .id(SharedString::from(format!("an-code-lang-{bid_lang}")))
@@ -198,7 +288,7 @@ impl PlaygroundView {
             }))
             .child(icon_el("CaptionIcon", 16.0, palette.icon));
 
-        let more_btn = div()
+        let mut more_btn = div()
             .id(SharedString::from(format!("an-code-more-{bid_more}")))
             .flex_none()
             .w(px(CODE_BUTTON_SIZE))
@@ -212,16 +302,37 @@ impl PlaygroundView {
             .hover(move |s| s.bg(hover_bg))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
-                this.dispatch_overlay(
-                    OverlayEvent::ToggleCodeMoreMenu {
-                        block_id: bid_more.clone(),
-                        anchor: more_anchor,
-                    },
-                    w,
-                    cx,
-                );
+                this.dispatch_overlay(OverlayEvent::ToggleCodeMoreMenu(bid_more.clone()), w, cx);
             }))
             .child(icon_el("MoreVerticalIcon", 16.0, palette.icon));
+        if fully_visible_in_viewport(&bar_rect, vp_w, vp_h) {
+            more_btn = more_btn
+                .snapshot(
+                    format_args!("{}.toolbar.more", block.snapshot_id()),
+                    Some(PAGE_SURFACE_ID),
+                )
+                .snapshot_text("More");
+        }
+        let topbar_h = self.topbar_height();
+        let pane_origin = (vp_origin.0, vp_origin.1 - topbar_h);
+        let bar_clip_pane = intersect_rect(
+            FlowRect::new(bar_rect.x, bar_rect.y + topbar_h, bar_rect.w, bar_rect.h),
+            FlowRect::new(0.0, topbar_h, vp_w.max(0.0), vp_h.max(0.0)),
+        );
+        let more_el = if !readonly {
+            let slot = Rc::new(Cell::new(None));
+            self.overlays
+                .set_active_note_code_more_anchor(block.block_id.clone(), Rc::clone(&slot));
+            ActiveNoteMoreAnchorProbe {
+                child: more_btn.into_any_element(),
+                pane_origin,
+                clip_pane: bar_clip_pane,
+                slot,
+            }
+            .into_any_element()
+        } else {
+            more_btn.into_any_element()
+        };
 
         let hover_top = bar_rect.y.min(vp_rect.bottom());
         let hover_gap = bar_rect.y - hover_top;
@@ -276,13 +387,14 @@ impl PlaygroundView {
         }
         right_actions = right_actions
             .child(copy_btn)
-            .when(!readonly, |el| el.child(cap_btn).child(more_btn));
+            .when(!readonly, |el| el.child(cap_btn).child(more_el));
 
         let mut bar = place_rect(hit_rect)
             .id(SharedString::from(format!(
                 "an-code-toolbar-{}",
                 block.block_id
             )))
+            .overflow_hidden()
             .on_mouse_move(|event: &MouseMoveEvent, _, cx| {
                 if event.pressed_button.is_none() {
                     cx.stop_propagation();
@@ -291,10 +403,10 @@ impl PlaygroundView {
             .pt(px(hover_gap))
             .flex()
             .items_center()
-            .gap(px(4.0))
+            .gap(px(CODE_TOOLBAR_GAP))
             .child(lang_btn)
-            .child(div().flex_1())
             .child(right_actions);
+        bar.style().justify_content = Some(JustifyContent::SpaceBetween);
         if fully_visible_in_viewport(&bar_rect, vp_w, vp_h) {
             bar = bar.snapshot(
                 format_args!("{}.toolbar", block.snapshot_id()),

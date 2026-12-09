@@ -252,10 +252,7 @@ mod tests {
                 "https://app.affine.pro/workspace/embed-views-tables/doc%3Ahome?blockIds=code%26example".to_owned(),
             ),
         ] {
-            session.overlay(OverlayEvent::ToggleCodeMoreMenu {
-                block_id: "code&example".into(),
-                anchor: crate::block_flow::FlowRect::new(400.0, 200.0, 28.0, 28.0),
-            });
+            session.overlay(OverlayEvent::ToggleCodeMoreMenu("code&example".into()));
             session.click(
                 &session.settle(),
                 &format!("overlay.code_more_menu.{action}"),
