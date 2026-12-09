@@ -1,6 +1,10 @@
-use ui::Window;
+use ui::{Context, Window};
 
 use super::*;
+
+fn canonical_bits(value: f32) -> u32 {
+    if value == 0.0 { 0 } else { value.to_bits() }
+}
 
 /// The smallest keyboard inset (logical px) that is kept as the learned keyboard height.
 /// Smaller insets are entry animation frames or accessory bars.
@@ -11,6 +15,7 @@ pub(crate) const MIN_REMEMBERED_KEYBOARD_HEIGHT: f32 = 160.0;
 pub(crate) struct ImeInsetsState {
     pub(crate) last_keyboard: f32,
     pub(crate) last_bottom: f32,
+    pub(crate) last_safe_bottom: f32,
     pub(crate) host_override: f32,
     /// Learned software keyboard height, index 0 for portrait and 1 for landscape.
     pub(crate) last_keyboard_height_by_orientation: [Option<f32>; 2],
@@ -44,6 +49,19 @@ impl PlaygroundView {
         self.ime_insets.host_override = height_px.max(0.0);
     }
 
+    fn ime_notify_snapshot(&self) -> (u32, u32, [Option<u32>; 2], u32, u8, bool) {
+        (
+            canonical_bits(self.ime_insets.last_keyboard),
+            canonical_bits(self.ime_insets.last_bottom),
+            self.ime_insets
+                .last_keyboard_height_by_orientation
+                .map(|v| v.map(canonical_bits)),
+            canonical_bits(self.ime_insets.last_safe_bottom),
+            self.keyboard_toolbar_notify_state(),
+            self.editor.reveal,
+        )
+    }
+
     /// Apply the keyboard height that the host resolved before the view draws, and report
     /// whether the keyboard toolbar or one of its panels shows with it in a viewport
     /// `viewport_width` wide. A host that lays out around the toolbar reads this before its own
@@ -53,10 +71,15 @@ impl PlaygroundView {
         height_px: f32,
         viewport_width: f32,
         window: &Window,
+        cx: &mut Context<Self>,
     ) -> bool {
+        let before = self.ime_notify_snapshot();
         self.set_host_ime_bottom(height_px);
         self.sync_ime_insets(window);
         self.sync_keyboard_toolbar_visible(viewport_width, window);
+        if self.ime_notify_snapshot() != before {
+            cx.notify();
+        }
         self.keyboard_toolbar_visible()
     }
 
@@ -151,10 +174,17 @@ impl PlaygroundView {
         }
         self.ime_insets.last_keyboard = kb_inset;
         self.ime_insets.last_bottom = eff_bottom;
+        let safe_bottom = f32::from(window.insets().safe_area.bottom);
+        let clamped_safe_bottom = if safe_bottom.is_finite() {
+            safe_bottom.max(0.0)
+        } else {
+            0.0
+        };
+        self.ime_insets.last_safe_bottom = clamped_safe_bottom;
         self.overlays
             .set_keyboard_toolbar_last_keyboard_height(remembered);
         self.overlays
-            .set_keyboard_toolbar_safe_bottom(f32::from(window.insets().safe_area.bottom));
+            .set_keyboard_toolbar_safe_bottom(clamped_safe_bottom);
     }
 }
 
@@ -325,6 +355,37 @@ mod tests {
                 assert!(!v.overlays().keyboard_toolbar_visible(), "{why}");
                 assert!(!v.ime_insets.keyboard_hidden_by_toolbar, "{why}");
             });
+        }
+    }
+
+    #[test]
+    fn sync_host_keyboard_notifies_only_when_ime_state_tuple_changes() {
+        let portrait = phone(390, 844);
+        select_body(&portrait);
+        let notifies = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let notifies_obs = notifies.clone();
+        let _sub = portrait.app.update(|cx| {
+            let entity = portrait.window.entity(cx).expect("root view");
+            cx.observe(&entity, move |_, _| {
+                notifies_obs.set(notifies_obs.get() + 1);
+            })
+        });
+        for (height, expect_notify, label) in [
+            (0.0, false, "initial steady zero"),
+            (100.0, true, "keyboard rises to 100"),
+            (100.0, false, "steady at 100"),
+            (250.0, true, "keyboard rises to 250"),
+            (250.0, false, "steady at 250"),
+            (300.0, true, "keyboard rises to 300"),
+            (300.0, false, "steady at 300"),
+            (0.0, true, "keyboard dismisses"),
+            (0.0, false, "steady after dismiss"),
+        ] {
+            notifies.set(0);
+            update(&portrait, |v, w, cx| {
+                v.sync_host_keyboard(height, 390.0, w, cx);
+            });
+            assert_eq!(notifies.get() > 0, expect_notify, "{label}");
         }
     }
 }

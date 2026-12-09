@@ -35,6 +35,37 @@ impl PlaygroundView {
         }
     }
 
+    /// Record the measured window-space origin and size of the embedded container during prepaint
+    /// without calling `cx.notify()`.
+    ///
+    /// Hosts that wrap `PlaygroundView` in `Entity::cached` run this probe immediately before the
+    /// cached view prepaints so the first frame and every layout change see the current origin and
+    /// dimensions synchronously without clearing `embedded_probe` or triggering a second frame.
+    pub fn set_embedded_rect(&mut self, ox: f32, oy: f32, width: f32, height: f32) {
+        let ox = ox.max(0.0);
+        let oy = oy.max(0.0);
+        let w = width.max(0.0);
+        let h = height.max(0.0);
+        let prev_bounds = self.embedded_bounds.replace((w.max(1.0), h.max(1.0)));
+        let prev_probe = self.embedded_probe.replace(Some((ox, oy, w, h)));
+        let size_changed = match prev_probe
+            .filter(|(_, _, pw, ph)| *pw > 0.0 && *ph > 0.0)
+            .map(|(_, _, pw, ph)| (pw, ph))
+            .or(prev_bounds)
+        {
+            Some((pw, ph)) => {
+                (pw.floor() - w.floor()).abs() > 0.5 || (ph.floor() - h.floor()).abs() > 0.5
+            }
+            None => w > 0.0 && h > 0.0,
+        };
+        if size_changed {
+            self.embedded_probe_initialized = true;
+            if self.mode == PlaygroundMode::Edgeless {
+                self.edgeless.camera_initialized = false;
+            }
+        }
+    }
+
     /// Synchronize Page, Edgeless, and Database read-only gates without requiring a `Window`.
     pub fn set_readonly_immediate(&mut self, readonly: bool, cx: &mut Context<Self>) {
         let mut changed = false;
@@ -2427,5 +2458,60 @@ mod tests {
             assert_eq!(inc.body.width, full.body.width);
             assert_eq!(inc.body.height, full.body.height);
         }
+    }
+
+    #[test]
+    fn set_embedded_rect_updates_probe_without_clearing_or_resetting_on_subpixel_jitter() {
+        let h =
+            EmbeddedTestHarness::new(420, 844, 0.0, 52.0, 390.0, 692.75, PlaygroundMode::Edgeless);
+        h.app.update(|cx| {
+            h.editor.update(cx, |v, _| {
+                v.set_embedded_rect(0.0, 52.0, 390.0, 692.75);
+                for (ox, oy, w, h_px, expect_camera_reset, label) in [
+                    (0.0, 52.0, 390.0, 692.75, false, "same fractional size"),
+                    (
+                        0.0,
+                        52.0,
+                        390.4,
+                        692.9,
+                        false,
+                        "subpixel jitter with same floor",
+                    ),
+                    (
+                        0.0,
+                        120.0,
+                        390.0,
+                        692.75,
+                        false,
+                        "origin shift with same size",
+                    ),
+                    (
+                        0.0,
+                        120.0,
+                        390.0,
+                        520.25,
+                        true,
+                        "floored height change resets camera",
+                    ),
+                ] {
+                    v.edgeless.camera_initialized = true;
+                    v.set_embedded_rect(ox, oy, w, h_px);
+                    assert_eq!(
+                        v.embedded_probe.get(),
+                        Some((ox, oy, w, h_px)),
+                        "{label}: probe stays populated"
+                    );
+                    assert_eq!(
+                        v.embedded_bounds,
+                        Some((w.max(1.0), h_px.max(1.0))),
+                        "{label}"
+                    );
+                    assert_eq!(
+                        !v.edgeless.camera_initialized, expect_camera_reset,
+                        "{label}: camera reset gate"
+                    );
+                }
+            });
+        });
     }
 }

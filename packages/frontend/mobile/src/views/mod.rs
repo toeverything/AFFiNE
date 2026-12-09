@@ -559,8 +559,8 @@ impl Render for MobileShellView {
         // toolbar and their panels keep the bottom edge after the keyboard goes down.
         self.state.page_session.keyboard_toolbar_visible =
             editor_entity.as_ref().is_some_and(|editor| {
-                editor.update(cx, |pv, _| {
-                    pv.sync_host_keyboard(keyboard, content_w, window)
+                editor.update(cx, |pv, cx| {
+                    pv.sync_host_keyboard(keyboard, content_w, window, cx)
                 })
             });
         let show_tabbar = self

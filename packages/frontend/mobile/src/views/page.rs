@@ -2,7 +2,7 @@
 
 use ui::{
     Context, Direction, Hsla, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, canvas, div, px, svg,
+    StatefulInteractiveElement, StyleRefinement, Styled, canvas, div, px, svg,
 };
 use ui_kit::LogicalStyled;
 use ui_tokens::icons;
@@ -505,6 +505,7 @@ pub(super) fn render_page(
 
     let mut editor_host = div()
         .id("mobile.page.editor_host")
+        .relative()
         .flex_1()
         .min_h(px(0.0))
         .w_full()
@@ -515,27 +516,478 @@ pub(super) fn render_page(
         editor_host = super::page_immersive::immersive_canvas_taps(editor_host, cx);
     }
     if let Some(editor) = editor_entity {
-        // Lay out the editor after the shell has measured the header and banner.
-        editor_host = editor_host.child(
-            canvas(
-                move |bounds, window, cx| {
-                    editor.update(cx, |view, _| {
-                        view.set_embedded_bounds(
-                            bounds.size.width.into(),
-                            bounds.size.height.into(),
-                        );
-                    });
-                    let mut element = editor.into_any_element();
-                    element.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
-                    element
-                },
-                |_, mut element, window, cx| element.paint(window, cx),
+        let editor_probe = editor.clone();
+        // Record host geometry during prepaint before the cached editor prepaints so layout
+        // changes apply on the same frame while steady shell repaints reuse the editor subtree.
+        editor_host = editor_host
+            .child(
+                canvas(
+                    move |bounds, _, cx| {
+                        editor_probe.update(cx, |view, _| {
+                            view.set_embedded_rect(
+                                bounds.origin.x.into(),
+                                bounds.origin.y.into(),
+                                bounds.size.width.into(),
+                                bounds.size.height.into(),
+                            );
+                        });
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
             )
-            .size_full(),
-        );
+            .child(editor.cached(StyleRefinement::default().size_full()));
     }
 
     page_col
         .children(in_trash.then_some(chrome_strip))
         .child(editor_host)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+        time::Duration,
+    };
+
+    use affine_client::{DirectKind, Origin};
+    use playground::overlays::{ActiveSelection, OverlayEvent};
+    use ui::{
+        Application, Bounds, Edges, HeadlessPlatform, HeadlessWindow, WindowBounds, WindowHandle,
+        WindowInsets, WindowOptions, point, prelude::*, px, size,
+    };
+    use ui_tokens::ThemeMode;
+
+    use crate::{MobileLocale, MobileShellView, seed_showcase_state, state::MobileSheet};
+
+    struct PageHost {
+        app: ui::ApplicationHandle,
+        platform: Rc<HeadlessPlatform>,
+        headless: HeadlessWindow,
+        window: WindowHandle<MobileShellView>,
+        editor_notifies: Rc<Cell<usize>>,
+        _editor_sub: Option<ui::Subscription>,
+    }
+
+    impl PageHost {
+        fn open(doc_id: &str, origin: Origin, scale: f32, insets: Option<WindowInsets>) -> Self {
+            let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+            state.open_doc(doc_id, origin);
+            let platform = HeadlessPlatform::new(390, 844, scale);
+            let handle: Rc<RefCell<Option<WindowHandle<MobileShellView>>>> = Rc::default();
+            let handle_out = handle.clone();
+            let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {
+                crate::register_mobile_fonts(cx).expect("register mobile fonts");
+                let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(390.0), px(844.0)));
+                let options = WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    ..WindowOptions::default()
+                };
+                let win = cx
+                    .open_window(options, move |_, cx| {
+                        cx.new(|cx| {
+                            let mut shell = MobileShellView::new(state, cx);
+                            if let Some(insets) = insets {
+                                shell.set_insets_override(Some(insets));
+                            }
+                            shell
+                        })
+                    })
+                    .expect("open headless window");
+                *handle_out.borrow_mut() = Some(win);
+            });
+            let window = handle.borrow_mut().take().expect("window handle");
+            let headless = platform
+                .windows()
+                .into_iter()
+                .next()
+                .expect("headless window");
+            // Frame 1 creates and renders the embedded editor; settle any initial observer notify.
+            headless.request_frame();
+            platform.run_until_parked();
+            headless.request_frame();
+            platform.run_until_parked();
+
+            let editor_notifies = Rc::new(Cell::new(0usize));
+            let notifies_obs = editor_notifies.clone();
+            let editor_sub = app
+                .update(|cx| {
+                    window.update(cx, |shell, _, cx| {
+                        let editor = shell.page_editor().expect("page editor").clone();
+                        cx.observe(&editor, move |_, _, _| {
+                            notifies_obs.set(notifies_obs.get() + 1);
+                        })
+                    })
+                })
+                .expect("observe page editor");
+            Self {
+                app,
+                platform,
+                headless,
+                window,
+                editor_notifies,
+                _editor_sub: Some(editor_sub),
+            }
+        }
+
+        fn update_shell<R>(
+            &self,
+            f: impl FnOnce(
+                &mut MobileShellView,
+                &mut ui::Window,
+                &mut ui::Context<MobileShellView>,
+            ) -> R,
+        ) -> R {
+            self.app
+                .update(|cx| self.window.update(cx, f).expect("update shell"))
+        }
+
+        fn frame(&self) {
+            self.headless.request_frame();
+            self.platform.run_until_parked();
+        }
+
+        fn reset_stats(&self) {
+            self.editor_notifies.set(0);
+            self.update_shell(|_, window, _| window.reset_layout_stats());
+        }
+
+        fn stats(&self) -> ui::LayoutStats {
+            self.update_shell(|_, window, _| window.layout_stats())
+        }
+
+        fn editor_geometry(&self) -> (f32, f32, f32, f32, f32) {
+            self.update_shell(|shell, window, cx| {
+                let editor = shell.page_editor().expect("page editor").read(cx);
+                let (origin, rect_size) = editor.canvas_rect(window);
+                let title_world_y = editor
+                    .flow_layout()
+                    .and_then(|layout| layout.blocks.iter().find(|b| b.is_title_block).map(|b| b.y))
+                    .expect("title block in flow layout");
+                let a11y_title_y = shell
+                    .published_a11y_tree()
+                    .nodes
+                    .get("mobile.page.title")
+                    .expect("mobile.page.title a11y node")
+                    .bounds
+                    .y;
+                (
+                    f32::from(origin.x),
+                    f32::from(origin.y),
+                    f32::from(rect_size.width),
+                    f32::from(rect_size.height),
+                    a11y_title_y - (f32::from(origin.y) + title_world_y),
+                )
+            })
+        }
+    }
+
+    #[test]
+    fn cached_editor_skips_rerender_on_shell_repaints_and_sheet_animation() {
+        let host = PageHost::open("doc-journal", Origin::Journal, 1.0, None);
+
+        // Non-occluding shell repaints must reuse the cached PlaygroundView every frame.
+        for (label, mutate) in [
+            (
+                "header collaborator badge update",
+                (|shell: &mut MobileShellView| {
+                    shell
+                        .state
+                        .cloud
+                        .upsert_collaborator_badge(1, "Ada", "#2563eb");
+                }) as fn(&mut MobileShellView),
+            ),
+            ("journal week strip shift", |shell: &mut MobileShellView| {
+                shell.state.shift_journal_strip(1);
+            }),
+            ("steady shell notify", |_shell: &mut MobileShellView| {}),
+        ] {
+            host.reset_stats();
+            host.update_shell(|shell, _, cx| {
+                mutate(shell);
+                cx.notify();
+            });
+            host.frame();
+            let stats = host.stats();
+            assert_eq!(
+                stats.views_built, 1,
+                "{label}: only MobileShellView should rebuild (0 PlaygroundView rebuilds)"
+            );
+            assert_eq!(
+                stats.views_reused, 1,
+                "{label}: cached PlaygroundView must be reused"
+            );
+            assert_eq!(
+                host.editor_notifies.get(),
+                0,
+                "{label}: editor must receive zero spurious notifications"
+            );
+        }
+
+        // Opening an occluding MobileSheet transitions `reachable_mask` once under
+        // `cfg(any(test, feature = "harness"))` (`retained.rs:835`); in release/non-harness builds
+        // `reachable_mask_changed` is always false, and all subsequent animation frames reuse
+        // the cached editor in both builds.
+        host.update_shell(|shell, _, cx| {
+            let now = shell.clock_ms(cx);
+            shell.state.open_sheet(MobileSheet::DocActions, now);
+            cx.notify();
+        });
+        host.frame();
+        // Second frame after the `.occlude()` transition settles `reachable_mask` under test.
+        host.platform.advance_clock(Duration::from_millis(16));
+        host.frame();
+        for step in 0..4 {
+            host.reset_stats();
+            host.platform.advance_clock(Duration::from_millis(16));
+            host.update_shell(|_, _, cx| cx.notify());
+            host.frame();
+            let stats = host.stats();
+            assert_eq!(
+                stats.views_built, 1,
+                "sheet animation frame {step}: only MobileShellView should rebuild"
+            );
+            assert_eq!(
+                stats.views_reused, 1,
+                "sheet animation frame {step}: cached PlaygroundView must stay reused"
+            );
+            assert_eq!(host.editor_notifies.get(), 0, "sheet frame {step}");
+        }
+    }
+
+    #[test]
+    fn cached_editor_tracks_dynamic_host_bounds_and_keyboard_on_frame_one() {
+        let journal = PageHost::open("doc-journal", Origin::Journal, 1.0, None);
+        let (_, base_y, base_w, base_h, base_err) = journal.editor_geometry();
+        assert!(
+            base_y > 100.0,
+            "journal header + week strip must push origin below 0: {base_y}"
+        );
+        assert!(
+            base_err.abs() <= 0.01,
+            "initial a11y title alignment err={base_err}"
+        );
+
+        // 1. Expand and collapse `journal_date_strip`: exact 0px sync on frame 1.
+        journal.update_shell(|shell, _, cx| {
+            assert!(shell.state.toggle_journal_calendar());
+            cx.notify();
+        });
+        journal.frame();
+        let (_, expanded_y, expanded_w, expanded_h, expanded_err) = journal.editor_geometry();
+        let delta_y = expanded_y - base_y;
+        assert!(
+            delta_y > 100.0,
+            "expanded calendar must shift origin down on frame 1: {delta_y}"
+        );
+        assert_eq!(expanded_w, base_w);
+        assert!(
+            ((base_h - expanded_h) - delta_y).abs() <= 1.0,
+            "editor height must shrink by strip expansion on frame 1"
+        );
+        assert!(
+            expanded_err.abs() <= 0.01,
+            "expanded calendar a11y title bounds err={expanded_err}"
+        );
+
+        journal.update_shell(|shell, _, cx| {
+            assert!(shell.state.toggle_journal_calendar());
+            cx.notify();
+        });
+        journal.frame();
+        let (_, collapsed_y, _, collapsed_h, collapsed_err) = journal.editor_geometry();
+        assert_eq!(
+            collapsed_y, base_y,
+            "collapsed calendar restores origin on frame 1"
+        );
+        assert_eq!(
+            collapsed_h, base_h,
+            "collapsed calendar restores height on frame 1"
+        );
+        assert!(collapsed_err.abs() <= 0.01);
+
+        // 2. Toggle `trash_banner` on a standard page: exact 0px sync on frame 1, no (0,0) jump.
+        let page = PageHost::open("doc-arch", Origin::Direct(DirectKind::AllDocs), 1.0, None);
+        let (_, normal_y, _, normal_h, normal_err) = page.editor_geometry();
+        assert_eq!(normal_y, 52.0, "header height is 52px");
+        assert!(normal_err.abs() <= 0.01);
+
+        page.update_shell(|shell, _, cx| {
+            shell
+                .state
+                .active_workspace_mut()
+                .doc_mut("doc-arch")
+                .expect("doc-arch")
+                .trashed = true;
+            cx.notify();
+        });
+        page.frame();
+        let (_, trashed_y, _, trashed_h, trashed_err) = page.editor_geometry();
+        assert!(
+            trashed_y > normal_y + 40.0,
+            "trash banner must shift editor origin down on frame 1: {trashed_y}"
+        );
+        assert!(((normal_h - trashed_h) - (trashed_y - normal_y)).abs() <= 1.0);
+        assert!(
+            trashed_err.abs() <= 0.01,
+            "trashed a11y title err={trashed_err}"
+        );
+
+        page.update_shell(|shell, _, cx| {
+            shell
+                .state
+                .active_workspace_mut()
+                .doc_mut("doc-arch")
+                .expect("doc-arch")
+                .trashed = false;
+            cx.notify();
+        });
+        page.frame();
+        let (_, restored_y, _, restored_h, restored_err) = page.editor_geometry();
+        assert_eq!(restored_y, normal_y);
+        assert_eq!(restored_h, normal_h);
+        assert!(restored_err.abs() <= 0.01);
+
+        // 3. Software keyboard `insets_override` continuous ramp 100 -> 250 -> 300px -> steady.
+        page.update_shell(|shell, window, cx| {
+            let editor = shell.page_editor().expect("page editor").clone();
+            editor.update(cx, |pv, cx| {
+                pv.dispatch_overlay(
+                    OverlayEvent::SetSelection(Some(ActiveSelection::caret("b-arch-1", 0))),
+                    window,
+                    cx,
+                );
+            });
+            cx.notify();
+        });
+        page.frame();
+
+        for (kb_height, label) in [
+            (100.0, "keyboard 100px"),
+            (250.0, "keyboard 250px"),
+            (300.0, "keyboard 300px"),
+        ] {
+            page.reset_stats();
+            page.update_shell(|shell, _, cx| {
+                shell.set_insets_override(Some(WindowInsets {
+                    ime: Edges {
+                        bottom: px(kb_height),
+                        ..Edges::default()
+                    },
+                    ..WindowInsets::default()
+                }));
+                cx.notify();
+            });
+            page.frame();
+            let (_, oy, _, _, a11y_err) = page.editor_geometry();
+            assert_eq!(oy, 52.0, "{label}: no (0,0) origin jump");
+            assert!(a11y_err.abs() <= 0.01, "{label}: a11y title err={a11y_err}");
+            assert!(
+                page.stats().views_built >= 2,
+                "{label}: keyboard height change must refresh cached editor on frame 1"
+            );
+        }
+
+        // Steady frames at 300px: `sync_host_keyboard` triggers zero notifications immediately,
+        // and once the prior transition's in-draw dirty entry drains, every steady shell repaint
+        // reuses the cached editor.
+        page.reset_stats();
+        page.update_shell(|_, _, cx| cx.notify());
+        page.frame();
+        assert_eq!(
+            page.editor_notifies.get(),
+            0,
+            "first steady 300px frame must emit zero editor notifications"
+        );
+        for steady in 0..3 {
+            page.reset_stats();
+            page.update_shell(|_, _, cx| cx.notify());
+            page.frame();
+            assert_eq!(
+                page.editor_notifies.get(),
+                0,
+                "steady 300px frame {steady}: zero editor notifications"
+            );
+            assert_eq!(
+                page.stats().views_built,
+                1,
+                "steady 300px frame {steady}: only MobileShellView rebuilds"
+            );
+            assert_eq!(
+                page.stats().views_reused,
+                1,
+                "steady 300px frame {steady}: cached PlaygroundView reused"
+            );
+        }
+    }
+
+    #[test]
+    fn cached_editor_fractional_logical_height_has_zero_notify_loop() {
+        // Choose `safe_area.top` so `editor_host` height is `692.75px` (and device-pixel-snapped
+        // fractional logical heights on `2.625x`, `2.75x`, `3x`, plus exact `692.75px` on `4x`).
+        let safe_top = 844.0 - 52.0 - crate::state::TAB_BAR_HEIGHT - 692.75;
+        let expected_origin_y = safe_top + 52.0;
+        let fractional_insets = WindowInsets {
+            safe_area: Edges {
+                top: px(safe_top),
+                ..Edges::default()
+            },
+            ..WindowInsets::default()
+        };
+        for scale in [2.625, 2.75, 3.0, 4.0] {
+            let host = PageHost::open(
+                "doc-arch",
+                Origin::Direct(DirectKind::AllDocs),
+                scale,
+                Some(fractional_insets.clone()),
+            );
+            let (_, oy, _, ch, a11y_err) = host.editor_geometry();
+            let device_px = 1.0 / scale;
+            assert!(
+                (oy - expected_origin_y).abs() <= device_px + 0.01,
+                "scale={scale}: origin must stay within 1 device px of {expected_origin_y}, got {oy}"
+            );
+            assert_eq!(
+                ch, 692.0,
+                "scale={scale}: floored canvas_rect height for fractional 692.xx host must be 692.0"
+            );
+            assert!(a11y_err.abs() <= 0.01, "scale={scale}: a11y err={a11y_err}");
+
+            host.reset_stats();
+            for frame_idx in 0..6 {
+                host.frame();
+                assert_eq!(
+                    host.editor_notifies.get(),
+                    0,
+                    "scale={scale} frame {frame_idx}: fractional height must not trigger notify loop"
+                );
+            }
+            let idle_stats = host.stats();
+            assert_eq!(
+                idle_stats.views_built, 0,
+                "scale={scale}: idle frames at 692.75px must build zero views"
+            );
+
+            // Shell repaint at fractional height must still hit cached PlaygroundView.
+            host.reset_stats();
+            host.update_shell(|_, _, cx| cx.notify());
+            host.frame();
+            let repaint_stats = host.stats();
+            assert_eq!(repaint_stats.views_built, 1, "scale={scale}: shell only");
+            assert_eq!(
+                repaint_stats.views_reused, 1,
+                "scale={scale}: editor cached"
+            );
+            assert_eq!(
+                host.editor_notifies.get(),
+                0,
+                "scale={scale}: zero editor notifies"
+            );
+        }
+    }
 }
