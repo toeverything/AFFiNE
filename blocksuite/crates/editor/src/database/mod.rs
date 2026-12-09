@@ -576,14 +576,18 @@ pub fn filter_search_and_sort_view_rows(
     if view.filter.is_none() && sort_rules.is_empty() && query.is_empty() {
         return data.rows.clone();
     }
+    let compiled_filter = view
+        .filter
+        .as_ref()
+        .map(|f| query::CompiledDatabaseFilter::compile(f, data));
     let mut search = search::RowSearch::new(data, query, page_titles);
     let filtered: Vec<&blocksuite_playground_doc::read::DatabaseRow> = data
         .rows
         .iter()
         .filter(|row| {
-            view.filter
+            compiled_filter
                 .as_ref()
-                .is_none_or(|f| eval_database_filter_with_titles(f, data, row, page_titles))
+                .is_none_or(|f| f.matches(data, row, page_titles))
                 && search.as_mut().is_none_or(|s| s.matches(row))
         })
         .collect();

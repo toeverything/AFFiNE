@@ -17,8 +17,9 @@ use super::{
     DatabaseFlowState,
     authoring_dispatch::handle_authoring_hit,
     cell_editor::{ParsedCellInput, next_editable_cell, next_tag_color, parse_cell_draft},
-    column_ops, eval_database_filter_with_titles,
+    column_ops,
     filter_sort_bar::FilterDraftState,
+    query::CompiledDatabaseFilter,
     sort_database_rows_with_titles,
 };
 
@@ -417,13 +418,16 @@ pub fn handle_authoring_key(
 
                 if step_after {
                     let view = resolve_active_view(data, flow_state, block_id);
+                    let compiled_filter = view
+                        .and_then(|v| v.filter.as_ref())
+                        .map(|f| CompiledDatabaseFilter::compile(f, data));
                     let filtered_rows: Vec<_> = data
                         .rows
                         .iter()
                         .filter(|r| {
-                            view.and_then(|v| v.filter.as_ref()).is_none_or(|f| {
-                                eval_database_filter_with_titles(f, data, r, page_titles)
-                            })
+                            compiled_filter
+                                .as_ref()
+                                .is_none_or(|f| f.matches(data, r, page_titles))
                         })
                         .cloned()
                         .collect();
