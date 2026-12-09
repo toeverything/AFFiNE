@@ -274,13 +274,18 @@ fn view_menu_rows(
 
 const VIEW_MENU_GROUP_DIVIDER: f32 = 9.0;
 
-pub(super) fn measure_view_menu(data: &DatabaseData, menu: &ViewMenuState) -> (f32, f32) {
+pub(super) fn measure_view_menu(
+    data: &DatabaseData,
+    menu: &ViewMenuState,
+    touch: bool,
+) -> (f32, f32) {
     if menu.settings {
-        return super::view_settings::measure(data, menu);
+        return super::view_settings::measure(data, menu, touch);
     }
+    let divider = if touch { 0.0 } else { VIEW_MENU_GROUP_DIVIDER };
     (
         200.0,
-        44.0 + VIEW_MENU_GROUP_DIVIDER + 28.0 * view_menu_rows(data, menu).count() as f32,
+        44.0 + divider + 28.0 * view_menu_rows(data, menu).count() as f32,
     )
 }
 
@@ -328,10 +333,10 @@ pub(super) fn render_view_menu(
         super::view_settings::render_rows(ctx, bounds, input.bottom(), prims, hits);
         return input;
     }
-    let pointer = ctx.window.mouse_position();
+    let touch = ctx.form_factor.is_touch_form_factor();
     let mut y = input.bottom() + 4.0;
     for (action, label, icon) in view_menu_rows(ctx.data, menu) {
-        if action == ViewMenuAction::Duplicate {
+        if !touch && action == ViewMenuAction::Duplicate {
             prims.push(DbRenderCtx::hairline(
                 FlowRect::new(input.x, y + 4.0, input.w, 1.0),
                 ctx.palette.border,
@@ -340,20 +345,20 @@ pub(super) fn render_view_menu(
         }
         let rect = FlowRect::new(input.x, y, input.w, 28.0);
         y += 28.0;
-        let danger = action == ViewMenuAction::Delete
-            && !ctx.form_factor.is_touch_form_factor()
-            && rect.contains(pointer.x.into(), pointer.y.into());
-        let ink = if danger {
-            ctx.theme
-                .css_var("--affine-v2-status-error")
-                .unwrap_or(ctx.palette.text_primary)
-        } else {
-            ctx.palette.text_primary
-        };
+        let (bg, icon_color, ink) = ctx.menu_item_colors(rect, action == ViewMenuAction::Delete);
+        if let Some(fill) = bg {
+            prims.push(DatabasePrim::Quad {
+                rect,
+                fill: Some(fill),
+                border: None,
+                radius: 4.0,
+                dashed: false,
+            });
+        }
         prims.push(DatabasePrim::Icon {
             rect: FlowRect::new(rect.x + 6.0, rect.y + 7.0, 14.0, 14.0),
             icon: crate::theme::IconPaint::from_def(icon),
-            color: if danger { ink } else { ctx.palette.icon },
+            color: icon_color,
         });
         prims.push(ctx.single_line_clipped(
             label,

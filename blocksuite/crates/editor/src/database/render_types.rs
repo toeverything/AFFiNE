@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, rc::Rc, sync::Arc};
 
 use blocksuite_playground_doc::read::{DatabaseData, DatabaseRow, DatabaseView};
-use ui::{Hsla, Window};
+use ui::{Hsla, Pixels, Point, Window};
 
 use crate::{
     block_flow::{
@@ -91,10 +91,41 @@ pub(super) struct DbRenderCtx<'a> {
     pub now_ms: i64,
     pub offset_at_ms: &'a dyn Fn(i64) -> i32,
     pub page_titles: &'a BTreeMap<String, String>,
+    pub pointer_in_view: Point<Pixels>,
     pub window: &'a Window,
 }
 
 impl DbRenderCtx<'_> {
+    /// Resolve `(row_bg, icon_color, label_color)` for a database context menu item, matching
+    /// BlockSuite `0.27.5` `MenuButton` / `MobileMenuButton`:
+    /// - Desktop (`!touch`): destructive items stay neutral at rest and switch to
+    ///   `--affine-background-error-color` + `--affine-v2-status-error` icon & text on hover.
+    /// - Touch (`touch`): destructive items show `--affine-v2-status-error` on the icon at rest
+    ///   while keeping primary label color and no hover background.
+    pub(super) fn menu_item_colors(
+        &self,
+        rect: FlowRect,
+        is_destructive: bool,
+    ) -> (Option<Hsla>, Hsla, Hsla) {
+        if !is_destructive {
+            return (None, self.palette.icon, self.palette.text_primary);
+        }
+        let error_ink = self
+            .theme
+            .css_var("--affine-v2-status-error")
+            .unwrap_or(self.palette.error);
+        if self.form_factor.is_touch_form_factor() {
+            (None, error_ink, self.palette.text_primary)
+        } else if rect.contains(self.pointer_in_view.x.into(), self.pointer_in_view.y.into()) {
+            let error_bg = self
+                .theme
+                .css_var("--affine-background-error-color")
+                .unwrap_or(self.palette.error_background);
+            (Some(error_bg), error_ink, error_ink)
+        } else {
+            (None, self.palette.icon, self.palette.text_primary)
+        }
+    }
     pub(super) fn inside_border(&self) -> Hsla {
         self.theme
             .css_var("--affine-v2-layer-insideBorder-border")

@@ -921,39 +921,234 @@ fn short_window_column_menu_scrolls_to_duplicate_and_delete() {
 
 #[cfg(test)]
 mod view_menu_hover_tests {
-    use blocksuite_editor::database::DatabasePrim;
-    use ui::MouseMoveEvent;
+    use blocksuite_editor::{
+        block_flow::{FlowRect, FormFactor},
+        database::{DatabasePrim, RowMenuState},
+    };
+    use ui::{
+        AppContext, Bounds, IntoElement, MouseMoveEvent, Render, WindowBounds, WindowOptions, div,
+        prelude::*, size,
+    };
 
     use super::*;
 
-    #[test]
-    fn view_tab_and_settings_menus_highlight_delete_only_on_hover_and_separate_groups() {
-        let count_error_red_pixels =
-            |img: &image::RgbaImage, rect: blocksuite_editor::block_flow::FlowRect| -> usize {
-                let x0 = (rect.x.floor().max(0.0) as u32).min(img.width());
-                let y0 = (rect.y.floor().max(0.0) as u32).min(img.height());
-                let x1 = (rect.right().ceil().max(0.0) as u32).min(img.width());
-                let y1 = (rect.bottom().ceil().max(0.0) as u32).min(img.height());
-                let mut count = 0;
-                for y in y0..y1 {
-                    for x in x0..x1 {
-                        let [r, g, b, _] = img.get_pixel(x, y).0;
-                        if r > g.saturating_add(70) && r > b.saturating_add(70) {
-                            count += 1;
-                        }
-                    }
+    fn count_error_red_pixels(img: &image::RgbaImage, rect: FlowRect) -> usize {
+        let x0 = (rect.x.floor().max(0.0) as u32).min(img.width());
+        let y0 = (rect.y.floor().max(0.0) as u32).min(img.height());
+        let x1 = (rect.right().ceil().max(0.0) as u32).min(img.width());
+        let y1 = (rect.bottom().ceil().max(0.0) as u32).min(img.height());
+        let mut count = 0;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let [r, g, b, _] = img.get_pixel(x, y).0;
+                if r > g.saturating_add(70) && r > b.saturating_add(70) {
+                    count += 1;
                 }
-                count
-            };
+            }
+        }
+        count
+    }
 
+    fn hsla_to_rgb8(color: ui::Hsla) -> [u8; 3] {
+        let rgb: ui::Rgba = color.into();
+        [
+            (rgb.r * 255.0).round().clamp(0.0, 255.0) as u8,
+            (rgb.g * 255.0).round().clamp(0.0, 255.0) as u8,
+            (rgb.b * 255.0).round().clamp(0.0, 255.0) as u8,
+        ]
+    }
+
+    fn pixel_matches_rgb(pixel: [u8; 4], target: [u8; 3], tol: u8) -> bool {
+        pixel[0].abs_diff(target[0]) <= tol
+            && pixel[1].abs_diff(target[1]) <= tol
+            && pixel[2].abs_diff(target[2]) <= tol
+    }
+
+    fn count_dividers(overlay: &blocksuite_editor::database::DatabasePopoverOverlay) -> usize {
+        overlay
+            .prims
+            .iter()
+            .filter(|prim| {
+                matches!(
+                    prim,
+                    DatabasePrim::Quad {
+                        rect,
+                        fill: Some(_),
+                        border: None,
+                        ..
+                    } if (rect.h - 1.0).abs() < 0.01
+                )
+            })
+            .count()
+    }
+
+    fn delete_icon_color(
+        overlay: &blocksuite_editor::database::DatabasePopoverOverlay,
+        del_hit: FlowRect,
+    ) -> ui::Hsla {
+        overlay
+            .prims
+            .iter()
+            .find_map(|prim| match prim {
+                DatabasePrim::Icon { rect, color, .. }
+                    if del_hit.contains(rect.x + 1.0, rect.y + 1.0) =>
+                {
+                    Some(*color)
+                }
+                _ => None,
+            })
+            .expect("delete icon primitive")
+    }
+
+    fn has_error_bg_quad(
+        overlay: &blocksuite_editor::database::DatabasePopoverOverlay,
+        del_hit: FlowRect,
+        error_bg: ui::Hsla,
+    ) -> bool {
+        overlay.prims.iter().any(|prim| {
+            matches!(
+                prim,
+                DatabasePrim::Quad {
+                    rect,
+                    fill: Some(fill),
+                    border: None,
+                    ..
+                } if (rect.x - del_hit.x).abs() < 0.01
+                    && (rect.y - del_hit.y).abs() < 0.01
+                    && (rect.w - del_hit.w).abs() < 0.01
+                    && (rect.h - del_hit.h).abs() < 0.01
+                    && *fill == error_bg
+            )
+        })
+    }
+
+    fn maybe_save_db_menu_evidence(img: &image::RgbaImage, filename: &str) {
+        if let Ok(dir) = std::env::var("DB_MENU_EVIDENCE_DIR") {
+            let out = std::path::PathBuf::from(dir);
+            let _ = std::fs::create_dir_all(&out);
+            let _ = img.save(out.join(filename));
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum DbMenuCase {
+        ViewTab,
+        ViewSettings,
+        ColumnMenu,
+        RowMenuTable,
+        RowMenuKanban,
+    }
+
+    impl DbMenuCase {
+        const ALL: [Self; 5] = [
+            Self::ViewTab,
+            Self::ViewSettings,
+            Self::ColumnMenu,
+            Self::RowMenuTable,
+            Self::RowMenuKanban,
+        ];
+
+        fn open_on(
+            self,
+            view: &mut PlaygroundView,
+            db: &str,
+            window: &mut Window,
+            cx: &mut ui::Context<PlaygroundView>,
+        ) -> Option<ui::Point<ui::Pixels>> {
+            view.flow
+                .database_state
+                .authoring_mut(db)
+                .dismiss_popovers();
+            let click_target = |view: &PlaygroundView, pred: &dyn Fn(&Hit) -> bool| {
+                let hit = view
+                    .flow
+                    .database_authoring_hits(db)
+                    .iter()
+                    .rev()
+                    .find(|h| pred(&h.kind))
+                    .expect("database menu trigger hit");
+                let r = view
+                    .database_local_rect_to_screen(db, hit.rect, hit.scrolls_x, window)
+                    .expect("trigger rect in window");
+                point(px(r.x + r.w * 0.5), px(r.y + r.h * 0.5))
+            };
+            let pt = match self {
+                Self::ViewTab => Some(click_target(view, &|h| {
+                    matches!(h, Hit::OpenViewMenu { .. })
+                })),
+                Self::ViewSettings => Some(click_target(view, &|h| {
+                    *h == Hit::View(DatabaseViewAction::ToggleViewOptions)
+                })),
+                Self::ColumnMenu => Some(click_target(
+                    view,
+                    &|h| matches!(h, Hit::OpenColumnMenu { column_id } if column_id == "amount"),
+                )),
+                Self::RowMenuTable => {
+                    view.flow.database_state.authoring_mut(db).row_menu = Some(RowMenuState {
+                        row_id: "r1".into(),
+                        origin_bucket_key: None,
+                        move_to_open: false,
+                        move_to_scroll_y: 0,
+                    });
+                    None
+                }
+                Self::RowMenuKanban => {
+                    view.flow.database_state.authoring_mut(db).row_menu = Some(RowMenuState {
+                        row_id: "r1".into(),
+                        origin_bucket_key: Some("opt-todo".into()),
+                        move_to_open: false,
+                        move_to_scroll_y: 0,
+                    });
+                    None
+                }
+            };
+            cx.notify();
+            pt
+        }
+
+        fn is_delete_hit(self, hit: &Hit) -> bool {
+            match self {
+                Self::ViewTab | Self::ViewSettings => *hit == Hit::ViewMenu(ViewMenuAction::Delete),
+                Self::ColumnMenu => matches!(hit, Hit::ColumnMenuDelete { .. }),
+                Self::RowMenuTable | Self::RowMenuKanban => {
+                    matches!(hit, Hit::RowMenuDelete { .. })
+                }
+            }
+        }
+
+        fn expected_desktop_dividers(self) -> usize {
+            match self {
+                Self::ViewTab | Self::ColumnMenu | Self::RowMenuTable => 1,
+                Self::ViewSettings | Self::RowMenuKanban => 2,
+            }
+        }
+
+        fn expected_bottom_pad(self) -> Option<f32> {
+            match self {
+                Self::ViewTab | Self::ViewSettings => Some(6.0),
+                Self::RowMenuTable | Self::RowMenuKanban => Some(4.0),
+                Self::ColumnMenu => None,
+            }
+        }
+    }
+
+    #[test]
+    fn database_menus_align_desktop_hover_error_bg_and_touch_static_red_icon_without_dividers() {
         for theme in [crate::PlaygroundTheme::Light, crate::PlaygroundTheme::Dark] {
-            for settings in [false, true] {
+            let error_color = theme.css_var("--affine-v2-status-error").unwrap();
+            let error_bg = theme.css_var("--affine-background-error-color").unwrap();
+            let error_bg_rgb = hsla_to_rgb8(error_bg);
+            let palette = theme.palette();
+
+            for form_factor in [FormFactor::Desktop, FormFactor::Tablet] {
+                let touch = form_factor.is_touch_form_factor();
                 let (doc, db) = fixture();
                 let (platform, app, win, input) = open_authoring_window(
                     1280,
                     800,
                     PlaygroundOptions {
                         theme,
+                        form_factor,
                         ..Default::default()
                     },
                     doc,
@@ -967,13 +1162,6 @@ mod view_menu_hover_tests {
                 };
                 table.frame();
 
-                let open_menu = |table: &Table| {
-                    if settings {
-                        table.click(|hit| *hit == Hit::View(DatabaseViewAction::ToggleViewOptions));
-                    } else {
-                        table.open_view_menu();
-                    }
-                };
                 let move_pointer = |table: &Table, x: f32, y: f32| {
                     table
                         .input
@@ -985,145 +1173,411 @@ mod view_menu_hover_tests {
                     table.frame();
                 };
 
-                open_menu(&table);
-                move_pointer(&table, 8.0, 8.0);
+                for case in DbMenuCase::ALL {
+                    if let Some(pt) =
+                        table.update(|view, window, cx| case.open_on(view, &table.db, window, cx))
+                    {
+                        table.input.simulate_click(pt);
+                        table.frame();
+                    }
+                    move_pointer(&table, 8.0, 8.0);
 
-                let error_color = theme.css_var("--affine-v2-status-error").unwrap();
-                let palette = theme.palette();
+                    let rest_overlay = table.popover();
+                    assert!(
+                        rest_overlay.hits.iter().all(|h| {
+                            h.rect.y >= rest_overlay.bounds.y
+                                && h.rect.bottom() <= rest_overlay.bounds.bottom()
+                        }),
+                        "all hits must fit inside bounds ({theme:?}, {form_factor:?}, {case:?})"
+                    );
+                    let del_hit = rest_overlay
+                        .hits
+                        .iter()
+                        .find(|h| case.is_delete_hit(&h.kind))
+                        .expect("delete hit")
+                        .rect;
+                    if let Some(pad) = case.expected_bottom_pad() {
+                        assert!(
+                            (rest_overlay.bounds.bottom() - del_hit.bottom() - pad).abs() < 0.01,
+                            "bottom padding mismatch ({theme:?}, {form_factor:?}, {case:?})"
+                        );
+                    }
 
-                let rest_overlay = table.popover();
-                assert!(
-                    rest_overlay.hits.iter().all(|h| {
-                        h.rect.y >= rest_overlay.bounds.y
-                            && h.rect.bottom() <= rest_overlay.bounds.bottom()
-                    }),
-                    "all hits must fit inside menu bounds ({theme:?}, settings={settings})"
-                );
-                let dup_hit = rest_overlay
-                    .hits
-                    .iter()
-                    .find(|h| h.kind == Hit::ViewMenu(ViewMenuAction::Duplicate))
-                    .expect("duplicate hit")
-                    .rect;
-                let del_hit = rest_overlay
-                    .hits
-                    .iter()
-                    .find(|h| h.kind == Hit::ViewMenu(ViewMenuAction::Delete))
-                    .expect("delete hit")
-                    .rect;
-                let prev_kind = if settings {
-                    Hit::ToolbarToggleGroupBy
-                } else {
-                    Hit::ViewMenu(ViewMenuAction::MoveRight)
-                };
-                let prev_hit = rest_overlay
-                    .hits
-                    .iter()
-                    .find(|h| h.kind == prev_kind)
-                    .expect("preceding group hit")
-                    .rect;
-                assert!(
-                    (rest_overlay.bounds.bottom() - del_hit.bottom() - 6.0).abs() < 0.01,
-                    "bottom padding must remain 6px without clipping ({theme:?}, settings={settings})"
-                );
-                let has_group_divider = rest_overlay.prims.iter().any(|prim| {
-                    matches!(
-                        prim,
-                        DatabasePrim::Quad {
-                            rect,
-                            fill: Some(_),
-                            border: None,
-                            ..
-                        } if (rect.h - 1.0).abs() < 0.01
-                            && rect.y > prev_hit.bottom()
-                            && rect.bottom() < dup_hit.y
-                    )
-                });
-                assert!(
-                    has_group_divider,
-                    "expected 1px group divider between preceding group and Duplicate ({theme:?}, settings={settings})"
-                );
-
-                let delete_icon_color =
-                    |overlay: &blocksuite_editor::database::DatabasePopoverOverlay| {
-                        overlay
-                            .prims
-                            .iter()
-                            .find_map(|prim| match prim {
-                                DatabasePrim::Icon { rect, color, .. }
-                                    if del_hit.contains(rect.x + 1.0, rect.y + 1.0) =>
-                                {
-                                    Some(*color)
-                                }
-                                _ => None,
-                            })
-                            .expect("delete icon primitive")
+                    let expected_dividers = if touch {
+                        0
+                    } else {
+                        case.expected_desktop_dividers()
                     };
-                assert_eq!(
-                    delete_icon_color(&rest_overlay),
-                    palette.icon,
-                    "delete icon must use normal icon color at rest ({theme:?}, settings={settings})"
-                );
-                assert_ne!(delete_icon_color(&rest_overlay), error_color);
+                    assert_eq!(
+                        count_dividers(&rest_overlay),
+                        expected_dividers,
+                        "group divider count mismatch ({theme:?}, {form_factor:?}, {case:?})"
+                    );
 
-                let rest_img = table
-                    .app
-                    .update(|cx| table.win.update(cx, |_, w, _| w.render_to_image()))
-                    .unwrap()
-                    .expect("render rest image");
-                assert_eq!(
-                    count_error_red_pixels(&rest_img, del_hit),
-                    0,
-                    "delete row must render zero error-red pixels at rest ({theme:?}, settings={settings})"
+                    let icon_rect = FlowRect::new(del_hit.x, del_hit.y, 25.0, del_hit.h);
+                    let label_rect =
+                        FlowRect::new(del_hit.x + 25.0, del_hit.y, del_hit.w - 25.0, del_hit.h);
+                    let rest_img = table
+                        .app
+                        .update(|cx| table.win.update(cx, |_, w, _| w.render_to_image()))
+                        .unwrap()
+                        .expect("render rest image");
+
+                    if touch {
+                        assert_eq!(
+                            delete_icon_color(&rest_overlay, del_hit),
+                            error_color,
+                            "touch delete icon must be statically error red ({theme:?}, {case:?})"
+                        );
+                        assert!(
+                            !has_error_bg_quad(&rest_overlay, del_hit, error_bg),
+                            "touch delete item must not paint hover error bg ({theme:?}, {case:?})"
+                        );
+                        assert!(
+                            count_error_red_pixels(&rest_img, icon_rect) > 5,
+                            "touch delete icon must render error-red pixels ({theme:?}, {case:?})"
+                        );
+                        assert_eq!(
+                            count_error_red_pixels(&rest_img, label_rect),
+                            0,
+                            "touch delete label must keep primary text color ({theme:?}, {case:?})"
+                        );
+                        if matches!(case, DbMenuCase::ViewSettings | DbMenuCase::ViewTab) {
+                            let tag = if matches!(theme, crate::PlaygroundTheme::Light) {
+                                "light"
+                            } else {
+                                "dark"
+                            };
+                            let menu_tag = if matches!(case, DbMenuCase::ViewSettings) {
+                                "view_settings"
+                            } else {
+                                "view_tab"
+                            };
+                            maybe_save_db_menu_evidence(
+                                &rest_img,
+                                &format!("touch_{menu_tag}_{tag}.png"),
+                            );
+                        }
+                    } else {
+                        assert_eq!(
+                            delete_icon_color(&rest_overlay, del_hit),
+                            palette.icon,
+                            "desktop delete icon must use normal color at rest ({theme:?}, {case:?})"
+                        );
+                        assert!(
+                            !has_error_bg_quad(&rest_overlay, del_hit, error_bg),
+                            "desktop delete item must not show error bg at rest ({theme:?}, {case:?})"
+                        );
+                        assert_eq!(
+                            count_error_red_pixels(&rest_img, del_hit),
+                            0,
+                            "desktop delete row must render zero red pixels at rest ({theme:?}, {case:?})"
+                        );
+
+                        // Hover Delete row: icon + label turn error red, row background turns `--affine-background-error-color`.
+                        move_pointer(
+                            &table,
+                            del_hit.x + del_hit.w * 0.5,
+                            del_hit.y + del_hit.h * 0.5,
+                        );
+                        let hover_overlay = table.popover();
+                        assert_eq!(
+                            delete_icon_color(&hover_overlay, del_hit),
+                            error_color,
+                            "desktop delete icon must turn error red on hover ({theme:?}, {case:?})"
+                        );
+                        assert!(
+                            has_error_bg_quad(&hover_overlay, del_hit, error_bg),
+                            "desktop delete hover must paint --affine-background-error-color ({theme:?}, {case:?})"
+                        );
+                        let hover_img = table
+                            .app
+                            .update(|cx| table.win.update(cx, |_, w, _| w.render_to_image()))
+                            .unwrap()
+                            .expect("render hover image");
+                        assert!(
+                            count_error_red_pixels(&hover_img, label_rect) > 10,
+                            "desktop delete label must turn error red on hover ({theme:?}, {case:?})"
+                        );
+                        let bg_sample_x = ((del_hit.right() - 10.0).floor().max(0.0) as u32)
+                            .min(hover_img.width() - 1);
+                        let bg_sample_y = ((del_hit.y + del_hit.h * 0.5).floor().max(0.0) as u32)
+                            .min(hover_img.height() - 1);
+                        let bg_pixel = hover_img.get_pixel(bg_sample_x, bg_sample_y).0;
+                        assert!(
+                            pixel_matches_rgb(bg_pixel, error_bg_rgb, 3),
+                            "desktop delete hover bg pixel {bg_pixel:?} must match --affine-background-error-color {error_bg_rgb:?} ({theme:?}, {case:?})"
+                        );
+                        if matches!(case, DbMenuCase::ViewSettings | DbMenuCase::ViewTab) {
+                            let tag = if matches!(theme, crate::PlaygroundTheme::Light) {
+                                "light"
+                            } else {
+                                "dark"
+                            };
+                            let menu_tag = if matches!(case, DbMenuCase::ViewSettings) {
+                                "view_settings"
+                            } else {
+                                "view_tab"
+                            };
+                            maybe_save_db_menu_evidence(
+                                &hover_img,
+                                &format!("desktop_{menu_tag}_hover_{tag}.png"),
+                            );
+                        }
+                    }
+                }
+
+                // Verify desktop click & 1-step undo on divider-shifted Duplicate and Delete.
+                if !touch {
+                    for case in [DbMenuCase::ViewTab, DbMenuCase::ViewSettings] {
+                        if let Some(pt) = table
+                            .update(|view, window, cx| case.open_on(view, &table.db, window, cx))
+                        {
+                            table.input.simulate_click(pt);
+                            table.frame();
+                        }
+                        let overlay = table.popover();
+                        let dup_hit = overlay
+                            .hits
+                            .iter()
+                            .find(|h| h.kind == Hit::ViewMenu(ViewMenuAction::Duplicate))
+                            .unwrap()
+                            .rect;
+                        table.input.simulate_click(point(
+                            px(dup_hit.x + dup_hit.w * 0.5),
+                            px(dup_hit.y + dup_hit.h * 0.5),
+                        ));
+                        table.frame();
+                        assert_eq!(table.read().views.len(), 3);
+                        table.undo();
+                        assert_eq!(table.read().views.len(), 2);
+
+                        if let Some(pt) = table
+                            .update(|view, window, cx| case.open_on(view, &table.db, window, cx))
+                        {
+                            table.input.simulate_click(pt);
+                            table.frame();
+                        }
+                        let del_hit = table
+                            .popover()
+                            .hits
+                            .iter()
+                            .find(|h| h.kind == Hit::ViewMenu(ViewMenuAction::Delete))
+                            .unwrap()
+                            .rect;
+                        table.input.simulate_click(point(
+                            px(del_hit.x + del_hit.w * 0.5),
+                            px(del_hit.y + del_hit.h * 0.5),
+                        ));
+                        table.frame();
+                        assert_eq!(table.read().views.len(), 1);
+                        table.undo();
+                        assert_eq!(table.read().views.len(), 2);
+                    }
+                }
+            }
+        }
+    }
+
+    struct OffsetHost {
+        editor: ui::Entity<PlaygroundView>,
+        dx: f32,
+        dy: f32,
+    }
+
+    impl Render for OffsetHost {
+        fn render(&mut self, _: &mut Window, _: &mut ui::Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .pl(px(self.dx))
+                .pt(px(self.dy))
+                .child(self.editor.clone())
+        }
+    }
+
+    #[test]
+    fn offset_host_database_menus_highlight_delete_at_window_coords_not_sidebar() {
+        const DX: f32 = 260.0;
+        const DY: f32 = 52.0;
+
+        for theme in [crate::PlaygroundTheme::Light, crate::PlaygroundTheme::Dark] {
+            let error_color = theme.css_var("--affine-v2-status-error").unwrap();
+            let error_bg = theme.css_var("--affine-background-error-color").unwrap();
+            let error_bg_rgb = hsla_to_rgb8(error_bg);
+            let palette = theme.palette();
+
+            let (doc, db) = fixture();
+            let platform = ui::HeadlessPlatform::new(1440, 860, 1.0);
+            let app = ui::Application::with_platform(platform.clone()).run_embedded(|cx| {
+                crate::register_bundled_fonts(cx).unwrap();
+            });
+            let win = app.update(|cx| {
+                let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(1440.0), px(860.0)));
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        ..Default::default()
+                    },
+                    |_, cx| {
+                        let editor = cx.new(|cx| {
+                            let mut view = PlaygroundView::with_options(
+                                PlaygroundOptions {
+                                    theme,
+                                    hide_chrome: true,
+                                    ..Default::default()
+                                },
+                                cx,
+                            );
+                            view.set_document(doc, cx);
+                            view
+                        });
+                        cx.new(|_| OffsetHost {
+                            editor,
+                            dx: DX,
+                            dy: DY,
+                        })
+                    },
+                )
+                .unwrap()
+            });
+            let hw = platform.windows().into_iter().next().unwrap();
+            let editor = app.update(|cx| win.read(cx).unwrap().editor.clone());
+            let frame = || {
+                platform.run_until_parked();
+                hw.request_frame();
+                platform.run_until_parked();
+            };
+            frame();
+            frame();
+
+            app.update(|cx| {
+                editor.read_with(cx, |view, _| {
+                    assert_eq!(view.view_window_offset(), (DX, DY));
+                });
+            });
+
+            let move_pointer = |x: f32, y: f32| {
+                hw.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(x), px(y)),
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
+                }));
+                frame();
+            };
+
+            for case in DbMenuCase::ALL {
+                let open_pt = app
+                    .update(|cx| {
+                        win.update(cx, |_, window, cx| {
+                            editor.update(cx, |view, cx| case.open_on(view, &db, window, cx))
+                        })
+                    })
+                    .unwrap();
+                frame();
+                if let Some(pt) = open_pt {
+                    hw.simulate_click(pt);
+                    frame();
+                }
+                let del_hit = app
+                    .update(|cx| {
+                        win.update(cx, |_, window, cx| {
+                            let overlay = editor
+                                .read(cx)
+                                .database_popover_overlay(
+                                    &editor.read(cx).flow_layout().unwrap(),
+                                    window,
+                                )
+                                .unwrap()
+                                .1;
+                            overlay
+                                .hits
+                                .iter()
+                                .find(|h| case.is_delete_hit(&h.kind))
+                                .expect("delete hit")
+                                .rect
+                        })
+                    })
+                    .unwrap();
+                assert!(
+                    del_hit.x >= DX && del_hit.y >= DY,
+                    "window-space hit must include host offset ({case:?}): {del_hit:?}"
                 );
 
-                // Hover Delete row: both icon and label turn error red.
+                // Hovering at un-offset local coords (inside the left sidebar / top chrome) must NOT trigger red.
                 move_pointer(
-                    &table,
-                    del_hit.x + del_hit.w * 0.5,
-                    del_hit.y + del_hit.h * 0.5,
+                    (del_hit.x - DX + del_hit.w * 0.5).max(1.0),
+                    (del_hit.y - DY + del_hit.h * 0.5).max(1.0),
                 );
-                let hover_overlay = table.popover();
+                let (sidebar_overlay, sidebar_img) = app
+                    .update(|cx| {
+                        win.update(cx, |_, window, cx| {
+                            let overlay = editor
+                                .read(cx)
+                                .database_popover_overlay(
+                                    &editor.read(cx).flow_layout().unwrap(),
+                                    window,
+                                )
+                                .unwrap()
+                                .1;
+                            (overlay, window.render_to_image().expect("sidebar image"))
+                        })
+                    })
+                    .unwrap();
                 assert_eq!(
-                    delete_icon_color(&hover_overlay),
+                    delete_icon_color(&sidebar_overlay, del_hit),
+                    palette.icon,
+                    "sidebar hover must not highlight Delete ({theme:?}, {case:?})"
+                );
+                assert!(
+                    !has_error_bg_quad(&sidebar_overlay, del_hit, error_bg),
+                    "sidebar hover must not paint error bg ({theme:?}, {case:?})"
+                );
+                assert_eq!(
+                    count_error_red_pixels(&sidebar_img, del_hit),
+                    0,
+                    "sidebar hover must render zero red pixels on Delete ({theme:?}, {case:?})"
+                );
+
+                // Hovering at the real window-space center of Delete highlights icon, label, and error bg.
+                move_pointer(del_hit.x + del_hit.w * 0.5, del_hit.y + del_hit.h * 0.5);
+                let (hover_overlay, hover_img) = app
+                    .update(|cx| {
+                        win.update(cx, |_, window, cx| {
+                            let overlay = editor
+                                .read(cx)
+                                .database_popover_overlay(
+                                    &editor.read(cx).flow_layout().unwrap(),
+                                    window,
+                                )
+                                .unwrap()
+                                .1;
+                            (overlay, window.render_to_image().expect("hover image"))
+                        })
+                    })
+                    .unwrap();
+                assert_eq!(
+                    delete_icon_color(&hover_overlay, del_hit),
                     error_color,
-                    "delete icon must turn error red on hover ({theme:?}, settings={settings})"
+                    "window-space Delete hover must highlight icon ({theme:?}, {case:?})"
                 );
-                let hover_img = table
-                    .app
-                    .update(|cx| table.win.update(cx, |_, w, _| w.render_to_image()))
-                    .unwrap()
-                    .expect("render hover image");
-                let label_rect = blocksuite_editor::block_flow::FlowRect::new(
-                    del_hit.x + 26.0,
-                    del_hit.y,
-                    del_hit.w - 26.0,
-                    del_hit.h,
+                assert!(
+                    has_error_bg_quad(&hover_overlay, del_hit, error_bg),
+                    "window-space Delete hover must paint error bg ({theme:?}, {case:?})"
                 );
+                let label_rect =
+                    FlowRect::new(del_hit.x + 25.0, del_hit.y, del_hit.w - 25.0, del_hit.h);
                 assert!(
                     count_error_red_pixels(&hover_img, label_rect) > 10,
-                    "delete label must turn error red on hover ({theme:?}, settings={settings})"
+                    "window-space Delete hover must turn label red ({theme:?}, {case:?})"
                 );
-
-                // Clicking Duplicate and Delete at their divider-shifted hit rects still works and undoes cleanly.
-                table.input.simulate_click(point(
-                    px(dup_hit.x + dup_hit.w * 0.5),
-                    px(dup_hit.y + dup_hit.h * 0.5),
-                ));
-                table.frame();
-                assert_eq!(table.read().views.len(), 3);
-                table.undo();
-                assert_eq!(table.read().views.len(), 2);
-
-                open_menu(&table);
-                table.input.simulate_click(point(
-                    px(del_hit.x + del_hit.w * 0.5),
-                    px(del_hit.y + del_hit.h * 0.5),
-                ));
-                table.frame();
-                assert_eq!(table.read().views.len(), 1);
-                table.undo();
-                assert_eq!(table.read().views.len(), 2);
+                let bg_x =
+                    ((del_hit.right() - 10.0).floor().max(0.0) as u32).min(hover_img.width() - 1);
+                let bg_y = ((del_hit.y + del_hit.h * 0.5).floor().max(0.0) as u32)
+                    .min(hover_img.height() - 1);
+                assert!(
+                    pixel_matches_rgb(hover_img.get_pixel(bg_x, bg_y).0, error_bg_rgb, 3),
+                    "window-space Delete hover bg must match error_bg ({theme:?}, {case:?})"
+                );
             }
         }
     }

@@ -88,6 +88,7 @@ impl PlaygroundView {
         });
         let overflow_tabs = self.flow.database_overflow_tabs(&block_id);
         let offset_at = self.utc_offset_resolver();
+        let (px_view, py_view) = self.point_in_view(window.mouse_position());
         let mut overlay = layout_database_popover_overlay(
             data,
             &ui_state,
@@ -105,6 +106,7 @@ impl PlaygroundView {
             self.flow.database_state.clock_ms,
             &offset_at,
             &self.page_titles,
+            point(px(px_view), px(py_view)),
             window,
         )?;
         // Clamp placement within the view, then put every hit and paint primitive in the

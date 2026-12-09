@@ -887,6 +887,355 @@ mod toolbar_icon_and_align_tests {
         })
         .unwrap();
     }
+
+    #[test]
+    fn drag_resize_scales_thick_brush_and_highlighter_with_line_width_inset_and_single_undo() {
+        let (_platform, app, win, hw) = start_edgeless_toolbar_view();
+        app.update(|cx| {
+            win.update(cx, |view, _, cx| {
+                let commit = view
+                    .page_mut()
+                    .unwrap()
+                    .structural_edit(100, |page| {
+                        // Thick Brush (`lineWidth = 12`, `half = 6`, 3D pressure points).
+                        page.add_surface_element(
+                            "surf",
+                            "drag-brush",
+                            "b6",
+                            SurfaceElementSpec::Brush {
+                                seed: 11,
+                                points: vec![
+                                    vec![6.0, 6.0, 0.25],
+                                    vec![21.0, 36.0, 0.55],
+                                    vec![36.0, 66.0, 0.85],
+                                ],
+                                xywh: "[160,300,42,72]".into(),
+                            },
+                            100,
+                        )?;
+                        page.set_surface_element_field(
+                            "surf",
+                            "drag-brush",
+                            "lineWidth",
+                            SessionValue::Any(Any::from(12.0)),
+                            100,
+                        )?;
+                        // Thick Highlighter (`lineWidth = 30`, `half = 15`, 2D simulated-pressure points).
+                        page.add_surface_element(
+                            "surf",
+                            "drag-highlighter",
+                            "b7",
+                            SurfaceElementSpec::Highlighter {
+                                seed: 12,
+                                points: vec![vec![15.0, 15.0], vec![55.0, 75.0]],
+                                xywh: "[320,300,70,90]".into(),
+                            },
+                            100,
+                        )?;
+                        page.set_surface_element_field(
+                            "surf",
+                            "drag-highlighter",
+                            "lineWidth",
+                            SessionValue::Any(Any::from(30.0)),
+                            100,
+                        )?;
+                        Ok(())
+                    })
+                    .unwrap()
+                    .unwrap();
+                view.did_edgeless_doc_commit(commit, cx);
+            })
+        })
+        .unwrap();
+        hw.request_frame();
+
+        let stroke_of = |view: &crate::PlaygroundView, id: &str| {
+            let snap = view.page_snapshot().unwrap();
+            match &find_surface_element(snap, id).unwrap().1.kind {
+                SurfaceElementKind::Brush(s) | SurfaceElementKind::Highlighter(s) => s.clone(),
+                other => panic!("expected stroke for {id}, got {other:?}"),
+            }
+        };
+
+        for (id, dx, dy) in [
+            ("drag-brush", 60.0_f32, 90.0_f32),
+            ("drag-highlighter", 80.0, 60.0),
+        ] {
+            let before = app
+                .update(|cx| {
+                    win.update(cx, |view, window, cx| {
+                        let before = stroke_of(view, id);
+                        view.edgeless_set_selection([id.to_owned()], cx);
+                        let initial = view.collect_drag_initials();
+                        let ibox = view.edgeless.authoring.selection_world_box().unwrap();
+                        view.edgeless.authoring.gesture = Some(
+                            blocksuite_editor::edgeless::EdgelessGesture::ResizeSelection {
+                                handle: blocksuite_editor::edgeless::HandleKind::SE,
+                                start_world: (ibox.right(), ibox.bottom()),
+                                current_world: (ibox.right() + dx, ibox.bottom() + dy),
+                                initial_box: ibox,
+                                initial,
+                                shift: false,
+                                rotate_deg: 0.0,
+                            },
+                        );
+                        let up = ui::MouseUpEvent {
+                            button: ui::MouseButton::Left,
+                            position: point(px(0.0), px(0.0)),
+                            modifiers: Modifiers::default(),
+                            click_count: 1,
+                        };
+                        view.on_edgeless_left_up(&up, window, cx);
+                        before
+                    })
+                })
+                .unwrap();
+            hw.request_frame();
+
+            app.update(|cx| {
+                win.update(cx, |view, window, cx| {
+                    let after = stroke_of(view, id);
+                    assert_eq!(after.simulated_pressure, before.simulated_pressure, "{id}");
+                    let half = before.line_width * 0.5;
+                    let old_inner_w = (before.xywh[2] - before.line_width).max(1.0);
+                    let old_inner_h = (before.xywh[3] - before.line_width).max(1.0);
+                    let new_inner_w = (after.xywh[2] - before.line_width).max(1.0);
+                    let new_inner_h = (after.xywh[3] - before.line_width).max(1.0);
+                    for (old_pt, new_pt) in before.points.iter().zip(&after.points) {
+                        let expected_x = new_inner_w * ((old_pt[0] - half) / old_inner_w) + half;
+                        let expected_y = new_inner_h * ((old_pt[1] - half) / old_inner_h) + half;
+                        assert!(
+                            (new_pt[0] - expected_x).abs() < 0.0051,
+                            "{id} x: got {}, expected {expected_x}",
+                            new_pt[0]
+                        );
+                        assert!(
+                            (new_pt[1] - expected_y).abs() < 0.0051,
+                            "{id} y: got {}, expected {expected_y}",
+                            new_pt[1]
+                        );
+                        assert_eq!(new_pt[2], old_pt[2], "{id} pressure preserved");
+                    }
+                    let first = after.points.first().unwrap();
+                    let last = after.points.last().unwrap();
+                    assert!((first[0] - half).abs() < 0.0051, "{id} min x inset");
+                    assert!((first[1] - half).abs() < 0.0051, "{id} min y inset");
+                    assert!(
+                        (last[0] - (after.xywh[2] - half)).abs() < 0.0051,
+                        "{id} max x inset"
+                    );
+                    assert!(
+                        (last[1] - (after.xywh[3] - half)).abs() < 0.0051,
+                        "{id} max y inset"
+                    );
+
+                    let painted = view
+                        .edgeless
+                        .authoring
+                        .painted_items
+                        .iter()
+                        .find(|item| item.id == id)
+                        .unwrap();
+                    assert_eq!(painted.polyline.len(), after.points.len());
+                    for (&(px_w, py_w), pt) in painted.polyline.iter().zip(&after.points) {
+                        assert!(
+                            (f64::from(px_w) - (after.xywh[0] + pt[0])).abs() < 0.02,
+                            "{id} rendered polyline x"
+                        );
+                        assert!(
+                            (f64::from(py_w) - (after.xywh[1] + pt[1])).abs() < 0.02,
+                            "{id} rendered polyline y"
+                        );
+                    }
+
+                    // 1-step Undo restores exact original geometry & points.
+                    view.history(false, window, cx).unwrap();
+                    assert_eq!(stroke_of(view, id), before, "{id} undo");
+                })
+            })
+            .unwrap();
+            hw.request_frame();
+        }
+    }
+
+    #[test]
+    fn auto_resize_rotated_stroke_matches_crdt_points_and_immediate_rotated_polyline() {
+        let (_platform, app, win, hw) = start_edgeless_toolbar_view();
+        let ids = ["shape-a", "rot-brush", "rot-highlighter"];
+        app.update(|cx| {
+            win.update(cx, |view, _, cx| {
+                let commit = view
+                    .page_mut()
+                    .unwrap()
+                    .structural_edit(100, |page| {
+                        page.add_surface_element(
+                            "surf",
+                            "rot-brush",
+                            "b8",
+                            SurfaceElementSpec::Brush {
+                                seed: 13,
+                                points: vec![
+                                    vec![8.0, 8.0, 0.25],
+                                    vec![23.0, 38.0, 0.5],
+                                    vec![38.0, 68.0, 0.75],
+                                ],
+                                xywh: "[180,320,46,76]".into(),
+                            },
+                            100,
+                        )?;
+                        page.set_surface_element_field(
+                            "surf",
+                            "rot-brush",
+                            "lineWidth",
+                            SessionValue::Any(Any::from(16.0)),
+                            100,
+                        )?;
+                        page.set_surface_element_field(
+                            "surf",
+                            "rot-brush",
+                            "rotate",
+                            SessionValue::Any(Any::from(35.0)),
+                            100,
+                        )?;
+                        page.add_surface_element(
+                            "surf",
+                            "rot-highlighter",
+                            "b9",
+                            SurfaceElementSpec::Highlighter {
+                                seed: 14,
+                                points: vec![vec![12.0, 12.0, 0.3], vec![42.0, 72.0, 0.8]],
+                                xywh: "[360,320,54,84]".into(),
+                            },
+                            100,
+                        )?;
+                        page.set_surface_element_field(
+                            "surf",
+                            "rot-highlighter",
+                            "lineWidth",
+                            SessionValue::Any(Any::from(24.0)),
+                            100,
+                        )?;
+                        page.set_surface_element_field(
+                            "surf",
+                            "rot-highlighter",
+                            "rotate",
+                            SessionValue::Any(Any::from(-25.0)),
+                            100,
+                        )?;
+                        Ok(())
+                    })
+                    .unwrap()
+                    .unwrap();
+                view.did_edgeless_doc_commit(commit, cx);
+                view.edgeless_set_selection(ids.map(str::to_owned), cx);
+            })
+        })
+        .unwrap();
+        hw.request_frame();
+
+        let snapshot_strokes = |view: &crate::PlaygroundView| {
+            let snap = view.page_snapshot().unwrap();
+            ["rot-brush", "rot-highlighter"].map(|id| {
+                let (_, el) = find_surface_element(snap, id).unwrap();
+                let stroke = match &el.kind {
+                    SurfaceElementKind::Brush(s) | SurfaceElementKind::Highlighter(s) => s.clone(),
+                    other => panic!("expected stroke for {id}, got {other:?}"),
+                };
+                (id, el.rotate, stroke)
+            })
+        };
+
+        let (before, immediate_polylines) = app
+            .update(|cx| {
+                win.update(cx, |view, _, cx| {
+                    let before = snapshot_strokes(view);
+                    assert!(view.edgeless_align_selection(AlignOp::AutoResize, cx));
+                    let after = snapshot_strokes(view);
+                    let mut polylines = Vec::new();
+                    for ((id, old_rot, old), (_, new_rot, new)) in before.iter().zip(&after) {
+                        assert!((new_rot - old_rot).abs() < 1e-6, "{id} rotate unchanged");
+                        let half = old.line_width * 0.5;
+                        let old_w = (old.xywh[2] - old.line_width).max(1.0);
+                        let old_h = (old.xywh[3] - old.line_width).max(1.0);
+                        let new_w = (new.xywh[2] - old.line_width).max(1.0);
+                        let new_h = (new.xywh[3] - old.line_width).max(1.0);
+                        for (old_pt, new_pt) in old.points.iter().zip(&new.points) {
+                            let expected_x = new_w * ((old_pt[0] - half) / old_w) + half;
+                            let expected_y = new_h * ((old_pt[1] - half) / old_h) + half;
+                            assert!(
+                                (new_pt[0] - expected_x).abs() < 0.0051,
+                                "{id} CRDT x: got {}, expected {expected_x}",
+                                new_pt[0]
+                            );
+                            assert!(
+                                (new_pt[1] - expected_y).abs() < 0.0051,
+                                "{id} CRDT y: got {}, expected {expected_y}",
+                                new_pt[1]
+                            );
+                            assert_eq!(new_pt[2], old_pt[2], "{id} pressure");
+                        }
+                        // Verify immediate `next_painted.polyline` matches rotated CRDT points.
+                        let painted = view
+                            .edgeless
+                            .authoring
+                            .painted_items
+                            .iter()
+                            .find(|item| item.id == *id)
+                            .unwrap();
+                        let [x, y, w, h] = new.xywh;
+                        let cx_w = x + w * 0.5;
+                        let cy_w = y + h * 0.5;
+                        let (sin, cos) = new_rot.to_radians().sin_cos();
+                        assert_eq!(
+                            painted.polyline.len(),
+                            new.points.len(),
+                            "{id} polyline len"
+                        );
+                        for (&(px_w, py_w), pt) in painted.polyline.iter().zip(&new.points) {
+                            let dx = (x + pt[0]) - cx_w;
+                            let dy = (y + pt[1]) - cy_w;
+                            let exp_x = cx_w + dx * cos - dy * sin;
+                            let exp_y = cy_w + dx * sin + dy * cos;
+                            assert!(
+                                (f64::from(px_w) - exp_x).abs() < 0.05,
+                                "{id} immediate rotated polyline x: got {px_w}, expected {exp_x}"
+                            );
+                            assert!(
+                                (f64::from(py_w) - exp_y).abs() < 0.05,
+                                "{id} immediate rotated polyline y: got {py_w}, expected {exp_y}"
+                            );
+                        }
+                        polylines.push((*id, painted.polyline.clone()));
+                    }
+                    (before, polylines)
+                })
+            })
+            .unwrap();
+
+        // Next painted frame agrees with immediate `next_painted.polyline`, and 1-step Undo reverts.
+        hw.request_frame();
+        app.update(|cx| {
+            win.update(cx, |view, window, cx| {
+                for (id, immediate) in &immediate_polylines {
+                    let repainted = view
+                        .edgeless
+                        .authoring
+                        .painted_items
+                        .iter()
+                        .find(|item| item.id == *id)
+                        .unwrap();
+                    assert_eq!(repainted.polyline.len(), immediate.len());
+                    for (&(ix, iy), &(rx, ry)) in immediate.iter().zip(&repainted.polyline) {
+                        assert!((ix - rx).abs() < 0.05, "{id} repainted polyline x");
+                        assert!((iy - ry).abs() < 0.05, "{id} repainted polyline y");
+                    }
+                }
+                view.history(false, window, cx).unwrap();
+                assert_eq!(snapshot_strokes(view), before, "rotated auto-resize undo");
+            })
+        })
+        .unwrap();
+    }
 }
 
 #[test]

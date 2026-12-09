@@ -1061,6 +1061,7 @@ mod tests {
                                             0,
                                             &|_| 0,
                                             &titles,
+                                            window.mouse_position(),
                                             window,
                                         )
                                         .is_some()

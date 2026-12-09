@@ -1,7 +1,5 @@
 use blocksuite_playground_doc::{
-    read::BlockContent,
-    schema::{ConnectorEndpointSpec, map_array_any},
-    session::PageDocSession,
+    read::BlockContent, schema::ConnectorEndpointSpec, session::PageDocSession,
 };
 use ui::Context;
 use y_octo::{Any, SessionValue};
@@ -10,7 +8,9 @@ use crate::{
     PlaygroundView,
     edgeless::{
         DragItemInitial, EMBED_SYNCED_HEADER_HEIGHT, HandleKind, NOTE_MIN_WIDTH, SpatialItemKind,
-        WorldRect, embed_synced_pre_fold_height, prop_f32, resized_rect_constrained,
+        WorldRect,
+        align_ops::{scale_stroke_points, stroke_element, stroke_points_to_any},
+        embed_synced_pre_fold_height, prop_f32, resized_rect_constrained,
     },
 };
 
@@ -168,29 +168,22 @@ impl PlaygroundView {
                             ]))),
                             now_ms,
                         )?;
-                        if let Some(points) = &item.points {
-                            let scaled: Vec<Any> = points
-                                .iter()
-                                .map(|p| {
-                                    if p.len() >= 3 {
-                                        Any::Array(vec![
-                                            Any::Float64((p[0] * sx).into()),
-                                            Any::Float64((p[1] * sy).into()),
-                                            Any::Float64(p[2].into()),
-                                        ])
-                                    } else {
-                                        Any::Array(vec![
-                                            Any::Float64((p[0] * sx).into()),
-                                            Any::Float64((p[1] * sy).into()),
-                                        ])
-                                    }
-                                })
-                                .collect();
+                        if matches!(
+                            item.kind,
+                            SpatialItemKind::Brush | SpatialItemKind::Highlighter
+                        ) && let Some(stroke) = snapshot
+                            .as_deref()
+                            .and_then(|snap| stroke_element(snap, &item.id))
+                        {
+                            let scaled = scale_stroke_points(stroke, (nw, nh));
                             page.set_surface_element_field(
                                 surface_id,
                                 &item.id,
                                 "points",
-                                SessionValue::Any(map_array_any(scaled)),
+                                SessionValue::Any(stroke_points_to_any(
+                                    scaled,
+                                    stroke.simulated_pressure,
+                                )),
                                 now_ms,
                             )?;
                         }

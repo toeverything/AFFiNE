@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use blocksuite_playground_doc::read::DatabaseData;
-use ui::{Direction, Window};
+use ui::{Direction, Pixels, Point, Window};
 
 use crate::{
     block_flow::{FlowRect, FormFactor, InlineStyle},
@@ -97,6 +97,7 @@ pub fn layout_database_popover_overlay(
     now_ms: i64,
     offset_at_ms: &dyn Fn(i64) -> i32,
     page_titles: &BTreeMap<String, String>,
+    pointer_in_view: Point<Pixels>,
     window: &Window,
 ) -> Option<DatabasePopoverOverlay> {
     let auth = &ui_state.authoring;
@@ -146,6 +147,7 @@ pub fn layout_database_popover_overlay(
         now_ms,
         offset_at_ms,
         page_titles,
+        pointer_in_view,
         window,
     };
 
@@ -186,10 +188,11 @@ pub fn layout_database_popover_overlay(
 
     let mut move_to_scroll_limit = 0.0;
     let mut row_move_to_inline = false;
+    let touch = form_factor.is_touch_form_factor();
     let (bounds, submenu_bounds, text_input_rect) = if !mobile_readonly
         && let Some(menu) = &auth.view_menu
     {
-        let bounds = place(super::view_tabs::measure_view_menu(data, menu));
+        let bounds = place(super::view_tabs::measure_view_menu(data, menu, touch));
         let input = super::view_tabs::render_view_menu(&ctx, menu, bounds, &mut prims, &mut hits);
         (bounds, None, Some(input))
     } else if !mobile_readonly && let Some(menu) = &auth.column_menu {
@@ -212,7 +215,7 @@ pub fn layout_database_popover_overlay(
         );
         (placed.rect, submenu_rect, Some(input_rect))
     } else if !mobile_readonly && let Some(menu) = &auth.row_menu {
-        let bounds = place(measure_row_menu_size(menu));
+        let bounds = place(measure_row_menu_size(menu, touch));
         let submenu_x = move_to_submenu_x(bounds, viewport, direction);
         row_move_to_inline = submenu_x.is_none();
         if let Some((rect, start, scroll_limit)) = move_to.and_then(|menu| {
@@ -337,8 +340,10 @@ pub fn layout_database_popover_overlay(
     })
 }
 
-fn measure_row_menu_size(menu: &RowMenuState) -> (f32, f32) {
-    let separators = if menu.origin_bucket_key.is_some() {
+fn measure_row_menu_size(menu: &RowMenuState, touch: bool) -> (f32, f32) {
+    let separators = if touch {
+        0.0
+    } else if menu.origin_bucket_key.is_some() {
         10.0
     } else {
         5.0

@@ -207,18 +207,20 @@ pub(in crate::database) fn render_column_menu_at(
     });
 
     let div_y = input_rect.bottom() + 4.0;
-    prims.push(DatabasePrim::Quad {
-        rect: FlowRect::new(
-            menu_rect.x + pad,
-            div_y,
-            (menu_rect.w - 2.0 * pad).max(1.0),
-            1.0,
-        ),
-        fill: Some(ctx.palette.border),
-        border: None,
-        radius: 0.0,
-        dashed: false,
-    });
+    if !ctx.form_factor.is_touch_form_factor() {
+        prims.push(DatabasePrim::Quad {
+            rect: FlowRect::new(
+                menu_rect.x + pad,
+                div_y,
+                (menu_rect.w - 2.0 * pad).max(1.0),
+                1.0,
+            ),
+            fill: Some(ctx.palette.border),
+            border: None,
+            radius: 0.0,
+            dashed: false,
+        });
+    }
 
     let mut ry = div_y + 4.0;
     let mut submenu_y = None;
@@ -260,21 +262,20 @@ pub(in crate::database) fn render_column_menu_at(
             "Delete" => IconPaint::from_def(&ui_tokens::icons::DELETE),
             _ => IconPaint::from_def(&ui_tokens::icons::SQUARE),
         };
-        let pointer = ctx.window.mouse_position();
-        let is_danger = is_danger
-            && !ctx.form_factor.is_touch_form_factor()
-            && row_rect.contains(pointer.x.into(), pointer.y.into());
-        let ink = if is_danger {
-            ctx.theme
-                .css_var("--affine-v2-status-error")
-                .unwrap_or(ctx.palette.text_primary)
-        } else {
-            ctx.palette.text_primary
-        };
+        let (bg, icon_color, ink) = ctx.menu_item_colors(row_rect, is_danger);
+        if let Some(fill) = bg {
+            prims.push(DatabasePrim::Quad {
+                rect: row_rect,
+                fill: Some(fill),
+                border: None,
+                radius: 4.0,
+                dashed: false,
+            });
+        }
         prims.push(DatabasePrim::Icon {
             rect: FlowRect::new(row_rect.x + 6.0, row_rect.y + 7.0, 14.0, 14.0),
             icon,
-            color: if is_danger { ink } else { ctx.palette.icon },
+            color: icon_color,
         });
         let label_w = if tag == "ToggleTypeSubmenu" {
             (row_rect.w - 92.0).max(1.0)

@@ -40,7 +40,10 @@ fn free_connector<'a>(snapshot: &'a PageSnapshot, id: &str) -> Option<&'a Surfac
         .then_some(connector)
 }
 
-fn stroke_element<'a>(snapshot: &'a PageSnapshot, id: &str) -> Option<&'a SurfaceStroke> {
+pub(crate) fn stroke_element<'a>(
+    snapshot: &'a PageSnapshot,
+    id: &str,
+) -> Option<&'a SurfaceStroke> {
     let (_, element) = find_surface_element(snapshot, id)?;
     match &element.kind {
         SurfaceElementKind::Brush(stroke) | SurfaceElementKind::Highlighter(stroke) => Some(stroke),
@@ -48,33 +51,17 @@ fn stroke_element<'a>(snapshot: &'a PageSnapshot, id: &str) -> Option<&'a Surfac
     }
 }
 
-fn stroke_old_size(stroke: &SurfaceStroke, original: WorldRect) -> (f64, f64) {
-    if stroke.xywh[2].is_finite()
-        && stroke.xywh[2] > 0.0
-        && stroke.xywh[3].is_finite()
-        && stroke.xywh[3] > 0.0
-    {
-        (stroke.xywh[2], stroke.xywh[3])
-    } else {
-        (f64::from(original.w), f64::from(original.h))
-    }
-}
-
 /// Scale stroke-local points into `new_size` while keeping the `line_width * 0.5` outer inset
 /// constant, matching BlockSuite `transformPointsToNewBound` and guarding degenerate spans.
-fn scale_stroke_points(
-    stroke: &SurfaceStroke,
-    old_size: (f64, f64),
-    new_size: (f64, f64),
-) -> Vec<[f64; 3]> {
+pub(crate) fn scale_stroke_points(stroke: &SurfaceStroke, new_size: (f64, f64)) -> Vec<[f64; 3]> {
     let half = if stroke.line_width.is_finite() && stroke.line_width > 0.0 {
         stroke.line_width * 0.5
     } else {
         0.0
     };
     let margin = half * 2.0;
-    let old_w = (old_size.0 - margin).max(1.0);
-    let old_h = (old_size.1 - margin).max(1.0);
+    let old_w = (stroke.xywh[2] - margin).max(1.0);
+    let old_h = (stroke.xywh[3] - margin).max(1.0);
     let new_w = (new_size.0 - margin).max(1.0);
     let new_h = (new_size.1 - margin).max(1.0);
     stroke
@@ -88,6 +75,21 @@ fn scale_stroke_points(
             ]
         })
         .collect()
+}
+
+/// Encode scaled stroke-local points into the CRDT `points` array, preserving `simulated_pressure`.
+pub(crate) fn stroke_points_to_any(points: Vec<[f64; 3]>, simulated_pressure: bool) -> Any {
+    let encoded = points
+        .into_iter()
+        .map(|[x, y, pressure]| {
+            let mut coords = vec![Any::from(x), Any::from(y)];
+            if !simulated_pressure {
+                coords.push(Any::from(pressure));
+            }
+            Any::Array(coords)
+        })
+        .collect();
+    map_array_any(encoded)
 }
 
 type AlignmentUpdate = (SpatialItemInfo, [f64; 4], WorldRect);
@@ -189,11 +191,7 @@ fn resize_and_arrange(
                 SpatialItemKind::Brush | SpatialItemKind::Highlighter
             ) && let Some(stroke) = stroke_element(snapshot, &item.id)
             {
-                let scaled = scale_stroke_points(
-                    stroke,
-                    stroke_old_size(stroke, original),
-                    (xywh[2], xywh[3]),
-                );
+                let scaled = scale_stroke_points(stroke, (xywh[2], xywh[3]));
                 let [x, y, w, h] = xywh;
                 let cx = x + w * 0.5;
                 let cy = y + h * 0.5;
@@ -409,25 +407,15 @@ impl PlaygroundView {
                                 SpatialItemKind::Brush | SpatialItemKind::Highlighter
                             ) && let Some(stroke) = stroke_element(snap, &item.id)
                             {
-                                let points = scale_stroke_points(
-                                    stroke,
-                                    stroke_old_size(stroke, *original),
-                                    (xywh[2], xywh[3]),
-                                )
-                                .into_iter()
-                                .map(|[x, y, pressure]| {
-                                    let mut coords = vec![Any::from(x), Any::from(y)];
-                                    if !stroke.simulated_pressure {
-                                        coords.push(Any::from(pressure));
-                                    }
-                                    Any::Array(coords)
-                                })
-                                .collect();
+                                let points = stroke_points_to_any(
+                                    scale_stroke_points(stroke, (xywh[2], xywh[3])),
+                                    stroke.simulated_pressure,
+                                );
                                 page.set_surface_element_field(
                                     sid,
                                     &item.id,
                                     "points",
-                                    SessionValue::Any(map_array_any(points)),
+                                    SessionValue::Any(points),
                                     now_ms,
                                 )?;
                             }

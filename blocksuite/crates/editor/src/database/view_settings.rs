@@ -45,16 +45,17 @@ pub(super) fn commit_name(
     super::rename_view(page, block_id, &menu.view_id, &menu.name_draft, now_ms)
 }
 
-pub(super) fn measure(data: &DatabaseData, menu: &ViewMenuState) -> (f32, f32) {
+pub(super) fn measure(data: &DatabaseData, menu: &ViewMenuState, touch: bool) -> (f32, f32) {
     let calendar = data
         .views
         .iter()
         .find(|view| view.id == menu.view_id)
         .is_some_and(|view| view.mode == DatabaseViewMode::Calendar);
     let rows = if calendar { 6 } else { 5 } + usize::from(data.views.len() > 1);
+    let dividers = if touch { 0.0 } else { 2.0 * GROUP_DIVIDER };
     (
         268.0,
-        126.0 + LAYOUT_CARD - ROW + GROUP_DIVIDER + rows as f32 * ROW,
+        126.0 + LAYOUT_CARD - ROW + dividers + rows as f32 * ROW,
     )
 }
 
@@ -256,10 +257,15 @@ pub(super) fn render_rows(
             Hit::ViewMenu(ViewMenuAction::Delete),
         ));
     }
-    let pointer = ctx.window.mouse_position();
+    let touch = ctx.form_factor.is_touch_form_factor();
     let mut y = input_bottom + 28.0 + LAYOUT_CARD;
     for (title, icon, detail, kind) in rows {
-        if kind == Hit::ViewMenu(ViewMenuAction::Duplicate) {
+        if !touch
+            && matches!(
+                kind,
+                Hit::ToolbarProperties | Hit::ViewMenu(ViewMenuAction::Duplicate)
+            )
+        {
             prims.push(DbRenderCtx::hairline(
                 FlowRect::new(bounds.x + 6.0, y + 4.0, inner, 1.0),
                 ctx.palette.border,
@@ -276,20 +282,21 @@ pub(super) fn render_rows(
                 | Hit::ToolbarToggleGroupBy
                 | Hit::View(DatabaseViewAction::OpenCalendarDate { .. })
         );
-        let danger = kind == Hit::ViewMenu(ViewMenuAction::Delete)
-            && !ctx.form_factor.is_touch_form_factor()
-            && rect.contains(pointer.x.into(), pointer.y.into());
-        let ink = if danger {
-            ctx.theme
-                .css_var("--affine-v2-status-error")
-                .unwrap_or(ctx.palette.text_primary)
-        } else {
-            ctx.palette.text_primary
-        };
+        let (bg, icon_color, ink) =
+            ctx.menu_item_colors(rect, kind == Hit::ViewMenu(ViewMenuAction::Delete));
+        if let Some(fill) = bg {
+            prims.push(DatabasePrim::Quad {
+                rect,
+                fill: Some(fill),
+                border: None,
+                radius: 4.0,
+                dashed: false,
+            });
+        }
         prims.push(DatabasePrim::Icon {
             rect: FlowRect::new(rect.x + 6.0, rect.y + 6.0, 16.0, 16.0),
             icon: IconPaint::from_def(icon),
-            color: if danger { ink } else { ctx.palette.icon },
+            color: icon_color,
         });
         prims.push(label(
             ctx,

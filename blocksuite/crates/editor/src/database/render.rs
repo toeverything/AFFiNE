@@ -89,6 +89,7 @@ pub fn layout_database_block(
         now_ms,
         offset_at_ms,
         page_titles,
+        pointer_in_view: ui::Point::default(),
         window,
     };
     let measured_tabs =

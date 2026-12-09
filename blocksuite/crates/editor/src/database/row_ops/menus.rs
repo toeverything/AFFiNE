@@ -33,23 +33,22 @@ pub(in crate::database) fn push_menu_item(
         (menu_rect.w - ROW_MENU_PAD * 2.0).max(1.0),
         ROW_MENU_ITEM_H,
     );
-    let pointer = ctx.window.mouse_position();
-    let danger = is_destructive
-        && !ctx.form_factor.is_touch_form_factor()
-        && item_rect.contains(pointer.x.into(), pointer.y.into());
-    let ink = if danger {
-        ctx.theme
-            .css_var("--affine-v2-status-error")
-            .unwrap_or(ctx.palette.text_primary)
-    } else {
-        ctx.palette.text_primary
-    };
+    let (bg, icon_color, ink) = ctx.menu_item_colors(item_rect, is_destructive);
+    if let Some(fill) = bg {
+        prims.push(DatabasePrim::Quad {
+            rect: item_rect,
+            fill: Some(fill),
+            border: None,
+            radius: 4.0,
+            dashed: false,
+        });
+    }
     let inset = if icon.is_some() { 28.0 } else { 8.0 };
     if let Some(icon) = icon {
         prims.push(DatabasePrim::Icon {
             rect: FlowRect::new(item_rect.x + 8.0, item_rect.y + 8.0, 14.0, 14.0),
             icon,
-            color: if danger { ink } else { ctx.palette.icon },
+            color: icon_color,
         });
     }
     let style = InlineStyle::new(FONT_SANS, TYPOGRAPHY.font_xs_px + 1.0, 400.0, ink);
@@ -142,9 +141,10 @@ pub(in crate::database) fn render_row_menu_at(
             delete,
         ]
     };
+    let touch = ctx.form_factor.is_touch_form_factor();
     let mut y = menu_rect.y + ROW_MENU_PAD;
     for (idx, (label, icon, kind)) in items.into_iter().enumerate() {
-        if idx == 4 || (is_kanban && idx == 2) {
+        if !touch && (idx == 4 || (is_kanban && idx == 2)) {
             prims.push(DbRenderCtx::hairline(
                 FlowRect::new(menu_rect.x + 6.0, y + 2.0, menu_rect.w - 12.0, 1.0),
                 ctx.palette.border,
