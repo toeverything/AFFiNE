@@ -263,35 +263,29 @@ impl SvgRasterizer {
             ));
         }
 
-        #[cfg(not(feature = "svg-text"))]
-        let tree = {
-            let xml_opt = usvg::roxmltree::ParsingOptions {
-                allow_dtd: true,
-                ..Default::default()
-            };
-            let xml_doc =
-                usvg::roxmltree::Document::parse_with_options(svg, xml_opt).map_err(|err| {
-                    PreviewError::SvgParse(usvg::Error::ParsingFailed(err).to_string())
-                })?;
-            if xml_requires_svg_text(xml_doc.root()) {
-                return Err(PreviewError::SvgParse(
-                    "SVG <text> and inline `data:image/svg+xml` images require the `svg-text` feature"
-                        .to_string(),
-                ));
-            }
-            usvg::Tree::from_xmltree(&xml_doc, &self.options)
-                .map_err(|err| PreviewError::SvgParse(err.to_string()))?
+        let xml_opt = usvg::roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
         };
-        #[cfg(feature = "svg-text")]
-        let tree = usvg::Tree::from_str(svg, &self.options)
+        let xml_doc = usvg::roxmltree::Document::parse_with_options(svg, xml_opt)
+            .map_err(|err| PreviewError::SvgParse(usvg::Error::ParsingFailed(err).to_string()))?;
+        let needs_svg_text = xml_requires_svg_text(xml_doc.root());
+        #[cfg(not(feature = "svg-text"))]
+        if needs_svg_text {
+            return Err(PreviewError::SvgParse(
+                "SVG <text> and inline `data:image/svg+xml` images require the `svg-text` feature"
+                    .to_string(),
+            ));
+        }
+        let tree = usvg::Tree::from_xmltree(&xml_doc, &self.options)
             .map_err(|err| PreviewError::SvgParse(err.to_string()))?;
         #[cfg(feature = "svg-text")]
-        if !options.allow_missing_glyphs {
+        if needs_svg_text && !options.allow_missing_glyphs {
             // Collect uncovered codepoints across both the actual render tree and the synthetic
             // non-empty `.notdef` probe tree in one shared deduplicated pass so neither glyphs
             // kept only by real font metrics (e.g. negative-`startOffset` `<textPath>`) nor `<text>`
             // elements dropped by outline-less `.notdef` subset fonts omit missing codepoints.
-            let probe = usvg::Tree::from_str(svg, glyph_probe_options())
+            let probe = usvg::Tree::from_xmltree(&xml_doc, glyph_probe_options())
                 .map_err(|err| PreviewError::SvgParse(err.to_string()))?;
             verify_trees_text_glyph_coverage(&[&tree, &probe], &self.font_pool)?;
         }
@@ -393,6 +387,13 @@ fn walk_usvg_root_group(group: &usvg::Group, font_pool: &FontPool, missing: &mut
     }
     if let Some(mask) = group.mask() {
         walk_usvg_root_group(mask.root(), font_pool, missing);
+    }
+    for filter in group.filters() {
+        for primitive in filter.primitives() {
+            if let usvg::filter::Kind::Image(img) = primitive.kind() {
+                walk_usvg_root_group(img.root(), font_pool, missing);
+            }
+        }
     }
     walk_usvg_children(group, font_pool, missing);
 }
@@ -626,22 +627,51 @@ fn build_minimal_probe_ttf() -> Vec<u8> {
     out
 }
 
-/// Walks every parsed XML element and returns `true` when the SVG needs the `svg-text`
-/// feature to render: an SVG `<text>` element (`http://www.w3.org/2000/svg` or unqualified),
-/// or an SVG `<image>` whose `href` / `xlink:href` is an inline `data:image/svg+xml` document.
+/// Returns `true` when `href` is a `data:` URI that `usvg` can parse as a nested SVG.
 ///
-/// The walk visits every element, inside `<metadata>`, `<desc>` and foreign-namespace
-/// containers too, because `usvg` indexes `id`s across the whole tree and a `<use>` can
-/// render text defined anywhere. XML comments, CDATA, and elements in foreign namespaces
-/// are not SVG elements.
-#[cfg(all(feature = "svg-raster", not(feature = "svg-text")))]
+/// Only explicit raster MIME types (`image/png`, `image/jpeg`, `image/jpg`, `image/gif`,
+/// `image/webp`) with an optional `;base64` suffix skip the nested SVG path. Omitted MIME types
+/// (`data:,...`) and `text/plain` fall back to `load_sub_svg` in `usvg` and return `true`.
+#[cfg(feature = "svg-raster")]
+fn is_potential_inline_svg_href(href: &str) -> bool {
+    let trimmed = href.trim_start_matches(|ch| ch <= ' ');
+    let mut bytes = trimmed.bytes();
+    let mut scheme = bytes
+        .by_ref()
+        .filter(|&b| !matches!(b, b'\t' | b'\n' | b'\r'));
+    let is_data_url = scheme.next().is_some_and(|b| b.eq_ignore_ascii_case(&b'd'))
+        && scheme.next().is_some_and(|b| b.eq_ignore_ascii_case(&b'a'))
+        && scheme.next().is_some_and(|b| b.eq_ignore_ascii_case(&b't'))
+        && scheme.next().is_some_and(|b| b.eq_ignore_ascii_case(&b'a'))
+        && scheme.next() == Some(b':');
+    if !is_data_url {
+        return false;
+    }
+    let after_colon = &trimmed[trimmed.len() - bytes.len()..];
+    let Some((meta, _)) = after_colon.split_once(',') else {
+        return true;
+    };
+    let meta = meta.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r'));
+    let mime = match meta.rsplit_once(';') {
+        Some((head, tail)) if tail.trim().eq_ignore_ascii_case("base64") => head.trim(),
+        _ => meta,
+    };
+    !(mime.eq_ignore_ascii_case("image/png")
+        || mime.eq_ignore_ascii_case("image/jpeg")
+        || mime.eq_ignore_ascii_case("image/jpg")
+        || mime.eq_ignore_ascii_case("image/gif")
+        || mime.eq_ignore_ascii_case("image/webp"))
+}
+
+/// Walks every parsed XML element and returns `true` when the SVG can produce text nodes.
+///
+/// Matches SVG `<text>` elements and `<image>` or `<feImage>` elements whose `href` or
+/// `xlink:href` is a `data:` URI that is not an explicit raster image MIME type. The walk visits
+/// every element, including `<metadata>`, `<desc>`, and foreign-namespace containers, because
+/// `usvg` indexes `id`s across the whole tree and a `<use>` can reference text defined anywhere.
+#[cfg(feature = "svg-raster")]
 fn xml_requires_svg_text(root: usvg::roxmltree::Node<'_, '_>) -> bool {
     const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
-    let is_inline_svg = |href: &str| {
-        href.trim()
-            .get(..18)
-            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:image/svg+xml"))
-    };
     root.descendants().any(|node| {
         if !node.is_element() {
             return false;
@@ -652,10 +682,10 @@ fn xml_requires_svg_text(root: usvg::roxmltree::Node<'_, '_>) -> bool {
         }
         match tag.name() {
             "text" => true,
-            "image" => [node.attribute("href"), node.attribute((XLINK_NS, "href"))]
+            "image" | "feImage" => [node.attribute("href"), node.attribute((XLINK_NS, "href"))]
                 .into_iter()
                 .flatten()
-                .any(is_inline_svg),
+                .any(is_potential_inline_svg_href),
             _ => false,
         }
     })
@@ -1048,5 +1078,146 @@ mod tests {
                 .rasterize_with_options(direct, lenient_opts)
                 .is_ok()
         );
+    }
+
+    #[cfg(feature = "svg-raster")]
+    #[test]
+    fn xml_requires_svg_text_classifies_text_and_inline_image_uris() {
+        const ONE_BY_ONE_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12P4z8AAAAMBAQAY3Y2wAAAAAElFTkSuQmCC";
+        let wrap = |body: &str| {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="32" height="16" viewBox="0 0 32 16">{body}</svg>"#
+            )
+        };
+        let cases = [
+            (
+                "pure_path",
+                wrap(r##"<path d="M2 2 H30 V14 H2 Z" fill="#1e66f5"/>"##),
+                false,
+            ),
+            ("direct_text", wrap(r#"<text x="2" y="12">hi</text>"#), true),
+            (
+                "image_data_png",
+                wrap(&format!(
+                    r#"<image href="data:image/png;base64,{ONE_BY_ONE_PNG_B64}" width="16" height="16"/>"#
+                )),
+                false,
+            ),
+            (
+                "image_data_jpeg",
+                wrap(r#"<image href="DATA:IMAGE/JPEG;BASE64,/9j/4AAQ" width="16" height="16"/>"#),
+                false,
+            ),
+            (
+                "image_data_gif_webp",
+                wrap(
+                    r#"<image href="data:image/gif;base64,R0lGODlh" width="8" height="8"/><image xlink:href="data:image/webp;base64,UklGR" width="8" height="8"/>"#,
+                ),
+                false,
+            ),
+            (
+                "image_data_omitted_mime_svg",
+                wrap(
+                    r#"<image href="data:,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='16'%20height='16'%3E%3Ctext%20y='12'%3Ehi%3C/text%3E%3C/svg%3E" width="16" height="16"/>"#,
+                ),
+                true,
+            ),
+            (
+                "image_data_text_plain_svg",
+                wrap(
+                    r#"<image href="data:text/plain,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='16'%20height='16'%3E%3Ctext%20y='12'%3Ehi%3C/text%3E%3C/svg%3E" width="16" height="16"/>"#,
+                ),
+                true,
+            ),
+            (
+                "image_data_malformed_png_param",
+                wrap(
+                    r#"<image href="data:image/png;bogus,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%3E%3Ctext%3Ehi%3C/text%3E%3C/svg%3E" width="16" height="16"/>"#,
+                ),
+                true,
+            ),
+            (
+                "fe_image_inline_svg",
+                wrap(
+                    r##"<defs><filter id="f"><feImage href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='16'%20height='16'%3E%3Ctext%20y='12'%3Ehi%3C/text%3E%3C/svg%3E" width="16" height="16"/></filter></defs><rect width="16" height="16" filter="url(#f)"/>"##,
+                ),
+                true,
+            ),
+            (
+                "fe_image_data_png",
+                wrap(&format!(
+                    r##"<defs><filter id="f"><feImage xlink:href="data:image/png;base64,{ONE_BY_ONE_PNG_B64}" width="16" height="16"/></filter></defs><rect width="16" height="16" filter="url(#f)"/>"##
+                )),
+                false,
+            ),
+            (
+                "fe_image_omitted_mime_svg",
+                wrap(
+                    r##"<defs><filter id="f"><feImage href="data:,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='16'%20height='16'%3E%3Ctext%20y='12'%3Ehi%3C/text%3E%3C/svg%3E" width="16" height="16"/></filter></defs><rect width="16" height="16" filter="url(#f)"/>"##,
+                ),
+                true,
+            ),
+        ];
+
+        for (label, svg, expected) in &cases {
+            let xml_opt = usvg::roxmltree::ParsingOptions {
+                allow_dtd: true,
+                ..Default::default()
+            };
+            let doc = usvg::roxmltree::Document::parse_with_options(svg, xml_opt)
+                .unwrap_or_else(|err| panic!("{label}: parse failed: {err}"));
+            assert_eq!(
+                xml_requires_svg_text(doc.root()),
+                *expected,
+                "{label}: unexpected xml_requires_svg_text result"
+            );
+        }
+
+        // Rasterizing pure `<path>` and `data:image/png` succeeds deterministically with empty pool.
+        let rasterizer = SvgRasterizer::new(&FontPool::new());
+        let path_img = rasterizer.rasterize(&cases[0].1, 2.0).unwrap();
+        let path_img_repeat = rasterizer.rasterize(&cases[0].1, 2.0).unwrap();
+        assert!(path_img.count_non_transparent_pixels() > 0);
+        assert_eq!(path_img.sha256(), path_img_repeat.sha256());
+
+        let png_img = rasterizer.rasterize(&cases[2].1, 1.0).unwrap();
+        #[cfg(feature = "svg-text")]
+        assert!(png_img.count_non_transparent_pixels() > 0);
+        assert_eq!(png_img.width_px, 32);
+
+        // Inline SVGs with `<text>` via omitted MIME, `text/plain`, and `<feImage>` (including
+        // root-level `filter="url(#f)"`) are never bypassed in either feature mode.
+        let b64_text_svg = "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyMCIgaGVpZ2h0PSIyMCI+PHRleHQgeT0iMTQiPkhpPC90ZXh0Pjwvc3ZnPg==";
+        let bypassed_candidates = [
+            wrap(&format!(
+                r#"<image href="data:;base64,{b64_text_svg}" width="20" height="20"/>"#
+            )),
+            wrap(&format!(
+                r#"<image href="data:text/plain;base64,{b64_text_svg}" width="20" height="20"/>"#
+            )),
+            wrap(&format!(
+                r##"<defs><filter id="f" x="0" y="0" width="20" height="20"><feImage href="data:image/svg+xml;base64,{b64_text_svg}" width="20" height="20"/></filter></defs><g filter="url(#f)"><rect width="20" height="20"/></g>"##
+            )),
+            format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" filter="url(#f)"><defs><filter id="f" x="0" y="0" width="20" height="20"><feImage href="data:image/svg+xml;base64,{b64_text_svg}" width="20" height="20"/></filter></defs><rect width="20" height="20"/></svg>"##
+            ),
+        ];
+        for candidate in &bypassed_candidates {
+            #[cfg(feature = "svg-text")]
+            assert!(
+                matches!(
+                    rasterizer.rasterize(candidate, 1.0),
+                    Err(PreviewError::MissingGlyphFont(_))
+                ),
+                "expected MissingGlyphFont for {candidate}"
+            );
+            #[cfg(not(feature = "svg-text"))]
+            match rasterizer.rasterize(candidate, 1.0) {
+                Err(PreviewError::SvgParse(msg)) => assert!(msg.contains("svg-text"), "{msg}"),
+                other => {
+                    panic!("expected SvgParse requiring svg-text for {candidate}, got {other:?}")
+                }
+            }
+        }
     }
 }
