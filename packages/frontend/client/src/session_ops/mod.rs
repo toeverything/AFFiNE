@@ -103,64 +103,69 @@ impl WorkspaceSession {
         let before_sv = page
             .encode_state_vector_v1()
             .map_err(|e| ClientError::Store(e.to_string()))?;
-        let before_state = page
-            .encode_update_v1()
+        // The diff against the own state vector holds zero structs and only the delete set.
+        let before_ds = page
+            .encode_diff_v1(&before_sv)
             .map_err(|e| ClientError::Store(e.to_string()))?;
         page.apply_remote_update_v1(update_v1)
             .map_err(|e| ClientError::Store(e.to_string()))?;
         rotate_page_client_if_required(page)?;
-        let after_state = page
-            .encode_update_v1()
+        let after_diff = page
+            .encode_diff_v1(&before_sv)
             .map_err(|e| ClientError::Store(e.to_string()))?;
-        if before_state == after_state {
+        if after_diff == before_ds {
             return Ok(false);
         }
-        let diff = page
-            .encode_diff_v1(&before_sv)
-            .ok()
-            .filter(|b| !b.is_empty() && b.as_slice() != [0, 0])
-            .unwrap_or(after_state);
-        let page_snap = page.read_page_snapshot().ok();
-        let page_rev = page.revision();
-        if is_open && let Some(snap) = page_snap {
-            if let Some(root) = &snap.root
-                && let BlockContent::Page { title } = &root.content
-            {
-                let root_update = {
-                    let mut dir = self.directory.lock_directory();
-                    let current = dir
-                        .db()
-                        .root()
-                        .get_page(doc_id)
-                        .ok()
-                        .flatten()
-                        .map(|p| p.title);
-                    if current
-                        .as_deref()
-                        .is_some_and(|t| t != title.plain.as_str())
-                    {
-                        dir.db_mut()
-                            .rename_page(doc_id, &title.plain)
-                            .map_err(|e| ClientError::Store(e.to_string()))?
-                    } else {
-                        None
+        let diff = if is_non_empty_update(&after_diff) {
+            after_diff
+        } else {
+            page.encode_update_v1()
+                .map_err(|e| ClientError::Store(e.to_string()))?
+        };
+        if is_open {
+            // Read both before the next `self` call ends the borrow of `page`.
+            let page_rev = page.revision();
+            let page_snap = page.read_page_snapshot().ok();
+            if let Some(snap) = page_snap {
+                if let Some(root) = &snap.root
+                    && let BlockContent::Page { title } = &root.content
+                {
+                    let root_update = {
+                        let mut dir = self.directory.lock_directory();
+                        let current = dir
+                            .db()
+                            .root()
+                            .get_page(doc_id)
+                            .ok()
+                            .flatten()
+                            .map(|p| p.title);
+                        if current
+                            .as_deref()
+                            .is_some_and(|t| t != title.plain.as_str())
+                        {
+                            dir.db_mut()
+                                .rename_page(doc_id, &title.plain)
+                                .map_err(|e| ClientError::Store(e.to_string()))?
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(bytes) = root_update {
+                        let root_push = self.push_local_doc_update(
+                            self.space_id.clone(),
+                            bytes,
+                            PushIntent::Update,
+                            now_ms,
+                        )?;
+                        self.drain_directory_updates_stamped(root_push);
                     }
-                };
-                if let Some(bytes) = root_update {
-                    let root_push = self.push_local_doc_update(
-                        self.space_id.clone(),
-                        bytes,
-                        PushIntent::Update,
-                        now_ms,
-                    )?;
-                    self.drain_directory_updates_stamped(root_push);
                 }
+                self.directory.upsert_doc_snapshot(
+                    &EditorDocId::new(doc_id),
+                    std::sync::Arc::new(snap),
+                    page_rev,
+                );
             }
-            self.directory.upsert_doc_snapshot(
-                &EditorDocId::new(doc_id),
-                std::sync::Arc::new(snap),
-                page_rev,
-            );
         }
         let push =
             self.push_local_doc_update(doc_id, diff.as_slice(), PushIntent::Update, now_ms)?;
@@ -211,8 +216,8 @@ impl WorkspaceSession {
                 let before_sv = page
                     .encode_state_vector_v1()
                     .map_err(|e| ClientError::Store(e.to_string()))?;
-                let before_state = page
-                    .encode_update_v1()
+                let before_ds = page
+                    .encode_diff_v1(&before_sv)
                     .map_err(|e| ClientError::Store(e.to_string()))?;
                 let ts = now_ms.max(0) as u64;
                 let old_len = title.plain.encode_utf16().count() as u64;
@@ -224,17 +229,16 @@ impl WorkspaceSession {
                     page.insert_text(&root.id, "prop:title", 0, new_title, ts)
                         .map_err(|e| ClientError::Store(e.to_string()))?;
                 }
-                let after_state = page
-                    .encode_update_v1()
+                let after_diff = page
+                    .encode_diff_v1(&before_sv)
                     .map_err(|e| ClientError::Store(e.to_string()))?;
-                if before_state != after_state {
-                    let encoded_diff = page
-                        .encode_diff_v1(&before_sv)
-                        .map_err(|e| ClientError::Store(e.to_string()))?;
-                    let diff = if is_non_empty_update(&encoded_diff) {
-                        encoded_diff
+                // The root rename above can already have set `changed`.
+                if after_diff != before_ds {
+                    let diff = if is_non_empty_update(&after_diff) {
+                        after_diff
                     } else {
-                        after_state
+                        page.encode_update_v1()
+                            .map_err(|e| ClientError::Store(e.to_string()))?
                     };
                     let updated_snap = page
                         .read_page_snapshot()
@@ -695,6 +699,138 @@ mod tests {
                     "{cleanup_kind} must clear staged_deltas"
                 );
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod local_merge_tests {
+    use blocksuite_playground_doc::session::PageDocSession;
+
+    use super::*;
+    use crate::{EditorDocMode, HostKind};
+
+    fn local_session_with_doc() -> (WorkspaceSession, String) {
+        let mut db = affine_store::workspace_db::WorkspaceDb::new("local-ws", "local-user", 1);
+        db.initialize_meta().unwrap();
+        let mut session =
+            WorkspaceSession::from_local_workspace_db(db, 1, HostKind::Web, 1_000).unwrap();
+        let (doc, _) = session
+            .create_document("Seed", EditorDocMode::Page, Some("seed"), 1_010)
+            .unwrap();
+        session.drain_persist_updates();
+        (session, doc.id.as_str().to_owned())
+    }
+
+    fn body_text(page: &PageDocSession) -> String {
+        let snap = page.read_page_snapshot().unwrap();
+        let root = snap.root.unwrap();
+        root.walk()
+            .find_map(|block| match &block.content {
+                BlockContent::Paragraph { text, .. } => Some(text.plain.clone()),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn merge_local_doc_update_reports_delete_set_and_pending_changes_for_open_and_unopened_docs() {
+        for open in [true, false] {
+            let (mut session, seed_id) = local_session_with_doc();
+            let base = session.doc_update_v1(&seed_id).unwrap();
+            let id = if open {
+                seed_id
+            } else {
+                let mut page = PageDocSession::new("unopened", 3).unwrap();
+                page.apply_remote_update_v1(&base).unwrap();
+                session.seed_unpushed_subdoc_baseline("unopened".to_owned(), page);
+                "unopened".to_owned()
+            };
+            let mut editor = PageDocSession::new(&id, 2).unwrap();
+            editor.apply_remote_update_v1(&base).unwrap();
+            let mut remote = PageDocSession::new(&id, 4).unwrap();
+            remote.apply_remote_update_v1(&base).unwrap();
+            let mut edit = |index: u64, text: &str, len: u64, now_ms: u64| {
+                let commit = if text.is_empty() {
+                    editor.remove_text("p-1", "prop:text", index, len, now_ms)
+                } else {
+                    editor.insert_text("p-1", "prop:text", index, text, now_ms)
+                };
+                commit.unwrap().unwrap().update
+            };
+            let insert = edit(0, "abcdef", 0, 2_000);
+            let delete = edit(1, "", 2, 2_001);
+            let first = edit(0, "x", 0, 2_002);
+            let second = edit(1, "y", 0, 2_003);
+            let delete_again = edit(0, "", 1, 2_004);
+            let steps = [
+                ("insert", &insert, true),
+                ("pure delete", &delete, true),
+                ("replayed insert under a delete set", &insert, false),
+                ("replayed delete", &delete, false),
+                ("edit after a gap enters pending", &second, true),
+                ("replayed pending edit", &second, false),
+                ("missing edit applies pending", &first, true),
+                ("pure delete under a delete set", &delete_again, true),
+            ];
+            for ((label, update, expected), now_ms) in steps.into_iter().zip(3_000..) {
+                let changed = session.merge_local_doc_update(&id, update, now_ms).unwrap();
+                assert_eq!(changed, expected, "open={open}: {label}");
+                let writes = session.drain_persist_updates();
+                assert_eq!(writes.len(), usize::from(expected), "open={open}: {label}");
+                for write in writes {
+                    assert_eq!(write.doc_id, id, "open={open}: {label}");
+                    remote.apply_remote_update_v1(&write.update).unwrap();
+                }
+            }
+            assert_eq!(session.open_docs.contains_key(&id), open);
+            let local = if open {
+                &session.open_docs[&id]
+            } else {
+                &session.unopened_unpushed_docs[&id]
+            };
+            assert_eq!(body_text(&editor), "yadef");
+            assert_eq!(body_text(local), "yadef", "open={open}");
+            assert_eq!(body_text(&remote), "yadef", "open={open}");
+        }
+    }
+
+    #[test]
+    fn rename_document_reports_root_only_and_page_title_changes() {
+        let (mut session, id) = local_session_with_doc();
+        // Make the root title differ from the page title.
+        session
+            .directory()
+            .lock_directory()
+            .db_mut()
+            .rename_page(&id, "Stale")
+            .unwrap();
+        for (title, expected, page_writes) in [
+            ("Seed", true, 0),
+            ("Renamed", true, 1),
+            ("Renamed", false, 0),
+        ] {
+            assert_eq!(
+                session.rename_document(&id, title, 4_000).unwrap(),
+                expected,
+                "{title}"
+            );
+            let writes = session.drain_persist_updates();
+            assert_eq!(
+                writes.iter().filter(|w| w.doc_id == id).count(),
+                page_writes,
+                "{title}"
+            );
+            let root_title = session
+                .directory()
+                .lock_directory()
+                .db()
+                .root()
+                .get_page(&id)
+                .unwrap()
+                .unwrap()
+                .title;
+            assert_eq!(root_title, title);
         }
     }
 }
