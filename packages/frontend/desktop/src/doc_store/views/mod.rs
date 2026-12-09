@@ -4,32 +4,32 @@
 //! Every view is built at most once per metadata revision. Ordinary frames that read the same
 //! revision reuse the cached views and do no sorting, grouping, or index building.
 
+mod folder_tree;
+mod search;
+
 use std::{
-    cell::{Cell, RefCell, RefMut},
-    collections::{BTreeMap, BTreeSet, HashMap},
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, HashMap},
     ops::Deref,
     sync::{Arc, Mutex, OnceLock, TryLockError, Weak},
 };
 
 use affine_client::{
-    FolderForest, FolderForestState, SearchDocument, SearchHit,
+    FolderForest, FolderForestState,
     domain::{CompiledCollection, FilterScope},
-    organize::LinkKind,
 };
-
 use affine_store::workspace_db::{FavoriteRef, WorkspaceDb, WorkspaceTag};
-use blocksuite_editor::match_exact_substring_utf16;
 use ui_tokens::ThemeTokens;
+
+pub(crate) use folder_tree::{FolderChild, SidebarFolderTree};
+pub(crate) use search::QUICK_SEARCH_DOC_LIMIT;
+use search::SearchCache;
 
 use super::{
     DesktopDocMeta, DesktopDocStore,
     navigation::{created_dates, resolve_tag_color},
     stored_ms,
 };
-
-/// Most recent distinct Quick Search queries kept per revision.
-const SEARCH_RESULT_SLOTS: usize = 16;
-pub(crate) const QUICK_SEARCH_DOC_LIMIT: usize = 8;
 
 /// Deterministic counts of derived work done by a [`DesktopDocStore`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -42,145 +42,6 @@ pub struct DerivedWork {
     pub search_runs: u64,
     /// Documents whose outbound link edges were replaced in the link graph.
     pub link_index_updates: u64,
-}
-
-/// Folder rows in sidebar order, built once per revision from the sanitized folder forest.
-#[derive(Debug, Default)]
-pub(crate) struct SidebarFolderTree {
-    roots: Vec<FolderChild>,
-    nodes: HashMap<String, FolderNode>,
-}
-
-#[derive(Debug, Default)]
-struct FolderNode {
-    name: String,
-    children: Vec<FolderChild>,
-    docs: Vec<String>,
-}
-
-#[derive(Debug)]
-pub(crate) enum FolderChild {
-    Folder(String),
-    Doc {
-        link: String,
-        doc: String,
-    },
-    /// A collection or tag link. `index` is the position of the target in
-    /// `DesktopDocStore::collections` or in `DocViewData::tags`.
-    Group {
-        link: String,
-        kind: LinkKind,
-        index: usize,
-    },
-}
-
-impl SidebarFolderTree {
-    /// Links to a deleted collection or tag show no row, as in `0.27.5`.
-    fn build(forest: Option<&FolderForest>, store: &DesktopDocStore, tags: &[VisibleTag]) -> Self {
-        let Some(forest) = forest else {
-            return Self::default();
-        };
-        let folders = forest.list_valid_folders();
-        let mut nodes: HashMap<String, FolderNode> = folders
-            .iter()
-            .map(|row| {
-                (
-                    row.id.clone(),
-                    FolderNode {
-                        name: row.data.clone(),
-                        ..FolderNode::default()
-                    },
-                )
-            })
-            .collect();
-        let mut linked = BTreeMap::<Option<&str>, Vec<(&str, &str, FolderChild)>>::new();
-        for row in &folders {
-            linked.entry(row.parent_id.as_deref()).or_default().push((
-                &row.index,
-                &row.id,
-                FolderChild::Folder(row.id.clone()),
-            ));
-        }
-        let collections: HashMap<&str, usize> = store
-            .collections
-            .iter()
-            .enumerate()
-            .map(|(index, collection)| (collection.id.as_str(), index))
-            .collect();
-        let tags: HashMap<&str, usize> = tags
-            .iter()
-            .enumerate()
-            .map(|(index, tag)| (tag.definition.id.as_str(), index))
-            .collect();
-        for row in &folders {
-            for link in forest.group_links_in_folder(&row.id) {
-                let targets = match link.kind {
-                    LinkKind::Collection => &collections,
-                    _ => &tags,
-                };
-                if let Some(&index) = targets.get(link.target.as_str()) {
-                    linked.entry(Some(&row.id)).or_default().push((
-                        &link.index,
-                        &link.link_id,
-                        FolderChild::Group {
-                            link: link.link_id.clone(),
-                            kind: link.kind,
-                            index,
-                        },
-                    ));
-                }
-            }
-        }
-        for entry in store.docs.values().filter(|e| !e.meta.trashed) {
-            for placement in forest.placements_for_doc(&entry.meta.id) {
-                let parent = placement
-                    .ancestors
-                    .last()
-                    .map(|segment| segment.folder_id.as_str());
-                linked.entry(parent).or_default().push((
-                    &placement.leaf_index,
-                    &placement.link_id,
-                    FolderChild::Doc {
-                        link: placement.link_id.clone(),
-                        doc: entry.meta.id.clone(),
-                    },
-                ));
-            }
-        }
-        let mut roots = Vec::new();
-        for (parent, mut children) in linked {
-            children.sort_unstable_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
-            let children: Vec<_> = children.into_iter().map(|(_, _, child)| child).collect();
-            if let Some(parent) = parent {
-                if let Some(node) = nodes.get_mut(parent) {
-                    node.docs
-                        .extend(children.iter().filter_map(|child| match child {
-                            FolderChild::Doc { doc, .. } => Some(doc.clone()),
-                            FolderChild::Folder(_) | FolderChild::Group { .. } => None,
-                        }));
-                    node.children = children;
-                }
-            } else {
-                roots = children;
-            }
-        }
-        Self { roots, nodes }
-    }
-
-    pub(crate) fn name(&self, folder_id: &str) -> Option<&str> {
-        self.nodes.get(folder_id).map(|n| n.name.as_str())
-    }
-
-    pub(crate) fn children(&self, parent: Option<&str>) -> &[FolderChild] {
-        match parent {
-            Some(id) => self.nodes.get(id).map_or(&[], |node| &node.children),
-            None => &self.roots,
-        }
-    }
-
-    pub(crate) fn docs(&self, folder_id: &str) -> &[String] {
-        self.nodes.get(folder_id).map_or(&[], |n| &n.docs)
-    }
 }
 
 /// Ordered document lists and sidebar counts of one metadata revision.
@@ -443,20 +304,6 @@ impl DocViews {
     }
 }
 
-#[derive(Default)]
-struct SearchCache {
-    key: Option<(usize, u64)>,
-    docs: Option<Vec<SearchDocument>>,
-    results: Vec<(String, usize, Vec<SearchHit>)>,
-    tag_results: Vec<(String, usize, Arc<[TagSearchHit]>)>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct TagSearchHit {
-    pub(crate) doc_id: String,
-    pub(crate) matched_tags: Vec<String>,
-}
-
 type ViewsKey = (u64, Option<super::navigation::PropertiesKey>);
 
 /// Revision counter and lazily built caches of the derived views.
@@ -623,163 +470,13 @@ impl DesktopDocStore {
         };
         self.views().collection_ids(self, index)
     }
-
-    /// Search visible documents using `WeightedSearchEngine`. When weighted search finds no
-    /// hit, falls back to a case-insensitive subsequence match on titles and summaries.
-    pub fn search_docs(&self, query: &str, limit: usize) -> Vec<SearchHit> {
-        let mut cache = self.search_cache();
-        if let Some((_, _, hits)) = cache
-            .results
-            .iter()
-            .find(|(q, l, _)| q == query && *l == limit)
-        {
-            return hits.clone();
-        }
-        let docs = cache.docs.get_or_insert_with(|| {
-            let views = self.views();
-            self.derived.count(|w| w.search_index_builds += 1);
-            self.metas(&views.visible)
-                .into_iter()
-                .map(|doc| index_search_doc(doc, &views))
-                .collect()
-        });
-        let hits = run_search(self, docs, query, limit);
-        self.derived.count(|w| w.search_runs += 1);
-        if cache.results.len() == SEARCH_RESULT_SLOTS {
-            cache.results.remove(0);
-        }
-        cache.results.push((query.to_owned(), limit, hits.clone()));
-        hits
-    }
-
-    pub(crate) fn search_tag_docs(&self, query: &str, limit: usize) -> Arc<[TagSearchHit]> {
-        let limit = limit.min(QUICK_SEARCH_DOC_LIMIT);
-        let query = query.trim().to_lowercase();
-        if query.is_empty() || limit == 0 {
-            return Arc::from([]);
-        }
-        let mut cache = self.search_cache();
-        if let Some((_, _, hits)) = cache
-            .tag_results
-            .iter()
-            .find(|(q, l, _)| *q == query && *l == limit)
-        {
-            return Arc::clone(hits);
-        }
-        let views = self.views();
-        let candidates: BTreeSet<&str> = views
-            .tags
-            .iter()
-            .filter(|tag| match_exact_substring_utf16(&tag.definition.name, &query).is_some())
-            .flat_map(|tag| tag.docs.iter().map(String::as_str))
-            .collect();
-        let docs: Vec<_> = candidates
-            .into_iter()
-            .filter_map(|id| self.get_doc(id))
-            .map(|entry| index_search_doc(&entry.meta, &views))
-            .collect();
-        let hits: Arc<_> = self
-            .search_engine
-            .search(&docs, &query, limit)
-            .into_iter()
-            .map(|hit| {
-                let mut seen = BTreeSet::new();
-                let mut matched_tags = Vec::new();
-                for name in hit.matched_tags {
-                    if seen.insert(name.clone()) {
-                        matched_tags.push(name);
-                    }
-                }
-                TagSearchHit {
-                    doc_id: hit.doc_id,
-                    matched_tags,
-                }
-            })
-            .collect();
-        self.derived.count(|w| w.search_runs += 1);
-        if cache.tag_results.len() == SEARCH_RESULT_SLOTS {
-            cache.tag_results.remove(0);
-        }
-        cache.tag_results.push((query, limit, Arc::clone(&hits)));
-        hits
-    }
-
-    fn search_cache(&self) -> RefMut<'_, SearchCache> {
-        let key = (self.active_workspace_idx, self.derived.meta_rev);
-        let mut cache = self.derived.search.borrow_mut();
-        if cache.key != Some(key) {
-            *cache = SearchCache {
-                key: Some(key),
-                ..SearchCache::default()
-            };
-        }
-        cache
-    }
-}
-
-fn index_search_doc(doc: &DesktopDocMeta, views: &DocViews) -> SearchDocument {
-    SearchDocument {
-        id: doc.id.clone(),
-        title: doc.title.clone(),
-        tags: doc
-            .tags
-            .iter()
-            .filter_map(|id| views.tag(id))
-            .map(|tag| tag.definition.name.clone())
-            .collect(),
-        body_preview: doc.summary.clone(),
-        updated_at_ms: doc.updated_at_ms,
-    }
-}
-
-fn run_search(
-    store: &DesktopDocStore,
-    docs: &[SearchDocument],
-    query: &str,
-    limit: usize,
-) -> Vec<SearchHit> {
-    let mut hits = store.search_engine.search(docs, query, limit);
-    if hits.is_empty() && !query.trim().is_empty() {
-        let q = query.trim().to_ascii_lowercase();
-        for d in docs {
-            if is_subsequence(&q, &d.title.to_ascii_lowercase())
-                || is_subsequence(&q, &d.body_preview.to_ascii_lowercase())
-            {
-                hits.push(SearchHit {
-                    doc_id: d.id.clone(),
-                    title: d.title.clone(),
-                    score: 0.5,
-                    title_highlights: Vec::new(),
-                    matched_tags: Vec::new(),
-                    body_highlights: Vec::new(),
-                    updated_at_ms: d.updated_at_ms,
-                });
-            }
-        }
-        hits.truncate(limit);
-    }
-    hits
-}
-
-fn is_subsequence(needle: &str, haystack: &str) -> bool {
-    let mut chars = needle.chars();
-    let mut current = match chars.next() {
-        Some(c) => c,
-        None => return true,
-    };
-    for h in haystack.chars() {
-        if h == current {
-            match chars.next() {
-                Some(next) => current = next,
-                None => return true,
-            }
-        }
-    }
-    false
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    use affine_client::{SearchDocument, SearchHit};
     use affine_store::{
         directory::DocMode,
         workspace_db::{CollectionFilter, NavigationEdit, WorkspaceCollection},
@@ -1032,5 +729,107 @@ mod tests {
                 .sum::<usize>(),
             128
         );
+    }
+
+    #[test]
+    fn run_search_subsequence_fallback_matches_mixed_case_and_limit_truncation() {
+        fn legacy_is_subsequence(needle: &str, haystack: &str) -> bool {
+            let mut chars = needle.chars();
+            let mut current = match chars.next() {
+                Some(c) => c,
+                None => return true,
+            };
+            for h in haystack.chars() {
+                if h == current {
+                    match chars.next() {
+                        Some(next) => current = next,
+                        None => return true,
+                    }
+                }
+            }
+            false
+        }
+
+        fn legacy_run_search(
+            store: &DesktopDocStore,
+            docs: &[SearchDocument],
+            query: &str,
+            limit: usize,
+        ) -> Vec<SearchHit> {
+            let mut hits = store.search_engine.search(docs, query, limit);
+            if hits.is_empty() && !query.trim().is_empty() {
+                let q = query.trim().to_ascii_lowercase();
+                for d in docs {
+                    if legacy_is_subsequence(&q, &d.title.to_ascii_lowercase())
+                        || legacy_is_subsequence(&q, &d.body_preview.to_ascii_lowercase())
+                    {
+                        hits.push(SearchHit {
+                            doc_id: d.id.clone(),
+                            title: d.title.clone(),
+                            score: 0.5,
+                            title_highlights: Vec::new(),
+                            matched_tags: Vec::new(),
+                            body_highlights: Vec::new(),
+                            updated_at_ms: d.updated_at_ms,
+                        });
+                    }
+                }
+                hits.truncate(limit);
+            }
+            hits
+        }
+
+        let store = DesktopDocStore::seed_showcase("2026-12-09");
+        let docs = vec![
+            SearchDocument {
+                id: "d1".into(),
+                title: "Alpha xRay Beta".into(),
+                tags: Vec::new(),
+                body_preview: "first summary".into(),
+                updated_at_ms: 10,
+            },
+            SearchDocument {
+                id: "d2".into(),
+                title: "Unrelated".into(),
+                tags: Vec::new(),
+                body_preview: "Another Xray Branch".into(),
+                updated_at_ms: 20,
+            },
+            SearchDocument {
+                id: "d3".into(),
+                title: "a_X_b_c".into(),
+                tags: Vec::new(),
+                body_preview: "third".into(),
+                updated_at_ms: 30,
+            },
+            SearchDocument {
+                id: "d4".into(),
+                title: "Élan Alpha".into(),
+                tags: Vec::new(),
+                body_preview: "other".into(),
+                updated_at_ms: 40,
+            },
+        ];
+
+        for (query, limit, expected_ids) in [
+            ("aXb", 1, &["d1"][..]),
+            ("  AxB  ", 2, &["d1", "d2"][..]),
+            ("axb", 10, &["d1", "d2", "d3"][..]),
+            ("axb", 0, &[][..]),
+            ("   ", 5, &[][..]),
+            ("Éa", 5, &["d4"][..]),
+            ("éa", 5, &[][..]),
+            ("Alpha", 0, &["d4", "d1"][..]),
+        ] {
+            let actual = search::run_search(&store, &docs, query, limit);
+            let legacy = legacy_run_search(&store, &docs, query, limit);
+            assert_eq!(actual, legacy, "query={query:?} limit={limit}");
+            let actual_ids: Vec<&str> = actual.iter().map(|hit| hit.doc_id.as_str()).collect();
+            assert_eq!(actual_ids, expected_ids, "query={query:?} limit={limit}");
+        }
+
+        assert!(store.search_tag_docs("", 8).is_empty());
+        assert!(store.search_tag_docs("   ", 8).is_empty());
+        assert!(store.search_tag_docs("architecture", 0).is_empty());
     }
 }
