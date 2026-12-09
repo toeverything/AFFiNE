@@ -18,5 +18,6 @@ cosmic-text.workspace = true
 image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+telemetry.workspace = true
 ui = { path = "../ui", features = ["harness"] }
 ui-tokens = { path = "../tokens" }

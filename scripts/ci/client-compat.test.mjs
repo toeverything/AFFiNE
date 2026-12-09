@@ -315,6 +315,7 @@ void test('the graph gate follows transitive normal edges for each platform', ()
     'blocksuite-editor',
     'playground',
     'blocksuite-preview',
+    'telemetry',
     'affine-compat-v027',
   ];
   for (const [name, kind, wasm, errors] of [

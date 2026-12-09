@@ -112,6 +112,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "telemetry",
  "tokio",
  "ui",
  "ui-harness",
@@ -206,6 +207,7 @@ dependencies = [
  "playground",
  "serde",
  "serde_json",
+ "telemetry",
  "tokio",
  "ui",
  "ui-harness",
@@ -4439,6 +4441,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "telemetry",
  "tempfile",
  "tokio",
  "tokio-tungstenite",
@@ -6035,6 +6038,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "55937e1799185b12863d447f42597ed69d9928686b8d88a1df17376a097d8369"
 
 [[package]]
+name = "telemetry"
+version = "0.1.0"
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6845,6 +6852,7 @@ dependencies = [
  "strum 0.28.0",
  "swash",
  "taffy",
+ "telemetry",
  "thiserror 2.0.21",
  "unicode-bidi",
  "unicode-properties",
@@ -6871,6 +6879,7 @@ dependencies = [
  "image",
  "serde",
  "serde_json",
+ "telemetry",
  "ui",
  "ui-tokens",
 ]

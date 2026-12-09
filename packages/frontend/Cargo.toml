@@ -8,6 +8,7 @@ members = [
     "../ui/harness",
     "../common/store",
     "../common/i18n",
+    "../common/telemetry",
     "legacy-import",
     "block-search",
     "client",
@@ -32,6 +33,7 @@ default-members = [
     "../ui/kit",
     "../common/store",
     "../common/i18n",
+    "../common/telemetry",
     "legacy-import",
     "block-search",
     "client",
@@ -200,6 +202,7 @@ sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "mig
 strum = { version = "0.28", features = ["derive"] }
 swash = "0.2.6"
 taffy = { version = "=0.15.0", default-features = false, features = ["std", "taffy_tree", "flexbox", "block_layout", "float_layout", "content_size"] }
+telemetry = { path = "../common/telemetry" }
 thiserror = "2.0.12"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ttf-parser = "0.25"
@@ -285,6 +288,8 @@ opt-level = 0
 [profile.dev.package.frame-audit]
 opt-level = 0
 [profile.dev.package.playground]
+opt-level = 0
+[profile.dev.package.telemetry]
 opt-level = 0
 [profile.dev.package.ui]
 opt-level = 0

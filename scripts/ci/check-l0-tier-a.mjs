@@ -844,7 +844,7 @@ const DOMAIN_CLASSIFICATION = {
       's3-compat',
       'theme',
     ]),
-    newRust: new Set(['store', 'i18n']),
+    newRust: new Set(['store', 'i18n', 'telemetry']),
     ignored: new Set(['node_modules']),
   },
   blocksuite: {

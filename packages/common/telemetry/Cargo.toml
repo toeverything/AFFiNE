@@ -1,0 +1,13 @@
+[package]
+name = "telemetry"
+workspace = "../../frontend"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true

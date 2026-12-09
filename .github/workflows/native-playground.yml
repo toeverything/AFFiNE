@@ -190,6 +190,7 @@ jobs:
               - 'packages/frontend/**'
               - 'packages/common/store/**'
               - 'packages/common/i18n/**'
+              - 'packages/common/telemetry/**'
               - 'tools/frame-audit/**'
               - 'Cargo.toml'
               - 'Cargo.lock'

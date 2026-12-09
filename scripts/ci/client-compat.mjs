@@ -35,6 +35,7 @@ const clientWireFields = [
 const guardedRoots = [
   'packages/common/i18n/src',
   'packages/common/store/src',
+  'packages/common/telemetry/src',
   'packages/frontend/client',
   'packages/frontend/desktop/src',
   'packages/frontend/hosts/desktop/src',
@@ -54,6 +55,7 @@ const forbiddenAiTerms = [
 const zeroAiRoots = [
   'packages/common/i18n',
   'packages/common/store',
+  'packages/common/telemetry',
   'packages/frontend/block-search',
   'packages/frontend/client',
   'packages/frontend/compat-v027',
@@ -254,6 +256,7 @@ const corePackages = [
   'blocksuite-editor',
   'playground',
   'blocksuite-preview',
+  'telemetry',
 ];
 const forbiddenWasm = new Set([
   'reqwest',

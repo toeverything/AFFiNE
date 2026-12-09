@@ -131,6 +131,7 @@ CLIENT_TREES=(
   "$REPO_ROOT/blocksuite/crates"
   "$REPO_ROOT/packages/common/store"
   "$REPO_ROOT/packages/common/i18n"
+  "$REPO_ROOT/packages/common/telemetry"
 )
 
 for tree in "${CLIENT_TREES[@]}"; do
@@ -206,17 +207,20 @@ PRODUCT_I18N = "packages/common/i18n"
 BS_LOWER = {"blocksuite/crates/doc", "blocksuite/crates/preview", "blocksuite/crates/editor"}
 # The headless screenshot runner: only harness builds of the app shells use it.
 UI_HARNESS = "packages/ui/harness"
+# Domain-neutral fact and frame collection: a leaf with no edges.
+TELEMETRY = "packages/common/telemetry"
 
 ALLOWED_DEPS = {
     "packages/ui/tokens": set(),
     UI_I18N: set(),
-    "packages/ui/ui": {"packages/ui/tokens"},
+    "packages/ui/ui": {"packages/ui/tokens", TELEMETRY},
     "packages/ui/kit": {"packages/ui/tokens", "packages/ui/ui"},
-    UI_HARNESS: {"packages/ui/tokens", "packages/ui/ui"},
+    UI_HARNESS: {"packages/ui/tokens", "packages/ui/ui", TELEMETRY},
+    TELEMETRY: set(),
     "blocksuite/crates/doc": set(),
     "blocksuite/crates/preview": {"packages/ui/tokens", "packages/ui/ui", "blocksuite/crates/doc"},
     "blocksuite/crates/editor": UI_ALL | {UI_I18N, "blocksuite/crates/doc", "blocksuite/crates/preview"},
-    "blocksuite/crates/playground": UI_ALL | BS_LOWER | {UI_HARNESS, UI_I18N},
+    "blocksuite/crates/playground": UI_ALL | BS_LOWER | {UI_HARNESS, UI_I18N, TELEMETRY},
     "blocksuite/crates/oracle": UI_ALL | BS_LOWER | {UI_I18N},
     "packages/common/store": {"blocksuite/crates/doc"},
     PRODUCT_I18N: {UI_I18N},
@@ -236,6 +240,7 @@ ALLOWED_DEPS = {
         UI_HARNESS,
         UI_I18N,
         PRODUCT_I18N,
+        TELEMETRY,
         "blocksuite/crates/playground",
         "packages/common/store",
         "packages/frontend/legacy-import",
@@ -245,6 +250,7 @@ ALLOWED_DEPS = {
         UI_HARNESS,
         UI_I18N,
         PRODUCT_I18N,
+        TELEMETRY,
         "blocksuite/crates/playground",
         "packages/common/store",
         "packages/frontend/legacy-import",
@@ -324,6 +330,11 @@ POSITIVE_FIXTURES = [
     ("packages/frontend/mobile", PRODUCT_I18N),
     ("packages/frontend/hosts/ios", PRODUCT_I18N),
     (WEB_DESKTOP, UI_I18N),
+    ("packages/ui/ui", TELEMETRY),
+    (UI_HARNESS, TELEMETRY),
+    ("blocksuite/crates/playground", TELEMETRY),
+    ("packages/frontend/desktop", TELEMETRY),
+    ("packages/frontend/mobile", TELEMETRY),
 ]
 NEGATIVE_FIXTURES = [
     (SEARCH_WORKER, "packages/ui/ui"),
@@ -381,6 +392,11 @@ NEGATIVE_FIXTURES = [
     ("packages/frontend/client", PRODUCT_I18N),
     (SEARCH_WORKER, UI_I18N),
     (MOBILE_CLOUD, PRODUCT_I18N),
+    (SEARCH_WORKER, TELEMETRY),
+    ("blocksuite/crates/doc", TELEMETRY),
+    ("packages/frontend/block-search", TELEMETRY),
+    (TELEMETRY, "packages/ui/tokens"),
+    (TELEMETRY, "packages/ui/ui"),
 ]
 
 for s_rel, d_rel in POSITIVE_FIXTURES:
@@ -913,13 +929,18 @@ done
 [[ -n "$(tree_matches 'pinyin' -p affine-desktop-host)" ]] \
   || fail "affine-desktop-host must have pinyin for block search"
 # The Web Desktop search worker is the only Wasm build with the index. It has no UI, no shell,
-# and no C toolchain package. CI keeps its optimized gzip-9 size at or below 720 KiB.
-reject_in_tree "ui|ui-kit|ui-i18n|affine-i18n|playground|affine-desktop|affine-client|affine-store|wgpu|$C_TOOLCHAIN_PACKAGES" \
+# no telemetry, and no C toolchain package. CI keeps its optimized gzip-9 size at or below 720 KiB.
+reject_in_tree "ui|ui-kit|ui-i18n|affine-i18n|playground|affine-desktop|affine-client|affine-store|wgpu|$C_TOOLCHAIN_PACKAGES|telemetry" \
   "${WASM_TREE[@]}" -p affine-web-search-worker
 [[ -n "$(tree_matches 'memory-indexer' "${WASM_TREE[@]}" -p affine-web-search-worker)" ]] \
   || fail "affine-web-search-worker must have memory-indexer for block search"
 [[ -n "$(tree_matches 'pinyin' "${WASM_TREE[@]}" -p affine-web-search-worker)" ]] \
   || fail "affine-web-search-worker must have pinyin for block search"
+
+echo "==> Checking that telemetry has no dependencies"
+TELEMETRY_TREE=$(CARGO_ENCODED_RUSTFLAGS="" cargo tree --locked -p telemetry -e normal,build --prefix none \
+  | awk '{ print $1 }' | sort -u)
+[[ "$TELEMETRY_TREE" == "telemetry" ]] || fail "telemetry must have no dependencies, found: $(tr '\n' ' ' <<<"$TELEMETRY_TREE")"
 
 echo "==> Checking workflow YAML validity"
 if [ -f "$REPO_ROOT/.github/workflows/native-playground.yml" ] && [ -f "$REPO_ROOT/.github/workflows/build-test.yml" ]; then

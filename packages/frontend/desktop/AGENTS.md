@@ -43,7 +43,7 @@ The composition root attaches optional collaboration ports (`DesktopCollabPorts`
 ## Domain boundaries and invariants
 
 - Keep `#![forbid(unsafe_code)]` at the crate root.
-- Depend only on workspace crates allowed by `packages/frontend/scripts/check-invariants.sh` (`ui-tokens`, `ui-i18n`, `ui`, `ui-kit`, `blocksuite-playground-doc`, `blocksuite-preview`, `blocksuite-editor`, `playground`, `affine-store`, `affine-client`, `affine-i18n`, `affine-legacy-import`). Never depend on `packages/frontend/mobile` or `packages/frontend/hosts/*`.
+- Depend only on workspace crates allowed by `packages/frontend/scripts/check-invariants.sh` (`ui-tokens`, `ui-i18n`, `ui`, `ui-kit`, `blocksuite-playground-doc`, `blocksuite-preview`, `blocksuite-editor`, `playground`, `affine-store`, `affine-client`, `affine-i18n`, `affine-legacy-import`, `telemetry`). Never depend on `packages/frontend/mobile` or `packages/frontend/hosts/*`.
 - Keep `ComposerDraftStore` physically isolated from collaborative `<spaceId>.db` workspace databases. Never store unpublished drafts inside `<spaceId>.db`.
 - Drive all time-based logic from explicit timestamps or the scheduler clock. Never call system wall clocks (`Instant::now`, `SystemTime::now`, `Zoned::now`, `Timestamp::now`).
 - Keep zero `is_headless` branches and zero inline `#[cfg(any(test, feature = "harness"))]` branches in shipping view modules.

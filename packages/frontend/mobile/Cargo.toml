@@ -29,6 +29,7 @@ blocksuite-playground-doc = { path = "../../../blocksuite/crates/doc", default-f
 playground = { path = "../../../blocksuite/crates/playground", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
+telemetry.workspace = true
 ui = { path = "../../ui/ui" }
 ui-i18n = { path = "../../ui/i18n" }
 ui-kit = { path = "../../ui/kit" }

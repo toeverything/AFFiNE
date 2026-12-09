@@ -51,6 +51,7 @@ smallvec.workspace = true
 smol_str.workspace = true
 strum.workspace = true
 taffy.workspace = true
+telemetry.workspace = true
 thiserror.workspace = true
 unicode-bidi.workspace = true
 unicode-segmentation.workspace = true
