@@ -120,8 +120,9 @@ fn sort_by_draw_order<T: Clone>(
 ///
 /// The draw order, texture, tile and index of each sprite are packed into one
 /// integer, so the sort compares integers lying next to each other rather
-/// than reaching into a sprite for its key on every comparison. Sprites
-/// already in that order are left as they are.
+/// than reaching into a sprite for its key on every comparison: in 64 bits
+/// when the draw orders, textures and count are small enough, else in 128.
+/// Sprites already in that order are left as they are.
 fn sort_sprites<T: Clone>(
     items: &mut Vec<T>,
     permutation: &mut Permutation,
@@ -131,23 +132,46 @@ fn sort_sprites<T: Clone>(
     if items.len() < 2 {
         return;
     }
-    let Permutation {
-        order, wide_keys, ..
-    } = permutation;
-    wide_keys.clear();
-    wide_keys.extend(items.iter().enumerate().map(|(index, item)| {
-        let (draw_order, texture, tile) = key(item);
-        (u128::from(draw_order) << 96)
-            | (u128::from(texture) << 64)
-            | (u128::from(tile) << 32)
-            | index as u128
-    }));
-    if wide_keys.is_sorted() {
+    let (mut sorted, mut previous, mut max_order, mut max_texture) = (true, (0, 0, 0), 0, 0);
+    for item in items.iter() {
+        let key = key(item);
+        sorted &= key >= previous;
+        (previous, max_order, max_texture) = (key, max_order.max(key.0), max_texture.max(key.1));
+    }
+    if sorted {
         return;
     }
-    wide_keys.sort_unstable();
+    let Permutation {
+        order,
+        keys,
+        wide_keys,
+        ..
+    } = permutation;
     order.clear();
-    order.extend(wide_keys.iter().map(|&key| key as u32));
+    // 14 bits of draw order, 4 of texture, the whole tile id and 14 of index.
+    if max_order < 1 << 14 && max_texture < 1 << 4 && items.len() <= 1 << 14 {
+        keys.clear();
+        keys.extend(items.iter().enumerate().map(|(index, item)| {
+            let (draw_order, texture, tile) = key(item);
+            (u64::from(draw_order) << 50)
+                | (u64::from(texture) << 46)
+                | (u64::from(tile) << 14)
+                | index as u64
+        }));
+        keys.sort_unstable();
+        order.extend(keys.iter().map(|&key| key as u32 & 0x3FFF));
+    } else {
+        wide_keys.clear();
+        wide_keys.extend(items.iter().enumerate().map(|(index, item)| {
+            let (draw_order, texture, tile) = key(item);
+            (u128::from(draw_order) << 96)
+                | (u128::from(texture) << 64)
+                | (u128::from(tile) << 32)
+                | index as u128
+        }));
+        wide_keys.sort_unstable();
+        order.extend(wide_keys.iter().map(|&key| key as u32));
+    }
     gather(items, order, gathered);
 }
 
