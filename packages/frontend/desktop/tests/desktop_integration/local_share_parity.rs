@@ -868,7 +868,7 @@ fn local_share_enable_cloud_flows_and_cancel_have_zero_side_effects() -> Result<
 }
 
 #[test]
-fn local_share_export_tab_shows_native_visual_formats_and_print_only_in_page() -> Result<()> {
+fn local_share_export_tab_shows_visual_formats_and_print_only_in_page() -> Result<()> {
     for (mode, expect_page_only) in [(DocViewMode::Page, true), (DocViewMode::Edgeless, false)] {
         let desktop = Desktop::open(ThemeMode::Light, "doc-arch", mode)?;
         desktop.click(SHARE_BTN)?;
@@ -882,12 +882,12 @@ fn local_share_export_tab_shows_native_visual_formats_and_print_only_in_page() -
             "desktop.header.export.markdown",
             "desktop.header.export.copy_markdown",
             "desktop.header.export.snapshot",
-            "desktop.header.export.png",
-            "desktop.header.export.pdf",
         ] {
             assert!(desktop.has(shared)?, "{mode:?} missing {shared}");
         }
         for page_only in [
+            "desktop.header.export.png",
+            "desktop.header.export.pdf",
             "desktop.header.share.print_desc",
             "desktop.header.export.print",
         ] {

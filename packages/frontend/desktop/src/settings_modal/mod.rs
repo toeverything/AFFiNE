@@ -7,6 +7,8 @@ mod account_page;
 mod account_profile;
 mod account_security;
 #[cfg(not(target_arch = "wasm32"))]
+mod backup_archive_row;
+#[cfg(not(target_arch = "wasm32"))]
 mod backup_page;
 #[cfg(test)]
 mod backup_tests;
@@ -277,6 +279,15 @@ impl RenderOnce for SettingsModal {
         let tab_backup_open = tab_backup_prompt.read(app).open;
         #[cfg(target_arch = "wasm32")]
         let tab_backup_open = false;
+        let (storage_overlay, storage_dismiss) = if page == Page::Storage {
+            self.blob_confirm_overlay(window, app)
+                .map_or((None, None), |(overlay, dismiss)| {
+                    (Some(overlay), Some(dismiss))
+                })
+        } else {
+            (None, None)
+        };
+        let storage_open = storage_overlay.is_some();
         let modal = div()
             .id(MODAL_ID)
             .snapshot(MODAL_ID, Some("desktop.shell.root"))
@@ -293,6 +304,7 @@ impl RenderOnce for SettingsModal {
                     && tab_prop_page.read(app).delete.is_none()
                     && !tab_delete_prompt.read(app).open
                     && !tab_backup_open
+                    && !storage_open
                     && tab_revoke_prompt.read(app).target.is_none()
                     && !account_delete::DeleteAccountPrompt::is_open(&tab_account_prompt, app)
                     && stops.step(m.shift, window, app)
@@ -321,6 +333,8 @@ impl RenderOnce for SettingsModal {
                             window,
                             app,
                         );
+                    } else if let Some(dismiss) = &storage_dismiss {
+                        dismiss(window, app);
                     } else if key_revoke_prompt.read(app).target.is_some() {
                         account_security::RevokeSessionPrompt::close(
                             &key_revoke_prompt,
@@ -330,7 +344,13 @@ impl RenderOnce for SettingsModal {
                     } else {
                         #[cfg(not(target_arch = "wasm32"))]
                         let backup_handled =
-                            close_backup_prompt_if_open(&key_backup_prompt, window, app);
+                            close_backup_prompt_if_open(&key_backup_prompt, window, app)
+                                || (page == Page::Backup
+                                    && backup_page::BackupPanelState::close_menu(
+                                        &backup_state,
+                                        window,
+                                        app,
+                                    ));
                         #[cfg(target_arch = "wasm32")]
                         let backup_handled = false;
                         if !backup_handled
@@ -383,6 +403,7 @@ impl RenderOnce for SettingsModal {
                 .child(pane)
                 .children(delete_overlay)
                 .children(backup_overlay)
+                .children(storage_overlay)
                 .children(revoke_overlay)
                 .children(account_overlay)
                 .child(
@@ -617,7 +638,7 @@ mod tests {
             consumed
         }
 
-        fn capture(&self, path: &Path) {
+        pub(super) fn capture(&self, path: &Path) {
             self.shell(|_, window, _| {
                 window
                     .render_to_image()

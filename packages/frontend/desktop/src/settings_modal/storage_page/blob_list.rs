@@ -1,5 +1,7 @@
 //! The unused blob list of the workspace storage settings.
 
+use std::rc::Rc;
+
 use ui::{
     App, Div, ElementId, Entity, FontWeight, InteractiveElement, MouseButton, ParentElement,
     SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
@@ -12,6 +14,10 @@ use super::{
 };
 use crate::{
     DesktopFlexExt, DesktopPalette,
+    confirm_modal::{
+        ConfirmAction, ConfirmFocus, ConfirmIds, ConfirmKey, ConfirmModal, ConfirmSnapshots,
+        OverlayScroll, confirm_key, float_confirm,
+    },
     settings_modal::{
         MODAL_ID, SettingsModal,
         controls::{FocusStop, FocusStops, focus_stop_named, section},
@@ -20,7 +26,7 @@ use crate::{
     },
 };
 
-const STATE: &str = "desktop.settings.storage.unused_blobs.state";
+const STATE: &str = "storage-unused-blobs-state";
 const SECTION: &str = "desktop.settings.storage.unused_blobs";
 const RETRY: &str = "desktop.settings.storage.unused_blobs.retry";
 const ERROR: &str = "desktop.settings.storage.unused_blobs.error";
@@ -30,6 +36,24 @@ const DELETE: &str = "desktop.settings.storage.unused_blobs.delete";
 const CONFIRM: &str = "desktop.settings.storage.unused_blobs.confirm";
 const CONFIRM_DELETE: &str = "desktop.settings.storage.unused_blobs.confirm_delete";
 const CANCEL_DELETE: &str = "desktop.settings.storage.unused_blobs.cancel_delete";
+
+struct BlobPrompt {
+    buttons: ConfirmFocus,
+    scroll: OverlayScroll,
+    opener: Option<ui::FocusHandle>,
+    initial: bool,
+}
+
+impl BlobPrompt {
+    fn keyed(window: &mut Window, app: &mut App) -> Entity<Self> {
+        window.use_keyed_state("storage-delete-prompt", app, |_, cx| Self {
+            buttons: ConfirmFocus::new(cx),
+            scroll: OverlayScroll::default(),
+            opener: None,
+            initial: false,
+        })
+    }
+}
 const PREVIOUS: &str = "desktop.settings.storage.unused_blobs.previous";
 const NEXT: &str = "desktop.settings.storage.unused_blobs.next";
 
@@ -155,10 +179,22 @@ impl SettingsModal {
                 );
             }
             let delete_state = state.clone();
+            let prompt = BlobPrompt::keyed(window, app);
+            let shell = self.shell.clone();
+            let expected = owner.clone();
             let allowed = delete_blocker.is_none() && !busy;
             header.child(
-                action(DELETE, palette, stops, window, app, move |_, app| {
-                    if allowed {
+                action(DELETE, palette, stops, window, app, move |window, app| {
+                    if allowed
+                        && shell.read(app).blob_delete_blocker(t, &expected).is_none()
+                        && !shell.read(app).is_workspace_readonly()
+                    {
+                        let opener = window.focused(app);
+                        prompt.update(app, |prompt, _| {
+                            prompt.opener = opener;
+                            prompt.scroll = OverlayScroll::default();
+                            prompt.initial = true;
+                        });
                         delete_state.update(app, |blobs, cx| {
                             blobs.confirming = true;
                             cx.notify();
@@ -231,10 +267,6 @@ impl SettingsModal {
         {
             rows.push(self.blob_note(reason, false));
         }
-        let confirming = state.read(app).confirming;
-        if confirming && !deleting {
-            rows.push(self.blob_confirm(t, &state, selected, stops, window, app));
-        }
         if let Some(notice) = state.read(app).notice.clone() {
             let (text, failed) = match notice {
                 Ok(text) => (text, false),
@@ -280,7 +312,11 @@ impl SettingsModal {
             .iter()
             .map(|blob| (blob.clone(), blobs.selected.contains(&blob.key)))
             .collect();
-        let mut list = div().flex().flex_col().gap(px(4.0));
+        const COLUMNS: usize = 3;
+        let count = entries.len();
+        let mut list = div().flex().flex_col().gap(px(8.0));
+        let mut row = div().flex().gap(px(8.0));
+
         for (index, (blob, checked)) in entries.into_iter().enumerate() {
             let id = ElementId::from(("storage-unused-blob-row", index));
             let stop = focus_stop_named(id.clone(), stops, window, app);
@@ -292,7 +328,14 @@ impl SettingsModal {
             } else {
                 format!("{kind} · {}", format_bytes(blob.size as usize))
             };
-            list = list.child(
+            let preview = if blob.mime.starts_with("image/") {
+                icons::IMAGE
+            } else if blob.mime.starts_with("text/") {
+                icons::FILE
+            } else {
+                icons::ATTACHMENT
+            };
+            row = row.child(
                 row_button(
                     id,
                     ui::snap_id!("{SECTION}.row.{index}"),
@@ -313,10 +356,12 @@ impl SettingsModal {
                     },
                 )
                 .snapshot_text(ui::snap_id!("{}\n{info}", blob.key))
-                .w_full()
-                .min_h(px(40.0))
-                .px(px(10.0))
-                .gap(px(10.0))
+                .flex_1()
+                .min_w_0()
+                .flex_col()
+                .items_start()
+                .p(px(8.0))
+                .gap(px(4.0))
                 .bg(if checked {
                     palette.accent_soft
                 } else {
@@ -324,30 +369,49 @@ impl SettingsModal {
                 })
                 .border_color(palette.border)
                 .child(
-                    ui::svg()
-                        .data(
-                            if checked {
-                                icons::CHECKBOX_CHECKED_SOLID
-                            } else {
-                                icons::CHECKBOX_UNCHECKED
-                            }
-                            .svg
-                            .as_bytes(),
+                    div()
+                        .w_full()
+                        .h(px(56.0))
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(6.0))
+                        .bg(palette.bg_canvas)
+                        .child(
+                            ui::svg()
+                                .data(preview.svg.as_bytes())
+                                .size(px(24.0))
+                                .text_color(palette.text_secondary),
                         )
-                        .size(px(20.0))
-                        .flex_shrink(0.0)
-                        .text_color(if checked {
-                            palette.accent
-                        } else {
-                            palette.text_secondary
-                        }),
+                        .child(
+                            ui::svg()
+                                .data(
+                                    if checked {
+                                        icons::CHECKBOX_CHECKED_SOLID
+                                    } else {
+                                        icons::CHECKBOX_UNCHECKED
+                                    }
+                                    .svg
+                                    .as_bytes(),
+                                )
+                                .absolute()
+                                .top(px(5.0))
+                                .right(px(5.0))
+                                .size(px(16.0))
+                                .text_color(if checked {
+                                    palette.accent
+                                } else {
+                                    palette.text_secondary
+                                }),
+                        ),
                 )
                 .child(
                     div()
-                        .flex_1()
+                        .w_full()
+                        .truncate()
                         .min_w_0()
                         .text_size(px(13.0))
-                        .truncate()
                         .child(blob.key.clone()),
                 )
                 .child(
@@ -358,6 +422,20 @@ impl SettingsModal {
                         .child(info),
                 ),
             );
+            if (index + 1).is_multiple_of(COLUMNS) {
+                list = list.child(row);
+                row = div().flex().gap(px(8.0));
+            }
+        }
+        if !count.is_multiple_of(COLUMNS) {
+            list = list.child(row.children((count % COLUMNS..COLUMNS).map(|_| {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .p(px(8.0))
+                    .border_1()
+                    .border_color(ui::transparent_black())
+            })));
         }
         if pages > 1 {
             let previous = state.clone();
@@ -404,72 +482,115 @@ impl SettingsModal {
         list
     }
 
-    fn blob_confirm(
+    pub(in crate::settings_modal) fn blob_confirm_overlay(
         &self,
-        t: &'static StorageStrings,
-        state: &Entity<UnusedBlobs>,
-        selected: usize,
-        stops: &mut FocusStops,
         window: &mut Window,
         app: &mut App,
-    ) -> Div {
-        let palette = self.palette;
+    ) -> Option<(ui::AnyElement, ConfirmAction)> {
+        let state = window.use_keyed_state(STATE, app, |_, _| UnusedBlobs::default());
+        let blobs = state.read(app);
+        if !blobs.confirming || blobs.deleting {
+            return None;
+        }
+        let owner = blobs.owner.clone()?;
+        let selected = blobs.selected.len();
+        let view = self.shell.read(app);
+        if selected == 0 || view.blob_owner().as_ref() != Some(&owner) {
+            state.update(app, |blobs, _| blobs.confirming = false);
+            return None;
+        }
+        let language = view.state().display_language.clone();
+        let theme = view.state().theme;
+        let t = strings_for(&language).storage;
+        let writable =
+            !view.is_workspace_readonly() && view.blob_delete_blocker(t, &owner).is_none();
+        let prompt = BlobPrompt::keyed(window, app);
+        if let Some(focus) = prompt.update(app, |prompt, _| {
+            std::mem::take(&mut prompt.initial).then(|| prompt.buttons.initial(writable).clone())
+        }) {
+            window.focus(&focus, app);
+        }
+
         let cancel_state = state.clone();
-        let delete_state = state.clone();
+        let cancel_prompt = prompt.clone();
+        let dismiss: ConfirmAction = Rc::new(move |window, app| {
+            cancel_state.update(app, |blobs, cx| {
+                blobs.confirming = false;
+                cx.notify();
+            });
+            if let Some(opener) = cancel_prompt.update(app, |prompt, _| prompt.opener.take()) {
+                window.focus(&opener, app);
+            }
+        });
         let shell = self.shell.clone();
-        div()
-            .snapshot(ui::snap_id!("{CONFIRM}"), Some(MODAL_ID))
-            .w_full()
-            .p(px(14.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(palette.border_strong)
-            .bg(palette.bg_surface)
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(t.delete_title.replace("{n}", &selected.to_string())),
-            )
-            .child(self.blob_note(t.delete_warning, false))
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .child(div().flex_1())
-                    .gap(px(8.0))
-                    .child(
-                        action(CANCEL_DELETE, palette, stops, window, app, move |_, app| {
-                            cancel_state.update(app, |blobs, cx| {
-                                blobs.confirming = false;
-                                cx.notify();
-                            });
-                        })
-                        .h(px(28.0))
-                        .px(px(12.0))
-                        .border_color(palette.border)
-                        .child(t.cancel),
-                    )
-                    .child(
-                        action(
-                            CONFIRM_DELETE,
-                            palette,
-                            stops,
-                            window,
-                            app,
-                            move |window, app| {
-                                delete_selected(t, &delete_state, &shell, window, app);
-                            },
-                        )
-                        .h(px(28.0))
-                        .px(px(12.0))
-                        .bg(palette.danger)
-                        .text_color(ui::white())
-                        .child(t.delete),
-                    ),
-            )
+        let accept_dismiss = dismiss.clone();
+        let accept: ConfirmAction = Rc::new(move |window, app| {
+            let view = shell.read(app);
+            let blobs = state.read(app);
+            let permitted = blobs.confirming
+                && blobs.owner.as_ref() == Some(&owner)
+                && !view.is_workspace_readonly()
+                && view.blob_delete_blocker(t, &owner).is_none();
+            accept_dismiss(window, app);
+            if permitted {
+                delete_selected(t, &state, &shell, window, app);
+            }
+        });
+        let buttons = prompt.read(app).buttons.clone();
+        buttons.settle(writable, window, app);
+        let data = prompt.read(app);
+        let viewport = window.viewport_size();
+        let card = ConfirmModal {
+            ids: ConfirmIds {
+                dialog: "storage-delete-dialog",
+                close: "storage-delete-close",
+                cancel: "storage-delete-cancel",
+                confirm: "storage-delete-confirm",
+                close_icon: ui::snap_id!("{CONFIRM}.close.icon"),
+                title: ui::snap_id!("{CONFIRM}.title"),
+                body: ui::snap_id!("{CONFIRM}.body"),
+                description: ui::snap_id!("{CONFIRM}.description"),
+            },
+            title: t.delete_title.replace("{n}", &selected.to_string()).into(),
+            description: t.delete_warning.into(),
+            confirm_label: t.delete,
+            language: &language,
+            writable,
+            focus: &data.buttons,
+            scroll: &data.scroll,
+            entity: self.shell.entity_id(),
+            viewport: (viewport.width.into(), viewport.height.into()),
+            theme,
+            palette: self.palette,
+            dismiss: dismiss.clone(),
+            confirm: accept.clone(),
+        }
+        .render_with_snapshots(
+            ConfirmSnapshots {
+                dialog: ui::snap_id!("{CONFIRM}"),
+                close: ui::snap_id!("{CONFIRM}.close"),
+                cancel: ui::snap_id!("{CANCEL_DELETE}"),
+                confirm: ui::snap_id!("{CONFIRM_DELETE}"),
+            },
+            Some(window),
+        );
+        let keyboard_dismiss = dismiss.clone();
+        let layer = div()
+            .id("storage-delete-layer")
+            .capture_key_down(move |event, window, app| {
+                match confirm_key(&buttons, writable, event, window, app) {
+                    Some(ConfirmKey::Dismiss) => keyboard_dismiss(window, app),
+                    Some(ConfirmKey::Confirm) => accept(window, app),
+                    None => {}
+                }
+            });
+        let overlay = float_confirm(
+            layer,
+            "storage-delete-backdrop",
+            card,
+            (self.palette, viewport),
+            &dismiss,
+        );
+        Some((overlay, dismiss))
     }
 }

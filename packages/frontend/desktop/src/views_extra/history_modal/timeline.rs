@@ -57,7 +57,7 @@ impl RenderOnce for Days {
                             if collapsed {
                                 icons::TOGGLE_RIGHT
                             } else {
-                                icons::ARROW_DOWN_SMALL
+                                icons::TOGGLE_DOWN
                             }
                             .svg
                             .as_bytes(),

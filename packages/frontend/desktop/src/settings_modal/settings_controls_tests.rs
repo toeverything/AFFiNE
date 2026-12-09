@@ -654,6 +654,25 @@ mod cases {
     }
 
     #[test]
+    fn account_profile_precedes_sign_out_and_delete() {
+        for (theme, name) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+            let session = Session::new(1280, 800, theme);
+            attach_mock_cloud(&session, &Rc::new(RefCell::new(MockState::default())));
+            session.click(Page::Account.id());
+            session.run_until_parked();
+            if let Some(dir) = std::env::var_os("AFFINE_SHELL_EVIDENCE") {
+                session.capture(&std::path::Path::new(&dir).join(format!("account-{name}.png")));
+            }
+            session.shell(|_, window, _| {
+                let elements = &window.frame_snapshot().elements;
+                let row = &elements["desktop.settings.account.action"];
+                assert_eq!(row.text.as_deref(), Some("Sign out"));
+                assert!(row.interactive);
+            });
+        }
+    }
+
+    #[test]
     fn account_quota_and_devices_load_retry_revoke_and_sign_out_cleanup() {
         let shared = Rc::new(RefCell::new(MockState {
             fail_quota: true,
@@ -1002,6 +1021,7 @@ mod cases {
         });
 
         // The read holds the runtime, so the sign-out waits for it and the button shows busy.
+        scroll_settings_down(&session);
         session.click("desktop.settings.account.action");
         session.run_until_parked();
         session.shell(|view, _, _| {
@@ -1041,6 +1061,7 @@ mod cases {
         attach_mock_cloud(&session, &shared);
         session.click(Page::Account.id());
         session.run_until_parked();
+        scroll_settings_down(&session);
         session.click("desktop.settings.account.action");
         session.run_until_parked();
         session.shell(|view, _, cx| {

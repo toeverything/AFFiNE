@@ -268,12 +268,15 @@ impl RenderOnce for Properties {
         };
         let (meta, writable) = (&entry.meta, !target.is_readonly(state_ref));
         let created = created_at(&state_ref.state.store, &self.doc);
+        let t = page_header(&state_ref.state.display_language);
         let builtins = row_order::builtins(
             &custom_rows,
             !meta.tags.is_empty(),
             created.is_some(),
             meta.page_width.is_some(),
             meta.journal_date.is_some(),
+            state_ref.state.store.doc_is_template(&self.doc),
+            t,
         );
         let tag_stop = writable.then(|| {
             picker
@@ -355,7 +358,7 @@ impl RenderOnce for Properties {
             .flex_col()
             .gap(px(10.0))
             .w_full()
-            .child(section_title("Workspace properties", palette));
+            .child(section_title(t.workspace_properties, palette));
         let mut tags = Some(tags);
         if input.is_none() {
             scroll_read.tag_list_top.set(None);
@@ -395,19 +398,6 @@ impl RenderOnce for Properties {
                         palette,
                     ))
                 }
-                "docPrimaryMode" => div().child(
-                    ["Page", "Edgeless"][usize::from(
-                        meta.default_mode == affine_store::directory::DocMode::Edgeless,
-                    )],
-                ),
-                "journal" => {
-                    let empty = page_header(&state_ref.state.display_language).empty;
-                    div().child(
-                        meta.journal_date
-                            .clone()
-                            .unwrap_or_else(|| empty.to_owned()),
-                    )
-                }
                 _ => continue,
             };
             properties = properties.child(
@@ -420,11 +410,9 @@ impl RenderOnce for Properties {
                         properties.child(self.tag_picker(input, &meta.tags, offset, &scroll, app));
                 }
                 if state.error {
-                    properties = properties.child(
-                        div()
-                            .text_color(palette.danger)
-                            .child("Could not update tags."),
-                    );
+                    properties = properties.child(div().text_color(palette.danger).child(
+                        crate::i18n::shell_surfaces(&state_ref.state.display_language).tag_error,
+                    ));
                 }
             }
         }

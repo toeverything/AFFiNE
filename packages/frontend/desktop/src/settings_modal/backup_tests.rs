@@ -228,12 +228,22 @@ fn frame(app: &Session) -> FrameSnapshot {
     app.shell(|_, window, _| window.frame_snapshot().clone())
 }
 
+fn choose_row_action(app: &Session, action: &str) {
+    app.click("desktop.settings.backup.item.0.more");
+    app.run_until_parked();
+    app.click(&format!("desktop.settings.backup.item.0.{action}"));
+}
+
 fn text_of(snap: &FrameSnapshot, id: &str) -> String {
     snap.elements[id].text.clone().unwrap_or_default()
 }
 
 fn session_with_port(port: &MockArchivePort, web_chrome: bool) -> Session {
-    let app = Session::new(1280, 800, ThemeMode::Light);
+    session_with_theme(port, web_chrome, ThemeMode::Light)
+}
+
+fn session_with_theme(port: &MockArchivePort, web_chrome: bool, theme: ThemeMode) -> Session {
+    let app = Session::new(1280, 800, theme);
     let port_rc: Rc<dyn WorkspaceArchivePort> = Rc::new(port.clone());
     app.shell(|shell, _, cx| {
         shell.state.web_chrome = web_chrome;
@@ -278,12 +288,11 @@ fn list_order_restore_sync_and_error_recovery() {
     let snap = frame(&app);
     let row0 = text_of(&snap, "desktop.settings.backup.item.0");
     assert!(row0.contains("New Project"), "{row0}");
-    assert!(row0.contains("12 docs"), "{row0}");
     assert!(row0.contains("3.0 MB"), "{row0}");
 
     // Restore failure keeps list intact and renders inline error.
     port.0.borrow_mut().restore_error = Some("disk full".into());
-    app.click("desktop.settings.backup.item.0.restore");
+    choose_row_action(&app, "restore");
     app.run_until_parked();
     let snap = frame(&app);
     assert!(text_of(&snap, "desktop.settings.backup.error").contains("disk full"));
@@ -291,7 +300,7 @@ fn list_order_restore_sync_and_error_recovery() {
 
     // Real restore adds workspace to shell store and removes archive item.
     port.0.borrow_mut().restore_error = None;
-    app.click("desktop.settings.backup.item.0.restore");
+    choose_row_action(&app, "restore");
     app.run_until_parked();
     app.shell(|shell, _, _| {
         assert!(
@@ -316,7 +325,7 @@ fn permanent_delete_modal_escape_lock_and_delete_errors() {
     app.run_until_parked();
 
     // Open modal and cancel via Escape without deleting.
-    app.click("desktop.settings.backup.item.0.delete");
+    choose_row_action(&app, "delete");
     app.run_until_parked();
     assert!(
         frame(&app)
@@ -334,7 +343,7 @@ fn permanent_delete_modal_escape_lock_and_delete_errors() {
 
     // Open modal, start in-flight delete, verify Escape/Cancel cannot close while locked.
     port.0.borrow_mut().hold_delete = true;
-    app.click("desktop.settings.backup.item.0.delete");
+    choose_row_action(&app, "delete");
     app.run_until_parked();
     app.click("desktop.settings.backup.delete_confirm.confirm");
     app.run_until_parked();
@@ -558,7 +567,7 @@ fn two_open_windows_on_backup_auto_sync_list_when_window_a_acts() {
     assert!(text_of(&frame(&win_b), "desktop.settings.backup.item.0").contains("New Window Item"));
 
     // Window A restores the first archive.
-    win_a.click("desktop.settings.backup.item.0.restore");
+    choose_row_action(&win_a, "restore");
     win_a.run_until_parked();
 
     // Window B receives notification and auto-reloads because archive_revision incremented.
@@ -657,11 +666,10 @@ fn restore_survives_external_archive_revision_bump_without_deadlocking() {
     app.run_until_parked();
 
     port.0.borrow_mut().hold_restore = true;
-    app.click("desktop.settings.backup.item.0.restore");
+    choose_row_action(&app, "restore");
     app.run_until_parked();
     let snap = frame(&app);
-    assert!(!snap.elements["desktop.settings.backup.item.0.restore"].interactive);
-    assert!(!snap.elements["desktop.settings.backup.item.0.delete"].interactive);
+    assert!(!snap.elements["desktop.settings.backup.item.0"].interactive);
 
     // External revision bump and redraw while restore is in flight must not corrupt mutation token.
     {
@@ -680,11 +688,10 @@ fn restore_survives_external_archive_revision_bump_without_deadlocking() {
     assert!(text_of(&snap, "desktop.settings.backup.notice").contains("Alpha Archive"));
     assert!(text_of(&snap, "desktop.settings.backup.item.0").contains("Gamma Archive"));
     assert!(text_of(&snap, "desktop.settings.backup.item.1").contains("Beta Archive"));
-    assert!(snap.elements["desktop.settings.backup.item.0.restore"].interactive);
-    assert!(snap.elements["desktop.settings.backup.item.0.delete"].interactive);
+    assert!(snap.elements["desktop.settings.backup.item.0"].interactive);
 
     // Buttons remain interactive after mutation completes.
-    app.click("desktop.settings.backup.item.0.restore");
+    choose_row_action(&app, "restore");
     app.run_until_parked();
     assert_eq!(port.0.borrow().restored, vec!["arch-alpha", "arch-gamma"]);
 }
@@ -701,7 +708,7 @@ fn restore_across_settings_page_switch_resolves_cleanly_with_single_reload() {
     let calls_before = port.0.borrow().list_calls;
 
     port.0.borrow_mut().hold_restore = true;
-    app.click("desktop.settings.backup.item.0.restore");
+    choose_row_action(&app, "restore");
     app.run_until_parked();
 
     // Switch away and back to Backup while restore is pending; visit_token increments.
@@ -718,7 +725,7 @@ fn restore_across_settings_page_switch_resolves_cleanly_with_single_reload() {
     let snap = frame(&app);
     assert!(text_of(&snap, "desktop.settings.backup.notice").contains("Alpha Archive"));
     assert!(text_of(&snap, "desktop.settings.backup.item.0").contains("Beta Archive"));
-    assert!(snap.elements["desktop.settings.backup.item.0.restore"].interactive);
+    assert!(snap.elements["desktop.settings.backup.item.0"].interactive);
 }
 
 #[test]
@@ -731,7 +738,7 @@ fn open_delete_prompt_defers_archive_revision_reload_until_confirm_completes() {
     app.click(Page::Backup.id());
     app.run_until_parked();
 
-    app.click("desktop.settings.backup.item.0.delete");
+    choose_row_action(&app, "delete");
     app.run_until_parked();
     assert!(
         frame(&app)
@@ -767,33 +774,71 @@ fn open_delete_prompt_defers_archive_revision_reload_until_confirm_completes() {
     );
     assert!(text_of(&snap, "desktop.settings.backup.item.0").contains("Gamma Archive"));
     assert!(text_of(&snap, "desktop.settings.backup.item.1").contains("Beta Archive"));
-    assert!(snap.elements["desktop.settings.backup.item.0.restore"].interactive);
+    assert!(snap.elements["desktop.settings.backup.item.0"].interactive);
 }
 
-#[test]
-fn backup_ui_sanitizes_host_paths_in_rendered_errors() {
-    let port = MockArchivePort::with_items(vec![archived("alpha", "Alpha Archive", 0, 2, 2048)]);
-    let leaked = ["/Users/", "/home/", "deleted-workspaces/", "os error"];
-    port.0.borrow_mut().list_error =
-        Some("stat /Users/a/deleted-workspaces/i: Permission denied (os error 13)".into());
-    let app = session_with_port(&port, false);
-    app.click(Page::Backup.id());
-    app.run_until_parked();
-    let list_msg = text_of(&frame(&app), "desktop.settings.backup.list_error");
-    assert!(list_msg.contains("Permission denied"), "{list_msg}");
-    assert!(leaked.iter().all(|s| !list_msg.contains(s)), "{list_msg}");
+#[cfg(test)]
+mod menu {
+    use super::*;
 
-    port.0.borrow_mut().list_error = None;
-    port.0.borrow_mut().restore_error =
-        Some("read /home/b/deleted-workspaces/a: No such file (os error 2)".into());
-    app.click("desktop.settings.backup.retry");
-    app.run_until_parked();
-    app.click("desktop.settings.backup.item.0.restore");
-    app.run_until_parked();
-    let action_msg = text_of(&frame(&app), "desktop.settings.backup.error");
-    assert!(action_msg.contains("No such file"), "{action_msg}");
-    assert!(
-        leaked.iter().all(|s| !action_msg.contains(s)),
-        "{action_msg}"
-    );
+    #[test]
+    fn backup_ui_sanitizes_host_paths_in_rendered_errors() {
+        let port =
+            MockArchivePort::with_items(vec![archived("alpha", "Alpha Archive", 0, 2, 2048)]);
+        let leaked = ["/Users/", "/home/", "deleted-workspaces/", "os error"];
+        port.0.borrow_mut().list_error =
+            Some("stat /Users/a/deleted-workspaces/i: Permission denied (os error 13)".into());
+        let app = session_with_port(&port, false);
+        app.click(Page::Backup.id());
+        app.run_until_parked();
+        let list_msg = text_of(&frame(&app), "desktop.settings.backup.list_error");
+        assert!(list_msg.contains("Permission denied"), "{list_msg}");
+        assert!(leaked.iter().all(|s| !list_msg.contains(s)), "{list_msg}");
+
+        port.0.borrow_mut().list_error = None;
+        port.0.borrow_mut().restore_error =
+            Some("read /home/b/deleted-workspaces/a: No such file (os error 2)".into());
+        app.click("desktop.settings.backup.retry");
+        app.run_until_parked();
+        choose_row_action(&app, "restore");
+        app.run_until_parked();
+        let action_msg = text_of(&frame(&app), "desktop.settings.backup.error");
+        assert!(action_msg.contains("No such file"), "{action_msg}");
+        assert!(
+            leaked.iter().all(|s| !action_msg.contains(s)),
+            "{action_msg}"
+        );
+    }
+
+    #[test]
+    fn backup_menu_dismisses_with_escape_and_keeps_the_archive() {
+        for (theme, name) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+            let port = MockArchivePort::with_items(vec![
+                archived("1", "Travel notes", 0, 4, 4096),
+                archived("2", "Reading list", 1, 2, 2048),
+            ]);
+            let app = session_with_theme(&port, false, theme);
+            app.click(Page::Backup.id());
+            app.run_until_parked();
+            app.click("desktop.settings.backup.item.0");
+            app.run_until_parked();
+            assert!(frame(&app).elements["desktop.settings.backup.item.0.restore"].interactive);
+            if let Some(dir) = std::env::var_os("AFFINE_SHELL_EVIDENCE") {
+                app.capture(&std::path::Path::new(&dir).join(format!("backup-{name}.png")));
+            }
+            assert!(app.press_key("escape"));
+            app.run_until_parked();
+            let snap = frame(&app);
+            assert!(
+                !snap
+                    .elements
+                    .contains_key("desktop.settings.backup.item.0.restore")
+            );
+            assert!(
+                snap.elements
+                    .contains_key("desktop.settings.backup.item.0.more")
+            );
+            assert_eq!(port.0.borrow().items.len(), 2);
+        }
+    }
 }

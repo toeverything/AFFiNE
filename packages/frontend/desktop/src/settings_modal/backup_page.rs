@@ -5,17 +5,17 @@ use std::{cell::Cell, rc::Rc};
 
 use ui::prelude::FluentBuilder as _;
 use ui::{
-    App, Div, ElementId, Entity, EntityId, FocusHandle, FontWeight, Hsla, InteractiveElement,
-    MouseButton, ParentElement, SharedString, Stateful, StatefulInteractiveElement as _, Styled,
-    WeakEntity, Window, div, px, svg,
+    App, Div, ElementId, Entity, EntityId, FocusHandle, Hsla, InteractiveElement, ParentElement,
+    SharedString, Stateful, Styled, WeakEntity, Window, div, px, svg,
 };
 use ui_tokens::icons;
 
 use super::{
     MODAL_ID, SettingsModal,
+    backup_archive_row::ArchiveRows,
     controls::{FocusStops, focus_stop_named, section},
     i18n::{BackupStrings, backup_strings},
-    workspace_profile::workspace_avatar_for_id,
+    navigation::bind_action,
 };
 use crate::{
     DesktopFlexExt as _, DesktopPalette,
@@ -26,7 +26,7 @@ use crate::{
     workbench::DesktopShellView,
 };
 
-const PREFIX: &str = "desktop.settings.backup";
+pub(super) const PREFIX: &str = "desktop.settings.backup";
 const PAGE_SIZE: usize = 6;
 
 #[derive(Default)]
@@ -39,6 +39,7 @@ pub(super) struct BackupPanelState {
     items: Vec<ArchivedWorkspace>,
     list_error: Option<String>,
     action_error: Option<String>,
+    pub(super) menu: Option<(String, FocusHandle)>,
     notice: Option<String>,
     restoring_id: Option<String>,
     deleting_id: Option<String>,
@@ -57,6 +58,17 @@ impl BackupPanelState {
         })
     }
 
+    pub(super) fn close_menu(state: &Entity<Self>, window: &mut Window, app: &mut App) -> bool {
+        state.update(app, |state, cx| {
+            let Some((_, opener)) = state.menu.take() else {
+                return false;
+            };
+            window.focus(&opener, cx);
+            cx.notify();
+            true
+        })
+    }
+
     fn is_busy(&self) -> bool {
         self.loading || self.restoring_id.is_some() || self.deleting_id.is_some()
     }
@@ -68,11 +80,11 @@ impl BackupPanelState {
     }
 }
 
-struct ButtonUi<'a> {
-    palette: DesktopPalette,
-    stops: &'a mut FocusStops,
-    window: &'a mut Window,
-    app: &'a mut App,
+pub(super) struct ButtonUi<'a> {
+    pub(super) palette: DesktopPalette,
+    pub(super) stops: &'a mut FocusStops,
+    pub(super) window: &'a mut Window,
+    pub(super) app: &'a mut App,
 }
 
 pub(super) struct BackupDeletePrompt {
@@ -98,7 +110,7 @@ impl BackupDeletePrompt {
         })
     }
 
-    fn open_with(
+    pub(super) fn open_with(
         prompt: &Entity<Self>,
         target: ArchivedWorkspace,
         opener: FocusHandle,
@@ -146,17 +158,7 @@ pub(super) fn archive_port(
 }
 
 pub(super) fn is_visible(shell: &Entity<DesktopShellView>, app: &App) -> bool {
-    !cfg!(target_arch = "wasm32")
-        && !shell.read(app).state().web_chrome
-        && archive_port(shell, app).is_some()
-}
-
-fn format_archived_at(ms: i64, zone: Option<&LocalZone>) -> String {
-    BackupStrings::format_archived_at_with_offset(ms, zone.map_or(0, |z| z.offset_minutes(ms)))
-}
-
-fn sanitize_archive_error(raw: &str) -> String {
-    BackupStrings::sanitize_error(raw)
+    !shell.read(app).state().web_chrome && archive_port(shell, app).is_some()
 }
 
 pub(super) fn display_name(item: &ArchivedWorkspace, b: &BackupStrings) -> String {
@@ -166,11 +168,15 @@ pub(super) fn display_name(item: &ArchivedWorkspace, b: &BackupStrings) -> Strin
     }
 }
 
-fn row(gap: f32) -> Div {
+fn archive_date(ms: i64, zone: Option<&LocalZone>) -> String {
+    BackupStrings::format_archived_at_with_offset(ms, zone.map_or(0, |z| z.offset_minutes(ms)))
+}
+
+pub(super) fn row(gap: f32) -> Div {
     div().flex().items_center().gap(px(gap))
 }
 
-fn message_row(id: ui::SnapshotId, text: String, size: f32, color: Hsla) -> Div {
+pub(super) fn message_row(id: ui::SnapshotId, text: String, size: f32, color: Hsla) -> Div {
     let line = if size >= 13.0 { 20.0 } else { 18.0 };
     div()
         .snapshot(id, Some(MODAL_ID))
@@ -199,32 +205,14 @@ fn backup_button(
     }
     let stop = focus_stop_named(ElementId::Name(id), ui.stops, ui.window, ui.app);
     let focused = stop.handle.is_focused(ui.window) && ui.window.last_input_was_keyboard();
-    let (down, click_h, key_h) = (
-        stop.handle.clone(),
-        stop.handle.clone(),
-        stop.handle.clone(),
-    );
-    let action = Rc::new(action);
-    let click = Rc::clone(&action);
-    let key_stop = stop.clone();
-    button
-        .track_focus(&stop.handle)
-        .snapshot_focused(stop.handle.is_focused(ui.window))
-        .relative()
-        .when(focused, |el| el.border_color(ui.palette.accent))
-        .on_mouse_down(MouseButton::Left, move |_, w, a| w.focus(&down, a))
-        .on_click(move |_, w, a| click(w, a, click_h.clone()))
-        .on_key_down(move |event, w, a| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                && !event.keystroke.modifiers.modified()
-            {
-                key_stop.reveal(w);
-                action(w, a, key_h.clone());
-                w.prevent_default();
-                a.stop_propagation();
-            }
-        })
-        .child(stop.probe())
+    let handle = stop.handle.clone();
+    let activate = Rc::new(action);
+    bind_action(
+        button.when(focused, |el| el.border_color(ui.palette.accent)),
+        stop,
+        ui.window,
+        move |window, app| activate(window, app, handle.clone()),
+    )
 }
 
 fn reload(
@@ -256,6 +244,7 @@ fn reload(
         }
         panel.archive_revision = Some(port_rev);
         panel.list_request = panel.list_request.wrapping_add(1);
+        panel.menu = None;
         panel.loading = true;
         panel.list_error = None;
         cx.notify();
@@ -279,7 +268,7 @@ fn reload(
                             panel.clamp_page();
                         }
                         Err(err) => {
-                            let reason = sanitize_archive_error(&format!("{err:#}"));
+                            let reason = BackupStrings::sanitize_error(&format!("{err:#}"));
                             panel.list_error = Some(b.list_failed.replace("{reason}", &reason));
                         }
                     }
@@ -374,7 +363,7 @@ fn finish_mutation(
                 } else {
                     m.b.restore_failed
                 };
-                let reason = sanitize_archive_error(&format!("{err:#}"));
+                let reason = BackupStrings::sanitize_error(&format!("{err:#}"));
                 panel.action_error = Some(tpl.replace("{reason}", &reason));
             }
         }
@@ -386,7 +375,7 @@ fn finish_mutation(
     }
 }
 
-fn start_restore(
+pub(super) fn start_restore(
     b: &'static BackupStrings,
     item: &ArchivedWorkspace,
     state: &Entity<BackupPanelState>,
@@ -491,7 +480,10 @@ impl SettingsModal {
         app: &mut App,
     ) -> Vec<Div> {
         let palette = self.palette;
-        let b = backup_strings(&self.shell.read(app).state().display_language);
+        let language = &self.shell.read(app).state().display_language;
+        let b = backup_strings(language);
+        let import = super::i18n::enable_local_workspace(crate::i18n::Locale::parse(language));
+        let theme = self.shell.read(app).state().theme;
         let shell_id = self.shell.entity_id();
         let state = BackupPanelState::keyed(window, app);
         let prompt = BackupDeletePrompt::keyed(window, app);
@@ -544,21 +536,22 @@ impl SettingsModal {
                 palette,
             )];
         }
-        let (restoring_id, deleting_id, page, total, page_items) = {
+        let (restoring_id, page, total, page_items) = {
             let panel = state.read(app);
-            if let Some(error) = &panel.action_error {
+            let message = if let Some(error) = &panel.action_error {
+                Some(("error", error, palette.danger))
+            } else {
+                panel
+                    .notice
+                    .as_ref()
+                    .map(|text| ("notice", text, palette.text_secondary))
+            };
+            if let Some((id, text, color)) = message {
                 rows.push(message_row(
-                    ui::snap_id!("{PREFIX}.error"),
-                    error.clone(),
+                    ui::snap_id!("{PREFIX}.{id}"),
+                    text.clone(),
                     12.0,
-                    palette.danger,
-                ));
-            } else if let Some(notice) = &panel.notice {
-                rows.push(message_row(
-                    ui::snap_id!("{PREFIX}.notice"),
-                    notice.clone(),
-                    12.0,
-                    palette.text_secondary,
+                    color,
                 ));
             }
             if panel.loading && !panel.loaded {
@@ -590,31 +583,24 @@ impl SettingsModal {
                                 .size(px(24.0))
                                 .text_color(palette.text_muted),
                         )
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .text_color(palette.text_secondary)
-                                .child(b.empty),
-                        ),
+                        .text_size(px(13.0))
+                        .text_color(palette.text_secondary)
+                        .child(b.empty),
                 );
                 return vec![section(Some(b.section_title), rows, palette)];
             }
-            let (start, end) = (
-                (panel.page * PAGE_SIZE).min(panel.items.len()),
-                ((panel.page + 1) * PAGE_SIZE).min(panel.items.len()),
-            );
-            let items = panel.items[start..end]
+            let items = panel
+                .items
                 .iter()
+                .skip(panel.page * PAGE_SIZE)
+                .take(PAGE_SIZE)
                 .map(|item| {
-                    (
-                        item.clone(),
-                        format_archived_at(item.archived_at_ms, panel.local_zone.as_ref()),
-                    )
+                    let date = archive_date(item.archived_at_ms, panel.local_zone.as_ref());
+                    (item.clone(), date)
                 })
                 .collect::<Vec<_>>();
             (
                 panel.restoring_id.clone(),
-                panel.deleting_id.clone(),
                 panel.page,
                 panel.items.len(),
                 items,
@@ -626,88 +612,23 @@ impl SettingsModal {
             window,
             app,
         };
-        for (index, (item, formatted_date)) in page_items.into_iter().enumerate() {
-            let title = display_name(&item, b);
-            let avatar_id = item
-                .original_workspace_id
-                .as_deref()
-                .unwrap_or(&item.archive_id);
-            let avatar =
-                workspace_avatar_for_id(avatar_id, &title, None, ui.app).render(32.0, 4.0, palette);
-            let docs = b.doc_count.replace("{n}", &item.doc_count.to_string());
-            let date = b.archived_on.replace("{date}", &formatted_date);
-            let subtitle = format!("{date} · {docs} · {}", item.formatted_size());
-            let r_label = if restoring_id.as_deref() == Some(item.archive_id.as_str()) {
-                b.restoring
-            } else {
-                b.restore
-            };
-            let d_label = if deleting_id.as_deref() == Some(item.archive_id.as_str()) {
-                b.deleting
-            } else {
-                b.delete
-            };
-            let (ri, rs, sh) = (item.clone(), state.downgrade(), self.shell.downgrade());
-            let restore_btn = backup_button(
-                &mut ui,
-                &format!("item.{index}.restore"),
-                r_label,
-                false,
-                busy,
-                move |w, a, _| {
-                    if let (Some(rs), Some(sh)) = (rs.upgrade(), sh.upgrade()) {
-                        start_restore(b, &ri, &rs, &sh, w, a);
-                    }
-                },
-            );
-            let (di, dp) = (item, prompt.downgrade());
-            let delete_btn = backup_button(
-                &mut ui,
-                &format!("item.{index}.delete"),
-                d_label,
-                true,
-                busy,
-                move |w, a, opener| {
-                    if let Some(dp) = dp.upgrade() {
-                        BackupDeletePrompt::open_with(&dp, di.clone(), opener, w, a);
-                    }
-                },
-            );
-            let meta = div()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .min_w_0()
-                .child(
-                    div()
-                        .font_weight(FontWeight::MEDIUM)
-                        .truncate()
-                        .child(title.clone()),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .line_height(px(18.0))
-                        .text_color(palette.text_secondary)
-                        .truncate()
-                        .child(subtitle.clone()),
-                );
-            rows.push(
-                row(12.0)
-                    .snapshot(ui::snap_id!("{PREFIX}.item.{index}"), Some(MODAL_ID))
-                    .snapshot_text(format!("{title}\n{subtitle}"))
-                    .justify_between()
-                    .min_h(px(52.0))
-                    .py(px(6.0))
-                    .child(row(12.0).flex_1().min_w_0().child(avatar).child(meta))
-                    .child(
-                        row(8.0)
-                            .flex_shrink(0.0)
-                            .child(restore_btn)
-                            .child(delete_btn),
-                    ),
-            );
-        }
+        let rows_ui = ArchiveRows {
+            theme,
+            strings: b,
+            import,
+            state: &state,
+            prompt: &prompt,
+            shell: &self.shell,
+            busy,
+        };
+        rows.extend(
+            page_items
+                .into_iter()
+                .enumerate()
+                .map(|(index, (item, date))| {
+                    div().child(rows_ui.render(&mut ui, index, item, date, restoring_id.as_deref()))
+                }),
+        );
         if total > PAGE_SIZE {
             let (start, end) = (page * PAGE_SIZE + 1, ((page + 1) * PAGE_SIZE).min(total));
             let range = b

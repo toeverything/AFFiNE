@@ -11,7 +11,6 @@ use super::{
     billing_page::BillingPages,
     controls::{FocusStops, ScrollRegion, button, focus_stop, scroll_area_snap},
     i18n::{billing_strings, strings_for},
-    workspace_profile::{WorkspaceAvatar, workspace_avatar},
 };
 #[cfg(not(target_arch = "wasm32"))]
 use super::{backup_page, i18n::backup_strings};
@@ -36,16 +35,26 @@ pub(super) fn focused_action(
     window: &Window,
     activate: impl Fn(&mut Window, &mut App) + Clone + 'static,
 ) -> Stateful<Div> {
-    let handle = stop.handle.clone();
-    let click = activate.clone();
-    button(id)
-        .relative()
-        .track_focus(&stop.handle)
-        .snapshot_focused(stop.handle.is_focused(window))
+    let button = button(id)
         .border_1()
         .border_color(ui::transparent_black())
         .focus_visible(move |style| style.border_color(palette.accent))
-        .hover(move |style| style.bg(palette.hover_color))
+        .hover(move |style| style.bg(palette.hover_color));
+    bind_action(button, stop, window, activate)
+}
+
+pub(super) fn bind_action(
+    button: Stateful<Div>,
+    stop: super::controls::FocusStop,
+    window: &Window,
+    activate: impl Fn(&mut Window, &mut App) + Clone + 'static,
+) -> Stateful<Div> {
+    let handle = stop.handle.clone();
+    let click = activate.clone();
+    button
+        .relative()
+        .track_focus(&stop.handle)
+        .snapshot_focused(stop.handle.is_focused(window))
         .on_mouse_down(MouseButton::Left, move |_, window, app| {
             window.focus(&handle, app);
         })
@@ -106,7 +115,6 @@ impl SettingsModal {
             .child(t.settings);
         let notifications = account.shows_notifications();
         let card = account.render(self, page, selection, stops, window, app);
-        let avatar = workspace_avatar(&workspace, &self.shell, app);
         stops.set_scroll(scroll.cloned());
         let compact = scroll.is_none();
         let mut item = |tab: Page| {
@@ -155,12 +163,7 @@ impl SettingsModal {
             .children(card);
         if let Some(scroll) = scroll {
             let general_header = div().px(px(8.0)).child(t.general_group);
-            let workspace_name = if workspace.name.trim().is_empty() {
-                t.workspace_group
-            } else {
-                &workspace.name
-            };
-            let workspace_header = workspace_header(workspace_name, avatar, palette);
+            let workspace_header = workspace_header(t.workspace_group);
             let mut group = |header: Div, tabs: &[Page]| {
                 div()
                     .flex()
@@ -186,12 +189,14 @@ impl SettingsModal {
                 .copied()
                 .chain(billing.account.then_some(Page::Billing))
                 .chain(backup_visible.then_some(Page::Backup))
+                .chain([Page::About])
                 .collect();
             #[cfg(target_arch = "wasm32")]
             let general: Vec<Page> = general
                 .iter()
                 .copied()
                 .chain(billing.account.then_some(Page::Billing))
+                .chain([Page::About])
                 .collect();
             let tabs: &[Page] = if is_cloud {
                 &Page::WORKSPACE_CLOUD
@@ -212,9 +217,7 @@ impl SettingsModal {
                 .gap(px(16.0))
                 .pb(px(12.0))
                 .child(group(general_header, &general))
-                .child(group(workspace_header, &tabs))
-                .child(div().flex_1())
-                .child(item(Page::About));
+                .child(group(workspace_header, &tabs));
             nav.w(px(width))
                 .pt(px(20.0))
                 .on_scroll(scroll.scroll_handler())
@@ -267,7 +270,7 @@ impl SettingsModal {
     }
 }
 
-fn workspace_header(name: &str, avatar: WorkspaceAvatar, palette: DesktopPalette) -> Div {
+fn workspace_header(name: &str) -> Div {
     div()
         .snapshot(
             ui::snap_id!("desktop.settings.navigation.workspace"),
@@ -275,9 +278,5 @@ fn workspace_header(name: &str, avatar: WorkspaceAvatar, palette: DesktopPalette
         )
         .snapshot_text(name.to_owned())
         .px(px(8.0))
-        .flex()
-        .items_center()
-        .gap(px(8.0))
-        .child(avatar.render(20.0, 4.0, palette))
-        .child(div().min_w_0().truncate().child(name.to_owned()))
+        .child(name.to_owned())
 }

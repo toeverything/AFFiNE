@@ -21,7 +21,6 @@ use crate::{
     workbench::page_footer::expand_rich_text_plain,
 };
 
-const EMPTY_OUTLINE_MESSAGE: &str = "Use headings to create a table of contents.";
 const HEADING_ROW_HEIGHT: f32 = 28.0;
 const HEADING_ROW_GAP: f32 = 10.0;
 const HEADING_ROW_STRIDE: f32 = HEADING_ROW_HEIGHT + HEADING_ROW_GAP;
@@ -231,6 +230,7 @@ impl RenderOnce for OutlinePanel {
         };
         let shell = self.shell.read(app);
         let language = &shell.state.display_language;
+        let empty_outline = crate::i18n::shell_surfaces(language).outline_empty;
         let theme = shell.state.theme;
         let copy = page_header(language);
         let menu_copy = crate::i18n::shell_menu(language);
@@ -412,9 +412,9 @@ impl RenderOnce for OutlinePanel {
                         ui::snap_id!("desktop.inspector.outline.empty"),
                         Some("desktop.inspector"),
                     )
-                    .snapshot_text(EMPTY_OUTLINE_MESSAGE)
+                    .snapshot_text(empty_outline)
                     .text_color(palette.text_muted)
-                    .child(EMPTY_OUTLINE_MESSAGE),
+                    .child(empty_outline),
             );
         } else {
             let slice = headings_window(count, offset, viewport_height, headings_top);

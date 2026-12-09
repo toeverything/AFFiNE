@@ -1,7 +1,17 @@
-use affine_store::workspace_db::DocCustomPropertyInfoRow;
-use ui::AnyElement;
+use std::rc::Rc;
 
-use super::custom_rows::Row;
+use affine_store::{directory::DocMode, workspace_db::DocCustomPropertyInfoRow};
+use ui::{AnyElement, Div, InteractiveElement, ParentElement, Styled, div, px};
+use ui_tokens::icons;
+
+use crate::workbench::page_header::property_cells::{
+    PropertyRadioOption, property_checkbox, property_radio_group, set_doc_journal_date,
+};
+
+use super::{
+    custom_rows::{Menu, Panel, Row, activate, date_month, icon},
+    property_input::Commit,
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct Builtin<'a> {
@@ -44,14 +54,17 @@ pub(super) fn builtins<'a>(
     has_created: bool,
     has_width: bool,
     has_journal: bool,
+    is_template: bool,
+    t: &crate::i18n::PageHeaderStrings,
 ) -> Vec<Builtin<'a>> {
     [
-        ("tags", "Tags", "a0000001", has_tags, true),
-        ("docPrimaryMode", "Default mode", "a0000002", true, false),
-        ("journal", "Journal", "a0000003", has_journal, false),
-        ("createdAt", "Created", "a0000004", has_created, true),
-        ("updatedAt", "Updated", "a0000005", true, true),
-        ("pageWidth", "Page width", "a0000008", has_width, false),
+        ("tags", t.tags, "a0000001", has_tags, true),
+        ("docPrimaryMode", t.doc_mode, "a0000002", true, false),
+        ("journal", t.journal, "a0000003", has_journal, false),
+        ("template", t.template, "a00000031", is_template, false),
+        ("createdAt", t.created, "a0000004", has_created, true),
+        ("updatedAt", t.updated, "a0000005", true, true),
+        ("pageWidth", t.page_width, "a0000008", has_width, false),
     ]
     .into_iter()
     .filter_map(|(id, label, index, populated, default_visible)| {
@@ -93,4 +106,141 @@ pub(super) fn merge<'a>(builtins: &[Builtin<'a>], custom: &[Row<'a>]) -> Vec<Ord
         .collect::<Vec<_>>();
     rows.sort_by(|a, b| a.key().cmp(&b.key()));
     rows
+}
+
+impl Panel<'_> {
+    pub(super) fn builtin_value(
+        &mut self,
+        id: &'static str,
+        writable: bool,
+        t: &crate::i18n::PageHeaderStrings,
+    ) -> Option<Div> {
+        let shell = self.properties.shell.read(self.app);
+        let store = &shell.state.store;
+        let meta = &store.get_doc(&self.properties.doc)?.meta;
+        match id {
+            "docPrimaryMode" => {
+                let current = meta.default_mode;
+                let mode = shell.state.theme;
+                let options = [
+                    ("page", t.page, DocMode::Page),
+                    ("edgeless", t.edgeless, DocMode::Edgeless),
+                ]
+                .map(|(value, label, option)| {
+                    let selected = current == option;
+                    let editable = writable && !selected;
+                    let control = if editable {
+                        let (button, stop) = self.control_row(value);
+                        let save = self.builtin_commit("docPrimaryMode");
+                        activate(button.min_h(px(0.0)).p(px(0.0)), stop, move |_, app| {
+                            save(value.to_owned(), app);
+                        })
+                    } else {
+                        div().id(value)
+                    };
+                    PropertyRadioOption {
+                        group: value.into(),
+                        label,
+                        selected,
+                        editable,
+                        control,
+                    }
+                });
+                Some(property_radio_group(mode, options))
+            }
+            "journal" => {
+                let date = meta.journal_date.clone();
+                let today = shell.state.today_date.clone();
+                let checked = date.is_some();
+                let palette = self.properties.palette;
+                let check =
+                    property_checkbox(checked, palette.accent, super::icon_secondary(palette));
+                let mut value = div().flex().items_center().gap(px(4.0));
+                if writable {
+                    let (button, stop) = self.control_row(id);
+                    let save = self.builtin_commit(id);
+                    value = value.child(activate(
+                        button.px(px(1.0)).child(check),
+                        stop,
+                        move |_, app| {
+                            save(
+                                if checked {
+                                    String::new()
+                                } else {
+                                    today.clone()
+                                },
+                                app,
+                            );
+                        },
+                    ));
+                    if let Some(date) = date {
+                        let month = date_month(&date).unwrap_or_default();
+                        value = value.child(self.menu_trigger(
+                            "journal.date",
+                            &date,
+                            icons::TODAY,
+                            Menu::Journal(month),
+                        ));
+                    }
+                } else {
+                    value = value.child(check).children(date);
+                }
+                Some(value)
+            }
+            "template" => {
+                let checked = store.doc_is_template(&self.properties.doc);
+                let glyph = if checked {
+                    icons::CHECKBOX_CHECKED_LINEAR
+                } else {
+                    icons::CHECKBOX_UNCHECKED
+                };
+                Some(if writable {
+                    let (button, stop) = self.control(id, "", Some(glyph));
+                    let save = self.builtin_commit(id);
+                    div().child(activate(button, stop, move |_, app| {
+                        save((!checked).to_string(), app);
+                    }))
+                } else {
+                    div().child(icon(glyph, self.properties.palette.text_secondary))
+                })
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn builtin_commit(&self, key: &'static str) -> Commit {
+        let shell = self.properties.shell.clone();
+        let target = self.target.clone();
+        let doc = self.properties.doc.clone();
+        Rc::new(move |value, app| {
+            shell.update(app, |shell, cx| {
+                if target.is_readonly(shell) {
+                    return false;
+                }
+                let store = &mut shell.state.store;
+                let changed = match key {
+                    "docPrimaryMode" => store.set_doc_default_mode(
+                        &doc,
+                        if value == "edgeless" {
+                            DocMode::Edgeless
+                        } else {
+                            DocMode::Page
+                        },
+                    ),
+                    "template" => store.set_doc_is_template(&doc, value == "true"),
+                    "journal" => set_doc_journal_date(
+                        store,
+                        &doc,
+                        (!value.is_empty()).then_some(value.as_str()),
+                    ),
+                    _ => false,
+                };
+                if changed {
+                    shell.flush_persistence();
+                    cx.notify();
+                }
+                changed
+            })
+        })
+    }
 }

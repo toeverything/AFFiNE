@@ -16,6 +16,10 @@ use super::DocTarget;
 pub(super) enum ShareUrlBase<'a> {
     Web(&'a str),
     Native(&'a str),
+    Cloud {
+        origin: &'a str,
+        workspace_id: &'a str,
+    },
 }
 
 pub(crate) fn build_doc_link_url(
@@ -50,11 +54,15 @@ pub(super) fn build_share_doc_url(
     mode: Option<DocViewMode>,
     selection: Option<&PeekSelection>,
 ) -> String {
-    let (origin, web) = match base {
-        ShareUrlBase::Web(origin) => (origin, true),
-        ShareUrlBase::Native(origin) => (origin, false),
+    let (origin, workspace_id, web) = match base {
+        ShareUrlBase::Web(origin) => (origin, target.workspace.as_str(), true),
+        ShareUrlBase::Native(origin) => (origin, target.workspace.as_str(), false),
+        ShareUrlBase::Cloud {
+            origin,
+            workspace_id,
+        } => (origin, workspace_id, false),
     };
-    build_doc_link_url(origin, &target.workspace, &target.doc, mode, selection, web)
+    build_doc_link_url(origin, workspace_id, &target.doc, mode, selection, web)
 }
 
 /// Returns the active editor selection for `target` in `mode`, matching `0.27.5`
@@ -552,6 +560,32 @@ fn workspace_doc_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cloud_share_url_uses_encoded_server_ids_and_active_mode() {
+        let target = DocTarget {
+            workspace: "local-copy".into(),
+            pane: 1,
+            tab: 2,
+            doc: "Notes #1".into(),
+        };
+        let base = ShareUrlBase::Cloud {
+            origin: "https://app.affine.pro",
+            workspace_id: "Team Notes",
+        };
+        for (mode, path) in [
+            (None, "/workspace/Team%20Notes/Notes%20%231"),
+            (
+                Some(DocViewMode::Edgeless),
+                "/workspace/Team%20Notes/Notes%20%231?mode=edgeless",
+            ),
+        ] {
+            assert_eq!(
+                build_share_doc_url(base, &target, mode, None),
+                format!("https://app.affine.pro{path}")
+            );
+        }
+    }
 
     #[test]
     fn cell_links_open_safe_schemes_and_documents_of_the_workspace_origin_only() {

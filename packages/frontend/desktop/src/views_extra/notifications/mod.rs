@@ -297,13 +297,16 @@ pub(crate) fn popup(
                 .text_color(palette.text_primary)
                 .child(t.notifications),
         )
-        .when(has_entries, |header| {
-            header.child(ui::ViewElement::new(InboxMenu {
-                shell: cx.entity(),
-                label: copy.delete_all,
-                palette,
-            }))
-        });
+        .when(
+            has_entries && inbox.visible && presence.accepts_input,
+            |header| {
+                header.child(ui::ViewElement::new(InboxMenu {
+                    shell: cx.entity(),
+                    label: copy.delete_all,
+                    palette,
+                }))
+            },
+        );
 
     div()
         .absolute()
@@ -363,9 +366,14 @@ struct InboxMenu {
 
 impl RenderOnce for InboxMenu {
     fn render(self, window: &mut Window, app: &mut App) -> impl IntoElement {
-        let state = window.use_keyed_state("notifications-actions", app, |_, _| false);
-        let open = *state.read(app);
+        let state = window.use_keyed_state("notifications-actions", app, |_, cx| {
+            (false, cx.focus_handle(), Rc::new(Cell::new(None)))
+        });
+        let (open, focus, bounds) = state.read(app).clone();
         let close = state.clone();
+        let outside = state.clone();
+        let keyboard = state.clone();
+        let trigger_focus = focus.clone();
         let palette = self.palette;
         let busy = self.shell.read(app).cloud.notifications.busy;
         let trigger = div()
@@ -374,6 +382,9 @@ impl RenderOnce for InboxMenu {
                 ui::snap_id!("desktop.notifications.actions"),
                 Some(SNAPSHOT_ROOT),
             )
+            .track_focus(&focus)
+            .tab_index(0)
+            .relative()
             .size(px(26.0))
             .flex()
             .items_center()
@@ -387,8 +398,17 @@ impl RenderOnce for InboxMenu {
                     .size(px(18.0))
                     .text_color(palette.text_secondary),
             )
+            .child(
+                canvas(move |area, _, _| bounds.set(Some(area)), |_, (), _, _| {})
+                    .absolute()
+                    .inset_0(),
+            )
             .on_click(move |_, window, app| {
-                state.update(app, |open, _| *open = !*open);
+                window.focus(&trigger_focus, app);
+                state.update(app, |state, cx| {
+                    state.0 = !state.0;
+                    cx.notify();
+                });
                 window.refresh();
             });
         let menu = open.then(|| {
@@ -407,6 +427,19 @@ impl RenderOnce for InboxMenu {
                     "--affine-menu-shadow",
                 ))
                 .occlude()
+                .on_mouse_down_out(move |event, _, app| {
+                    if !outside
+                        .read(app)
+                        .2
+                        .get()
+                        .is_some_and(|bounds| bounds.contains(&event.position))
+                    {
+                        outside.update(app, |state, cx| {
+                            state.0 = false;
+                            cx.notify();
+                        });
+                    }
+                })
                 .child(
                     button("notifications-read-all", "", palette, !busy)
                         .snapshot(
@@ -426,7 +459,10 @@ impl RenderOnce for InboxMenu {
                             if busy {
                                 return;
                             }
-                            close.update(app, |open, _| *open = false);
+                            close.update(app, |state, cx| {
+                                state.0 = false;
+                                cx.notify();
+                            });
                             self.shell.update(app, |shell, cx| {
                                 if shell.cloud.notifications.visible {
                                     shell.run_inbox_action(InboxAction::ReadAll, cx);
@@ -436,7 +472,21 @@ impl RenderOnce for InboxMenu {
                         }),
                 )
         });
-        div().relative().child(trigger).children(menu)
+        div()
+            .relative()
+            .child(trigger)
+            .children(menu)
+            .capture_key_down(move |event, window, app| {
+                if event.keystroke.key == "escape" && keyboard.read(app).0 {
+                    keyboard.update(app, |state, cx| {
+                        state.0 = false;
+                        cx.notify();
+                    });
+                    window.focus(&focus, app);
+                    window.prevent_default();
+                    app.stop_propagation();
+                }
+            })
     }
 }
 

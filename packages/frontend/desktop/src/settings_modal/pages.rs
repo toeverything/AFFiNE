@@ -317,8 +317,8 @@ impl SettingsModal {
             return t.storage_desc;
         }
         #[cfg(target_arch = "wasm32")]
-        let _ = (t.storage_desc, app);
-        "View storage for the current workspace."
+        let _ = t.storage_desc;
+        crate::i18n::shell_surfaces(&self.shell.read(app).state.display_language).storage_desc
     }
 
     fn appearance(

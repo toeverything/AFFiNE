@@ -25,7 +25,11 @@ impl Shell {
     }
 
     fn open(state: DesktopAppState) -> Self {
-        let platform = HeadlessPlatform::new(1280, 1200, 1.0);
+        Self::open_at_height(state, 1200)
+    }
+
+    fn open_at_height(state: DesktopAppState, height: u32) -> Self {
+        let platform = HeadlessPlatform::new(1280, height, 1.0);
         let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
         let handle = app.update(|cx| {
             register_desktop_fonts(cx).expect("desktop fonts");
@@ -33,7 +37,7 @@ impl Shell {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                         point(px(0.0), px(0.0)),
-                        size(px(1280.0), px(1200.0)),
+                        size(px(1280.0), px(height as f32)),
                     ))),
                     ..WindowOptions::default()
                 },
@@ -568,4 +572,182 @@ fn text_field_live_theme_switch_updates_colors_and_keeps_text_and_focus() {
         assert_eq!(shell.text(tag_search).as_deref(), Some(expected));
         assert_theme_pixels(tag_search, theme);
     }
+}
+
+#[test]
+fn custom_property_filters_offer_real_operators_and_keep_tag_choices() {
+    for (theme, name) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+        let mut state = DesktopAppState::seed_showcase(theme, "2026-12-02");
+        for (name, kind) in [
+            ("Estimate", "number"),
+            ("Status", "text"),
+            ("Reviewed", "checkbox"),
+            ("Due date", "date"),
+        ] {
+            assert!(
+                state
+                    .store
+                    .create_workspace_custom_property(name, kind)
+                    .is_some()
+            );
+        }
+        let shell = Shell::open_at_height(state, 800);
+        shell.click("desktop.sidebar.all_docs");
+        shell.click("desktop.explorer.pinned.add");
+        shell.click("desktop.explorer.pinned.filter");
+        let menu = |index| format!("desktop.explorer.filters.menu.item.{index}");
+        let option = |label| {
+            (7..11)
+                .map(menu)
+                .find(|id| shell.text(id).as_deref() == Some(label))
+                .expect("custom property option")
+        };
+        for name in ["Estimate", "Status", "Reviewed", "Due date"] {
+            assert!(!option(name).is_empty());
+        }
+        if let Some(dir) = std::env::var_os("AFFINE_SHELL_EVIDENCE") {
+            shell
+                .update(|_, window, _| window.render_to_image())
+                .expect("filter image")
+                .save(std::path::Path::new(&dir).join(format!("filters-{name}.png")))
+                .expect("save image");
+        }
+        shell.click(&option("Estimate"));
+        assert!(shell.contains("desktop.explorer.filters.filter.0"));
+        shell.click("desktop.explorer.filters.filter.method.0");
+        assert!(
+            (0..8)
+                .map(menu)
+                .any(|id| shell.text(&id).as_deref() == Some("≥"))
+        );
+        shell.key("escape");
+        shell.click("desktop.explorer.filters.add_filter");
+        shell.click(&menu(1));
+        shell.click("desktop.explorer.filters.filter.method.1");
+        shell.click(&menu(0));
+        shell.click("desktop.explorer.filters.filter.value.1");
+        assert!(shell.contains(&menu(0)));
+        if let Some(dir) = std::env::var_os("AFFINE_SHELL_EVIDENCE") {
+            shell
+                .update(|_, window, _| window.render_to_image())
+                .expect("tag menu image")
+                .save(std::path::Path::new(&dir).join(format!("filter-tags-{name}.png")))
+                .expect("save image");
+        }
+    }
+}
+
+#[test]
+fn a_stale_property_row_does_not_add_another_property() {
+    let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+    let a = state
+        .store
+        .create_workspace_custom_property("A", "text")
+        .expect("A");
+    let b = state
+        .store
+        .create_workspace_custom_property("B", "text")
+        .expect("B");
+    let shell = Shell::open_at_height(state, 800);
+    shell.click("desktop.sidebar.all_docs");
+    shell.click("desktop.explorer.pinned.add");
+    shell.click("desktop.explorer.pinned.filter");
+    let option = |label| {
+        (7..9)
+            .map(|i| format!("desktop.explorer.filters.menu.item.{i}"))
+            .find(|id| shell.text(id).as_deref() == Some(label))
+            .expect("custom property option")
+    };
+    assert_eq!(option("A"), "desktop.explorer.filters.menu.item.7");
+    let stale = shell.center(&option("A"));
+    shell.app.update(|cx| {
+        assert!(
+            shell
+                .handle
+                .update(cx, |view, _, _| {
+                    view.state
+                        .store
+                        .edit_workspace_custom_property(&a, None, None, true)
+                })
+                .expect("delete A between frames")
+        );
+        AnyWindowHandle::from(shell.handle)
+            .update(cx, |_, window, cx| {
+                window.dispatch_event(
+                    ui::PlatformInput::MouseMove(ui::MouseMoveEvent {
+                        position: stale,
+                        pressed_button: None,
+                        modifiers: Default::default(),
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    ui::PlatformInput::MouseDown(ui::MouseDownEvent {
+                        button: ui::MouseButton::Left,
+                        position: stale,
+                        modifiers: Default::default(),
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    ui::PlatformInput::MouseUp(ui::MouseUpEvent {
+                        button: ui::MouseButton::Left,
+                        position: stale,
+                        modifiers: Default::default(),
+                        click_count: 1,
+                    }),
+                    cx,
+                );
+            })
+            .expect("click the rendered A before the next frame");
+    });
+    shell.update(|_, _, cx| cx.notify());
+    shell.frame();
+    assert!(!shell.contains("desktop.explorer.filters.filter.0"));
+    assert_eq!(option("B"), "desktop.explorer.filters.menu.item.7");
+    shell.click(&option("B"));
+    shell.click("desktop.explorer.filters.save");
+    shell.type_text("Saved B");
+    shell.click("desktop.explorer.save_filters.confirm");
+    shell.update(|view, _, _| {
+        let saved = view
+            .state
+            .store
+            .collections
+            .iter()
+            .find(|c| c.name == "Saved B")
+            .expect("saved collection");
+        let [affine_client::domain::CollectionRule::Filter(filter)] = saved.rules.as_slice() else {
+            panic!("expected a single filter");
+        };
+        assert_eq!(filter.params().kind, "property");
+        assert_eq!(filter.params().key, b);
+    });
+}
+
+#[test]
+fn adding_a_custom_property_filter_narrows_the_visible_documents() {
+    let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+    let property = state
+        .store
+        .create_workspace_custom_property("Reviewed by", "text")
+        .expect("custom property");
+    assert!(
+        state
+            .store
+            .set_custom_property_value("doc-arch", &property, "Lin")
+    );
+    let shell = Shell::open_at_height(state, 800);
+    shell.click("desktop.sidebar.all_docs");
+    assert!(shell.contains("desktop.list.doc.doc-arch"));
+    assert!(shell.contains("desktop.list.doc.doc-sync"));
+    shell.click("desktop.explorer.pinned.add");
+    shell.click("desktop.explorer.pinned.filter");
+    let option = "desktop.explorer.filters.menu.item.7";
+    assert_eq!(shell.text(option).as_deref(), Some("Reviewed by"));
+    shell.click(option);
+    assert!(shell.contains("desktop.list.doc.doc-arch"));
+    assert!(!shell.contains("desktop.list.doc.doc-sync"));
 }

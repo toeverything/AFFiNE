@@ -58,9 +58,7 @@ fn available(
         .iter()
         .copied()
         .filter(move |(format, ..)| match format {
-            #[cfg(target_arch = "wasm32")]
-            ExportFormat::Png | ExportFormat::Pdf => is_page,
-            ExportFormat::Print => is_page,
+            ExportFormat::Png | ExportFormat::Pdf | ExportFormat::Print => is_page,
             _ => true,
         })
         .map(move |(format, id, icon)| (format, id, action_label(format, strings), icon))
@@ -170,11 +168,13 @@ pub(super) fn submenu(
         crate::i18n::export_menu_for(crate::i18n::Locale::En),
     )
     .count() as f32;
-    let top = submenu
-        .top
-        .clamp(8.0, (height - 19.0 - rows * 32.0).max(8.0));
+    let separator_height = if is_page { 9.0 } else { 0.0 };
+    let top = submenu.top.clamp(
+        8.0,
+        (height - 19.0 - rows * 32.0 - separator_height).max(8.0),
+    );
     let mut panel = div()
-        .id("desktop.header.export")
+        .id("export-submenu")
         .snapshot(
             ui::snap_id!("desktop.header.export"),
             Some("desktop.shell.root"),
@@ -603,10 +603,9 @@ mod tests {
             let items: Vec<_> = available(is_page, en)
                 .map(|(_, id, label, icon)| (id, label, icon.name))
                 .collect();
-            let visual = is_page || !cfg!(target_arch = "wasm32");
             let expected: Vec<_> = [
                 ("html", "Export to HTML", "ExportToHtmlIcon", true),
-                ("png", "Export to PNG", "ExportToPngIcon", visual),
+                ("png", "Export to PNG", "ExportToPngIcon", is_page),
                 (
                     "markdown",
                     "Export to Markdown",
@@ -619,7 +618,7 @@ mod tests {
                     "ExportToMarkdownIcon",
                     true,
                 ),
-                ("pdf", "Export to PDF", "PrinterIcon", visual),
+                ("pdf", "Export to PDF", "PrinterIcon", is_page),
                 ("snapshot", "Export to Snapshot", "PageIcon", true),
                 ("print", "Print", "PrinterIcon", is_page),
             ]

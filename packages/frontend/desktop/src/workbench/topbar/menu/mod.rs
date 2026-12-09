@@ -35,6 +35,9 @@ pub(in crate::workbench) struct HeaderOverlay {
 #[derive(Clone, Default)]
 pub(super) struct ShareOverlayBounds {
     pub(super) card: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(super) access_trigger: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(super) access_panel: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(super) access_open: Rc<Cell<bool>>,
     pub(super) copy_group: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(super) modes: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(super) dropdown: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -199,7 +202,10 @@ impl DesktopShellView {
                 bounds,
                 ..
             } => {
-                if *choices {
+                if bounds.access_open.replace(false) {
+                    bounds.access_panel.set(None);
+                    true
+                } else if *choices {
                     *choices = false;
                     bounds.dropdown.set(None);
                     true
@@ -445,9 +451,9 @@ pub(in crate::workbench) fn render_header_overlay(
         };
         let is_template = shell.state.store.doc_is_template(&entry.meta.id);
         let (template_label, template_icon) = if is_template {
-            (hm.remove_from_templates, icons::PAGE)
+            (hm.remove_from_templates, icons::TEMPLATE)
         } else {
-            (hm.save_as_template, icons::PAGE)
+            (hm.save_as_template, icons::TEMPLATE)
         };
         let can_toggle_lock = shell.can_edit_doc(&entry.meta.id);
         let pane_locked = shell.is_pane_locked(target.pane, target.tab, &entry.meta.id);
@@ -479,17 +485,17 @@ pub(in crate::workbench) fn render_header_overlay(
             ],
             &[
                 row(Info, "doc_info", t.view_info, icons::INFORMATION),
-                (shell.active_cloud_workspace().is_some() && shell.collab.has_history_port)
-                    .then_some((History, "history", hm.history, icons::HISTORY)),
                 if is_page {
                     row(Outline, "toc", hm.view_toc, icons::TOC)
                 } else {
                     row(Frames, "frames", hm.view_all_frames, icons::FRAME)
                 },
+                (shell.active_cloud_workspace().is_some() && shell.collab.has_history_port)
+                    .then_some((History, "history", hm.history, icons::HISTORY)),
             ],
             &[
                 (!is_journal).then_some((Duplicate, "duplicate", t.duplicate, icons::DUPLICATE)),
-                row(Import, "import", t.import, icons::ARROW_DOWN_BIG_BOTTOM),
+                row(Import, "import", t.import, icons::IMPORT),
                 row(
                     Export,
                     "export",

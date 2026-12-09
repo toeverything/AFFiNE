@@ -53,7 +53,7 @@ pub(super) fn render(
         anchor_top.min((height - card_h_est - 8.0).max(8.0))
     };
     let max_card_h = (height - top - 8.0).clamp(0.0, SHARE_MENU_MAX_HEIGHT);
-    let dropdown_bounds = share_bounds.as_ref().map(|bounds| bounds.dropdown.clone());
+    let menu_bounds = share_bounds.clone();
 
     let mut card = div()
         .id("desktop.header.share")
@@ -82,11 +82,12 @@ pub(super) fn render(
         .occlude()
         .on_mouse_down_out(
             cx.listener(move |shell, event: &ui::MouseDownEvent, window, cx| {
-                if dropdown_bounds
-                    .as_ref()
-                    .and_then(|bounds| bounds.get())
-                    .is_some_and(|bounds| bounds.contains(&event.position))
-                {
+                if menu_bounds.as_ref().is_some_and(|bounds| {
+                    [bounds.dropdown.get(), bounds.access_panel.get()]
+                        .into_iter()
+                        .flatten()
+                        .any(|area| area.contains(&event.position))
+                }) {
                     return;
                 }
                 shell.close_header_overlay(window, cx);
@@ -119,10 +120,16 @@ pub(super) fn render(
             let mode = shell.state.split.panes.get(pane_idx)?.active_mode();
             let selection = current_share_selection(shell, target, mode, cx);
             let origin = share_link_origin(shell, target);
-            let base = if shell.state.web_chrome {
-                ShareUrlBase::Web(&origin)
-            } else {
-                ShareUrlBase::Native(&origin)
+            let cloud = shell.active_cloud_workspace();
+            let base = match cloud.as_ref() {
+                Some((account, workspace_id, shell_id, _)) if shell_id == &target.workspace => {
+                    ShareUrlBase::Cloud {
+                        origin: account.origin.as_str(),
+                        workspace_id,
+                    }
+                }
+                _ if shell.state.web_chrome => ShareUrlBase::Web(&origin),
+                _ => ShareUrlBase::Native(&origin),
             };
 
             if is_local {
@@ -137,8 +144,9 @@ pub(super) fn render(
                         shell, target, mode, base, *choices, *copied, true, bounds, palette, cx,
                     ));
             } else {
-                let publish_section =
-                    share_publish::render_publish_to_web_section(shell, &target.doc, palette, cx);
+                let publish_section = share_publish::render_publish_to_web_section(
+                    shell, target, bounds, palette, cx,
+                );
                 card = card
                     .children(publish_section)
                     .child(

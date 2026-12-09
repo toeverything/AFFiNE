@@ -140,8 +140,11 @@ impl TrashConfirm {
         let name = shell
             .state
             .route_title(&DesktopRoute::Doc(target.doc.clone()));
+        let language = &shell.state.display_language;
+        let locale = crate::i18n::Locale::parse(language);
+        let t = crate::i18n::workbench(language);
         let title = if name.trim().is_empty() {
-            "Untitled"
+            t.untitled
         } else {
             &name
         };
@@ -156,10 +159,10 @@ impl TrashConfirm {
                 body: ui::snap_id!("desktop.header.trash.body"),
                 description: ui::snap_id!("desktop.header.trash.description"),
             },
-            title: "Delete doc?".into(),
-            description: format!("{title} will be moved to trash").into(),
-            confirm_label: "Delete",
-            language: &shell.state.display_language,
+            title: t.delete_doc_title.into(),
+            description: crate::i18n::delete_doc_desc(locale, title).into(),
+            confirm_label: t.delete,
+            language,
             writable,
             focus: &self.focus,
             scroll: &self.scroll,

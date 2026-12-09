@@ -175,79 +175,32 @@ impl<'a, 'b> Table<'a, 'b> {
     }
 
     fn checkbox(&self, checked: bool) -> impl IntoElement + use<> {
-        let (icon, color) = if checked {
-            (icons::CHECKBOX_CHECKED_SOLID, self.target.palette.accent)
-        } else {
-            (icons::CHECKBOX_UNCHECKED, self.icon_primary)
-        };
-        svg()
-            .data(icon.svg.as_bytes())
-            .size(px(22.0))
-            .flex_shrink(0.0)
-            .text_color(color)
+        property_checkbox(checked, self.target.palette.accent, self.icon_primary)
     }
 
-    /// `PropertyRadioGroup`: 20 px options in a 194 px track.
     fn radio_group(&self, options: [(&'static str, &'static str, bool, Edit); 2]) -> Div {
-        let mode = self.shell.state.theme;
-        let tokens = theme_tokens_for(mode);
-        let color = |name| theme_color(tokens, name, tokens.text_primary);
-        let active = color("--affine-v2-switch-buttonBackground-active");
-        let hover = color("--affine-v2-switch-buttonBackground-hover");
-        let text = color("--affine-v2-switch-fontColor-tertiary");
-        let text_selected = color("--affine-v2-switch-fontColor-primary");
-        let mut track = div()
-            .flex()
-            .w(px(194.0))
-            .h(px(24.0))
-            .px(px(2.0))
-            .gap(px(4.0))
-            .rounded(px(8.0))
-            .bg(color("--affine-v2-switch-switchBackground-background"));
-        track.style().max_size.width = Some(ui::relative(1.0).into());
-        for (part, label, selected, edit) in options {
-            let editable = !self.target.readonly && !selected;
-            let group: SharedString = if self.target.pane_idx == 0 {
-                SharedString::new_static(part)
-            } else {
-                format!("{part}.{}", self.target.pane_idx).into()
-            };
-            let pill = div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .h(px(20.0))
-                .items_center()
-                .justify_center()
-                .rounded(px(6.0))
-                .text_size(px(12.0))
-                .whitespace_nowrap()
-                .text_color(if selected { text_selected } else { text })
-                .when(selected, |pill| {
-                    pill.bg(active)
-                        .shadow(theme_shadow(mode, "--affine-button-shadow"))
-                })
-                .when(editable, |pill| {
-                    pill.group_hover(group.clone(), move |style| style.bg(hover))
-                })
-                .child(label);
-            let option = self
-                .part(part)
-                .snapshot_text(label)
-                .group(group)
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .h(px(24.0))
-                .items_center()
-                .child(pill);
-            track = track.child(if editable {
-                self.edit_on_click(option, edit)
-            } else {
-                option
-            });
-        }
-        track
+        property_radio_group(
+            self.shell.state.theme,
+            options.map(|(part, label, selected, edit)| {
+                let editable = !self.target.readonly && !selected;
+                let control = self.part(part);
+                PropertyRadioOption {
+                    group: if self.target.pane_idx == 0 {
+                        part.into()
+                    } else {
+                        format!("{part}.{}", self.target.pane_idx).into()
+                    },
+                    label,
+                    selected,
+                    editable,
+                    control: if editable {
+                        self.edit_on_click(control, edit)
+                    } else {
+                        control
+                    },
+                }
+            }),
+        )
     }
 
     fn tags(&self) -> Vec<AnyElement> {
@@ -389,6 +342,88 @@ pub(super) fn row_icon(icon: icons::IconDef, color: Hsla) -> impl IntoElement {
         .size(px(16.0))
         .flex_shrink(0.0)
         .text_color(color)
+}
+
+pub(crate) fn property_checkbox(checked: bool, accent: Hsla, unchecked: Hsla) -> impl IntoElement {
+    let (icon, color) = if checked {
+        (icons::CHECKBOX_CHECKED_SOLID, accent)
+    } else {
+        (icons::CHECKBOX_UNCHECKED, unchecked)
+    };
+    svg()
+        .data(icon.svg.as_bytes())
+        .size(px(22.0))
+        .flex_shrink(0.0)
+        .text_color(color)
+}
+
+pub(crate) struct PropertyRadioOption {
+    pub(crate) group: SharedString,
+    pub(crate) label: &'static str,
+    pub(crate) selected: bool,
+    pub(crate) editable: bool,
+    pub(crate) control: Stateful<Div>,
+}
+
+/// `PropertyRadioGroup`: 20 px options in a 194 px track.
+pub(crate) fn property_radio_group(
+    mode: ui_tokens::ThemeMode,
+    options: [PropertyRadioOption; 2],
+) -> Div {
+    let tokens = theme_tokens_for(mode);
+    let color = |name| theme_color(tokens, name, tokens.text_primary);
+    let active = color("--affine-v2-switch-buttonBackground-active");
+    let hover = color("--affine-v2-switch-buttonBackground-hover");
+    let text = color("--affine-v2-switch-fontColor-tertiary");
+    let text_selected = color("--affine-v2-switch-fontColor-primary");
+    let mut track = div()
+        .flex()
+        .w(px(194.0))
+        .h(px(24.0))
+        .px(px(2.0))
+        .gap(px(4.0))
+        .rounded(px(8.0))
+        .bg(color("--affine-v2-switch-switchBackground-background"));
+    track.style().max_size.width = Some(ui::relative(1.0).into());
+    for PropertyRadioOption {
+        group,
+        label,
+        selected,
+        editable,
+        control,
+    } in options
+    {
+        let pill = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .h(px(20.0))
+            .items_center()
+            .justify_center()
+            .rounded(px(6.0))
+            .text_size(px(12.0))
+            .whitespace_nowrap()
+            .text_color(if selected { text_selected } else { text })
+            .when(selected, |pill| {
+                pill.bg(active)
+                    .shadow(theme_shadow(mode, "--affine-button-shadow"))
+            })
+            .when(editable, |pill| {
+                pill.group_hover(group.clone(), move |style| style.bg(hover))
+            })
+            .child(label);
+        let option = control
+            .snapshot_text(label)
+            .group(group)
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .h(px(24.0))
+            .items_center()
+            .child(pill);
+        track = track.child(option);
+    }
+    track
 }
 
 pub(crate) fn set_doc_journal_date(

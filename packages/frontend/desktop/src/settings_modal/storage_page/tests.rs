@@ -389,6 +389,13 @@ pub(super) fn notice(session: &Session) -> Option<String> {
 /// A local workspace with three stored blobs, one of them used by a trashed page, and the
 /// Storage settings page open.
 fn local_storage_session(theme: ThemeMode) -> (Session, Rc<BlobStore>, String, String) {
+    local_storage_session_with_files(theme, &["orphan-a", "orphan-b", "trash"])
+}
+
+fn local_storage_session_with_files(
+    theme: ThemeMode,
+    files: &[&str],
+) -> (Session, Rc<BlobStore>, String, String) {
     let (mut state, sessions) =
         DesktopAppState::open_local(&StoredWorkspaces::new(), theme, "2026-12-02", NOW).unwrap();
     state.open_settings();
@@ -396,9 +403,9 @@ fn local_storage_session(theme: ThemeMode) -> (Session, Rc<BlobStore>, String, S
     let store = Rc::new(BlobStore::default());
     store.blobs.borrow_mut().insert(
         workspace_id.clone(),
-        ["orphan-a", "orphan-b", "trash"]
-            .into_iter()
-            .map(|key| (key.to_owned(), Arc::new(b"\x89PNG".to_vec())))
+        files
+            .iter()
+            .map(|&key| (key.to_owned(), Arc::new(b"\x89PNG".to_vec())))
             .collect(),
     );
     let session = open_session(state);
@@ -424,6 +431,42 @@ fn local_storage_session(theme: ThemeMode) -> (Session, Rc<BlobStore>, String, S
     session.click(Page::Storage.id());
     session.run_until_parked();
     (session, store, workspace_id, live)
+}
+
+#[test]
+fn storage_grid_and_delete_confirmation_follow_settings_focus() {
+    for (theme, name) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+        let (session, store, _, _) =
+            local_storage_session_with_files(theme, &["orphan-a", "orphan-b", "orphan-c", "trash"]);
+        scroll_to_end(&session);
+        let left = session.bounds(&format!("{ROWS}.0"));
+        let middle = session.bounds(&format!("{ROWS}.1"));
+        assert_eq!(left.top(), middle.top());
+        assert!(middle.left() >= left.right());
+        let right = session.bounds(&format!("{ROWS}.2"));
+        assert!((left.size.width - middle.size.width).abs() <= px(1.0));
+        assert!((middle.size.width - right.size.width).abs() <= px(1.0));
+        assert_eq!(middle.top(), right.top());
+        assert!(right.left() >= middle.right());
+        if let Some(dir) = std::env::var_os("AFFINE_SHELL_EVIDENCE") {
+            session.capture(&std::path::Path::new(&dir).join(format!("storage-{name}.png")));
+        }
+        session.click(&format!("{ROWS}.0"));
+        session.click("desktop.settings.storage.unused_blobs.delete");
+        session.run_until_parked();
+        assert!(session.press_key("tab"));
+        assert!(session.press_key("escape"));
+        session.run_until_parked();
+        session.shell(|_, window, _| {
+            assert!(
+                !window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key("desktop.settings.storage.unused_blobs.confirm")
+            );
+        });
+        assert!(store.deleted.borrow().is_empty());
+    }
 }
 
 #[test]

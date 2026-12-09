@@ -12,7 +12,9 @@ use ui_tokens::icons;
 use affine_store::workspace_db::CollectionFilter;
 
 use super::{
-    FILTERS, FilterCx, FilterEdits as _, FilterMenu, ValueKind, choice_label, definition, has_value,
+    FILTERS, FilterCx, FilterEdits as _, FilterMenu, ValueKind, choice_label,
+    definition::{custom_definition, custom_property, definition, method_label},
+    has_value,
 };
 use crate::{
     DesktopFlexExt as _, doc_store::DesktopDocStore, motion::anchored_overlay::AnchoredOverlay,
@@ -34,7 +36,9 @@ type Action = Box<dyn Fn(&mut Vec<CollectionFilter>) -> Option<FilterMenu>>;
 struct MenuRow {
     label: SharedString,
     icon: Option<&'static [u8]>,
+    dot: Option<ui::Hsla>,
     checked: bool,
+    property: Option<String>,
     action: Action,
 }
 
@@ -48,40 +52,71 @@ fn menu_rows(
     let row = |label: SharedString, icon, checked, action: Action| MenuRow {
         label,
         icon,
+        dot: None,
         checked,
+        property: None,
         action,
     };
     let mut rows = Vec::new();
     match menu {
         FilterMenu::AddFilter => {
-            for def in FILTERS.iter().filter(|def| def.default.is_some()) {
+            for &def in FILTERS.iter().filter(|def| def.default.is_some()) {
                 let key = def.key;
                 rows.push(row(
                     def.name(fcx.locale, fcx.t).into(),
                     Some(def.icon),
                     false,
                     Box::new(move |filters| {
-                        let index = filters.add_filter(key)?;
-                        let filter = &filters[index];
-                        let opens_value = definition(filter).is_some_and(|def| {
-                            has_value(def, &filter.method)
-                                && !matches!(def.value, ValueKind::Date | ValueKind::Text)
-                        });
+                        let index = filters.add_filter("system", key, def)?;
+                        let opens_value = has_value(&def, &filters[index].method)
+                            && !matches!(
+                                def.value,
+                                ValueKind::Date | ValueKind::Text | ValueKind::Number
+                            );
                         opens_value.then_some(FilterMenu::Value(index))
                     }),
                 ));
+            }
+            for property in
+                affine_client::WorkspaceSession::custom_property_definitions(store.directory.db())
+            {
+                let Some(def) = custom_definition(&property.property_type)
+                    .filter(|_| property.is_deleted != Some(true))
+                else {
+                    continue;
+                };
+                let name = property
+                    .name
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| def.name(fcx.locale, fcx.t).to_owned());
+                let id = property.id;
+                let mut item = row(
+                    name.into(),
+                    Some(def.icon),
+                    false,
+                    Box::new({
+                        let id = id.clone();
+                        move |filters| {
+                            filters.add_filter("property", &id, def)?;
+                            None
+                        }
+                    }),
+                );
+                item.property = Some(id);
+                rows.push(item);
             }
             return Some((Some(fcx.t.filter), rows));
         }
         FilterMenu::Method(index) => {
             let filter = filters.get(index)?;
-            for &method in definition(filter)?.methods {
+            let (def, _) = definition(filter, store)?;
+            for &method in def.methods {
                 rows.push(row(
-                    crate::i18n::filter_method_label(fcx.locale, method).into(),
+                    method_label(fcx.locale, method).into(),
                     None,
                     filter.method == method,
                     Box::new(move |filters| {
-                        filters.set_method(index, method);
+                        filters.set_method(index, method, def);
                         None
                     }),
                 ));
@@ -90,20 +125,23 @@ fn menu_rows(
         FilterMenu::Value(index) => {
             let filter = filters.get(index)?;
             let value = filter.value.as_deref().unwrap_or_default();
-            match definition(filter)?.value {
+            match definition(filter, store)?.0.value {
                 ValueKind::Tags => {
                     let selected: Vec<&str> = value.split(',').collect();
                     for (tag, _, _) in store.all_tags_with_counts() {
                         let checked = selected.contains(&tag.as_str());
-                        rows.push(row(
+                        let color = super::resolve_overview_tag_color(&tag, store, fcx.theme);
+                        let mut item = row(
                             store.tag_label(&tag).into(),
-                            Some(icons::TAG.svg.as_bytes()),
+                            None,
                             checked,
                             Box::new(move |filters| {
                                 filters.toggle_tag(index, &tag);
                                 Some(FilterMenu::Value(index))
                             }),
-                        ));
+                        );
+                        item.dot = Some(ui::rgb(color).into());
+                        rows.push(item);
                     }
                 }
                 ValueKind::Flag => {
@@ -135,7 +173,7 @@ fn menu_rows(
                         ));
                     }
                 }
-                ValueKind::Date | ValueKind::Text => return None,
+                ValueKind::Date | ValueKind::Text | ValueKind::Number => return None,
             }
         }
     }
@@ -163,15 +201,24 @@ fn open_rows(fcx: &FilterCx, app: &App) -> Option<(Option<&'static str>, Vec<Men
 
 /// Do what a click on row `row` of the open menu does.
 pub(crate) fn choose(fcx: &FilterCx, row: usize, app: &mut App) {
-    let method_index = match fcx.menu.read(app).menu.map(|(menu, _)| menu) {
-        Some(FilterMenu::Method(index)) => Some(index),
-        _ => None,
-    };
-    let Some(action) = open_rows(fcx, app)
-        .and_then(|(_, rows)| rows.into_iter().nth(row))
-        .map(|row| row.action)
-    else {
+    let Some((menu, _)) = fcx.menu.read(app).menu else {
         return;
+    };
+    if let Some(item) = open_rows(fcx, app).and_then(|(_, rows)| rows.into_iter().nth(row)) {
+        apply(fcx, menu, item.property.as_deref(), &item.action, app);
+    }
+}
+
+fn apply(fcx: &FilterCx, menu: FilterMenu, property: Option<&str>, action: &Action, app: &mut App) {
+    let Some((open, anchor)) = fcx.menu.read(app).menu.filter(|(open, _)| *open == menu) else {
+        return;
+    };
+    if property.is_some_and(|id| custom_property(&fcx.shell.read(app).state.store, id).is_none()) {
+        return;
+    }
+    let method_index = match open {
+        FilterMenu::Method(index) => Some(index),
+        _ => None,
     };
     let mut next = None;
     fcx.edit(app, |filters| next = action(filters));
@@ -179,16 +226,17 @@ pub(crate) fn choose(fcx: &FilterCx, row: usize, app: &mut App) {
         fcx.filters(app)
             .and_then(|filters| filters.get(index))
             .is_some_and(|filter| {
-                definition(filter).is_some_and(|def| {
-                    matches!(def.value, ValueKind::Date | ValueKind::Text)
-                        && has_value(def, &filter.method)
+                definition(filter, &fcx.shell.read(app).state.store).is_some_and(|(def, _)| {
+                    matches!(
+                        def.value,
+                        ValueKind::Date | ValueKind::Text | ValueKind::Number
+                    ) && has_value(&def, &filter.method)
                 })
             })
     });
     fcx.menu
         .update(app, |state, _| state.focus_field = focus_field);
-    let anchor = fcx.menu.read(app).menu.map(|(_, point)| point);
-    fcx.set_menu(app, next.zip(anchor));
+    fcx.set_menu(app, next.map(|next| (next, anchor)));
 }
 
 /// Move the highlight of the open menu `step` rows down, and scroll the row into view.
@@ -297,6 +345,13 @@ pub(crate) fn render(
                 .cursor_pointer()
                 .when(highlight == Some(row), |row| row.bg(palette.hover_color))
                 .hover(move |style| style.bg(palette.hover_color))
+                .children(item.dot.map(|color| {
+                    div()
+                        .size(px(12.0))
+                        .rounded(px(6.0))
+                        .flex_shrink(0.0)
+                        .bg(color)
+                }))
                 .children(item.icon.map(|icon| {
                     svg()
                         .data(icon)
@@ -316,7 +371,7 @@ pub(crate) fn render(
                 })
                 .on_click(move |_, _, app| {
                     app.stop_propagation();
-                    choose(&fcx, row, app);
+                    apply(&fcx, menu, item.property.as_deref(), &item.action, app);
                 }),
         );
     }

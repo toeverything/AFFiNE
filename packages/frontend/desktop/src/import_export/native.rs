@@ -16,20 +16,16 @@ use super::{
 
 pub(crate) fn choose_files(
     format: ImportFormat,
+    label: &'static str,
     window: &Window,
     cx: &App,
     done: impl FnOnce(Result<Vec<SourceFile>>, &mut Window, &mut App) + 'static,
 ) {
-    let description = match format {
-        ImportFormat::Markdown => "Select Markdown files",
-        ImportFormat::Html => "Select HTML files",
-        ImportFormat::Snapshot => "Select BlockSuite ZIP snapshots",
-    };
     let picked = cx.prompt_for_paths(PathPromptOptions {
         files: true,
         directories: false,
         multiple: true,
-        prompt: Some(description.into()),
+        prompt: Some(label.into()),
     });
     let executor = cx.background_executor().clone();
     window

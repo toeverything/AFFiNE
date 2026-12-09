@@ -32,7 +32,7 @@ use affine_client::{
     },
 };
 use affine_desktop::{
-    DesktopAppState, DesktopShellView, WorkspaceKind,
+    DesktopAppState, DesktopShellView, DocViewMode, WorkspaceKind,
     cloud::{
         DesktopCloud, DesktopCloudHost, DesktopCloudWorkspace, DesktopCollabPorts,
         DesktopLocalCopyHost, DesktopMigration, DesktopSignInAction, HistoryTab, InviteOutcomeKind,
@@ -123,6 +123,10 @@ struct TestShell {
 
 impl TestShell {
     fn new() -> Self {
+        Self::with_theme(ThemeMode::Light)
+    }
+
+    fn with_theme(theme: ThemeMode) -> Self {
         let platform = HeadlessPlatform::new(1280, 800, 1.0);
         let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
         let handle = app.update(|cx| {
@@ -137,7 +141,7 @@ impl TestShell {
                 },
                 |_, cx| {
                     cx.new(|cx| {
-                        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-06");
+                        let state = DesktopAppState::seed_showcase(theme, "2026-12-06");
                         DesktopShellView::new(state, cx)
                     })
                 },
@@ -1369,6 +1373,120 @@ fn members_pagination_invite_links_and_multi_account_unique_local_copy_leave() {
             Some(InviteOutcomeKind::Accepted(Some(String::new())))
         );
     });
+}
+
+#[test]
+fn share_access_menu_publishes_and_revokes_with_one_copy_control() -> anyhow::Result<()> {
+    use anyhow::Context as _;
+
+    for (theme, name) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+        const DOC: &str = "doc-share";
+        let shell = TestShell::with_theme(theme);
+        let cloud = MockCloud::new("lin");
+        cloud.add_signed_in_account("lin");
+        cloud.inner.borrow_mut().workspace_docs.insert(
+            (scope("lin"), "ws-team".into()),
+            vec![(
+                DOC.into(),
+                "Team handbook".into(),
+                make_doc_snapshot(DOC, "Team handbook", &["Share this guide with the team."]),
+            )],
+        );
+        let publication = MockPublicationPort::new(DocShareState {
+            doc_id: DOC.into(),
+            public: false,
+            mode: PublicDocViewMode::Page,
+            can_publish: true,
+            can_unpublish: true,
+        });
+        shell.update(|view, _, cx| {
+            view.attach_cloud(cloud.controller(), cx);
+            view.attach_collab_ports(
+                DesktopCollabPorts {
+                    publication: Some(Box::new(publication.clone())),
+                    ..Default::default()
+                },
+                cx,
+            );
+        });
+        shell.update(|view, _, cx| {
+            view.select_cloud_workspace(scope("lin"), "ws-team".into(), "Team Space".into(), cx);
+        });
+        shell.update(|view, _, cx| {
+            view.state_mut().open_doc_in_active_pane(DOC);
+            cx.notify();
+        });
+        let click = |id: &str| -> anyhow::Result<()> {
+            let b = shell
+                .update(|_, window, _| window.frame_snapshot().elements.get(id).map(|el| el.bounds))
+                .with_context(|| format!("Find {id}"))?;
+            shell
+                .window
+                .simulate_click(point(px(b.x + b.width / 2.0), px(b.y + b.height / 2.0)));
+            shell.run_parked();
+            Ok(())
+        };
+        click("desktop.topbar.share")?;
+        click("desktop.header.share.publish_toggle")?;
+        if let Some(dir) = std::env::var_os("AFFINE_SHELL_EVIDENCE") {
+            shell
+                .update(|_, window, _| window.render_to_image())?
+                .save(std::path::Path::new(&dir).join(format!("share-{name}.png")))?;
+        }
+        click("desktop.header.share.access.true")?;
+        assert_eq!(publication.inner.borrow().publish_calls, 1);
+        assert_eq!(
+            publication.inner.borrow().state.mode,
+            PublicDocViewMode::Page
+        );
+        shell.update(|_, window, _| {
+            let elements = &window.frame_snapshot().elements;
+            assert!(elements.contains_key("desktop.header.share.copy"));
+            assert!(!elements.contains_key("desktop.header.share.copy_public"));
+        });
+        click("desktop.header.share.copy")?;
+        let clipboard = || {
+            shell
+                .app
+                .update(|app| app.read_from_clipboard().and_then(|item| item.text()))
+        };
+        assert_eq!(
+            clipboard().as_deref(),
+            Some("https://app.affine.pro/workspace/ws-team/doc-share")
+        );
+        assert_eq!(publication.inner.borrow().publish_calls, 1);
+        assert_eq!(publication.inner.borrow().revoke_calls, 0);
+        click("desktop.header.share.publish_toggle")?;
+        click("desktop.header.share.access.false")?;
+        assert_eq!(publication.inner.borrow().revoke_calls, 1);
+
+        let escape = Keystroke::parse("escape").expect("Escape key");
+        shell.app.update(|cx| {
+            ui::AnyWindowHandle::from(shell.handle).update(cx, |_, window, cx| {
+                window.dispatch_keystroke(escape, cx);
+            })
+        })?;
+        shell.update(|view, _, cx| {
+            view.state_mut()
+                .open_doc_in_active_pane_with_mode(DOC, Some(DocViewMode::Edgeless));
+            cx.notify();
+        });
+        click("desktop.topbar.share")?;
+        click("desktop.header.share.publish_toggle")?;
+        click("desktop.header.share.access.true")?;
+        assert_eq!(
+            publication.inner.borrow().state.mode,
+            PublicDocViewMode::Edgeless
+        );
+        click("desktop.header.share.copy")?;
+        assert_eq!(
+            clipboard().as_deref(),
+            Some("https://app.affine.pro/workspace/ws-team/doc-share?mode=edgeless")
+        );
+        assert_eq!(publication.inner.borrow().publish_calls, 2);
+        assert_eq!(publication.inner.borrow().revoke_calls, 1);
+    }
+    Ok(())
 }
 
 #[test]

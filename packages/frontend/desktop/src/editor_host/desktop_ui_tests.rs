@@ -562,7 +562,7 @@ fn settings_modal_keyboard_tab_scrolls_offscreen_controls_into_view_on_short_win
     let mut wide_short = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-03");
     wide_short.open_settings();
     let short_nav = Desktop::new_sized(wide_short, 800, 260);
-    for _ in 0..8 {
+    for _ in 0..5 {
         short_nav.key("tab");
     }
     short_nav.inspect(|_, window, _| {

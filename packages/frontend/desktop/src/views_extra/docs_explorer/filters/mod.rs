@@ -2,7 +2,12 @@
 //! temporary filters of `All Docs`. Both show the same bar and menus, and both match documents
 //! with `CompiledCollection` of the store.
 
+mod definition;
 mod menu;
+
+use definition::{definition, method_label};
+
+use super::resolve_overview_tag_color;
 
 use affine_store::workspace_db::CollectionFilter;
 use ui::{
@@ -202,9 +207,11 @@ pub(super) enum ValueKind {
     Choice(&'static [&'static str]),
     /// Any text.
     Text,
+    Number,
 }
 
-/// A system property that a condition filters by.
+/// The controls for a system or custom property filter.
+#[derive(Clone, Copy)]
 pub(super) struct FilterDef {
     pub(super) key: &'static str,
     pub(super) icon: &'static [u8],
@@ -230,6 +237,10 @@ impl FilterDef {
             "docPrimaryMode" => t.doc_mode,
             "journal" => crate::i18n::journal_label(locale),
             "title" => t.title,
+            "Text" => crate::i18n::page_header_for(locale).prop_text,
+            "Number" => crate::i18n::page_header_for(locale).prop_number,
+            "Checkbox" => crate::i18n::page_header_for(locale).prop_checkbox,
+            "Date" => crate::i18n::page_header_for(locale).prop_date,
             _ => self.key,
         }
     }
@@ -288,14 +299,14 @@ pub(super) const FILTERS: &[FilterDef] = &[
     },
     FilterDef {
         key: "updatedAt",
-        icon: icons::TODAY.svg.as_bytes(),
+        icon: icons::DATE_TIME.svg.as_bytes(),
         methods: DATE_METHODS,
         default: Some(("this-week", None)),
         value: ValueKind::Date,
     },
     FilterDef {
         key: "createdAt",
-        icon: icons::NOW.svg.as_bytes(),
+        icon: icons::HISTORY.svg.as_bytes(),
         methods: DATE_METHODS,
         default: Some(("this-week", None)),
         value: ValueKind::Date,
@@ -330,12 +341,6 @@ pub(super) const FILTERS: &[FilterDef] = &[
     },
 ];
 
-pub(super) fn definition(filter: &CollectionFilter) -> Option<&'static FilterDef> {
-    (filter.kind == "system")
-        .then(|| FILTERS.iter().find(|def| def.key == filter.key))
-        .flatten()
-}
-
 /// The input shape expected by a filter method.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum ValueShape {
@@ -360,7 +365,8 @@ fn value_shape(def: &FilterDef, method: &str) -> ValueShape {
             "between" => ValueShape::DateRange,
             _ => ValueShape::None,
         },
-        ValueKind::Flag | ValueKind::Choice(_) | ValueKind::Text => ValueShape::Other,
+        _ if has_value(def, method) => ValueShape::Other,
+        _ => ValueShape::None,
     }
 }
 
@@ -369,14 +375,15 @@ pub(super) fn has_value(def: &FilterDef, method: &str) -> bool {
     match def.value {
         ValueKind::Tags => method.starts_with("include") || method.starts_with("not-include"),
         ValueKind::Date => matches!(method, "after" | "before" | "between"),
-        ValueKind::Flag | ValueKind::Choice(_) | ValueKind::Text => true,
+        ValueKind::Text | ValueKind::Number => !matches!(method, "is-empty" | "is-not-empty"),
+        ValueKind::Flag | ValueKind::Choice(_) => true,
     }
 }
 
 /// The changes that the bar and its menus make to a list of conditions.
 pub(super) trait FilterEdits {
-    fn add_filter(&mut self, key: &str) -> Option<usize>;
-    fn set_method(&mut self, index: usize, method: &str);
+    fn add_filter(&mut self, kind: &str, key: &str, def: FilterDef) -> Option<usize>;
+    fn set_method(&mut self, index: usize, method: &str, def: FilterDef);
     fn set_value(&mut self, index: usize, value: Option<String>);
     fn toggle_tag(&mut self, index: usize, tag: &str);
     fn remove_filter(&mut self, index: usize);
@@ -384,11 +391,10 @@ pub(super) trait FilterEdits {
 
 impl FilterEdits for Vec<CollectionFilter> {
     /// Add a condition with the default method and value of `key`.
-    fn add_filter(&mut self, key: &str) -> Option<usize> {
-        let def = FILTERS.iter().find(|def| def.key == key)?;
+    fn add_filter(&mut self, kind: &str, key: &str, def: FilterDef) -> Option<usize> {
         let (method, value) = def.default?;
         self.push(CollectionFilter {
-            kind: "system".into(),
+            kind: kind.into(),
             key: key.into(),
             method: method.into(),
             value: value.map(Into::into),
@@ -398,13 +404,11 @@ impl FilterEdits for Vec<CollectionFilter> {
 
     /// Change the method of a condition. A value whose shape does not match the new method is
     /// cleared.
-    fn set_method(&mut self, index: usize, method: &str) {
+    fn set_method(&mut self, index: usize, method: &str, def: FilterDef) {
         let Some(filter) = self.get_mut(index) else {
             return;
         };
-        if definition(filter)
-            .is_some_and(|def| value_shape(def, &filter.method) != value_shape(def, method))
-        {
+        if value_shape(&def, &filter.method) != value_shape(&def, method) {
             filter.value = None;
         }
         filter.method = method.into();
@@ -510,7 +514,7 @@ fn condition(
     app: &mut App,
 ) -> Stateful<Div> {
     let (palette, root) = (fcx.palette, fcx.root);
-    let def = definition(filter);
+    let def = definition(filter, store);
     let segment = |id: &'static str, label: SharedString, menu: FilterMenu, muted: bool| {
         let fcx = fcx.clone();
         div()
@@ -549,7 +553,7 @@ fn condition(
         .border_color(palette.border)
         .bg(palette.bg_elevated)
         .text_size(px(14.0));
-    let Some(def) = def else {
+    let Some((def, custom_name)) = def else {
         // `UnknownFilterCondition`: this client neither shows nor edits the condition.
         chip = chip.child(
             div()
@@ -560,8 +564,8 @@ fn condition(
         );
         return chip.child(remove_button(index, fcx));
     };
-    let field_name = def.name(fcx.locale, fcx.t);
-    chip = chip.snapshot_text(field_name).child(
+    let field_name = custom_name.unwrap_or_else(|| def.name(fcx.locale, fcx.t).to_owned());
+    chip = chip.snapshot_text(field_name.clone()).child(
         div()
             .flex()
             .flex_shrink(0.0)
@@ -580,9 +584,7 @@ fn condition(
         .methods
         .iter()
         .find(|method| **method == filter.method)
-        .map_or("unknown", |method| {
-            crate::i18n::filter_method_label(fcx.locale, method)
-        });
+        .map_or("unknown", |method| method_label(fcx.locale, method));
     if def.methods.len() > 1 {
         chip = chip.child(segment(
             "filter.method",
@@ -591,13 +593,13 @@ fn condition(
             true,
         ));
     }
-    if has_value(def, &filter.method) {
+    if has_value(&def, &filter.method) {
         let value = filter.value.clone().unwrap_or_default();
         chip = chip.child(match def.value {
-            ValueKind::Date | ValueKind::Text => {
+            ValueKind::Date | ValueKind::Text | ValueKind::Number => {
                 // A new field takes the stored value, so a field of another condition count,
                 // index, value shape, or from before `Reset` never shows a stale value.
-                let shape = value_shape(def, &filter.method);
+                let shape = value_shape(&def, &filter.method);
                 let field = fcx.field(
                     (
                         if matches!(def.value, ValueKind::Date) {
@@ -678,7 +680,7 @@ fn value_label(
             .iter()
             .find(|stored| **stored == value)
             .map_or_else(String::new, |stored| choice_label(stored, t).into()),
-        ValueKind::Date | ValueKind::Text => value.into(),
+        ValueKind::Date | ValueKind::Text | ValueKind::Number => value.into(),
     }
 }
 

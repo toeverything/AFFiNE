@@ -11,7 +11,7 @@ mod storage;
 mod workspace;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) use backup::{BackupStrings, backup_strings};
+pub(super) use backup::{BackupStrings, backup_strings, enable_local_workspace};
 pub(super) use billing::{BillingStrings, billing_strings};
 pub(super) use cloud::CloudStrings;
 pub(super) use rows::RowStrings;

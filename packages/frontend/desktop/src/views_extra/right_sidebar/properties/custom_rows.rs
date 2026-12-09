@@ -29,6 +29,7 @@ pub(super) fn builtin_icon(id: &str) -> IconDef {
         "tags" => icons::TAG,
         "docPrimaryMode" => icons::FILE,
         "journal" => icons::TODAY,
+        "template" => icons::TEMPLATE,
         "createdAt" => icons::HISTORY,
         "updatedAt" => icons::DATE_TIME,
         "pageWidth" => icons::PAGE_WIDTH,
@@ -42,6 +43,7 @@ pub(super) enum Menu {
     Edit(String),
     Delete(String),
     Date { id: String, month: i32 },
+    Journal(i32),
 }
 
 #[derive(Default)]
@@ -93,13 +95,20 @@ impl Properties {
         let controls = window.use_keyed_state(self.custom_key(target, "state"), app, |_, _| {
             Controls::default()
         });
+        let copy = crate::i18n::page_header(&self.shell.read(app).state.display_language);
         let rows = rows
             .iter()
             .filter(|(info, _)| info.is_deleted != Some(true))
             .filter_map(|(info, value)| {
-                let (_, kind, icon) = KINDS
+                let (property_type, kind, icon) = KINDS
                     .iter()
                     .find(|(kind, _, _)| *kind == info.property_type)?;
+                let type_label = match *property_type {
+                    "number" => copy.prop_number,
+                    "checkbox" => copy.prop_checkbox,
+                    "date" => copy.prop_date,
+                    _ => copy.prop_text,
+                };
                 Some(Row {
                     info,
                     value,
@@ -107,7 +116,7 @@ impl Properties {
                         .name
                         .as_deref()
                         .filter(|name| !name.is_empty())
-                        .unwrap_or(kind),
+                        .unwrap_or(type_label),
                     kind,
                     icon: *icon,
                 })
@@ -147,6 +156,8 @@ impl Panel<'_> {
             (controls.expanded, controls.menu.clone())
         };
         let menu = menu.filter(|_| writable);
+        let language = &self.properties.shell.read(self.app).state.display_language;
+        let t = crate::i18n::page_header(language);
         let ordered = rows
             .iter()
             .copied()
@@ -155,6 +166,22 @@ impl Panel<'_> {
                 OrderedRow::Builtin(builtin) => {
                     if builtin.id == "tags" {
                         self.stops.extend(tag_stop.clone());
+                    }
+                    if let Some(value) = self.builtin_value(builtin.id, writable, t) {
+                        let prefix = self.properties.location.snapshot_prefix();
+                        return RenderedRow::Custom(
+                            super::property(
+                                builtin_icon(builtin.id),
+                                builtin.label,
+                                value,
+                                self.properties.palette,
+                            )
+                            .snapshot(
+                                ui::snap_id!("{prefix}.builtin.{}", builtin.id),
+                                Some(self.properties.location.parent_snapshot()),
+                            )
+                            .into_any_element(),
+                        );
                     }
                     RenderedRow::Builtin(builtin)
                 }
@@ -165,7 +192,7 @@ impl Panel<'_> {
             .collect();
         let mut body = div().flex().flex_col().gap(px(2.0)).w_full();
         if writable {
-            body = body.child(self.menu_trigger("add", "Add property", icons::PLUS, Menu::Add));
+            body = body.child(self.menu_trigger("add", t.add_property, icons::PLUS, Menu::Add));
         }
         if let Some((open, anchor)) = menu {
             let anchor_index = self
@@ -183,7 +210,27 @@ impl Panel<'_> {
                 Menu::Add => Some(self.add_menu(rows)),
                 Menu::Edit(ref id) => custom(id).map(|row| self.edit_menu(row)),
                 Menu::Delete(ref id) => custom(id).map(|row| self.delete_menu(row)),
-                Menu::Date { ref id, month } => custom(id).map(|row| self.date_menu(row, month)),
+                Menu::Date { ref id, month } => custom(id).map(|row| {
+                    let save = self.value_commit(id);
+                    let calendar = self.date_menu(row.value, save.clone(), month);
+                    let (clear, stop) = self.control("date.clear", t.empty, None);
+                    let controls = self.controls.clone();
+                    calendar.child(activate(clear, stop, move |window, app| {
+                        save(String::new(), app);
+                        close_menu(&controls, window, app);
+                    }))
+                }),
+                Menu::Journal(month) => {
+                    let date = self
+                        .properties
+                        .shell
+                        .read(self.app)
+                        .state
+                        .store
+                        .get_doc(&self.properties.doc)
+                        .and_then(|entry| entry.meta.journal_date.clone());
+                    date.map(|date| self.date_menu(&date, self.builtin_commit("journal"), month))
+                }
             };
             if let Some((content, bounds)) = content.zip(anchor.bounds.get()) {
                 let menu_width = self.menu_width();
@@ -261,6 +308,8 @@ impl Panel<'_> {
     fn row(&mut self, row: Row<'_>, writable: bool) -> Div {
         let id = &row.info.id;
         let palette = self.properties.palette;
+        let copy =
+            crate::i18n::page_header(&self.properties.shell.read(self.app).state.display_language);
         let name = if writable {
             // The one-pixel focus border and three pixels of padding place the icon at the
             // cell padding of a read-only name.
@@ -314,7 +363,7 @@ impl Panel<'_> {
             let hint = if row.kind == "Date" {
                 "YYYY-MM-DD"
             } else {
-                "Empty"
+                copy.empty
             };
             let field = self.input(
                 &value_id,
@@ -345,7 +394,7 @@ impl Panel<'_> {
         } else {
             value = value.child(div().flex_1().min_w_0().line_height(px(22.0)).child(
                 if row.value.is_empty() {
-                    "Empty".to_owned()
+                    copy.empty.to_owned()
                 } else {
                     row.value.to_owned()
                 },
@@ -376,7 +425,7 @@ impl Panel<'_> {
         })
     }
 
-    fn date_menu(&mut self, row: Row<'_>, ordinal: i32) -> Div {
+    fn date_menu(&mut self, value: &str, save: Commit, ordinal: i32) -> Div {
         let year = ordinal.div_euclid(12);
         let month = ordinal.rem_euclid(12) as u32 + 1;
         let first = days_from_civil(year, month, 1);
@@ -393,7 +442,9 @@ impl Panel<'_> {
             let controls = self.controls.clone();
             move |_: &mut Window, app: &mut App| {
                 controls.update(app, |state, cx| {
-                    if let Some((Menu::Date { month, .. }, _)) = &mut state.menu {
+                    if let Some((Menu::Date { month, .. } | Menu::Journal(month), _)) =
+                        &mut state.menu
+                    {
                         *month = (*month + delta).clamp(0, 119_999);
                         cx.notify();
                     }
@@ -407,19 +458,22 @@ impl Panel<'_> {
             .child(activate(previous, prev_stop, step(-1)))
             .child(self.menu_label(&format!("{year:04}-{month:02}")))
             .child(activate(following, next_stop, step(1)));
+        let locale = crate::i18n::Locale::parse(
+            &self.properties.shell.read(self.app).state.display_language,
+        );
         let mut calendar = self.menu("date").child(header).child(div().flex().children(
-            ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"].map(|day| {
+            crate::i18n::property_weekdays(locale).map(|day| {
                 div()
                     .w(px(30.0))
                     .flex()
                     .justify_center()
                     .text_size(px(11.0))
+                    .truncate()
                     .text_color(self.properties.palette.text_muted)
                     .child(day)
             }),
         ));
         let choices = padding + next - first;
-        let save = self.value_commit(&row.info.id);
         for week in (0..choices).step_by(7) {
             let mut strip = div().flex();
             for column in 0..7 {
@@ -431,7 +485,7 @@ impl Panel<'_> {
                 let date = format!("{year:04}-{month:02}-{day:02}");
                 let (button, stop) = self.control(&format!("date.{day}"), &day.to_string(), None);
                 let button = button.px(px(0.0)).w(px(30.0)).justify_center();
-                let button = if date == row.value {
+                let button = if date == value {
                     button.bg(self.properties.palette.accent_soft)
                 } else {
                     button
@@ -445,15 +499,16 @@ impl Panel<'_> {
             }
             calendar = calendar.child(strip);
         }
-        let (clear, stop) = self.control("date.clear", "Clear date", None);
-        let controls = self.controls.clone();
-        calendar.child(activate(clear, stop, move |window, app| {
-            save(String::new(), app);
-            close_menu(&controls, window, app);
-        }))
+        calendar
     }
 
-    fn menu_trigger(&mut self, id: &str, label: &str, glyph: IconDef, menu: Menu) -> Stateful<Div> {
+    pub(super) fn menu_trigger(
+        &mut self,
+        id: &str,
+        label: &str,
+        glyph: IconDef,
+        menu: Menu,
+    ) -> Stateful<Div> {
         let (button, stop) = self.control(id, label, Some(glyph));
         let controls = self.controls.clone();
         let anchor = stop.clone();
@@ -591,7 +646,7 @@ impl Panel<'_> {
     }
 }
 
-fn date_month(value: &str) -> Option<i32> {
+pub(super) fn date_month(value: &str) -> Option<i32> {
     let (year, rest) = value.split_once('-')?;
     let (month, _) = rest.split_once('-')?;
     let year = year.parse::<i32>().ok()?;

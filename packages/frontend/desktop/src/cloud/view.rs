@@ -69,6 +69,7 @@ impl RenderOnce for CloudModal {
         }
         let shell = self.shell.read(app);
         let s = crate::i18n::sign_in(&shell.state.display_language);
+        let copy = crate::i18n::cloud_dialog(&shell.state.display_language);
         let dialog = match shell.cloud.dialog.as_ref() {
             Some(dialog) => dialog,
             None => return div(),
@@ -113,7 +114,7 @@ impl RenderOnce for CloudModal {
                 let pending_count = *pending_count;
                 let waiting = *choice == Some(SignOutChoice::WaitUntilSynced);
                 (
-                    "Sign out",
+                    copy.sign_out_title,
                     self.sign_out(scope, pending_count, waiting, busy, app),
                 )
             }
@@ -122,7 +123,7 @@ impl RenderOnce for CloudModal {
                 let cancel_only = shell.cloud.migration_cancel;
                 let candidates = shell.cloud.migration_candidates.clone();
                 (
-                    "Enable AFFiNE Cloud",
+                    copy.enable_title,
                     self.enable_cloud(phase, candidates, cancel_only, busy, app),
                 )
             }
@@ -463,29 +464,27 @@ impl CloudModal {
         busy: bool,
         app: &mut App,
     ) -> AnyElement {
+        let t = crate::i18n::cloud_dialog(&self.shell.read(app).state.display_language);
+        let message = if waiting { t.waiting } else { t.pending };
         let mut body = div().flex().flex_col().gap(px(8.0)).child(note(
-            if waiting {
-                format!("Waiting for {pending} changes to sync.")
-            } else {
-                format!("{pending} changes have not synced. Choose what to do before signing out.")
-            },
+            message.replace("{n}", &pending.to_string()),
             self.palette,
         ));
         if !waiting {
             for (id, label, choice) in [
                 (
                     "desktop.shell.cloud_wait",
-                    "Wait until synced",
+                    t.wait,
                     SignOutChoice::WaitUntilSynced,
                 ),
                 (
                     "desktop.shell.cloud_copy",
-                    "Save local copy & sign out",
+                    t.save,
                     SignOutChoice::SaveLocalCopyThenSignOut,
                 ),
                 (
                     "desktop.shell.cloud_discard",
-                    "Discard unsynced changes & sign out",
+                    t.discard,
                     SignOutChoice::DiscardUnsyncedAndSignOut,
                 ),
             ] {
@@ -514,20 +513,13 @@ impl CloudModal {
         busy: bool,
         app: &mut App,
     ) -> AnyElement {
+        let t = crate::i18n::cloud_dialog(&self.shell.read(app).state.display_language);
         let description = match phase {
-            None | Some(EnableCloudPhase::Local) => {
-                "Sync this workspace across your devices. You can keep editing while it uploads."
-            }
-            Some(EnableCloudPhase::Preparing) => "Preparing your workspace for upload.",
-            Some(EnableCloudPhase::PendingConfirmation) => {
-                "Checking whether the cloud workspace was created."
-            }
-            Some(EnableCloudPhase::Copying | EnableCloudPhase::CatchingUp) => {
-                "Uploading your documents and files."
-            }
-            Some(EnableCloudPhase::Switching | EnableCloudPhase::Cloud) => {
-                "Verifying the cloud copy and switching workspaces."
-            }
+            None | Some(EnableCloudPhase::Local) => t.description,
+            Some(EnableCloudPhase::Preparing) => t.preparing,
+            Some(EnableCloudPhase::PendingConfirmation) => t.checking,
+            Some(EnableCloudPhase::Copying | EnableCloudPhase::CatchingUp) => t.uploading,
+            Some(EnableCloudPhase::Switching | EnableCloudPhase::Cloud) => t.verifying,
         };
         let rows = candidates
             .into_iter()
@@ -536,7 +528,7 @@ impl CloudModal {
                 self.action(
                     ("desktop.shell.cloud_candidate", index),
                     ui::snap_id!("desktop.shell.cloud_candidate.{index}"),
-                    format!("Use workspace {id}"),
+                    t.candidate.replace("{id}", &id),
                     false,
                     busy || cancel_only,
                     move |shell, cx| shell.adopt_enable_cloud(id.clone(), cx),
@@ -555,10 +547,10 @@ impl CloudModal {
                     "desktop.shell.cloud_enable",
                     ui::snap_id!("desktop.shell.cloud_enable"),
                     match phase {
-                        None => "Enable AFFiNE Cloud",
-                        Some(EnableCloudPhase::PendingConfirmation) => "Check again",
-                        Some(EnableCloudPhase::Preparing) => "Retry",
-                        _ => "Continue",
+                        None => t.enable_title,
+                        Some(EnableCloudPhase::PendingConfirmation) => t.check_again,
+                        Some(EnableCloudPhase::Preparing) => t.retry,
+                        _ => t.next,
                     },
                     true,
                     busy,
@@ -570,7 +562,7 @@ impl CloudModal {
                 self.action(
                     "desktop.shell.cloud_cancel_move",
                     ui::snap_id!("desktop.shell.cloud_cancel_move"),
-                    "Cancel upload",
+                    t.cancel_upload,
                     false,
                     busy,
                     |shell, cx| shell.cancel_enable_cloud(cx),

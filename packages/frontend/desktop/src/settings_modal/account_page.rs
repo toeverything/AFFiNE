@@ -3,13 +3,14 @@
 use affine_client::auth::AccountAccess;
 use ui::{
     App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, StyledImage, Window, div, px,
+    StatefulInteractiveElement, Styled, StyledImage, Window, div, px, svg,
 };
 
 use super::{
     SettingsModal,
     controls::{FocusStops, focus_stop},
     i18n::SettingsStrings,
+    navigation::action,
 };
 use crate::{DesktopFlexExt, cloud::view::action_button};
 
@@ -21,17 +22,7 @@ impl SettingsModal {
         window: &mut Window,
         app: &mut App,
     ) -> Vec<Div> {
-        let [
-            _,
-            _,
-            intro,
-            sign_in,
-            sign_out,
-            signed_in,
-            locked,
-            expired,
-            server,
-        ] = labels.account;
+        let [_, _, intro, sign_in, sign_out, _, locked, expired, _] = labels.account;
         let view = self.shell.read(app);
         let active = view.cloud.active_scope.clone();
         let access = active
@@ -44,102 +35,39 @@ impl SettingsModal {
         }
         let view = self.shell.read(app);
         let busy = view.cloud_action_busy();
+        let error = view.cloud.error.clone();
         let palette = self.palette;
-        let mut card = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .p(px(16.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(palette.border);
-        if let Some(scope) = &active {
-            let profile = view
-                .cloud
-                .accounts
-                .get(scope)
-                .and_then(|account| account.profile.as_ref());
-            let email = profile
-                .and_then(|profile| profile.email.as_deref())
-                .unwrap_or(&scope.user_id);
-            let name = profile
-                .and_then(|profile| profile.name.as_deref())
-                .unwrap_or(email);
-            let avatar = name
-                .trim()
-                .chars()
-                .next()
-                .map(|ch| ch.to_uppercase().collect::<String>())
-                .unwrap_or_else(|| "?".to_owned());
-            card = card
-                .child(
-                    div()
-                        .flex()
-                        .items_start()
-                        .gap(px(10.0))
-                        .child(
-                            div()
-                                .size(px(32.0))
-                                .flex_shrink(0.0)
-                                .rounded(px(16.0))
-                                .bg(palette.accent_soft)
-                                .text_color(palette.text_primary)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(avatar),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .min_w_0()
-                                .child(name.to_owned())
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .text_color(palette.text_secondary)
-                                        .child(email.to_owned()),
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(palette.text_secondary)
-                        .child(format!("{server} {}", scope.origin)),
-                );
-        }
+        let mut card = div().w_full().flex().flex_col().gap(px(12.0));
         let message = match access {
-            AccountAccess::Active => signed_in,
+            AccountAccess::Active => "",
             AccountAccess::VaultLocked => locked,
             AccountAccess::ReauthRequired => expired,
             AccountAccess::Sealed | AccountAccess::SignedOut => intro,
         };
-        card = card.child(
-            div()
-                .text_size(px(13.0))
-                .text_color(palette.text_secondary)
-                .child(message),
-        );
-        if let Some(error) = &view.cloud.error {
+        if access != AccountAccess::Active {
+            card = card.child(
+                div()
+                    .text_size(px(13.0))
+                    .text_color(palette.text_secondary)
+                    .child(message),
+            );
+        }
+        if let Some(message) = &error {
             card = card.child(
                 div()
                     .text_size(px(13.0))
                     .text_color(palette.danger)
-                    .child(error.clone()),
+                    .child(message.clone()),
             );
         }
-        if access != AccountAccess::VaultLocked {
+        if matches!(
+            access,
+            AccountAccess::SignedOut | AccountAccess::Sealed | AccountAccess::ReauthRequired
+        ) {
             let weak = self.shell.downgrade();
             let active_for_btn = active.clone();
             let activate = move |app: &mut App| {
                 let _ = weak.update(app, |shell, cx| match (&active_for_btn, access) {
-                    (Some(scope), AccountAccess::Active) => {
-                        shell.request_sign_out(scope.clone(), cx)
-                    }
                     (Some(scope), AccountAccess::ReauthRequired) => {
                         shell.open_cloud_sign_in(None, Some(scope.clone()), String::new(), cx)
                     }
@@ -151,34 +79,25 @@ impl SettingsModal {
             let stop = focus_stop(id, stops, window, app);
             card = card.child(
                 div().flex().child(
-                    action_button(
-                        id,
-                        if access == AccountAccess::Active {
-                            sign_out
-                        } else {
-                            sign_in
-                        },
-                        palette,
-                        access != AccountAccess::Active,
-                        busy,
-                    )
-                    .track_focus(&stop.handle)
-                    .on_key_down(move |event, window, app| {
-                        if !busy && matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                            activate_key(app);
-                            window.prevent_default();
-                            app.stop_propagation();
-                        }
-                    })
-                    .on_click(move |_, _, app| {
-                        if !busy {
-                            activate(app);
-                        }
-                    }),
+                    action_button(id, sign_in, palette, true, busy)
+                        .track_focus(&stop.handle)
+                        .on_key_down(move |event, window, app| {
+                            if !busy && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                activate_key(app);
+                                window.prevent_default();
+                                app.stop_propagation();
+                            }
+                        })
+                        .on_click(move |_, _, app| {
+                            if !busy {
+                                activate(app);
+                            }
+                        }),
                 ),
             );
         }
-        let mut sections = vec![card];
+        let show_status = access != AccountAccess::Active || error.is_some();
+        let mut sections = Vec::new();
         if access == AccountAccess::Active
             && let Some(scope) = active.as_ref()
         {
@@ -200,8 +119,13 @@ impl SettingsModal {
                 .unwrap_or_default();
             let known_email =
                 super::account_delete::account_email(self.shell.read(app), scope).is_some();
+            let language = &self.shell.read(app).state.display_language;
+            let desc = crate::i18n::shell_surfaces(language).sign_out_desc;
             sections
                 .push(self.account_profile_section(labels, scope, &settings, stops, window, app));
+            if show_status {
+                sections.push(card);
+            }
             sections
                 .push(self.account_sign_in_section(labels, scope, &settings, stops, window, app));
             sections.push(self.account_storage_section(scope, sec.as_ref(), stops, window, app));
@@ -213,6 +137,49 @@ impl SettingsModal {
                 window,
                 app,
             ));
+            let sign_out_scope = scope.clone();
+            let shell = self.shell.clone();
+            sections.push(
+                div().child(
+                    action(
+                        "desktop.settings.account.action",
+                        palette,
+                        stops,
+                        window,
+                        app,
+                        move |_, app| {
+                            shell.update(app, |view, cx| {
+                                if view.cloud.active_scope.as_ref() == Some(&sign_out_scope)
+                                    && view.cloud.access(&sign_out_scope) == AccountAccess::Active
+                                    && !view.cloud_action_busy()
+                                {
+                                    view.request_sign_out(sign_out_scope.clone(), cx);
+                                }
+                            });
+                        },
+                    )
+                    .snapshot_text(sign_out)
+                    .w_full()
+                    .justify_between()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .opacity(if busy { 0.5 } else { 1.0 })
+                    .child(
+                        div().flex().flex_col().gap(px(3.0)).child(sign_out).child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(palette.text_secondary)
+                                .child(desc),
+                        ),
+                    )
+                    .child(
+                        svg()
+                            .data(ui_tokens::icons::ARROW_RIGHT_SMALL.svg.as_bytes())
+                            .size(px(16.0))
+                            .text_color(palette.text_secondary),
+                    ),
+                ),
+            );
             sections.push(self.account_delete_section(
                 labels.cloud,
                 scope,
@@ -221,6 +188,8 @@ impl SettingsModal {
                 window,
                 app,
             ));
+        } else {
+            sections.push(card);
         }
         sections
     }

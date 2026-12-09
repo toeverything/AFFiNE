@@ -205,7 +205,7 @@ fn workspace_name_save_enter_escape_and_avatar_preset() {
     assert_eq!(settings.text(FEEDBACK), "Saved");
     assert_eq!(
         settings.text("desktop.settings.navigation.workspace"),
-        "Studio"
+        "Workspace"
     );
 
     settings.click(AVATAR);

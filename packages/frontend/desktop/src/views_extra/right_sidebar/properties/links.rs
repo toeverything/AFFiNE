@@ -45,10 +45,10 @@ enum LinkDirection {
 }
 
 impl LinkDirection {
-    fn label(self) -> &'static str {
+    fn label(self, t: &crate::i18n::PageHeaderStrings) -> &'static str {
         match self {
-            Self::Outgoing => "Outgoing links",
-            Self::Backlinks => "Backlinks",
+            Self::Outgoing => t.outgoing_links,
+            Self::Backlinks => t.backlinks,
         }
     }
 
@@ -75,13 +75,20 @@ impl LinkSection {
 }
 
 impl Properties {
-    fn link_row(&self, direction: LinkDirection, doc: &DesktopDocMeta) -> ui::Stateful<Div> {
+    fn link_row(
+        &self,
+        direction: LinkDirection,
+        doc: &DesktopDocMeta,
+        app: &App,
+    ) -> ui::Stateful<Div> {
         let palette = self.palette;
         let shell = self.shell.clone();
         let workspace = self.workspace.clone();
         let id = doc.id.clone();
         let label: SharedString = if doc.title.trim().is_empty() {
-            SharedString::new_static("Untitled")
+            SharedString::new_static(
+                crate::i18n::page_header(&shell.read(app).state.display_language).untitled,
+            )
         } else {
             doc.title.clone().into()
         };
@@ -170,7 +177,10 @@ impl Properties {
         let mut section =
             self.link_section_header(direction, docs.len(), collapsed, scroll, window, app);
         if !collapsed {
-            section = section.children(docs.into_iter().map(|doc| self.link_row(direction, doc)));
+            section = section.children(
+                docs.into_iter()
+                    .map(|doc| self.link_row(direction, doc, app)),
+            );
         }
         Some(section)
     }
@@ -211,7 +221,7 @@ impl Properties {
             let Some(entry) = store.get_doc(id) else {
                 continue;
             };
-            let mut row = self.link_row(direction, &entry.meta);
+            let mut row = self.link_row(direction, &entry.meta, app);
             if index + 1 < count {
                 row = row.mb(px(LINK_ROW_GAP));
             }
@@ -263,7 +273,8 @@ impl Properties {
         let palette = self.palette;
         let prefix = self.location.snapshot_prefix();
         let key = direction.key();
-        let label = format!("{} · {count}", direction.label());
+        let copy = crate::i18n::page_header(&self.shell.read(app).state.display_language);
+        let label = format!("{} · {count}", direction.label(copy));
         let state = scroll.read(app);
         let focus = match direction {
             LinkDirection::Outgoing => &state.outgoing.focus,

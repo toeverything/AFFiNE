@@ -34,6 +34,7 @@ pub(super) fn render_controls(
     window: &mut Window,
     app: &mut App,
 ) -> Div {
+    let copy = crate::i18n::shell_surfaces(&shell.read(app).state.display_language);
     let mut make = |id: &'static str,
                     snapshot: ui::SnapshotId,
                     label: &'static str,
@@ -62,21 +63,21 @@ pub(super) fn render_controls(
     let close = make(
         "peek-close",
         ui::snap_id!("desktop.peek.close"),
-        "Close",
+        copy.peek_close,
         CLOSE_ICON_SVG,
         ControlAction::Peek(PeekAction::Close),
     );
     let expand = make(
         "peek-open-current",
         ui::snap_id!("desktop.peek.open_current"),
-        "Expand to full page",
+        copy.peek_expand,
         ui_tokens::icons::EXPAND_FULL.svg.as_bytes(),
         ControlAction::Peek(PeekAction::OpenInCurrentPane),
     );
     let new_tab = make(
         "peek-open-new-tab",
         ui::snap_id!("desktop.peek.open_new_tab"),
-        "Open in new tab",
+        copy.peek_new_tab,
         ui_tokens::icons::OPEN_IN_NEW.svg.as_bytes(),
         ControlAction::Peek(PeekAction::OpenInNewTab),
     );
@@ -84,7 +85,7 @@ pub(super) fn render_controls(
         make(
             "peek-open-split",
             ui::snap_id!("desktop.peek.open_split"),
-            "Open in split view",
+            copy.peek_split,
             SPLIT_ICON_SVG,
             ControlAction::Peek(PeekAction::OpenInSplitView),
         )
@@ -92,14 +93,14 @@ pub(super) fn render_controls(
     let copy_link = make(
         "peek-copy-link",
         ui::snap_id!("desktop.peek.copy_link"),
-        "Copy link",
+        copy.peek_copy,
         ui_tokens::icons::LINK.svg.as_bytes(),
         ControlAction::CopyLink,
     );
     let open_info = make(
         "peek-open-info",
         ui::snap_id!("desktop.peek.open_info"),
-        "Open doc info",
+        copy.peek_info,
         INFO_ICON_SVG,
         ControlAction::OpenInfo,
     );

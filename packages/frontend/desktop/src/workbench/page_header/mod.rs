@@ -7,7 +7,7 @@
 pub(crate) mod doc_icon;
 mod icon_picker;
 mod properties_table;
-mod property_cells;
+pub(crate) mod property_cells;
 mod property_rows;
 mod shell_ops;
 mod tag_picker;

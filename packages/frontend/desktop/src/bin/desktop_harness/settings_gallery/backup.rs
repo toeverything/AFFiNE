@@ -125,6 +125,7 @@ pub(super) fn capture_backup_gallery(
         violations,
     )?;
 
+    click_snap(&list, "desktop.settings.backup.item.0.more")?;
     click_snap(&list, "desktop.settings.backup.item.0.delete")?;
     list.platform.run_until_parked();
     capture(

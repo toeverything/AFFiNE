@@ -77,6 +77,14 @@ impl DesktopShellView {
     /// Enforces `can_toggle` (`!busy && if public { can_unpublish } else { can_publish }`).
     /// Unauthorized calls perform zero RPC requests.
     pub fn toggle_doc_publication(&mut self, cx: &mut Context<Self>) -> bool {
+        self.toggle_doc_publication_in_mode(None, cx)
+    }
+
+    pub(crate) fn toggle_doc_publication_in_mode(
+        &mut self,
+        mode: Option<PublicDocViewMode>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !self.collab.share.can_toggle() {
             return false;
         }
@@ -102,7 +110,7 @@ impl DesktopShellView {
             let result = if current.public {
                 port.revoke_public_doc(&scope, &workspace_id, &doc_id).await
             } else {
-                port.publish_doc(&scope, &workspace_id, &doc_id, current.mode)
+                port.publish_doc(&scope, &workspace_id, &doc_id, mode.unwrap_or(current.mode))
                     .await
             };
             let _ = shell.update(cx, |this, cx| {

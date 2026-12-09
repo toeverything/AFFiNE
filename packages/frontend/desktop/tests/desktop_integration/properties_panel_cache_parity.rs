@@ -602,3 +602,56 @@ fn visibility_menu_matches_web_geometry_and_colors_for_each_selection() -> Resul
     }
     Ok(())
 }
+
+#[test]
+fn inspector_mode_journal_and_template_write_through_the_property_controls() -> Result<()> {
+    for (theme, name) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+        let (mut state, _) = state(theme);
+        for id in ["docPrimaryMode", "journal", "template"] {
+            assert!(state.store.edit_workspace_custom_property(
+                id,
+                None,
+                Some("always-show"),
+                false
+            ));
+        }
+        let shell = Shell::new(state)?;
+        shell.click("desktop.inspector.custom.edgeless")?;
+        shell.click("desktop.inspector.custom.template")?;
+        shell.click("desktop.inspector.custom.journal")?;
+        shell.click("desktop.inspector.custom.journal.date")?;
+        shell.click("desktop.inspector.custom.date.4")?;
+        shell.edit(|state| {
+            let meta = state.store.get_doc(DOC).expect("document");
+            assert_eq!(
+                meta.meta.default_mode,
+                affine_store::directory::DocMode::Edgeless
+            );
+            assert_eq!(meta.meta.journal_date.as_deref(), Some("2026-12-04"));
+            assert!(state.store.doc_is_template(DOC));
+        })?;
+        if let Some(dir) = std::env::var_os("AFFINE_SHELL_EVIDENCE") {
+            let bytes = shell.render_image()?;
+            let image = image::RgbaImage::from_raw(1280, 800, bytes).context("inspector image")?;
+            image.save(std::path::Path::new(&dir).join(format!("properties-{name}.png")))?;
+        }
+        shell.click("desktop.inspector.custom.journal")?;
+        assert!(
+            shell
+                .bounds("desktop.inspector.custom.journal.date")?
+                .is_none()
+        );
+        shell.edit(|state| {
+            assert!(
+                state
+                    .store
+                    .get_doc(DOC)
+                    .expect("document")
+                    .meta
+                    .journal_date
+                    .is_none()
+            );
+        })?;
+    }
+    Ok(())
+}
