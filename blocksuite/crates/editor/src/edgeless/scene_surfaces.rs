@@ -322,6 +322,7 @@ pub(super) fn resolve_surfaces_and_items(
         .map_or(&[][..], |cached| cached.layouts.as_ref());
     let surface_input = SurfaceSceneInput {
         doc_id: &input.snapshot.doc_id,
+        doc_rev: Some(input.doc_rev),
         root: input.snapshot.root.as_ref(),
         external: &external,
         overrides: live_overrides,

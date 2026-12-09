@@ -2,6 +2,7 @@
 mod connector;
 mod incremental;
 mod labels;
+mod layout;
 pub mod mindmap;
 #[cfg(test)]
 mod oracle;
@@ -13,12 +14,14 @@ mod shapes;
 mod strokes;
 
 pub use connector::{preview_connector_polyline, preview_curve_cubic, snap_connector_endpoint};
+pub use layout::{SurfaceLayout, layout_surface};
+pub(crate) use layout::{SurfaceSceneInput, layout_surface_in_doc};
 pub use mindmap::{
     MindmapTree, MindmapTreeNode, build_mindmap_tree, collapsed_descendant_ids,
     compute_mindmap_layout, mindmap_connectors, resolve_surface_element_bounds,
 };
-pub use paint::{SurfaceLayout, layout_surface, paint_surface, surface_element};
-pub(crate) use paint::{SurfaceSceneInput, layout_surface_in_doc, paint_surface_transformed};
+pub(crate) use paint::paint_surface_transformed;
+pub use paint::{paint_surface, surface_element};
 pub use rtl::is_gfx_text_rtl;
 use ui::{Bounds, Pixels, Point, point, px, size};
 
