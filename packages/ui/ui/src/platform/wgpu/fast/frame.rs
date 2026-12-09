@@ -71,6 +71,9 @@ pub(crate) struct FrameState {
     instances: Vec<PathInstance>,
     sprites: Vec<PathSprite>,
     path_batches: Vec<PathBatch>,
+    offsets: Vec<u64>,
+    steps: Vec<DrawStep>,
+    clip_stack: Vec<crate::platform::wgpu::fast::rounded_clip::Clip>,
 }
 
 /// The GPU objects a frame is recorded with, borrowed from whoever owns them:
@@ -188,8 +191,9 @@ pub(crate) struct SceneUpload {
     polychrome_sprites: InstanceBinding,
 }
 
+/// An empty array has no bind group: nothing draws from it.
 struct InstanceBinding {
-    group: wgpu::BindGroup,
+    group: Option<wgpu::BindGroup>,
     first: u32,
 }
 
@@ -307,7 +311,7 @@ fn record_with(
         .and_then(|(uploads, paths)| {
             let target = host.target()?;
             Ok(record(
-                &target, state, scene, frame_view, clear, &scenes, &uploads, &paths,
+                &target, state, frame_view, clear, &scenes, &uploads, &paths,
             ))
         });
 
@@ -421,41 +425,49 @@ fn upload(
 
     let alignment = host.instance_data_alignment();
     let texture_transport = matches!(host.target()?.instance_data, InstanceSource::Texture(_));
-    let mut strides = [
+    const STRIDES: [usize; SCENE_ARRAYS + 2] = [
         size_of::<crate::Quad>(),
         size_of::<crate::Shadow>(),
         size_of::<crate::Underline>(),
         size_of::<crate::MonochromeSprite>(),
         size_of::<crate::SubpixelSprite>(),
         size_of::<crate::PolychromeSprite>(),
-    ]
-    .repeat(scenes.len());
-    strides.extend([size_of::<PathInstance>(), size_of::<PathSprite>()]);
-    let mut offsets = Vec::with_capacity(arrays.len());
+        size_of::<PathInstance>(),
+        size_of::<PathSprite>(),
+    ];
+    let path_arrays = scenes.len() * SCENE_ARRAYS;
+    let stride = |index: usize| match index.checked_sub(path_arrays) {
+        Some(path_array) => STRIDES[SCENE_ARRAYS + path_array] as u64,
+        None => STRIDES[index % SCENE_ARRAYS] as u64,
+    };
+    let offsets = &mut state.offsets;
+    offsets.clear();
     let mut end = 0u64;
-    for (data, &stride) in arrays.iter().zip(&strides) {
+    for (index, data) in arrays.iter().enumerate() {
         let alignment = if texture_transport {
-            common_multiple(alignment, stride as u64)
+            common_multiple(alignment, stride(index))
         } else {
             alignment
         };
         let offset = end.next_multiple_of(alignment);
         offsets.push(offset);
-        // wgpu rejects zero-sized bindings, so empty arrays still reserve the
-        // 16-byte minimum.
-        end = offset + binding_size(data);
+        // An empty array takes no space: it gets no binding.
+        if !data.is_empty() {
+            end = offset + data.len() as u64;
+        }
         if texture_transport {
             end = end.next_multiple_of(16);
         }
     }
     let end = end.next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
-    host.reserve_instance_data(end)?;
+    if end > 0 {
+        host.reserve_instance_data(end)?;
+    }
 
     let target = host.target()?;
     if let InstanceSource::Storage(buffer) = target.instance_data
-        && arrays.iter().any(|data| !data.is_empty())
+        && let Some(size) = wgpu::BufferSize::new(end)
     {
-        let size = wgpu::BufferSize::new(end).context("empty instance upload")?;
         let mut view = target
             .queue
             .write_buffer_with(buffer, 0, size)
@@ -469,49 +481,41 @@ fn upload(
         }
     }
 
-    let mut writes = u64::from(matches!(target.instance_data, InstanceSource::Storage(_)));
-    let texture_binding = if let InstanceSource::Texture(view) = target.instance_data {
+    let mut writes =
+        u64::from(matches!(target.instance_data, InstanceSource::Storage(_)) && end > 0);
+    if let InstanceSource::Texture(_) = target.instance_data {
         for (&offset, data) in offsets.iter().zip(&arrays) {
             if !data.is_empty() {
                 writes += host.write_instance_texture(offset, data) as u64;
             }
         }
-        Some(target.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("frame_instance_texture"),
-            layout: &target.bind_group_layouts.instances,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(view),
-            }],
-        }))
-    } else {
-        None
-    };
+    }
 
     let bytes = arrays.iter().map(|data| data.len() as u64).sum();
     state.instance_uploads = (bytes, writes);
-    let bind_groups = &state.bind_groups;
+    let (bind_groups, offsets) = (&state.bind_groups, &state.offsets);
+    let layout = &target.bind_group_layouts.instances;
     let bind = |index: usize, label: &str| {
-        if let Some(group) = &texture_binding {
-            return InstanceBinding {
-                group: group.clone(),
-                first: (offsets[index] / strides[index] as u64) as u32,
-            };
-        }
-        let InstanceSource::Storage(buffer) = target.instance_data else {
-            unreachable!()
-        };
-        InstanceBinding {
-            group: bind_groups.storage(
+        let group = match target.instance_data {
+            _ if arrays[index].is_empty() => None,
+            InstanceSource::Storage(buffer) => Some(bind_groups.storage(
                 target.device,
-                &target.bind_group_layouts.instances,
+                layout,
                 label,
                 buffer,
                 offsets[index],
-                binding_size(arrays[index]),
-            ),
-            first: 0,
-        }
+                arrays[index].len() as u64,
+            )),
+            InstanceSource::Texture(view) => {
+                bind_groups.instance_texture(target.device, layout, view)
+            }
+        };
+        let first = if texture_transport {
+            (offsets[index] / stride(index)) as u32
+        } else {
+            0
+        };
+        InstanceBinding { group, first }
     };
     let uploads = (0..scenes.len())
         .map(|scene| {
@@ -532,10 +536,6 @@ fn upload(
         sprites: bind(paths + 1, "path_sprites_bind_group"),
     };
     Ok((uploads, paths))
-}
-
-fn binding_size(data: &[u8]) -> u64 {
-    (data.len() as u64).max(16)
 }
 
 fn common_multiple(left: u64, right: u64) -> u64 {
@@ -559,7 +559,6 @@ unsafe fn bytes_of<T>(instances: &[T]) -> &[u8] {
 fn record(
     target: &FrameTarget,
     state: &mut FrameState,
-    scene: &Scene,
     frame_view: &wgpu::TextureView,
     clear: wgpu::Color,
     scenes: &[PlannedScene],
@@ -572,16 +571,13 @@ fn record(
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("main_encoder"),
         });
-    let main = scenes.len() - 1;
     draw_scene(
         target,
         state,
         &mut encoder,
         &SceneDraw {
-            scene,
-            upload: &uploads[main],
+            scene: scenes.len() - 1,
             paths,
-            path_batches: &scenes[main].path_batches,
             view: frame_view,
             clear: Some(clear),
             label: "main_pass",
@@ -599,10 +595,9 @@ fn record(
 
 /// A scene to draw, where, and with what.
 pub(crate) struct SceneDraw<'a> {
-    pub(crate) scene: &'a Scene,
-    pub(crate) upload: &'a SceneUpload,
+    /// The index of the scene in the graph.
+    pub(crate) scene: usize,
     pub(crate) paths: &'a PathUpload,
-    pub(crate) path_batches: &'a [PathBatch],
     pub(crate) view: &'a wgpu::TextureView,
     pub(crate) clear: Option<wgpu::Color>,
     pub(crate) label: &'a str,
@@ -621,32 +616,33 @@ pub(crate) struct PathTargets<'a> {
     pub(crate) msaa: Option<&'a wgpu::TextureView>,
 }
 
-struct DrawStep<'a> {
-    scene: &'a Scene,
-    upload: &'a SceneUpload,
+/// A batch to draw: indices into the [`DrawGraph`], so that the steps
+/// outlive the frame's borrows and keep their allocation.
+struct DrawStep {
+    scene: usize,
     batch: PrimitiveBatch,
     clip: Option<usize>,
-    path: Option<&'a PathBatch>,
+    /// The index of the batch in the scene's path batches.
+    path: Option<usize>,
     path_group: Option<Range<u32>>,
 }
 
-impl DrawStep<'_> {
+impl DrawStep {
     fn path_key(&self) -> (usize, Option<Range<u32>>) {
-        (self.scene as *const Scene as usize, self.path_group.clone())
+        (self.scene, self.path_group.clone())
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_steps<'a>(
-    scene: &'a Scene,
-    upload: &'a SceneUpload,
-    paths: &'a [PathBatch],
-    graph: &'a DrawGraph<'a>,
+fn collect_steps(
+    graph: &DrawGraph,
+    index: usize,
     clips: &mut Vec<crate::platform::wgpu::fast::rounded_clip::Clip>,
     binding: Option<usize>,
-    steps: &mut Vec<DrawStep<'a>>,
+    steps: &mut Vec<DrawStep>,
     cache: &mut crate::platform::wgpu::fast::rounded_clip::Cache,
 ) {
+    let plan = &graph.scenes[index];
+    let scene = plan.scene;
     let mut path_index = 0;
     let mut path_group = None;
     for batch in scene.batches() {
@@ -656,21 +652,15 @@ fn collect_steps<'a>(
         } = batch
             && crate::platform::wgpu::fast::rounded_clip::group(scene, texture_id).is_some()
         {
-            let plan = graph
-                .scenes
-                .iter()
-                .find(|plan| std::ptr::eq(plan.scene, scene))
-                .expect("planned clip scene");
             let group = plan
                 .groups
                 .iter()
                 .find(|group| group.texture == texture_id.index)
                 .expect("planned clip group");
-            let child = &graph.scenes[group.content];
             for index in range.clone() {
                 clips.push(crate::platform::wgpu::fast::rounded_clip::Clip::new(
                     &scene.polychrome_sprites[index],
-                    child.scene,
+                    graph.scenes[group.content].scene,
                 ));
                 let child_binding = cache.sets.len();
                 cache
@@ -678,10 +668,8 @@ fn collect_steps<'a>(
                     .push([clips.len() as u32, cache.clips.len() as u32]);
                 cache.clips.extend_from_slice(clips);
                 collect_steps(
-                    child.scene,
-                    &graph.uploads[group.content],
-                    &child.path_batches,
                     graph,
+                    group.content,
                     clips,
                     Some(child_binding),
                     steps,
@@ -692,18 +680,17 @@ fn collect_steps<'a>(
             continue;
         }
         let path = if matches!(&batch, PrimitiveBatch::Paths(range) if !range.is_empty()) {
-            let path = paths.get(path_index);
             path_index += 1;
+            let path = plan.path_batches.get(path_index - 1);
             if let Some(group) = path.and_then(|path| path.group.clone()) {
                 path_group = Some(group);
             }
-            path
+            path.map(|_| path_index - 1)
         } else {
             None
         };
         steps.push(DrawStep {
-            scene,
-            upload,
+            scene: index,
             batch,
             clip: binding,
             path,
@@ -723,6 +710,8 @@ pub(crate) fn draw_scene(
         bind_groups,
         paths,
         rounded_clips,
+        steps,
+        clip_stack,
         ..
     } = state;
     let pipelines = target.pipelines;
@@ -746,17 +735,15 @@ pub(crate) fn draw_scene(
         .intermediate
         .map(|view| texture_bind_group("path_intermediate_texture_bind_group", view, false));
 
-    let mut steps = Vec::new();
+    steps.clear();
     rounded_clips.clips.clear();
     rounded_clips.sets.clear();
     collect_steps(
-        draw.scene,
-        draw.upload,
-        draw.path_batches,
         draw.graph,
-        &mut Vec::new(),
+        draw.scene,
+        clip_stack,
         None,
-        &mut steps,
+        steps,
         rounded_clips,
     );
     let clip_data = (!rounded_clips.sets.is_empty()).then(|| {
@@ -785,10 +772,10 @@ pub(crate) fn draw_scene(
     });
     let mut pass = begin_main_pass(encoder, draw.view, draw.label, draw.clear);
     let mut bound = PassState::default();
-    for step in steps {
+    for step in steps.drain(..) {
         let path_key = step.path_key();
-        let upload = step.upload;
-        let scene = step.scene;
+        let upload = &draw.graph.uploads[step.scene];
+        let path_batches = &draw.graph.scenes[step.scene].path_batches;
         let clip_offset = step
             .clip
             .map_or(0, |index| (index as u32 + 1) * clip_alignment);
@@ -819,7 +806,7 @@ pub(crate) fn draw_scene(
                 if range.is_empty() {
                     continue;
                 }
-                let Some(batch) = step.path else {
+                let Some(batch) = step.path.and_then(|path| path_batches.get(path)) else {
                     continue;
                 };
                 if rasterized_group != Some(path_key.clone()) {
@@ -839,12 +826,14 @@ pub(crate) fn draw_scene(
                 if rasterized_group.is_none() || !has_triangles(paths, &batch.paths) {
                     continue;
                 }
-                let Some(intermediate) = &intermediate else {
+                let (Some(intermediate), Some(sprites)) =
+                    (&intermediate, &draw.paths.sprites.group)
+                else {
                     continue;
                 };
                 bound.set_pipeline(&mut pass, &pipelines.paths);
                 bound.set_bind_group(&mut pass, 0, draw.globals);
-                bound.set_bind_group(&mut pass, 1, &draw.paths.sprites.group);
+                bound.set_bind_group(&mut pass, 1, sprites);
                 bound.set_bind_group(&mut pass, 2, intermediate);
                 bound.set_bind_group_dynamic(&mut pass, 3, clip_binding, clip_offset);
                 pass.draw(
@@ -905,7 +894,7 @@ pub(crate) fn draw_scene(
                     target.atlas,
                     &texture_bind_group,
                     texture_id,
-                    draw.scene.nearest_image_sampling,
+                    draw.graph.scenes[draw.scene].scene.nearest_image_sampling,
                 ) else {
                     continue;
                 };
@@ -982,12 +971,12 @@ fn draw_batch(
     texture: Option<&wgpu::BindGroup>,
     range: Range<usize>,
 ) {
-    if range.is_empty() {
+    let (false, Some(group)) = (range.is_empty(), &instances.group) else {
         return;
-    }
+    };
     state.set_pipeline(pass, pipeline);
     state.set_bind_group(pass, 0, globals);
-    state.set_bind_group(pass, 1, &instances.group);
+    state.set_bind_group(pass, 1, group);
     if let Some(texture) = texture {
         state.set_bind_group(pass, 2, texture);
     }
@@ -1033,8 +1022,11 @@ fn rasterize_group(
     let Some(group) = group.filter(|group| has_triangles(geometry, group)) else {
         return false;
     };
-    let (Some(path_intermediate_view), Some(pool)) = (targets.intermediate, geometry.bind_group())
-    else {
+    let (Some(path_intermediate_view), Some(pool), Some(instances)) = (
+        targets.intermediate,
+        geometry.bind_group(),
+        &paths.instances.group,
+    ) else {
         return false;
     };
     let (target_view, resolve_target) = match targets.msaa {
@@ -1057,7 +1049,7 @@ fn rasterize_group(
     });
     pass.set_pipeline(&target.pipelines.path_rasterization);
     pass.set_bind_group(0, targets.globals, &[]);
-    pass.set_bind_group(1, &paths.instances.group, &[]);
+    pass.set_bind_group(1, instances, &[]);
     pass.set_bind_group(2, pool, &[]);
     pass.set_bind_group(
         3,

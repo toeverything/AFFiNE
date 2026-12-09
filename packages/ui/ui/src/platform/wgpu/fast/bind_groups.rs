@@ -16,11 +16,19 @@ use crate::collections::HashMap;
 /// keeps its texture view or buffer alive, so entries must not linger.
 const KEEP_FRAMES: u64 = 2;
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../../../../tests/wgpu_frame_scratch_cache/mod.rs"]
+mod frame_scratch_tests;
+
 #[derive(Default)]
 pub(crate) struct BindGroupCache {
     frame: Cell<u64>,
     textures: RefCell<HashMap<wgpu::TextureView, [Option<(wgpu::BindGroup, u64)>; 2]>>,
-    instances: RefCell<HashMap<(wgpu::Buffer, u64, u64), (wgpu::BindGroup, u64)>>,
+    /// Keyed by buffer, then by range, so that a hit clones no buffer.
+    instances: RefCell<HashMap<wgpu::Buffer, HashMap<(u64, u64), (wgpu::BindGroup, u64)>>>,
+    /// The renderer has one instance texture at a time, bound without a
+    /// sampler, so its bind group has a slot of its own.
+    instance_texture: RefCell<Option<(wgpu::TextureView, (wgpu::BindGroup, u64))>>,
 }
 
 impl BindGroupCache {
@@ -37,7 +45,14 @@ impl BindGroupCache {
             }
             slots.iter().any(Option::is_some)
         });
-        self.instances.get_mut().retain(|_, entry| keep(entry));
+        // A buffer that grew gives way to a new one: drop its emptied map too.
+        self.instances.get_mut().retain(|_, ranges| {
+            ranges.retain(|_, entry| keep(entry));
+            !ranges.is_empty()
+        });
+        self.instance_texture
+            .get_mut()
+            .take_if(|(_, entry)| !keep(entry));
     }
 
     /// The bind group of `view` with `sampler`, in the `layout` that every
@@ -93,6 +108,33 @@ impl BindGroupCache {
         })
     }
 
+    /// The bind group of the instance texture `view`, in the `layout` of
+    /// instance bind groups.
+    pub(crate) fn instance_texture(
+        &self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        view: &wgpu::TextureView,
+    ) -> Option<wgpu::BindGroup> {
+        let frame = self.frame.get();
+        let mut slot = self.instance_texture.borrow_mut();
+        if slot.as_ref().is_none_or(|(cached, _)| cached != view) {
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("frame_instance_texture"),
+                layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(view),
+                }],
+            });
+            *slot = Some((view.clone(), (bind_group, frame)));
+        }
+        slot.as_mut().map(|(_, (bind_group, used))| {
+            *used = frame;
+            bind_group.clone()
+        })
+    }
+
     /// The bind group of `size` bytes of the storage `buffer` at `offset`.
     pub(crate) fn storage(
         &self,
@@ -105,8 +147,10 @@ impl BindGroupCache {
     ) -> wgpu::BindGroup {
         let frame = self.frame.get();
         let mut instances = self.instances.borrow_mut();
-        let key = (buffer.clone(), offset, size);
-        if let Some((bind_group, used)) = instances.get_mut(&key) {
+        if let Some((bind_group, used)) = instances
+            .get_mut(buffer)
+            .and_then(|ranges| ranges.get_mut(&(offset, size)))
+        {
             *used = frame;
             return bind_group.clone();
         }
@@ -122,7 +166,10 @@ impl BindGroupCache {
                 }),
             }],
         });
-        instances.insert(key, (bind_group.clone(), frame));
+        instances
+            .entry(buffer.clone())
+            .or_default()
+            .insert((offset, size), (bind_group.clone(), frame));
         bind_group
     }
 }
