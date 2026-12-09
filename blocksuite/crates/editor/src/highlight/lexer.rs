@@ -1,4 +1,7 @@
-use super::{HighlightSpan, HighlightedLine, LanguageId, TokenKind, language_spec};
+use super::{
+    HighlightSpan, HighlightedLine, LanguageId, TokenKind,
+    languages::{LanguageLookup, language_lookup},
+};
 
 /// Cross-line lexer state propagated from the end of one line to the start of the next.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -53,7 +56,8 @@ pub fn lex_line(lang: LanguageId, line: &str, mut state: LineState) -> Highlight
         LanguageId::Html => lex_html_line(line, state),
         LanguageId::Markdown => lex_markdown_line(line),
         _ => {
-            let spec = language_spec(lang);
+            let lookup = language_lookup(lang);
+            let spec = &lookup.spec;
             let bytes = line.as_bytes();
             let mut spans = Vec::new();
             let mut i = 0;
@@ -257,12 +261,8 @@ pub fn lex_line(lang: LanguageId, line: &str, mut state: LineState) -> Highlight
                             {
                                 i += 1;
                                 TokenKind::Macro
-                            } else if spec.keywords.contains(&word) {
-                                TokenKind::Keyword
-                            } else if spec.constants.contains(&word) {
-                                TokenKind::Constant
-                            } else if spec.types.contains(&word) {
-                                TokenKind::Type
+                            } else if let Some(word_kind) = classify_word(lookup, word) {
+                                word_kind
                             } else if matches!(lang, LanguageId::Yaml | LanguageId::Toml)
                                 && line[i..].trim_start().starts_with([':', '='])
                             {
@@ -583,6 +583,21 @@ fn scan_number(bytes: &[u8], mut i: usize) -> usize {
         i += 1;
     }
     i
+}
+
+fn classify_word(lookup: &LanguageLookup, word: &str) -> Option<TokenKind> {
+    if word.len() > lookup.any_max_len as usize {
+        return None;
+    }
+    if lookup.keywords.may_contain(word) && lookup.spec.keywords.contains(&word) {
+        Some(TokenKind::Keyword)
+    } else if lookup.constants.may_contain(word) && lookup.spec.constants.contains(&word) {
+        Some(TokenKind::Constant)
+    } else if lookup.types.may_contain(word) && lookup.spec.types.contains(&word) {
+        Some(TokenKind::Type)
+    } else {
+        None
+    }
 }
 
 fn next_char_len(s: &str, byte_idx: usize) -> usize {

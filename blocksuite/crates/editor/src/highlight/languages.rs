@@ -50,37 +50,45 @@ pub struct LanguageSpec {
 
 /// Resolve a language identifier or alias (case-insensitive) to a [`LanguageId`].
 pub fn resolve_language(raw: &str) -> LanguageId {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "rs" | "rust" => LanguageId::Rust,
-        "ts" | "typescript" | "mts" | "cts" => LanguageId::TypeScript,
-        "tsx" => LanguageId::Tsx,
-        "js" | "javascript" | "mjs" | "cjs" | "jsx" => LanguageId::JavaScript,
-        "py" | "python" | "py3" => LanguageId::Python,
-        "go" | "golang" => LanguageId::Go,
-        "c" | "h" => LanguageId::C,
-        "cpp" | "c++" | "cc" | "cxx" | "hpp" | "hh" => LanguageId::Cpp,
-        "java" => LanguageId::Java,
-        "kt" | "kts" | "kotlin" => LanguageId::Kotlin,
-        "swift" => LanguageId::Swift,
-        "sh" | "bash" | "zsh" | "shell" | "fish" => LanguageId::Shell,
-        "json" | "jsonc" | "json5" => LanguageId::Json,
-        "yaml" | "yml" => LanguageId::Yaml,
-        "toml" => LanguageId::Toml,
-        "sql" | "postgres" | "postgresql" | "sqlite" | "mysql" => LanguageId::Sql,
-        "html" | "htm" | "xml" | "svg" => LanguageId::Html,
-        "css" | "scss" | "sass" | "less" => LanguageId::Css,
-        "md" | "markdown" | "mdx" => LanguageId::Markdown,
-        "latex" | "tex" | "math" => LanguageId::Latex,
-        "typst" | "typ" => LanguageId::Typst,
-        "mermaid" | "mmd" => LanguageId::Mermaid,
-        "graphql" | "gql" => LanguageId::Graphql,
-        "dockerfile" | "docker" => LanguageId::Dockerfile,
-        "diff" | "patch" => LanguageId::Diff,
-        "rb" | "ruby" => LanguageId::Ruby,
-        "php" => LanguageId::Php,
-        "cs" | "csharp" | "c#" => LanguageId::CSharp,
-        "lua" => LanguageId::Lua,
-        "zig" => LanguageId::Zig,
+    let trimmed = raw.trim();
+    if trimmed.len() > 16 || !trimmed.is_ascii() {
+        return LanguageId::Plain;
+    }
+    let mut lower = [0u8; 16];
+    let len = trimmed.len();
+    lower[..len].copy_from_slice(trimmed.as_bytes());
+    lower[..len].make_ascii_lowercase();
+    match &lower[..len] {
+        b"rs" | b"rust" => LanguageId::Rust,
+        b"ts" | b"typescript" | b"mts" | b"cts" => LanguageId::TypeScript,
+        b"tsx" => LanguageId::Tsx,
+        b"js" | b"javascript" | b"mjs" | b"cjs" | b"jsx" => LanguageId::JavaScript,
+        b"py" | b"python" | b"py3" => LanguageId::Python,
+        b"go" | b"golang" => LanguageId::Go,
+        b"c" | b"h" => LanguageId::C,
+        b"cpp" | b"c++" | b"cc" | b"cxx" | b"hpp" | b"hh" => LanguageId::Cpp,
+        b"java" => LanguageId::Java,
+        b"kt" | b"kts" | b"kotlin" => LanguageId::Kotlin,
+        b"swift" => LanguageId::Swift,
+        b"sh" | b"bash" | b"zsh" | b"shell" | b"fish" => LanguageId::Shell,
+        b"json" | b"jsonc" | b"json5" => LanguageId::Json,
+        b"yaml" | b"yml" => LanguageId::Yaml,
+        b"toml" => LanguageId::Toml,
+        b"sql" | b"postgres" | b"postgresql" | b"sqlite" | b"mysql" => LanguageId::Sql,
+        b"html" | b"htm" | b"xml" | b"svg" => LanguageId::Html,
+        b"css" | b"scss" | b"sass" | b"less" => LanguageId::Css,
+        b"md" | b"markdown" | b"mdx" => LanguageId::Markdown,
+        b"latex" | b"tex" | b"math" => LanguageId::Latex,
+        b"typst" | b"typ" => LanguageId::Typst,
+        b"mermaid" | b"mmd" => LanguageId::Mermaid,
+        b"graphql" | b"gql" => LanguageId::Graphql,
+        b"dockerfile" | b"docker" => LanguageId::Dockerfile,
+        b"diff" | b"patch" => LanguageId::Diff,
+        b"rb" | b"ruby" => LanguageId::Ruby,
+        b"php" => LanguageId::Php,
+        b"cs" | b"csharp" | b"c#" => LanguageId::CSharp,
+        b"lua" => LanguageId::Lua,
+        b"zig" => LanguageId::Zig,
         _ => LanguageId::Plain,
     }
 }
@@ -374,62 +382,160 @@ const COMMON_CONSTS: &[&str] = &[
     "Err",
 ];
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WordFilter {
+    len_mask: u64,
+    first_lo: u64,
+    first_hi: u64,
+}
+
+impl WordFilter {
+    const fn from_words(words: &[&str]) -> (Self, u8) {
+        let (mut len_mask, mut first_lo, mut first_hi, mut max_len, mut i) = (0, 0, 0, 0usize, 0);
+        while i < words.len() {
+            let bytes = words[i].as_bytes();
+            if bytes.len() > max_len {
+                max_len = bytes.len();
+            }
+            if !bytes.is_empty() && bytes.len() < 64 {
+                len_mask |= 1u64 << bytes.len();
+                let b = bytes[0];
+                if b < 64 {
+                    first_lo |= 1u64 << b;
+                } else if b < 128 {
+                    first_hi |= 1u64 << (b - 64);
+                }
+            }
+            i += 1;
+        }
+        let filter = Self {
+            len_mask,
+            first_lo,
+            first_hi,
+        };
+        (filter, if max_len > 255 { 255 } else { max_len as u8 })
+    }
+
+    #[inline]
+    pub(crate) fn may_contain(&self, word: &str) -> bool {
+        let bytes = word.as_bytes();
+        let len = bytes.len();
+        if len == 0 || len >= 64 || ((self.len_mask >> len) & 1) == 0 {
+            return false;
+        }
+        match bytes[0] {
+            b @ 0..=63 => ((self.first_lo >> b) & 1) != 0,
+            b @ 64..=127 => ((self.first_hi >> (b - 64)) & 1) != 0,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LanguageLookup {
+    pub(crate) spec: LanguageSpec,
+    pub(crate) any_max_len: u8,
+    pub(crate) keywords: WordFilter,
+    pub(crate) types: WordFilter,
+    pub(crate) constants: WordFilter,
+}
+
+impl LanguageLookup {
+    const fn from_spec(spec: LanguageSpec) -> Self {
+        let (keywords, k_max) = WordFilter::from_words(spec.keywords);
+        let (types, t_max) = WordFilter::from_words(spec.types);
+        let (constants, c_max) = WordFilter::from_words(spec.constants);
+        let kt = if k_max > t_max { k_max } else { t_max };
+        let any_max_len = if kt > c_max { kt } else { c_max };
+        Self {
+            spec,
+            any_max_len,
+            keywords,
+            types,
+            constants,
+        }
+    }
+}
+
+const EMPTY_LOOKUP: LanguageLookup =
+    LanguageLookup::from_spec(build_language_spec(LanguageId::Plain));
+
+const LANGUAGE_LOOKUPS: [LanguageLookup; 31] = {
+    use LanguageId::*;
+    let all = [
+        Plain, Rust, TypeScript, Tsx, JavaScript, Python, Go, C, Cpp, Java, Kotlin, Swift, Shell,
+        Json, Yaml, Toml, Sql, Html, Css, Markdown, Latex, Typst, Mermaid, Graphql, Dockerfile,
+        Diff, Ruby, Php, CSharp, Lua, Zig,
+    ];
+    let mut table = [EMPTY_LOOKUP; 31];
+    let mut i = 0;
+    while i < all.len() {
+        let lang = all[i];
+        table[lang as usize] = LanguageLookup::from_spec(build_language_spec(lang));
+        i += 1;
+    }
+    table
+};
+
+pub(crate) fn language_lookup(lang: LanguageId) -> &'static LanguageLookup {
+    &LANGUAGE_LOOKUPS[lang as usize]
+}
+
 pub fn language_spec(lang: LanguageId) -> LanguageSpec {
+    language_lookup(lang).spec
+}
+
+const DEFAULT_SPEC: LanguageSpec = LanguageSpec {
+    line_comment: None,
+    hash_comment: false,
+    block_comment: None,
+    nested_block_comments: false,
+    backtick_strings: false,
+    triple_quotes: false,
+    keywords: &[],
+    types: &[],
+    constants: COMMON_CONSTS,
+};
+
+const fn build_language_spec(lang: LanguageId) -> LanguageSpec {
     match lang {
         LanguageId::Rust => LanguageSpec {
             line_comment: Some("//"),
-            hash_comment: false,
             block_comment: Some(("/*", "*/")),
             nested_block_comments: true,
-            backtick_strings: false,
-            triple_quotes: false,
             keywords: RUST_KW,
             types: RUST_TYPES,
-            constants: COMMON_CONSTS,
+            ..DEFAULT_SPEC
         },
         LanguageId::TypeScript | LanguageId::Tsx | LanguageId::JavaScript => LanguageSpec {
             line_comment: Some("//"),
-            hash_comment: false,
             block_comment: Some(("/*", "*/")),
-            nested_block_comments: false,
             backtick_strings: true,
-            triple_quotes: false,
             keywords: JS_KW,
             types: JS_TYPES,
-            constants: COMMON_CONSTS,
+            ..DEFAULT_SPEC
         },
         LanguageId::Python => LanguageSpec {
-            line_comment: None,
             hash_comment: true,
-            block_comment: None,
-            nested_block_comments: false,
-            backtick_strings: false,
             triple_quotes: true,
             keywords: PY_KW,
             types: PY_TYPES,
-            constants: COMMON_CONSTS,
+            ..DEFAULT_SPEC
         },
         LanguageId::Go => LanguageSpec {
             line_comment: Some("//"),
-            hash_comment: false,
             block_comment: Some(("/*", "*/")),
-            nested_block_comments: false,
             backtick_strings: true,
-            triple_quotes: false,
             keywords: GO_KW,
             types: GO_TYPES,
-            constants: COMMON_CONSTS,
+            ..DEFAULT_SPEC
         },
         LanguageId::C | LanguageId::Cpp | LanguageId::Zig => LanguageSpec {
             line_comment: Some("//"),
-            hash_comment: false,
             block_comment: Some(("/*", "*/")),
-            nested_block_comments: false,
-            backtick_strings: false,
-            triple_quotes: false,
             keywords: C_KW,
             types: C_TYPES,
-            constants: COMMON_CONSTS,
+            ..DEFAULT_SPEC
         },
         LanguageId::Java
         | LanguageId::Kotlin
@@ -440,99 +546,60 @@ pub fn language_spec(lang: LanguageId) -> LanguageSpec {
             hash_comment: matches!(lang, LanguageId::Php),
             block_comment: Some(("/*", "*/")),
             nested_block_comments: matches!(lang, LanguageId::Swift | LanguageId::Kotlin),
-            backtick_strings: false,
             triple_quotes: matches!(lang, LanguageId::Kotlin | LanguageId::Swift),
             keywords: JVM_KW,
             types: RUST_TYPES,
-            constants: COMMON_CONSTS,
+            ..DEFAULT_SPEC
         },
         LanguageId::Shell | LanguageId::Ruby => LanguageSpec {
-            line_comment: None,
             hash_comment: true,
-            block_comment: None,
-            nested_block_comments: false,
             backtick_strings: true,
-            triple_quotes: false,
             keywords: SH_KW,
-            types: &[],
-            constants: COMMON_CONSTS,
+            ..DEFAULT_SPEC
         },
         LanguageId::Sql => LanguageSpec {
             line_comment: Some("--"),
-            hash_comment: false,
             block_comment: Some(("/*", "*/")),
-            nested_block_comments: false,
-            backtick_strings: false,
-            triple_quotes: false,
             keywords: SQL_KW,
             types: &["INT", "TEXT", "VARCHAR", "BOOLEAN", "TIMESTAMP", "JSONB"],
-            constants: COMMON_CONSTS,
+            ..DEFAULT_SPEC
         },
         LanguageId::Lua => LanguageSpec {
             line_comment: Some("--"),
-            hash_comment: false,
             block_comment: Some(("--[[", "]]")),
-            nested_block_comments: false,
-            backtick_strings: false,
-            triple_quotes: false,
             keywords: &[
                 "and", "break", "do", "else", "elseif", "end", "for", "function", "if", "in",
                 "local", "not", "or", "repeat", "return", "then", "until", "while",
             ],
-            types: &[],
-            constants: COMMON_CONSTS,
+            ..DEFAULT_SPEC
         },
         LanguageId::Mermaid => LanguageSpec {
             line_comment: Some("%%"),
-            hash_comment: false,
-            block_comment: None,
-            nested_block_comments: false,
-            backtick_strings: false,
-            triple_quotes: false,
             keywords: MERMAID_KW,
-            types: &[],
             constants: &[],
+            ..DEFAULT_SPEC
         },
         LanguageId::Graphql => LanguageSpec {
-            line_comment: None,
             hash_comment: true,
-            block_comment: None,
-            nested_block_comments: false,
-            backtick_strings: false,
             triple_quotes: true,
             keywords: GQL_KW,
             types: &["Int", "Float", "String", "Boolean", "ID"],
-            constants: COMMON_CONSTS,
+            ..DEFAULT_SPEC
         },
         LanguageId::Dockerfile => LanguageSpec {
-            line_comment: None,
             hash_comment: true,
-            block_comment: None,
-            nested_block_comments: false,
-            backtick_strings: false,
-            triple_quotes: false,
             keywords: DOCKER_KW,
-            types: &[],
             constants: &[],
+            ..DEFAULT_SPEC
         },
         LanguageId::Json | LanguageId::Yaml | LanguageId::Toml => LanguageSpec {
-            line_comment: None,
             hash_comment: !matches!(lang, LanguageId::Json),
-            block_comment: None,
-            nested_block_comments: false,
-            backtick_strings: false,
             triple_quotes: matches!(lang, LanguageId::Toml),
-            keywords: &[],
-            types: &[],
-            constants: COMMON_CONSTS,
+            ..DEFAULT_SPEC
         },
         LanguageId::Css => LanguageSpec {
             line_comment: Some("//"),
-            hash_comment: false,
             block_comment: Some(("/*", "*/")),
-            nested_block_comments: false,
-            backtick_strings: false,
-            triple_quotes: false,
             keywords: &[
                 "@media",
                 "@import",
@@ -541,39 +608,29 @@ pub fn language_spec(lang: LanguageId) -> LanguageSpec {
                 "@layer",
                 "!important",
             ],
-            types: &[],
             constants: &[
                 "none", "auto", "inherit", "initial", "flex", "grid", "block",
             ],
+            ..DEFAULT_SPEC
         },
         LanguageId::Typst => LanguageSpec {
             line_comment: Some("//"),
-            hash_comment: false,
             block_comment: Some(("/*", "*/")),
             nested_block_comments: true,
             backtick_strings: true,
-            triple_quotes: false,
             keywords: &[
                 "let", "set", "show", "import", "include", "if", "else", "for", "in", "while",
                 "return", "break", "continue",
             ],
-            types: &[],
-            constants: COMMON_CONSTS,
+            ..DEFAULT_SPEC
         },
         LanguageId::Html
         | LanguageId::Markdown
         | LanguageId::Latex
         | LanguageId::Diff
         | LanguageId::Plain => LanguageSpec {
-            line_comment: None,
-            hash_comment: false,
-            block_comment: None,
-            nested_block_comments: false,
-            backtick_strings: false,
-            triple_quotes: false,
-            keywords: &[],
-            types: &[],
             constants: &[],
+            ..DEFAULT_SPEC
         },
     }
 }

@@ -56,17 +56,59 @@ pub fn highlight_line(lang: LanguageId, line: &str, start_state: LineState) -> H
     lex_line(lang, line, start_state)
 }
 
-/// Highlight a full multi-line document, propagating lexer state across lines.
-pub fn highlight_document(language: &str, text: &str) -> Vec<HighlightedLine> {
-    let lang = resolve_language(language);
+fn count_newlines(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|&&b| b == b'\n').count()
+}
+
+fn line_count(text: &str) -> usize {
+    count_newlines(text.as_bytes()) + 1
+}
+
+fn common_prefix_bytes(a: &[u8], b: &[u8]) -> usize {
+    let mut i = 0;
+    for (ac, bc) in a.chunks_exact(8).zip(b.chunks_exact(8)) {
+        if ac != bc {
+            break;
+        }
+        i += 8;
+    }
+    while i < a.len() && i < b.len() && a[i] == b[i] {
+        i += 1;
+    }
+    i
+}
+
+fn common_suffix_bytes(a: &[u8], b: &[u8]) -> usize {
+    let mut matched = 0;
+    for (ac, bc) in a.rchunks_exact(8).zip(b.rchunks_exact(8)) {
+        if ac != bc {
+            break;
+        }
+        matched += 8;
+    }
+    while matched < a.len()
+        && matched < b.len()
+        && a[a.len() - 1 - matched] == b[b.len() - 1 - matched]
+    {
+        matched += 1;
+    }
+    matched
+}
+
+fn highlight_document_for_lang(lang: LanguageId, text: &str) -> Vec<HighlightedLine> {
     let mut state = LineState::Normal;
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(line_count(text));
     for line in text.split('\n') {
         let highlighted = lex_line(lang, line, state);
         state = highlighted.end_state;
         out.push(highlighted);
     }
     out
+}
+
+/// Highlight a full multi-line document, propagating lexer state across lines.
+pub fn highlight_document(language: &str, text: &str) -> Vec<HighlightedLine> {
+    highlight_document_for_lang(resolve_language(language), text)
 }
 
 /// Incrementally re-highlight `lines` starting at `changed_line`, stopping as soon as
@@ -163,6 +205,82 @@ thread_local! {
         std::cell::RefCell::new(BlockHighlightCache::default());
 }
 
+enum OldLines<'a> {
+    Owned(&'a mut [HighlightedLine]),
+    Shared(&'a [HighlightedLine]),
+}
+
+impl OldLines<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Owned(lines) => lines.len(),
+            Self::Shared(lines) => lines.len(),
+        }
+    }
+
+    fn end_state(&self, idx: usize) -> LineState {
+        match self {
+            Self::Owned(lines) => lines[idx].end_state,
+            Self::Shared(lines) => lines[idx].end_state,
+        }
+    }
+
+    fn extend_into(&mut self, range: Range<usize>, out: &mut Vec<HighlightedLine>) {
+        match self {
+            Self::Owned(lines) => out.extend(lines[range].iter_mut().map(|line| HighlightedLine {
+                spans: std::mem::take(&mut line.spans),
+                end_state: line.end_state,
+            })),
+            Self::Shared(lines) => out.extend_from_slice(&lines[range]),
+        }
+    }
+}
+
+fn splice_highlighted_lines(
+    lang: LanguageId,
+    mid_slice: Option<&str>,
+    suf_slice: &str,
+    mut old: OldLines<'_>,
+    new_len: usize,
+    prefix: usize,
+    suffix: usize,
+) -> Vec<HighlightedLine> {
+    let mut out = Vec::with_capacity(new_len);
+    old.extend_into(0..prefix, &mut out);
+    let mut state = out.last().map_or(LineState::Normal, |line| line.end_state);
+    if let Some(mid) = mid_slice {
+        for line in mid.split('\n') {
+            let hl = lex_line(lang, line, state);
+            state = hl.end_state;
+            out.push(hl);
+        }
+    }
+    if suffix > 0 {
+        let old_suffix_start = old.len() - suffix;
+        let old_pre_suffix_state = if old_suffix_start == 0 {
+            LineState::Normal
+        } else {
+            old.end_state(old_suffix_start - 1)
+        };
+        if state == old_pre_suffix_state {
+            old.extend_into(old_suffix_start..(old_suffix_start + suffix), &mut out);
+        } else {
+            for (k, line) in suf_slice.split('\n').enumerate() {
+                let old_idx = old_suffix_start + k;
+                let old_end = old.end_state(old_idx);
+                let hl = lex_line(lang, line, state);
+                state = hl.end_state;
+                out.push(hl);
+                if state == old_end {
+                    old.extend_into((old_idx + 1)..(old_suffix_start + suffix), &mut out);
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Highlight a code block by `block_id`, returning a shared [`Arc<[HighlightedLine]>`]
 /// with exact source-text verification, incremental line convergence, and bounded LRU eviction.
 pub fn highlight_block_cached(
@@ -178,46 +296,126 @@ pub fn highlight_block_cached(
             && entry.lang == lang
         {
             entry.last_used = tick;
-            if entry.text == text {
+            let old_bytes = entry.text.as_bytes();
+            let new_bytes = text.as_bytes();
+            let bp = common_prefix_bytes(old_bytes, new_bytes);
+            if bp == old_bytes.len() && old_bytes.len() == new_bytes.len() {
                 return Arc::clone(&entry.lines);
             }
-            let prev_lines: Vec<&str> = entry.text.split('\n').collect();
-            let new_lines: Vec<&str> = text.split('\n').collect();
-            let first_changed = prev_lines
-                .iter()
-                .zip(new_lines.iter())
-                .position(|(a, b)| a != b)
-                .unwrap_or_else(|| prev_lines.len().min(new_lines.len()));
-            let last_changed = if prev_lines.len() != new_lines.len() {
-                new_lines.len().saturating_sub(1)
-            } else {
-                prev_lines
-                    .iter()
-                    .zip(new_lines.iter())
-                    .rposition(|(a, b)| a != b)
-                    .unwrap_or(first_changed)
+            let (prefix, mid_start) = match old_bytes[..bp].iter().rposition(|&b| b == b'\n') {
+                Some(nl) => (count_newlines(&old_bytes[..=nl]), nl + 1),
+                None => (0, 0),
             };
-            let mut buf: Vec<HighlightedLine> = entry.lines.to_vec();
-            if first_changed < new_lines.len() {
-                highlight_incremental_range(
-                    language,
-                    &new_lines,
-                    &mut buf,
-                    first_changed,
-                    last_changed,
-                );
-            } else {
-                buf.truncate(new_lines.len());
+            let anchor = mid_start.saturating_sub(1);
+            let bs = common_suffix_bytes(&old_bytes[anchor..], &new_bytes[anchor..]);
+            let common_suf = &new_bytes[new_bytes.len() - bs..];
+            let (suffix, new_suf_start, old_suf_start, mid_slice, new_len) =
+                match common_suf.iter().position(|&b| b == b'\n') {
+                    Some(rel) => {
+                        let suf_nl = new_bytes.len() - bs + rel;
+                        let new_suf_start = suf_nl + 1;
+                        let old_suf_start = old_bytes.len() - (new_bytes.len() - new_suf_start);
+                        let suffix = count_newlines(&new_bytes[new_suf_start..]) + 1;
+                        if new_suf_start == mid_start {
+                            (suffix, new_suf_start, old_suf_start, None, prefix + suffix)
+                        } else {
+                            let mid = &text[mid_start..suf_nl];
+                            let mid_lines = count_newlines(mid.as_bytes()) + 1;
+                            (
+                                suffix,
+                                new_suf_start,
+                                old_suf_start,
+                                Some(mid),
+                                prefix + mid_lines + suffix,
+                            )
+                        }
+                    }
+                    None => {
+                        let mid = &text[mid_start..];
+                        let mid_lines = count_newlines(mid.as_bytes()) + 1;
+                        (
+                            0,
+                            new_bytes.len(),
+                            old_bytes.len(),
+                            Some(mid),
+                            prefix + mid_lines,
+                        )
+                    }
+                };
+            let old_len = entry.lines.len();
+            let suf_slice = &text[new_suf_start..];
+
+            if old_len == new_len
+                && let Some(lines) = Arc::get_mut(&mut entry.lines)
+            {
+                let suffix_start = new_len - suffix;
+                let old_pre_suffix_state = if suffix_start == 0 {
+                    LineState::Normal
+                } else {
+                    lines[suffix_start - 1].end_state
+                };
+                let mut state = if prefix == 0 {
+                    LineState::Normal
+                } else {
+                    lines[prefix - 1].end_state
+                };
+                if let Some(mid) = mid_slice {
+                    for (idx, line) in (prefix..suffix_start).zip(mid.split('\n')) {
+                        let next = lex_line(lang, line, state);
+                        state = next.end_state;
+                        lines[idx] = next;
+                    }
+                }
+                if suffix > 0 && state != old_pre_suffix_state {
+                    for (idx, line) in (suffix_start..new_len).zip(suf_slice.split('\n')) {
+                        let prev_end = lines[idx].end_state;
+                        let next = lex_line(lang, line, state);
+                        state = next.end_state;
+                        lines[idx] = next;
+                        if state == prev_end {
+                            break;
+                        }
+                    }
+                }
+                entry
+                    .text
+                    .replace_range(mid_start..old_suf_start, &text[mid_start..new_suf_start]);
+                debug_assert_eq!(entry.text, text);
+                return Arc::clone(&entry.lines);
             }
+
+            let buf = if let Some(slice) = Arc::get_mut(&mut entry.lines) {
+                splice_highlighted_lines(
+                    lang,
+                    mid_slice,
+                    suf_slice,
+                    OldLines::Owned(slice),
+                    new_len,
+                    prefix,
+                    suffix,
+                )
+            } else {
+                splice_highlighted_lines(
+                    lang,
+                    mid_slice,
+                    suf_slice,
+                    OldLines::Shared(&entry.lines),
+                    new_len,
+                    prefix,
+                    suffix,
+                )
+            };
             let shared: Arc<[HighlightedLine]> = Arc::from(buf);
-            entry.text.clear();
-            entry.text.push_str(text);
+            entry
+                .text
+                .replace_range(mid_start..old_suf_start, &text[mid_start..new_suf_start]);
+            debug_assert_eq!(entry.text, text);
             entry.lines = Arc::clone(&shared);
             return shared;
         }
 
         cache.evict_lru_if_full();
-        let lines: Arc<[HighlightedLine]> = Arc::from(highlight_document(language, text));
+        let lines: Arc<[HighlightedLine]> = Arc::from(highlight_document_for_lang(lang, text));
         cache.entries.insert(
             block_id.to_string(),
             CachedHighlight {
@@ -419,5 +617,276 @@ mod tests {
             Arc::ptr_eq(&hot, &hot_after),
             "hot entry must survive bounded LRU eviction"
         );
+    }
+
+    #[test]
+    fn language_filters_have_zero_false_negatives_and_resolve_handles_unicode_and_length() {
+        use LanguageId::*;
+        let all_languages = [
+            Plain, Rust, TypeScript, Tsx, JavaScript, Python, Go, C, Cpp, Java, Kotlin, Swift,
+            Shell, Json, Yaml, Toml, Sql, Html, Css, Markdown, Latex, Typst, Mermaid, Graphql,
+            Dockerfile, Diff, Ruby, Php, CSharp, Lua, Zig,
+        ];
+        for lang in all_languages {
+            // Keep ALL_LANGUAGES exhaustive when LanguageId changes.
+            match lang {
+                LanguageId::Plain
+                | LanguageId::Rust
+                | LanguageId::TypeScript
+                | LanguageId::Tsx
+                | LanguageId::JavaScript
+                | LanguageId::Python
+                | LanguageId::Go
+                | LanguageId::C
+                | LanguageId::Cpp
+                | LanguageId::Java
+                | LanguageId::Kotlin
+                | LanguageId::Swift
+                | LanguageId::Shell
+                | LanguageId::Json
+                | LanguageId::Yaml
+                | LanguageId::Toml
+                | LanguageId::Sql
+                | LanguageId::Html
+                | LanguageId::Css
+                | LanguageId::Markdown
+                | LanguageId::Latex
+                | LanguageId::Typst
+                | LanguageId::Mermaid
+                | LanguageId::Graphql
+                | LanguageId::Dockerfile
+                | LanguageId::Diff
+                | LanguageId::Ruby
+                | LanguageId::Php
+                | LanguageId::CSharp
+                | LanguageId::Lua
+                | LanguageId::Zig => {}
+            }
+            let lookup = languages::language_lookup(lang);
+            let spec = language_spec(lang);
+            assert_eq!(lookup.spec.keywords, spec.keywords);
+            assert_eq!(lookup.spec.types, spec.types);
+            assert_eq!(lookup.spec.constants, spec.constants);
+            for &word in spec.keywords {
+                assert!(
+                    word.len() <= lookup.any_max_len as usize,
+                    "keyword exceeds any_max_len for {lang:?}: {word}"
+                );
+                assert!(
+                    lookup.keywords.may_contain(word),
+                    "keyword filter false negative for {lang:?}: {word}"
+                );
+            }
+            for &word in spec.types {
+                assert!(
+                    word.len() <= lookup.any_max_len as usize,
+                    "type exceeds any_max_len for {lang:?}: {word}"
+                );
+                assert!(
+                    lookup.types.may_contain(word),
+                    "type filter false negative for {lang:?}: {word}"
+                );
+            }
+            for &word in spec.constants {
+                assert!(
+                    word.len() <= lookup.any_max_len as usize,
+                    "constant exceeds any_max_len for {lang:?}: {word}"
+                );
+                assert!(
+                    lookup.constants.may_contain(word),
+                    "constant filter false negative for {lang:?}: {word}"
+                );
+            }
+            // Oversized and non-ASCII words must never overflow shifts or panic.
+            assert!(!lookup.keywords.may_contain(&"a".repeat(80)));
+            assert!(!lookup.keywords.may_contain("你好"));
+            assert!(!lookup.keywords.may_contain(""));
+        }
+
+        let css = highlight_document("css", "@media screen { display: flex; }");
+        assert!(css[0].spans.iter().any(|s| s.kind == TokenKind::Keyword));
+        assert!(css[0].spans.iter().any(|s| s.kind == TokenKind::Constant));
+        let sql = highlight_document("sql", "SELECT id JSONB FROM items;");
+        assert!(sql[0].spans.iter().any(|s| s.kind == TokenKind::Keyword));
+        assert!(sql[0].spans.iter().any(|s| s.kind == TokenKind::Type));
+        let gql = highlight_document("graphql", "type User { id: ID ok: Boolean }");
+        assert!(gql[0].spans.iter().any(|s| s.kind == TokenKind::Keyword));
+        assert!(gql[0].spans.iter().any(|s| s.kind == TokenKind::Type));
+        let typst = highlight_document("typst", "show heading: set text(fill: true)");
+        assert!(typst[0].spans.iter().any(|s| s.kind == TokenKind::Keyword));
+        assert!(typst[0].spans.iter().any(|s| s.kind == TokenKind::Constant));
+
+        let resolve_cases = [
+            ("\u{3000}Rust\u{00A0}", LanguageId::Rust),
+            ("\u{2003}TypeScript\t\n", LanguageId::TypeScript),
+            ("   PostgreSQL   ", LanguageId::Sql),
+            ("  C#  ", LanguageId::CSharp),
+            ("  C++  ", LanguageId::Cpp),
+            ("DOCKERFILE", LanguageId::Dockerfile),
+            ("GrApHqL", LanguageId::Graphql),
+            ("                 rust                 ", LanguageId::Rust),
+            ("typescript-extended-alias", LanguageId::Plain),
+            ("rust\u{00E9}", LanguageId::Plain),
+            ("", LanguageId::Plain),
+            ("   \u{3000}\n", LanguageId::Plain),
+        ];
+        for (raw, expected) in resolve_cases {
+            assert_eq!(resolve_language(raw), expected, "raw={raw:?}");
+        }
+    }
+
+    #[test]
+    fn cached_splice_matches_full_highlight_across_line_boundaries_and_multiline_states() {
+        let sequences: &[(&str, &str, &[&str])] = &[
+            (
+                "eof-enter-and-blank-lines",
+                "rust",
+                &[
+                    "let x = 1;",
+                    "let x = 1;\n",
+                    "let x = 1;",
+                    "\nlet x = 1;",
+                    "let x = 1;",
+                    "\n\n",
+                    "\n\n\n",
+                    "\n\n",
+                    "",
+                    "\n",
+                    "fn done() {}",
+                    "",
+                ],
+            ),
+            (
+                "delete-block-comment-opener-middle",
+                "rust",
+                &[
+                    "let a = 1;\n/* open\nlet b = 2;\nlet c = 3;\nlet d = 4;",
+                    "let a = 1;\nlet b = 2;\nlet c = 3;\nlet d = 4;",
+                    "let a = 1;\n/* open\nlet b = 2;\nlet c = 3;\nlet d = 4;",
+                ],
+            ),
+            (
+                "delete-block-comment-opener-top",
+                "rust",
+                &[
+                    "/* open\nlet a = 1;\nlet b = 2;\nlet c = 3;",
+                    "let a = 1;\nlet b = 2;\nlet c = 3;",
+                    "/* open\nlet a = 1;\nlet b = 2;\nlet c = 3;",
+                ],
+            ),
+            (
+                "nested-block-comment-splice-convergence",
+                "rust",
+                &[
+                    "/* outer\n/* inner\nlet mid = 1;\n*/\nlet after = 2;\n*/\nlet tail = 3;",
+                    "/* outer\nlet mid = 1;\n*/\nlet after = 2;\n*/\nlet tail = 3;",
+                    "/* outer\nlet mid = 1;\nlet after = 2;\n*/\nlet tail = 3;",
+                    "/* outer\n/* inner\nlet mid = 1;\n*/\nlet after = 2;\n*/\nlet tail = 3;",
+                ],
+            ),
+            (
+                "multiline-string-and-html-comment-delete",
+                "python",
+                &[
+                    "x = 1\n\"\"\"open\ny = 2\nz = 3\n\"\"\"\nw = 4",
+                    "x = 1\ny = 2\nz = 3\n\"\"\"\nw = 4",
+                    "x = 1\ny = 2\nz = 3\nw = 4",
+                ],
+            ),
+            (
+                "js-template-literal-splice",
+                "ts",
+                &[
+                    "const a = 1;\nconst s = `hello\nconst b = 2;\nworld`;\nconst c = 3;",
+                    "const a = 1;\nconst b = 2;\nworld`;\nconst c = 3;",
+                    "const a = 1;\nconst b = 2;\nconst c = 3;",
+                ],
+            ),
+            (
+                "html-comment-delete",
+                "html",
+                &[
+                    "<!--\n<div>hi</div>\n-->\n<p>ok</p>",
+                    "<div>hi</div>\n-->\n<p>ok</p>",
+                    "<div>hi</div>\n<p>ok</p>",
+                ],
+            ),
+            (
+                "utf8-cjk-and-emoji-mid-char-byte-diff",
+                "rust",
+                &[
+                    "let prefix = \"世界\";\nlet msg = \"你好世界🚀完成\";\nlet tail = \"终点\";",
+                    "let prefix = \"世界\";\nlet msg = \"你好东界🎉完成\";\nlet tail = \"终点\";",
+                    "let prefix = \"世界\";\nlet msg = \"你好东界🎉\";\nlet extra = \"中文插入\";\nlet tail = \"终点\";",
+                    "let prefix = \"世界\";\nlet tail = \"终点\";",
+                ],
+            ),
+        ];
+
+        for &(name, lang, steps) in sequences {
+            // Exclusive Arc ownership path (strong_count == 1).
+            let exclusive_id = format!("test-splice-exclusive-{name}");
+            for (step_idx, &src) in steps.iter().enumerate() {
+                let got = highlight_block_cached(&exclusive_id, lang, src);
+                let expected = highlight_document(lang, src);
+                assert_eq!(
+                    got.as_ref(),
+                    expected.as_slice(),
+                    "exclusive seq={name} step={step_idx}"
+                );
+            }
+
+            // Shared Arc snapshot path (strong_count > 1).
+            let shared_id = format!("test-splice-shared-{name}");
+            let mut snapshots: Vec<(Arc<[HighlightedLine]>, Vec<HighlightedLine>)> = Vec::new();
+            for (step_idx, &src) in steps.iter().enumerate() {
+                let got = highlight_block_cached(&shared_id, lang, src);
+                let expected = highlight_document(lang, src);
+                assert_eq!(
+                    got.as_ref(),
+                    expected.as_slice(),
+                    "shared seq={name} step={step_idx}"
+                );
+                snapshots.push((got, expected));
+                for (prev_idx, (prev_arc, prev_expected)) in snapshots.iter().enumerate() {
+                    assert_eq!(
+                        prev_arc.as_ref(),
+                        prev_expected.as_slice(),
+                        "mutated prior snapshot seq={name} step={step_idx} prev={prev_idx}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cached_same_and_diff_len_edits_preserve_held_arc_snapshots() {
+        let block_id = "test-arc-snapshot-immutability";
+        let v1 = "let a = 1;\nlet b = 2;\nlet c = 3;";
+        let v2 = "let a = 1;\nlet b = 99;\nlet c = 3;";
+        let v3 = "let a = 1;\nlet inserted = 0;\nlet b = 99;\nlet c = 3;";
+        let v4 = "let a = 1;\nlet c = 3;";
+
+        let exp1 = highlight_document("rust", v1);
+        let exp2 = highlight_document("rust", v2);
+        let exp3 = highlight_document("rust", v3);
+        let exp4 = highlight_document("rust", v4);
+
+        let s1 = highlight_block_cached(block_id, "rust", v1);
+        let s2 = highlight_block_cached(block_id, "rust", v2);
+        assert!(!Arc::ptr_eq(&s1, &s2));
+        assert_eq!(s1.as_ref(), exp1.as_slice());
+        assert_eq!(s2.as_ref(), exp2.as_slice());
+
+        let s3 = highlight_block_cached(block_id, "rust", v3);
+        assert_eq!(s1.as_ref(), exp1.as_slice());
+        assert_eq!(s2.as_ref(), exp2.as_slice());
+        assert_eq!(s3.as_ref(), exp3.as_slice());
+
+        let s4 = highlight_block_cached(block_id, "rust", v4);
+        assert_eq!(s1.as_ref(), exp1.as_slice());
+        assert_eq!(s2.as_ref(), exp2.as_slice());
+        assert_eq!(s3.as_ref(), exp3.as_slice());
+        assert_eq!(s4.as_ref(), exp4.as_slice());
     }
 }
