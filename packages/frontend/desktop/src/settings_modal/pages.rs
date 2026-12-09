@@ -16,7 +16,7 @@ use super::{
         FocusStops, control_row, control_section, description_text, picker, section,
         settings_menu_state, settings_text_menu, update_editor_setting,
     },
-    i18n::{BillingStrings, SettingsStrings, billing_strings, strings_for},
+    i18n::{BillingStrings, SettingsStrings, billing_strings, strings_for, workspace_strings},
 };
 use crate::{
     DesktopPalette,
@@ -215,11 +215,14 @@ impl SettingsModal {
                 t.properties_desc,
                 self.workspace_properties_sections(stops, window, app),
             ),
-            Page::Members => (
-                "Members",
-                "Invite collaborators, manage roles, and control workspace access",
-                self.workspace_members_sections(stops, window, app),
-            ),
+            Page::Members => {
+                let w = workspace_strings(&self.shell.read(app).state().display_language);
+                (
+                    w.members_title,
+                    w.members_desc,
+                    self.workspace_members_sections(w, stops, window, app),
+                )
+            }
             Page::Storage => (
                 t.storage_title,
                 self.storage_description(t, app),

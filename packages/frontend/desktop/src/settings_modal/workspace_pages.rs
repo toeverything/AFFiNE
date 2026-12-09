@@ -9,9 +9,9 @@ use ui::{
 use ui_tokens::icons;
 
 use super::{
-    MODAL_ID, SettingsModal, WorkspaceSummary,
+    MODAL_ID, SettingsModal,
     account_security::retry_button,
-    controls::{FocusStops, control_row, description_text, focus_stop, section, value_row},
+    controls::{FocusStops, control_row, description_text, focus_stop, section},
     i18n::strings_for,
     notifications_page::error_line,
     template_picker::{TemplateTarget, menu_state, template_selector, toggle_switch},
@@ -25,7 +25,6 @@ use crate::{
 const JOURNAL_TEMPLATE_ID: &str = "desktop.settings.preference.journal_template";
 const PAGE_TEMPLATE_TOGGLE_ID: &str = "desktop.settings.preference.page_template_toggle";
 const PAGE_TEMPLATE_ID: &str = "desktop.settings.preference.page_template";
-const CURRENT_DOC_TEMPLATE_ID: &str = "desktop.settings.preference.current_doc_template";
 const ENABLE_CLOUD_PREF_ID: &str = "desktop.settings.preference.enable_cloud";
 const RESET_SYNC_ID: &str = "desktop.settings.preference.reset_sync";
 const DELETE_WORKSPACE_ID: &str = "desktop.settings.preference.delete_workspace";
@@ -112,7 +111,6 @@ impl SettingsModal {
     ) -> Vec<Div> {
         let shell_read = self.shell.read(app);
         let state = shell_read.state();
-        let workspace = WorkspaceSummary::of(shell_read);
         let ws_meta = state.store.active_workspace().clone();
         let storage = super::WorkspaceStorage::of(shell_read);
         let can_reset_sync = shell_read.can_reset_active_workspace_sync();
@@ -123,33 +121,10 @@ impl SettingsModal {
         let c = t.cloud;
         let ls = crate::i18n::local_share(crate::i18n::Locale::parse(&state.display_language));
         let template_settings = state.store.template_settings();
-        let active_doc = state
-            .split
-            .active()
-            .active_route()
-            .doc_id()
-            .and_then(|id| state.store.get_doc(id))
-            .filter(|entry| !entry.meta.trashed)
-            .map(|entry| {
-                let title = if entry.meta.title.trim().is_empty() {
-                    t.untitled.to_owned()
-                } else {
-                    entry.meta.title.clone()
-                };
-                (
-                    entry.meta.id.clone(),
-                    title,
-                    state.store.doc_is_template(&entry.meta.id),
-                )
-            });
-
         let profile_row = self.workspace_profile(t, stops, window, app);
         let cloud_owner = (ws_meta.kind == crate::WorkspaceKind::Cloud)
             .then(|| super::workspace_profile::workspace_owner(self.shell.read(app)));
-        let mut info_rows = vec![
-            profile_row,
-            value_row(t.sync_status, workspace.sync, palette),
-        ];
+        let mut info_rows = vec![profile_row];
         if ws_meta.kind == crate::WorkspaceKind::Local
             && !readonly
             && storage != super::WorkspaceStorage::Server
@@ -294,48 +269,6 @@ impl SettingsModal {
                 t.select_page_template,
                 t.select_page_template_desc,
                 page_picker,
-                stacked,
-                palette,
-            ));
-        }
-        if let Some((doc_id, doc_title, is_tpl)) = active_doc {
-            let doc_toggle = toggle_switch(
-                CURRENT_DOC_TEMPLATE_ID,
-                is_tpl,
-                readonly,
-                palette,
-                stops,
-                window,
-                app,
-                {
-                    let shell = self.shell.downgrade();
-                    Rc::new(move |next, app| {
-                        let _ = shell.update(app, |view, cx| {
-                            if view.state.store.set_doc_is_template(&doc_id, next) {
-                                view.flush_persistence();
-                                cx.notify();
-                            }
-                        });
-                    })
-                },
-            );
-            template_rows.push(control_row(
-                t.current_doc_as_template,
-                t.current_doc_as_template_desc,
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child({
-                        let mut doc_label = div()
-                            .truncate()
-                            .text_size(px(12.0))
-                            .text_color(palette.text_secondary)
-                            .child(doc_title);
-                        doc_label.style().max_size.width = Some(px(150.0).into());
-                        doc_label
-                    })
-                    .child(doc_toggle),
                 stacked,
                 palette,
             ));

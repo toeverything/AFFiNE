@@ -86,12 +86,6 @@ impl SettingsTextInput {
         cx.notify();
     }
 
-    pub(super) fn set_text(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
-        self.source = text.to_owned();
-        self.reset_buffer();
-        self.notify_changed(window, cx);
-    }
-
     pub(super) fn limit_utf16(&mut self, limit: usize) {
         self.buffer.max_utf16_len = Some(limit);
     }

@@ -39,6 +39,8 @@ mod workspace_sharing;
 #[cfg(test)]
 mod billing_ui_tests;
 #[cfg(test)]
+mod properties_tests;
+#[cfg(test)]
 mod settings_cloud_ui_tests;
 #[cfg(test)]
 mod settings_controls_tests;
@@ -168,6 +170,13 @@ impl RenderOnce for SettingsModal {
         {
             avatar_picker.update(app, |open, _| *open = None);
         }
+        let prop_page = properties_page::PropertiesPageState::keyed(window, app);
+        let props_in_scope = (page == Page::Properties).then_some(workspace_id.as_str());
+        let stale_props = prop_page.update(app, |state, _| state.discard_stale(props_in_scope));
+        if stale_props && props_in_scope.is_some() {
+            window.focus(&self.focus, app);
+        }
+        let tab_prop_page = prop_page.clone();
         let palette = self.palette;
         let shell = self.shell.downgrade();
         let theme = crate::theme_tokens_for(mode);
@@ -281,6 +290,7 @@ impl RenderOnce for SettingsModal {
                     && !m.control
                     && !m.alt
                     && !m.platform
+                    && tab_prop_page.read(app).delete.is_none()
                     && !tab_delete_prompt.read(app).open
                     && !tab_backup_open
                     && tab_revoke_prompt.read(app).target.is_none()
@@ -293,7 +303,11 @@ impl RenderOnce for SettingsModal {
             })
             .on_key_down(move |event, window, app| {
                 if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
-                    if key_delete_prompt.read(app).open {
+                    if prop_page.read(app).delete.is_some() {
+                        property_row::close_delete(&prop_page, true, window, app);
+                    } else if prop_page.read(app).menu.is_some() {
+                        properties_page::cancel_menu(&prop_page, &esc_shell, window, app);
+                    } else if key_delete_prompt.read(app).open {
                         workspace_pages::DeleteWorkspacePrompt::close(
                             &key_delete_prompt,
                             window,
@@ -453,7 +467,6 @@ fn syncs_active_workspace(_shell: &DesktopShellView) -> bool {
 }
 
 pub(crate) struct WorkspaceSummary {
-    pub(crate) sync: &'static str,
     /// The storage row of the web `Storage` page: what holds the workspace, and what that means.
     pub(crate) storage: (String, &'static str),
 }
@@ -463,16 +476,7 @@ impl WorkspaceSummary {
         let state = shell.state();
         let workspace = state.store.active_workspace();
         let t = i18n::strings_for(&state.display_language);
-        let mut summary = Self::new_with_strings(&workspace.name, WorkspaceStorage::of(shell), t);
-        if let Some(status) = shell.cloud.workspace_status(&workspace.id) {
-            use affine_client::WorkspaceSyncStatus;
-            summary.sync = match status {
-                WorkspaceSyncStatus::AuthRequired => t.account[7],
-                WorkspaceSyncStatus::PermissionRevoked => t.sync_readonly,
-                _ => t.sync_server,
-            };
-        }
-        summary
+        Self::new_with_strings(&workspace.name, WorkspaceStorage::of(shell), t)
     }
 
     #[cfg(test)]
@@ -482,17 +486,15 @@ impl WorkspaceSummary {
 
     fn new_with_strings(name: &str, storage: WorkspaceStorage, t: &i18n::SettingsStrings) -> Self {
         let s = t.storage;
-        let (sync, storage, detail) = match storage {
-            WorkspaceStorage::Backup => (t.sync_readonly, s.backup_title, s.backup_detail),
+        let (storage, detail) = match storage {
+            WorkspaceStorage::Backup => (s.backup_title, s.backup_detail),
             // The session has a server, but the shell does not know if a sync completed.
-            WorkspaceStorage::Server => (t.sync_server, s.server_title, s.server_detail),
-            WorkspaceStorage::Device => (t.sync_local, s.device_title, s.device_detail),
-            WorkspaceStorage::Memory => (t.sync_memory, s.memory_title, s.memory_detail),
+            WorkspaceStorage::Server => (s.server_title, s.server_detail),
+            WorkspaceStorage::Device => (s.device_title, s.device_detail),
+            WorkspaceStorage::Memory => (s.memory_title, s.memory_detail),
         };
-        let storage = storage.replace("{name}", name);
         Self {
-            sync,
-            storage: (storage, detail),
+            storage: (storage.replace("{name}", name), detail),
         }
     }
 }
@@ -1178,32 +1180,37 @@ mod tests {
     }
 
     #[test]
-    fn system_property_menu_updates_live_definitions_and_omits_deleted_rows() {
+    fn property_menu_updates_live_definitions_and_omits_deleted_rows() {
         let app = Session::new(1280, 800, ThemeMode::Light);
         app.click(Page::Properties.id());
-        let system = "desktop.settings.properties.system.tags";
+        let row = "desktop.settings.properties.item.tags";
+        app.click(&format!("{row}.more"));
         for (mode, label) in [
             ("hide-when-empty", "Hide when empty"),
             ("always-hide", "Always hide"),
             ("always-show", "Always show"),
         ] {
-            app.click(&format!("{system}.more"));
-            app.click(&format!("{system}.{mode}"));
+            // A visibility item keeps the menu open, as the `0.27.5` item does.
+            app.click(&format!(
+                "desktop.settings.properties.menu.visibility.{mode}"
+            ));
             app.shell(|view, window, _| {
-                let row = view
+                let row_def = view
                     .state
                     .store
                     .workspace_custom_properties()
                     .into_iter()
                     .find(|row| row.id == "tags")
                     .expect("tags definition");
-                assert_eq!(row.property_type, "tags");
-                assert_eq!(row.index.as_deref(), Some("a0000001"));
-                assert_eq!(row.show.as_deref(), Some(mode));
-                let text = window.frame_snapshot().elements[&format!("{system}.visibility")]
-                    .text
-                    .as_deref();
-                assert_eq!(text, Some(label));
+                assert_eq!(row_def.property_type, "tags");
+                assert_eq!(row_def.index.as_deref(), Some("a0000001"));
+                assert_eq!(row_def.show.as_deref(), Some(mode));
+                let elements = &window.frame_snapshot().elements;
+                assert_eq!(
+                    elements[&format!("{row}.visibility")].text.as_deref(),
+                    Some(label)
+                );
+                assert!(elements.contains_key("desktop.settings.properties.menu.edit"));
             });
         }
         app.shell(|view, _, cx| {
@@ -1216,12 +1223,9 @@ mod tests {
         });
         app.window.request_frame();
         app.shell(|_, window, _| {
-            assert!(
-                !window
-                    .frame_snapshot()
-                    .elements
-                    .contains_key(&format!("{system}.more"))
-            );
+            let elements = &window.frame_snapshot().elements;
+            assert!(!elements.contains_key(&format!("{row}.more")));
+            assert!(!elements.contains_key("desktop.settings.properties.menu.edit"));
         });
     }
 
@@ -1272,14 +1276,14 @@ mod tests {
         });
         app.window.request_frame();
         app.click(Page::Properties.id());
-        let system = "desktop.settings.properties.system.tags";
+        let system = "desktop.settings.properties.item.tags";
         app.click(&format!("{system}.more"));
-        let choice = format!("{system}.hide-when-empty");
+        let choice = "desktop.settings.properties.menu.visibility.hide-when-empty";
         app.shell(|_, window, _| {
             let rows = &window.frame_snapshot().elements;
-            assert_eq!(rows[&choice].text.as_deref(), Some("当属性为空时隐藏"));
+            assert_eq!(rows[choice].text.as_deref(), Some("当属性为空时隐藏"));
         });
-        app.click(&choice);
+        app.click(choice);
         app.shell(|_, window, _| {
             let rows = &window.frame_snapshot().elements;
             assert_eq!(
@@ -1287,17 +1291,16 @@ mod tests {
                 Some("当属性为空时隐藏")
             );
             assert_eq!(
-                rows[&format!("desktop.settings.properties.vis.{custom}.always-hide")]
+                rows[&format!("desktop.settings.properties.item.{custom}.visibility")]
                     .text
                     .as_deref(),
-                Some("始终隐藏")
+                Some("始终显示")
             );
         });
         if let Some(dir) =
             std::env::var_os("AFFINE_SETTINGS_EVIDENCE").map(std::path::PathBuf::from)
         {
             std::fs::create_dir_all(&dir).expect("evidence folder");
-            app.click(&format!("{system}.more"));
             app.capture(&dir.join("properties-light-zh-hans.png"));
         }
     }
@@ -1305,34 +1308,29 @@ mod tests {
     #[test]
     fn workspace_summary_reports_what_saves_the_workspace() {
         use WorkspaceStorage::{Backup, Device, Memory, Server};
-        for (storage, sync, row, detail) in [
+        for (storage, row, detail) in [
             (
                 Backup,
-                "Read-only",
                 "Read-only SQLite backup",
                 "This workspace opens from a backup file. Changes are not saved to it.",
             ),
             (
                 Server,
-                "Server sync configured",
                 "Docs is configured for server sync",
                 "Local changes are saved on this device and sync with the configured server when connected.",
             ),
             (
                 Device,
-                "Local",
                 "Docs is saved on this device",
                 "Changes are saved on this device only. They do not sync to AFFiNE Cloud.",
             ),
             (
                 Memory,
-                "In memory only",
                 "Docs is an in-memory session",
                 "This session is not connected to storage. When it ends, your changes are lost.",
             ),
         ] {
             let summary = WorkspaceSummary::new("Docs", storage);
-            assert_eq!(summary.sync, sync, "{storage:?}");
             assert_eq!(summary.storage, (row.to_owned(), detail));
         }
     }
@@ -1635,9 +1633,6 @@ mod tests {
             app.capture(&dir.join("appearance-zh-hans-light.png"));
         }
         app.click(Page::Preference.id());
-        app.shell(|view, _, _| {
-            assert_eq!(WorkspaceSummary::of(view).sync, "仅内存");
-        });
         app.click("desktop.settings.preference.delete_workspace");
         app.shell(|_, window, _| {
             let desc = window.frame_snapshot().elements["desktop.settings.delete_workspace_confirm.description"]

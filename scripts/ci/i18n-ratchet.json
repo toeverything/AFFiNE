@@ -1,9 +1,7 @@
 {
-  "total": 26,
+  "total": 14,
   "files": {
     "packages/frontend/desktop/src/import_export/web.rs": 2,
-    "packages/frontend/desktop/src/settings_modal/members.rs": 7,
-    "packages/frontend/desktop/src/settings_modal/members_rows.rs": 5,
     "packages/frontend/desktop/src/views_extra/journals/mod.rs": 2,
     "packages/frontend/desktop/src/views_extra/right_sidebar/mod.rs": 1,
     "packages/frontend/desktop/src/views_extra/right_sidebar/properties/database_backlinks/options.rs": 1,

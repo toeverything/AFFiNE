@@ -481,26 +481,6 @@ pub(super) fn section(
         .children(rows)
 }
 
-pub(super) fn value_row(
-    label: &'static str,
-    value: impl Into<ui::SharedString>,
-    palette: DesktopPalette,
-) -> Div {
-    let mut value = div()
-        .min_w_0()
-        .text_color(palette.text_secondary)
-        .child(value.into());
-    value.style().max_size.width = Some(ui::relative(1.0).into());
-    div()
-        .flex()
-        .flex_wrap()
-        .justify_between()
-        .items_start()
-        .gap(px(8.0))
-        .child(div().font_weight(FontWeight::MEDIUM).child(label))
-        .child(value)
-}
-
 pub(super) fn control_row(
     label: &'static str,
     description: &'static str,

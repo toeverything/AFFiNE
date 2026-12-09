@@ -8,6 +8,7 @@ mod cloud;
 mod european;
 mod rows;
 mod storage;
+mod workspace;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) use backup::{BackupStrings, backup_strings};
@@ -15,6 +16,7 @@ pub(super) use billing::{BillingStrings, billing_strings};
 pub(super) use cloud::CloudStrings;
 pub(super) use rows::RowStrings;
 pub(super) use storage::StorageStrings;
+pub(super) use workspace::{PROPERTY_KINDS, WorkspaceStrings, workspace_strings};
 
 /// Localized strings rendered by the settings modal for a single display language.
 #[derive(Clone, Copy)]
@@ -141,13 +143,7 @@ pub(super) struct SettingsStrings {
     pub save: &'static str,
     pub cancel: &'static str,
     pub close: &'static str,
-    pub create: &'static str,
     pub delete: &'static str,
-    pub sync_status: &'static str,
-    pub sync_readonly: &'static str,
-    pub sync_server: &'static str,
-    pub sync_local: &'static str,
-    pub sync_memory: &'static str,
     pub template_section: &'static str,
     pub journal_template: &'static str,
     pub journal_template_desc: &'static str,
@@ -155,8 +151,6 @@ pub(super) struct SettingsStrings {
     pub page_template_desc: &'static str,
     pub select_page_template: &'static str,
     pub select_page_template_desc: &'static str,
-    pub current_doc_as_template: &'static str,
-    pub current_doc_as_template_desc: &'static str,
     pub none_option: &'static str,
     pub untitled: &'static str,
     pub no_templates_yet: &'static str,
@@ -168,12 +162,6 @@ pub(super) struct SettingsStrings {
 
     pub properties_title: &'static str,
     pub properties_desc: &'static str,
-    pub system_properties_section: &'static str,
-    pub property_visibility: [&'static str; 3],
-    pub custom_properties_section: &'static str,
-    pub add_property: &'static str,
-    pub property_name_placeholder: &'static str,
-    pub no_custom_properties: &'static str,
 
     pub storage_title: &'static str,
     pub storage_desc: &'static str,
@@ -329,13 +317,7 @@ pub(super) const EN: SettingsStrings = SettingsStrings {
     save: "Save",
     cancel: "Cancel",
     close: "Close",
-    create: "Create",
     delete: "Delete",
-    sync_status: "Sync status",
-    sync_readonly: "Read-only",
-    sync_server: "Server sync configured",
-    sync_local: "Local",
-    sync_memory: "In memory only",
     template_section: "Template",
     journal_template: "Journal Template",
     journal_template_desc: "Template used when creating new journal entries.",
@@ -343,8 +325,6 @@ pub(super) const EN: SettingsStrings = SettingsStrings {
     page_template_desc: "Apply a default template to newly created pages.",
     select_page_template: "Select Page Template",
     select_page_template_desc: "Choose which template document new pages copy.",
-    current_doc_as_template: "Current doc as template",
-    current_doc_as_template_desc: "Mark the open document as a reusable workspace template.",
     none_option: "None",
     untitled: "Untitled",
     no_templates_yet: "No template documents marked yet.",
@@ -356,12 +336,6 @@ pub(super) const EN: SettingsStrings = SettingsStrings {
 
     properties_title: "Workspace properties",
     properties_desc: "Manage properties shown in documents across this workspace",
-    system_properties_section: "System properties",
-    property_visibility: ["Always show", "Hide when empty", "Always hide"],
-    custom_properties_section: "Custom properties",
-    add_property: "Add property",
-    property_name_placeholder: "Property name",
-    no_custom_properties: "No custom properties yet. Click Add property to create one.",
 
     storage_title: "Storage",
     storage_desc: "View current workspace storage and export a local backup",
@@ -424,6 +398,10 @@ mod tests {
             ("storage/mod.rs", include_str!("storage/mod.rs")),
             ("storage/cjk.rs", include_str!("storage/cjk.rs")),
             ("storage/european.rs", include_str!("storage/european.rs")),
+            ("workspace/mod.rs", include_str!("workspace/mod.rs")),
+            ("workspace/a.rs", include_str!("workspace/a.rs")),
+            ("workspace/b.rs", include_str!("workspace/b.rs")),
+            ("workspace/c.rs", include_str!("workspace/c.rs")),
         ];
         // Built at run time, so that this test does not find its own patterns.
         let entities = ["#", "amp;", "lt;", "gt;", "quot;", "apos;"].map(|tail| format!("&{tail}"));
@@ -435,7 +413,7 @@ mod tests {
     }
 
     #[test]
-    fn translated_languages_have_localized_delete_confirm_sync_storage_and_row_copy() {
+    fn translated_languages_have_localized_delete_confirm_storage_and_row_copy() {
         for lang in super::super::language::supported_languages() {
             let t = strings_for(lang.code);
             if !has_translation(lang.code) {
@@ -455,11 +433,6 @@ mod tests {
                     lang.code
                 );
                 assert_ne!(t.settings, EN.settings, "missing title for {}", lang.code);
-                assert_ne!(
-                    t.sync_memory, EN.sync_memory,
-                    "missing sync status for {}",
-                    lang.code
-                );
                 assert_ne!(
                     t.delete_workspace_confirm_suffix, EN.delete_workspace_confirm_suffix,
                     "missing delete confirm copy for {}",

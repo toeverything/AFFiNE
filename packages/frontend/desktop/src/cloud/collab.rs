@@ -353,10 +353,3 @@ pub(crate) fn format_invite_accepted_message(workspace_name: Option<&str>) -> St
         None => "Joined workspace.".to_owned(),
     }
 }
-
-pub(crate) fn format_seat_summary(caps: &WorkspaceCapabilities) -> String {
-    match caps.seat_limit {
-        Some(limit) => format!("{} of {} seats", caps.member_count, limit),
-        None => format!("{} members", caps.member_count),
-    }
-}

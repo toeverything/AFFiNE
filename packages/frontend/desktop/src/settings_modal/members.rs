@@ -16,17 +16,19 @@ use ui_kit::VirtualList;
 use super::{
     MODAL_ID, Page, SettingsModal,
     controls::{FocusStops, ScrollRegion, section},
+    i18n::WorkspaceStrings,
     members_rows::member_row_height,
 };
 use crate::{
     DesktopFlexExt, DesktopPalette, DesktopShellView,
-    cloud::{collab::format_seat_summary, input::CloudTextInput, view::action_button},
+    cloud::{input::CloudTextInput, view::action_button},
     doc_store::WorkspaceKind,
 };
 
 impl SettingsModal {
     pub(super) fn workspace_members_sections(
         &self,
+        w: &'static WorkspaceStrings,
         _stops: &mut FocusStops,
         window: &mut Window,
         app: &mut App,
@@ -47,9 +49,7 @@ impl SettingsModal {
                 .border_color(palette.border)
                 .text_size(px(13.0))
                 .text_color(palette.text_secondary)
-                .child(
-                    "Members are available in cloud workspaces. Move this workspace to AFFiNE Cloud to invite collaborators.",
-                );
+                .child(w.local_notice);
             return vec![section(None, [notice], palette)];
         }
 
@@ -93,12 +93,22 @@ impl SettingsModal {
         let summary_text = caps.as_ref().map_or_else(
             || {
                 if loading {
-                    "Loading workspace members...".to_owned()
+                    w.loading_summary
                 } else {
-                    "Connect to manage workspace members.".to_owned()
+                    w.connect_summary
+                }
+                .to_owned()
+            },
+            |caps| {
+                let count = caps.member_count.to_string();
+                match caps.seat_limit {
+                    Some(limit) => w
+                        .seats
+                        .replace("{count}", &count)
+                        .replace("{limit}", &limit.to_string()),
+                    None => w.member_count.replace("{count}", &count),
                 }
             },
-            format_seat_summary,
         );
         let refresh_shell = self.shell.downgrade();
         let summary_row = div()
@@ -121,7 +131,7 @@ impl SettingsModal {
             .child(
                 action_button(
                     "desktop.settings.members.refresh",
-                    "Refresh",
+                    w.refresh,
                     palette,
                     false,
                     busy,
@@ -158,14 +168,15 @@ impl SettingsModal {
                     .child(err),
             );
         }
-        sections.push(section(Some("Overview"), overview_items, palette));
+        sections.push(section(Some(w.overview), overview_items, palette));
 
         if let Some(confirm) = confirm {
-            sections.push(self.render_member_confirm(confirm, busy, palette));
+            sections.push(self.render_member_confirm(w, confirm, busy, palette));
         }
 
         if caps.as_ref().is_some_and(|c| c.users_manage) {
             sections.push(self.render_invite_section(
+                w,
                 busy,
                 invite_link.as_ref().map(|info| info.link.as_str()),
                 invite_ttl,
@@ -178,6 +189,7 @@ impl SettingsModal {
         }
 
         sections.push(self.render_member_list_section(
+            w,
             caps.as_ref(),
             actor_user_id,
             &query,
@@ -206,19 +218,19 @@ impl SettingsModal {
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_size(px(14.0))
-                                .child("Leave workspace"),
+                                .child(w.leave_workspace),
                         )
                         .child(
                             div()
                                 .text_size(px(12.0))
                                 .text_color(palette.text_secondary)
-                                .child("Remove your access to this cloud workspace."),
+                                .child(w.leave_workspace_desc),
                         ),
                 )
                 .child(
                     action_button(
                         "desktop.settings.members.leave",
-                        "Leave workspace",
+                        w.leave_workspace,
                         palette,
                         false,
                         busy,
@@ -229,7 +241,7 @@ impl SettingsModal {
                             leave_shell.update(app, |shell, cx| shell.request_leave_workspace(cx));
                     }),
                 );
-            sections.push(section(Some("Danger zone"), [leave_row], palette));
+            sections.push(section(Some(w.danger_zone), [leave_row], palette));
         }
 
         sections
@@ -238,6 +250,7 @@ impl SettingsModal {
     #[allow(clippy::too_many_arguments)]
     fn render_invite_section(
         &self,
+        w: &'static WorkspaceStrings,
         busy: bool,
         invite_link: Option<&str>,
         ttl: InviteLinkTtl,
@@ -287,7 +300,7 @@ impl SettingsModal {
             .child(
                 action_button(
                     "desktop.settings.members.invite_send",
-                    "Invite",
+                    w.invite,
                     palette,
                     true,
                     busy,
@@ -308,28 +321,15 @@ impl SettingsModal {
             );
 
         let mut ttl_bar = div().flex().items_center().gap(px(6.0));
-        for (id, label, option) in [
-            (
-                "desktop.settings.members.ttl.1d",
-                "1 day",
-                InviteLinkTtl::OneDay,
-            ),
-            (
-                "desktop.settings.members.ttl.3d",
-                "3 days",
-                InviteLinkTtl::ThreeDays,
-            ),
-            (
-                "desktop.settings.members.ttl.1w",
-                "1 week",
-                InviteLinkTtl::OneWeek,
-            ),
-            (
-                "desktop.settings.members.ttl.1m",
-                "1 month",
-                InviteLinkTtl::OneMonth,
-            ),
-        ] {
+        for ((id, option), label) in [
+            ("desktop.settings.members.ttl.1d", InviteLinkTtl::OneDay),
+            ("desktop.settings.members.ttl.3d", InviteLinkTtl::ThreeDays),
+            ("desktop.settings.members.ttl.1w", InviteLinkTtl::OneWeek),
+            ("desktop.settings.members.ttl.1m", InviteLinkTtl::OneMonth),
+        ]
+        .into_iter()
+        .zip(w.link_ttl)
+        {
             let ttl_shell = self.shell.downgrade();
             let active = ttl == option;
             ttl_bar = ttl_bar.child(action_button(id, label, palette, active, busy).on_click(
@@ -376,7 +376,7 @@ impl SettingsModal {
                         .child(
                             action_button(
                                 "desktop.settings.members.link_copy",
-                                if copied_link { "Copied" } else { "Copy link" },
+                                if copied_link { w.copied } else { w.copy_link },
                                 palette,
                                 false,
                                 busy,
@@ -393,7 +393,7 @@ impl SettingsModal {
                         .child(
                             action_button(
                                 "desktop.settings.members.link_revoke",
-                                "Revoke link",
+                                w.revoke_link,
                                 palette,
                                 false,
                                 busy,
@@ -410,7 +410,7 @@ impl SettingsModal {
             div().flex().items_center().gap(px(8.0)).child(
                 action_button(
                     "desktop.settings.members.link_create",
-                    "Create invite link",
+                    w.create_invite_link,
                     palette,
                     false,
                     busy,
@@ -427,7 +427,7 @@ impl SettingsModal {
             let mut list = div().flex().flex_col().gap(px(4.0));
             for item in outcomes {
                 let (status_label, color) = match &item.status {
-                    InviteEntryStatus::Invited => ("Invited".to_owned(), palette.accent),
+                    InviteEntryStatus::Invited => (w.invited.to_owned(), palette.accent),
                     InviteEntryStatus::Failed(err) => (err.to_string(), palette.danger),
                 };
                 list = list.child(
@@ -448,12 +448,13 @@ impl SettingsModal {
         }
         items.push(ttl_bar);
         items.push(link_controls);
-        section(Some("Invite members"), items, palette)
+        section(Some(w.invite_members), items, palette)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn render_member_list_section(
         &self,
+        w: &'static WorkspaceStrings,
         caps: Option<&WorkspaceCapabilities>,
         actor_user_id: Option<&str>,
         query: &str,
@@ -471,7 +472,7 @@ impl SettingsModal {
                 search_key,
                 ui::snap_id!("desktop.settings.members.search"),
                 query,
-                "Filter members by name or email",
+                w.filter_members,
                 false,
                 palette,
                 cx,
@@ -507,9 +508,9 @@ impl SettingsModal {
                     .text_size(px(13.0))
                     .text_color(palette.text_secondary)
                     .child(if loading {
-                        "Loading members..."
+                        w.loading_members
                     } else {
-                        "No members found."
+                        w.no_members
                     }),
             );
         } else {
@@ -556,6 +557,7 @@ impl SettingsModal {
                 .child(probe);
             for idx in span.visible_range {
                 block = block.child(self.render_member_row(
+                    w,
                     idx,
                     &members[idx],
                     caps,
@@ -571,7 +573,7 @@ impl SettingsModal {
             list = list.child(
                 action_button(
                     "desktop.settings.members.load_more",
-                    "Load more",
+                    w.load_more,
                     palette,
                     false,
                     busy,
@@ -582,7 +584,7 @@ impl SettingsModal {
                 }),
             );
         }
-        section(Some("Members"), [list], palette)
+        section(Some(w.members_title), [list], palette)
     }
 }
 

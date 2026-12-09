@@ -614,8 +614,8 @@ fn open_system_property_menu_cannot_write_after_workspace_becomes_readonly() {
     let (session, _) = signed_in_session(MockState::default());
     open_cloud_preference(&session);
     session.click(Page::Properties.id());
-    let more = "desktop.settings.properties.system.tags.more";
-    let choice = "desktop.settings.properties.system.tags.always-hide";
+    let more = "desktop.settings.properties.item.tags.more";
+    let choice = "desktop.settings.properties.menu.visibility.always-hide";
     session.click(more);
     let target = session.bounds(choice).center();
 
@@ -652,7 +652,13 @@ fn open_system_property_menu_cannot_write_after_workspace_becomes_readonly() {
     assert!(has(&session, choice));
     session.click_point(target);
     assert_eq!(snapshot(&session), before);
-    assert!(!has(&session, more));
+}
+
+pub(super) fn open_cloud_properties() -> Session {
+    let (session, _) = signed_in_session(MockState::default());
+    open_cloud_preference(&session);
+    session.click(Page::Properties.id());
+    session
 }
 
 #[test]

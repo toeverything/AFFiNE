@@ -430,7 +430,6 @@ mod tests {
                 // No sync tick ran, so the server has confirmed nothing yet.
                 assert_eq!(WorkspaceStorage::of(view), WorkspaceStorage::Server);
                 let summary = WorkspaceSummary::of(view);
-                assert_eq!(summary.sync, "Server sync configured");
                 assert_eq!(
                     summary.storage,
                     (
@@ -438,7 +437,7 @@ mod tests {
                         "Local changes are saved on this device and sync with the configured server when connected.",
                     )
                 );
-                for text in [summary.sync, &summary.storage.0, summary.storage.1] {
+                for text in [summary.storage.0.as_str(), summary.storage.1] {
                     assert!(!text.contains("AFFiNE Cloud") && !text.contains("Synced"), "{text}");
                 }
                 view.disconnect_workspace().unwrap();

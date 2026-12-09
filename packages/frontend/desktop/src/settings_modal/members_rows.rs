@@ -9,7 +9,7 @@ use ui::{
     StatefulInteractiveElement, Styled, div, px,
 };
 
-use super::{MODAL_ID, SettingsModal, controls::section};
+use super::{MODAL_ID, SettingsModal, controls::section, i18n::WorkspaceStrings};
 use crate::{
     DesktopFlexExt, DesktopPalette,
     cloud::{LeaveWorkspaceChoice, collab::MemberConfirm, view::action_button},
@@ -73,6 +73,7 @@ fn member_action_button(
 impl SettingsModal {
     pub(super) fn render_member_row(
         &self,
+        w: &'static WorkspaceStrings,
         idx: usize,
         member: &WorkspaceMember,
         caps: Option<&WorkspaceCapabilities>,
@@ -85,7 +86,7 @@ impl SettingsModal {
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .or(member.email.as_deref())
-            .unwrap_or("Member")
+            .unwrap_or(w.member)
             .to_owned();
         let subtitle = member.email.clone().unwrap_or_default();
         let initial = display_name
@@ -94,20 +95,21 @@ impl SettingsModal {
             .next()
             .map(|ch| ch.to_uppercase().collect::<String>())
             .unwrap_or_else(|| "?".to_owned());
-        let role_label = match member.role {
-            WorkspaceRole::Owner => "Owner",
-            WorkspaceRole::Admin => "Admin",
-            WorkspaceRole::Collaborator => "Collaborator",
-            WorkspaceRole::External => "External",
-        };
+        let role_label = w.roles[match member.role {
+            WorkspaceRole::Owner => 0,
+            WorkspaceRole::Admin => 1,
+            WorkspaceRole::Collaborator => 2,
+            WorkspaceRole::External => 3,
+        }];
         let status_label = match member.status {
             MemberInviteStatus::Accepted => None,
-            MemberInviteStatus::Pending => Some("Pending"),
-            MemberInviteStatus::UnderReview => Some("Under review"),
-            MemberInviteStatus::NeedMoreSeat => Some("Needs seat"),
-            MemberInviteStatus::NeedMoreSeatAndReview => Some("Needs seat & review"),
-            MemberInviteStatus::AllocatingSeat => Some("Allocating seat"),
-        };
+            MemberInviteStatus::Pending => Some(0),
+            MemberInviteStatus::UnderReview => Some(1),
+            MemberInviteStatus::NeedMoreSeat => Some(2),
+            MemberInviteStatus::NeedMoreSeatAndReview => Some(3),
+            MemberInviteStatus::AllocatingSeat => Some(4),
+        }
+        .map(|index| w.statuses[index]);
 
         let mut badges = div()
             .flex()
@@ -149,7 +151,7 @@ impl SettingsModal {
                 actions = actions.child(
                     member_action_button(
                         format!("desktop.settings.members.approve.{idx}"),
-                        "Approve",
+                        w.approve,
                         palette,
                         true,
                         busy,
@@ -162,9 +164,9 @@ impl SettingsModal {
             }
             if let Some(next_role) = permissions.role_update() {
                 let label = if next_role == WorkspaceRole::Admin {
-                    "Make admin"
+                    w.make_admin
                 } else {
-                    "Demote"
+                    w.demote
                 };
                 let uid = user_id.clone();
                 let shell = self.shell.downgrade();
@@ -190,7 +192,7 @@ impl SettingsModal {
                 actions = actions.child(
                     member_action_button(
                         format!("desktop.settings.members.transfer.{idx}"),
-                        "Transfer",
+                        w.transfer,
                         palette,
                         false,
                         busy,
@@ -209,7 +211,7 @@ impl SettingsModal {
                 actions = actions.child(
                     member_action_button(
                         format!("desktop.settings.members.remove.{idx}"),
-                        "Remove",
+                        w.remove,
                         palette,
                         false,
                         busy,
@@ -301,6 +303,7 @@ impl SettingsModal {
 
     pub(super) fn render_member_confirm(
         &self,
+        w: &'static WorkspaceStrings,
         confirm: MemberConfirm,
         busy: bool,
         palette: DesktopPalette,
@@ -328,15 +331,13 @@ impl SettingsModal {
                     div()
                         .text_size(px(13.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Transfer workspace ownership"),
+                        .child(w.transfer_title),
                 )
                 .child(
                     div()
                         .text_size(px(12.0))
                         .text_color(palette.text_secondary)
-                        .child(format!(
-                            "Make {label} the owner of this workspace? Your role will change to Admin."
-                        )),
+                        .child(w.transfer_desc.replace("{name}", &label)),
                 )
                 .child(
                     div()
@@ -346,56 +347,7 @@ impl SettingsModal {
                         .child(
                             action_button(
                                 "desktop.settings.members.confirm_ok",
-                                "Confirm transfer",
-                                palette,
-                                true,
-                                busy,
-                            )
-                            .on_click(move |_, _, app| {
-                                let _ = confirm_shell
-                                    .update(app, |s, cx| s.confirm_member_action(cx));
-                            }),
-                        )
-                        .child(
-                            action_button(
-                                "desktop.settings.members.confirm_cancel",
-                                "Cancel",
-                                palette,
-                                false,
-                                busy,
-                            )
-                            .on_click(move |_, _, app| {
-                                let _ = cancel_shell
-                                    .update(app, |s, cx| s.cancel_member_confirm(cx));
-                            }),
-                        ),
-                )
-            }
-            MemberConfirm::RevokeMember { label, .. } => {
-                let confirm_shell = self.shell.downgrade();
-                card.child(
-                    div()
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Remove member"),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(palette.text_secondary)
-                        .child(format!(
-                            "Remove {label} from this workspace? They will lose access immediately."
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            action_button(
-                                "desktop.settings.members.confirm_ok",
-                                "Confirm remove",
+                                w.confirm_transfer,
                                 palette,
                                 true,
                                 busy,
@@ -408,7 +360,54 @@ impl SettingsModal {
                         .child(
                             action_button(
                                 "desktop.settings.members.confirm_cancel",
-                                "Cancel",
+                                w.cancel,
+                                palette,
+                                false,
+                                busy,
+                            )
+                            .on_click(move |_, _, app| {
+                                let _ =
+                                    cancel_shell.update(app, |s, cx| s.cancel_member_confirm(cx));
+                            }),
+                        ),
+                )
+            }
+            MemberConfirm::RevokeMember { label, .. } => {
+                let confirm_shell = self.shell.downgrade();
+                card.child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(w.remove_title),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(palette.text_secondary)
+                        .child(w.remove_desc.replace("{name}", &label)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            action_button(
+                                "desktop.settings.members.confirm_ok",
+                                w.confirm_remove,
+                                palette,
+                                true,
+                                busy,
+                            )
+                            .on_click(move |_, _, app| {
+                                let _ =
+                                    confirm_shell.update(app, |s, cx| s.confirm_member_action(cx));
+                            }),
+                        )
+                        .child(
+                            action_button(
+                                "desktop.settings.members.confirm_cancel",
+                                w.cancel,
                                 palette,
                                 false,
                                 busy,
@@ -430,19 +429,19 @@ impl SettingsModal {
                     for (id, label, primary, choice) in [
                         (
                             "desktop.settings.members.leave_wait",
-                            "Wait until synced",
+                            w.wait_until_synced,
                             true,
                             LeaveWorkspaceChoice::WaitUntilSynced,
                         ),
                         (
                             "desktop.settings.members.leave_copy",
-                            "Save local copy & leave",
+                            w.save_copy_and_leave,
                             false,
                             LeaveWorkspaceChoice::SaveLocalCopyThenLeave,
                         ),
                         (
                             "desktop.settings.members.leave_discard",
-                            "Discard unsynced changes & leave",
+                            w.discard_and_leave,
                             false,
                             LeaveWorkspaceChoice::DiscardUnsyncedAndLeave,
                         ),
@@ -459,7 +458,7 @@ impl SettingsModal {
                     rows = rows.child(
                         action_button(
                             "desktop.settings.members.confirm_cancel",
-                            "Cancel",
+                            w.cancel,
                             palette,
                             false,
                             busy,
@@ -473,19 +472,20 @@ impl SettingsModal {
                     div()
                         .text_size(px(13.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Unsynced local edits"),
+                        .child(w.unsynced_title),
                 )
                 .child(
                     div()
                         .text_size(px(12.0))
                         .text_color(palette.text_secondary)
-                        .child(if waiting {
-                            format!("Waiting for {pending_count} local changes to sync...")
-                        } else {
-                            format!(
-                                "{pending_count} local changes have not synced yet. Choose how to proceed before leaving."
-                            )
-                        }),
+                        .child(
+                            if waiting {
+                                w.waiting_for_sync
+                            } else {
+                                w.unsynced_desc
+                            }
+                            .replace("{count}", &pending_count.to_string()),
+                        ),
                 )
                 .child(rows)
             }

@@ -1,65 +1,397 @@
-//! Workspace properties management page for `SettingsModal`.
+//! `Settings -> Workspace -> Properties`: the `0.27.5` workspace property manager.
+//!
+//! The page lists every workspace property (the built-in ones and the custom ones) in index
+//! order as one compact row each. `Add property` opens the property type menu, and a row or its
+//! `⋯` button opens the edit menu of that property (`property_row.rs`).
 
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
+use affine_store::workspace_db::DocCustomPropertyInfoRow;
 use ui::{
-    App, Div, Entity, FontWeight, InteractiveElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, px, svg,
+    App, Div, Entity, FocusHandle, FontWeight, InteractiveElement, KeyDownEvent, MouseButton,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, px,
 };
 use ui_tokens::icons::{self, IconDef};
 
 use super::{
     MODAL_ID, SettingsModal,
-    controls::{FocusStops, description_text, focus_stop, focus_stop_named, section},
-    editor_page::{date_format_menu_state, edgeless_dropdown::text_menu},
-    i18n::{SettingsStrings, strings_for},
-    property_row::small_action_button,
-    text_input::keyed_input,
+    controls::{FocusStop, FocusStops, focus_stop},
+    i18n::{PROPERTY_KINDS, WorkspaceStrings, workspace_strings},
+    property_row::{MenuEntry, menu_header, menu_item, menu_panel, menu_separator},
+    text_input::SettingsTextInput,
 };
-use crate::{DesktopFlexExt, DesktopPalette, doc_store::SYSTEM_PROPERTIES};
+use crate::{
+    DesktopPalette,
+    confirm_modal::{ConfirmFocus, OverlayScroll},
+    doc_store::SYSTEM_PROPERTIES,
+    motion::anchored_overlay::{AnchoredOverlay, OverlayPlacement, TriggerBounds},
+    workbench::DesktopShellView,
+};
 
 const ADD_PROPERTY_ID: &str = "desktop.settings.properties.add";
-const NEW_NAME_ID: &str = "desktop.settings.properties.new_name";
-const CREATE_BTN_ID: &str = "desktop.settings.properties.create";
-const CREATE_CANCEL_ID: &str = "desktop.settings.properties.create_cancel";
+const CREATE_MENU_ID: &str = "desktop.settings.properties.menu.create";
 
-const KINDS: [(&str, &str, IconDef); 4] = [
-    ("text", "Text", icons::TEXT),
-    ("number", "Number", icons::NUMBER),
-    ("checkbox", "Checkbox", icons::CHECKBOX_CHECKED_LINEAR),
-    ("date", "Date", icons::TODAY),
-];
+/// The property types that the workspace store creates. The menu lists the other types too, as
+/// `0.27.5` does, but they stay disabled.
+const CREATABLE_KINDS: [&str; 4] = ["text", "number", "checkbox", "date"];
 
-pub(super) const VISIBILITY_VALUES: [&str; 3] = ["always-show", "hide-when-empty", "always-hide"];
-
-pub(super) fn can_write_properties(view: &crate::DesktopShellView, workspace: &str) -> bool {
+pub(super) fn can_write_properties(view: &DesktopShellView, workspace: &str) -> bool {
     !view.is_workspace_readonly() && view.state.store.active_workspace().id == workspace
 }
 
-#[derive(Clone, Default)]
+/// The open menu of the page.
+#[derive(Clone, PartialEq)]
+pub(super) struct PropertyMenu {
+    pub(super) workspace_id: String,
+    pub(super) kind: PropertyMenuKind,
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) enum PropertyMenuKind {
+    Create,
+    Edit(String),
+}
+
+pub(super) struct DeleteProperty {
+    pub(super) workspace_id: String,
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) opener: FocusHandle,
+}
+
 pub(super) struct PropertiesPageState {
-    creating: bool,
-    new_kind: &'static str,
-    pub(super) renaming_id: Option<String>,
-    pub(super) confirm_delete_id: Option<String>,
+    pub(super) menu: Option<PropertyMenu>,
+    /// The menu item that the arrow keys marked.
+    pub(super) highlight: Option<usize>,
+    /// Where the open menu anchors: its trigger writes the bounds while it paints.
+    pub(super) trigger: TriggerBounds,
+    /// The control that opened the menu, focused again when the menu closes.
+    pub(super) opener: Option<FocusHandle>,
+    /// The name field of the edit menu and the name that it showed when the menu opened.
+    pub(super) name_field: Option<(Entity<SettingsTextInput>, String)>,
+    /// The property whose delete confirmation is open.
+    pub(super) delete: Option<DeleteProperty>,
+    pub(super) delete_focus: FocusHandle,
+    pub(super) delete_buttons: ConfirmFocus,
+    pub(super) delete_scroll: OverlayScroll,
+    pub(super) delete_needs_focus: Cell<bool>,
 }
 
 impl PropertiesPageState {
-    fn keyed(window: &mut Window, app: &mut App) -> Entity<Self> {
-        window.use_keyed_state("desktop.settings.properties.state", app, |_, _| Self {
-            creating: false,
-            new_kind: "text",
-            renaming_id: None,
-            confirm_delete_id: None,
+    pub(super) fn keyed(window: &mut Window, app: &mut App) -> Entity<Self> {
+        window.use_keyed_state("desktop.settings.properties.state", app, |_, cx| Self {
+            menu: None,
+            highlight: None,
+            trigger: Rc::new(Cell::new(None)),
+            opener: None,
+            name_field: None,
+            delete: None,
+            delete_focus: cx.focus_handle(),
+            delete_buttons: ConfirmFocus::new(cx),
+            delete_scroll: OverlayScroll::default(),
+            delete_needs_focus: Cell::new(false),
         })
+    }
+
+    pub(super) fn discard_stale(&mut self, workspace_id: Option<&str>) -> bool {
+        let stale_menu = self
+            .menu
+            .as_ref()
+            .is_some_and(|menu| Some(menu.workspace_id.as_str()) != workspace_id);
+        let stale_delete = self
+            .delete
+            .as_ref()
+            .is_some_and(|target| Some(target.workspace_id.as_str()) != workspace_id);
+        if stale_menu {
+            self.menu = None;
+            self.highlight = None;
+            self.opener = None;
+            self.name_field = None;
+            self.trigger.set(None);
+        }
+        if stale_delete {
+            self.delete = None;
+            self.delete_needs_focus.set(false);
+        }
+        stale_menu || stale_delete
     }
 }
 
-pub(super) fn kind_meta(kind: &str) -> (&'static str, IconDef) {
-    KINDS
+/// One workspace property as the manager lists it.
+#[derive(Clone)]
+pub(super) struct PropertyEntry {
+    pub(super) id: String,
+    pub(super) kind: String,
+    pub(super) name: Option<String>,
+    pub(super) icon: Option<String>,
+    pub(super) show: Option<String>,
+    /// The workspace table holds a row for the property. A built-in property without a row
+    /// shows its default visibility.
+    pub(super) stored: bool,
+}
+
+impl PropertyEntry {
+    pub(super) fn display_name(&self, w: &WorkspaceStrings) -> String {
+        self.name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .or_else(|| w.kind_name(&self.kind))
+            .unwrap_or(w.unnamed)
+            .to_owned()
+    }
+
+    /// The icon that `0.27.5` `WorkspacePropertyIcon` shows: the chosen icon, else the icon of
+    /// the type, else the text icon.
+    pub(super) fn glyph(&self) -> IconDef {
+        let chosen = self.icon.as_deref().and_then(|name| {
+            let mut chars = name.chars();
+            let first = chars.next()?;
+            let name = format!("{}{}Icon", first.to_uppercase(), chars.as_str());
+            icons::icon_by_name(&name).copied()
+        });
+        chosen.unwrap_or_else(|| kind_icon(&self.kind))
+    }
+}
+
+/// The icon of property type `kind` in the `0.27.5` `WorkspacePropertyTypes` table.
+pub(super) fn kind_icon(kind: &str) -> IconDef {
+    match kind {
+        "tags" => icons::TAG,
+        "number" => icons::NUMBER,
+        "checkbox" => icons::CHECKBOX_CHECKED_LINEAR,
+        "date" | "updatedAt" => icons::DATE_TIME,
+        "createdBy" | "updatedBy" => icons::ACCOUNT,
+        "createdAt" => icons::HISTORY,
+        "docPrimaryMode" => icons::FILE,
+        "journal" => icons::TODAY,
+        "edgelessTheme" => icons::EDGELESS,
+        "pageWidth" => icons::PAGE_WIDTH,
+        "template" => icons::TEMPLATE,
+        "text" => icons::TEXT,
+        _ => icons::PROPERTY,
+    }
+}
+
+/// The live workspace properties in index order: the stored rows that are not deleted, and the
+/// built-in properties without a row.
+pub(super) fn property_entries(definitions: &[DocCustomPropertyInfoRow]) -> Vec<PropertyEntry> {
+    let mut entries: Vec<(String, PropertyEntry)> = definitions
         .iter()
-        .find(|(k, _, _)| *k == kind)
-        .map_or(("Text", icons::TEXT), |(_, label, icon)| (*label, *icon))
+        .filter(|row| row.is_deleted != Some(true))
+        .map(|row| {
+            (
+                row.index.clone().unwrap_or_default(),
+                PropertyEntry {
+                    id: row.id.clone(),
+                    kind: row.property_type.clone(),
+                    name: row.name.clone(),
+                    icon: row.icon.clone(),
+                    show: row.show.clone(),
+                    stored: true,
+                },
+            )
+        })
+        .collect();
+    for (id, index, show) in SYSTEM_PROPERTIES {
+        if definitions.iter().all(|row| row.id != id) {
+            entries.push((
+                index.to_owned(),
+                PropertyEntry {
+                    id: id.to_owned(),
+                    kind: id.to_owned(),
+                    name: None,
+                    icon: None,
+                    show: Some(show.to_owned()),
+                    stored: false,
+                },
+            ));
+        }
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    entries.into_iter().map(|(_, entry)| entry).collect()
+}
+
+/// Closes the open menu, saves a changed name of the edit menu, and focuses its opener again.
+pub(super) fn close_menu(
+    page: &Entity<PropertiesPageState>,
+    shell: &ui::WeakEntity<DesktopShellView>,
+    window: &mut Window,
+    app: &mut App,
+) {
+    let (menu, field, opener) = page.update(app, |state, cx| {
+        cx.notify();
+        state.highlight = None;
+        (
+            state.menu.take(),
+            state.name_field.take(),
+            state.opener.take(),
+        )
+    });
+    if let (
+        Some(PropertyMenu {
+            workspace_id,
+            kind: PropertyMenuKind::Edit(id),
+        }),
+        Some((field, shown)),
+    ) = (menu, field)
+    {
+        let name = field.read(app).text().trim().to_owned();
+        if !name.is_empty() && name != shown {
+            let _ = shell.update(app, |view, cx| {
+                if can_write_properties(view, &workspace_id)
+                    && view.state.store.edit_workspace_custom_property(
+                        &id,
+                        Some(&name),
+                        None,
+                        false,
+                    )
+                {
+                    view.flush_persistence();
+                    cx.notify();
+                }
+            });
+        }
+    }
+    if let Some(opener) = opener {
+        window.focus(&opener, app);
+    }
+}
+
+pub(super) fn cancel_menu(
+    page: &Entity<PropertiesPageState>,
+    shell: &ui::WeakEntity<DesktopShellView>,
+    window: &mut Window,
+    app: &mut App,
+) {
+    page.update(app, |state, _| state.name_field = None);
+    close_menu(page, shell, window, app);
+}
+
+/// Opens `menu` from the control with `opener`, or closes it when it is open.
+pub(super) fn toggle_menu(
+    page: &Entity<PropertiesPageState>,
+    shell: &ui::WeakEntity<DesktopShellView>,
+    menu: PropertyMenu,
+    opener: FocusHandle,
+    keyboard: bool,
+    entries: &[MenuEntry],
+    window: &mut Window,
+    app: &mut App,
+) {
+    if shell
+        .upgrade()
+        .is_none_or(|view| view.read(app).state.store.active_workspace().id != menu.workspace_id)
+    {
+        return;
+    }
+    if page.read(app).menu.as_ref() == Some(&menu) {
+        close_menu(page, shell, window, app);
+        return;
+    }
+    if page.read(app).menu.is_some() {
+        close_menu(page, shell, window, app);
+    }
+    window.focus(&opener, app);
+    let highlight = keyboard
+        .then(|| entries.iter().position(|entry| entry.enabled))
+        .flatten();
+    page.update(app, |state, cx| {
+        state.menu = Some(menu);
+        state.highlight = highlight;
+        state.opener = Some(opener);
+        state.trigger.set(None);
+        cx.notify();
+    });
+}
+
+/// Handles a key on the trigger of `menu`: `Enter`, `Space`, or `ArrowDown` opens it, and in the
+/// open menu the arrow keys mark an enabled item, `Enter` or `Space` runs it, and `Escape` closes
+/// it. Returns `true` when the key was used.
+pub(super) fn menu_key(
+    page: &Entity<PropertiesPageState>,
+    shell: &ui::WeakEntity<DesktopShellView>,
+    menu: &PropertyMenu,
+    opener: &FocusStop,
+    entries: &[MenuEntry],
+    event: &KeyDownEvent,
+    window: &mut Window,
+    app: &mut App,
+) -> bool {
+    if event.keystroke.modifiers.modified() {
+        return false;
+    }
+    let key = event.keystroke.key.as_str();
+    let (open, highlight) = {
+        let state = page.read(app);
+        (state.menu.as_ref() == Some(menu), state.highlight)
+    };
+    if !open {
+        if !matches!(key, "enter" | "space" | "down") {
+            return false;
+        }
+        opener.reveal(window);
+        toggle_menu(
+            page,
+            shell,
+            menu.clone(),
+            opener.handle.clone(),
+            true,
+            entries,
+            window,
+            app,
+        );
+        return true;
+    }
+    let enabled: Vec<usize> = (0..entries.len())
+        .filter(|&index| entries[index].enabled)
+        .collect();
+    let position = highlight.and_then(|index| enabled.iter().position(|&i| i == index));
+    let next = match key {
+        "escape" => {
+            cancel_menu(page, shell, window, app);
+            return true;
+        }
+        "down" => position.map_or(0, |at| (at + 1).min(enabled.len().saturating_sub(1))),
+        "up" => position.map_or(0, |at| at.saturating_sub(1)),
+        "home" => 0,
+        "end" => enabled.len().saturating_sub(1),
+        "enter" | "space" => {
+            if let Some(entry) = highlight.and_then(|index| entries.get(index))
+                && entry.enabled
+            {
+                run_entry(entry, page, shell, window, app);
+            }
+            return true;
+        }
+        _ => return false,
+    };
+    let next = enabled.get(next).copied();
+    page.update(app, |state, cx| {
+        state.highlight = next;
+        cx.notify();
+    });
+    true
+}
+
+/// Runs a menu item and closes the menu unless the item keeps it open.
+pub(super) fn run_entry(
+    entry: &MenuEntry,
+    page: &Entity<PropertiesPageState>,
+    shell: &ui::WeakEntity<DesktopShellView>,
+    window: &mut Window,
+    app: &mut App,
+) {
+    if !entry.keep_open {
+        close_menu(page, shell, window, app);
+    }
+    (entry.action)(window, app);
+}
+
+/// A canvas that records the bounds of the trigger of the open menu.
+pub(super) fn trigger_probe(bounds: TriggerBounds) -> impl ui::IntoElement {
+    canvas(move |area, _, _| bounds.set(Some(area)), |_, (), _, _| {})
+        .absolute()
+        .inset_0()
 }
 
 impl SettingsModal {
@@ -71,493 +403,254 @@ impl SettingsModal {
     ) -> Vec<Div> {
         let palette = self.palette;
         let state = self.shell.read(app).state();
-        let t = strings_for(&state.display_language);
-        let copy = crate::i18n::page_header(&state.display_language);
+        let w = workspace_strings(&state.display_language);
         let mode = state.theme;
-        let workspace = state.store.active_workspace().id.clone();
-        let page_state = PropertiesPageState::keyed(window, app);
-        let snapshot = page_state.read(app).clone();
-        let menu = date_format_menu_state(window, app);
-
-        let (readonly, definitions, custom_props) = self.shell.update(app, |view, _| {
-            let readonly = view.is_workspace_readonly();
-            let store = &mut view.state.store;
-            let definitions = store.workspace_property_definitions();
-            let props: Vec<_> = definitions
-                .iter()
-                .filter(|row| {
-                    row.is_deleted != Some(true)
-                        && !SYSTEM_PROPERTIES.iter().any(|(id, _, _)| *id == row.id)
-                })
-                .map(|row| (row.clone(), store.workspace_property_doc_count(&row.id)))
-                .collect();
-            (readonly, definitions, props)
+        let workspace_id = state.store.active_workspace().id.clone();
+        let page = PropertiesPageState::keyed(window, app);
+        let (readonly, definitions) = self.shell.update(app, |view, _| {
+            (
+                view.is_workspace_readonly(),
+                view.state.store.workspace_property_definitions(),
+            )
         });
+        let entries = property_entries(&definitions);
+        let open = page.read(app).menu.clone();
+        if let Some(PropertyMenu {
+            kind: PropertyMenuKind::Edit(id),
+            ..
+        }) = &open
+            && !entries.iter().any(|entry| &entry.id == id)
+        {
+            let shell = self.shell.downgrade();
+            close_menu(&page, &shell, window, app);
+        }
 
-        let add_bar = self.render_add_property_bar(
-            &page_state,
-            &snapshot,
+        let add = self.render_add_property(
+            &page,
+            &workspace_id,
+            &entries,
             readonly,
-            t,
+            w,
             palette,
+            mode,
             stops,
             window,
             app,
         );
-
-        let system_rows = SYSTEM_PROPERTIES
-            .into_iter()
-            .filter_map(|(id, _, default)| {
-                let (name, icon) = match id {
-                    "tags" => (copy.tags, icons::TAG),
-                    "docPrimaryMode" => (copy.doc_mode, icons::FILE),
-                    "journal" => (copy.journal, icons::TODAY),
-                    "template" => (copy.template, icons::TEMPLATE),
-                    "createdAt" => (copy.created, icons::HISTORY),
-                    "updatedAt" => (copy.updated, icons::DATE_TIME),
-                    "pageWidth" => (copy.page_width, icons::PAGE_WIDTH),
-                    _ => return None,
-                };
-                let definition = definitions.iter().find(|row| row.id == id);
-                if definition.is_some_and(|row| row.is_deleted == Some(true)) {
-                    return None;
-                }
-                let name = definition
-                    .and_then(|row| row.name.clone())
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or_else(|| name.to_owned());
-                let show =
-                    definition.map_or(default, |row| row.show.as_deref().unwrap_or("always-show"));
-                let options = std::array::from_fn::<_, 3, _>(|index| {
-                    let value = VISIBILITY_VALUES[index];
-                    (
-                        ui::snap_id!("desktop.settings.properties.system.{id}.{value}"),
-                        t.property_visibility[index],
-                        value,
-                    )
-                });
-                let current = VISIBILITY_VALUES
-                    .iter()
-                    .position(|&value| value == show)
-                    .unwrap_or(0);
-                let show = VISIBILITY_VALUES[current];
-                let visibility = t.property_visibility[current];
-                let row = div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .min_h(px(30.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .min_w_0()
-                            .child(
-                                svg()
-                                    .data(icon.svg.as_bytes())
-                                    .size(px(16.0))
-                                    .flex_shrink(0.0)
-                                    .text_color(palette.text_secondary),
-                            )
-                            .child(div().min_w_0().truncate().child(name)),
-                    );
-                let detail = div().flex().items_center().gap(px(8.0)).child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(palette.text_secondary)
-                        .snapshot(
-                            ui::snap_id!("desktop.settings.properties.system.{id}.visibility"),
-                            Some(MODAL_ID),
-                        )
-                        .snapshot_text(visibility)
-                        .child(visibility),
-                );
-                let detail = if readonly {
-                    detail
-                } else {
-                    let shell = self.shell.downgrade();
-                    let workspace = workspace.clone();
-                    detail.child(text_menu(
-                        id,
-                        ui::snap_id!("desktop.settings.properties.system.{id}.more"),
-                        &options,
-                        show,
-                        true,
-                        mode,
-                        palette,
-                        &menu,
-                        stops,
-                        window,
-                        app,
-                        move |value, app| {
-                            let _ = shell.update(app, |view, cx| {
-                                if can_write_properties(view, &workspace)
-                                    && view.state.store.edit_workspace_custom_property(
-                                        id,
-                                        None,
-                                        Some(value),
-                                        false,
-                                    )
-                                {
-                                    view.flush_persistence();
-                                    cx.notify();
-                                }
-                            });
-                        },
-                    ))
-                };
-                Some(row.child(detail))
-            });
-        let system_section = section(
-            Some(t.system_properties_section),
-            [div().flex().flex_col().children(system_rows)],
-            palette,
-        );
-
-        let mut custom_rows = Vec::new();
-        if custom_props.is_empty() {
-            custom_rows.push(description_text(t.no_custom_properties, palette));
-        } else {
-            for (prop, doc_count) in custom_props {
-                custom_rows.push(self.render_custom_property_row(
-                    &prop,
-                    doc_count,
-                    &page_state,
-                    &snapshot,
-                    readonly,
-                    palette,
-                    stops,
-                    window,
-                    app,
-                ));
-            }
+        let mut list = div().flex().flex_col();
+        for entry in &entries {
+            list = list.child(self.render_property_row(
+                entry,
+                &page,
+                &workspace_id,
+                readonly,
+                w,
+                palette,
+                mode,
+                stops,
+                window,
+                app,
+            ));
         }
-        let custom_section = section(Some(t.custom_properties_section), custom_rows, palette);
-
-        vec![
-            div().flex().flex_col().gap(px(12.0)).child(add_bar),
-            system_section,
-            custom_section,
-        ]
+        let mut sections = vec![
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .py(px(6.0))
+                        .mb(px(16.0))
+                        .child(add),
+                )
+                .child(list),
+        ];
+        sections.extend(self.render_delete_property_confirm(&page, w, palette, mode, window, app));
+        sections
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn render_add_property_bar(
+    fn render_add_property(
         &self,
-        page_state: &Entity<PropertiesPageState>,
-        snapshot: &PropertiesPageState,
+        page: &Entity<PropertiesPageState>,
+        workspace_id: &str,
+        entries: &[PropertyEntry],
         readonly: bool,
-        t: &SettingsStrings,
+        w: &'static WorkspaceStrings,
         palette: DesktopPalette,
+        mode: ui_tokens::ThemeMode,
         stops: &mut FocusStops,
         window: &mut Window,
         app: &mut App,
     ) -> Div {
-        let mut container = div().flex().flex_col().gap(px(12.0));
-        let add_btn = if readonly {
-            div()
-                .id(ADD_PROPERTY_ID)
-                .snapshot(ui::snap_id!("{ADD_PROPERTY_ID}"), Some(MODAL_ID))
-                .opacity(0.45)
-                .cursor(ui::CursorStyle::Arrow)
-        } else {
-            let stop = focus_stop(ADD_PROPERTY_ID, stops, window, app);
-            let focused = stop.handle.is_focused(window);
-            let keyboard = window.last_input_was_keyboard();
-            let click_focus = stop.handle.clone();
-            let click_state = page_state.clone();
-            let key_state = page_state.clone();
-            let key_stop = stop.clone();
-            div()
-                .id(ADD_PROPERTY_ID)
-                .snapshot(ui::snap_id!("{ADD_PROPERTY_ID}"), Some(MODAL_ID))
-                .snapshot_focused(focused)
-                .track_focus(&stop.handle)
-                .relative()
-                .border_1()
-                .border_color(if focused && keyboard {
-                    palette.text_primary
-                } else {
-                    ui::transparent_black()
-                })
-                .hover(move |s| s.bg(palette.accent.opacity(0.88)))
-                .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, move |_, window, app| {
-                    window.focus(&click_focus, app);
-                })
-                .on_click(move |_, _, app| {
-                    click_state.update(app, |state, cx| {
-                        state.creating = !state.creating;
-                        if state.creating {
-                            state.new_kind = "text";
-                        }
-                        cx.notify();
-                    });
-                })
-                .on_key_down(move |event, window, app| {
-                    if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                        && !event.keystroke.modifiers.modified()
-                    {
-                        key_stop.reveal(window);
-                        key_state.update(app, |state, cx| {
-                            state.creating = !state.creating;
-                            if state.creating {
-                                state.new_kind = "text";
-                            }
-                            cx.notify();
-                        });
-                        window.prevent_default();
-                        app.stop_propagation();
-                    }
-                })
-                .child(stop.probe())
+        let tokens = crate::theme_tokens_for(mode);
+        let fill = crate::theme_color(tokens, "--affine-v2-button-primary", tokens.text_primary);
+        let ink = crate::theme_color(
+            tokens,
+            "--affine-v2-button-pureWhiteText",
+            tokens.text_primary,
+        );
+        let edge = crate::theme_color(
+            tokens,
+            "--affine-v2-layer-insideBorder-blackBorder",
+            tokens.border,
+        );
+        let button = div()
+            .id(ADD_PROPERTY_ID)
+            .snapshot(ui::snap_id!("{ADD_PROPERTY_ID}"), Some(MODAL_ID))
+            .snapshot_text(w.add_property)
+            .relative()
+            .h(px(28.0))
+            .px(px(12.0))
+            .flex()
+            .items_center()
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(edge)
+            .bg(fill)
+            .text_size(px(12.0))
+            .line_height(px(20.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(ink)
+            .child(w.add_property);
+        if readonly {
+            return div().child(button.opacity(0.5).cursor(ui::CursorStyle::Arrow));
         }
-        .h(px(32.0))
-        .px(px(12.0))
-        .rounded(px(8.0))
-        .bg(palette.accent)
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .text_size(px(12.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(ui::white())
-        .child(
-            svg()
-                .data(icons::PLUS.svg.as_bytes())
-                .size(px(14.0))
-                .text_color(ui::white()),
-        )
-        .child(t.add_property);
-
-        container = container.child(div().flex().items_center().child(add_btn));
-
-        if !readonly && snapshot.creating {
-            let mut kind_pills = div().flex().flex_wrap().items_center().gap(px(6.0));
-            for (idx, (kind, label, icon)) in KINDS.iter().copied().enumerate() {
-                let selected = snapshot.new_kind == kind;
-                let snap_id = ui::snap_id!("desktop.settings.properties.kind.{kind}");
-                let stop = focus_stop_named(("settings-prop-kind", idx).into(), stops, window, app);
-                let focused = stop.handle.is_focused(window);
-                let keyboard = window.last_input_was_keyboard();
-                let click_focus = stop.handle.clone();
-                let click_state = page_state.clone();
-                let key_state = page_state.clone();
-                let key_stop = stop.clone();
-                kind_pills = kind_pills.child(
-                    div()
-                        .id(("settings-prop-kind", idx))
-                        .snapshot(snap_id, Some(MODAL_ID))
-                        .snapshot_focused(focused)
-                        .track_focus(&stop.handle)
-                        .relative()
-                        .h(px(28.0))
-                        .px(px(10.0))
-                        .rounded(px(6.0))
-                        .bg(if selected {
-                            palette.accent_soft
-                        } else {
-                            palette.bg_elevated
-                        })
-                        .border_1()
-                        .border_color(if focused && keyboard {
-                            palette.accent
-                        } else if selected {
-                            palette.accent
-                        } else {
-                            palette.border
-                        })
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .cursor_pointer()
-                        .text_size(px(12.0))
-                        .text_color(if selected {
-                            palette.accent
-                        } else {
-                            palette.text_primary
-                        })
-                        .on_mouse_down(MouseButton::Left, move |_, window, app| {
-                            window.focus(&click_focus, app);
-                        })
-                        .on_click(move |_, _, app| {
-                            click_state.update(app, |state, cx| {
-                                state.new_kind = kind;
-                                cx.notify();
-                            });
-                        })
-                        .on_key_down(move |event, window, app| {
-                            if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                                && !event.keystroke.modifiers.modified()
-                            {
-                                key_stop.reveal(window);
-                                key_state.update(app, |state, cx| {
-                                    state.new_kind = kind;
-                                    cx.notify();
-                                });
-                                window.prevent_default();
-                                app.stop_propagation();
-                            }
-                        })
-                        .child(stop.probe())
-                        .child(svg().data(icon.svg.as_bytes()).size(px(14.0)).text_color(
-                            if selected {
-                                palette.accent
-                            } else {
-                                palette.text_secondary
-                            },
-                        ))
-                        .child(label),
+        let shell = self.shell.downgrade();
+        let menu_entries = Rc::new(create_entries(entries, w, &shell, workspace_id));
+        let menu = PropertyMenu {
+            workspace_id: workspace_id.to_owned(),
+            kind: PropertyMenuKind::Create,
+        };
+        let stop = focus_stop(ADD_PROPERTY_ID, stops, window, app);
+        let focused = stop.handle.is_focused(window);
+        let keyboard = window.last_input_was_keyboard();
+        let is_open = page.read(app).menu.as_ref() == Some(&menu);
+        let (click_page, click_shell, click_stop, click_entries, click_menu) = (
+            page.clone(),
+            shell.clone(),
+            stop.clone(),
+            menu_entries.clone(),
+            menu.clone(),
+        );
+        let (key_page, key_shell, key_stop, key_entries) = (
+            page.clone(),
+            shell.clone(),
+            stop.clone(),
+            menu_entries.clone(),
+        );
+        let mut button = button
+            .snapshot_focused(focused)
+            .track_focus(&stop.handle)
+            .border_color(if focused && keyboard {
+                palette.text_primary
+            } else {
+                edge
+            })
+            .cursor_pointer()
+            .hover(move |s| s.bg(fill.opacity(0.88)))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(move |_, window, app| {
+                toggle_menu(
+                    &click_page,
+                    &click_shell,
+                    click_menu.clone(),
+                    click_stop.handle.clone(),
+                    false,
+                    &click_entries,
+                    window,
+                    app,
                 );
+            })
+            .on_key_down(move |event, window, app| {
+                if menu_key(
+                    &key_page,
+                    &key_shell,
+                    &menu,
+                    &key_stop,
+                    &key_entries,
+                    event,
+                    window,
+                    app,
+                ) {
+                    window.prevent_default();
+                    app.stop_propagation();
+                }
+            })
+            .child(stop.probe());
+        let mut wrapper = div().relative();
+        if is_open {
+            let trigger = page.read(app).trigger.clone();
+            button = button.child(trigger_probe(trigger.clone()));
+            let highlight = page.read(app).highlight;
+            let mut panel = menu_panel(CREATE_MENU_ID, mode, palette)
+                .child(menu_header(w.property_type, palette))
+                .child(menu_separator(palette));
+            for (index, entry) in menu_entries.iter().enumerate() {
+                panel = panel.child(menu_item(
+                    entry,
+                    highlight == Some(index),
+                    page,
+                    &shell,
+                    mode,
+                    palette,
+                ));
             }
-
-            let kind = snapshot.new_kind;
-            let name_input = keyed_input(
-                NEW_NAME_ID,
-                ui::snap_id!("{NEW_NAME_ID}"),
-                "",
-                t.property_name_placeholder,
-                false,
-                palette,
-                None,
-                None,
-                Some(Rc::new({
-                    let cancel_state = page_state.clone();
-                    move |_, app| {
-                        cancel_state.update(app, |state, cx| {
-                            state.creating = false;
-                            cx.notify();
-                        });
-                    }
-                })),
-                stops,
-                window,
-                app,
+            let (dismiss_page, dismiss_shell) = (page.clone(), shell.clone());
+            wrapper = wrapper.child(
+                AnchoredOverlay::for_trigger(trigger, OverlayPlacement::Start, panel)
+                    .priority(10)
+                    .on_dismiss(move |window, app| {
+                        close_menu(&dismiss_page, &dismiss_shell, window, app);
+                    }),
             );
+        }
+        wrapper.child(button)
+    }
+}
 
-            let create_action: Rc<dyn Fn(&mut Window, &mut App)> = {
-                let workspace = self
-                    .shell
-                    .read(app)
-                    .state()
-                    .store
-                    .active_workspace()
-                    .id
-                    .clone();
-                let shell = self.shell.downgrade();
-                let page_state = page_state.clone();
-                let input = name_input.clone();
-                Rc::new(move |window, app| {
-                    let text = input.read(app).text().trim().to_owned();
-                    if text.is_empty() {
-                        return;
-                    }
-                    let created = shell
-                        .update(app, |view, cx| {
-                            if !can_write_properties(view, &workspace) {
-                                return false;
-                            }
-                            let id = view
+/// The items of the `Add property` menu: every property type, in the `0.27.5` order.
+fn create_entries(
+    entries: &[PropertyEntry],
+    w: &'static WorkspaceStrings,
+    shell: &ui::WeakEntity<DesktopShellView>,
+    workspace_id: &str,
+) -> Vec<MenuEntry> {
+    PROPERTY_KINDS
+        .iter()
+        .zip(w.property_kinds)
+        .map(|(&kind, name)| {
+            // `tags` is the only type with a unique ID in `0.27.5`.
+            let added = kind == "tags" && entries.iter().any(|entry| entry.id == "tags");
+            let shell = shell.clone();
+            let workspace_id = workspace_id.to_owned();
+            MenuEntry {
+                id: SharedString::new_static(kind),
+                snap: ui::snap_id!("desktop.settings.properties.create.{kind}"),
+                icon: Some(kind_icon(kind)),
+                label: name.into(),
+                suffix: added.then_some(w.added),
+                selected: false,
+                danger: false,
+                enabled: !added && CREATABLE_KINDS.contains(&kind),
+                keep_open: false,
+                action: Rc::new(move |_, app| {
+                    let _ = shell.update(app, |view, cx| {
+                        if can_write_properties(view, &workspace_id)
+                            && view
                                 .state
                                 .store
-                                .create_workspace_custom_property(&text, kind);
-                            if id.is_some() {
-                                view.flush_persistence();
-                                cx.notify();
-                            }
-                            id.is_some()
-                        })
-                        .unwrap_or(false);
-                    if created {
-                        input.update(app, |field, cx| field.set_text("", window, cx));
-                        page_state.update(app, |state, cx| {
-                            state.creating = false;
+                                .create_workspace_custom_property(name, kind)
+                                .is_some()
+                        {
+                            view.flush_persistence();
                             cx.notify();
-                        });
-                    }
-                })
-            };
-
-            let enter_create = create_action.clone();
-            name_input.update(app, |field, _| {
-                field.sync(
-                    "",
-                    false,
-                    palette,
-                    None,
-                    Some(Rc::new(move |_, window, app| {
-                        enter_create(window, app);
-                    })),
-                    Some(Rc::new({
-                        let page_state = page_state.clone();
-                        move |_, app| {
-                            page_state.update(app, |state, cx| {
-                                state.creating = false;
-                                cx.notify();
-                            });
                         }
-                    })),
-                    window,
-                );
-            });
-
-            let create_btn = small_action_button(
-                CREATE_BTN_ID,
-                t.create,
-                true,
-                palette,
-                stops,
-                window,
-                app,
-                create_action,
-            );
-            let cancel_btn = small_action_button(
-                CREATE_CANCEL_ID,
-                t.cancel,
-                false,
-                palette,
-                stops,
-                window,
-                app,
-                Rc::new({
-                    let page_state = page_state.clone();
-                    let input = name_input.clone();
-                    move |window, app| {
-                        input.update(app, |field, cx| field.set_text("", window, cx));
-                        page_state.update(app, |state, cx| {
-                            state.creating = false;
-                            cx.notify();
-                        });
-                    }
+                    });
                 }),
-            );
-
-            let mut form_row = div().flex().flex_wrap().items_center().gap(px(8.0));
-            let mut input_box = div().w(px(220.0)).min_w_0();
-            input_box.style().max_size.width = Some(ui::relative(1.0).into());
-            form_row = form_row
-                .child(input_box.child(name_input))
-                .child(create_btn)
-                .child(cancel_btn);
-
-            container = container.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .p(px(12.0))
-                    .rounded(px(8.0))
-                    .bg(palette.bg_surface)
-                    .border_1()
-                    .border_color(palette.border)
-                    .child(kind_pills)
-                    .child(form_row),
-            );
-        }
-        container
-    }
+            }
+        })
+        .collect()
 }
