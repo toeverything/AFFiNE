@@ -786,7 +786,7 @@ if (!existsSync(COMPAT_BACKLOG_PATH)) {
 const DOMAIN_CLASSIFICATION = {
   'packages/ui': {
     legacyWeb: new Set([]),
-    newRust: new Set(['ui', 'kit', 'tokens']),
+    newRust: new Set(['ui', 'kit', 'tokens', 'harness']),
     ignored: new Set(['node_modules']),
   },
   'packages/frontend': {

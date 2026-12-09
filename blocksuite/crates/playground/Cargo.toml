@@ -14,7 +14,7 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = ["preview-typst", "standalone-web"]
-harness = ["ui/harness", "blocksuite-editor/harness"]
+harness = ["ui/harness", "blocksuite-editor/harness", "dep:ui-harness"]
 preview-typst = ["blocksuite-editor/preview-typst"]
 standalone-web = []
 
@@ -50,6 +50,7 @@ png = "0.18.1"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tokio-tungstenite = "0.29"
 url.workspace = true
+ui-harness = { workspace = true, optional = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 axum = { version = "0.8", features = ["ws"] }

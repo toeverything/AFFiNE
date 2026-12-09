@@ -113,6 +113,7 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "ui",
+ "ui-harness",
  "ui-kit",
  "ui-tokens",
  "unicode-normalization",
@@ -197,6 +198,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "ui",
+ "ui-harness",
  "ui-kit",
  "ui-tokens",
  "unicode-segmentation",
@@ -4429,6 +4431,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "ui",
+ "ui-harness",
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -6844,6 +6847,19 @@ dependencies = [
  "web-time",
  "wgpu",
  "zed-font-kit",
+]
+
+[[package]]
+name = "ui-harness"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cosmic-text",
+ "image",
+ "serde",
+ "serde_json",
+ "ui",
+ "ui-tokens",
 ]
 
 [[package]]

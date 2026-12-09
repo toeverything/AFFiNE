@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 default = []
-harness = ["playground/harness", "ui/harness", "ui-kit/harness"]
+harness = ["playground/harness", "ui/harness", "ui-kit/harness", "dep:ui-harness"]
 
 [[bin]]
 name = "desktop-harness"
@@ -39,6 +39,7 @@ y-octo.workspace = true
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 image.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "time"] }
+ui-harness = { workspace = true, optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys.workspace = true

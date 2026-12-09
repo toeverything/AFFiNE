@@ -199,15 +199,18 @@ from pathlib import Path
 
 UI_ALL = {"packages/ui/tokens", "packages/ui/ui", "packages/ui/kit"}
 BS_LOWER = {"blocksuite/crates/doc", "blocksuite/crates/preview", "blocksuite/crates/editor"}
+# The headless screenshot runner: only harness builds of the app shells use it.
+UI_HARNESS = "packages/ui/harness"
 
 ALLOWED_DEPS = {
     "packages/ui/tokens": set(),
     "packages/ui/ui": {"packages/ui/tokens"},
     "packages/ui/kit": {"packages/ui/tokens", "packages/ui/ui"},
+    UI_HARNESS: {"packages/ui/tokens", "packages/ui/ui"},
     "blocksuite/crates/doc": set(),
     "blocksuite/crates/preview": {"packages/ui/tokens", "packages/ui/ui", "blocksuite/crates/doc"},
     "blocksuite/crates/editor": UI_ALL | {"blocksuite/crates/doc", "blocksuite/crates/preview"},
-    "blocksuite/crates/playground": UI_ALL | BS_LOWER,
+    "blocksuite/crates/playground": UI_ALL | BS_LOWER | {UI_HARNESS},
     "blocksuite/crates/oracle": UI_ALL | BS_LOWER,
     "packages/common/store": {"blocksuite/crates/doc"},
     "packages/frontend/legacy-import": {"blocksuite/crates/doc", "packages/common/store"},
@@ -222,12 +225,14 @@ ALLOWED_DEPS = {
         "packages/frontend/client",
     },
     "packages/frontend/mobile": UI_ALL | BS_LOWER | {
+        UI_HARNESS,
         "blocksuite/crates/playground",
         "packages/common/store",
         "packages/frontend/legacy-import",
         "packages/frontend/client",
     },
     "packages/frontend/desktop": UI_ALL | BS_LOWER | {
+        UI_HARNESS,
         "blocksuite/crates/playground",
         "packages/common/store",
         "packages/frontend/legacy-import",
@@ -289,6 +294,8 @@ POSITIVE_FIXTURES = [
     (SEARCH_WORKER, "packages/frontend/block-search"),
     (SEARCH_WORKER, "blocksuite/crates/doc"),
     ("packages/ui/kit", "packages/ui/ui"),
+    (UI_HARNESS, "packages/ui/ui"),
+    ("packages/frontend/desktop", UI_HARNESS),
     ("blocksuite/crates/editor", "blocksuite/crates/preview"),
     ("blocksuite/crates/playground", "blocksuite/crates/doc"),
     ("packages/common/store", "blocksuite/crates/doc"),
@@ -324,6 +331,10 @@ NEGATIVE_FIXTURES = [
     (MOBILE_CLOUD, "packages/frontend/compat-v027"),
     (MOBILE_CLOUD, "packages/frontend/client"),
     ("packages/ui/ui", "packages/ui/kit"),
+    ("packages/ui/ui", UI_HARNESS),
+    ("packages/ui/kit", UI_HARNESS),
+    (UI_HARNESS, "packages/ui/kit"),
+    (UI_HARNESS, "blocksuite/crates/playground"),
     ("packages/ui/kit", "blocksuite/crates/doc"),
     ("blocksuite/crates/doc", "blocksuite/crates/preview"),
     ("blocksuite/crates/preview", "blocksuite/crates/editor"),

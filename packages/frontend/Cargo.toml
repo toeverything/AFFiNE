@@ -4,6 +4,7 @@ members = [
     "../ui/tokens",
     "../ui/ui",
     "../ui/kit",
+    "../ui/harness",
     "../common/store",
     "legacy-import",
     "block-search",
@@ -198,6 +199,7 @@ taffy = { version = "=0.15.0", default-features = false, features = ["std", "taf
 thiserror = "2.0.12"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ttf-parser = "0.25"
+ui-harness = { path = "../ui/harness" }
 unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data"] }
 unicode-normalization = "0.1.26"
 unicode-properties = "=0.1.3"
@@ -279,6 +281,8 @@ opt-level = 0
 [profile.dev.package.playground]
 opt-level = 0
 [profile.dev.package.ui]
+opt-level = 0
+[profile.dev.package.ui-harness]
 opt-level = 0
 [profile.dev.package.ui-kit]
 opt-level = 0
