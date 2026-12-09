@@ -2,14 +2,15 @@
 //! `Tag`, `Favorite`, `Journal`, `Trash`) backed by a shared `Arc<Mutex<WorkspaceDirectory>>`.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{Arc, Mutex, MutexGuard},
 };
 
 use affine_store::{
-    directory::{DocId, WorkspaceDirectory},
+    directory::{DocDirectoryEntry, DocId, WorkspaceDirectory},
     workspace_db::{
         DocPropertiesRow, FavoriteRow, FolderRow, UserdataTableName, WorkspaceDbTableName,
+        YjsTableDoc,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -308,9 +309,8 @@ impl WorkspaceDomainService {
 
     /// List all non-trashed documents enriched with `journal` and `favorite` metadata.
     pub fn list_docs(&self) -> ClientResult<Vec<DocModel>> {
-        let fav_keys = self.favorite_keys()?;
         let dir = self.lock_directory();
-        let props_table = dir.db().db_table(WorkspaceDbTableName::DocProperties);
+        let (fav_doc_ids, journal_dates) = collect_doc_metadata(&dir);
         let page = dir.query_docs(
             &affine_store::directory::DocQuery {
                 include_trashed: false,
@@ -319,26 +319,15 @@ impl WorkspaceDomainService {
             None,
         )?;
 
-        let mut docs = Vec::with_capacity(page.entries.len());
-        for entry in page.entries {
-            let journal_date = props_table
-                .and_then(|t| t.get_row::<DocPropertiesRow>(entry.id.as_str()).ok())
-                .flatten()
-                .and_then(|r| r.journal);
-            let fav_key = format!("doc:{}", entry.id.as_str());
-            docs.push(DocModel {
-                id: entry.id.as_str().to_string(),
-                title: entry.title,
-                mode: entry.mode.as_str().to_string(),
-                create_date_ms: entry.create_date_ms,
-                updated_date_ms: entry.updated_date_ms,
-                trashed: entry.trashed,
-                tags: entry.tags,
-                journal_date,
-                is_favorite: fav_keys.contains(&fav_key),
-            });
-        }
-        Ok(docs)
+        Ok(page
+            .entries
+            .into_iter()
+            .map(|entry| {
+                let journal_date = journal_dates.get(entry.id.as_str()).cloned();
+                let is_favorite = fav_doc_ids.contains(entry.id.as_str());
+                entry_to_doc_model(entry, journal_date, is_favorite)
+            })
+            .collect())
     }
 
     /// List soft-deleted documents in Trash.
@@ -364,15 +353,33 @@ impl WorkspaceDomainService {
 
     /// List daily journal entries ordered by date (`YYYY-MM-DD`).
     pub fn list_journals(&self) -> ClientResult<Vec<JournalEntry>> {
-        let mut journals: Vec<JournalEntry> = self
-            .list_docs()?
+        let dir = self.lock_directory();
+        let mut journal_dates = dir
+            .db()
+            .db_table(WorkspaceDbTableName::DocProperties)
+            .map(collect_journal_dates)
+            .unwrap_or_default();
+        if journal_dates.is_empty() {
+            return Ok(Vec::new());
+        }
+        let page = dir.query_docs(
+            &affine_store::directory::DocQuery {
+                include_trashed: false,
+                ..Default::default()
+            },
+            None,
+        )?;
+        let mut journals: Vec<JournalEntry> = page
+            .entries
             .into_iter()
-            .filter_map(|doc| {
-                doc.journal_date.map(|date| JournalEntry {
-                    date,
-                    doc_id: doc.id,
-                    title: doc.title,
-                })
+            .filter_map(|entry| {
+                journal_dates
+                    .remove(entry.id.as_str())
+                    .map(|date| JournalEntry {
+                        date,
+                        doc_id: entry.id.as_str().to_string(),
+                        title: entry.title,
+                    })
             })
             .collect();
         journals.sort_by(|a, b| a.date.cmp(&b.date).then_with(|| a.doc_id.cmp(&b.doc_id)));
@@ -381,9 +388,16 @@ impl WorkspaceDomainService {
 
     /// Aggregate tags across active documents.
     pub fn list_tags(&self) -> ClientResult<Vec<TagModel>> {
+        let page = self.lock_directory().query_docs(
+            &affine_store::directory::DocQuery {
+                include_trashed: false,
+                ..Default::default()
+            },
+            None,
+        )?;
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-        for doc in self.list_docs()? {
-            for tag in doc.tags {
+        for entry in page.entries {
+            for tag in entry.tags {
                 *counts.entry(tag).or_insert(0) += 1;
             }
         }
@@ -413,16 +427,55 @@ impl WorkspaceDomainService {
         let Some(col) = self.collections.get(collection_id) else {
             return Ok(Vec::new());
         };
-        let docs = self.list_docs()?;
+        let dir = self.lock_directory();
+        let page = dir.query_docs(
+            &affine_store::directory::DocQuery {
+                include_trashed: false,
+                ..Default::default()
+            },
+            None,
+        )?;
         let filters: Vec<_> = col.rules.iter().map(CollectionRule::compile).collect();
         let mut scratch = String::new();
-        Ok(docs
+        let needs_metadata = col.rules.iter().any(rule_reads_journal_or_favorite);
+
+        if !needs_metadata {
+            let matched: Vec<_> = page
+                .entries
+                .into_iter()
+                .filter(|entry| {
+                    let facts = entry_facts(entry, false, false);
+                    filters
+                        .iter()
+                        .all(|rule| rule.matches(&facts, &mut scratch) == Some(true))
+                })
+                .collect();
+            if matched.is_empty() {
+                return Ok(Vec::new());
+            }
+            let (fav_doc_ids, journal_dates) = collect_doc_metadata(&dir);
+            return Ok(matched
+                .into_iter()
+                .map(|entry| {
+                    let journal_date = journal_dates.get(entry.id.as_str()).cloned();
+                    let is_favorite = fav_doc_ids.contains(entry.id.as_str());
+                    entry_to_doc_model(entry, journal_date, is_favorite)
+                })
+                .collect());
+        }
+
+        let (fav_doc_ids, journal_dates) = collect_doc_metadata(&dir);
+        Ok(page
+            .entries
             .into_iter()
-            .filter(|doc| {
-                let facts = doc.facts();
+            .filter_map(|entry| {
+                let is_favorite = fav_doc_ids.contains(entry.id.as_str());
+                let journal_date = journal_dates.get(entry.id.as_str()).cloned();
+                let facts = entry_facts(&entry, is_favorite, journal_date.is_some());
                 filters
                     .iter()
                     .all(|rule| rule.matches(&facts, &mut scratch) == Some(true))
+                    .then(|| entry_to_doc_model(entry, journal_date, is_favorite))
             })
             .collect())
     }
@@ -540,26 +593,127 @@ impl WorkspaceDomainService {
             .upsert_db_row(WorkspaceDbTableName::DocProperties, &row)?;
         Ok(())
     }
+}
 
-    fn favorite_keys(&self) -> ClientResult<Vec<String>> {
-        Ok(self.list_favorites()?.into_iter().map(|f| f.key).collect())
+fn collect_doc_metadata(dir: &WorkspaceDirectory) -> (HashSet<String>, HashMap<String, String>) {
+    let fav_doc_ids = dir
+        .db()
+        .userdata_table(UserdataTableName::Favorite)
+        .map(collect_favorite_doc_ids)
+        .unwrap_or_default();
+    let journal_dates = dir
+        .db()
+        .db_table(WorkspaceDbTableName::DocProperties)
+        .map(collect_journal_dates)
+        .unwrap_or_default();
+    (fav_doc_ids, journal_dates)
+}
+
+fn collect_journal_dates(table: &YjsTableDoc) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let mut current_pk: Option<String> = None;
+    let mut has_valid_id = false;
+    let mut journal: Option<String> = None;
+    let flush = |pk: Option<String>,
+                 valid_id: bool,
+                 journal_val: Option<String>,
+                 out: &mut HashMap<String, String>| {
+        if valid_id
+            && let Some(pk) = pk
+            && let Some(date) = journal_val
+        {
+            out.insert(pk, date);
+        }
+    };
+
+    table.for_each_row_field(|row_pk, field, read| {
+        if current_pk.as_deref() != Some(row_pk) {
+            flush(current_pk.take(), has_valid_id, journal.take(), &mut out);
+            current_pk = Some(row_pk.to_owned());
+            has_valid_id = false;
+        }
+        match field {
+            "id" if read().is_some() => has_valid_id = true,
+            "journal" => {
+                if let Some(date) = read() {
+                    journal = Some(date);
+                }
+            }
+            _ => {}
+        }
+    });
+    flush(current_pk, has_valid_id, journal, &mut out);
+    out
+}
+
+fn collect_favorite_doc_ids(table: &YjsTableDoc) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let mut current_pk: Option<String> = None;
+    let mut doc_id: Option<String> = None;
+    let mut has_valid_index = false;
+    let flush = |valid_index: bool, doc_id_val: Option<String>, out: &mut HashSet<String>| {
+        if valid_index && let Some(id) = doc_id_val {
+            out.insert(id);
+        }
+    };
+
+    table.for_each_row_field(|row_pk, field, read| {
+        if current_pk.as_deref() != Some(row_pk) {
+            flush(has_valid_index, doc_id.take(), &mut out);
+            current_pk = Some(row_pk.to_owned());
+            has_valid_index = false;
+        }
+        match field {
+            "key" => {
+                doc_id = read().and_then(|key| key.strip_prefix("doc:").map(str::to_owned));
+            }
+            "index" if read().is_some() => has_valid_index = true,
+            _ => {}
+        }
+    });
+    flush(has_valid_index, doc_id, &mut out);
+    out
+}
+
+fn rule_reads_journal_or_favorite(rule: &CollectionRule) -> bool {
+    let CollectionRule::Filter(filter) = rule else {
+        return false;
+    };
+    let params = filter.params();
+    params.kind == "property"
+        || (params.kind == "system" && matches!(params.key.as_str(), "favorite" | "journal"))
+}
+
+fn entry_facts(entry: &DocDirectoryEntry, favorite: bool, journal: bool) -> DocFacts<'_> {
+    DocFacts {
+        id: entry.id.as_str(),
+        title: &entry.title,
+        tags: &entry.tags,
+        mode: entry.mode.as_str(),
+        page_width: None,
+        favorite,
+        journal,
+        trashed: entry.trashed,
+        created: Some(entry.create_date_ms),
+        updated: Some(entry.updated_date_ms.unwrap_or(entry.create_date_ms)),
     }
 }
 
-impl DocModel {
-    fn facts(&self) -> DocFacts<'_> {
-        DocFacts {
-            id: &self.id,
-            title: &self.title,
-            tags: &self.tags,
-            mode: &self.mode,
-            page_width: None,
-            favorite: self.is_favorite,
-            journal: self.journal_date.is_some(),
-            trashed: self.trashed,
-            created: Some(self.create_date_ms),
-            updated: Some(self.updated_date_ms.unwrap_or(self.create_date_ms)),
-        }
+fn entry_to_doc_model(
+    entry: DocDirectoryEntry,
+    journal_date: Option<String>,
+    is_favorite: bool,
+) -> DocModel {
+    DocModel {
+        id: entry.id.as_str().to_string(),
+        title: entry.title,
+        mode: entry.mode.as_str().to_string(),
+        create_date_ms: entry.create_date_ms,
+        updated_date_ms: entry.updated_date_ms,
+        trashed: entry.trashed,
+        tags: entry.tags,
+        journal_date,
+        is_favorite,
     }
 }
 
@@ -730,5 +884,284 @@ mod tests {
         assert_eq!(docs.len(), 1);
         assert_eq!(docs[0].id, created.id.as_str());
         assert_eq!(docs[0].title, "Shared Note");
+    }
+
+    #[test]
+    fn evaluate_collection_preserves_favorite_and_journal_and_short_circuits_empty_matches() {
+        let mut db = WorkspaceDb::new("ws-col-meta", "u1", 1);
+        db.initialize_meta().unwrap();
+        let mut svc = WorkspaceDomainService::new(WorkspaceDirectory::new(db));
+
+        let d1 = svc
+            .lock_directory()
+            .create_doc(CreateDocRequest {
+                id: CreateDocId::from_op("op-meta-1").unwrap(),
+                title: "Daily Standup".into(),
+                mode: DocMode::Page,
+                now_ms: 100,
+            })
+            .unwrap()
+            .doc_id;
+        let _d2 = svc
+            .lock_directory()
+            .create_doc(CreateDocRequest {
+                id: CreateDocId::from_op("op-meta-2").unwrap(),
+                title: "Design Doc".into(),
+                mode: DocMode::Page,
+                now_ms: 200,
+            })
+            .unwrap()
+            .doc_id;
+
+        svc.add_favorite(format!("doc:{}", d1.as_str()), "a0")
+            .unwrap();
+        svc.set_journal_date(&d1, "2026-12-09").unwrap();
+        svc.upsert_collection(CollectionModel {
+            id: "col-hit".into(),
+            name: "Standups".into(),
+            rules: vec![CollectionRule::TitleContains("standup".into())],
+        });
+        svc.upsert_collection(CollectionModel {
+            id: "col-miss".into(),
+            name: "Empty".into(),
+            rules: vec![CollectionRule::TitleContains("nonexistent-xyz".into())],
+        });
+
+        let hit = svc.evaluate_collection("col-hit").unwrap();
+        assert_eq!(hit.len(), 1);
+        assert_eq!(hit[0].id, d1.as_str());
+        assert!(hit[0].is_favorite);
+        assert_eq!(hit[0].journal_date.as_deref(), Some("2026-12-09"));
+
+        assert!(svc.evaluate_collection("col-miss").unwrap().is_empty());
+        assert!(svc.evaluate_collection("missing-col").unwrap().is_empty());
+    }
+
+    #[test]
+    fn corrupt_favorite_and_doc_properties_rows_missing_required_fields_are_skipped() {
+        use y_octo::{Any, DocOptions, Value};
+
+        let mut db = WorkspaceDb::new("ws-corrupt", "u1", 1);
+        db.initialize_meta().unwrap();
+        let svc = WorkspaceDomainService::new(WorkspaceDirectory::new(db));
+
+        let make_doc = |op: &str, title: &str| {
+            svc.lock_directory()
+                .create_doc(CreateDocRequest {
+                    id: CreateDocId::from_op(op).unwrap(),
+                    title: title.into(),
+                    mode: DocMode::Page,
+                    now_ms: 100,
+                })
+                .unwrap()
+                .doc_id
+        };
+        let d_bad_fav = make_doc("op-c1", "Bad Fav");
+        let d_good_fav = make_doc("op-c2", "Good Fav");
+        let d_bad_prop = make_doc("op-c3", "Bad Prop");
+        let d_good_prop = make_doc("op-c4", "Good Prop");
+
+        // Favorite row missing required `index` must be skipped; row with separate row_pk and valid
+        // `key` + `index` must be included.
+        let fav_doc = DocOptions::from_identity(2, "userdata$u1$favorite".into()).build();
+        let mut bad_fav_map = fav_doc.get_or_create_map("fav-bad").unwrap();
+        bad_fav_map
+            .insert(
+                "key".to_string(),
+                Value::Any(Any::String(format!("doc:{}", d_bad_fav.as_str()))),
+            )
+            .unwrap();
+        let mut good_fav_map = fav_doc.get_or_create_map("fav-pk-differs").unwrap();
+        good_fav_map
+            .insert(
+                "key".to_string(),
+                Value::Any(Any::String(format!("doc:{}", d_good_fav.as_str()))),
+            )
+            .unwrap();
+        good_fav_map
+            .insert("index".to_string(), Value::Any(Any::String("a0".into())))
+            .unwrap();
+        let fav_update = fav_doc.encode_update_v1().unwrap();
+        svc.lock_directory()
+            .db_mut()
+            .load_userdata_table(UserdataTableName::Favorite, &fav_update)
+            .unwrap();
+
+        // DocProperties row missing required `id` must be skipped; valid row is included.
+        let prop_doc = DocOptions::from_identity(2, "db$docProperties".into()).build();
+        let mut bad_prop_map = prop_doc.get_or_create_map(d_bad_prop.as_str()).unwrap();
+        bad_prop_map
+            .insert(
+                "journal".to_string(),
+                Value::Any(Any::String("2026-12-01".into())),
+            )
+            .unwrap();
+        let mut good_prop_map = prop_doc.get_or_create_map(d_good_prop.as_str()).unwrap();
+        good_prop_map
+            .insert(
+                "id".to_string(),
+                Value::Any(Any::String(d_good_prop.as_str().to_string())),
+            )
+            .unwrap();
+        good_prop_map
+            .insert(
+                "journal".to_string(),
+                Value::Any(Any::String("2026-12-02".into())),
+            )
+            .unwrap();
+        let prop_update = prop_doc.encode_update_v1().unwrap();
+        svc.lock_directory()
+            .db_mut()
+            .load_db_table(WorkspaceDbTableName::DocProperties, &prop_update)
+            .unwrap();
+
+        let docs = svc.list_docs().unwrap();
+        let by_id: BTreeMap<&str, &DocModel> = docs.iter().map(|d| (d.id.as_str(), d)).collect();
+        assert!(!by_id[d_bad_fav.as_str()].is_favorite);
+        assert!(by_id[d_good_fav.as_str()].is_favorite);
+        assert_eq!(by_id[d_bad_prop.as_str()].journal_date, None);
+        assert_eq!(
+            by_id[d_good_prop.as_str()].journal_date.as_deref(),
+            Some("2026-12-02")
+        );
+    }
+
+    #[test]
+    fn list_docs_and_evaluate_collection_match_reference_for_1000_docs() {
+        let mut db = WorkspaceDb::new("ws-1k", "u1", 1);
+        db.initialize_meta().unwrap();
+        let mut svc = WorkspaceDomainService::new(WorkspaceDirectory::new(db));
+
+        for i in 0..1_000 {
+            let doc_id = svc
+                .lock_directory()
+                .create_doc(CreateDocRequest {
+                    id: CreateDocId::from_op(&format!("op-1k-{i}")).unwrap(),
+                    title: if i % 20 == 0 {
+                        format!("Alpha Doc {i}")
+                    } else {
+                        format!("Note {i}")
+                    },
+                    mode: if i % 3 == 0 {
+                        DocMode::Edgeless
+                    } else {
+                        DocMode::Page
+                    },
+                    now_ms: 1_000 + i as i64,
+                })
+                .unwrap()
+                .doc_id;
+            if i % 5 == 0 {
+                svc.add_favorite(format!("doc:{}", doc_id.as_str()), format!("a{i:04}"))
+                    .unwrap();
+            }
+            if i % 2 == 0 {
+                svc.lock_directory()
+                    .db_mut()
+                    .upsert_db_row(
+                        WorkspaceDbTableName::DocProperties,
+                        &DocPropertiesRow {
+                            id: doc_id.as_str().to_string(),
+                            primary_mode: Some("page".into()),
+                            edgeless_color_theme: None,
+                            journal: (i % 4 == 0).then(|| format!("2026-12-{:02}", (i % 28) + 1)),
+                            page_width: None,
+                            is_template: None,
+                            integration_type: None,
+                            created_by: None,
+                            updated_by: None,
+                            custom_fields: BTreeMap::from([(
+                                "custom:k".into(),
+                                serde_json::json!(i),
+                            )]),
+                        },
+                    )
+                    .unwrap();
+            }
+        }
+
+        // Reference projection using naive `get_row::<DocPropertiesRow>` + `list_favorites()`.
+        let reference_docs = {
+            let fav_keys: BTreeSet<String> = svc
+                .list_favorites()
+                .unwrap()
+                .into_iter()
+                .map(|f| f.key)
+                .collect();
+            let dir = svc.lock_directory();
+            let props = dir.db().db_table(WorkspaceDbTableName::DocProperties);
+            let page = dir
+                .query_docs(
+                    &affine_store::directory::DocQuery {
+                        include_trashed: false,
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .unwrap();
+            page.entries
+                .into_iter()
+                .map(|entry| {
+                    let journal_date = props
+                        .and_then(|t| t.get_row::<DocPropertiesRow>(entry.id.as_str()).ok())
+                        .flatten()
+                        .and_then(|r| r.journal);
+                    let is_favorite = fav_keys.contains(&format!("doc:{}", entry.id.as_str()));
+                    entry_to_doc_model(entry, journal_date, is_favorite)
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let fast_docs = svc.list_docs().unwrap();
+        assert_eq!(fast_docs, reference_docs);
+
+        svc.upsert_collection(CollectionModel {
+            id: "col-alpha".into(),
+            name: "Alpha".into(),
+            rules: vec![CollectionRule::TitleContains("alpha".into())],
+        });
+        let expected_alpha: Vec<_> = reference_docs
+            .iter()
+            .filter(|d| d.title.to_ascii_lowercase().contains("alpha"))
+            .cloned()
+            .collect();
+        assert_eq!(
+            svc.evaluate_collection("col-alpha").unwrap(),
+            expected_alpha
+        );
+
+        svc.upsert_collection(CollectionModel {
+            id: "col-fav-journal".into(),
+            name: "FavJournal".into(),
+            rules: vec![
+                CollectionRule::Filter(FilterRule::new(
+                    FilterParams {
+                        kind: "system".into(),
+                        key: "favorite".into(),
+                        method: "is".into(),
+                        value: Some("true".into()),
+                    },
+                    Arc::new(FilterScope::default()),
+                )),
+                CollectionRule::Filter(FilterRule::new(
+                    FilterParams {
+                        kind: "system".into(),
+                        key: "journal".into(),
+                        method: "is".into(),
+                        value: Some("true".into()),
+                    },
+                    Arc::new(FilterScope::default()),
+                )),
+            ],
+        });
+        let expected_fav_journal: Vec<_> = reference_docs
+            .iter()
+            .filter(|d| d.is_favorite && d.journal_date.is_some())
+            .cloned()
+            .collect();
+        assert_eq!(
+            svc.evaluate_collection("col-fav-journal").unwrap(),
+            expected_fav_journal
+        );
     }
 }
