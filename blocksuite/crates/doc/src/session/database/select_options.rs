@@ -430,7 +430,7 @@ impl PageDocSession {
         let mut clear_single_rows: Vec<String> = Vec::new();
         let mut strip_multi_rows: Vec<String> = Vec::new();
         for row in &db.rows {
-            let Some(val) = db.cells.get(&(row.row_id.clone(), column_id.to_string())) else {
+            let Some(val) = db.cell(&row.row_id, column_id) else {
                 continue;
             };
             match val {

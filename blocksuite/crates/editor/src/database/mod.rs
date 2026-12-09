@@ -25,6 +25,7 @@ mod popover_overlay;
 mod query;
 mod render;
 mod render_calendar;
+mod render_chrome;
 mod render_kanban;
 mod render_kanban_card;
 mod render_table;

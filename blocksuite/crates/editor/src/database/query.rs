@@ -50,6 +50,43 @@ pub fn eval_database_filter_with_titles(
     }
 }
 
+fn cell_list_is_empty(cell: Option<&DatabaseCellValue>) -> bool {
+    match cell {
+        Some(DatabaseCellValue::MultiSelect(items)) => items.is_empty(),
+        Some(DatabaseCellValue::Text(s)) => s.is_empty(),
+        Some(DatabaseCellValue::Json(JsonValue::Array(items))) => {
+            !items.iter().any(JsonValue::is_string)
+        }
+        _ => true,
+    }
+}
+
+fn cell_list_any(cell: Option<&DatabaseCellValue>, mut pred: impl FnMut(&str) -> bool) -> bool {
+    match cell {
+        Some(DatabaseCellValue::MultiSelect(items)) => items.iter().any(|s| pred(s)),
+        Some(DatabaseCellValue::Text(s)) if !s.is_empty() => pred(s),
+        Some(DatabaseCellValue::Json(JsonValue::Array(items))) => {
+            items.iter().filter_map(JsonValue::as_str).any(pred)
+        }
+        _ => false,
+    }
+}
+
+fn cell_value_query_text(
+    cell: Option<&DatabaseCellValue>,
+    page_titles: &BTreeMap<String, String>,
+) -> String {
+    match cell {
+        Some(DatabaseCellValue::Text(s)) => s.clone(),
+        Some(DatabaseCellValue::RichText(rt)) => resolve_rich_text_query(rt, page_titles),
+        Some(DatabaseCellValue::Bool(b)) => b.to_string(),
+        Some(DatabaseCellValue::Integer(n)) => n.to_string(),
+        Some(DatabaseCellValue::Number(n)) => n.to_string(),
+        Some(DatabaseCellValue::MultiSelect(items)) => items.join(", "),
+        _ => String::new(),
+    }
+}
+
 fn eval_single_filter(
     obj: &serde_json::Map<String, JsonValue>,
     data: &DatabaseData,
@@ -71,43 +108,41 @@ fn eval_single_filter(
         .and_then(JsonValue::as_array)
         .and_then(|a| a.first())
         .and_then(|v| v.get("value"));
-    let cell_text = row_cell_text_with_titles(data, row, col_id, page_titles);
-    let cell_num = data
-        .cells
-        .get(&(row.row_id.clone(), col_id.to_string()))
-        .and_then(DatabaseCellValue::as_f64);
-    let cell_bool = data
-        .cells
-        .get(&(row.row_id.clone(), col_id.to_string()))
-        .and_then(DatabaseCellValue::as_bool)
-        .unwrap_or(false);
-    let cell_list = data
-        .cells
-        .get(&(row.row_id.clone(), col_id.to_string()))
-        .map(DatabaseCellValue::as_string_list)
-        .unwrap_or_default();
-
     let col = data.columns.iter().find(|c| c.id == col_id);
-    let col_opts = col
-        .filter(|c| matches!(c.column_type.as_str(), "select" | "multi-select"))
-        .map(|c| c.select_options())
-        .unwrap_or_default();
-    let matches_select_token = |token: &str| -> bool {
-        let target_id = col_opts
-            .iter()
-            .find(|o| o.id == token || o.value.eq_ignore_ascii_case(token))
-            .map_or(token, |o| o.id.as_str());
-        let target_label = col_opts
-            .iter()
-            .find(|o| o.id == token || o.value.eq_ignore_ascii_case(token))
-            .map(|o| o.value.as_str());
-        let eq_one = |candidate: &str| {
-            candidate == token
-                || candidate == target_id
-                || target_label.is_some_and(|lbl| candidate.eq_ignore_ascii_case(lbl))
-        };
-        eq_one(&cell_text) || cell_list.iter().any(|item| eq_one(item))
+    let is_title_col = col_id == "title" || col.is_some_and(|c| c.column_type == "title");
+    let cell = data.cell(&row.row_id, col_id);
+    let cell_text = || {
+        if is_title_col {
+            resolve_rich_text_query(&row.title, page_titles)
+        } else {
+            cell_value_query_text(cell, page_titles)
+        }
     };
+    let cell_num = cell.and_then(DatabaseCellValue::as_f64);
+    let cell_bool = cell.and_then(DatabaseCellValue::as_bool).unwrap_or(false);
+
+    let select_options = || {
+        col.filter(|c| matches!(c.column_type.as_str(), "select" | "multi-select"))
+            .map(|c| c.select_options())
+            .unwrap_or_default()
+    };
+    let matches_select_token =
+        |col_opts: &[blocksuite_playground_doc::read::DatabaseSelectOption],
+         text: &str,
+         token: &str|
+         -> bool {
+            let opt = col_opts
+                .iter()
+                .find(|o| o.id == token || o.value.eq_ignore_ascii_case(token));
+            let target_id = opt.map_or(token, |o| o.id.as_str());
+            let target_label = opt.map(|o| o.value.as_str());
+            let eq_one = |candidate: &str| {
+                candidate == token
+                    || candidate == target_id
+                    || target_label.is_some_and(|lbl| candidate.eq_ignore_ascii_case(lbl))
+            };
+            eq_one(text) || cell_list_any(cell, eq_one)
+        };
 
     fn arg_str_list(arg: Option<&JsonValue>) -> Vec<&str> {
         arg.and_then(JsonValue::as_array)
@@ -130,16 +165,17 @@ fn eval_single_filter(
     }
 
     match func {
-        "isEmpty" => cell_text.is_empty() && cell_list.is_empty() && cell_num.is_none(),
-        "isNotEmpty" => !cell_text.is_empty() || !cell_list.is_empty() || cell_num.is_some(),
+        "isEmpty" => cell_num.is_none() && cell_list_is_empty(cell) && cell_text().is_empty(),
+        "isNotEmpty" => cell_num.is_some() || !cell_list_is_empty(cell) || !cell_text().is_empty(),
         "is" | "equal" => {
             let Some(arg) = arg0 else { return true };
             if let Some(s) = arg.as_str() {
+                let text = cell_text();
+                let col_opts = select_options();
                 if !col_opts.is_empty() {
-                    matches_select_token(s)
+                    matches_select_token(&col_opts, &text, s)
                 } else {
-                    cell_text.to_lowercase() == s.to_lowercase()
-                        || cell_list.iter().any(|item| item == s)
+                    text.to_lowercase() == s.to_lowercase() || cell_list_any(cell, |item| item == s)
                 }
             } else if let Some(n) = arg.as_f64() {
                 cell_num.is_some_and(|v| v == n)
@@ -152,11 +188,13 @@ fn eval_single_filter(
         "isNot" | "notEqual" => {
             let Some(arg) = arg0 else { return true };
             if let Some(s) = arg.as_str() {
+                let text = cell_text();
+                let col_opts = select_options();
                 if !col_opts.is_empty() {
-                    !matches_select_token(s)
+                    !matches_select_token(&col_opts, &text, s)
                 } else {
-                    cell_text.to_lowercase() != s.to_lowercase()
-                        && !cell_list.iter().any(|item| item == s)
+                    text.to_lowercase() != s.to_lowercase()
+                        && !cell_list_any(cell, |item| item == s)
                 }
             } else if let Some(n) = arg.as_f64() {
                 cell_num.is_some_and(|v| v != n)
@@ -168,16 +206,18 @@ fn eval_single_filter(
         }
         "contains" => arg0
             .and_then(JsonValue::as_str)
-            .is_none_or(|needle| cell_text.to_lowercase().contains(&needle.to_lowercase())),
+            .is_none_or(|needle| cell_text().to_lowercase().contains(&needle.to_lowercase())),
         "doesNoContains" | "doesNotContain" => arg0
             .and_then(JsonValue::as_str)
-            .is_none_or(|needle| !cell_text.to_lowercase().contains(&needle.to_lowercase())),
-        "startsWith" => arg0
-            .and_then(JsonValue::as_str)
-            .is_none_or(|prefix| cell_text.to_lowercase().starts_with(&prefix.to_lowercase())),
+            .is_none_or(|needle| !cell_text().to_lowercase().contains(&needle.to_lowercase())),
+        "startsWith" => arg0.and_then(JsonValue::as_str).is_none_or(|prefix| {
+            cell_text()
+                .to_lowercase()
+                .starts_with(&prefix.to_lowercase())
+        }),
         "endsWith" => arg0
             .and_then(JsonValue::as_str)
-            .is_none_or(|suffix| cell_text.to_lowercase().ends_with(&suffix.to_lowercase())),
+            .is_none_or(|suffix| cell_text().to_lowercase().ends_with(&suffix.to_lowercase())),
         "greatThan" | "greaterThan" | "after" => {
             arg_as_f64_or_date(arg0).is_none_or(|rhs| cell_num.is_some_and(|lhs| lhs > rhs))
         }
@@ -194,20 +234,32 @@ fn eval_single_filter(
             let targets = arg_str_list(arg0);
             if targets.is_empty() {
                 true
-            } else if cell_text.is_empty() && cell_list.is_empty() {
-                false
             } else {
-                targets.iter().any(|t| matches_select_token(t))
+                let text = cell_text();
+                if text.is_empty() && cell_list_is_empty(cell) {
+                    false
+                } else {
+                    let col_opts = select_options();
+                    targets
+                        .iter()
+                        .any(|t| matches_select_token(&col_opts, &text, t))
+                }
             }
         }
         "isNotOneOf" => {
             let targets = arg_str_list(arg0);
             if targets.is_empty() {
                 true
-            } else if cell_text.is_empty() && cell_list.is_empty() {
-                true
             } else {
-                !targets.iter().any(|t| matches_select_token(t))
+                let text = cell_text();
+                if text.is_empty() && cell_list_is_empty(cell) {
+                    true
+                } else {
+                    let col_opts = select_options();
+                    !targets
+                        .iter()
+                        .any(|t| matches_select_token(&col_opts, &text, t))
+                }
             }
         }
         "containsOneOf" => {
@@ -215,7 +267,11 @@ fn eval_single_filter(
             if targets.is_empty() {
                 true
             } else {
-                targets.iter().any(|t| matches_select_token(t))
+                let text = cell_text();
+                let col_opts = select_options();
+                targets
+                    .iter()
+                    .any(|t| matches_select_token(&col_opts, &text, t))
             }
         }
         "doesNotContainOneOf" => {
@@ -223,7 +279,11 @@ fn eval_single_filter(
             if targets.is_empty() {
                 true
             } else {
-                !targets.iter().any(|t| matches_select_token(t))
+                let text = cell_text();
+                let col_opts = select_options();
+                !targets
+                    .iter()
+                    .any(|t| matches_select_token(&col_opts, &text, t))
             }
         }
         "containsAll" => {
@@ -231,7 +291,11 @@ fn eval_single_filter(
             if targets.is_empty() {
                 true
             } else {
-                targets.iter().all(|t| matches_select_token(t))
+                let text = cell_text();
+                let col_opts = select_options();
+                targets
+                    .iter()
+                    .all(|t| matches_select_token(&col_opts, &text, t))
             }
         }
         "doesNotContainAll" => {
@@ -239,7 +303,11 @@ fn eval_single_filter(
             if targets.is_empty() {
                 true
             } else {
-                !targets.iter().all(|t| matches_select_token(t))
+                let text = cell_text();
+                let col_opts = select_options();
+                !targets
+                    .iter()
+                    .all(|t| matches_select_token(&col_opts, &text, t))
             }
         }
         "isChecked" | "true" => cell_bool,
@@ -287,15 +355,7 @@ pub(super) fn row_cell_text_with_titles(
     {
         return resolve_rich_text_query(&row.title, page_titles);
     }
-    match data.cells.get(&(row.row_id.clone(), col_id.to_string())) {
-        Some(DatabaseCellValue::Text(s)) => s.clone(),
-        Some(DatabaseCellValue::RichText(rt)) => resolve_rich_text_query(rt, page_titles),
-        Some(DatabaseCellValue::Bool(b)) => b.to_string(),
-        Some(DatabaseCellValue::Integer(n)) => n.to_string(),
-        Some(DatabaseCellValue::Number(n)) => n.to_string(),
-        Some(DatabaseCellValue::MultiSelect(items)) => items.join(", "),
-        _ => String::new(),
-    }
+    cell_value_query_text(data.cell(&row.row_id, col_id), page_titles)
 }
 
 #[cfg(test)]

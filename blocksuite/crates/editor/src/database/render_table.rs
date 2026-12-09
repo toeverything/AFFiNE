@@ -1,6 +1,6 @@
 //! Table view renderer for `affine:database` (`0.27.5` `table/consts.ts` & `table-view-manager.ts`).
 
-use blocksuite_playground_doc::read::{DatabaseCellValue, DatabaseRow};
+use blocksuite_playground_doc::read::DatabaseRow;
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineStyle},
@@ -12,18 +12,14 @@ use super::{
     DatabaseHitKind, DatabaseHitTarget, DatabasePopoverAnchor, InlineAxis,
     calculate::render_calc_footer,
     cell_editor::{
-        is_editable_column_type, prelayout_table_row_rich_cells, rich_cell_prim,
-        rich_cell_prim_with_hit,
+        is_editable_column_type, prelayout_table_row_rich_cells, rich_cell_prim_with_hit,
     },
     column_icon_name,
-    column_ops::{
-        MIN_COLUMN_WIDTH, ResolvedTableCol, render_table_select_pills, resolve_visible_columns,
-    },
-    format_database_created_time, format_database_date, format_database_progress,
-    format_number_cell, isolate_ltr,
+    column_ops::{MIN_COLUMN_WIDTH, ResolvedTableCol, resolve_visible_columns},
     render::{DatabasePrim, DbRenderCtx},
     render_table_parts::{
         push_focus_outline, push_header_select, push_row_select, render_group_header,
+        render_table_cell_value,
     },
 };
 
@@ -523,234 +519,21 @@ fn render_table_row(
                 scrolls_x: true,
             });
         }
-        let cell_val = ctx.data.cells.get(&(row.row_id.clone(), col.id.clone()));
-
-        match col.col_type.as_str() {
-            "title" => {
-                super::row_ops::maybe_set_row_menu_anchor(
-                    ctx,
-                    &row.row_id,
-                    false,
-                    cell_rect,
-                    popover_anchor,
-                );
-                if let Some(laid) = rich_layouts.get(slot_idx).and_then(Option::as_ref) {
-                    prims.push(rich_cell_prim(
-                        laid.clone(),
-                        inner_x,
-                        inner_w,
-                        cell_rect,
-                        ROW_HEIGHT,
-                    ));
-                } else {
-                    prims.push(ctx.single_line_clipped(
-                        "Untitled",
-                        InlineStyle::new(
-                            FONT_SANS,
-                            TYPOGRAPHY.font_sm_px,
-                            500.0,
-                            ctx.palette.placeholder,
-                        ),
-                        inner_x,
-                        cell_rect.y,
-                        inner_w,
-                        ROW_HEIGHT,
-                        align,
-                    ));
-                }
-            }
-            "select" | "multi-select" => {
-                render_table_select_pills(ctx, col, cell_val, cell_rect, inner_x, inner_w, prims);
-            }
-            "checkbox" => {
-                let checked = cell_val
-                    .and_then(DatabaseCellValue::as_bool)
-                    .unwrap_or(false);
-                let box_x = if ctx.direction.is_rtl() {
-                    cell_rect.right() - 26.0
-                } else {
-                    inner_x
-                };
-                prims.push(DatabasePrim::Icon {
-                    rect: FlowRect::new(box_x, cell_rect.y + 8.0, 18.0, 18.0),
-                    icon: IconPaint::from_def(if checked {
-                        &ui_tokens::icons::CHECKBOX_CHECKED_SOLID
-                    } else {
-                        &ui_tokens::icons::CHECKBOX_UNCHECKED
-                    }),
-                    color: if checked {
-                        ctx.palette.brand
-                    } else {
-                        ctx.palette.icon
-                    },
-                });
-                let kind = if ctx.mobile_readonly {
-                    DatabaseHitKind::CellReadOnly
-                } else {
-                    DatabaseHitKind::ToggleCheckbox {
-                        row_id: row.row_id.clone(),
-                        column_id: col.id.clone(),
-                        current: checked,
-                    }
-                };
-                hits.push(DatabaseHitTarget {
-                    rect: cell_rect,
-                    kind,
-                    scrolls_x: true,
-                });
-            }
-            "progress" => {
-                let raw = ctx
-                    .ui_state
-                    .authoring
-                    .progress_preview
-                    .as_ref()
-                    .filter(|p| p.row_id == row.row_id && p.column_id == col.id)
-                    .map_or_else(
-                        || cell_val.and_then(DatabaseCellValue::as_i64).unwrap_or(0),
-                        |p| p.value,
-                    );
-                let (ratio, label) = format_database_progress(raw);
-                let bar_w = (inner_w - 42.0).max(24.0);
-                let bar_y = cell_rect.y + 13.0;
-                ctx.push_progress_bar(prims, inner_x, bar_y, bar_w, ratio);
-                prims.push(ctx.single_line_clipped(
-                    &label,
-                    InlineStyle::new(
-                        FONT_SANS,
-                        TYPOGRAPHY.font_xs_px,
-                        500.0,
-                        ctx.palette.text_secondary,
-                    ),
-                    inner_x + bar_w + 6.0,
-                    cell_rect.y,
-                    36.0,
-                    ROW_HEIGHT,
-                    InlineAlign::Right,
-                ));
-                if !ctx.mobile_readonly {
-                    authoring_hits.push(DatabaseAuthoringHit {
-                        rect: FlowRect::new(inner_x, cell_rect.y + 4.0, bar_w, ROW_HEIGHT - 8.0),
-                        kind: DatabaseAuthoringHitKind::SetProgress {
-                            row_id: row.row_id.clone(),
-                            column_id: col.id.clone(),
-                        },
-                        scrolls_x: true,
-                    });
-                }
-            }
-            "number" | "date" | "created-time" | "link" => {
-                let mut push_text = |text: &str, size: f32, color, a: InlineAlign| {
-                    let style = InlineStyle::new(FONT_SANS, size, 400.0, color);
-                    prims.push(ctx.single_line_clipped(
-                        text,
-                        style,
-                        inner_x,
-                        cell_rect.y,
-                        inner_w,
-                        ROW_HEIGHT,
-                        a,
-                    ));
-                };
-                match col.col_type.as_str() {
-                    "number" => {
-                        if let Some(val) = cell_val.and_then(DatabaseCellValue::as_f64) {
-                            let formatted = format_number_cell(
-                                val,
-                                col.schema.map_or(&serde_json::Value::Null, |c| &c.data),
-                            );
-                            push_text(
-                                &formatted,
-                                TYPOGRAPHY.font_sm_px,
-                                ctx.palette.text_primary,
-                                InlineAlign::Right,
-                            );
-                        }
-                    }
-                    "date" => {
-                        if let Some(ts) = cell_val.and_then(DatabaseCellValue::as_i64) {
-                            let formatted = format_database_date(ts, (ctx.offset_at_ms)(ts));
-                            push_text(
-                                &formatted,
-                                TYPOGRAPHY.font_sm_px,
-                                ctx.palette.text_primary,
-                                align,
-                            );
-                        }
-                    }
-                    "created-time" => {
-                        if let Some(ts) = row.created_at {
-                            let formatted =
-                                format_database_created_time(ts, (ctx.offset_at_ms)(ts));
-                            push_text(
-                                &formatted,
-                                TYPOGRAPHY.font_xs_px + 1.0,
-                                ctx.palette.text_secondary,
-                                align,
-                            );
-                        }
-                    }
-                    "link" => {
-                        if let Some(url) = cell_val.and_then(DatabaseCellValue::as_str)
-                            && !url.is_empty()
-                        {
-                            let formatted = isolate_ltr(url);
-                            push_text(&formatted, TYPOGRAPHY.font_sm_px, ctx.palette.link, align);
-                            let trimmed = url.trim();
-                            if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
-                                authoring_hits.push(DatabaseAuthoringHit {
-                                    rect: cell_rect,
-                                    kind: DatabaseAuthoringHitKind::OpenLinkUrl {
-                                        url: trimmed.to_string(),
-                                    },
-                                    scrolls_x: true,
-                                });
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            _ => {
-                if let Some(laid) = rich_layouts.get(slot_idx).and_then(Option::as_ref) {
-                    prims.push(rich_cell_prim(
-                        laid.clone(),
-                        inner_x,
-                        inner_w,
-                        cell_rect,
-                        ROW_HEIGHT,
-                    ));
-                } else {
-                    let text = match cell_val {
-                        Some(DatabaseCellValue::RichText(rt)) => rt.plain.clone(),
-                        Some(DatabaseCellValue::Text(s)) => s.clone(),
-                        Some(DatabaseCellValue::Integer(n)) => isolate_ltr(&n.to_string()),
-                        Some(DatabaseCellValue::Number(n)) => isolate_ltr(&n.to_string()),
-                        Some(DatabaseCellValue::Bool(b)) => b.to_string(),
-                        Some(DatabaseCellValue::MultiSelect(v)) => v.join(", "),
-                        Some(DatabaseCellValue::Json(v)) if !v.is_null() => v.to_string(),
-                        _ => String::new(),
-                    };
-                    if !text.is_empty() {
-                        let style = InlineStyle::new(
-                            FONT_SANS,
-                            TYPOGRAPHY.font_sm_px,
-                            400.0,
-                            ctx.palette.text_primary,
-                        );
-                        prims.push(ctx.single_line_clipped(
-                            &text,
-                            style,
-                            inner_x,
-                            cell_rect.y,
-                            inner_w,
-                            ROW_HEIGHT,
-                            align,
-                        ));
-                    }
-                }
-            }
-        }
+        render_table_cell_value(
+            ctx,
+            col,
+            row,
+            rich_layouts.get(slot_idx).and_then(Option::as_ref),
+            cell_rect,
+            inner_x,
+            inner_w,
+            ROW_HEIGHT,
+            align,
+            prims,
+            hits,
+            authoring_hits,
+            popover_anchor,
+        );
         if ctx.mobile_readonly && !matches!(col.col_type.as_str(), "checkbox" | "created-time") {
             hits.push(DatabaseHitTarget {
                 rect: cell_rect,

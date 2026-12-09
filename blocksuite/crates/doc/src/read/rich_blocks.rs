@@ -81,6 +81,15 @@ pub struct TableData {
     pub cells: BTreeMap<(String, String), TableCell>,
 }
 
+impl TableData {
+    /// Look up one cell by `(row_id, column_id)` without allocating key strings.
+    #[inline]
+    pub fn cell(&self, row_id: &str, column_id: &str) -> Option<&TableCell> {
+        let key = (row_id, column_id);
+        self.cells.get(&key as &dyn super::database::CellKeyLookup)
+    }
+}
+
 impl SnapshotReader<'_> {
     pub(super) fn callout_icon(
         &self,
@@ -747,8 +756,7 @@ mod tests {
 
     fn read_cell_plain(p: &PageDocSession, r: &str, c: &str) -> DocResult<String> {
         let t = p.read_table_block("tbl")?.expect("table block");
-        Ok(t.cells
-            .get(&(r.to_string(), c.to_string()))
+        Ok(t.cell(r, c)
             .map(|cell| cell.text.plain.clone())
             .unwrap_or_default())
     }

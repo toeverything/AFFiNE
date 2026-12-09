@@ -132,13 +132,8 @@ impl<'a> RowSearch<'a> {
         {
             return true;
         }
-        let cells = self
-            .data
-            .cells
-            .range((row.row_id.clone(), String::new())..)
-            .take_while(|((row_id, _), _)| *row_id == row.row_id);
-        for ((_, column_id), value) in cells {
-            let Some(plans) = self.columns.get(column_id.as_str()) else {
+        for (column_id, value) in self.data.row_cells(&row.row_id) {
+            let Some(plans) = self.columns.get(column_id) else {
                 continue;
             };
             for plan in plans {
@@ -348,7 +343,7 @@ mod tests {
             return true;
         }
         data.columns.iter().any(|col| {
-            let Some(value) = data.cells.get(&(row.row_id.clone(), col.id.clone())) else {
+            let Some(value) = data.cell(&row.row_id, &col.id) else {
                 return false;
             };
             let options = col.select_options();

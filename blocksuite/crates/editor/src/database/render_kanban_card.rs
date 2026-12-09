@@ -103,9 +103,8 @@ fn collect_kanban_card_props(
 ) -> Vec<KanbanProp> {
     let mut prop_lines: Vec<KanbanProp> = Vec::new();
     for col in visible_prop_ids {
-        let val = ctx.data.cells.get(&(row.row_id.clone(), col.id.clone()));
-        let is_empty = val.is_none_or(|v| v.is_empty());
-        if is_empty {
+        let val = ctx.data.cell(&row.row_id, &col.id);
+        let Some(val) = val.filter(|v| !v.is_empty()) else {
             if !ctx.mobile_readonly
                 && is_editable_column_type(&col.column_type)
                 && col.column_type != "checkbox"
@@ -118,8 +117,7 @@ fn collect_kanban_card_props(
                 });
             }
             continue;
-        }
-        let val = val.expect("checked non-empty");
+        };
         match col.column_type.as_str() {
             "select" | "multi-select" => {
                 let opts = col.select_options();
@@ -266,7 +264,7 @@ pub(super) fn render_kanban_card(
                 if !is_visible {
                     return None;
                 }
-                let rt = match ctx.data.cells.get(&(row.row_id.clone(), ed.column_id.clone())) {
+                let rt = match ctx.data.cell(&row.row_id, &ed.column_id) {
                     Some(blocksuite_playground_doc::read::DatabaseCellValue::RichText(rt)) => rt,
                     _ => &empty_rt,
                 };

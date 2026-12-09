@@ -62,7 +62,7 @@ pub fn initial_cell_draft(
     if col.column_type == "title" {
         return row.title.plain.clone();
     }
-    let Some(val) = data.cells.get(&(row.row_id.clone(), col.id.clone())) else {
+    let Some(val) = data.cell(&row.row_id, &col.id) else {
         return String::new();
     };
     match col.column_type.as_str() {
@@ -351,7 +351,7 @@ pub(super) fn prelayout_table_row_rich_cells(
                 align,
             )
         } else if col.col_type == "rich-text" {
-            let rt = match ctx.data.cells.get(&(row.row_id.clone(), col.id.clone())) {
+            let rt = match ctx.data.cell(&row.row_id, &col.id) {
                 Some(blocksuite_playground_doc::read::DatabaseCellValue::RichText(rt)) => Some(rt),
                 _ if is_active => Some(&empty_rt),
                 _ => None,

@@ -4,33 +4,20 @@ use std::{collections::BTreeMap, rc::Rc};
 
 use blocksuite_playground_doc::read::{DatabaseData, DatabaseView, DatabaseViewMode};
 use ui::Window;
-use ui_tokens::icons;
 
 use crate::{
-    block_flow::{
-        CodeScroll, FlowRect, InlineAlign, InlineBaseline, InlineLayout, InlineStyle, layout_inline,
-    },
-    theme::{FONT_SANS, IconPaint, PlaygroundTheme, TYPOGRAPHY},
+    block_flow::{CodeScroll, FlowRect, InlineBaseline, InlineStyle, layout_inline},
+    theme::{FONT_SANS, PlaygroundTheme, TYPOGRAPHY},
 };
 
 pub(super) use super::render_types::DbRenderCtx;
 pub use super::render_types::{DatabaseLayoutOutput, DatabasePrim};
-use super::view_tabs::{partition_desktop_view_tabs, tab_label_for};
 use super::{
-    DatabaseAuthoringHit, DatabaseAuthoringHitKind, DatabaseHitKind, DatabaseHitTarget,
-    DatabasePopoverAnchor, DatabaseUiState, InlineAxis, MOBILE_DATABASE_READONLY_NOTICE,
-    filter_search_and_sort_view_rows, filter_sort_bar, render_calendar, render_kanban,
-    render_table, render_table_parts, table_selection,
+    DatabaseAuthoringHit, DatabaseAuthoringHitKind, DatabaseHitKind, DatabasePopoverAnchor,
+    DatabaseUiState, InlineAxis, MOBILE_DATABASE_READONLY_NOTICE, filter_search_and_sort_view_rows,
+    filter_sort_bar, render_calendar, render_chrome, render_kanban, render_table,
+    render_table_parts, table_selection,
 };
-
-fn view_icon_name(mode: &DatabaseViewMode) -> &'static str {
-    match mode {
-        DatabaseViewMode::Table => icons::DATABASE_TABLE_VIEW.name,
-        DatabaseViewMode::Kanban => icons::GROUPING.name,
-        DatabaseViewMode::Calendar => icons::TODAY.name,
-        DatabaseViewMode::Unknown(_) => icons::VIEW.name,
-    }
-}
 
 /// Lay out an `affine:database` block with its header, view-switcher tabs, optional mobile
 /// read-only banner, and active view (`Table`, `Kanban`, or `Calendar`).
@@ -72,9 +59,6 @@ pub fn layout_database_block(
             &mut prims,
         );
     }
-    let mut y = 40.0_f32;
-    // 2. View switcher tabs (single-row horizontal scroll on Phone/Tablet with fade hint;
-    //    inline + `"N More"` overflow dropdown on Desktop). Zero CRDT writeback.
     let views_to_show: Vec<&DatabaseView> = if data.views.is_empty() {
         vec![active_view]
     } else {
@@ -90,15 +74,6 @@ pub fn layout_database_block(
     let hover_filled = theme
         .css_var("--affine-hover-color-filled")
         .unwrap_or(palette.hover);
-
-    struct MeasuredTab<'a> {
-        view: &'a DatabaseView,
-        is_active: bool,
-        manage: bool,
-        w: f32,
-        layout: Rc<InlineLayout>,
-    }
-
     let base_ctx = DbRenderCtx {
         data,
         view: active_view,
@@ -116,134 +91,8 @@ pub fn layout_database_block(
         page_titles,
         window,
     };
-    let mut measured_tabs = Vec::with_capacity(views_to_show.len());
-    for view in &views_to_show {
-        let is_active = view.id == active_view.id;
-        let label = tab_label_for(view);
-        let tab_ink = if is_active {
-            palette.text_primary
-        } else {
-            palette.text_secondary
-        };
-        let tab_style = InlineStyle::new(FONT_SANS, TYPOGRAPHY.font_xs_px + 1.0, 500.0, tab_ink);
-        let measured = layout_inline(
-            label,
-            &tab_style,
-            f32::MAX,
-            tab_h,
-            InlineBaseline::Of(&tab_style),
-            InlineAlign::Left,
-            window,
-        );
-        let manage = is_active && !mobile_readonly && !data.views.is_empty();
-        let tab_w = (measured.content_width().ceil() + 34.0).clamp(64.0, max_tab_w);
-        let text_w = (tab_w - 34.0).max(1.0);
-        let layout = if measured.content_width() <= text_w + 0.25 {
-            Rc::new(measured)
-        } else {
-            base_ctx.truncate_text(label, tab_style, text_w, tab_h).1
-        };
-        measured_tabs.push(MeasuredTab {
-            view,
-            is_active,
-            manage,
-            w: tab_w,
-            layout,
-        });
-    }
-
-    let mut emit_tab =
-        |tab: &MeasuredTab<'_>, logical_x: f32, row_y: f32, clip_strip: Option<FlowRect>| {
-            let logical_rect = FlowRect::new(logical_x, row_y, tab.w, tab_h);
-            let visual_rect = axis.map_rect(logical_rect);
-            if let Some(clip) = clip_strip {
-                if visual_rect.right() <= clip.x || visual_rect.x >= clip.right() {
-                    return;
-                }
-            }
-            let draw_rect = if let Some(clip) = clip_strip {
-                let x0 = visual_rect.x.max(clip.x);
-                let x1 = visual_rect.right().min(clip.right());
-                FlowRect::new(x0, visual_rect.y, (x1 - x0).max(0.0), visual_rect.h)
-            } else {
-                visual_rect
-            };
-            if tab.is_active {
-                prims.push(DatabasePrim::Quad {
-                    rect: draw_rect,
-                    fill: Some(hover_filled),
-                    border: None,
-                    radius: 4.0,
-                    dashed: false,
-                });
-            }
-            let (inset, icon_size) = if tab.manage { (3.0, 12.0) } else { (8.0, 14.0) };
-            let icon_x = if direction.is_rtl() {
-                visual_rect.right() - inset - icon_size
-            } else {
-                visual_rect.x + inset
-            };
-            let icon_visible =
-                clip_strip.is_none_or(|c| icon_x >= c.x && icon_x + icon_size <= c.right());
-            if icon_visible {
-                prims.push(DatabasePrim::Icon {
-                    rect: FlowRect::new(
-                        icon_x,
-                        visual_rect.y + (tab_h - icon_size) * 0.5,
-                        icon_size,
-                        icon_size,
-                    ),
-                    icon: IconPaint::named(view_icon_name(&tab.view.mode)),
-                    color: if tab.is_active {
-                        palette.text_primary
-                    } else {
-                        palette.icon
-                    },
-                });
-            }
-            let text_inset = if tab.manage {
-                17.0
-            } else if direction.is_rtl() {
-                8.0
-            } else {
-                26.0
-            };
-            let text_x = visual_rect.x + text_inset;
-            let text_w = (visual_rect.w - 34.0).max(1.0);
-            if tab.manage {
-                super::view_tabs::render_more_icon(
-                    visual_rect,
-                    clip_strip,
-                    direction,
-                    palette.icon,
-                    &mut prims,
-                );
-            }
-            let raw_clip = FlowRect::new(text_x, visual_rect.y, text_w, tab_h);
-            let text_clip = if let Some(clip) = clip_strip {
-                let cx0 = raw_clip.x.max(clip.x);
-                let cx1 = raw_clip.right().min(clip.right());
-                FlowRect::new(cx0, raw_clip.y, (cx1 - cx0).max(0.0), raw_clip.h)
-            } else {
-                raw_clip
-            };
-            if text_clip.w > 1.0 {
-                prims.push(DatabasePrim::Text {
-                    x: text_x,
-                    y: visual_rect.y,
-                    layout: tab.layout.clone(),
-                    clip: Some(text_clip),
-                });
-            }
-            hits.push(DatabaseHitTarget {
-                rect: draw_rect,
-                kind: DatabaseHitKind::SwitchView {
-                    view_id: tab.view.id.clone(),
-                },
-                scrolls_x: false,
-            });
-        };
-
+    let measured_tabs =
+        render_chrome::measure_view_tabs(&base_ctx, active_view, &views_to_show, tab_h, max_tab_w);
     let mut authoring_hits = Vec::new();
     if !mobile_readonly {
         authoring_hits.push(DatabaseAuthoringHit {
@@ -252,6 +101,7 @@ pub fn layout_database_block(
             scrolls_x: false,
         });
     }
+    let mut y = 40.0_f32;
     let mut inline_toolbar_anchor: Option<FlowRect> = None;
     let mut more_views_anchor: Option<FlowRect> = None;
     let mut wrap_toolbar_below = false;
@@ -259,12 +109,8 @@ pub fn layout_database_block(
     let mut view_tabs_scroll_px = 0.0_f32;
     let mut view_tabs_max_scroll_px = 0.0_f32;
     if is_touch {
-        // Phone / Tablet: single-row horizontal scroll strip with clean clipping;
-        // auto-scroll into view runs only when `reveal_active_tab` is set by a view switch
-        // so manual horizontal scrolling can freely browse distant inactive tabs.
         const FADE_STEP_W: f32 = 2.0;
-        const FADE_STEPS: usize = 4;
-        const FADE_W: f32 = FADE_STEP_W * FADE_STEPS as f32;
+        const FADE_W: f32 = FADE_STEP_W * 4.0;
         let total_w: f32 = measured_tabs.iter().map(|t| t.w).sum::<f32>()
             + measured_tabs.len().saturating_sub(1) as f32 * tab_gap;
         let max_scroll = (total_w - strip_w).max(0.0);
@@ -285,9 +131,9 @@ pub fn layout_database_block(
                     } else {
                         0.0
                     };
-                    let tab_end = tab_offset + tab.w;
-                    if tab_end + right_pad > scroll_x + strip_w {
-                        scroll_x = (tab_end + right_pad - strip_w).clamp(0.0, max_scroll);
+                    if tab_offset + tab.w + right_pad > scroll_x + strip_w {
+                        scroll_x =
+                            (tab_offset + tab.w + right_pad - strip_w).clamp(0.0, max_scroll);
                     }
                     if tab_offset - left_pad < scroll_x {
                         scroll_x = (tab_offset - left_pad).clamp(0.0, max_scroll);
@@ -298,9 +144,9 @@ pub fn layout_database_block(
             }
         }
         view_tabs_scroll_px = scroll_x;
-        let snapped_scroll_x = crate::scroll::snap_device_pixel(scroll_x, window.scale_factor());
+        let snapped = crate::scroll::snap_device_pixel(scroll_x, window.scale_factor());
         let clip_rect = axis.map_rect(FlowRect::new(strip_left, y, strip_w, tab_h));
-        let mut cursor = strip_left - snapped_scroll_x;
+        let mut cursor = strip_left - snapped;
         let mut active_bounds: Option<(f32, f32)> = None;
         for tab in &measured_tabs {
             let tab_right = cursor + tab.w;
@@ -308,147 +154,73 @@ pub fn layout_database_block(
                 active_bounds = Some((cursor, tab_right));
             }
             if tab_right > strip_left + 1.0 && cursor < strip_right - 1.0 {
-                emit_tab(tab, cursor, y, Some(clip_rect));
+                render_chrome::emit_view_tab(
+                    &base_ctx,
+                    axis,
+                    tab,
+                    cursor,
+                    y,
+                    tab_h,
+                    hover_filled,
+                    Some(clip_rect),
+                    &mut prims,
+                    &mut hits,
+                );
             }
             cursor += tab.w + tab_gap;
         }
-        let right_overlaps_active =
+        let right_overlaps =
             active_bounds.is_some_and(|(l, r)| r > strip_right - FADE_W && l < strip_right);
-        let left_overlaps_active =
+        let left_overlaps =
             active_bounds.is_some_and(|(l, r)| l < strip_left + FADE_W && r > strip_left);
-        if max_scroll - scroll_x > FADE_W && !right_overlaps_active {
-            for (i, a) in [0.15_f32, 0.38, 0.65, 0.88].into_iter().enumerate() {
-                let rx = strip_right - FADE_STEP_W * (FADE_STEPS - i) as f32;
-                if rx >= strip_left {
-                    prims.push(DatabasePrim::Quad {
-                        rect: axis.map_rect(FlowRect::new(rx, y, FADE_STEP_W, tab_h)),
-                        fill: Some(palette.background.opacity(a)),
-                        border: None,
-                        radius: 0.0,
-                        dashed: false,
-                    });
-                }
-            }
+        if max_scroll - scroll_x > FADE_W && !right_overlaps {
+            render_chrome::push_edge_fade(
+                axis,
+                strip_right - FADE_W,
+                y,
+                FADE_STEP_W,
+                tab_h,
+                strip_left,
+                strip_right,
+                palette.background,
+                [0.15, 0.38, 0.65, 0.88],
+                &mut prims,
+            );
         }
-        if scroll_x > FADE_W && !left_overlaps_active {
-            for (i, a) in [0.88_f32, 0.65, 0.38, 0.15].into_iter().enumerate() {
-                let rx = strip_left + i as f32 * FADE_STEP_W;
-                if rx + FADE_STEP_W <= strip_right {
-                    prims.push(DatabasePrim::Quad {
-                        rect: axis.map_rect(FlowRect::new(rx, y, FADE_STEP_W, tab_h)),
-                        fill: Some(palette.background.opacity(a)),
-                        border: None,
-                        radius: 0.0,
-                        dashed: false,
-                    });
-                }
-            }
+        if scroll_x > FADE_W && !left_overlaps {
+            render_chrome::push_edge_fade(
+                axis,
+                strip_left,
+                y,
+                FADE_STEP_W,
+                tab_h,
+                strip_left,
+                strip_right,
+                palette.background,
+                [0.88, 0.65, 0.38, 0.15],
+                &mut prims,
+            );
         }
     } else {
-        // Keep the separate tool row on narrow desktop pages. On wider pages the active tab and
-        // the overflow button share a row with the tools when they fit.
-        let mut inline_tool_prims = Vec::new();
-        let mut inline_tool_hits = Vec::new();
-        let (tools_w, anchor) = filter_sort_bar::render_inline_toolbar_triggers(
+        let desktop = render_chrome::render_desktop_view_tabs(
             &base_ctx,
             active_view,
+            axis,
+            &measured_tabs,
             y,
             tab_h,
+            tab_gap,
+            strip_left,
             strip_right,
-            &mut inline_tool_prims,
-            &mut inline_tool_hits,
+            hover_filled,
+            &mut prims,
+            &mut hits,
+            &mut authoring_hits,
         );
-        let active_idx = measured_tabs.iter().position(|t| t.is_active).unwrap_or(0);
-        let active_w = measured_tabs.get(active_idx).map_or(72.0, |t| t.w);
-        let more_reserve = if measured_tabs.len() > 1 {
-            68.0 + tab_gap
-        } else {
-            0.0
-        };
-        let min_inline_tabs_w = active_w + more_reserve + 12.0;
-        if tools_w > 0.0 && (width <= 342.0 || strip_w < tools_w + min_inline_tabs_w) {
-            wrap_toolbar_below = true;
-        }
-        let tabs_right = if !wrap_toolbar_below && tools_w > 0.0 {
-            (strip_right - tools_w - 12.0).max(strip_left + 72.0)
-        } else {
-            strip_right
-        };
-        let tab_widths: Vec<f32> = measured_tabs.iter().map(|t| t.w).collect();
-        let (visible_tabs, over) =
-            partition_desktop_view_tabs(&tab_widths, active_idx, tabs_right - strip_left, tab_gap);
-        overflow_tabs = over;
-        let mut cursor = strip_left;
-        for idx in visible_tabs {
-            let tab = &measured_tabs[idx];
-            emit_tab(
-                tab,
-                cursor,
-                y,
-                Some(axis.map_rect(FlowRect::new(strip_left, y, tabs_right - strip_left, tab_h))),
-            );
-            cursor += tab.w + tab_gap;
-        }
-        if !wrap_toolbar_below {
-            inline_toolbar_anchor = anchor;
-            prims.extend(inline_tool_prims);
-            authoring_hits.extend(inline_tool_hits);
-        }
-        if !overflow_tabs.is_empty() {
-            let more_label = format!("{} More", overflow_tabs.len());
-            let more_w = 68.0_f32.min((tabs_right - cursor).max(52.0));
-            let more_x = cursor.min((tabs_right - more_w).max(strip_left));
-            let more_rect = axis.map_rect(FlowRect::new(more_x, y, more_w, tab_h));
-            more_views_anchor = Some(more_rect);
-            if ui_state.more_views_open {
-                prims.push(DatabasePrim::Quad {
-                    rect: more_rect,
-                    fill: Some(hover_filled),
-                    border: None,
-                    radius: 4.0,
-                    dashed: false,
-                });
-            }
-            let more_style = InlineStyle::new(
-                FONT_SANS,
-                TYPOGRAPHY.font_xs_px + 1.0,
-                500.0,
-                palette.text_secondary,
-            );
-            let more_layout = Rc::new(layout_inline(
-                &more_label,
-                &more_style,
-                (more_w - 12.0).max(1.0),
-                tab_h,
-                InlineBaseline::Of(&more_style),
-                InlineAlign::Center,
-                window,
-            ));
-            prims.push(DatabasePrim::Text {
-                x: more_rect.x + 6.0,
-                y: more_rect.y,
-                layout: more_layout,
-                clip: Some(more_rect),
-            });
-            hits.push(DatabaseHitTarget {
-                rect: more_rect,
-                kind: DatabaseHitKind::ToggleMoreViews,
-                scrolls_x: false,
-            });
-            cursor = more_x + more_w + tab_gap;
-        }
-        if !mobile_readonly {
-            super::row_ops::push_add_view_button(
-                axis,
-                cursor,
-                y,
-                tab_h,
-                tabs_right,
-                palette.icon,
-                &mut prims,
-                &mut authoring_hits,
-            );
-        }
+        inline_toolbar_anchor = desktop.inline_toolbar_anchor;
+        more_views_anchor = desktop.more_views_anchor;
+        wrap_toolbar_below = desktop.wrap_toolbar_below;
+        overflow_tabs = desktop.overflow_tabs;
     }
     y += tab_h + 8.0;
 
@@ -783,22 +555,5 @@ pub fn layout_database_block(
         overflow_tabs,
         view_tabs_scroll_px,
         view_tabs_max_scroll_px,
-    }
-}
-
-#[cfg(test)]
-mod icon_tests {
-    use super::*;
-
-    #[test]
-    fn database_tabs_use_registered_view_icons() {
-        for (mode, icon) in [
-            (DatabaseViewMode::Table, icons::DATABASE_TABLE_VIEW),
-            (DatabaseViewMode::Kanban, icons::GROUPING),
-            (DatabaseViewMode::Calendar, icons::TODAY),
-            (DatabaseViewMode::Unknown("other".into()), icons::VIEW),
-        ] {
-            assert_eq!(icons::icon_by_name(view_icon_name(&mode)), Some(&icon));
-        }
     }
 }

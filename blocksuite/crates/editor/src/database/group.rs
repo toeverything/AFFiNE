@@ -336,10 +336,8 @@ pub fn group_database_rows_with_titles(
     let is_number = col_type == "number" || group_by.name == "number";
 
     let mut bucket_rows: BTreeMap<String, Vec<DatabaseRow>> = BTreeMap::new();
-    let mut cell_key = (String::new(), group_by.column_id.clone());
     for row in rows {
-        cell_key.0.clone_from(&row.row_id);
-        let cell = data.cells.get(&cell_key);
+        let cell = data.cell(&row.row_id, &group_by.column_id);
         let keys: Vec<String> = match (col_type, cell) {
             ("select", Some(DatabaseCellValue::Text(id))) if !id.is_empty() => vec![id.clone()],
             ("multi-select", Some(val)) => {

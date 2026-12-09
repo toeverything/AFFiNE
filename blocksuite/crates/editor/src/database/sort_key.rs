@@ -72,16 +72,12 @@ impl SortColumnKeys {
         } else {
             col.map_or("rich-text", |c| c.column_type.as_str())
         };
-        let mut cell_key = (String::new(), col_id.to_string());
         match col_type {
             "number" | "progress" | "date" => {
                 let mut keys = Vec::with_capacity(rows.len());
                 for row in rows {
-                    cell_key.0.clear();
-                    cell_key.0.push_str(&row.row_id);
                     keys.push(
-                        data.cells
-                            .get(&cell_key)
+                        data.cell(&row.row_id, col_id)
                             .and_then(DatabaseCellValue::as_f64),
                     );
                 }
@@ -90,11 +86,8 @@ impl SortColumnKeys {
             "created-time" => {
                 let mut keys = Vec::with_capacity(rows.len());
                 for row in rows {
-                    cell_key.0.clear();
-                    cell_key.0.push_str(&row.row_id);
                     let val = data
-                        .cells
-                        .get(&cell_key)
+                        .cell(&row.row_id, col_id)
                         .and_then(DatabaseCellValue::as_f64)
                         .or(row.created_at.map(|ms| ms as f64));
                     keys.push(val);
@@ -104,11 +97,8 @@ impl SortColumnKeys {
             "checkbox" => {
                 let mut keys = Vec::with_capacity(rows.len());
                 for row in rows {
-                    cell_key.0.clear();
-                    cell_key.0.push_str(&row.row_id);
                     keys.push(
-                        data.cells
-                            .get(&cell_key)
+                        data.cell(&row.row_id, col_id)
                             .and_then(DatabaseCellValue::as_bool)
                             .unwrap_or(false),
                     );
@@ -123,9 +113,7 @@ impl SortColumnKeys {
                 }
                 let mut keys = Vec::with_capacity(rows.len());
                 for row in rows {
-                    cell_key.0.clear();
-                    cell_key.0.push_str(&row.row_id);
-                    let val = data.cells.get(&cell_key).and_then(|v| match v {
+                    let val = data.cell(&row.row_id, col_id).and_then(|v| match v {
                         DatabaseCellValue::Text(s) if !s.is_empty() => {
                             Some(opt_idx.get(s.as_str()).copied().unwrap_or(-1))
                         }
@@ -143,18 +131,24 @@ impl SortColumnKeys {
                 }
                 let mut keys = Vec::with_capacity(rows.len());
                 for row in rows {
-                    cell_key.0.clear();
-                    cell_key.0.push_str(&row.row_id);
-                    let val = data
-                        .cells
-                        .get(&cell_key)
-                        .map(DatabaseCellValue::as_string_list)
-                        .filter(|list| !list.is_empty())
-                        .map(|list| {
-                            list.iter()
+                    let val = data.cell(&row.row_id, col_id).and_then(|v| {
+                        let indices: Vec<isize> = match v {
+                            DatabaseCellValue::MultiSelect(items) => items
+                                .iter()
                                 .map(|id| opt_idx.get(id.as_str()).copied().unwrap_or(-1))
-                                .collect()
-                        });
+                                .collect(),
+                            DatabaseCellValue::Text(s) if !s.is_empty() => {
+                                vec![opt_idx.get(s.as_str()).copied().unwrap_or(-1)]
+                            }
+                            DatabaseCellValue::Json(JsonValue::Array(items)) => items
+                                .iter()
+                                .filter_map(JsonValue::as_str)
+                                .map(|id| opt_idx.get(id).copied().unwrap_or(-1))
+                                .collect(),
+                            _ => return None,
+                        };
+                        (!indices.is_empty()).then_some(indices)
+                    });
                     keys.push(val);
                 }
                 Self::MultiSelect(keys)

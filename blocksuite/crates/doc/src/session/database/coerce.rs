@@ -157,7 +157,7 @@ pub(super) fn coerce_column_cells(
 
     let mut coerced_cells: Vec<(String, DatabaseCellSpec)> = Vec::new();
     for row in &db.rows {
-        let Some(val) = db.cells.get(&(row.row_id.clone(), column_id.to_string())) else {
+        let Some(val) = db.cell(&row.row_id, column_id) else {
             continue;
         };
         if matches!(val, DatabaseCellValue::Null) {

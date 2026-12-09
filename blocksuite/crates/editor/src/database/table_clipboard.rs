@@ -93,7 +93,7 @@ pub fn copy_table_cells(
                         .iter()
                         .map(|&c| {
                             let (id, ty) = &columns[c];
-                            let value = data.cells.get(&(row.row_id.clone(), id.clone()));
+                            let value = data.cell(&row.row_id, id);
                             match ty.as_str() {
                                 "checkbox" => TableClipboardCell::Text(match value {
                                     Some(DatabaseCellValue::Bool(value)) => value.to_string(),
@@ -249,18 +249,13 @@ fn write_cells<'a>(
             } else if value.is_empty() {
                 let spec = match ty {
                     "rich-text" if cell.is_some() => {
-                        if data
-                            .cells
-                            .get(&(row.to_string(), column.to_string()))
-                            .and_then(DatabaseCellValue::as_str)
-                            == Some("")
-                        {
+                        if data.cell(row, column).and_then(DatabaseCellValue::as_str) == Some("") {
                             return None;
                         }
                         DatabaseCellSpec::RichText(String::new())
                     }
                     ty => {
-                        let old = data.cells.get(&(row.to_string(), column.to_string()))?;
+                        let old = data.cell(row, column)?;
                         if matches!(old, DatabaseCellValue::Null) {
                             return None;
                         }

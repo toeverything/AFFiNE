@@ -171,6 +171,56 @@ pub struct DatabaseRow {
     pub created_at: Option<i64>,
 }
 
+/// Borrowed composite-key lookup trait for `BTreeMap<(String, String), _>` without
+/// allocating temporary `String`s or changing public `cells` field types.
+pub(super) trait CellKeyLookup {
+    fn key_pair(&self) -> (&str, &str);
+}
+
+impl CellKeyLookup for (String, String) {
+    #[inline]
+    fn key_pair(&self) -> (&str, &str) {
+        (self.0.as_str(), self.1.as_str())
+    }
+}
+
+impl CellKeyLookup for (&str, &str) {
+    #[inline]
+    fn key_pair(&self) -> (&str, &str) {
+        *self
+    }
+}
+
+impl PartialEq for dyn CellKeyLookup + '_ {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.key_pair() == other.key_pair()
+    }
+}
+
+impl Eq for dyn CellKeyLookup + '_ {}
+
+impl PartialOrd for dyn CellKeyLookup + '_ {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for dyn CellKeyLookup + '_ {
+    #[inline]
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.key_pair().cmp(&other.key_pair())
+    }
+}
+
+impl<'a> std::borrow::Borrow<dyn CellKeyLookup + 'a> for (String, String) {
+    #[inline]
+    fn borrow(&self) -> &(dyn CellKeyLookup + 'a) {
+        self
+    }
+}
+
 /// Typed `affine:database` content read from `prop:title`, `prop:columns`, `prop:cells`, `prop:views`,
 /// and child row blocks (`sys:children`).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -180,6 +230,28 @@ pub struct DatabaseData {
     pub rows: Vec<DatabaseRow>,
     pub cells: BTreeMap<(String, String), DatabaseCellValue>,
     pub views: Vec<DatabaseView>,
+}
+
+impl DatabaseData {
+    /// Look up one cell by `(row_id, column_id)` without allocating key strings.
+    #[inline]
+    pub fn cell(&self, row_id: &str, column_id: &str) -> Option<&DatabaseCellValue> {
+        let key = (row_id, column_id);
+        self.cells.get(&key as &dyn CellKeyLookup)
+    }
+
+    /// Iterate `(column_id, value)` pairs for `row_id` in column-id order without allocating.
+    #[inline]
+    pub fn row_cells(&self, row_id: &str) -> impl Iterator<Item = (&str, &DatabaseCellValue)> {
+        let start = (row_id, "");
+        self.cells
+            .range::<dyn CellKeyLookup, _>((
+                std::ops::Bound::Included(&start as &dyn CellKeyLookup),
+                std::ops::Bound::Unbounded,
+            ))
+            .take_while(move |((r, _), _)| r == row_id)
+            .map(|((_, col_id), value)| (col_id.as_str(), value))
+    }
 }
 
 impl SnapshotReader<'_> {
@@ -447,5 +519,115 @@ impl PageDocSession {
             visited: BTreeSet::new(),
         };
         reader.decode_cell_value(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::{CellKeyLookup, DatabaseCellValue, DatabaseData};
+    use crate::read::{RichText, TableCell, TableData};
+
+    #[test]
+    fn database_and_table_cell_lookup_matches_btree_keys_and_boundaries() {
+        let pairs: [(&str, &str, i64); 10] = [
+            ("", "", 0),
+            ("", "a", 1),
+            ("a", "", 2),
+            ("a", "bc", 3),
+            ("ab", "c", 4),
+            ("row-1", "col-0", 5),
+            ("row-1", "col-10", 6),
+            ("row-10", "col-0", 7),
+            ("行-1", "列-é", 8),
+            ("行-1", "列-e\u{0301}", 9),
+        ];
+        let mut db = DatabaseData::default();
+        let mut tbl = TableData::default();
+        for &(r, c, n) in &pairs {
+            db.cells.insert(
+                (r.to_string(), c.to_string()),
+                DatabaseCellValue::Integer(n),
+            );
+            tbl.cells.insert(
+                (r.to_string(), c.to_string()),
+                TableCell {
+                    text: RichText {
+                        plain: format!("cell-{n}"),
+                        delta: Vec::new(),
+                    },
+                },
+            );
+        }
+
+        // Trait object reference is a 2-word stack fat pointer.
+        assert_eq!(
+            std::mem::size_of::<&dyn CellKeyLookup>(),
+            2 * std::mem::size_of::<usize>()
+        );
+
+        // Hits match owned-tuple lookups by both value and reference identity.
+        for &(r, c, n) in &pairs {
+            let owned = (r.to_string(), c.to_string());
+            let db_got = db.cell(r, c).expect("db cell hit");
+            let db_ref = db.cells.get(&owned).expect("owned db hit");
+            assert_eq!(db_got, &DatabaseCellValue::Integer(n));
+            assert!(std::ptr::eq(db_got, db_ref));
+
+            let tbl_got = tbl.cell(r, c).expect("table cell hit");
+            let tbl_ref = tbl.cells.get(&owned).expect("owned table hit");
+            assert_eq!(tbl_got.text.plain, format!("cell-{n}"));
+            assert!(std::ptr::eq(tbl_got, tbl_ref));
+        }
+
+        // Boundary misses (including prefix/concatenation collisions).
+        for &(r, c) in &[
+            ("a", "b"),
+            ("ab", ""),
+            ("abc", ""),
+            ("row-1", "col-1"),
+            ("row-1", ""),
+            ("row-2", "col-0"),
+            ("行-1", "列-e"),
+            ("missing", "col-0"),
+        ] {
+            assert_eq!(db.cell(r, c), None, "db miss ({r:?}, {c:?})");
+            assert_eq!(tbl.cell(r, c), None, "table miss ({r:?}, {c:?})");
+        }
+
+        // Borrowed key ordering matches owned `(String, String)` ordering across all pairs.
+        for &(r1, c1, _) in &pairs {
+            for &(r2, c2, _) in &pairs {
+                let k1 = (r1, c1);
+                let k2 = (r2, c2);
+                let d1: &dyn CellKeyLookup = &k1;
+                let d2: &dyn CellKeyLookup = &k2;
+                let o1 = (r1.to_string(), c1.to_string());
+                let o2 = (r2.to_string(), c2.to_string());
+                assert_eq!(d1.cmp(d2), o1.cmp(&o2));
+                assert_eq!(d1 == d2, o1 == o2);
+            }
+        }
+
+        // `row_cells` matches scanning `cells` for every present and missing row id.
+        for row_id in ["", "a", "ab", "row-1", "row-10", "row-2", "行-1", "missing"] {
+            let actual: Vec<(&str, &DatabaseCellValue)> = db.row_cells(row_id).collect();
+            let expected: Vec<(&str, &DatabaseCellValue)> = db
+                .cells
+                .iter()
+                .filter(|((r, _), _)| r == row_id)
+                .map(|((_, c), v)| (c.as_str(), v))
+                .collect();
+            assert_eq!(actual, expected, "row_cells({row_id:?})");
+        }
+
+        // Empty map lookup and row scan.
+        let empty_db = DatabaseData::default();
+        assert_eq!(empty_db.cell("", ""), None);
+        assert_eq!(empty_db.row_cells("").count(), 0);
+        let empty_tbl = TableData::default();
+        assert_eq!(empty_tbl.cell("", ""), None);
+        let _ = BTreeMap::<(String, String), DatabaseCellValue>::new();
     }
 }
