@@ -62,18 +62,18 @@ impl Overlays {
             paint.blocks.entry(block_id.clone()).or_default().chevron =
                 Some(motion.value_at(now_ms) as f32);
         }
-        for block in &scene.layout.blocks {
-            if let Some(code) = block.body.code_scroll
-                && code.initial_x > 0.0
-                && !self.code_scroll.contains_key(&block.block_id)
-            {
-                paint
-                    .blocks
-                    .entry(block.block_id.clone())
-                    .or_default()
-                    .code_scroll_x = code.initial_x;
-            }
-        }
+        crate::block_flow::FlowLayout::for_each_initial_code_scroll_block(
+            scene.layout,
+            |block, code| {
+                if !self.code_scroll.contains_key(&block.block_id) {
+                    paint
+                        .blocks
+                        .entry(block.block_id.clone())
+                        .or_default()
+                        .code_scroll_x = code.initial_x;
+                }
+            },
+        );
         for (block_id, scroll) in &self.code_scroll {
             paint
                 .blocks
@@ -94,7 +94,11 @@ impl Overlays {
             .theme
             .css_var("--affine-hover-color-filled")
             .unwrap_or(palette.background_secondary);
-        for block in &layout.blocks {
+        for block in crate::block_flow::FlowLayout::blocks_intersecting_y(
+            layout,
+            viewport.scroll_y,
+            viewport.scroll_y + viewport.height,
+        ) {
             let rect = block.rect();
             if !viewport.intersects(&rect) {
                 continue;

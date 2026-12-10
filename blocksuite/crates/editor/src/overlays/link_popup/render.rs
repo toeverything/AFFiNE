@@ -584,7 +584,7 @@ mod tests {
                 root: None,
                 detached: Vec::new(),
             };
-            let layout = FlowLayout {
+            let layout = std::rc::Rc::new(FlowLayout {
                 blocks: vec![crate::block_flow::FlowBlock {
                     block_id: self.target.block_id().to_string(),
                     is_title_block: false,
@@ -599,7 +599,7 @@ mod tests {
                 height: 800.0,
                 direction: Direction::Ltr,
                 stats: FlowStats::default(),
-            };
+            });
             let local_collapsed = BTreeSet::new();
             let scene = OverlayScene {
                 snapshot: &snapshot,

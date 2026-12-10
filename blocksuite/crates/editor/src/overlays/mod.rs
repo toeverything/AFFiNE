@@ -313,7 +313,7 @@ pub struct OverlayScene<'a> {
     /// The document that holds the element of the shown `affine:surface-ref` toolbar, when
     /// that is another document of the workspace.
     pub surface_ref_owner: Option<std::sync::Arc<PageSnapshot>>,
-    pub layout: &'a FlowLayout,
+    pub layout: &'a Rc<FlowLayout>,
     pub geometry: PageGeometry,
     /// Editor pane size in logical pixels.
     pub window: (f32, f32),
@@ -813,7 +813,7 @@ mod pane_dismissal_tests {
                 root: None,
                 detached: vec![],
             };
-            let layout = FlowLayout {
+            let layout = Rc::new(FlowLayout {
                 blocks: vec![crate::block_flow::FlowBlock {
                     block_id: "block".into(),
                     is_title_block: false,
@@ -828,7 +828,7 @@ mod pane_dismissal_tests {
                 height: 800.0,
                 direction: Direction::Ltr,
                 stats: FlowStats::default(),
-            };
+            });
             let scene = OverlayScene {
                 snapshot: &snapshot,
                 surface_ref_owner: None,

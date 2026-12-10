@@ -194,7 +194,11 @@ pub(crate) fn hover_block(scene: &OverlayScene<'_>, x: f32, y: f32) -> Option<St
     }
     let (world_x, world_y) = scene.screen_to_world(x, y);
     let mut best: Option<(f32, &FlowBlock)> = None;
-    for block in &scene.layout.blocks {
+    for block in crate::block_flow::FlowLayout::blocks_intersecting_y(
+        scene.layout,
+        world_y - HOVER_SLACK,
+        world_y + HOVER_SLACK,
+    ) {
         if block.body.kind == FlowKind::Title {
             continue;
         }
@@ -779,5 +783,146 @@ mod tests {
             let actual = block_selection_visual_rects(Some(&snap), &trial_layout, &selected);
             assert_eq!(actual, expected, "seeded trial {trial} mismatch");
         }
+    }
+
+    #[test]
+    fn hover_block_matches_exact_slack_closed_boundaries_and_nested_containers() {
+        use std::collections::BTreeSet;
+        use ui::{Direction, point, px};
+
+        use crate::{
+            block_flow::{FormFactor, PageGeometry},
+            overlays::{HOVER_SLACK, OverlayScene},
+        };
+
+        let mut blocks: Vec<FlowBlock> = (0..2000)
+            .map(|i| make_block(&format!("b{i}"), 10.0, i as f32 * 50.0, 400.0, 20.0))
+            .collect();
+        // Make b1000 a tall nested container wrapping b1001..b1003, with b1001 indented.
+        blocks[1000] = make_block("b1000", 10.0, 50_000.0, 400.0, 200.0);
+        blocks[1001] = make_block("b1001", 34.0, 50_025.0, 376.0, 20.0);
+        blocks[1002] = make_block("b1002", 34.0, 50_075.0, 376.0, 20.0);
+
+        let layout = Rc::new(make_layout(blocks));
+        let snap = PageSnapshot {
+            doc_id: "hover-doc".into(),
+            surface_ref_registration: Default::default(),
+            root: None,
+            detached: Vec::new(),
+        };
+        let local_collapsed = BTreeSet::new();
+        fn make_scene<'a>(
+            scroll_y: f32,
+            snap: &'a PageSnapshot,
+            layout: &'a Rc<FlowLayout>,
+            local_collapsed: &'a BTreeSet<String>,
+        ) -> OverlayScene<'a> {
+            OverlayScene {
+                snapshot: snap,
+                surface_ref_owner: None,
+                layout,
+                geometry: PageGeometry {
+                    viewport_width: 1280.0,
+                    side_padding: 96.0,
+                    column_x: 100.0,
+                    column_width: 752.0,
+                },
+                window: (1280.0, 800.0),
+                pane_origin: point(px(0.0), px(0.0)),
+                bottom_inset: 0.0,
+                bottom_toolbar_inset: 0.0,
+                scroll_y,
+                direction: Direction::Ltr,
+                locale: ui_i18n::Locale::En,
+                form_factor: FormFactor::Desktop,
+                default_code_line_numbers: None,
+                is_touch: false,
+                focused_code_block: None,
+                selected_image_block: None,
+                can_download_blobs: false,
+                can_reload_attachment: false,
+                selected_attachment_block: None,
+                selected_bookmark_block: None,
+                selected_embed_block: None,
+                selected_callout_block: None,
+                selected_latex_block: None,
+                selection: None,
+                selection_inside_callout: false,
+                screen_transform: None,
+                suppress_floating_format_buttons: false,
+                page_readonly: false,
+                local_collapsed,
+                topbar_height: 52.0,
+            }
+        }
+
+        // Block b500 sits at world_y 25000..25020, surrounded by 30 px gaps (> 2 * HOVER_SLACK).
+        let scene = make_scene(24_900.0, &snap, &layout, &local_collapsed);
+        for (label, world_x, world_y, expected) in [
+            (
+                "exact top -HOVER_SLACK boundary",
+                200.0,
+                25_000.0 - HOVER_SLACK,
+                Some("b500"),
+            ),
+            (
+                "just above -HOVER_SLACK misses",
+                200.0,
+                25_000.0 - HOVER_SLACK - 0.01,
+                None,
+            ),
+            (
+                "exact bottom +HOVER_SLACK boundary",
+                200.0,
+                25_020.0 + HOVER_SLACK,
+                Some("b500"),
+            ),
+            (
+                "just below +HOVER_SLACK misses",
+                200.0,
+                25_020.0 + HOVER_SLACK + 0.01,
+                None,
+            ),
+            (
+                "nested tall parent vs indented child on child body",
+                150.0,
+                50_035.0,
+                Some("b1001"),
+            ),
+            (
+                "nested tall parent far left margin keeps parent",
+                -50.0,
+                50_035.0,
+                Some("b1000"),
+            ),
+            (
+                "nested tall parent tail below children",
+                150.0,
+                50_150.0,
+                Some("b1000"),
+            ),
+        ] {
+            let screen_x = 100.0 + world_x;
+            let mut s = scene.clone();
+            s.scroll_y = (world_y - 200.0).max(0.0);
+            let y_adj = 52.0 + world_y - s.scroll_y;
+            assert_eq!(
+                super::hover_block(&s, screen_x, y_adj).as_deref(),
+                expected,
+                "{label}"
+            );
+        }
+
+        // Non-monotonic layout still falls back cleanly and matches full scan.
+        let mut non_mono_blocks = (0..200)
+            .map(|i| make_block(&format!("m{i}"), 10.0, i as f32 * 50.0, 400.0, 20.0))
+            .collect::<Vec<_>>();
+        non_mono_blocks.swap(90, 91);
+        let non_mono = Rc::new(make_layout(non_mono_blocks));
+        let nm_scene = make_scene(4500.0, &snap, &non_mono, &local_collapsed);
+        assert_eq!(
+            super::hover_block(&nm_scene, 200.0, 52.0 + 90.0 * 50.0 - 4500.0).as_deref(),
+            Some("m90")
+        );
     }
 }

@@ -80,13 +80,13 @@ impl PlaygroundView {
         let Some((page_id, _)) = self.edgeless_linked_doc_target(snapshot) else {
             return conversions;
         };
-        let layout = FlowLayout {
+        let layout = std::rc::Rc::new(FlowLayout {
             blocks: Vec::new(),
             width: 0.0,
             height: 0.0,
             direction: ui::Direction::Ltr,
             stats: Default::default(),
-        };
+        });
         let collapsed = Default::default();
         let mut scene = self.overlay_scene(snapshot, &layout, ui::Direction::Ltr, None, &collapsed);
         let width = f32::from(window.viewport_size().width);

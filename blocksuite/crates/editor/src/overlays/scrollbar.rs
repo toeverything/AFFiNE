@@ -444,16 +444,18 @@ impl super::Overlays {
         if let Some(drag) = self.hscroll_drag.as_ref() {
             return Some(drag.block_id.clone());
         }
-        scene
-            .layout
-            .blocks
-            .iter()
-            .find(|b| {
-                block_hscrollbar_world_rect(b).is_some_and(|(bar_world, _)| {
-                    b.rect().contains(world_x, world_y) || bar_world.contains(world_x, world_y)
-                })
+        crate::block_flow::FlowLayout::blocks_intersecting_y(
+            scene.layout,
+            world_y - HSCROLLBAR_HIT_HEIGHT,
+            world_y,
+        )
+        .iter()
+        .find(|b| {
+            block_hscrollbar_world_rect(b).is_some_and(|(bar_world, _)| {
+                b.rect().contains(world_x, world_y) || bar_world.contains(world_x, world_y)
             })
-            .map(|b| b.block_id.clone())
+        })
+        .map(|b| b.block_id.clone())
     }
 
     /// Set the horizontal scroll offset (clamped `>= 0.0`, unrounded subpixel `f32`) of a code,
@@ -490,7 +492,9 @@ impl super::Overlays {
             return ScrollCodeOutcome::default();
         }
         let (world_x, world_y) = scene.screen_to_world(x, y);
-        for block in &scene.layout.blocks {
+        for block in
+            crate::block_flow::FlowLayout::blocks_intersecting_y(scene.layout, world_y, world_y)
+        {
             let Some(code) = block.body.code_scroll else {
                 continue;
             };
@@ -585,5 +589,123 @@ mod tests {
                 .expect("mid-scroll scrollbar");
         let paged_up = m_mid.scroll_y_for_track_click(m_mid.track_y, 10_000.0, 748.0, 50_000.0);
         assert!((paged_up - (10_000.0_f32 - 748.0 * 0.9).round()).abs() <= 1.0);
+    }
+
+    #[test]
+    fn scroll_code_split_and_hscroll_hover_match_full_scan_in_large_document() {
+        use std::collections::BTreeSet;
+        use std::rc::Rc;
+
+        use blocksuite_playground_doc::read::PageSnapshot;
+        use ui::{point, px};
+
+        use crate::block_flow::{
+            BlockBody, CodeScroll, FlowLayout, FlowRect, FlowStats, PageGeometry,
+        };
+        use crate::overlays::{OverlayScene, Overlays};
+
+        let mut blocks = Vec::with_capacity(2000);
+        for i in 0..2000 {
+            let mut body = BlockBody::test_paragraph(752.0, 80.0);
+            if i == 1000 {
+                body.kind = FlowKind::Code;
+                body.code_scroll = Some(CodeScroll {
+                    area: FlowRect::new(20.0, 16.0, 712.0, 48.0),
+                    max_x: 300.0,
+                    initial_x: 0.0,
+                });
+            }
+            blocks.push(FlowBlock {
+                block_id: format!("b{i}"),
+                is_title_block: false,
+                x: 0.0,
+                y: i as f32 * 100.0,
+                has_gutter_chevron: false,
+                body: Rc::new(body),
+            });
+        }
+        let layout = Rc::new(FlowLayout {
+            blocks,
+            width: 752.0,
+            height: 200_000.0,
+            direction: Direction::Ltr,
+            stats: FlowStats::default(),
+        });
+        let snapshot = PageSnapshot {
+            doc_id: "scroll-doc".into(),
+            surface_ref_registration: Default::default(),
+            root: None,
+            detached: Vec::new(),
+        };
+        let local_collapsed = BTreeSet::new();
+        // Code block b1000 sits at world y 100_000..100_080; its code area bottom is at 100_064.
+        let scroll_y = 99_900.0;
+        let scene = OverlayScene {
+            snapshot: &snapshot,
+            surface_ref_owner: None,
+            layout: &layout,
+            geometry: PageGeometry {
+                viewport_width: 1280.0,
+                side_padding: 96.0,
+                column_x: 100.0,
+                column_width: 752.0,
+            },
+            window: (1280.0, 800.0),
+            pane_origin: point(px(0.0), px(0.0)),
+            bottom_inset: 0.0,
+            bottom_toolbar_inset: 0.0,
+            scroll_y,
+            direction: Direction::Ltr,
+            locale: ui_i18n::Locale::En,
+            form_factor: FormFactor::Desktop,
+            default_code_line_numbers: None,
+            is_touch: false,
+            focused_code_block: None,
+            selected_image_block: None,
+            can_download_blobs: false,
+            can_reload_attachment: false,
+            selected_attachment_block: None,
+            selected_bookmark_block: None,
+            selected_embed_block: None,
+            selected_callout_block: None,
+            selected_latex_block: None,
+            selection: None,
+            selection_inside_callout: false,
+            screen_transform: None,
+            suppress_floating_format_buttons: false,
+            page_readonly: false,
+            local_collapsed: &local_collapsed,
+            topbar_height: 52.0,
+        };
+
+        let mut overlays = Overlays::default();
+        for (label, wx, wy, expected_hover, expected_consumed) in [
+            ("inside code block", 100.0, 100_030.0, Some("b1000"), true),
+            (
+                "bottom 24px hscrollbar hitbox below block",
+                100.0,
+                100_084.0,
+                Some("b1000"),
+                false,
+            ),
+            (
+                "below block and hitbox misses",
+                100.0,
+                100_089.0,
+                None,
+                false,
+            ),
+            ("neighboring paragraph misses", 100.0, 99_940.0, None, false),
+        ] {
+            assert_eq!(
+                overlays.resolve_hscroll_hovered(&scene, wx, wy).as_deref(),
+                expected_hover,
+                "{label} hover"
+            );
+            let outcome =
+                overlays.scroll_code_split(&scene, 100.0 + wx, 52.0 + wy - scroll_y, -20.0, 0.0);
+            assert_eq!(outcome.consumed_x, expected_consumed, "{label} scroll");
+        }
+        assert_eq!(overlays.code_scroll_x("b1000"), 20.0);
     }
 }

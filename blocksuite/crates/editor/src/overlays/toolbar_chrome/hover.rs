@@ -366,14 +366,17 @@ impl Overlays {
             changed |= self.image_hover.keep_open();
         } else {
             let (wx, wy) = scene.screen_to_world(x, y);
-            let hit_img = scene.layout.blocks.iter().find_map(|b| {
-                if b.body.kind != FlowKind::Image {
-                    return None;
-                }
-                let local = b.body.image_box()?;
-                let world = local.translated(b.x, b.y);
-                world.contains(wx, wy).then(|| b.block_id.clone())
-            });
+            let hit_img =
+                crate::block_flow::FlowLayout::blocks_intersecting_y(scene.layout, wy, wy)
+                    .iter()
+                    .find_map(|b| {
+                        if b.body.kind != FlowKind::Image {
+                            return None;
+                        }
+                        let local = b.body.image_box()?;
+                        let world = local.translated(b.x, b.y);
+                        world.contains(wx, wy).then(|| b.block_id.clone())
+                    });
             match hit_img {
                 Some(bid) => changed |= self.image_hover.on_hover(bid, now_ms),
                 None => changed |= self.image_hover.on_leave(now_ms),
@@ -395,7 +398,13 @@ impl Overlays {
             } else {
                 (f32::INFINITY, f32::INFINITY)
             };
-            let hit_table = scene.layout.blocks.iter().find_map(|b| {
+            let hit_table = crate::block_flow::FlowLayout::blocks_intersecting_y(
+                scene.layout,
+                wy - 24.0,
+                wy + 24.0,
+            )
+            .iter()
+            .find_map(|b| {
                 if b.body.kind != FlowKind::Table {
                     return None;
                 }
@@ -528,7 +537,7 @@ mod tests {
                 text: empty_text,
             },
         ];
-        let layout = FlowLayout {
+        let layout = Rc::new(FlowLayout {
             blocks: vec![FlowBlock {
                 block_id: "tbl-1".into(),
                 is_title_block: false,
@@ -541,7 +550,7 @@ mod tests {
             height: 400.0,
             direction: Direction::Ltr,
             stats: FlowStats::default(),
-        };
+        });
         let snapshot = PageSnapshot {
             doc_id: "doc".into(),
             surface_ref_registration: Default::default(),
@@ -714,5 +723,261 @@ mod tests {
             );
             assert_eq!(overlays.hovered_tooltip, None);
         });
+    }
+
+    #[test]
+    fn hit_table_and_hit_img_work_in_large_document_including_overflow_pills_and_add_bars() {
+        use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+        use blocksuite_playground_doc::read::{BlockContent, BlockNode, NoteDisplayMode};
+
+        use crate::block_flow::{
+            BlockFlow, FlowInput, InlineAlign, InlineBaseline, InlineStyle, layout_inline,
+        };
+        use crate::theme::{FONT_SANS, PlaygroundTheme, register_bundled_fonts};
+
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|cx| {
+            register_bundled_fonts(cx).unwrap();
+        });
+        let win = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+            })
+            .expect("open window");
+        let (empty_text, img_body) = app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                let style = InlineStyle::new(FONT_SANS, 14.0, 400.0, ui::black());
+                let text = FlowTextLayout::Plain(Rc::new(layout_inline(
+                    "",
+                    &style,
+                    200.0,
+                    20.0,
+                    InlineBaseline::At(15.0),
+                    InlineAlign::Left,
+                    window,
+                )));
+                let img_snap = PageSnapshot {
+                    doc_id: "img-doc".into(),
+                    surface_ref_registration: Default::default(),
+                    root: Some(BlockNode {
+                        id: "root".into(),
+                        flavour: "affine:page".into(),
+                        version: None,
+                        content: BlockContent::Page {
+                            title: Default::default(),
+                        },
+                        props: BTreeMap::new(),
+                        children: vec![BlockNode {
+                            id: "note".into(),
+                            flavour: "affine:note".into(),
+                            version: None,
+                            content: BlockContent::Note {
+                                display_mode: NoteDisplayMode::DocOnly,
+                                xywh: String::new(),
+                                background: Default::default(),
+                                hidden: false,
+                            },
+                            props: BTreeMap::new(),
+                            children: vec![BlockNode {
+                                id: "img-mid".into(),
+                                flavour: "affine:image".into(),
+                                version: None,
+                                content: BlockContent::Image {
+                                    source_id: "missing-blob".into(),
+                                    width: Some(320.0),
+                                    height: Some(180.0),
+                                    caption: String::new(),
+                                    text_align: None,
+                                },
+                                props: BTreeMap::new(),
+                                children: Vec::new(),
+                            }],
+                        }],
+                    }),
+                    detached: Vec::new(),
+                };
+                let mut flow = BlockFlow::new();
+                let img_layout = flow.layout(
+                    &FlowInput {
+                        typography: None,
+                        snapshot: &img_snap,
+                        width: 752.0,
+                        theme: PlaygroundTheme::Light,
+                        page_titles: &BTreeMap::new(),
+                        images: &HashMap::new(),
+                        pdf_previews: None,
+                        doc_directory: None,
+                        equation_draft: None,
+                        env_rev: 0,
+                        direction: Direction::Ltr,
+                        locale: ui_i18n::Locale::En,
+                        form_factor: FormFactor::Desktop,
+                        default_code_line_numbers: None,
+                        utc_offset_minutes: 0,
+                        utc_offset_at: None,
+                    },
+                    window,
+                );
+                let img_body = img_layout
+                    .block("img-mid")
+                    .expect("image block body")
+                    .body
+                    .clone();
+                (text, img_body)
+            })
+            .expect("window")
+        });
+
+        let mut blocks = Vec::with_capacity(2000);
+        for i in 0..2000 {
+            let y = i as f32 * 200.0;
+            if i == 1000 {
+                let mut body = BlockBody::test_paragraph(400.0, 120.0);
+                body.kind = FlowKind::Table;
+                body.table_cells = vec![TableCellHit {
+                    row_id: "r1".into(),
+                    column_id: "c1".into(),
+                    rect: FlowRect::new(0.0, 0.0, 200.0, 120.0),
+                    text_origin: (8.0, 8.0),
+                    text: empty_text.clone(),
+                }];
+                blocks.push(FlowBlock {
+                    block_id: "tbl-mid".into(),
+                    is_title_block: false,
+                    x: 0.0,
+                    y,
+                    has_gutter_chevron: false,
+                    body: Rc::new(body),
+                });
+            } else if i == 1200 {
+                blocks.push(FlowBlock {
+                    block_id: "img-mid".into(),
+                    is_title_block: false,
+                    x: 0.0,
+                    y,
+                    has_gutter_chevron: false,
+                    body: img_body.clone(),
+                });
+            } else {
+                blocks.push(FlowBlock {
+                    block_id: format!("p{i}"),
+                    is_title_block: false,
+                    x: 0.0,
+                    y,
+                    has_gutter_chevron: false,
+                    body: Rc::new(BlockBody::test_paragraph(752.0, 24.0)),
+                });
+            }
+        }
+        let layout = Rc::new(FlowLayout {
+            blocks,
+            width: 752.0,
+            height: 400_000.0,
+            direction: Direction::Ltr,
+            stats: FlowStats::default(),
+        });
+        let snapshot = PageSnapshot {
+            doc_id: "doc".into(),
+            surface_ref_registration: Default::default(),
+            root: None,
+            detached: Vec::new(),
+        };
+        let local_collapsed = BTreeSet::new();
+
+        // Scroll right above tbl-mid (y = 200_000.0) so grid.top = 100.0, grid.bottom = 220.0.
+        let scroll_y = 200_000.0 - 100.0;
+        let scene = OverlayScene {
+            snapshot: &snapshot,
+            surface_ref_owner: None,
+            layout: &layout,
+            geometry: PageGeometry {
+                viewport_width: 1280.0,
+                side_padding: 76.0,
+                column_x: 100.0,
+                column_width: 752.0,
+            },
+            window: (1280.0, 800.0),
+            pane_origin: point(px(0.0), px(0.0)),
+            bottom_inset: 0.0,
+            bottom_toolbar_inset: 0.0,
+            scroll_y,
+            direction: Direction::Ltr,
+            locale: ui_i18n::Locale::En,
+            form_factor: FormFactor::Desktop,
+            default_code_line_numbers: None,
+            is_touch: false,
+            focused_code_block: None,
+            selected_image_block: None,
+            can_download_blobs: false,
+            can_reload_attachment: false,
+            selected_attachment_block: None,
+            selected_bookmark_block: None,
+            selected_embed_block: None,
+            selected_callout_block: None,
+            selected_latex_block: None,
+            selection: None,
+            selection_inside_callout: false,
+            screen_transform: None,
+            suppress_floating_format_buttons: false,
+            page_readonly: false,
+            local_collapsed: &local_collapsed,
+            topbar_height: 52.0,
+        };
+
+        let top = scene.topbar_height;
+        for (label, x, y, expected_table) in [
+            (
+                "table top -22 px column pill",
+                200.0,
+                top + 100.0 - 22.0,
+                Some("tbl-mid"),
+            ),
+            (
+                "above -22 px column pill misses",
+                200.0,
+                top + 100.0 - 23.0,
+                None,
+            ),
+            (
+                "table bottom +20 px add-row bar",
+                200.0,
+                top + 220.0 + 20.0,
+                Some("tbl-mid"),
+            ),
+            (
+                "below +20 px add-row bar misses",
+                200.0,
+                top + 220.0 + 21.0,
+                None,
+            ),
+            ("table grid interior", 200.0, top + 160.0, Some("tbl-mid")),
+        ] {
+            let mut overlays = Overlays::default();
+            overlays.sync_hover_affordances(&scene, x, y, 100.0);
+            assert_eq!(
+                overlays.table_hover.block_id.as_deref(),
+                expected_table,
+                "{label}"
+            );
+        }
+
+        // Scroll to img-mid (y = 240_000.0).
+        let img_box = img_body.image_box().expect("image box");
+        let mut img_scene = scene.clone();
+        img_scene.scroll_y = 240_000.0 - 100.0;
+        let mut overlays = Overlays::default();
+        overlays.sync_hover_affordances(
+            &img_scene,
+            100.0 + img_box.x + img_box.w * 0.5,
+            top + 100.0 + img_box.h * 0.5,
+            100.0,
+        );
+        assert_eq!(
+            overlays.image_hover.entering_target().map(String::as_str),
+            Some("img-mid")
+        );
+        overlays.sync_hover_affordances(&img_scene, 10.0, top + 10.0, 200.0);
+        assert_eq!(overlays.image_hover.entering_target(), None);
     }
 }

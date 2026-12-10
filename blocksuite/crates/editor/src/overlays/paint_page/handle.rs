@@ -612,10 +612,10 @@ mod tests {
                     utc_offset_minutes: 0,
                     utc_offset_at: None,
                 };
-                let layout = app.update(|cx| {
+                let layout = std::rc::Rc::new(app.update(|cx| {
                     win.update(cx, |_, window, _| BlockFlow::new().layout(&input, window))
                         .expect("layout")
-                });
+                }));
                 let scene = OverlayScene {
                     snapshot: &snapshot,
                     surface_ref_owner: None,

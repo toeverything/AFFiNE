@@ -14,7 +14,7 @@ impl PlaygroundView {
     pub(crate) fn overlay_scene<'a>(
         &self,
         snapshot: &'a PageSnapshot,
-        layout: &'a FlowLayout,
+        layout: &'a std::rc::Rc<FlowLayout>,
         direction: ui::Direction,
         selection: Option<&'a SelectionFormat>,
         local_collapsed: &'a std::collections::BTreeSet<String>,
@@ -32,7 +32,7 @@ impl PlaygroundView {
     pub(crate) fn overlay_scene_with_transform<'a>(
         &self,
         snapshot: &'a PageSnapshot,
-        layout: &'a FlowLayout,
+        layout: &'a std::rc::Rc<FlowLayout>,
         direction: ui::Direction,
         selection: Option<&'a SelectionFormat>,
         screen_transform: Option<OverlayScreenTransform>,

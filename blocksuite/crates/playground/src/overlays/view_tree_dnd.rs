@@ -189,7 +189,7 @@ impl PlaygroundView {
     /// pure drop-target / marquee geometry without re-entrant overlay dispatch or notifications.
     pub(crate) fn tick_edge_auto_scroll(
         &mut self,
-        layout: &FlowLayout,
+        layout: &std::rc::Rc<FlowLayout>,
         now_ms: f64,
         window: &mut Window,
     ) {

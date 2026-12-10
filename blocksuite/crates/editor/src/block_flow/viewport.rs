@@ -53,6 +53,21 @@ pub struct PresenceMark {
 }
 
 impl FlowLayout {
+    /// The contiguous slice of blocks that can intersect the closed vertical range
+    /// `[y_min, y_max]`. Returns all blocks when the layout is short, non-monotonic, or
+    /// non-finite, or when either bound is non-finite.
+    pub(crate) fn blocks_intersecting_y(layout: &Rc<Self>, y_min: f32, y_max: f32) -> &[FlowBlock] {
+        blocks_intersecting_y(layout, y_min, y_max)
+    }
+
+    /// Visit every block in layout order whose `code_scroll.initial_x > 0.0`.
+    pub(crate) fn for_each_initial_code_scroll_block(
+        layout: &Rc<Self>,
+        visit: impl FnMut(&FlowBlock, super::CodeScroll),
+    ) {
+        for_each_initial_code_scroll_block(layout, visit);
+    }
+
     /// Resolve remote selections against this layout. Collaborators whose selection points
     /// at a block that is not laid out (or has no text) produce no mark.
     pub fn presence_marks(
@@ -407,43 +422,57 @@ const CULL_INDEX_MIN_BLOCKS: usize = 64;
 /// Layouts that keep an index at one time: split panes, synced documents and probes.
 const CULL_INDEX_SLOTS: usize = 4;
 
-/// The running maximum of the block bottoms of one layout, in block order. A viewport
-/// scan starts at the first block whose running maximum is below the viewport top. All
-/// blocks before that block end above the viewport.
+/// The running maximum of the block bottoms of one layout, in block order, alongside the
+/// indices of blocks with positive `code_scroll.initial_x`. A query over `[y_min, y_max]`
+/// starts at the first block whose running maximum is at or below `y_min` and stops at the
+/// first block starting strictly below `y_max`.
 struct CullIndex {
-    /// The layout of the index. While this reference lives, no new value gets the address
-    /// of the layout, and `Rc::get_mut` cannot change the layout.
+    /// Keeping a weak reference pins the allocation so a new `Rc<FlowLayout>` never takes
+    /// its address before this slot drops or is evicted.
     owner: Weak<FlowLayout>,
     len: usize,
     used: u64,
     /// Empty when a block box is not finite or a block starts above the block before it.
-    /// Then each scan starts at the first block.
+    /// Then each query falls back to the full slice.
     prefix_bottom: Vec<f32>,
+    /// Indices in `layout.blocks` whose `body.code_scroll` has `initial_x > 0.0`.
+    initial_code_scroll: Vec<usize>,
 }
 
 impl CullIndex {
     fn build(layout: &Rc<FlowLayout>, used: u64) -> Self {
         let mut prefix_bottom = Vec::with_capacity(layout.blocks.len());
+        let mut initial_code_scroll = Vec::new();
         let mut max_bottom = f32::NEG_INFINITY;
         let mut previous_y = f32::NEG_INFINITY;
-        for block in &layout.blocks {
-            let rect = block.rect();
-            let bottom = rect.bottom();
-            if !(rect.y.is_finite() && rect.h.is_finite() && bottom.is_finite())
-                || rect.y < previous_y
+        let mut monotonic_finite = true;
+        for (idx, block) in layout.blocks.iter().enumerate() {
+            if let Some(code) = block.body.code_scroll
+                && code.initial_x > 0.0
             {
-                prefix_bottom = Vec::new();
-                break;
+                initial_code_scroll.push(idx);
             }
-            previous_y = rect.y;
-            max_bottom = max_bottom.max(bottom);
-            prefix_bottom.push(max_bottom);
+            if monotonic_finite {
+                let rect = block.rect();
+                let bottom = rect.bottom();
+                if !(rect.y.is_finite() && rect.h.is_finite() && bottom.is_finite())
+                    || rect.y < previous_y
+                {
+                    monotonic_finite = false;
+                    prefix_bottom = Vec::new();
+                } else {
+                    previous_y = rect.y;
+                    max_bottom = max_bottom.max(bottom);
+                    prefix_bottom.push(max_bottom);
+                }
+            }
         }
         Self {
             owner: Rc::downgrade(layout),
             len: layout.blocks.len(),
             used,
             prefix_bottom,
+            initial_code_scroll,
         }
     }
 
@@ -453,9 +482,17 @@ impl CullIndex {
             && self.len == layout.blocks.len()
     }
 
-    fn first_candidate(&self, scroll_y: f32) -> usize {
-        self.prefix_bottom
-            .partition_point(|&bottom| bottom <= scroll_y)
+    fn slice_for_y<'a>(&self, layout: &'a FlowLayout, y_min: f32, y_max: f32) -> &'a [FlowBlock] {
+        if self.prefix_bottom.is_empty() {
+            return &layout.blocks;
+        }
+        let start = self.prefix_bottom.partition_point(|&b| b < y_min);
+        let end = layout.blocks.partition_point(|b| b.y <= y_max);
+        if start >= end {
+            &layout.blocks[0..0]
+        } else {
+            &layout.blocks[start..end]
+        }
     }
 }
 
@@ -463,24 +500,21 @@ thread_local! {
     static CULL_INDEXES: RefCell<(u64, Vec<CullIndex>)> = const { RefCell::new((0, Vec::new())) };
 }
 
-/// The index of the first block that can intersect `viewport`. Each block before it ends
-/// at or above the viewport top, and the block tops do not go back up.
-fn first_candidate(layout: &Rc<FlowLayout>, viewport: &PageViewport) -> usize {
-    if layout.blocks.len() < CULL_INDEX_MIN_BLOCKS
-        || !viewport.scroll_y.is_finite()
-        || !viewport.height.is_finite()
-    {
-        return 0;
-    }
+fn with_cull_index<R>(layout: &Rc<FlowLayout>, f: impl FnOnce(&CullIndex) -> R) -> R {
     CULL_INDEXES.with_borrow_mut(|(clock, indexes)| {
         *clock += 1;
         if let Some(index) = indexes.iter_mut().find(|index| index.owns(layout)) {
             index.used = *clock;
-            return index.first_candidate(viewport.scroll_y);
+            return f(index);
         }
         let built = CullIndex::build(layout, *clock);
-        let start = built.first_candidate(viewport.scroll_y);
-        if indexes.len() < CULL_INDEX_SLOTS {
+        let out = f(&built);
+        if let Some(slot) = indexes
+            .iter_mut()
+            .find(|index| std::ptr::eq(index.owner.as_ptr(), Rc::as_ptr(layout)))
+        {
+            *slot = built;
+        } else if indexes.len() < CULL_INDEX_SLOTS {
             indexes.push(built);
         } else if let Some(slot) = indexes
             .iter_mut()
@@ -489,8 +523,50 @@ fn first_candidate(layout: &Rc<FlowLayout>, viewport: &PageViewport) -> usize {
             // A slot of a dropped layout goes first, then the least recently used one.
             *slot = built;
         }
-        start
+        out
     })
+}
+
+/// The contiguous slice of `layout.blocks` that can intersect the closed vertical range
+/// `[y_min, y_max]`. Returns `&layout.blocks` when the layout is short, non-monotonic, or
+/// non-finite, or when either bound is non-finite.
+pub(crate) fn blocks_intersecting_y(
+    layout: &Rc<FlowLayout>,
+    y_min: f32,
+    y_max: f32,
+) -> &[FlowBlock] {
+    if layout.blocks.len() < CULL_INDEX_MIN_BLOCKS || !y_min.is_finite() || !y_max.is_finite() {
+        return &layout.blocks;
+    }
+    with_cull_index(layout, |index| index.slice_for_y(layout, y_min, y_max))
+}
+
+/// Visit every block in `layout.blocks` whose `code_scroll.initial_x > 0.0`, reusing the
+/// cached `CullIndex` for large layouts.
+pub(crate) fn for_each_initial_code_scroll_block(
+    layout: &Rc<FlowLayout>,
+    mut visit: impl FnMut(&FlowBlock, super::CodeScroll),
+) {
+    if layout.blocks.len() < CULL_INDEX_MIN_BLOCKS {
+        for block in &layout.blocks {
+            if let Some(code) = block.body.code_scroll
+                && code.initial_x > 0.0
+            {
+                visit(block, code);
+            }
+        }
+        return;
+    }
+    with_cull_index(layout, |index| {
+        for &idx in &index.initial_code_scroll {
+            if let Some(block) = layout.blocks.get(idx)
+                && let Some(code) = block.body.code_scroll
+                && code.initial_x > 0.0
+            {
+                visit(block, code);
+            }
+        }
+    });
 }
 
 /// The blocks that intersect `viewport`, in layout order. The result is equal to a scan
@@ -501,10 +577,18 @@ fn visible_blocks<'a>(
 ) -> impl Iterator<Item = &'a FlowBlock> {
     let scroll_y = viewport.scroll_y;
     let viewport_bottom = scroll_y + viewport.height;
-    layout
-        .blocks
+    let candidates = if layout.blocks.len() < CULL_INDEX_MIN_BLOCKS
+        || !scroll_y.is_finite()
+        || !viewport_bottom.is_finite()
+    {
+        &layout.blocks[..]
+    } else {
+        with_cull_index(layout, |index| {
+            index.slice_for_y(layout, scroll_y, viewport_bottom)
+        })
+    };
+    candidates
         .iter()
-        .skip(first_candidate(layout, viewport))
         .take_while(move |block| {
             let below = block.y >= viewport_bottom;
             !below
@@ -1177,5 +1261,218 @@ mod tests {
                 })
                 .unwrap();
         });
+    }
+
+    fn linear_intersecting_y(layout: &FlowLayout, y_min: f32, y_max: f32) -> Vec<&str> {
+        layout
+            .blocks
+            .iter()
+            .filter(|b| b.rect().bottom() >= y_min && b.y <= y_max)
+            .map(|b| b.block_id.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn blocks_intersecting_y_matches_full_scan_bounds_and_shifted_layouts() {
+        // Pre-Rc in-place coordinate shift (matching PageSlotHeights::make_room before Rc::new).
+        let mut shifted = Rc::try_unwrap(boxes_layout(&rows(2000, 24.0)))
+            .ok()
+            .unwrap();
+        let shift_from = 1200;
+        let delta = 480.0;
+        for block in &mut shifted.blocks[shift_from..] {
+            block.y += delta;
+        }
+        let shifted = Rc::new(shifted);
+        for (label, y_min, y_max) in [
+            ("old gap below shift", 28_800.0, 29_279.0),
+            ("first shifted block top boundary", 29_280.0, 29_280.0),
+            ("shifted tail", 48_000.0, 48_500.0),
+        ] {
+            let got: Vec<_> = FlowLayout::blocks_intersecting_y(&shifted, y_min, y_max)
+                .iter()
+                .filter(|b| b.rect().bottom() >= y_min && b.y <= y_max)
+                .map(|b| b.block_id.as_str())
+                .collect();
+            assert_eq!(
+                got,
+                linear_intersecting_y(&shifted, y_min, y_max),
+                "{label}"
+            );
+        }
+
+        // Closed-interval endpoints, tall nested containers, and non-monotonic layouts.
+        let mut nested_boxes = rows(200, 24.0);
+        nested_boxes[80].1 = 600.0;
+        let mut non_mono_boxes = rows(200, 24.0);
+        non_mono_boxes.swap(110, 111);
+        for (name, layout) in [
+            ("nested_parent", boxes_layout(&nested_boxes)),
+            ("non_monotonic", boxes_layout(&non_mono_boxes)),
+        ] {
+            for (y_min, y_max) in [
+                (0.0, 0.0),
+                (24.0, 24.0),
+                (1920.0, 1920.0),
+                (2100.0, 2200.0),
+                (2630.0, 2670.0),
+                (-10.0, 5000.0),
+            ] {
+                let got: Vec<_> = FlowLayout::blocks_intersecting_y(&layout, y_min, y_max)
+                    .iter()
+                    .filter(|b| b.rect().bottom() >= y_min && b.y <= y_max)
+                    .map(|b| b.block_id.as_str())
+                    .collect();
+                assert_eq!(
+                    got,
+                    linear_intersecting_y(&layout, y_min, y_max),
+                    "{name} [{y_min}, {y_max}]"
+                );
+            }
+        }
+
+        // Initial horizontal code-scroll cache across 0-hit, multi-hit, and non-monotonic layouts.
+        let mut _kept_layouts = Vec::new();
+        for (name, len, hits, swap_pair) in [
+            ("short_empty", 10, vec![], false),
+            ("short_hits", 10, vec![2, 7], false),
+            ("large_empty", 200, vec![], false),
+            ("large_hits", 200, vec![5, 100, 199], false),
+            ("large_non_monotonic", 200, vec![3, 150], true),
+        ] {
+            let mut layout = boxes_layout(&rows(len, 24.0));
+            let blocks = &mut Rc::get_mut(&mut layout).unwrap().blocks;
+            for &idx in &hits {
+                Rc::make_mut(&mut blocks[idx].body).code_scroll = Some(super::CodeScroll {
+                    area: FlowRect::new(0.0, 0.0, 100.0, 20.0),
+                    max_x: 200.0,
+                    initial_x: 150.0,
+                });
+            }
+            if swap_pair {
+                blocks.swap(40, 41);
+            }
+            let expected: Vec<_> = hits.iter().map(|i| format!("b{i}")).collect();
+            let mut visited = Vec::new();
+            FlowLayout::for_each_initial_code_scroll_block(&layout, |b, code| {
+                assert_eq!(code.initial_x, 150.0);
+                visited.push(b.block_id.clone());
+            });
+            assert_eq!(visited, expected, "{name}");
+            _kept_layouts.push(layout);
+        }
+    }
+
+    #[test]
+    fn cull_index_ignores_dropped_slot_even_with_same_len_and_unchanged_bounds() {
+        for (case, mutated_idx, new_initial_x, new_inner_height) in [
+            (
+                "same_bounds_code_initial_x_change",
+                90usize,
+                150.0_f32,
+                24.0_f32,
+            ),
+            ("same_outer_bounds_inner_height_compensation", 40, 0.0, 96.0),
+            ("both_code_scroll_and_inner_height", 120, 180.0, 72.0),
+        ] {
+            let base = boxes_layout(&rows(200, 24.0));
+            // Warm CULL_INDEXES via both initial-code-scroll scan and y-range lookup.
+            let mut initial_before = Vec::new();
+            FlowLayout::for_each_initial_code_scroll_block(&base, |b, _| {
+                initial_before.push(b.block_id.clone());
+            });
+            assert!(initial_before.is_empty(), "{case}");
+            assert_eq!(
+                FlowLayout::blocks_intersecting_y(&base, 24.0 * 90.0 + 1.0, 24.0 * 90.0 + 10.0)
+                    .iter()
+                    .map(|b| b.block_id.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["b90"]
+            );
+            drop(base);
+
+            // Allocate a fresh Rc<FlowLayout> of the same length whose first.y, mid.y, and
+            // last.bottom() match the dropped layout, while inner block state changes.
+            let mut next_rows = rows(200, 24.0);
+            next_rows[mutated_idx].1 = new_inner_height;
+            next_rows[mutated_idx + 1].1 = 48.0 - new_inner_height.min(24.0);
+            let mut fresh = boxes_layout(&next_rows);
+            {
+                let inner = Rc::get_mut(&mut fresh).unwrap();
+                if new_initial_x > 0.0 {
+                    Rc::make_mut(&mut inner.blocks[mutated_idx].body).code_scroll =
+                        Some(super::CodeScroll {
+                            area: FlowRect::new(0.0, 0.0, 100.0, 20.0),
+                            max_x: 200.0,
+                            initial_x: new_initial_x,
+                        });
+                }
+            }
+
+            let mut visited = Vec::new();
+            FlowLayout::for_each_initial_code_scroll_block(&fresh, |b, code| {
+                visited.push((b.block_id.clone(), code.initial_x));
+            });
+            let expected_initial = if new_initial_x > 0.0 {
+                vec![(format!("b{mutated_idx}"), new_initial_x)]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(visited, expected_initial, "{case} initial_code_scroll");
+
+            let q_y = next_rows[mutated_idx].0 + new_inner_height - 2.0;
+            let got: Vec<_> = FlowLayout::blocks_intersecting_y(&fresh, q_y, q_y)
+                .iter()
+                .filter(|b| b.rect().bottom() >= q_y && b.y <= q_y)
+                .map(|b| b.block_id.as_str())
+                .collect();
+            assert_eq!(
+                got,
+                linear_intersecting_y(&fresh, q_y, q_y),
+                "{case} y_slice"
+            );
+        }
+    }
+
+    #[test]
+    fn cull_index_evicts_dropped_owner_before_older_live_slots() {
+        for dropped_pos in 0..CULL_INDEX_SLOTS {
+            CULL_INDEXES.with_borrow_mut(|(clock, indexes)| {
+                *clock = 0;
+                indexes.clear();
+            });
+            let mut slots: Vec<Option<Rc<FlowLayout>>> = (0..CULL_INDEX_SLOTS)
+                .map(|i| Some(boxes_layout(&rows(120 + i, 24.0))))
+                .collect();
+            // Warm live slots first, then touch `dropped_pos` last so it is the newest MRU slot.
+            for (i, layout) in slots.iter().enumerate() {
+                if i != dropped_pos {
+                    let _ = FlowLayout::blocks_intersecting_y(layout.as_ref().unwrap(), 0.0, 48.0);
+                }
+            }
+            let _ =
+                FlowLayout::blocks_intersecting_y(slots[dropped_pos].as_ref().unwrap(), 0.0, 48.0);
+
+            // Drop the newest slot (`strong_count() == 0`), then insert a 5th live layout.
+            slots[dropped_pos] = None;
+            let fifth = boxes_layout(&rows(160, 24.0));
+            let _ = FlowLayout::blocks_intersecting_y(&fifth, 0.0, 48.0);
+
+            CULL_INDEXES.with_borrow(|(_, indexes)| {
+                assert_eq!(indexes.len(), CULL_INDEX_SLOTS, "dropped_pos={dropped_pos}");
+                for (i, layout) in slots.iter().enumerate() {
+                    if let Some(live) = layout {
+                        assert!(
+                            indexes.iter().any(|idx| idx.owns(live)),
+                            "dropped_pos={dropped_pos}: older live slot {i} must not be evicted"
+                        );
+                    }
+                }
+                assert!(
+                    indexes.iter().any(|idx| idx.owns(&fifth)),
+                    "dropped_pos={dropped_pos}: fifth live layout must occupy dropped slot"
+                );
+            });
+        }
     }
 }

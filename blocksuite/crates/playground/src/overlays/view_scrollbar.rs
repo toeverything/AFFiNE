@@ -321,13 +321,13 @@ impl PlaygroundView {
                 || self.overlays.linked_doc_title_prompt_painted())
             && let Some(snapshot) = self.snapshot.clone()
         {
-            let empty_layout = crate::block_flow::FlowLayout {
+            let empty_layout = std::rc::Rc::new(crate::block_flow::FlowLayout {
                 blocks: Vec::new(),
                 width: 0.0,
                 height: 0.0,
                 direction: window.layout_direction(),
                 stats: Default::default(),
-            };
+            });
             let scene = self.overlay_scene_with_transform(
                 &snapshot,
                 &empty_layout,
