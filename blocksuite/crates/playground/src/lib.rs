@@ -835,7 +835,7 @@ pub(crate) mod tests {
         platform: Rc<HeadlessPlatform>,
         pub(crate) app: ApplicationHandle,
         pub(crate) window: WindowHandle<PlaygroundView>,
-        headless: HeadlessWindow,
+        pub(crate) headless: HeadlessWindow,
     }
 
     pub(crate) fn open(width: u32, height: u32, options: PlaygroundOptions) -> Session {

@@ -591,7 +591,10 @@ mod tests {
             },
             ..base_insets
         };
-        let host = MobileTestHost::open(None, Some(base_insets.clone()));
+        // Drive real window insets (no shell override) so the embedded editor observes the same
+        // `window.insets()` that native iOS and Android hosts report.
+        let host = MobileTestHost::open(None, None);
+        host.headless.set_insets(base_insets.clone());
         let (sheets, doc_id, second_doc_id) = host.update(|shell, _, cx| {
             let doc_id = shell.state.active_workspace().docs[0].id.clone();
             let second_doc_id = shell.state.active_workspace().docs[1].id.clone();
@@ -877,6 +880,383 @@ mod tests {
             !host
                 .app
                 .update(|cx| sheets.is_open("contrib.dock_capture", cx))
+        );
+    }
+
+    #[test]
+    fn bottom_dock_flex_layout_overlap_ime_tabbar_and_restore() {
+        use blocksuite_playground_doc::schema::{BlockSpec, ParagraphType};
+        use playground::overlays::{ActiveSelection, OverlayEvent};
+
+        let base_insets = WindowInsets {
+            safe_area: Edges {
+                bottom: px(34.0),
+                ..Edges::default()
+            },
+            ..WindowInsets::default()
+        };
+        let ime_insets = WindowInsets {
+            ime: Edges {
+                bottom: px(260.0),
+                ..Edges::default()
+            },
+            ..base_insets
+        };
+        // Drive real window insets (no shell override) so the embedded editor observes the same
+        // `window.insets()` that native iOS and Android hosts report.
+        let host = MobileTestHost::open(None, None);
+        host.headless.set_insets(base_insets.clone());
+        let (sheets, editors, doc_id, doc_scope) = host.update(|shell, _, cx| {
+            let doc_id = shell.state.active_workspace().docs[0].id.clone();
+            let doc_scope = shell.doc_scope(&doc_id);
+            shell
+                .state
+                .open_doc(&doc_id, Origin::Direct(DirectKind::Home));
+            let mut slots = WindowContributions { shell };
+            slots.register_bottom_sheet(ContributedSheet {
+                id: "contrib.dock_layout_passive",
+                title: "Passive Dock",
+                title_in: None,
+                takes_text: false,
+                presentation: ContributedPresentation::BottomDock {
+                    captures_input: false,
+                },
+                visible: None,
+                build: Rc::new(|_, _, cx| {
+                    cx.new(|_| StubOverlayView {
+                        id: "contrib.dock_layout_passive.body",
+                        height: 120.0,
+                    })
+                    .into()
+                }),
+            });
+            slots.register_bottom_sheet(ContributedSheet {
+                id: "contrib.dock_layout_capture",
+                title: "Capture Dock",
+                title_in: None,
+                takes_text: true,
+                presentation: ContributedPresentation::BottomDock {
+                    captures_input: true,
+                },
+                visible: None,
+                build: Rc::new(|_, _, cx| {
+                    cx.new(|_| StubOverlayView {
+                        id: "contrib.dock_layout_capture.body",
+                        height: 140.0,
+                    })
+                    .into()
+                }),
+            });
+            let sheets = slots.sheets();
+            let editors = slots.editors();
+            cx.notify();
+            (sheets, editors, doc_id, doc_scope)
+        });
+        host.pump();
+
+        // Populate enough trailing paragraphs so the final block lies well past one screen.
+        let handle = host
+            .app
+            .update(|cx| editors.for_doc(&doc_scope, cx))
+            .expect("live page editor handle");
+        let note_id = host
+            .app
+            .update(|cx| handle.read_page(cx))
+            .expect("read page")
+            .root
+            .as_ref()
+            .and_then(|root| root.children.first())
+            .map(|note| note.id.clone())
+            .expect("first note");
+        let last_block_id = "dock-layout-tail-27".to_owned();
+        let last_block_text = "Final paragraph near document end for bottom dock layout test";
+        let note_for_edit = note_id.clone();
+        host.app
+            .update(|cx| {
+                handle.edit_page(cx, move |page| {
+                    for idx in 0..28 {
+                        let id = format!("dock-layout-tail-{idx}");
+                        let text = if idx == 27 {
+                            last_block_text.to_owned()
+                        } else {
+                            format!("Filler paragraph {idx} extending document past viewport")
+                        };
+                        page.add_block(
+                            &id,
+                            BlockSpec::Paragraph {
+                                paragraph_type: ParagraphType::Text,
+                                text,
+                            },
+                            Some(&note_for_edit),
+                            None,
+                            100 + idx as u64,
+                        )?;
+                    }
+                    Ok(())
+                })
+            })
+            .expect("append trailing paragraphs");
+        host.pump();
+
+        let select_tail = |host: &MobileTestHost| {
+            let tail_id = last_block_id.clone();
+            let tail_len = last_block_text.encode_utf16().count();
+            host.update(|shell, window, cx| {
+                let editor = shell
+                    .page_editor_entity()
+                    .expect("live page editor")
+                    .clone();
+                editor.update(cx, |pv, cx| {
+                    pv.dispatch_overlay(
+                        OverlayEvent::SetSelection(Some(ActiveSelection {
+                            block_id: tail_id,
+                            start_utf16: 0,
+                            end_utf16: tail_len,
+                        })),
+                        window,
+                        cx,
+                    );
+                });
+                cx.notify();
+            });
+            host.pump();
+        };
+
+        // 1. No dock: record baseline reading-mode page surface geometry (with tabbar + bottom
+        // safe area), then select the end-of-document block to verify baseline selection visibility.
+        let baseline_snap = host.frame_snapshot();
+        assert!(!baseline_snap.elements.contains_key("mobile.sheet.dock"));
+        assert!(baseline_snap.elements.contains_key("mobile.tabbar"));
+        let baseline_surface = baseline_snap.elements["page.editor_surface"].bounds;
+        let baseline_bottom = baseline_surface.y + baseline_surface.height;
+        select_tail(&host);
+        let baseline_sel_snap = host.frame_snapshot();
+        assert!(baseline_sel_snap.elements.contains_key("page.selection"));
+
+        // 2a. Non-capturing BottomDock open: page surface sits strictly above the dock (0pt overlap),
+        // end-of-document block & selection stay unoccluded, and page above remains scrollable.
+        assert!(
+            host.app
+                .update(|cx| sheets.open_bottom_sheet("contrib.dock_layout_passive", cx))
+        );
+        host.pump();
+        select_tail(&host);
+        let passive_snap = host.frame_snapshot();
+        let passive_dock = passive_snap.elements["mobile.sheet.dock"].bounds;
+        let passive_surface = passive_snap.elements["page.editor_surface"].bounds;
+        let passive_surface_bottom = passive_surface.y + passive_surface.height;
+        assert!(
+            passive_surface_bottom <= passive_dock.y + 0.5,
+            "page surface bottom ({passive_surface_bottom}) must not overlap bottom dock top ({})",
+            passive_dock.y
+        );
+        assert!(
+            passive_surface.height < baseline_surface.height - 50.0,
+            "page surface height ({}) should shrink below baseline ({}) while dock is open",
+            passive_surface.height,
+            baseline_surface.height
+        );
+
+        let selection_bounds = passive_snap.elements["page.selection"].bounds;
+        assert!(
+            selection_bounds.y + selection_bounds.height <= passive_dock.y + 0.5,
+            "end-of-doc selection bottom ({}) must not overlap bottom dock top ({})",
+            selection_bounds.y + selection_bounds.height,
+            passive_dock.y
+        );
+        let tail_key = format!("page.block.{last_block_id}");
+        let tail_bounds = passive_snap.elements[&tail_key].bounds;
+        assert!(
+            tail_bounds.y + tail_bounds.height <= passive_dock.y + 0.5,
+            "end-of-doc block bottom ({}) must not overlap bottom dock top ({})",
+            tail_bounds.y + tail_bounds.height,
+            passive_dock.y
+        );
+
+        let scroll_before = host.update(|shell, _, cx| {
+            shell
+                .page_editor_entity()
+                .expect("live page editor")
+                .read(cx)
+                .scroll_offset()
+        });
+        assert!(
+            scroll_before > 100.0,
+            "expected editor scrolled near document end, got {scroll_before}"
+        );
+        host.headless
+            .dispatch_input(ui::PlatformInput::Scroll(ui::ScrollEvent {
+                position: ui::point(
+                    px(passive_surface.x + passive_surface.width * 0.5),
+                    px(passive_surface.y + passive_surface.height * 0.5),
+                ),
+                delta: ui::ScrollDelta::Pixels(ui::point(px(0.0), px(120.0))),
+                ..ui::ScrollEvent::default()
+            }));
+        host.pump();
+        let scroll_after = host.update(|shell, _, cx| {
+            shell
+                .page_editor_entity()
+                .expect("live page editor")
+                .read(cx)
+                .scroll_offset()
+        });
+        assert!(
+            scroll_after < scroll_before,
+            "page above non-capturing bottom dock must remain scrollable ({scroll_before} -> {scroll_after})"
+        );
+
+        // 2b. Capturing BottomDock open (with and without IME): page stays above dock, dock lifts
+        // cleanly above IME, and the editor does not subtract IME height a second time.
+        assert!(
+            host.app
+                .update(|cx| sheets.open_bottom_sheet("contrib.dock_layout_capture", cx))
+        );
+        host.pump();
+        let capture_snap = host.frame_snapshot();
+        let capture_dock = capture_snap.elements["mobile.sheet.dock"].bounds;
+        let capture_surface = capture_snap.elements["page.editor_surface"].bounds;
+        assert!(
+            capture_surface.y + capture_surface.height <= capture_dock.y + 0.5,
+            "page surface bottom ({}) must not overlap capturing dock top ({})",
+            capture_surface.y + capture_surface.height,
+            capture_dock.y
+        );
+
+        host.headless.set_insets(ime_insets.clone());
+        host.update(|_, _, cx| cx.notify());
+        host.pump();
+        select_tail(&host);
+        let ime_dock_snap = host.frame_snapshot();
+        let ime_dock = ime_dock_snap.elements["mobile.sheet.dock"].bounds;
+        let ime_surface = ime_dock_snap.elements["page.editor_surface"].bounds;
+        assert!(
+            ime_dock.y + ime_dock.height <= 844.0 - 260.0 + 0.5,
+            "capturing dock bottom ({}) must clear IME inset (584.0)",
+            ime_dock.y + ime_dock.height
+        );
+        assert!(
+            ime_surface.y + ime_surface.height <= ime_dock.y + 0.5,
+            "page surface bottom ({}) must not overlap IME-lifted dock top ({})",
+            ime_surface.y + ime_surface.height,
+            ime_dock.y
+        );
+        // With real window insets (ime.bottom = 260, safe_area.bottom = 34), the embedded canvas
+        // sits strictly above the dock + IME, so effective overlap is 0 and the end-of-doc
+        // selection stays just above the dock instead of being pushed up by another 260 pt.
+        let ime_selection = ime_dock_snap.elements["page.selection"].bounds;
+        assert!(
+            ime_selection.y + ime_selection.height <= ime_dock.y + 0.5,
+            "IME-lifted dock must not overlap selection ({} vs {})",
+            ime_selection.y + ime_selection.height,
+            ime_dock.y
+        );
+        assert!(
+            ime_dock.y - (ime_selection.y + ime_selection.height) < 120.0,
+            "editor must not subtract window IME inset twice (selection bottom {} vs dock top {})",
+            ime_selection.y + ime_selection.height,
+            ime_dock.y
+        );
+
+        host.headless.set_insets(base_insets.clone());
+        host.update(|_, _, cx| cx.notify());
+        host.pump();
+
+        // 2c. During close animation on Page route, tabbar stays hidden in both UI and a11y until
+        // the dock finishes closing so it never jumps between body and dock mid-flight.
+        assert!(host.app.update(|cx| sheets.close_bottom_sheet(cx)));
+        host.platform
+            .advance_clock(std::time::Duration::from_millis(40));
+        host.pump();
+        let mid_close_snap = host.frame_snapshot();
+        assert!(mid_close_snap.elements.contains_key("mobile.sheet.dock"));
+        assert!(
+            !mid_close_snap.elements.contains_key("mobile.tabbar"),
+            "tabbar must stay hidden during Page BottomDock close animation"
+        );
+        let mid_close_a11y = host.update(|shell, _, _| shell.published_a11y_tree().clone());
+        assert!(
+            !mid_close_a11y.nodes.contains_key("app.nav.tabbar"),
+            "a11y tree must not publish tabbar during Page BottomDock close animation"
+        );
+
+        // 3. Dock closed: page surface height and bottom edge restore to baseline.
+        host.platform
+            .advance_clock(std::time::Duration::from_millis(600));
+        host.pump();
+        let restored_snap = host.frame_snapshot();
+        assert!(!restored_snap.elements.contains_key("mobile.sheet.dock"));
+        let restored_surface = restored_snap.elements["page.editor_surface"].bounds;
+        let restored_bottom = restored_surface.y + restored_surface.height;
+        assert!(
+            (restored_surface.height - baseline_surface.height).abs() <= 0.5,
+            "restored page surface height ({}) must match baseline ({})",
+            restored_surface.height,
+            baseline_surface.height
+        );
+        assert!(
+            (restored_bottom - baseline_bottom).abs() <= 0.5,
+            "restored page surface bottom ({restored_bottom}) must match baseline ({baseline_bottom})"
+        );
+
+        // 4. Non-Page route with non-capturing BottomDock: dock sits above tabbar, never below.
+        host.update(|shell, _, cx| {
+            let now = shell.clock_ms(cx);
+            MobileBackCoordinator::handle_back(&mut shell.state, now);
+            cx.notify();
+        });
+        host.pump();
+        assert!(
+            host.app
+                .update(|cx| sheets.open_bottom_sheet("contrib.dock_layout_passive", cx))
+        );
+        host.pump();
+        let home_dock_snap = host.frame_snapshot();
+        let home_dock = home_dock_snap.elements["mobile.sheet.dock"].bounds;
+        let home_tabbar = home_dock_snap.elements["mobile.tabbar"].bounds;
+        assert!(
+            home_dock.y + home_dock.height <= home_tabbar.y + 0.5,
+            "on non-Page routes BottomDock bottom ({}) must sit above tabbar top ({})",
+            home_dock.y + home_dock.height,
+            home_tabbar.y
+        );
+        assert!(host.app.update(|cx| sheets.close_bottom_sheet(cx)));
+        host.pump();
+
+        // 5. Regression guard: with dock closed, root preserves `avoid_ime: true` so both Search
+        // (`mobile.search.results`) and Edgeless (`edgeless.viewport`) shrink above the keyboard.
+        host.headless.set_insets(ime_insets);
+        host.update(|shell, _, cx| {
+            shell.state.open_home_search();
+            cx.notify();
+        });
+        host.pump();
+        let search_ime_snap = host.frame_snapshot();
+        assert!(!search_ime_snap.elements.contains_key("mobile.sheet.dock"));
+        let search_results = search_ime_snap.elements["mobile.search.results"].bounds;
+        assert!(
+            search_results.y + search_results.height <= 844.0 - 260.0 + 0.5,
+            "Search results bottom ({}) must clear IME (584.0) when dock is closed",
+            search_results.y + search_results.height
+        );
+        // Also verify Edgeless route keeps root IME avoidance when dock is closed.
+        host.update(|shell, _, cx| {
+            let now = shell.clock_ms(cx);
+            shell
+                .state
+                .open_doc(&doc_id, Origin::Direct(DirectKind::Home));
+            shell
+                .state
+                .set_page_view_mode(&doc_id, crate::state::DocMode::Edgeless, now);
+            cx.notify();
+        });
+        host.pump();
+        let edgeless_ime_snap = host.frame_snapshot();
+        let edgeless_vp = edgeless_ime_snap.elements["edgeless.viewport"].bounds;
+        assert!(
+            edgeless_vp.y + edgeless_vp.height <= 844.0 - 260.0 + 0.5,
+            "Edgeless viewport bottom ({}) must clear IME (584.0) when dock is closed",
+            edgeless_vp.y + edgeless_vp.height
         );
     }
 }

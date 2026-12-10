@@ -58,11 +58,9 @@ pub(super) fn render_active_sheet(
             ContributedPresentation::BottomDock { captures_input } => {
                 return super::sheet_motion::render_bottom_dock(
                     contributed_view,
-                    overlay_safe,
                     progress,
                     accepts_input,
                     captures_input,
-                    dir,
                     a11y_bounds,
                     cx,
                 );

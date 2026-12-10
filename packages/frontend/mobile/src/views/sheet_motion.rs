@@ -62,14 +62,11 @@ pub(super) fn render_fullscreen_overlay(
     container.into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_bottom_dock(
     view: Option<ui::AnyView>,
-    safe: ui_kit::LogicalEdges<ui::Pixels>,
     progress: f32,
     accepts_input: bool,
     captures_input: bool,
-    dir: Direction,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::AnyElement {
@@ -79,9 +76,6 @@ pub(super) fn render_bottom_dock(
         .snapshot("mobile.sheet.dock_panel", Some("mobile.sheet.dock"))
         .relative()
         .w_full()
-        .pb(safe.bottom)
-        .ps(safe.inline_start, dir)
-        .pe(safe.inline_end, dir)
         .flex()
         .flex_col()
         .child(a11y_bounds_probe("app.sheet.dialog", a11y_bounds.clone()));
@@ -105,10 +99,9 @@ pub(super) fn render_bottom_dock(
     div()
         .id("mobile.sheet.dock")
         .snapshot("mobile.sheet.dock", Some("mobile.shell.root"))
-        .absolute()
-        .bottom(px(0.0))
-        .inset_s(px(0.0), dir)
-        .inset_e(px(0.0), dir)
+        .relative()
+        .w_full()
+        .flex_shrink(0.0)
         .flex()
         .flex_col()
         .child(body)

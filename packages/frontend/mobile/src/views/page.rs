@@ -569,15 +569,23 @@ pub(super) fn render_page(
         editor_host = editor_host
             .child(
                 canvas(
-                    move |bounds, _, cx| {
-                        editor_probe.update(cx, |view, _| {
+                    move |bounds, window, cx| {
+                        let redraw = editor_probe.update(cx, |view, cx| {
                             view.set_embedded_rect(
                                 bounds.origin.x.into(),
                                 bounds.origin.y.into(),
                                 bounds.size.width.into(),
                                 bounds.size.height.into(),
                             );
+                            let changed = view.refresh_embedded_ime_overlap(window);
+                            if changed {
+                                cx.notify();
+                            }
+                            changed
                         });
+                        if redraw {
+                            window.request_animation_frame();
+                        }
                     },
                     |_, (), _, _| {},
                 )

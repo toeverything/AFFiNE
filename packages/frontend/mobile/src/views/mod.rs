@@ -418,10 +418,10 @@ impl Render for MobileShellView {
         {
             window.focus(&self.search_focus, cx);
         }
-        // The editor always receives the real keyboard height so it never loses IME avoidance.
-        // A non-capturing bottom dock yields immediately when the keyboard rises or the user
-        // begins editing; while it remains open with the keyboard down, suppress the keyboard
-        // toolbar so both never compete for the bottom edge.
+        // The editor always receives the real keyboard height and clips bottom occlusion to the
+        // portion that actually overlaps its embedded canvas. A non-capturing bottom dock yields
+        // immediately when the keyboard rises or the user begins editing; while a bottom dock
+        // remains open, suppress the keyboard toolbar so both never compete for the bottom edge.
         let editor_toolbar_visible = editor_entity.as_ref().is_some_and(|editor| {
             editor.update(cx, |pv, cx| {
                 pv.sync_host_keyboard(keyboard, content_w, window, cx)
@@ -440,7 +440,22 @@ impl Render for MobileShellView {
             self.state.close_contributed_sheet(false, now_ms);
             self.sync_contributed_sheet(cx);
         }
-        let suppress_keyboard_toolbar = passive_dock_active && !passive_dock_yielded;
+        let sheet_snap = self.state.sheet_motion.snapshot_at(now_ms);
+        let sheet_kind = if self.state.active_sheet != MobileSheet::None {
+            self.state.active_sheet
+        } else {
+            self.state.closing_sheet.unwrap_or(MobileSheet::None)
+        };
+        let show_sheet = sheet_kind != MobileSheet::None
+            && (self.state.active_sheet != MobileSheet::None || sheet_snap.is_open);
+        let bottom_dock_open = show_sheet
+            && sheet_kind == MobileSheet::Contributed
+            && matches!(
+                self.state.contrib_sheet_presentation,
+                crate::contributions::ContributedPresentation::BottomDock { .. }
+            );
+        let suppress_keyboard_toolbar =
+            bottom_dock_open || (passive_dock_active && !passive_dock_yielded);
         self.state.page_session.keyboard_toolbar_visible =
             !suppress_keyboard_toolbar && editor_toolbar_visible;
         let show_tabbar = self
@@ -547,13 +562,14 @@ impl Render for MobileShellView {
 
         // A Page editor keeps its keyboard toolbar and its last lines above the bottom safe area
         // and the keyboard itself, so the shell leaves that edge to it. Padding it here as well
-        // would lift the toolbar by the keyboard height a second time. The Edgeless canvas
-        // places its controls inside the bounds it gets, so the shell keeps padding for it.
+        // would lift the toolbar by the keyboard height a second time. When the tab bar or a
+        // bottom dock occupies the bottom edge (or in Edgeless mode where the canvas places its
+        // controls inside the bounds it gets), the shell keeps the bottom safe area padding.
         let safe = SafeArea::resolve_logical(
             &raw_insets,
             dir,
             SafeAreaEdges {
-                bottom: show_tabbar || !editor_owns_bottom,
+                bottom: show_tabbar || bottom_dock_open || !editor_owns_bottom,
                 ..SafeAreaEdges::all()
             },
         );
@@ -603,25 +619,7 @@ impl Render for MobileShellView {
                 .child(body),
         );
 
-        if show_tabbar {
-            root = root.child(app_tabs::render_bottom_tabbar(
-                &self.state,
-                palette,
-                dir,
-                &a11y_bounds,
-                cx,
-            ));
-        }
-
-        let sheet_snap = self.state.sheet_motion.snapshot_at(now_ms);
-        let sheet_kind = if self.state.active_sheet != MobileSheet::None {
-            self.state.active_sheet
-        } else {
-            self.state.closing_sheet.unwrap_or(MobileSheet::None)
-        };
-        if sheet_kind != MobileSheet::None
-            && (self.state.active_sheet != MobileSheet::None || sheet_snap.is_open)
-        {
+        let active_sheet_el = show_sheet.then(|| {
             let contributed_title =
                 (sheet_kind == MobileSheet::Contributed).then(|| self.contributed_sheet_title());
             let contributed_view = (sheet_kind == MobileSheet::Contributed)
@@ -629,7 +627,7 @@ impl Render for MobileShellView {
                 .flatten();
             let contributed_presentation = self.state.contrib_sheet_presentation;
             let overlay_safe = SafeArea::resolve_logical(&raw_insets, dir, SafeAreaEdges::all());
-            root = root.child(sheet::render_active_sheet(
+            sheet::render_active_sheet(
                 &mut self.state,
                 sheet_kind,
                 contributed_title,
@@ -648,7 +646,33 @@ impl Render for MobileShellView {
                 &a11y_bounds,
                 window,
                 cx,
-            ));
+            )
+        });
+
+        if bottom_dock_open && let Some(dock) = active_sheet_el {
+            root = root.child(dock);
+            if show_tabbar {
+                root = root.child(app_tabs::render_bottom_tabbar(
+                    &self.state,
+                    palette,
+                    dir,
+                    &a11y_bounds,
+                    cx,
+                ));
+            }
+        } else {
+            if show_tabbar {
+                root = root.child(app_tabs::render_bottom_tabbar(
+                    &self.state,
+                    palette,
+                    dir,
+                    &a11y_bounds,
+                    cx,
+                ));
+            }
+            if let Some(overlay) = active_sheet_el {
+                root = root.child(overlay);
+            }
         }
 
         root.child(self.a11y_publish_canvas(a11y_bounds, cx))

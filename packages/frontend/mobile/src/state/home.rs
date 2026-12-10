@@ -47,7 +47,9 @@ impl MobileAppState {
     /// toolbar of the page editor are down, no contributed overlay hides it, and the immersive
     /// chrome is not hidden.
     pub(crate) fn shows_tabbar(&self, width: f32, height: f32, keyboard: bool) -> bool {
-        if self.active_sheet == super::MobileSheet::Contributed {
+        let contrib_sheet_visible = self.active_sheet == super::MobileSheet::Contributed
+            || self.closing_sheet == Some(super::MobileSheet::Contributed);
+        if contrib_sheet_visible {
             if self.contrib_sheet_presentation.hides_tabbar() {
                 return false;
             }

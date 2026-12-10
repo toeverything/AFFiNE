@@ -12,8 +12,8 @@ use crate::{
     PlatformInput, PlatformInputHandler, PlatformKeyboardLayout, PlatformKeyboardMapper,
     PlatformTarget, PlatformTextSystem, PlatformWindow, Point, Priority, PromptButton, PromptLevel,
     RequestFrameOptions, RunnableVariant, Scene, Size, Task, ThermalState, WindowAppearance,
-    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowParams, WindowVisibility,
-    point, px, size,
+    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowInsets, WindowParams,
+    WindowVisibility, point, px, size,
 };
 use anyhow::{Context as _, Result};
 use futures::channel::oneshot;
@@ -145,6 +145,7 @@ struct HeadlessWindowState {
     active_status_change_callback: Option<Box<dyn FnMut(bool)>>,
     mouse_position: Point<Pixels>,
     title: Option<String>,
+    insets: WindowInsets,
 }
 
 /// Offscreen `PlatformWindow` backed by a real GPU headless renderer (`MetalHeadlessRenderer`
@@ -197,7 +198,13 @@ impl HeadlessWindow {
             active_status_change_callback: None,
             mouse_position: Point::default(),
             title: None,
+            insets: WindowInsets::default(),
         })))
+    }
+
+    /// Sets the logical safe-area and IME insets reported by `PlatformWindow::insets`.
+    pub fn set_insets(&self, insets: WindowInsets) {
+        self.0.lock().insets = insets;
     }
 
     /// Triggers a full GPUI frame request (`Window::draw` + `Window::present`).
@@ -362,6 +369,10 @@ impl PlatformWindow for HeadlessWindow {
 
     fn set_title(&mut self, title: &str) {
         self.0.lock().title = Some(title.to_owned());
+    }
+
+    fn insets(&self) -> WindowInsets {
+        self.0.lock().insets.clone()
     }
 
     fn set_background_appearance(&self, _background_appearance: WindowBackgroundAppearance) {}

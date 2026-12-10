@@ -27,8 +27,8 @@ use crate::{
 
 pub(super) struct MobileTestHost {
     pub(super) app: ui::ApplicationHandle,
-    platform: Rc<HeadlessPlatform>,
-    headless: HeadlessWindow,
+    pub(super) platform: Rc<HeadlessPlatform>,
+    pub(super) headless: HeadlessWindow,
     window: WindowHandle<MobileShellView>,
 }
 

@@ -137,6 +137,37 @@ impl PlaygroundView {
         self.overlays.set_keyboard_toolbar_visible(visible);
     }
 
+    /// Recomputes bottom safe-area/IME overlap after `set_embedded_rect` updates the canvas
+    /// bounds in window space, returning `true` when the editor needs another frame to apply
+    /// the updated inset.
+    pub fn refresh_embedded_ime_overlap(&mut self, window: &Window) -> bool {
+        let before = self.ime_notify_snapshot();
+        self.sync_ime_insets(window);
+        self.ime_notify_snapshot() != before
+    }
+
+    /// Bottom inset (logical px) that actually overlaps this view's canvas in window space.
+    ///
+    /// When a host places this view above a tab bar, bottom dock, or safe-area/IME padding,
+    /// `embedded_probe` records the canvas's window-space bottom (`oy + h`), so any portion of
+    /// `window_bottom_inset` already cleared below the canvas is not subtracted a second time.
+    pub(crate) fn canvas_bottom_overlap(&self, window_bottom_inset: f32, window: &Window) -> f32 {
+        let inset = window_bottom_inset.max(0.0);
+        if inset <= 0.0 {
+            return 0.0;
+        }
+        let Some((_, oy, _, h)) = self
+            .embedded_probe
+            .get()
+            .filter(|(_, _, w, h)| *w > 0.0 && *h > 0.0)
+        else {
+            return inset;
+        };
+        let window_h = f32::from(window.viewport_size().height).max(0.0);
+        let canvas_bottom = (oy + h).clamp(0.0, window_h);
+        (canvas_bottom - (window_h - inset)).max(0.0)
+    }
+
     pub(crate) fn effective_ime_bottom(&self, window: &Window) -> f32 {
         f32::from(window.insets().ime.bottom)
             .max(self.ime_insets.host_override)
@@ -145,9 +176,10 @@ impl PlaygroundView {
 
     pub(super) fn sync_ime_insets(&mut self, window: &Window) {
         let kb_inset = self.effective_ime_bottom(window);
-        let eff_bottom = f32::from(window.insets().effective().bottom)
+        let raw_eff_bottom = f32::from(window.insets().effective().bottom)
             .max(kb_inset)
             .max(0.0);
+        let eff_bottom = self.canvas_bottom_overlap(raw_eff_bottom, window);
         if self.ime_insets.last_keyboard > 0.0 && kb_inset == 0.0 {
             if !self.ime_insets.keyboard_hidden_by_toolbar
                 && self.overlays.keyboard_toolbar_active_panel().is_none()
@@ -176,7 +208,7 @@ impl PlaygroundView {
         self.ime_insets.last_bottom = eff_bottom;
         let safe_bottom = f32::from(window.insets().safe_area.bottom);
         let clamped_safe_bottom = if safe_bottom.is_finite() {
-            safe_bottom.max(0.0)
+            self.canvas_bottom_overlap(safe_bottom.max(0.0), window)
         } else {
             0.0
         };
@@ -386,6 +418,57 @@ mod tests {
                 v.sync_host_keyboard(height, 390.0, w, cx);
             });
             assert_eq!(notifies.get() > 0, expect_notify, "{label}");
+        }
+    }
+
+    #[test]
+    fn embedded_canvas_clips_window_bottom_insets_to_actual_overlap() {
+        let portrait = phone(390, 844);
+        let insets = ui::WindowInsets {
+            safe_area: ui::Edges {
+                bottom: ui::px(34.0),
+                ..ui::Edges::default()
+            },
+            ime: ui::Edges {
+                bottom: ui::px(260.0),
+                ..ui::Edges::default()
+            },
+            ..ui::WindowInsets::default()
+        };
+        portrait.headless.set_insets(insets);
+
+        // Window height is 844: IME covers [584, 844] and safe_area covers [810, 844].
+        for (oy, h, expect_bottom, expect_safe, label) in [
+            (52.0, 792.0, 260.0, 34.0, "canvas reaches window bottom"),
+            (
+                52.0,
+                592.0,
+                60.0,
+                0.0,
+                "canvas partially overlaps IME only (bottom 644)",
+            ),
+            (
+                52.0,
+                392.0,
+                0.0,
+                0.0,
+                "canvas sits completely above dock + IME (bottom 444)",
+            ),
+        ] {
+            update(&portrait, |v, w, cx| {
+                v.set_embedded_rect(0.0, oy, 390.0, h);
+                v.sync_host_keyboard(260.0, 390.0, w, cx);
+                assert!(
+                    (v.ime_insets.last_bottom - expect_bottom).abs() <= 0.5,
+                    "{label}: expected last_bottom={expect_bottom}, got {}",
+                    v.ime_insets.last_bottom
+                );
+                assert!(
+                    (v.ime_insets.last_safe_bottom - expect_safe).abs() <= 0.5,
+                    "{label}: expected last_safe_bottom={expect_safe}, got {}",
+                    v.ime_insets.last_safe_bottom
+                );
+            });
         }
     }
 }
