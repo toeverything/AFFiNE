@@ -21,8 +21,10 @@ mod doc_panel;
 pub mod edgeless;
 pub use edgeless::EdgelessDefaults;
 mod edgeless_find;
+#[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
 mod full_doc_capture;
 mod host_actions;
+#[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
 pub use full_doc_capture::{CaptureError, DocumentCapture, PaperSize};
 pub use host_actions::{
     EditorSelection, HostAction, HostActionEvent, HostActionHandler, HostActionSurface, HostActions,
@@ -44,6 +46,7 @@ mod page_slots;
 pub use page_slots::PageSlot;
 pub mod room_client;
 
+#[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
 mod showcase;
 mod touch_interaction;
 mod touch_selection;
@@ -62,6 +65,7 @@ pub use doc_panel::{DocPanelTab, DocStats, TocHeading, compute_doc_stats, extrac
 pub use editor_session::{EditRejected, PageEdit};
 pub use image_cache::{BlobDownloadFn, DownloadedBlob};
 pub use options::{PlaygroundMode, PlaygroundOptions};
+#[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
 pub use showcase::seed_showcase_doc;
 pub use touch_selection::{
     DocumentSelectionGeometry, SELECTION_ACTION_COPY, SELECTION_ACTION_CUT, SELECTION_ACTION_PASTE,
@@ -76,7 +80,7 @@ use blocksuite_playground_doc::{
     read::{BlockContent, PageSnapshot},
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::{rc::Rc, time::Duration};
+use std::rc::Rc;
 use ui::{Motion, Task, Window, point, prelude::*, px};
 use view_room::{BlobFetchState, RoomRuntime};
 
@@ -85,7 +89,7 @@ pub(crate) use crate::block_flow::page_geometry;
 use crate::{
     block_flow::{BlockFlow, FlowLayout},
     overlays::Overlays,
-    room_client::{DocState, RoomConfig, RoomProtocol},
+    room_client::{DocState, RoomConfig},
 };
 
 pub use crate::theme::PlaygroundTheme;
@@ -122,11 +126,14 @@ pub const SHOWCASE_PEER_NAME: &str = "Ada";
 /// `sourceId` of the showcase image blob.
 pub const SHOWCASE_IMAGE_ID: &str = "showcase-gradient";
 
+#[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
 pub(crate) const PILL_WIDTH: f32 = 186.0;
 pub(crate) const PILL_PAGE_X: f64 = 4.0;
 pub(crate) const PILL_EDGELESS_X: f64 = 94.0;
 pub(crate) const PILL_TRANSITION_MS: f64 = 200.0;
+#[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
 pub(crate) const THEME_TOGGLE_SIZE: f32 = 32.0;
+#[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
 pub(crate) const TOPBAR_EDGE: f32 = 12.0;
 pub(crate) const SCROLL_LINE: f32 = blocksuite_editor::scroll::SCROLL_LINE_PX;
 
@@ -327,49 +334,23 @@ pub struct PlaygroundView {
 }
 
 impl PlaygroundView {
-    /// Open the built-in showcase document in the light theme.
+    /// Open the default document in the light theme.
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self::with_options(PlaygroundOptions::default(), cx)
     }
 
-    /// Open the view with an explicit theme and mode, joining `options.room` when given.
+    /// Open the view with an explicit theme and mode. Standalone views can join `options.room`.
     pub fn with_options(options: PlaygroundOptions, cx: &mut Context<Self>) -> Self {
         let mut tasks = Vec::new();
-        let (state, room) = match options.room {
-            Some(config) => {
-                let state = DocState::new(&config.room, view_room::fresh_client_id())
-                    .expect("generated client ids are always in the 53-bit range");
-                let link = room_client::connect(config.clone());
-                let events = link.events().clone();
-                tasks.push(cx.spawn(async move |this, cx| {
-                    while let Ok(event) = events.recv().await {
-                        let handled = this.update(cx, |this, cx| this.handle_room_event(event, cx));
-                        if handled.is_err() {
-                            break;
-                        }
-                    }
-                }));
-                tasks.push(cx.spawn(async move |this, cx| {
-                    loop {
-                        cx.background_executor().timer(Duration::from_secs(1)).await;
-                        if this.update(cx, |this, cx| this.tick_room(cx)).is_err() {
-                            break;
-                        }
-                    }
-                }));
-                let runtime = RoomRuntime {
-                    protocol: RoomProtocol::new(config.room.clone()),
-                    config,
-                    link,
-                    error: None,
-                };
-                (state, Some(runtime))
-            }
-            None => (
-                seed_showcase_doc().expect("the showcase document seeds deterministically"),
-                None,
-            ),
+        #[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
+        let initial = match options.room {
+            Some(config) => RoomRuntime::start(config, &mut tasks, cx)
+                .map(|(state, runtime)| (state, Some(runtime))),
+            None => seed_showcase_doc().map(|state| (state, None)),
         };
+        #[cfg(all(target_arch = "wasm32", not(feature = "standalone-web")))]
+        let initial = DocState::new(HOME_PAGE_ID, 1).map(|state| (state, None));
+        let (state, room) = initial.expect("valid initial document state");
 
         doc_panel::install_preview_wakeup(&mut tasks, cx);
 
@@ -810,7 +791,7 @@ pub(crate) mod tests {
         theme::{TYPOGRAPHY, tokens},
     };
     use crate::{
-        room_client::RoomStatus,
+        room_client::{RoomProtocol, RoomStatus},
         showcase::{ShowcaseSeed, showcase_gradient_png},
         theme::FONT_SANS,
         view_room::blob_retry_backoff_ms,
@@ -824,7 +805,7 @@ pub(crate) mod tests {
         },
     };
     use futures_util::{SinkExt, StreamExt};
-    use std::cell::RefCell;
+    use std::{cell::RefCell, time::Duration};
     use tokio_tungstenite::{connect_async, tungstenite::Message as WsMessage};
     use ui::{
         Application, ApplicationHandle, FrameSnapshot, HeadlessPlatform, HeadlessWindow,

@@ -252,6 +252,7 @@ impl PlaygroundView {
         true
     }
 
+    #[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
     pub(crate) fn render_doc_panel_toggle(
         &self,
         palette: &Palette,

@@ -670,19 +670,6 @@ impl PlaygroundView {
         self.focus_first_text_block(window, cx);
     }
 
-    /// Reload the built-in showcase document (focusing the first text block on desktop only;
-    /// touch form factors leave body selection empty until an explicit editing tap).
-    pub fn load_showcase_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Ok(state) = crate::seed_showcase_doc() {
-            self.set_document(state, cx);
-            if self.form_factor.is_touch_form_factor() {
-                self.editor_focus.focus(window, cx);
-            } else {
-                self.focus_first_text_block(window, cx);
-            }
-        }
-    }
-
     /// Handle a platform Back button / predictive-back commit by closing the topmost
     /// sheet, modal, or transient overlay first. Returns `true` when consumed.
     pub fn handle_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {

@@ -8,8 +8,12 @@ use std::{
     },
 };
 
-use blocksuite_editor::i18n::Key;
-use ui::{AnyElement, FontWeight, div, prelude::*, px};
+#[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
+use {
+    crate::theme::Palette,
+    blocksuite_editor::i18n::Key,
+    ui::{AnyElement, FontWeight, div, prelude::*, px},
+};
 
 use crate::{
     PlaygroundView,
@@ -18,7 +22,6 @@ use crate::{
         page_geometry_with_full_width, subscribe_preview_wakeup,
     },
     overlays::InlineTargetEnd,
-    theme::Palette,
 };
 
 impl PlaygroundView {
@@ -73,6 +76,7 @@ impl PlaygroundView {
         cx.notify();
     }
 
+    #[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
     pub(crate) fn render_nav_back(
         &self,
         palette: &Palette,
@@ -197,6 +201,7 @@ pub(crate) fn install_preview_wakeup(
     }));
 }
 
+#[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
 impl crate::PlaygroundOptions {
     /// Parse command-line flags: `--theme light|dark`, `--mode page|edgeless`,
     /// `--edgeless-readonly`, `--room <room>` and `--relay <ws_url>` (a relay without a room is an error).

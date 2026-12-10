@@ -1,11 +1,11 @@
 //! Live room sync for the playground view.
 //!
-//! [`RoomProtocol`] is the sans-I/O client side of the relay's binary room protocol
+//! `RoomProtocol` is the sans-I/O client side of the relay's binary room protocol
 //! (`SyncStep1` / `SyncStep2` / `Update` document frames and awareness frames from
 //! `blocksuite_playground_doc::wire`): it turns incoming frames into document and
 //! awareness changes on a [`DocState`] and says which frames to send back.
 //!
-//! [`connect`] opens the transport that carries those frames: a `tokio-tungstenite`
+//! `connect` opens the transport that carries those frames: a `tokio-tungstenite`
 //! socket on a background thread on native targets, a browser `WebSocket` on the Web.
 //! Both deliver [`RoomEvent`]s through a channel read on the UI thread and fetch image
 //! blobs over HTTP from the relay's blob endpoint (a bare HTTP/1.1 `GET` natively, `fetch`
@@ -14,25 +14,33 @@
 mod blob_map;
 #[cfg(not(target_family = "wasm"))]
 mod native;
-#[cfg(target_family = "wasm")]
+#[cfg(all(target_family = "wasm", feature = "standalone-web"))]
 mod web;
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 use blocksuite_playground_doc::{
     DocResult,
-    awareness::{AwarenessPayload, RoomAwareness},
+    awareness::RoomAwareness,
     session::WorkspaceSession,
-    wire::{
-        DocMessage, DocSyncPhase, DocSyncState, RoomBinaryFrame, RoomControlFrame,
-        decode_binary_frame, decode_control_frame, encode_binary_frame,
+    wire::{RoomBinaryFrame, encode_binary_frame},
+};
+#[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
+use {
+    blocksuite_playground_doc::{
+        awareness::AwarenessPayload,
+        wire::{
+            DocMessage, DocSyncPhase, DocSyncState, RoomControlFrame, decode_binary_frame,
+            decode_control_frame,
+        },
     },
+    std::collections::BTreeMap,
 };
 
 pub use blob_map::BlobMap;
 #[cfg(not(target_family = "wasm"))]
 pub use native::connect;
-#[cfg(target_family = "wasm")]
+#[cfg(all(target_family = "wasm", feature = "standalone-web"))]
 pub use web::connect;
 
 /// Relay address used when a room is requested without one.
@@ -196,6 +204,7 @@ pub enum RoomStatus {
 
 /// What handling an event changed and which frames must be sent in response.
 #[derive(Debug, Default)]
+#[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
 pub struct RoomEffects {
     pub outbound: Vec<RoomFrame>,
     pub doc_changed: bool,
@@ -203,6 +212,7 @@ pub struct RoomEffects {
 }
 
 /// Sans-I/O client of the relay's room protocol for one room.
+#[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
 pub struct RoomProtocol {
     room: String,
     sync: BTreeMap<String, DocSyncState>,
@@ -212,6 +222,7 @@ pub struct RoomProtocol {
     has_opened: bool,
 }
 
+#[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
 impl RoomProtocol {
     pub fn new(room: impl Into<String>) -> Self {
         Self {

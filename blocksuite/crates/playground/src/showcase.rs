@@ -7,10 +7,12 @@ use blocksuite_playground_doc::{
     schema::{BlockSpec, ListType, ParagraphType},
     session::PageDocSession,
 };
+use ui::{Context, Window};
 use y_octo::{AHashMap, Any, SessionValue, TextAttributes};
 
 use crate::{
-    HOME_PAGE_ID, SHOWCASE_IMAGE_ID, SHOWCASE_PEER_NAME, SHOWCASE_ROOM, room_client::DocState,
+    HOME_PAGE_ID, PlaygroundView, SHOWCASE_IMAGE_ID, SHOWCASE_PEER_NAME, SHOWCASE_ROOM,
+    room_client::DocState,
 };
 
 pub(crate) struct ShowcaseSeed<'a> {
@@ -696,4 +698,19 @@ pub fn seed_showcase_doc() -> DocResult<DocState> {
     state.awareness.apply_update(&update, 0)?;
 
     Ok(state)
+}
+
+impl PlaygroundView {
+    /// Reload the built-in showcase document (focusing the first text block on desktop only;
+    /// touch form factors leave body selection empty until an explicit editing tap).
+    pub fn load_showcase_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Ok(state) = crate::seed_showcase_doc() {
+            self.set_document(state, cx);
+            if self.form_factor.is_touch_form_factor() {
+                self.editor_focus.focus(window, cx);
+            } else {
+                self.focus_first_text_block(window, cx);
+            }
+        }
+    }
 }

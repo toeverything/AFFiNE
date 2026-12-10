@@ -4,22 +4,33 @@ use blocksuite_playground_doc::awareness::{AwarenessPayload, TextRangePoint, Tex
 use ui::prelude::*;
 
 use crate::{
-    block_flow::{ImageSlot, RemotePoint, RemotePresence, RemoteSelection, decode_image},
-    room_client::{
-        RoomCommand, RoomConfig, RoomEffects, RoomEvent, RoomLink, RoomProtocol, RoomStatus,
-    },
+    block_flow::{RemotePoint, RemotePresence, RemoteSelection},
+    room_client::{RoomCommand, RoomLink},
     theme::Palette,
+};
+
+#[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
+use {
+    crate::{
+        block_flow::{ImageSlot, decode_image},
+        room_client::{RoomEffects, RoomEvent, RoomProtocol, RoomStatus},
+    },
+    blocksuite_editor::i18n::{self, Key},
+    std::time::Duration,
 };
 
 use super::*;
 
 /// Images whose blob is still missing after this many fetches show as unavailable.
+#[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
 const BLOB_MISSES_SHOWN_UNAVAILABLE: u32 = 3;
 /// Longest wait between two fetches of a blob the relay does not have yet.
+#[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
 const BLOB_RETRY_MAX_MS: u64 = 4_000;
 
 /// Wait before fetching a blob again after `misses` consecutive misses: 500 ms, doubling
 /// up to [`BLOB_RETRY_MAX_MS`].
+#[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
 pub(crate) fn blob_retry_backoff_ms(misses: u32) -> u64 {
     (250_u64 << misses.clamp(1, 5)).min(BLOB_RETRY_MAX_MS)
 }
@@ -41,6 +52,13 @@ pub(crate) struct BlobFetchState {
 /// Kept until the relay confirms storage (`2xx`), retrying on scheduler backoff or reconnect
 /// so transient `503` / network drops never strand remote peers on a missing `sourceId`.
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    all(target_arch = "wasm32", not(feature = "standalone-web")),
+    allow(
+        dead_code,
+        reason = "The standalone transport reads upload retry state."
+    )
+)]
 pub(crate) struct BlobUploadState {
     pub(crate) bytes: Arc<Vec<u8>>,
     pub(crate) in_flight: bool,
@@ -54,14 +72,74 @@ pub use crate::media_picker::register_platform_file_pickers;
 pub(crate) use crate::media_picker::{PickedFileError, read_picked_file_bounded};
 
 pub(crate) struct RoomRuntime {
+    #[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
     pub(crate) config: RoomConfig,
+    #[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
     pub(crate) protocol: RoomProtocol,
     pub(crate) link: RoomLink,
+    #[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
     pub(crate) error: Option<String>,
+}
+
+#[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
+impl RoomRuntime {
+    pub(crate) fn start(
+        config: RoomConfig,
+        tasks: &mut Vec<Task<()>>,
+        cx: &mut Context<PlaygroundView>,
+    ) -> blocksuite_playground_doc::DocResult<(DocState, Self)> {
+        let state = DocState::new(&config.room, fresh_client_id())?;
+        let link = room_client::connect(config.clone());
+        let events = link.events().clone();
+        tasks.push(cx.spawn(async move |this, cx| {
+            while let Ok(event) = events.recv().await {
+                if this
+                    .update(cx, |this, cx| this.handle_room_event(event, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+        tasks.push(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                if this.update(cx, |this, cx| this.tick_room(cx)).is_err() {
+                    break;
+                }
+            }
+        }));
+        let runtime = Self {
+            protocol: RoomProtocol::new(config.room.clone()),
+            config,
+            link,
+            error: None,
+        };
+        Ok((state, runtime))
+    }
+
+    pub(crate) fn status_text(&self, locale: ui_i18n::Locale) -> (String, String) {
+        let name = &self.config.room;
+        let status = self.protocol.status();
+        let headline = match status {
+            RoomStatus::Connecting => i18n::editor_room_status_connecting(locale, name),
+            RoomStatus::Syncing { .. } => i18n::editor_room_status_syncing(locale, name),
+            RoomStatus::Live => i18n::editor_room_status_no_page(locale, name),
+            RoomStatus::Offline(_) => i18n::editor_room_status_offline(locale, name),
+        };
+        let detail = match (status, &self.error) {
+            (_, Some(error)) => error.clone(),
+            (RoomStatus::Offline(reason), None) => reason,
+            (RoomStatus::Live, None) => Key::EditorRoomStatusNoPageDetail.t(locale).to_string(),
+            _ => self.config.ws_url.clone(),
+        };
+        (headline, detail)
+    }
 }
 
 impl PlaygroundView {
     /// Connection state of the live room, `None` for the showcase document.
+    #[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
     pub fn room_status(&self) -> Option<RoomStatus> {
         self.room.as_ref().map(|room| room.protocol.status())
     }
@@ -70,6 +148,7 @@ impl PlaygroundView {
     ///
     /// The view also handles events as they arrive on its own; hosts that step the
     /// application manually call this to apply what is queued right now.
+    #[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
     pub fn pump_room(&mut self, cx: &mut Context<Self>) -> usize {
         let Some(events) = self.room.as_ref().map(|room| room.link.events().clone()) else {
             return 0;
@@ -224,6 +303,7 @@ impl PlaygroundView {
         (utc_ms, offset_min)
     }
 
+    #[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
     pub(crate) fn handle_room_event(&mut self, event: RoomEvent, cx: &mut Context<Self>) {
         let now_ms = self.now_ms(cx) as u64;
         let Some(room) = self.room.as_mut() else {
@@ -326,6 +406,7 @@ impl PlaygroundView {
         cx.notify();
     }
 
+    #[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
     pub(crate) fn tick_room(&mut self, cx: &mut Context<Self>) {
         let now_ms = self.now_ms(cx) as u64;
         let Some(room) = self.room.as_mut() else {
@@ -527,7 +608,7 @@ pub(crate) fn fresh_client_id() -> u64 {
 }
 
 /// Generate a random 53-bit CRDT client id for a new live room session on Wasm.
-#[cfg(target_family = "wasm")]
+#[cfg(all(target_family = "wasm", feature = "standalone-web"))]
 pub(crate) fn fresh_client_id() -> u64 {
     blocksuite_playground_doc::client_id_from_seed(
         (js_sys::Math::random() * 9_007_199_254_740_992.0) as u64,

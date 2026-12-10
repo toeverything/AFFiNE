@@ -2,18 +2,18 @@ mod active_note;
 mod active_note_controls;
 mod ime;
 mod note_header;
+#[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
 mod topbar;
 
 pub(crate) use active_note::ActiveNoteFlowCache;
 pub(crate) use ime::ImeInsetsState;
 
-use blocksuite_editor::i18n::{self, Key};
+use blocksuite_editor::i18n::Key;
 use ui::{AnyElement, FontWeight, MouseButton, Window, canvas, div, point, prelude::*, px, size};
 
 use crate::{
     block_flow::{FlowKind, PAGE_SURFACE_ID, PageViewport, RemotePresence, page_elements},
     database::{DatabaseAuthoringHitKind, DatabaseViewAction},
-    room_client::RoomStatus,
     theme::{FONT_SANS, Palette, TYPOGRAPHY},
 };
 
@@ -337,31 +337,19 @@ impl PlaygroundView {
         palette: &Palette,
         geometry: &block_flow::PageGeometry,
     ) -> impl IntoElement + use<> {
-        let locale = self.locale;
-        let (headline, detail) = match &self.room {
-            Some(room) => {
-                let name = &room.config.room;
-                let headline = match room.protocol.status() {
-                    RoomStatus::Connecting => i18n::editor_room_status_connecting(locale, name),
-                    RoomStatus::Syncing { .. } => i18n::editor_room_status_syncing(locale, name),
-                    RoomStatus::Live => i18n::editor_room_status_no_page(locale, name),
-                    RoomStatus::Offline(_) => i18n::editor_room_status_offline(locale, name),
-                };
-                let detail = match (room.protocol.status(), &room.error) {
-                    (_, Some(error)) => error.clone(),
-                    (RoomStatus::Offline(reason), None) => reason,
-                    (RoomStatus::Live, None) => {
-                        Key::EditorRoomStatusNoPageDetail.t(locale).to_string()
-                    }
-                    _ => room.config.ws_url.clone(),
-                };
-                (headline, detail)
-            }
-            None => (
+        fn no_page(locale: ui_i18n::Locale) -> (String, String) {
+            (
                 Key::EditorRoomStatusNoRoot.t(locale).to_string(),
                 Key::EditorRoomStatusNoRootDetail.t(locale).to_string(),
-            ),
-        };
+            )
+        }
+        #[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
+        let (headline, detail) = self.room.as_ref().map_or_else(
+            || no_page(self.locale),
+            |room| room.status_text(self.locale),
+        );
+        #[cfg(all(target_arch = "wasm32", not(feature = "standalone-web")))]
+        let (headline, detail) = no_page(self.locale);
         div()
             .absolute()
             .left(px(geometry.column_x))
@@ -687,6 +675,7 @@ impl ui::Render for PlaygroundView {
         }
 
         let presences = self.remote_presences(&palette);
+        #[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
         let topbar = (!self.hide_chrome)
             .then(|| self.render_topbar(&palette, viewport_width, &presences, window, cx));
 
@@ -761,9 +750,14 @@ impl ui::Render for PlaygroundView {
                     cx.stop_propagation();
                 }
             }));
+        #[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
         if let Some(topbar) = topbar {
             root = root.snapshot("root.canvas", None).child(topbar);
         } else {
+            root = root.child(self.embedded_origin_probe());
+        }
+        #[cfg(all(target_arch = "wasm32", not(feature = "standalone-web")))]
+        {
             root = root.child(self.embedded_origin_probe());
         }
         root.child(content).children(popovers)

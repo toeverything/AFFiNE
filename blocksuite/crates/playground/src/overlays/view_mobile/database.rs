@@ -1,19 +1,23 @@
 //! `PlaygroundView` controllers for `affine:database` view switching, calendar month
 //! stepping, mobile read-only notice gating, and desktop checkbox/row interactions.
 
-use std::collections::BTreeMap;
-
 use blocksuite_editor::i18n::Key;
-use blocksuite_playground_doc::schema::{
-    DatabaseCellSpec, DatabaseColumnSpec, DatabaseSpec, DatabaseViewSpec,
-};
-use serde_json::json;
 use ui::Context;
+
+#[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
+use {
+    blocksuite_playground_doc::schema::{
+        DatabaseCellSpec, DatabaseColumnSpec, DatabaseSpec, DatabaseViewSpec,
+    },
+    serde_json::json,
+    std::collections::BTreeMap,
+};
 
 use crate::{PlaygroundView, block_flow, database};
 
 impl PlaygroundView {
     /// Build the rich 3-view (`Table`, `Kanban`, `Calendar`) showcase database specification.
+    #[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
     pub(crate) fn showcase_database_spec() -> DatabaseSpec {
         let mut db_cells = BTreeMap::new();
         db_cells.insert(
