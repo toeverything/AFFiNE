@@ -29,7 +29,8 @@ pub(super) fn insert_sheet_a11y_nodes(
     is_rtl: bool,
     nodes: &mut BTreeMap<String, AccessibilityNode>,
 ) -> String {
-    let safe_bottom = safe.bottom;
+    // The panel sits on the keyboard while it shows (`WindowInsets::effective`).
+    let safe_bottom = safe.bottom.max(safe.keyboard);
     let locale = state.locale();
     let compact = viewport_height < 460.0;
     let pad = if compact { 12.0 } else { 16.0 };
@@ -455,7 +456,7 @@ pub(super) fn insert_sheet_a11y_nodes(
             .map(|c| 20.0 + c.iter().map(|(_, _, _, h)| *h).sum::<f32>())
             .fold(44.0_f32, f32::max)
     };
-    let max_panel_h = (viewport_height - 24.0).max(180.0);
+    let max_panel_h = (viewport_height - safe.top.max(24.0) - safe.keyboard).max(180.0);
     let panel_h = (header_block + max_col_h + pad).min(max_panel_h);
     let panel_y = (viewport_height - safe_bottom - panel_h).max(0.0);
 

@@ -300,16 +300,16 @@ impl MobileShellView {
         {
             return cx.notify();
         }
-        // The field of a property value takes one line: `Enter` writes it, `Escape` drops it.
-        if self.state.doc_property_field_shown() && self.state.active_marked_text_range().is_none()
-        {
+        // A one-line field submits on `Enter`; the field of a property value drops its edit on
+        // `Escape`.
+        if self.state.active_marked_text_range().is_none() {
             let handled = match event.keystroke.key.as_str() {
                 "enter" if !event.keystroke.modifiers.modified() => {
-                    let now_ms = self.now_ms(cx);
-                    self.commit_doc_property_field(now_ms);
-                    true
+                    self.submit_single_line_field(cx)
                 }
-                "escape" => self.state.cancel_doc_property_field(),
+                "escape" if self.state.doc_property_field_shown() => {
+                    self.state.cancel_doc_property_field()
+                }
                 _ => false,
             };
             if handled {
@@ -659,7 +659,7 @@ impl Render for MobileShellView {
                 contributed_presentation,
                 overlay_safe,
                 viewport_h,
-                safe_metrics.bottom,
+                (safe_metrics.bottom, keyboard),
                 now_ms,
                 sheet_snap.progress as f32,
                 sheet_snap.accepts_input,

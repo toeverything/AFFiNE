@@ -7,17 +7,63 @@ use ui::{
 };
 
 use super::{MobileShellView, field_text};
-use crate::locale_format;
+use crate::{locale_format, state::MobileSheet};
+use affine_client::SignInStep;
 
 impl MobileShellView {
-    /// `text` with each line break as a space while the one-line field of a property value
-    /// takes it, as a pasted text would otherwise break the line.
+    /// `text` as a one-line field takes it, as a paste would otherwise break the line: the field
+    /// of a property value turns each line break into a space, and the fields of `Sign in` and
+    /// `Add server` drop them, as an HTML text, email, URL, or password input does.
     fn single_line_text<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
-        if self.state.doc_property_field_shown() && text.contains(['\r', '\n']) {
+        if !text.contains(['\r', '\n']) {
+            return text.into();
+        }
+        if self.state.doc_property_field_shown() {
             text.replace("\r\n", " ").replace(['\r', '\n'], " ").into()
+        } else if matches!(
+            self.state.active_sheet,
+            MobileSheet::SignIn | MobileSheet::AddServer
+        ) {
+            text.replace(['\r', '\n'], "").into()
         } else {
             text.into()
         }
+    }
+
+    /// Submits the one-line field that takes text, as its `Enter` key or the return key of a
+    /// soft keyboard does: it writes a property value, adds the server, or does the step of
+    /// `Sign in` that the field belongs to. Returns `false` when no one-line field shows.
+    pub(super) fn submit_single_line_field(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.state.doc_property_field_shown() {
+            let now_ms = self.now_ms(cx);
+            self.commit_doc_property_field(now_ms);
+            return true;
+        }
+        match self.state.active_sheet {
+            MobileSheet::AddServer => self.submit_add_server_action(cx),
+            MobileSheet::SignIn => {
+                // A busy step disables its submit button, so a return does nothing either.
+                if self.state.cloud.native_sign_in_busy || self.state.cloud.cloud_request_in_flight
+                {
+                    return true;
+                }
+                match self.state.cloud.sign_in_step() {
+                    None
+                    | Some(
+                        SignInStep::Idle
+                        | SignInStep::WaitingOAuth { .. }
+                        | SignInStep::Authenticated,
+                    ) => self.submit_email_action(cx),
+                    Some(SignInStep::EnteringPassword { .. } | SignInStep::EnteringCode { .. }) => {
+                        self.submit_sign_in_secret_action(cx)
+                    }
+                    Some(SignInStep::SolvingCaptcha { .. }) => self.submit_captcha_action(cx),
+                    Some(SignInStep::WaitingMagicLink { .. }) => {}
+                }
+            }
+            _ => return false,
+        }
+        true
     }
 }
 
@@ -89,10 +135,8 @@ impl EntityInputHandler for MobileShellView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // The return key of a soft keyboard types a line break: it writes a property value.
-        if self.state.doc_property_field_shown() && matches!(text, "\n" | "\r" | "\r\n") {
-            let now_ms = self.now_ms(cx);
-            self.commit_doc_property_field(now_ms);
+        // The return key of a soft keyboard types a line break: it submits a one-line field.
+        if matches!(text, "\n" | "\r" | "\r\n") && self.submit_single_line_field(cx) {
             return cx.notify();
         }
         let text = self.single_line_text(text);

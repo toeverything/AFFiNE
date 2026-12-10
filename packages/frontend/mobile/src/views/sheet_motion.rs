@@ -116,6 +116,7 @@ pub(super) fn render_sheet_frame(
     viewport_h: f32,
     safe_top: f32,
     bottom_inset: f32,
+    keyboard_shown: bool,
     progress: f32,
     accepts_input: bool,
     palette: MobilePalette,
@@ -194,6 +195,10 @@ pub(super) fn render_sheet_frame(
     }
 
     let sheet_scroll_y = state.sheet_scroll_y;
+    // The field and the submit button of a sign-in step end its content, so while the keyboard
+    // shows, a new layout of the panel scrolls to the end to keep both above the keyboard.
+    let keep_end =
+        keyboard_shown && matches!(sheet_kind, MobileSheet::SignIn | MobileSheet::AddServer);
     // Keep the last close frame so the editor can release the outline after the fade.
     let finishing_toc = sheet_kind == MobileSheet::Toc && !accepts_input && progress <= 1e-4;
     let shell = cx.entity().downgrade();
@@ -215,7 +220,11 @@ pub(super) fn render_sheet_frame(
             let redraw = shell
                 .update(cx, |this, _| {
                     let state = &mut this.state;
-                    let offset = state.sheet_scroll_y.clamp(0.0, extent.max_scroll());
+                    let offset = if keep_end && state.sheet_extent != extent {
+                        extent.max_scroll()
+                    } else {
+                        state.sheet_scroll_y.clamp(0.0, extent.max_scroll())
+                    };
                     let viewport_changed = matches!(
                         sheet_kind,
                         MobileSheet::Toc | MobileSheet::DocInfo | MobileSheet::JournalActivity

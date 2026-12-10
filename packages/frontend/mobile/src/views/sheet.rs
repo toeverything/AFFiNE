@@ -30,7 +30,7 @@ pub(super) fn render_active_sheet(
     contributed_presentation: ContributedPresentation,
     overlay_safe: ui_kit::LogicalEdges<ui::Pixels>,
     viewport_h: f32,
-    safe_bottom: f32,
+    (safe_bottom, ime_bottom): (f32, f32),
     now_ms: f64,
     progress: f32,
     accepts_input: bool,
@@ -709,11 +709,15 @@ pub(super) fn render_active_sheet(
         contributed_title,
         viewport_h,
         overlay_safe.top.into(),
+        // A panel sits on the keyboard while it shows, and `Export` also clears the bottom safe
+        // area: the larger of the two, as `WindowInsets::effective` takes it.
         if sheet_kind == MobileSheet::Export {
             safe_bottom
         } else {
             0.0
-        },
+        }
+        .max(ime_bottom),
+        ime_bottom > 0.0,
         progress,
         accepts_input,
         palette,

@@ -30,6 +30,8 @@ use affine_mobile::{
     state::{MobileCloudHost, SignInField},
 };
 use affine_store::{AccountScope, CanonicalOrigin};
+
+use super::cloud_shell::MemoryVault;
 use ui::{
     Application, Bounds, EntityInputHandler, HeadlessPlatform, WindowBounds, WindowHandle,
     WindowOptions, point, prelude::*, px, size,
@@ -184,6 +186,7 @@ struct CountingSessionPort {
     pending_preflight: Option<Arc<Mutex<PendingReply<LoginPreflight>>>>,
     pending_oauth: Option<Arc<Mutex<PendingReply<OAuthStart>>>>,
     magic_link_nonces: Option<Arc<Mutex<Vec<Option<String>>>>>,
+    passwords: Option<Arc<Mutex<Vec<String>>>>,
 }
 
 impl SessionPort for CountingSessionPort {
@@ -244,8 +247,11 @@ impl SessionPort for CountingSessionPort {
     fn exchange<'a>(
         &'a mut self,
         origin: &'a CanonicalOrigin,
-        _exchange: LoginExchange,
+        exchange: LoginExchange,
     ) -> RemoteFuture<'a, SessionGrant> {
+        if let (Some(log), LoginExchange::Password { password, .. }) = (&self.passwords, exchange) {
+            log.lock().unwrap().push(password);
+        }
         Box::pin(ready(Ok(SessionGrant {
             scope: AccountScope {
                 origin: origin.clone(),
@@ -394,6 +400,7 @@ fn sign_in_email_validation_blocks_invalid_and_dynamic_oauth_providers() {
                 pending_preflight: None,
                 pending_oauth: None,
                 magic_link_nonces: None,
+                passwords: None,
             },
             oauth_authorizations: None,
         }));
@@ -994,6 +1001,7 @@ fn sign_in_preflight_receipts_follow_the_sheet_that_submitted_them() {
                     pending_preflight: Some(Arc::clone(&pending)),
                     pending_oauth: None,
                     magic_link_nonces: None,
+                    passwords: None,
                 },
                 oauth_authorizations: None,
             }));
@@ -1183,6 +1191,7 @@ fn sign_in_replies_follow_the_server_that_submitted_them() {
                             .then(|| Arc::clone(&email)),
                         pending_oauth: matches!(reply, Reply::OAuth).then(|| Arc::clone(&oauth)),
                         magic_link_nonces: None,
+                        passwords: None,
                     },
                     oauth_authorizations: Some(Arc::clone(&authorizations)),
                 }));
@@ -1307,6 +1316,7 @@ fn sign_in_magic_link_resend_sends_fresh_csprng_client_nonce_on_native() {
                 pending_preflight: None,
                 pending_oauth: None,
                 magic_link_nonces: Some(Arc::clone(&magic_link_nonces)),
+                passwords: None,
             },
             oauth_authorizations: None,
         }));
@@ -1330,6 +1340,7 @@ fn sign_in_magic_link_resend_sends_fresh_csprng_client_nonce_on_native() {
             pending_preflight: None,
             pending_oauth: None,
             magic_link_nonces: Some(Arc::clone(&magic_link_nonces)),
+            passwords: None,
         };
         rt.block_on(v.state.resend_magic_link_with_port(&mut port, now_ms))
             .expect("initial magic link");
@@ -1375,6 +1386,7 @@ fn sign_in_magic_link_resend_sends_fresh_csprng_client_nonce_on_native() {
             pending_preflight: None,
             pending_oauth: None,
             magic_link_nonces: Some(Arc::clone(&magic_link_nonces)),
+            passwords: None,
         };
         rt.block_on(v.state.resend_magic_link_with_port(&mut port, 125_000))
             .expect("web magic link resend");
@@ -1382,4 +1394,216 @@ fn sign_in_magic_link_resend_sends_fresh_csprng_client_nonce_on_native() {
     let recorded = magic_link_nonces.lock().unwrap().clone();
     assert_eq!(recorded.len(), 3);
     assert_eq!(recorded[2], None);
+}
+
+#[test]
+fn sign_in_and_add_server_fields_and_submit_buttons_clear_the_keyboard() {
+    const WIDTH: u32 = 402;
+    const HEIGHT: u32 = 874;
+    const SAFE_TOP: f32 = 62.0;
+    const IME_BOTTOM: f32 = 334.0;
+    for (sheet, ids) in [
+        (
+            MobileSheet::AddServer,
+            [
+                "mobile.sheet.add_server.url_field",
+                "mobile.sheet.add_server.connect_btn",
+            ],
+        ),
+        (
+            MobileSheet::SignIn,
+            [
+                "mobile.sheet.sign_in.email_field",
+                "mobile.sheet.sign_in.continue_btn",
+            ],
+        ),
+    ] {
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
+        if sheet == MobileSheet::AddServer {
+            assert!(state.open_add_server_sheet(None, 0.0));
+        } else {
+            state.open_sign_in_sheet(None, None, None, 0.0);
+        }
+        state.settle_animations(1_000.0);
+        let app = TestApp::launch_with_state(WIDTH, HEIGHT, state);
+        app.update(|v, cx| {
+            v.set_insets_override(Some(ui::WindowInsets {
+                safe_area: ui::Edges {
+                    top: px(SAFE_TOP),
+                    bottom: px(34.0),
+                    ..ui::Edges::default()
+                },
+                ime: ui::Edges {
+                    bottom: px(IME_BOTTOM),
+                    ..ui::Edges::default()
+                },
+                ..ui::WindowInsets::default()
+            }));
+            cx.notify();
+        });
+        for _ in 0..3 {
+            app.headless_win.request_frame();
+            app.platform.run_until_parked();
+        }
+        let bounds = app
+            .app
+            .update(|cx| {
+                app.window_handle.update(cx, |v, window, _| {
+                    let snap = window.frame_snapshot();
+                    ids.map(|id| {
+                        let frame = snap.elements[id].bounds;
+                        let node = v.published_a11y_tree.nodes[id].bounds;
+                        [(frame.y, frame.height), (node.y, node.height)]
+                    })
+                })
+            })
+            .expect("read bounds");
+        for (id, rects) in ids.iter().zip(bounds) {
+            for (y, height) in rects {
+                assert!(
+                    y >= SAFE_TOP && y + height <= HEIGHT as f32 - IME_BOTTOM,
+                    "{sheet:?} {id}: {y}..{} is not between the safe area and the keyboard",
+                    y + height
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn add_server_and_sign_in_fields_submit_on_enter_and_return_and_paste_one_line() {
+    struct PasswordHost {
+        port: CountingSessionPort,
+        vault: MemoryVault,
+    }
+    impl MobileCloudHost for PasswordHost {
+        fn session_port(&mut self) -> Option<&mut dyn SessionPort> {
+            Some(&mut self.port)
+        }
+
+        fn session_and_vault(
+            &mut self,
+        ) -> Option<(
+            &mut dyn SessionPort,
+            &mut dyn affine_client::CredentialVault,
+        )> {
+            Some((&mut self.port, &mut self.vault))
+        }
+    }
+
+    let key_enter = |app: &TestApp| {
+        app.headless_win
+            .dispatch_input(ui::PlatformInput::KeyDown(ui::KeyDownEvent {
+                keystroke: ui::Keystroke::parse("enter").expect("keystroke"),
+                is_held: false,
+                prefer_character_input: false,
+            }));
+        app.platform.run_until_parked();
+        app.headless_win.request_frame();
+    };
+    let type_text = |app: &TestApp, text: &str| {
+        app.app
+            .update(|cx| {
+                app.window_handle.update(cx, |v, window, cx| {
+                    let len = v.text_length_utf16(window, cx).unwrap_or(0);
+                    v.replace_text_in_range(Some(0..len), text, window, cx);
+                })
+            })
+            .expect("type");
+        app.platform.run_until_parked();
+    };
+    for submit in ["enter", "\n", "\r", "\r\n"] {
+        // `Add server`: a pasted line break becomes a space, and the return adds the server.
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
+        assert!(state.open_add_server_sheet(None, 0.0));
+        state.settle_animations(500.0);
+        let app = TestApp::launch_with_state(390, 844, state);
+        app.headless_win.request_frame();
+        type_text(&app, "https://paste.example.com\r\n");
+        assert_eq!(
+            app.read(|v| v.state.cloud.server_url_field.text.clone()),
+            "https://paste.example.com",
+            "{submit:?}"
+        );
+        if submit == "enter" {
+            key_enter(&app);
+        } else {
+            type_text(&app, submit);
+        }
+        app.read(|v| {
+            assert_eq!(v.state.active_sheet, MobileSheet::SignIn, "{submit:?}");
+            assert!(
+                v.state
+                    .cloud
+                    .registry
+                    .list()
+                    .iter()
+                    .any(|entry| entry.base_url.starts_with("https://paste.example.com")),
+                "{submit:?}"
+            );
+        });
+
+        // `Sign in`: the return sends the email and the password steps, as their buttons do, and
+        // a pasted line break drops out of the email and the password.
+        let passwords = Arc::new(Mutex::new(Vec::new()));
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
+        state.open_sign_in_sheet(None, None, None, 0.0);
+        state.settle_animations(500.0);
+        let preflight_calls = Arc::new(AtomicUsize::new(0));
+        let app = TestApp::launch_with_state(390, 844, state);
+        app.update(|v, _| {
+            v.set_cloud_host(Box::new(PasswordHost {
+                port: CountingSessionPort {
+                    preflight_calls: Arc::clone(&preflight_calls),
+                    code_calls: Arc::new(AtomicUsize::new(0)),
+                    methods: vec![LoginMethod::Password],
+                    pending_preflight: None,
+                    pending_oauth: None,
+                    magic_link_nonces: None,
+                    passwords: Some(Arc::clone(&passwords)),
+                },
+                vault: MemoryVault::default(),
+            }));
+        });
+        app.headless_win.request_frame();
+        type_text(&app, "lin@example.com\n");
+        assert_eq!(
+            app.read(|v| v.state.cloud.email_field.text.clone()),
+            "lin@example.com",
+            "{submit:?}"
+        );
+        assert_eq!(preflight_calls.load(Ordering::SeqCst), 0, "{submit:?}");
+        if submit == "enter" {
+            key_enter(&app);
+        } else {
+            type_text(&app, submit);
+        }
+        app.platform.run_until_parked();
+        assert_eq!(preflight_calls.load(Ordering::SeqCst), 1, "{submit:?}");
+        app.read(|v| {
+            assert!(
+                matches!(
+                    v.state.cloud.sign_in_step(),
+                    Some(SignInStep::EnteringPassword { email }) if email == "lin@example.com"
+                ),
+                "{submit:?}: {:?}",
+                v.state.cloud.sign_in_step()
+            );
+            assert_eq!(v.state.cloud.sign_in_error, None, "{submit:?}");
+        });
+        app.headless_win.request_frame();
+        type_text(&app, "secret\r\n");
+        assert_eq!(
+            app.read(|v| v.state.cloud.password_field.text.clone()),
+            "secret",
+            "{submit:?}"
+        );
+        if submit == "enter" {
+            key_enter(&app);
+        } else {
+            type_text(&app, submit);
+        }
+        app.platform.run_until_parked();
+        assert_eq!(*passwords.lock().unwrap(), ["secret"], "{submit:?}");
+    }
 }

@@ -6,6 +6,19 @@ set -euo pipefail
 #
 # Usage:
 #   ./packages/frontend/hosts/android/scripts/package-debug-apk.sh [out_dir]
+#
+# Optional environment overrides. Without them the script builds `AffineAndroidHost-debug.apk` as
+# before:
+#   APP_NAME              Base name of the APK (default `AffineAndroidHost`).
+#   PACKAGE_NAME          Application ID of the APK. `aapt2 --rename-manifest-package` sets it and
+#                         keeps the Kotlin classes in `app.affine.pro.host`.
+#   ANDROID_MANIFEST      Source `AndroidManifest.xml` (default `hosts/android/AndroidManifest.xml`).
+#   CARGO_PACKAGE         Cargo package of the JNI library (default `affine-android-host`).
+#   RUST_LIB              Path of a JNI library that is already built. When set, the script does
+#                         not run Cargo. The APK holds it as `libaffine_android_host.so`, the name
+#                         that `MainActivity` loads.
+#   EXTRA_KOTLIN_SOURCES  Space-separated Kotlin files that compile with the host sources.
+#   OUT_APK               Full path of the signed APK (default `<out_dir>/<APP_NAME>-debug.apk`).
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ANDROID_HOST_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -32,15 +45,41 @@ export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android
 export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android24-clang"
 export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
 
-echo "==> Building Android NDK libaffine_android_host.so (arm64-v8a)"
-if command -v rustup >/dev/null 2>&1 && rustup toolchain list 2>/dev/null | grep -q '^1\.98\.1'; then
-  rustup run 1.98.1 cargo build --locked --manifest-path "$MANIFEST" -p affine-android-host --target aarch64-linux-android
+APP_NAME="${APP_NAME:-AffineAndroidHost}"
+ANDROID_MANIFEST="${ANDROID_MANIFEST:-$ANDROID_HOST_DIR/AndroidManifest.xml}"
+CARGO_PACKAGE="${CARGO_PACKAGE:-affine-android-host}"
+FINAL_APK="${OUT_APK:-$OUT_DIR/$APP_NAME-debug.apk}"
+
+if [ -n "${RUST_LIB:-}" ]; then
+  ARM64_SO="$RUST_LIB"
 else
-  cargo build --locked --manifest-path "$MANIFEST" -p affine-android-host --target aarch64-linux-android
+  ARM64_SO="$REPO_ROOT/packages/frontend/target/aarch64-linux-android/debug/lib${CARGO_PACKAGE//-/_}.so"
+  echo "==> Building Android NDK $(basename "$ARM64_SO") (arm64-v8a)"
+  if command -v rustup >/dev/null 2>&1 && rustup toolchain list 2>/dev/null | grep -q '^1\.98\.1'; then
+    rustup run 1.98.1 cargo build --locked --manifest-path "$MANIFEST" -p "$CARGO_PACKAGE" --target aarch64-linux-android
+  else
+    cargo build --locked --manifest-path "$MANIFEST" -p "$CARGO_PACKAGE" --target aarch64-linux-android
+  fi
+fi
+test -s "$ARM64_SO"
+
+KOTLIN_SOURCES=(
+  "$ANDROID_HOST_DIR/kotlin/app/affine/pro/host/MainActivity.kt"
+  "$ANDROID_HOST_DIR/kotlin/app/affine/pro/host/LegacyLocalStorageProbe.kt"
+  "$ANDROID_HOST_DIR/kotlin/app/affine/pro/host/AndroidBootstrapCoordinator.kt"
+  "$ANDROID_HOST_DIR/kotlin/app/affine/pro/host/AuthDataStore.kt"
+  "$ANDROID_HOST_DIR/kotlin/app/affine/pro/host/ShareIntentBridge.kt"
+  "$ANDROID_HOST_DIR/kotlin/app/affine/pro/host/ShareReceiverActivity.kt"
+)
+if [ -n "${EXTRA_KOTLIN_SOURCES:-}" ]; then
+  read -r -a EXTRA_KOTLIN <<< "$EXTRA_KOTLIN_SOURCES"
+  KOTLIN_SOURCES+=("${EXTRA_KOTLIN[@]}")
 fi
 
-ARM64_SO="$REPO_ROOT/packages/frontend/target/aarch64-linux-android/debug/libaffine_android_host.so"
-test -s "$ARM64_SO"
+MANIFEST_PACKAGE_ARGS=()
+if [ -n "${PACKAGE_NAME:-}" ]; then
+  MANIFEST_PACKAGE_ARGS+=(--rename-manifest-package "$PACKAGE_NAME")
+fi
 
 WORK_DIR="$OUT_DIR/work"
 rm -rf "$WORK_DIR"
@@ -50,12 +89,7 @@ echo "==> Compiling Kotlin host sources with kotlinc"
 kotlinc -classpath "$ANDROID_JAR" \
   -include-runtime \
   -d "$WORK_DIR/host-classes.jar" \
-  "$ANDROID_HOST_DIR/kotlin/app/affine/pro/host/MainActivity.kt" \
-  "$ANDROID_HOST_DIR/kotlin/app/affine/pro/host/LegacyLocalStorageProbe.kt" \
-  "$ANDROID_HOST_DIR/kotlin/app/affine/pro/host/AndroidBootstrapCoordinator.kt" \
-  "$ANDROID_HOST_DIR/kotlin/app/affine/pro/host/AuthDataStore.kt" \
-  "$ANDROID_HOST_DIR/kotlin/app/affine/pro/host/ShareIntentBridge.kt" \
-  "$ANDROID_HOST_DIR/kotlin/app/affine/pro/host/ShareReceiverActivity.kt"
+  "${KOTLIN_SOURCES[@]}"
 
 echo "==> Converting bytecode to DEX with d8"
 "$BUILD_TOOLS_DIR/d8" \
@@ -68,9 +102,10 @@ test -s "$WORK_DIR/dex/classes.dex"
 echo "==> Linking AndroidManifest.xml with aapt2"
 "$BUILD_TOOLS_DIR/aapt2" link \
   -I "$ANDROID_JAR" \
-  --manifest "$ANDROID_HOST_DIR/AndroidManifest.xml" \
+  --manifest "$ANDROID_MANIFEST" \
   --min-sdk-version 24 \
   --target-sdk-version 35 \
+  ${MANIFEST_PACKAGE_ARGS[@]+"${MANIFEST_PACKAGE_ARGS[@]}"} \
   -o "$WORK_DIR/unaligned.apk"
 
 LLVM_STRIP="$NDK_BIN/llvm-strip"
@@ -108,7 +143,7 @@ keytool -genkeypair -noprompt \
   -validity 10000 \
   -dname "CN=Android Debug,O=AFFiNE,C=US"
 
-FINAL_APK="$OUT_DIR/AffineAndroidHost-debug.apk"
+mkdir -p "$(dirname "$FINAL_APK")"
 "$BUILD_TOOLS_DIR/apksigner" sign \
   --ks "$KEYSTORE" \
   --ks-pass pass:android \

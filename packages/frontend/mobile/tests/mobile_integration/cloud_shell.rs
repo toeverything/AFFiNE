@@ -49,7 +49,7 @@ use ui::{
 use ui_tokens::ThemeMode;
 
 #[derive(Default)]
-struct MemoryVault {
+pub(super) struct MemoryVault {
     records: BTreeMap<AccountScope, AccountCredentials>,
 }
 

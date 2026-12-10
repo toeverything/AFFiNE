@@ -70,9 +70,9 @@ pub(super) fn render_server_selector(
                     .child(
                         svg()
                             .data(if entry.is_self_hosted {
-                                icons::PUBLISH.svg.as_bytes()
+                                icons::SELFHOST.svg.as_bytes()
                             } else {
-                                icons::LOGO_1.svg.as_bytes()
+                                icons::CLOUD_WORKSPACE.svg.as_bytes()
                             })
                             .w(px(15.0))
                             .h(px(15.0))
@@ -142,7 +142,7 @@ pub(super) fn render_server_selector(
             ))
             .child(
                 svg()
-                    .data(icons::PUBLISH.svg.as_bytes())
+                    .data(icons::SELFHOST.svg.as_bytes())
                     .w(px(15.0))
                     .h(px(15.0))
                     .flex_shrink(0.0)

@@ -390,7 +390,6 @@ impl MobileShellView {
         node_id: &str,
         cx: &mut Context<MobileShellView>,
     ) -> bool {
-        use super::doc_info_databases::{doc_info_database_doc_id, doc_info_database_id};
         if self.state.active_sheet != crate::state::MobileSheet::DocInfo {
             return false;
         }
@@ -408,8 +407,6 @@ impl MobileShellView {
                 self.commit_doc_property_field(now_ms);
                 return editing;
             }
-            DOC_INFO_DATE_PREV => return self.state.shift_doc_property_month(-1),
-            DOC_INFO_DATE_NEXT => return self.state.shift_doc_property_month(1),
             _ => {}
         }
         if let Some(kind) = ADDABLE_PROPERTY_KINDS
@@ -448,20 +445,6 @@ impl MobileShellView {
             self.commit_doc_property_field(now_ms);
             // Activating the row in edit ends the edit, as `Done` does.
             return in_field || self.state.toggle_doc_property_edit(&property_id);
-        }
-        let rows = self
-            .state
-            .page_session
-            .doc_info
-            .as_ref()
-            .map_or(0, |info| info.database_rows.len());
-        for index in 0..rows {
-            if node_id == doc_info_database_id(index) {
-                return self.state.toggle_doc_info_database_row(index);
-            }
-            if node_id == doc_info_database_doc_id(index) {
-                return self.state.activate_doc_info_database_doc(index, now_ms);
-            }
         }
         false
     }

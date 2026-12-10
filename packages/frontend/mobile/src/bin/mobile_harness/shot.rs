@@ -30,6 +30,8 @@ struct MobileHostConfig {
     doc_id: Option<String>,
     /// Top and bottom safe area of the phone, for example `[47, 34]`.
     safe_area: Option<[f32; 2]>,
+    /// Height of a docked software keyboard over the bottom edge, for example `334`.
+    ime_bottom: Option<f32>,
 }
 
 impl ShotHost for MobileSession {
@@ -243,12 +245,17 @@ fn open_mobile_session(config: &ShotConfig) -> Result<MobileSession> {
     )?;
     let (width, height, scale) = resolve_viewport(config);
     let session = start_session(width, height, scale, state)?;
-    if let Some([top, bottom]) = host.safe_area {
+    if host.safe_area.is_some() || host.ime_bottom.is_some() {
+        let [top, bottom] = host.safe_area.unwrap_or_default();
         session.update_view(|view, _| {
             view.set_insets_override(Some(WindowInsets {
                 safe_area: Edges {
                     top: px(top),
                     bottom: px(bottom),
+                    ..Edges::default()
+                },
+                ime: Edges {
+                    bottom: px(host.ime_bottom.unwrap_or_default()),
                     ..Edges::default()
                 },
                 ..WindowInsets::default()

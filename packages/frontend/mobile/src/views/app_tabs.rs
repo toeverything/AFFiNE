@@ -5,11 +5,25 @@ use ui::{
     Styled, div, px, svg,
 };
 use ui_kit::LogicalStyled;
-use ui_tokens::icons;
+use ui_tokens::{IconDef, icons};
 
+use crate::home_model::HomeDocIcon;
 use crate::state::{MobileAppState, MobileRoute, MobileTab, NEW_PAGE_ID, TAB_BAR_HEIGHT};
 
 use super::{A11yBoundsMap, MobilePalette, MobileShellView, a11y_bounds_probe, row_dir};
+
+/// Icon of the Journal tab: the icon of the open journal (yesterday, today, or tomorrow), else
+/// today's.
+fn journal_tab_icon(state: &MobileAppState) -> IconDef {
+    match &state.route {
+        MobileRoute::Page(id) => state
+            .doc_by_id(id)
+            .filter(|doc| doc.journal_date.is_some())
+            .map(|doc| HomeDocIcon::from_doc(doc, &state.today_date).icon_def()),
+        _ => None,
+    }
+    .unwrap_or(icons::TODAY)
+}
 
 pub(super) fn render_bottom_tabbar(
     state: &MobileAppState,
@@ -33,22 +47,10 @@ pub(super) fn render_bottom_tabbar(
         .pe(px(16.0), dir)
         .child(a11y_bounds_probe("app.nav.tabbar", a11y_bounds.clone()));
 
-    let day = match &state.route {
-        MobileRoute::Page(id) => state
-            .doc_by_id(id)
-            .and_then(|doc| doc.journal_date.as_deref()),
-        _ => None,
-    }
-    .unwrap_or(&state.today_date)
-    .rsplit('-')
-    .next()
-    .and_then(|day| day.parse::<u8>().ok())
-    .filter(|day| (1..=31).contains(day));
-
     for (tab, icon) in [
         (Some(MobileTab::Home), icons::HOME),
         (Some(MobileTab::Explorer), icons::ALL_DOCS),
-        (Some(MobileTab::Journals), icons::TODAY),
+        (Some(MobileTab::Journals), journal_tab_icon(state)),
         (None, icons::EDIT),
     ] {
         let id = tab.map_or(NEW_PAGE_ID, MobileTab::id);
@@ -57,44 +59,10 @@ pub(super) fn render_bottom_tabbar(
         } else {
             palette.icon_primary
         };
-        let icon = if let Some(day) = day.filter(|_| tab == Some(MobileTab::Journals)) {
-            div()
-                .relative()
-                .size(px(30.0))
-                .child(
-                    svg()
-                        .data(icons::DATE_TIME.svg.as_bytes())
-                        .size_full()
-                        .text_color(color),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .inset_s(px(0.0), dir)
-                        .inset_e(px(0.0), dir)
-                        .top(px(11.0))
-                        .h(px(13.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(11.0))
-                        .font_weight(ui::FontWeight::SEMIBOLD)
-                        .text_color(color)
-                        .child(
-                            div()
-                                .px(px(1.0))
-                                .bg(palette.bg_canvas)
-                                .child(day.to_string()),
-                        ),
-                )
-                .into_any_element()
-        } else {
-            svg()
-                .data(icon.svg.as_bytes())
-                .size(px(30.0))
-                .text_color(color)
-                .into_any_element()
-        };
+        let icon = svg()
+            .data(icon.svg.as_bytes())
+            .size(px(30.0))
+            .text_color(color);
         bar = bar.child(
             div()
                 .id(id)
@@ -125,4 +93,37 @@ pub(super) fn render_bottom_tabbar(
         );
     }
     bar
+}
+
+#[cfg(test)]
+mod tests {
+    use affine_client::{DirectKind, Origin};
+    use ui_tokens::{ThemeMode, icons};
+
+    use crate::{Locale, seed_showcase_state};
+
+    #[test]
+    fn journal_tab_icon_follows_the_open_journal_date() {
+        for (doc, date, icon) in [
+            (None, None, icons::TODAY),
+            (Some("doc-arch"), None, icons::TODAY),
+            (Some("doc-journal"), Some("2026-11-24"), icons::YESTERDAY),
+            (Some("doc-journal"), Some("2026-11-25"), icons::TODAY),
+            (Some("doc-journal"), Some("2026-11-26"), icons::TOMORROW),
+        ] {
+            let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
+            if let Some(date) = date {
+                let ws = state.active_workspace_mut();
+                ws.doc_mut("doc-journal").unwrap().journal_date = Some(date.to_string());
+            }
+            if let Some(doc) = doc {
+                state.open_doc(doc, Origin::Direct(DirectKind::Home));
+            }
+            assert_eq!(
+                super::journal_tab_icon(&state).name,
+                icon.name,
+                "{doc:?} on {date:?}"
+            );
+        }
+    }
 }
