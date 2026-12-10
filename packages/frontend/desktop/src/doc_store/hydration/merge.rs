@@ -14,7 +14,7 @@ use super::{
         project_favorites_into, read_folder_rows, read_workspace_metadata,
         remove_deferred_session_doc, unhydrated_doc_entry, upsert_deferred_session_doc,
     },
-    mutations::{merge_into_replica, sync_entry_links},
+    mutations::{MergeOutcome, merge_into_replica, sync_entry_links},
     populate_note_and_surface_ids, snapshot_summary,
 };
 
@@ -26,7 +26,7 @@ impl DesktopDocStore {
             return false;
         }
         self.ensure_local_session_doc_loaded(doc_id);
-        if !self.merge_doc_update(doc_id, update) {
+        if !self.merge_doc_update(doc_id, update).is_accepted() {
             return false;
         }
         self.enqueue_doc_update(doc_id, update.to_vec());
@@ -38,16 +38,15 @@ impl DesktopDocStore {
     /// the update adds to the document, the next write of the document carries its complete
     /// state, so the session never holds an edit without the update under it.
     pub fn apply_stored_doc_update(&mut self, doc_id: &str, update: &[u8]) -> bool {
-        let state = |store: &Self| {
-            let entry = store.docs.get(doc_id)?;
-            entry.session.encode_state_vector_v1().ok()
-        };
-        let before = state(self);
-        if !self.merge_doc_update(doc_id, update) {
-            return false;
-        }
-        if state(self) != before {
-            self.forget_writer_started(doc_id);
+        let was_hydrated = self
+            .docs
+            .get(doc_id)
+            .is_some_and(|entry| entry.is_hydrated());
+        match self.merge_doc_update(doc_id, update) {
+            MergeOutcome::Rejected => return false,
+            MergeOutcome::Unchanged if was_hydrated => return true,
+            MergeOutcome::Unchanged => {}
+            MergeOutcome::Changed => self.forget_writer_started(doc_id),
         }
         if let Some(entry) = self.docs.get_mut(doc_id) {
             let summary = snapshot_summary(&entry.snapshot);
@@ -138,10 +137,10 @@ impl DesktopDocStore {
                         }
                     } else if let Ok(client_id) = try_random_client_id()
                         && let Ok(mut page) = PageDocSession::new(&id, client_id)
-                        && merge_into_replica(&mut page, &update)
+                        && merge_into_replica(&mut page, &update).is_accepted()
                         && session
                             .doc_update_v1(&id)
-                            .is_none_or(|local| merge_into_replica(&mut page, &local))
+                            .is_none_or(|local| merge_into_replica(&mut page, &local).is_accepted())
                     {
                         session.register_loaded_doc(id.clone(), page);
                         pages_changed |= self.apply_stored_doc_update(&id, &update);
@@ -281,15 +280,18 @@ impl DesktopDocStore {
         Ok(())
     }
 
-    fn merge_doc_update(&mut self, doc_id: &str, update: &[u8]) -> bool {
+    fn merge_doc_update(&mut self, doc_id: &str, update: &[u8]) -> MergeOutcome {
         if update.is_empty() {
-            return false;
+            return MergeOutcome::Rejected;
         }
         let Some(entry) = self.docs.get_mut(doc_id) else {
-            return false;
+            return MergeOutcome::Rejected;
         };
-        if !merge_into_replica(&mut entry.session, update) {
-            return false;
+        let was_hydrated = entry.is_hydrated();
+        let outcome = merge_into_replica(&mut entry.session, update);
+        if outcome == MergeOutcome::Rejected || (outcome == MergeOutcome::Unchanged && was_hydrated)
+        {
+            return outcome;
         }
         let mut title_changed = false;
         let mut refs_changed = false;
@@ -319,7 +321,7 @@ impl DesktopDocStore {
         if title_changed || refs_changed {
             self.touch_meta();
         }
-        true
+        outcome
     }
 
     /// Apply a full Yjs V1 snapshot produced by a committed history restore without
@@ -333,7 +335,7 @@ impl DesktopDocStore {
         let Some(entry) = self.docs.get_mut(doc_id) else {
             return false;
         };
-        if !merge_into_replica(&mut entry.session, full_update_v1) {
+        if !merge_into_replica(&mut entry.session, full_update_v1).is_accepted() {
             return false;
         }
         let mut refs_changed = false;
@@ -361,5 +363,83 @@ impl DesktopDocStore {
         }
         self.touch_meta();
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use affine_store::directory::DocMode;
+    use blocksuite_playground_doc::client_id_from_seed;
+
+    use super::*;
+    use crate::doc_store::mutations::tests::bind_test_writer;
+
+    #[test]
+    fn stored_duplicate_preserves_writer_baseline_and_pure_delete_invalidates_it() {
+        let mut store = DesktopDocStore::seed_showcase("2026-12-09");
+        let doc = store.create_doc("Title", DocMode::Page, None, 1);
+        let paragraph = store.append_paragraph(&doc, "Text", 2).unwrap();
+        let base = store
+            .get_doc(&doc)
+            .unwrap()
+            .session
+            .encode_update_v1()
+            .unwrap();
+        let mut peer = PageDocSession::new(&doc, client_id_from_seed(81)).unwrap();
+        peer.apply_remote_update_v1(&base).unwrap();
+        let vector = peer.encode_state_vector_v1().unwrap();
+        let deletion = peer
+            .remove_text(&paragraph, "prop:text", 0, 4, 3)
+            .unwrap()
+            .unwrap()
+            .update;
+        assert_eq!(peer.encode_state_vector_v1().unwrap(), vector);
+
+        let (_, pending) = bind_test_writer(&mut store);
+        store.mark_writer_started(&doc);
+        let summary = store.get_doc(&doc).unwrap().meta.summary.clone();
+        let root_id_address = |store: &DesktopDocStore| {
+            store
+                .get_doc(&doc)
+                .unwrap()
+                .snapshot
+                .root
+                .as_ref()
+                .unwrap()
+                .id
+                .as_ptr()
+        };
+        let before_address = root_id_address(&store);
+        assert!(store.apply_stored_doc_update(&doc, &base));
+        assert_eq!(root_id_address(&store), before_address);
+        assert_eq!(store.get_doc(&doc).unwrap().meta.summary, summary);
+        store.enqueue_doc_update(&doc, deletion.clone());
+        assert_eq!(pending.lock().unwrap().pop_front().unwrap().1, deletion);
+
+        assert!(store.apply_stored_doc_update(&doc, &deletion));
+        let entry = store.get_doc(&doc).unwrap();
+        assert!(entry.meta.summary.is_empty());
+        assert_eq!(entry.session.encode_state_vector_v1().unwrap(), vector);
+        let changed = entry.session.encode_update_v1().unwrap();
+        assert_ne!(changed, base);
+        store.enqueue_doc_update(&doc, deletion);
+        assert_eq!(pending.lock().unwrap().pop_front().unwrap().1, changed);
+    }
+
+    #[test]
+    fn first_empty_stored_update_hydrates_and_refreshes_summary() {
+        let mut store = DesktopDocStore::seed_showcase("2026-12-09");
+        let doc = store.create_doc("Title", DocMode::Page, None, 1);
+        let meta = store.get_doc(&doc).unwrap().meta.clone();
+        assert!(!meta.summary.is_empty());
+        let mut cold = unhydrated_doc_entry(meta, client_id_from_seed(82)).unwrap();
+        cold.hydration = DocHydrationState::DocumentLoading;
+        let empty = cold.session.encode_update_v1().unwrap();
+        store.docs.insert(doc.clone(), cold);
+        assert!(store.apply_stored_doc_update(&doc, &empty));
+        let entry = store.get_doc(&doc).unwrap();
+        assert!(entry.is_hydrated());
+        assert!(entry.snapshot.root.is_none());
+        assert!(entry.meta.summary.is_empty());
     }
 }

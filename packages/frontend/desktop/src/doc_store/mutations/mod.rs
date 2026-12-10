@@ -12,6 +12,7 @@ use affine_store::{
     workspace_db::{PendingDocUpdate, derive_page_id_for_op},
 };
 use blocksuite_playground_doc::{
+    read::BlockContent,
     schema::{BlockSpec, ParagraphType},
     session::PageDocSession,
     try_random_client_id,
@@ -29,20 +30,45 @@ const NEW_DOC_SUMMARY: &str = "New document ready for collaborative Page and Edg
 
 /// Give a store replica a fresh client ID when merged history reuses its current one.
 pub(crate) fn adopt_client_if_required(page: &mut PageDocSession) {
-    if page.inner().client_required()
-        && let Ok(cid) = try_random_client_id()
-    {
-        page.inner_mut().set_client(cid);
+    let _ = page.rotate_client_id_if_required();
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MergeOutcome {
+    Rejected,
+    Unchanged,
+    Changed,
+}
+
+impl MergeOutcome {
+    pub(crate) fn is_accepted(self) -> bool {
+        !matches!(self, Self::Rejected)
     }
 }
 
-/// Merge `update` into a store replica. Returns `false` when the update does not apply.
-pub(crate) fn merge_into_replica(page: &mut PageDocSession, update: &[u8]) -> bool {
-    if page.apply_remote_update_v1(update).is_err() {
-        return false;
-    }
+/// Merge an update into a store replica and report whether it changed the document.
+pub(crate) fn merge_into_replica(page: &mut PageDocSession, update: &[u8]) -> MergeOutcome {
+    let Ok(result) = page.apply_remote_update_v1(update) else {
+        return MergeOutcome::Rejected;
+    };
     adopt_client_if_required(page);
-    true
+    if result.commits.is_empty() {
+        MergeOutcome::Unchanged
+    } else {
+        MergeOutcome::Changed
+    }
+}
+
+fn rename_page_title(entry: &mut LiveDocEntry, new_title: &str, now_ms: u64) -> Option<Vec<u8>> {
+    let root = entry.snapshot.root.as_ref()?;
+    if matches!(&root.content, BlockContent::Page { title } if title.plain == new_title) {
+        return None;
+    }
+    entry
+        .session
+        .set_block_title_text(&root.id, new_title, now_ms)
+        .ok()?
+        .map(|commit| commit.update)
 }
 
 impl DesktopDocStore {
@@ -130,7 +156,7 @@ impl DesktopDocStore {
                 let Ok(mut session) = PageDocSession::new(&id, client_id) else {
                     return String::new();
                 };
-                if !merge_into_replica(&mut session, &bytes) {
+                if !merge_into_replica(&mut session, &bytes).is_accepted() {
                     return String::new();
                 }
                 self.mark_writer_started(&id);
@@ -244,8 +270,7 @@ impl DesktopDocStore {
         let block_id = format!("p-{}", self.next_seq);
         let entry = self.docs.get_mut(doc_id)?;
         let note_id = entry.note_id.clone();
-        let before = entry.session.encode_state_vector_v1().ok()?;
-        entry
+        let commit = entry
             .session
             .add_block(
                 &block_id,
@@ -262,9 +287,10 @@ impl DesktopDocStore {
         entry.revision = entry.session.revision();
         entry.meta.updated_at_ms = now_ms;
         entry.meta.summary = text.to_string();
-        let delta = entry.session.encode_diff_v1(&before).ok()?;
         self.index_doc_links(doc_id);
-        self.enqueue_doc_update(doc_id, delta);
+        if let Some(commit) = commit {
+            self.enqueue_doc_update(doc_id, commit.update);
+        }
         self.touch_meta();
         Some(block_id)
     }
@@ -300,18 +326,12 @@ impl DesktopDocStore {
         };
         entry.meta.title = new_title.to_string();
         entry.meta.updated_at_ms = now_ms;
-        let mut delta = None;
-        if let Some(bytes) = renamed_page {
-            merge_into_replica(&mut entry.session, &bytes);
-        } else if let Some(root_id) = entry.snapshot.root.as_ref().map(|r| r.id.clone())
-            && let Ok(before) = entry.session.encode_state_vector_v1()
-            && entry
-                .session
-                .set_block_title_text(&root_id, new_title, now_ms as u64)
-                .is_ok()
-        {
-            delta = entry.session.encode_diff_v1(&before).ok();
-        }
+        let delta = if let Some(bytes) = renamed_page {
+            let _ = merge_into_replica(&mut entry.session, &bytes);
+            None
+        } else {
+            rename_page_title(entry, new_title, now_ms as u64)
+        };
         if let Ok(snap) = entry.session.read_page_snapshot() {
             populate_note_and_surface_ids(entry, &snap);
             entry.snapshot = snap;
@@ -488,10 +508,16 @@ impl DesktopDocStore {
 }
 
 #[cfg(test)]
-mod tests {
-    use affine_store::directory::DocMode;
+pub(crate) mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use affine_client::{HostKind, WorkspaceSession};
+    use affine_store::{LOCAL_USER_ID, directory::DocMode, workspace_db::WorkspaceDb};
+    use blocksuite_playground_doc::client_id_from_seed;
+    use y_octo::{StateVector, Update};
 
     use super::*;
+    use crate::doc_store::{PendingUpdates, SessionWriter};
 
     #[test]
     fn rename_doc_preserves_seeded_outgoing_refs_and_backlinks() {
@@ -824,5 +850,107 @@ mod tests {
         assert!(!reopened.store.doc_is_template(&page_id));
         assert!(reopened.store.get_doc(&linked_id).is_some());
         assert!(reopened.store.get_doc(&plain_id).is_some());
+    }
+
+    pub(crate) fn bind_test_writer(
+        store: &mut DesktopDocStore,
+    ) -> (Arc<Mutex<WorkspaceSession>>, PendingUpdates) {
+        let space = store.active_workspace().id.clone();
+        let client = client_id_from_seed(77);
+        let mut db = WorkspaceDb::new(&space, LOCAL_USER_ID, client);
+        db.initialize_meta().unwrap();
+        let session = Arc::new(Mutex::new(
+            WorkspaceSession::from_local_workspace_db(db, client, HostKind::Native, 1).unwrap(),
+        ));
+        let pending = PendingUpdates::default();
+        store.bind_writer(SessionWriter::new(
+            &space,
+            session.clone(),
+            pending.clone(),
+            1,
+        ));
+        (session, pending)
+    }
+
+    fn doc_with_deletions(count: usize) -> (DesktopDocStore, String) {
+        let mut store = DesktopDocStore::seed_showcase("2026-12-09");
+        let doc = store.create_doc("Original title", DocMode::Page, None, 1);
+        let block = store
+            .append_paragraph(&doc, &"ab".repeat(count), 2)
+            .unwrap();
+        let entry = store.docs.get_mut(&doc).unwrap();
+        entry
+            .session
+            .untracked_edit(|page| {
+                for i in (0..count as u64).rev() {
+                    page.remove_text(&block, "prop:text", 2 * i + 1, 1, 3)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        entry.snapshot = entry.session.read_page_snapshot().unwrap();
+        entry.revision = entry.session.revision();
+        (store, doc)
+    }
+
+    #[test]
+    fn paragraph_and_title_commits_replay_without_historical_deletions() {
+        for append in [true, false] {
+            let (mut store, doc) = doc_with_deletions(3000);
+            let source = &store.get_doc(&doc).unwrap().session;
+            let before = source.encode_state_vector_v1().unwrap();
+            let mut replay = PageDocSession::new(&doc, client_id_from_seed(78)).unwrap();
+            replay
+                .apply_remote_update_v1(&source.encode_update_v1().unwrap())
+                .unwrap();
+
+            let delta = if append {
+                let (_, pending) = bind_test_writer(&mut store);
+                store.mark_writer_started(&doc);
+                store
+                    .append_paragraph(&doc, "Appended paragraph", 4)
+                    .unwrap();
+                pending.lock().unwrap().pop_front().unwrap().1
+            } else {
+                let revision = store.get_doc(&doc).unwrap().revision;
+                assert!(store.rename_doc(&doc, "Original title", 4));
+                assert_eq!(store.get_doc(&doc).unwrap().revision, revision);
+                let entry = store.docs.get_mut(&doc).unwrap();
+                assert!(rename_page_title(entry, "Original title", 4).is_none());
+                rename_page_title(entry, "Changed title", 4).unwrap()
+            };
+            let source = &store.get_doc(&doc).unwrap().session;
+            let legacy = source.encode_diff_v1(&before).unwrap();
+            assert!(
+                delta.len() < legacy.len() / 4,
+                "{} vs {}",
+                delta.len(),
+                legacy.len()
+            );
+            let state = source.encode_state_vector_v1().unwrap();
+            let vector = StateVector::decode_v1(&state).unwrap();
+            let deletes = Update::decode_v1(&delta)
+                .unwrap()
+                .delete_set_iter(vector.clone())
+                .count();
+            assert_eq!(deletes, usize::from(!append));
+            assert_eq!(
+                Update::decode_v1(&legacy)
+                    .unwrap()
+                    .delete_set_iter(vector)
+                    .count(),
+                3000 + deletes
+            );
+            replay.apply_remote_update_v1(&delta).unwrap();
+            assert_eq!(
+                replay.read_page_snapshot().unwrap(),
+                source.read_page_snapshot().unwrap()
+            );
+            assert_eq!(replay.encode_state_vector_v1().unwrap(), state);
+            assert_eq!(
+                replay.encode_diff_v1(&state).unwrap(),
+                source.encode_diff_v1(&state).unwrap()
+            );
+        }
     }
 }

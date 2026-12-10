@@ -13,7 +13,10 @@ use blocksuite_playground_doc::{
 };
 use y_octo::{Any, TextAttributes, TextDeltaOp, TextInsert};
 
-use super::{DesktopDocMeta, DesktopDocStore, DocHydrationState, LiveDocEntry, OutlineHeading};
+use super::{
+    DesktopDocMeta, DesktopDocStore, DocHydrationState, LiveDocEntry, OutlineHeading,
+    adopt_client_if_required, populate_note_and_surface_ids,
+};
 
 pub(crate) fn sync_entry_links(entry: &mut LiveDocEntry) -> (bool, Vec<DocRefEdge>) {
     let edges = extract_outbound_doc_refs(&entry.snapshot);
@@ -64,21 +67,19 @@ impl DesktopDocStore {
             return false;
         };
         let note = entry.note_id.clone();
-        let (Ok(client_id), Ok(state)) = (try_random_client_id(), entry.session.encode_update_v1())
-        else {
-            return false;
-        };
         if note.is_empty() || entry.meta.outgoing_refs.iter().any(|id| id == child) {
             return false;
         }
-        let Ok(mut page) = PageDocSession::new(parent, client_id) else {
+        let Ok(rand_id) = try_random_client_id() else {
             return false;
         };
-        if page.apply_remote_update_v1(&state).is_err() {
+        self.ensure_local_session_doc_loaded(parent);
+        let Some(entry) = self.docs.get_mut(parent) else {
             return false;
-        }
+        };
+        adopt_client_if_required(&mut entry.session);
         let now = now_ms.max(0) as u64;
-        let block = format!("p-{client_id:x}");
+        let block = format!("p-{rand_id:x}");
         let reference = Any::Object(Box::new(
             [
                 ("type".into(), Any::String("LinkedPage".into())),
@@ -87,7 +88,7 @@ impl DesktopDocStore {
             .into_iter()
             .collect(),
         ));
-        let commit = page.structural_edit(now, |page| {
+        let Ok(Some(commit)) = entry.session.untracked_edit(|page| {
             let spec = BlockSpec::Paragraph {
                 paragraph_type: ParagraphType::Text,
                 text: String::new(),
@@ -99,11 +100,25 @@ impl DesktopDocStore {
             };
             page.apply_text_delta(&block, "prop:text", &[insert], now)?;
             Ok(())
-        });
-        match commit {
-            Ok(Some(commit)) => self.apply_remote_doc_update(parent, &commit.update),
-            _ => false,
+        }) else {
+            return false;
+        };
+        let links = if let Ok(snapshot) = entry.session.read_page_snapshot() {
+            populate_note_and_surface_ids(entry, &snapshot);
+            entry.snapshot = snapshot;
+            Some(sync_entry_links(entry))
+        } else {
+            None
+        };
+        entry.revision = entry.session.revision();
+        let revision = entry.revision;
+        let trashed = entry.meta.trashed;
+        if let Some((changed, edges)) = links {
+            self.update_link_graph(parent, edges, trashed, revision, changed);
         }
+        self.touch_meta();
+        self.enqueue_doc_update(parent, commit.update);
+        true
     }
 
     /// Extract H1-H6 outline headings from a live document snapshot.
@@ -345,11 +360,14 @@ mod tests {
     use blocksuite_playground_doc::{
         client_id_from_seed,
         schema::{BlockSpec, ParagraphType},
-        session::PageDocSession,
     };
     use y_octo::{Any, TextAttributes, TextDeltaOp, TextInsert};
 
     use super::*;
+    use crate::doc_store::{
+        load::record_deferred_session_docs, merge_pending_updates,
+        mutations::tests::bind_test_writer,
+    };
 
     fn reference_full_scan_backlinks<'a>(
         store: &'a DesktopDocStore,
@@ -629,5 +647,65 @@ mod tests {
         assert_eq!(headings[1].block_id, "h-2");
         assert_eq!(headings[1].level, 2);
         assert_eq!(headings[1].text, "Second Section");
+    }
+
+    #[test]
+    fn link_registers_deferred_parent_and_preserves_undo_and_metadata() {
+        let mut store = DesktopDocStore::seed_showcase("2026-12-09");
+        let parent = store.create_doc("Parent", DocMode::Page, None, 20);
+        let child = store.create_doc("Child", DocMode::Page, None, 21);
+        let original = store
+            .append_paragraph(&parent, "Parent baseline", 22)
+            .unwrap();
+
+        // A hydrated local replica has the baseline but no local undo entries.
+        let entry = store.docs.get_mut(&parent).unwrap();
+        let state = entry.session.encode_update_v1().unwrap();
+        let mut replica = PageDocSession::new(&parent, client_id_from_seed(79)).unwrap();
+        replica.apply_remote_update_v1(&state).unwrap();
+        entry.session = replica;
+        entry.revision = entry.session.revision();
+        let revision = entry.revision;
+        let summary = entry.meta.summary.clone();
+        let updated_at = entry.meta.updated_at_ms;
+        store.link_graph.remove_doc(&parent);
+        store.index_doc_links(&parent);
+
+        let (session, pending) = bind_test_writer(&mut store);
+        {
+            let guard = session.lock().unwrap();
+            assert!(!guard.is_doc_loaded(&parent));
+            record_deferred_session_docs(
+                guard.client_id(),
+                &guard.directory().shared_directory(),
+                [(parent.clone(), revision)].into(),
+            );
+        }
+
+        assert!(store.link_child_doc(&parent, &child, 23));
+        assert!(!store.link_child_doc(&parent, &child, 24));
+        let entry = store.get_doc(&parent).unwrap();
+        assert!(!entry.session.can_undo());
+        assert_eq!(entry.meta.updated_at_ms, updated_at);
+        assert_eq!(entry.meta.summary, summary);
+        assert_eq!(entry.meta.outgoing_refs, std::slice::from_ref(&child));
+        assert!(
+            store
+                .backlinks_for(&child)
+                .iter()
+                .any(|entry| entry.id == parent)
+        );
+        let mut guard = session.lock().unwrap();
+        assert!(guard.is_doc_loaded(&parent));
+        assert_eq!(guard.doc_update_v1(&parent).unwrap(), state);
+        assert_eq!(pending.lock().unwrap().len(), 1);
+        merge_pending_updates(&pending, &mut guard, 25).unwrap();
+        let mut saved = PageDocSession::new(&parent, client_id_from_seed(80)).unwrap();
+        saved
+            .apply_remote_update_v1(&guard.doc_update_v1(&parent).unwrap())
+            .unwrap();
+        let snapshot = saved.read_page_snapshot().unwrap();
+        assert!(snapshot.block(&original).is_some());
+        assert_eq!(snapshot, entry.snapshot);
     }
 }
