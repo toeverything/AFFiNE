@@ -1,5 +1,6 @@
-//! Host sync tick integration test: the periodic tick of the bridge pushes unopened offline
-//! documents to the server.
+//! Host sync tick integration tests: the periodic tick of the bridge pushes unopened offline
+//! documents to the server, and a host wake or a local edit with a ready peer starts a tick
+//! without the timer, while an edit with an offline peer waits for it.
 
 use std::{
     cell::{Cell, RefCell},
@@ -17,7 +18,7 @@ use affine_client::{
 use affine_mobile::{
     Locale, MobileAppState, MobileShellView, MobileWorkspaceBridge, seed_showcase_state,
 };
-use affine_store::{AccountScope, CanonicalOrigin, DocRoute, WorkspaceResource};
+use affine_store::{AccountScope, CanonicalOrigin, DocRoute, PeerSyncState, WorkspaceResource};
 use ui_tokens::ThemeMode;
 
 mod memory_peer {
@@ -516,4 +517,83 @@ async fn switching_before_the_first_tick_saves_the_new_page_and_title() {
     );
     reopened.close().await;
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_host_wake_and_an_edit_with_a_ready_peer_tick_at_once_and_an_offline_edit_waits_for_the_timer()
+ {
+    let base_dir =
+        std::env::temp_dir().join(format!("affine-mobile-sync-wake-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base_dir);
+    let store = SqliteWorkspaceStore::open(&base_dir, "workspace", SERVER, WS_ID)
+        .await
+        .unwrap();
+    let mut session = store
+        .load_workspace_session("u-wake", 9911, HostKind::Native, SERVER, WS_URL, 2_000)
+        .await
+        .unwrap();
+    let peer = memory_peer::MemoryDocumentPeer::with_empty_server();
+    session.bind_document_peer(Box::new(peer.clone())).unwrap();
+    let transport = Arc::new(Mutex::new(MemoryHostBridge::new(
+        HostKind::Native,
+        "inst-sync-wake",
+    )));
+    let host = SqliteSyncHost::new(
+        Arc::new(store),
+        transport,
+        WS_URL.into(),
+        tokio::runtime::Handle::current(),
+    );
+    let state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01");
+    let (app, platform, window, completed) =
+        mount_connected_shell(state, MobileWorkspaceBridge::new(session), None, host);
+
+    let host_wake: &dyn Fn(&mut MobileShellView) = &|view| view.wake_workspace_sync();
+    let edit: &dyn Fn(&mut MobileShellView) = &|view| {
+        let workspace = view.state_mut().active_workspace_mut();
+        let next = workspace.doc_crdt_updates().len() as u8;
+        workspace.set_doc_crdt_update(&format!("doc-wake-{next}"), vec![0, 0]);
+    };
+    // (case, peer state, wake, whether it ticks within one frame)
+    let cases = [
+        (
+            "host wake, offline peer",
+            PeerSyncState::Offline,
+            host_wake,
+            true,
+        ),
+        ("edit, offline peer", PeerSyncState::Offline, edit, false),
+        ("edit, ready peer", PeerSyncState::Ready, edit, true),
+    ];
+    let mut ticks: i64 = 0;
+    for (case, peer_state, wake, at_once) in cases {
+        peer.set_state(peer_state);
+        app.update(|cx| {
+            window
+                .update(cx, |view, _, cx| {
+                    wake(view);
+                    cx.notify();
+                })
+                .unwrap()
+        });
+        // One frame of spacing, far below the one-second timer.
+        platform.advance_clock(Duration::from_millis(16));
+        if !at_once {
+            for _ in 0..32 {
+                platform.run_until_parked();
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(completed.get(), ticks, "{case}: ticked before the timer");
+            platform.advance_clock(SqliteSyncHost::INTERVAL + Duration::from_millis(100));
+        }
+        // SQLite completes on its own executor. Pump ready UI work at the same scheduler time.
+        while completed.get() <= ticks {
+            platform.run_until_parked();
+            tokio::task::yield_now().await;
+        }
+        ticks += 1;
+        assert_eq!(completed.get(), ticks, "{case}");
+    }
+    drop((app, window));
+    let _ = std::fs::remove_dir_all(&base_dir);
 }

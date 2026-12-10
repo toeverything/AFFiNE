@@ -11,7 +11,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use affine_client::{ClientResult, WorkspaceSession};
+use affine_client::{ClientResult, WorkspaceSession, doc_sync::SyncWake};
 use blocksuite_playground_doc::session::PageDocSession;
 
 use super::DesktopDocStore;
@@ -42,6 +42,8 @@ pub struct SessionWriter {
     started: HashSet<String>,
     /// Latest shell timestamp written through this writer, for commands that carry none.
     last_ms: i64,
+    /// The sync of a cloud workspace takes each queued edit at once.
+    wake: Option<SyncWake>,
 }
 
 impl SessionWriter {
@@ -57,6 +59,7 @@ impl SessionWriter {
             pending,
             started: HashSet::new(),
             last_ms: now_ms.max(1),
+            wake: None,
         }
     }
 
@@ -66,6 +69,13 @@ impl SessionWriter {
         let mut session = self.session.lock().unwrap_or_else(|e| e.into_inner());
         merge_pending_updates(&self.pending, &mut session, now_ms)?;
         Ok(session)
+    }
+
+    /// Whether the session syncs with a document peer.
+    fn syncs(&self) -> bool {
+        self.session
+            .lock()
+            .is_ok_and(|session| session.document_peer().is_some())
     }
 
     fn enqueue(&mut self, doc_id: &str, page: &PageDocSession, delta: Vec<u8>) {
@@ -82,15 +92,35 @@ impl SessionWriter {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push_back((doc_id.to_owned(), bytes));
+        if let Some(wake) = &self.wake {
+            wake.wake();
+        }
     }
 }
 
 impl DesktopDocStore {
-    /// Make `writer` the single durable writer of its workspace.
-    pub fn bind_writer(&mut self, writer: SessionWriter) {
+    /// Make `writer` the single durable writer of its workspace. A writer of a session that
+    /// syncs with a document peer wakes the replica clock with each edit from the start.
+    pub fn bind_writer(&mut self, mut writer: SessionWriter) {
+        if writer.wake.is_none() && writer.syncs() {
+            writer.wake = self.replica_wake.clone();
+        }
         self.writer = Some(writer);
         self.load_connected_navigation();
         self.load_connected_favorites();
+    }
+
+    /// Keep the wake of the cloud replica clock for the writers of synced sessions, the bound
+    /// one included.
+    pub(crate) fn set_replica_wake(&mut self, wake: SyncWake) {
+        if let Some(writer) = self
+            .writer
+            .as_mut()
+            .filter(|writer| writer.wake.is_none() && writer.syncs())
+        {
+            writer.wake = Some(wake.clone());
+        }
+        self.replica_wake = Some(wake);
     }
 
     /// Detach the connected session. Later edits stay in memory only.
@@ -128,7 +158,33 @@ impl DesktopDocStore {
         op: impl FnOnce(&mut WorkspaceSession) -> ClientResult<T>,
     ) -> Option<ClientResult<T>> {
         let writer = self.active_writer()?;
-        Some(writer.lock(now_ms).and_then(|mut session| op(&mut session)))
+        let wake = writer.wake.clone();
+        let queued = !writer
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty();
+        // What the session still has to write or push: a write changes it, a read does not.
+        let unsent = |session: &WorkspaceSession| {
+            (
+                session.pending_persist_count(),
+                session.pending_push_doc_ids().len(),
+            )
+        };
+        let (result, wrote) = match writer.lock(now_ms) {
+            Ok(mut session) => {
+                let before = unsent(&session);
+                let result = op(&mut session);
+                let wrote = queued || unsent(&session) != before;
+                (result, wrote)
+            }
+            Err(error) => (Err(error), false),
+        };
+        // The session lock is released: the replica clock takes the write at once.
+        if let Some(wake) = wake.filter(|_| wrote) {
+            wake.wake();
+        }
+        Some(result)
     }
 
     /// Queue a document edit for the connected session of the active workspace.

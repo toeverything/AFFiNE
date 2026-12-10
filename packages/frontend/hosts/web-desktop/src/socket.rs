@@ -1,4 +1,6 @@
-use affine_client::{ClientError, ClientResult, HostBridge, HostKind, WorkspaceSession, WsHandle};
+use affine_client::{
+    ClientError, ClientResult, HostBridge, HostKind, WorkspaceSession, WsHandle, doc_sync::WsEvent,
+};
 use js_sys::{Array, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast as _, prelude::*};
 
@@ -9,6 +11,10 @@ extern "C" {
 
     #[wasm_bindgen(method, js_name = cookieAccount)]
     pub(crate) fn cookie_account(this: &BrowserCloud) -> Option<String>;
+
+    /// Call `wake` once a microtask after the replica connections receive frames.
+    #[wasm_bindgen(method, js_name = setWake)]
+    pub(crate) fn set_wake(this: &BrowserCloud, wake: &js_sys::Function);
 
     /// Open the replica store of workspace `id`. The shell shows it as `shell_id`.
     #[wasm_bindgen(method, catch, js_name = openWorkspace)]
@@ -184,26 +190,25 @@ impl Socket {
         }
     }
 
+    /// Hand the frames that the connection received to the session, then tick it. A frame
+    /// that fails stops neither the frames after it in the batch nor the tick.
     pub(crate) fn tick(&mut self, session: &mut WorkspaceSession, now: i64) -> ClientResult<()> {
-        let url = self.endpoint.clone();
-        let handle = self.handle;
-        for event in self.io.events().iter() {
-            if self.handle != handle {
-                break;
-            }
+        let (url, handle) = (self.endpoint.clone(), self.handle);
+        let events = self.io.events().into_iter().map(|event| {
             if event.is_undefined() {
-                session.on_ws_open_for(self, handle, &url, now)?;
+                WsEvent::Open
             } else if let Some(text) = event.as_string() {
-                session.on_ws_text_for(self, handle, &url, &text, now)?;
+                WsEvent::Text(text)
             } else if event.is_null() {
-                session.on_ws_error_for(self, handle, &url, "Connection closed", now)?;
+                WsEvent::Closed("Connection closed".into())
             } else {
-                let bytes = Uint8Array::new(&event).to_vec();
-                session.on_ws_binary_for(self, handle, &url, &bytes, now)?;
+                WsEvent::Binary(Uint8Array::new(&event).to_vec())
             }
-        }
-        session.on_tick(self, &url, now)?;
-        Ok(())
+        });
+        let events: Vec<_> = events.collect();
+        let (_, delivered) = session.on_ws_events_for(self, handle, &url, events, now);
+        let ticked = session.on_tick(self, &url, now).map(drop);
+        delivered.and(ticked)
     }
 
     pub(crate) fn connect_session(

@@ -62,6 +62,11 @@ impl Replica {
     }
 
     pub(crate) fn tick(&mut self, docs: &[String], now: i64) -> ClientResult<()> {
+        self.tick_sending(docs, true, now)
+    }
+
+    /// Merge the editor queue, exchange frames when `sends`, and write the result to the store.
+    fn tick_sending(&mut self, docs: &[String], sends: bool, now: i64) -> ClientResult<()> {
         let mut session = self.session.lock().map_err(Self::lock_error)?;
         merge_pending_updates(&self.editor, &mut session, now)?;
         self.control.update(
@@ -71,7 +76,8 @@ impl Replica {
                 .collect(),
             self.io.can_write(),
         );
-        let sync = if self.active {
+        let online = self.active && sends;
+        let sync = if online {
             session.poll_web_reconciliation(self.unpushed.keys().map(String::as_str), now);
             self.socket.tick(&mut session, now)
         } else {
@@ -118,7 +124,7 @@ impl Replica {
             self.deleted.remove(&id);
         }
         sync?;
-        if !self.active {
+        if !online {
             return Ok(());
         }
         match session.sync_status() {
@@ -558,6 +564,7 @@ impl DesktopCloudHost for WebHost {
     fn tick_web_workspace(
         &mut self,
         visible: Option<(&AccountScope, &str, &[String])>,
+        sends: &dyn Fn(&AccountScope, &str) -> bool,
         now: i64,
     ) -> Vec<(AccountScope, Option<String>, RemoteError)> {
         let mut errors = std::mem::take(&mut *self.notices.borrow_mut());
@@ -576,7 +583,9 @@ impl DesktopCloudHost for WebHost {
             let docs = visible
                 .filter(|(account, workspace, _)| *account == scope && *workspace == id)
                 .map_or(&[][..], |(_, _, docs)| docs);
-            if let Err(ClientError::Remote(error)) = replica.tick(docs, now) {
+            if let Err(ClientError::Remote(error)) =
+                replica.tick_sending(docs, sends(scope, id), now)
+            {
                 let workspace = (error != RemoteError::SessionExpired).then(|| id.clone());
                 errors.push((scope.clone(), workspace, error));
             }

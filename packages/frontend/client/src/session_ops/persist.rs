@@ -98,7 +98,21 @@ impl WorkspaceSession {
         #[cfg(feature = "cloud-sync")]
         let (proof, digest) = {
             let doc_id = doc_id.into();
-            if let Some(address) = self.doc_address(&doc_id) {
+            let ready = self
+                .sync
+                .as_ref()
+                .is_some_and(|peer| peer.state() == affine_store::PeerSyncState::Ready);
+            if ready && intent == PushIntent::Update && self.doc_sync.holds_next_push(&doc_id) {
+                // The push before it has no receipt yet: this update goes out merged with the
+                // next ones when that receipt comes.
+                let update = update.into();
+                let digest = update_digest(&doc_id, &update);
+                let seq = self.doc_sync.mark_local_write(&doc_id);
+                self.doc_sync.hold_push(&doc_id, seq, update.into_owned());
+                (RowProof::Pushed(seq), Some(digest))
+            } else if let Some(address) = self.doc_address(&doc_id) {
+                // A push that cannot wait goes out after the updates that wait.
+                self.release_held_push_of(&doc_id, now_ms);
                 if let Some(peer) = &mut self.sync {
                     let update = update.into();
                     let digest = update_digest(&doc_id, &update);
@@ -114,6 +128,10 @@ impl WorkspaceSession {
                     )?;
                     // The push succeeded, so the document takes the number it was sent with.
                     self.doc_sync.mark_local_write(&doc_id);
+                    if ready {
+                        self.doc_sync
+                            .note_live_push(&doc_id, seq, Vec::new(), now_ms);
+                    }
                     (RowProof::Pushed(seq), Some(digest))
                 } else {
                     self.doc_sync.seed_unpushed_docs([doc_id]);

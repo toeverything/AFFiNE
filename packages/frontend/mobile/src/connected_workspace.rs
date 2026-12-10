@@ -6,10 +6,19 @@ use crate::{
     shell_actions::try_workspace_bridge,
     state::{MobileAppState, WorkspaceData, workspace_account_scope},
 };
-use affine_client::{ClientError, ClientResult, SqliteSyncHost};
-use affine_store::{AccountScope, PeerSyncEvent};
-use std::sync::{Arc, Weak};
+use affine_client::{ClientError, ClientResult, SqliteSyncHost, doc_sync::SyncWake};
+use affine_store::{AccountScope, PeerSyncEvent, PeerSyncState};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::{Arc, Weak},
+    time::Duration,
+};
 use ui::Context;
+
+/// The shortest time between two ticks that wakes start, so that a stream of edits costs at
+/// most one tick a frame.
+const WAKE_SPACING: Duration = Duration::from_millis(16);
 
 pub(crate) struct ConnectedWorkspace {
     pub(crate) workspace_id: String,
@@ -21,6 +30,12 @@ pub(crate) struct ConnectedWorkspace {
     work: Arc<()>,
     /// The workspace that a selection asked for while sync work kept this one attached.
     deferred: Option<WorkspaceKey>,
+    /// A local edit of a workspace with a ready document peer or a host signal starts the next
+    /// tick at once. The timer only keeps the connection alive and retries.
+    wake: SyncWake,
+    /// Only a workspace that syncs with a document peer watches its edits: a local one keeps
+    /// the timed save.
+    _edits: Option<ui::Subscription>,
     _timer: ui::Task<()>,
 }
 
@@ -93,6 +108,7 @@ impl MobileShellView {
         }
         self.prepare_workspace_detach(now_ms)?;
         host.connect(bridge.session_mut(), now_ms)?;
+        let synced = bridge.session().document_peer().is_some();
         self.mount_workspace_bridge(bridge, now_ms);
         self.state.active_workspace_mut().store_backed = true;
         let clock = cx.background_executor().clone();
@@ -106,6 +122,20 @@ impl MobileShellView {
         };
         let work = Arc::new(());
         let identity = Arc::downgrade(&work);
+        let wake = SyncWake::default();
+        let mut waiter = wake.waiter();
+        // The CRDT generation that the sync already holds: a newer one is a local edit.
+        let seen = Rc::new(Cell::new(self.state.active_workspace().crdt_generation()));
+        let edits = synced.then(|| {
+            let (wake, seen) = (wake.clone(), seen.clone());
+            let shell = cx.entity();
+            cx.observe(&shell, move |shell, _, _| {
+                let generation = shell.state.active_workspace().crdt_generation();
+                if seen.replace(generation) != generation && shell.workspace_peer_may_push() {
+                    wake.wake();
+                }
+            })
+        });
         self.connection = Some(ConnectedWorkspace {
             workspace_id,
             account,
@@ -113,9 +143,16 @@ impl MobileShellView {
             now_ms: Box::new(sync_time.clone()),
             work,
             deferred: None,
+            wake,
+            _edits: edits,
             _timer: cx.spawn(async move |view, cx| {
+                let mut woken = false;
                 loop {
-                    clock.timer(SqliteSyncHost::INTERVAL).await;
+                    // A wake ticks at once; wakes during the next frame join the tick after it.
+                    if woken {
+                        clock.timer(WAKE_SPACING).await;
+                    }
+                    woken = waiter.wait_or(clock.timer(SqliteSyncHost::INTERVAL)).await;
                     let time = sync_time();
                     let Ok(Some(prepared)) = view.update(cx, |shell, _| {
                         let connection = current_connection(shell, &identity)?;
@@ -160,6 +197,8 @@ impl MobileShellView {
                                     .lock()
                                     .unwrap_or_else(|e| e.into_inner())
                                     .sync_into_state(&mut shell.state, time);
+                                // The projection is no local edit: it wakes no tick.
+                                seen.set(shell.state.active_workspace().crdt_generation());
                                 let resumed = shell.maybe_resume_waiting_sign_out(cx);
                                 if changed || resumed {
                                     cx.notify();
@@ -176,6 +215,29 @@ impl MobileShellView {
             }),
         });
         Ok(())
+    }
+
+    /// Whether a local edit has a ready peer to go to now. An offline peer gets the edit at the
+    /// timed tick, so offline typing does not write SQLite at each frame. While a tick holds the
+    /// bridge the edit wakes the tick after it.
+    fn workspace_peer_may_push(&self) -> bool {
+        let Some(shared) = &self.workspace_bridge else {
+            return false;
+        };
+        try_workspace_bridge(shared).map_or(true, |bridge| {
+            bridge
+                .session()
+                .document_peer()
+                .is_some_and(|peer| peer.state() == PeerSyncState::Ready)
+        })
+    }
+
+    /// Start the next sync tick of the connected workspace at once, for example when the host
+    /// transport received a frame.
+    pub fn wake_workspace_sync(&self) {
+        if let Some(connection) = &self.connection {
+            connection.wake.wake();
+        }
     }
 
     /// Load page `doc_id` of the connected workspace from SQLite into its session and show it.

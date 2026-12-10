@@ -36,6 +36,10 @@ impl MemoryDocumentPeer {
         peer
     }
 
+    pub fn set_state(&self, state: PeerSyncState) {
+        self.0.lock().unwrap().state = state;
+    }
+
     pub fn set_event(&self, event: PeerSyncEvent) {
         self.0.lock().unwrap().events.push(event);
     }

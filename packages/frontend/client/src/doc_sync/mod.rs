@@ -3,14 +3,22 @@
 //!
 //! Compiles on both native targets and `wasm32-unknown-unknown` with zero system wall-clock calls.
 
+#[cfg(feature = "cloud-sync")]
+mod coalesce;
+mod drive;
 pub(crate) mod driver;
 mod flush_queue;
 mod invalidation;
+#[cfg(all(test, feature = "cloud-sync"))]
+mod realtime_tests;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod receipts;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+#[cfg(feature = "cloud-sync")]
+pub use coalesce::HELD_PUSH_MAX_WAIT_MS;
+pub use drive::{SyncWaiter, SyncWake, WsEvent};
 pub(crate) use driver::is_non_empty_update;
 
 #[cfg(any(feature = "cloud-sync", not(target_family = "wasm"), test))]
@@ -152,6 +160,8 @@ pub struct DocSyncCoordinator {
     pending_delete_candidates: BTreeSet<String>,
     loading_candidates: BTreeSet<String>,
     invalidation: InvalidationRepairState,
+    #[cfg(feature = "cloud-sync")]
+    coalescer: coalesce::PushCoalescer,
 }
 
 impl DocSyncCoordinator {
@@ -498,6 +508,11 @@ impl DocSyncCoordinator {
     }
 
     fn acknowledge_push_inner(&mut self, doc_id: &str, seq: u64, timestamp: Option<i64>) {
+        // A merged push acknowledges every update that it carries.
+        #[cfg(feature = "cloud-sync")]
+        let covers = self.take_push_covers(doc_id, seq);
+        #[cfg(not(feature = "cloud-sync"))]
+        let covers = Vec::new();
         let Some(entry) = self.entries.get_mut(doc_id) else {
             return;
         };
@@ -508,7 +523,11 @@ impl DocSyncCoordinator {
             entry.advance_remote_ts(timestamp);
         }
         entry.remote_baseline_known = true;
-        entry.out_of_order_acks.insert(seq);
+        for acked in covers.into_iter().chain([seq]) {
+            if entry.in_flight_pushes.contains(&acked) {
+                entry.out_of_order_acks.insert(acked);
+            }
+        }
         entry.advance_acked_prefix();
         self.settle_acknowledged_pushes(doc_id);
     }

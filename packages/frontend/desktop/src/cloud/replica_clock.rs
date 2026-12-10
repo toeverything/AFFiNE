@@ -3,14 +3,25 @@
 
 use std::{collections::BTreeMap, time::Duration};
 
-use affine_store::workspace_db::{USERDATA_TABLE_NAMES, WORKSPACE_DB_TABLE_NAMES};
+use affine_client::{auth::AccountAccess, doc_sync::SyncWake};
+use affine_store::{
+    AccountScope,
+    workspace_db::{USERDATA_TABLE_NAMES, WORKSPACE_DB_TABLE_NAMES},
+};
 use ui::Context;
 
-use super::{web_replica::web_cloud_metadata, web_session::WebSessionSource};
+use super::{DesktopCloudHost, web_replica::web_cloud_metadata, web_session::WebSessionSource};
 use crate::{
     DesktopShellView,
     doc_store::{LoadedWorkspaceMetadata, unhydrated_doc_entry},
 };
+
+/// The tick that drives reconnects, heartbeats, and protocol deadlines without a wake.
+const MAINTENANCE_TICK: Duration = Duration::from_millis(250);
+
+/// The shortest time between two ticks that wakes start, so that a stream of wakes costs at
+/// most one tick a frame.
+const WAKE_SPACING: Duration = Duration::from_millis(16);
 
 /// The replica revisions that the native shell projected for the bound workspace.
 #[cfg(not(target_arch = "wasm32"))]
@@ -39,22 +50,53 @@ impl DesktopShellView {
         }) if expected.eq_ignore_ascii_case(email.trim()))
     }
 
-    /// Tick the host replicas every 250 ms. `now` reads the host wall clock in Unix
-    /// milliseconds.
+    /// Tick the host replicas through the [`DesktopCloud`] every 250 ms. `now` reads the host
+    /// wall clock in Unix milliseconds.
     pub fn start_web_cloud_clock(
         &mut self,
         now: impl Fn() -> i64 + 'static,
         cx: &mut Context<Self>,
     ) {
+        self.run_replica_clock(None, SyncWake::default(), now, cx);
+    }
+
+    /// Tick the host replicas at once when `wake` fires, and every 250 ms for reconnects,
+    /// heartbeats, and protocol deadlines. `pump` is a second handle of the host over the same
+    /// replicas: the clock ticks them through it, so an account operation that holds the
+    /// [`DesktopCloud`] stops no sync.
+    pub fn start_cloud_replica_clock(
+        &mut self,
+        pump: Box<dyn DesktopCloudHost>,
+        wake: SyncWake,
+        now: impl Fn() -> i64 + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_replica_clock(Some(pump), wake, now, cx);
+    }
+
+    fn run_replica_clock(
+        &mut self,
+        mut pump: Option<Box<dyn DesktopCloudHost>>,
+        wake: SyncWake,
+        now: impl Fn() -> i64 + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let clock = self.cloud_clock.0.clone();
+        // Each writer of a synced session wakes the clock with its edits and writes.
+        self.state.store.set_replica_wake(wake.clone());
+        let mut waiter = wake.waiter();
         cx.spawn(async move |shell, cx| {
             loop {
-                clock.timer(Duration::from_millis(250)).await;
-                if shell
-                    .update(cx, |shell, cx| shell.tick_web_cloud(now(), cx))
-                    .is_err()
-                {
+                let woken = waiter.wait_or(clock.timer(MAINTENANCE_TICK)).await;
+                let ticked = shell.update(cx, |shell, cx| {
+                    shell.tick_web_cloud(pump.as_deref_mut(), now(), cx)
+                });
+                if ticked.is_err() {
                     break;
+                }
+                // Wakes that come during the next frame join one tick.
+                if woken {
+                    clock.timer(WAKE_SPACING).await;
                 }
             }
         })
@@ -88,16 +130,27 @@ impl DesktopShellView {
         );
     }
 
-    fn tick_web_cloud(&mut self, now: i64, cx: &mut Context<Self>) {
+    fn tick_web_cloud(
+        &mut self,
+        pump: Option<&mut (dyn DesktopCloudHost + 'static)>,
+        now: i64,
+        cx: &mut Context<Self>,
+    ) {
         if self.cloud.retry_web_catalog && !self.cloud.busy {
             self.web_cloud_online(cx);
         }
-        let Some(cloud) = self.cloud_runtime.as_mut() else {
-            self.save_bound_cloud_route();
-            return;
+        let host = match pump {
+            Some(pump) => pump,
+            None => match self.cloud_runtime.as_mut() {
+                Some(cloud) => cloud.host.as_mut(),
+                None => {
+                    self.save_bound_cloud_route();
+                    return;
+                }
+            },
         };
         for (scope, id) in std::mem::take(&mut self.cloud.web_closed_workspaces) {
-            cloud.host.close_web_workspace(&scope, &id);
+            host.close_web_workspace(&scope, &id);
         }
         let binding = self.cloud.binding.as_ref();
         let visible: Vec<_> = self
@@ -107,7 +160,16 @@ impl DesktopShellView {
             .iter()
             .filter_map(|pane| pane.active_route().doc_id().map(str::to_owned))
             .collect();
-        let errors = cloud.host.tick_web_workspace(
+        // Only an active account sends, and never for a sealed workspace: also while an
+        // account operation that ends the account still runs, and not for an account that this
+        // shell does not know yet.
+        let (access, workspace_access) = (&self.cloud.access, &self.cloud.workspace_access);
+        let sends = |scope: &AccountScope, id: &str| {
+            access.get(scope) == Some(&AccountAccess::Active)
+                && workspace_access.get(&(scope.clone(), id.to_owned()))
+                    != Some(&AccountAccess::Sealed)
+        };
+        let errors = host.tick_web_workspace(
             binding.map(|binding| {
                 (
                     &binding.scope,
@@ -115,11 +177,12 @@ impl DesktopShellView {
                     visible.as_slice(),
                 )
             }),
+            &sends,
             now,
         );
         #[cfg(target_arch = "wasm32")]
         {
-            let storage_failed = cloud.host.web_workspace_storage_failed();
+            let storage_failed = host.web_workspace_storage_failed();
             if std::mem::replace(&mut self.cloud.web_storage_failed, storage_failed)
                 != storage_failed
             {
@@ -281,9 +344,12 @@ impl DesktopShellView {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::{
+        rc::Rc,
+        sync::{Arc, Mutex},
+    };
 
-    use affine_client::{HostKind, WorkspaceSession, auth::AccountAccess};
+    use affine_client::{HostKind, WorkspaceSession};
     use affine_store::{
         CanonicalOrigin,
         directory::DocMode,
@@ -867,5 +933,164 @@ mod tests {
                 );
             }
         });
+    }
+
+    /// A shell signed in to `lin` with workspace `ws-1` bound, ticked by a pump of its own.
+    fn pumped_shell() -> (crate::cloud::account_ops::tests::Harness, SyncWake) {
+        use crate::cloud::account_ops::tests::{Fake, Harness, Ports, cookie_record, scope};
+        let fake = Fake::default();
+        *fake.credentials.borrow_mut() = Some(cookie_record("lin", false));
+        *fake.cookie.borrow_mut() = Some(scope());
+        *fake.catalog.borrow_mut() = vec![affine_client::remote::RemoteWorkspace {
+            id: "ws-1".into(),
+            name: "Team".into(),
+            read_only: false,
+        }];
+        let fake = Rc::new(fake);
+        let harness = Harness::web_with_cloud(fake.clone(), |cloud| cloud);
+        harness.platform.run_until_parked();
+        harness.shell(|view, cx| {
+            view.select_cloud_workspace(scope(), "ws-1".into(), "Team".into(), cx);
+        });
+        harness.platform.run_until_parked();
+        let wake = SyncWake::default();
+        let pump = Box::new(Ports(fake));
+        harness.shell(|view, cx| view.start_cloud_replica_clock(pump, wake.clone(), || 0, cx));
+        harness.platform.run_until_parked();
+        (harness, wake)
+    }
+
+    #[test]
+    fn a_wake_ticks_the_replicas_at_once_while_a_control_request_hangs_and_only_an_active_account_sends()
+     {
+        use crate::cloud::account_ops::tests::scope;
+        let (harness, wake) = pumped_shell();
+        let ticks = || harness.fake.ticks.borrow().clone();
+        // A catalog read that never answers holds the cloud runtime.
+        harness.fake.catalog_held.borrow_mut().0 = true;
+        harness.shell(|view, cx| view.web_cloud_online(cx));
+        harness.platform.run_until_parked();
+        assert!(harness.shell(|view, _| view.cloud_runtime.is_none()));
+
+        // The maintenance clock stays still: only the wakes tick.
+        let mut seen = ticks().len();
+        for (case, access, workspace_access, sends) in [
+            ("active", AccountAccess::Active, None, true),
+            ("signed out", AccountAccess::SignedOut, None, false),
+            ("expired", AccountAccess::ReauthRequired, None, false),
+            ("vault locked", AccountAccess::VaultLocked, None, false),
+            (
+                "sealed workspace",
+                AccountAccess::Active,
+                Some(AccountAccess::Sealed),
+                false,
+            ),
+            ("active again", AccountAccess::Active, None, true),
+        ] {
+            harness.shell(|view, _| {
+                view.cloud.access.insert(scope(), access);
+                match workspace_access {
+                    Some(sealed) => {
+                        view.cloud
+                            .workspace_access
+                            .insert((scope(), "ws-1".into()), sealed);
+                    }
+                    None => {
+                        view.cloud.workspace_access.clear();
+                    }
+                }
+            });
+            wake.wake();
+            harness.platform.run_until_parked();
+            let after = ticks();
+            assert_eq!(after.len(), seen + 1, "{case}: one tick for the wake");
+            assert_eq!(after.last(), Some(&sends), "{case}");
+            seen = after.len();
+            // The next wake waits one frame, not the maintenance tick.
+            harness.platform.advance_clock(WAKE_SPACING);
+            harness.platform.run_until_parked();
+            assert_eq!(ticks().len(), seen, "{case}: a frame starts no tick");
+        }
+        // An account that this shell does not know sends nothing.
+        harness.shell(|view, _| view.cloud.access.remove(&scope()));
+        wake.wake();
+        harness.platform.run_until_parked();
+        assert_eq!(ticks().last(), Some(&false), "unknown account");
+        assert!(
+            harness.shell(|view, _| view.cloud_runtime.is_none()),
+            "the read still hangs"
+        );
+    }
+
+    #[test]
+    fn a_synced_writer_wakes_the_replica_clock_with_each_edit_and_write_and_never_with_a_read() {
+        mod memory_peer {
+            include!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../client/tests/support/document_peer.rs"
+            ));
+        }
+        // (case, whether the session syncs with a peer, whether it wakes)
+        for (case, synced, wakes) in [
+            ("local session", false, false),
+            ("synced session", true, true),
+        ] {
+            let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-09");
+            let space = state.store.active_workspace().id.clone();
+            let doc = (state.store.docs.keys().next().cloned()).expect("a showcase document");
+            let mut db = WorkspaceDb::new(&space, USER_ID, client_id_from_seed(501));
+            db.initialize_meta().unwrap();
+            let mut session = WorkspaceSession::from_workspace_db(
+                db,
+                client_id_from_seed(501),
+                HostKind::Web,
+                ORIGIN,
+                ORIGIN,
+                NOW_MS,
+            )
+            .unwrap();
+            if synced {
+                session
+                    .bind_document_peer(Box::new(memory_peer::MemoryDocumentPeer::default()))
+                    .unwrap();
+            }
+            let wake = SyncWake::default();
+            let mut waiter = wake.waiter();
+            // The clock starts before the writer binds: the writer takes the wake at once.
+            state.store.set_replica_wake(wake);
+            state
+                .store
+                .bind_writer(crate::doc_store::SessionWriter::new(
+                    space.clone(),
+                    Arc::new(Mutex::new(session)),
+                    Default::default(),
+                    NOW_MS,
+                ));
+            state.store.enqueue_doc_update(&doc, vec![0, 0]);
+            assert_eq!(waiter.take(), wakes, "{case}: a queued edit");
+            // The next session call merges the queued edit, which is a write.
+            let merged = state
+                .store
+                .with_session(NOW_MS, |session| Ok(session.client_id()));
+            assert!(matches!(merged, Some(Ok(_))), "{case}");
+            assert_eq!(waiter.take(), wakes, "{case}: the merge of the queue");
+            let read = state
+                .store
+                .with_session(NOW_MS, |session| Ok(session.client_id()));
+            assert!(matches!(read, Some(Ok(_))), "{case}");
+            assert!(!waiter.take(), "{case}: a read woke the clock");
+            let wrote = state.store.with_session(NOW_MS, |session| {
+                let (_, updates) = session.create_document(
+                    "Woken",
+                    affine_client::EditorDocMode::Page,
+                    None,
+                    NOW_MS,
+                )?;
+                session.enqueue_pending_persist_updates(updates);
+                Ok(())
+            });
+            assert!(matches!(wrote, Some(Ok(()))), "{case}");
+            assert_eq!(waiter.take(), wakes, "{case}: a write");
+        }
     }
 }

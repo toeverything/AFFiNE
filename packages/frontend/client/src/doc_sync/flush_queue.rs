@@ -71,7 +71,7 @@ impl DocSyncCoordinator {
                     && !matches!(entry.phase, DocSyncPhase::PendingRemoteDelete { .. })
             })
         });
-        deletes.count() + pushes.count()
+        deletes.count() + pushes.count() + self.held_push_count()
     }
 
     /// Restore pending remote deletes from storage.
@@ -198,6 +198,8 @@ impl DocSyncCoordinator {
         entry.stale_reload_needed = false;
         entry.abandon_in_flight_pushes();
         entry.server_has_state = false;
+        #[cfg(feature = "cloud-sync")]
+        self.drop_coalesced(doc_id);
         self.pending_push_candidates.remove(doc_id);
         self.server_held_candidates.remove(doc_id);
         self.acked_delete_candidates.remove(doc_id);
@@ -221,6 +223,8 @@ impl DocSyncCoordinator {
             self.server_held_candidates.remove(doc_id);
             self.pending_push_candidates.remove(doc_id);
             self.sync_phase_candidates(doc_id);
+            #[cfg(feature = "cloud-sync")]
+            self.drop_coalesced(doc_id);
         }
     }
 
@@ -371,6 +375,9 @@ impl DocSyncCoordinator {
 
     /// Reset load flags on disconnect. The peer retains pushes for replay.
     pub fn on_disconnected(&mut self) {
+        // A push of the lost connection holds no update back: the next edit goes out at once.
+        #[cfg(feature = "cloud-sync")]
+        self.clear_live_pushes();
         self.invalidation.in_flight = false;
         self.invalidation.scheduled_at_ms = None;
         for entry in self.entries.values_mut() {

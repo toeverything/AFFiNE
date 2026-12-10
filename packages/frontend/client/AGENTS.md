@@ -26,6 +26,8 @@ This crate belongs to the client Cargo workspace rooted at `packages/frontend/Ca
   A refresh that finds an older server stores that version, so a later sign-in fails. Other refresh failures keep the stored config.
 - `official_cloud_base_url` maps each `PlatformKind` and `BuildChannel` to its official cloud server. `ServerRegistry::for_channel` and `ServerRegistry::for_host` seed the registry with it.
 - `DocSyncCoordinator` numbers the pushes of each document on its own, densely from `1`. A reopened session continues after the highest sequence number in storage (`seed_doc_local_seq`, `restore_doc_pushes`), never after the acknowledged prefix alone.
+  While the receipt of a local push of a document is out on a ready peer, the next local updates of that document take their numbers and wait (`doc_sync/coalesce.rs`). The receipt sends them as one merged push with the highest number, and its receipt acknowledges every number that it carries. They go out without a receipt after `HELD_PUSH_MAX_WAIT_MS` or when the peer is not ready, and a push that is not an update sends them first.
+  `WorkspaceSession::on_ws_events_for` hands a batch of connection events to the session; a frame that fails stops none of the frames after it.
 - `auth/` owns the account lifecycle. `CredentialVault` is the host port for credential records with a generation check.
   `VaultError::TemporarilyUnavailable` never signs an account out.
 - `AuthCoordinator` refreshes in three durable steps: store the attempt, send it, and swap in the result by generation.

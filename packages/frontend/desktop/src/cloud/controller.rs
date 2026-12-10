@@ -26,10 +26,13 @@ pub trait DesktopCloudHost {
     }
 
     /// Advance the replicas of the mounted cloud workspaces. `visible` names the bound
-    /// workspace and its shown documents. Return the account errors that the replicas met.
+    /// workspace and its shown documents. A replica that `sends` refuses keeps its local writes
+    /// and refreshes, connects, sends, and takes nothing in this tick. Return the account errors
+    /// that the replicas met.
     fn tick_web_workspace(
         &mut self,
         _visible: Option<(&AccountScope, &str, &[String])>,
+        _sends: &dyn Fn(&AccountScope, &str) -> bool,
         _now_ms: i64,
     ) -> Vec<(AccountScope, Option<String>, RemoteError)> {
         Vec::new()

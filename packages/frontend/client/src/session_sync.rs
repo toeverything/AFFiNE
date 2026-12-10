@@ -8,6 +8,7 @@ use affine_store::{
 use crate::{
     ClientError, ClientResult, HostBridge, WsHandle,
     blob_ingest::BlobUploadState,
+    doc_sync::WsEvent,
     remote::{DocumentPeer, PeerInput, PeerTransportAction},
     session::{WorkspaceSession, WorkspaceSyncStatus},
 };
@@ -319,6 +320,35 @@ impl WorkspaceSession {
             return Ok(Vec::new());
         }
         self.on_ws_error(host, url, reason, now_ms)
+    }
+
+    /// Give a batch of events of the connection `handle` to the session in their order. A frame
+    /// that fails does not stop the batch: every later event still arrives, and the first
+    /// error comes back with the sync events of the whole batch.
+    pub fn on_ws_events_for(
+        &mut self,
+        host: &mut dyn HostBridge,
+        handle: WsHandle,
+        url: &str,
+        events: impl IntoIterator<Item = WsEvent>,
+        now_ms: i64,
+    ) -> (Vec<PeerSyncEvent>, ClientResult<()>) {
+        let mut synced = Vec::new();
+        let mut first_error = Ok(());
+        for event in events {
+            let delivered = match event {
+                WsEvent::Open => self.on_ws_open_for(host, handle, url, now_ms),
+                WsEvent::Text(frame) => self.on_ws_text_for(host, handle, url, &frame, now_ms),
+                WsEvent::Binary(frame) => self.on_ws_binary_for(host, handle, url, &frame, now_ms),
+                WsEvent::Closed(reason) => self.on_ws_error_for(host, handle, url, &reason, now_ms),
+            };
+            match delivered {
+                Ok(events) => synced.extend(events),
+                Err(error) if first_error.is_ok() => first_error = Err(error),
+                Err(_) => {}
+            }
+        }
+        (synced, first_error)
     }
 
     pub fn on_tick(

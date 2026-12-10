@@ -713,6 +713,7 @@ fn open_sqlite_workspace_with_timeout(
         workspace_buckets: BTreeMap::new(),
         derived: crate::doc_store::DerivedCache::default(),
         writer: None,
+        replica_wake: None,
         frozen_workspace_id: None,
         archive_port: None,
         sqlite_backing: Some(SqliteLazyBacking::with_busy_timeout(

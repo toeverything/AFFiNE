@@ -246,6 +246,8 @@ pub struct DesktopDocStore {
     pub(crate) workspace_buckets: BTreeMap<usize, WorkspaceBucket>,
     pub(crate) derived: DerivedCache,
     pub(crate) writer: Option<SessionWriter>,
+    /// The wake of the cloud replica clock, which each writer of a synced session takes.
+    pub(crate) replica_wake: Option<affine_client::doc_sync::SyncWake>,
     pub(crate) frozen_workspace_id: Option<String>,
     pub(crate) archive_port: Option<Rc<dyn WorkspaceArchivePort>>,
     #[cfg(not(target_family = "wasm"))]

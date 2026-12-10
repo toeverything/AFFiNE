@@ -244,7 +244,14 @@ impl NativeCloud {
             },
             cx,
         );
-        shell.start_web_cloud_clock(unix_ms, cx);
+        // The clock ticks the shared replicas through a host of its own, so an account
+        // operation of the shell stops no sync, and received frames wake it.
+        shell.start_cloud_replica_clock(
+            Box::new(NativeCloudHost::new(shared.clone())),
+            shared.wake.clone(),
+            unix_ms,
+            cx,
+        );
         Ok(())
     }
 

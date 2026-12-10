@@ -3373,3 +3373,64 @@ void test('the desktop asks for a session check when the network or an idle page
     assert.equal(checks, expected, step);
   }
 });
+
+void test('replica frames wake the desktop once a microtask, and a replaced connection wakes nothing', async () => {
+  const origin = 'https://app.example.test';
+  /** @type {FakeSocket[]} */
+  const sockets = [];
+  class FakeSocket {
+    static OPEN = 1;
+    readyState = 1;
+    /** @type {Map<string, (event: any) => void>} */
+    listeners = new Map();
+    constructor() {
+      sockets.push(this);
+    }
+    addEventListener(type, listener) {
+      this.listeners.set(type, listener);
+    }
+    close() {}
+    send() {}
+    emit(type, event = {}) {
+      this.listeners.get(type)?.(event);
+    }
+  }
+  const cloud = createDesktopCloud(
+    {
+      indexedDB: createMemoryIdbFactory(),
+      BroadcastChannel: createBroadcastBus(),
+      crypto: globalThis.crypto,
+      document: { cookie: 'affine_user_id=u-1' },
+      WebSocket: FakeSocket,
+      setTimeout,
+    },
+    origin,
+    undefined,
+    async () => {}
+  );
+  let wakes = 0;
+  cloud.setWake(() => wakes++);
+  const replica = await cloud.openWorkspace(origin, 'u-1', 'ws-1', 'cloud-1');
+  replica.connect('/socket.io/?EIO=4&transport=websocket');
+  const [first] = sockets;
+  first.emit('open');
+  first.emit('message', { data: '42["space:broadcast-doc-update",{}]' });
+  first.emit('message', { data: new ArrayBuffer(2) });
+  assert.equal(wakes, 0, 'the wake waits for a microtask');
+  await Promise.resolve();
+  assert.equal(wakes, 1, 'frames before the wake share it');
+  const batch = replica.events();
+  assert.equal(batch.length, 3);
+  assert.equal(batch[0], undefined);
+  assert.equal(typeof batch[1], 'string');
+
+  replica.connect('/socket.io/?EIO=4&transport=websocket');
+  first.emit('message', { data: 'late frame of the replaced socket' });
+  await Promise.resolve();
+  assert.equal(wakes, 1);
+  assert.deepEqual(replica.events(), []);
+  sockets[1].emit('message', { data: 'frame' });
+  await Promise.resolve();
+  assert.equal(wakes, 2);
+  replica.close();
+});

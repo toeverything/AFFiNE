@@ -69,10 +69,26 @@ export function createDesktopCloud(env, origin, locks, flush, search) {
   };
   let pendingFlow;
   let cancelFlow;
+  // The shell drains the frames of every replica when the wake runs. Frames that arrive before
+  // it runs share one wake.
+  let wake;
+  let wakeQueued = false;
+  const queueWake = () => {
+    if (wakeQueued || !wake) return;
+    wakeQueued = true;
+    queueMicrotask(() => {
+      wakeQueued = false;
+      wake?.();
+    });
+  };
 
   return {
     vault: { ...vault, revision: getVaultRevision },
     cookieAccount,
+    /** @param {() => void} callback */
+    setWake(callback) {
+      wake = callback;
+    },
     loadWorkspaceNames(userId) {
       return Object.entries(readWorkspaceNames(userId)).filter(
         ([id, name]) =>
@@ -225,7 +241,12 @@ export function createDesktopCloud(env, origin, locks, flush, search) {
         throw error;
       }
       const dbName = formatIdbName(options);
-      const lease = createReplicatorLease({ dbName, locks });
+      // A new leader may send the writes that waited: wake the shell at once.
+      const lease = createReplicatorLease({
+        dbName,
+        locks,
+        onLeadershipChange: queueWake,
+      });
       let socket;
       let generation = 0;
       let events = [];
@@ -326,7 +347,9 @@ export function createDesktopCloud(env, origin, locks, flush, search) {
           if (cookieAccount() !== userId) throw new Error('Session changed');
           const current = generation;
           const push = value => {
-            if (generation === current) events.push(value);
+            if (generation !== current) return;
+            events.push(value);
+            queueWake();
           };
           socket = driver.connect(url, {
             onOpen: () => push(undefined),

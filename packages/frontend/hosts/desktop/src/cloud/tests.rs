@@ -574,7 +574,7 @@ pub(super) fn settle(
 ) -> Vec<(AccountScope, Option<String>, RemoteError)> {
     let mut errors = Vec::new();
     for _ in 0..12 {
-        errors.extend(host.tick_web_workspace(None, NOW));
+        errors.extend(host.tick_web_workspace(None, &|_, _| true, NOW));
         for replica in host.0.replicas.borrow_mut().values_mut() {
             replica.settle().expect("tick");
         }

@@ -728,6 +728,8 @@ pub(super) mod tests {
         pub(crate) replica_stopped: Cell<bool>,
         pub(crate) signed_out: RefCell<std::collections::BTreeSet<AccountScope>>,
         pub(crate) effects: RefCell<Vec<AuthEffect>>,
+        /// Whether each replica tick let `lin` send in workspace `ws-1`.
+        pub(crate) ticks: RefCell<Vec<bool>>,
         /// The record that another tab stores while the session check is out.
         sign_in_during_check: RefCell<Option<AccountCredentials>>,
     }
@@ -1076,8 +1078,10 @@ pub(super) mod tests {
         fn tick_web_workspace(
             &mut self,
             _: Option<(&AccountScope, &str, &[String])>,
+            sends: &dyn Fn(&AccountScope, &str) -> bool,
             _: i64,
         ) -> Vec<(AccountScope, Option<String>, RemoteError)> {
+            self.0.ticks.borrow_mut().push(sends(&scope(), "ws-1"));
             let refused = self.0.replica_refused.get() && !self.0.replica_stopped.get();
             if refused {
                 vec![(scope(), None, RemoteError::SessionExpired)]

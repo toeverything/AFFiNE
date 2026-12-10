@@ -384,7 +384,7 @@ fn wait_worker(host: &NativeCloudHost, scope: &affine_store::AccountScope) {
 fn drive_to_socket_refresh(host: &mut NativeCloudHost, server: &Server) {
     // Open and send CONNECT, handle its refusal, then let the host start the refresh.
     for _ in 0..3 {
-        assert!(host.tick_web_workspace(None, NOW).is_empty());
+        assert!(host.tick_web_workspace(None, &|_, _| true, NOW).is_empty());
         for replica in host.0.replicas.borrow_mut().values_mut() {
             replica.settle().unwrap();
         }
@@ -554,7 +554,7 @@ fn closing_the_last_replica_keeps_the_worker_and_tick_publishes_its_vault_commit
     let on_disk = block_on(host.0.vault().load(&alice)).unwrap();
     assert_eq!(on_disk.credential.access_token(), Some("fresh"));
     assert_eq!(host.0.auth.token(&alice).unwrap().access_token, "expired");
-    assert!(host.tick_web_workspace(None, NOW).is_empty());
+    assert!(host.tick_web_workspace(None, &|_, _| true, NOW).is_empty());
     assert_eq!(host.0.auth.token(&alice).unwrap().access_token, "fresh");
     finish(cloud);
 }
@@ -586,10 +586,10 @@ fn revoke_all_returns_confirmed_expiry_for_the_bound_sign_in() {
     );
     let mut host = NativeCloudHost::new(cloud.shared());
     assert_eq!(
-        host.tick_web_workspace(None, NOW),
+        host.tick_web_workspace(None, &|_, _| true, NOW),
         [(alice, None, RemoteError::SessionExpired)]
     );
-    assert!(host.tick_web_workspace(None, NOW).is_empty());
+    assert!(host.tick_web_workspace(None, &|_, _| true, NOW).is_empty());
     assert_eq!(tape.sent.lock().unwrap().len(), 2);
     finish(cloud);
 }
@@ -899,5 +899,61 @@ mod rejection_tests {
             Err(RemoteError::TransientNetwork)
         ));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod send_gate_tests {
+    use super::*;
+
+    #[test]
+    fn a_window_that_may_not_send_starts_no_refresh_and_holds_back_no_other_window() {
+        let runtime = runtime();
+        let server = Arc::new(Server::default());
+        let tape = Tape::new([(200, pair()), (200, json!({"user":{"id":"alice"}}))]);
+        let (http, release) = gated(&tape);
+        let cloud = cloud(
+            "send-gate-refresh",
+            &runtime,
+            &server,
+            http,
+            "expired",
+            None,
+        );
+        let alice = scope("alice");
+        // Two windows share the replica of `ws`. The first one waits for a sign-in.
+        let (mut first, mut second) = (
+            NativeCloudHost::new(cloud.shared()),
+            NativeCloudHost::new(cloud.shared()),
+        );
+        block_on(first.open_workspace(&alice, "ws")).unwrap();
+        for _ in 0..3 {
+            assert!(
+                first
+                    .tick_web_workspace(None, &|_, _| false, NOW)
+                    .is_empty()
+            );
+            for replica in first.0.replicas.borrow_mut().values_mut() {
+                replica.settle().unwrap();
+            }
+            server.answer();
+        }
+        assert_eq!(
+            first.0.auth.worker_finished(&alice),
+            None,
+            "a window that may not send started a refresh"
+        );
+        // The second window may send: the refused connection refreshes its token, while the
+        // first window still may not send.
+        assert!(
+            first
+                .tick_web_workspace(None, &|_, _| false, NOW)
+                .is_empty()
+        );
+        drive_to_socket_refresh(&mut second, &server);
+        assert_eq!(second.0.auth.worker_finished(&alice), Some(false));
+        release.send(()).unwrap();
+        wait_worker(&second, &alice);
+        finish(cloud);
     }
 }

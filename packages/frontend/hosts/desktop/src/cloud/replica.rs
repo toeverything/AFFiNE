@@ -22,6 +22,7 @@ use affine_client::{
     ClientError, ClientResult, HostBridge, HostKind, SqliteSyncHost, SqliteWorkspaceStore,
     WorkspaceSession, WorkspaceSyncStatus,
     auth::TokenStamp,
+    doc_sync::{SyncWake, WsEvent},
     remote::{OpaqueEventLink, OpaqueLinkGuard, RemoteError},
 };
 use affine_compat_v027::peer::LegacyDocumentPeer;
@@ -362,6 +363,9 @@ impl Replica {
             Some(WorkspaceSyncStatus::PermissionRevoked) => Some(RemoteError::PermissionRevoked),
             _ => None,
         });
+        // A wake after this point is work that the tick may miss: its end wakes the clocks.
+        let wake = lock(&self.sockets).wake();
+        let started = wake.as_ref().map(SyncWake::generation);
         let events = if allow_network {
             lock(&self.sockets).drain()
         } else {
@@ -374,6 +378,9 @@ impl Replica {
             self.active && allow_network,
             self.epoch.clone(),
         );
+        // A frame failed while the batch applied others: the shell projects them at once.
+        let applied_before_failure = Arc::new(AtomicBool::new(false));
+        let partial = applied_before_failure.clone();
         self.tick = Some(self.runtime.spawn(async move {
             let ticked = sync
                 .run_tick(session, move |session, runtime, store, transport, url| {
@@ -383,7 +390,9 @@ impl Replica {
                         return Ok(Vec::new());
                     }
                     merge_pending_updates(&editor, session, now_ms)?;
-                    let mut synced = deliver(session, transport, url, events, now_ms)?;
+                    // A frame that fails keeps the frames after it and the sync tick: the
+                    // tick reports the first failure after both.
+                    let (mut synced, delivered) = deliver(session, transport, url, events, now_ms);
                     if active {
                         synced.extend(
                             runtime
@@ -392,9 +401,22 @@ impl Replica {
                     } else {
                         runtime.block_on(store.flush_session_mutations(session, None, now_ms))?;
                     }
-                    Ok(synced)
+                    partial.store(delivered.is_err() && !synced.is_empty(), Ordering::Release);
+                    delivered.map(|()| synced)
                 })
                 .await;
+            let woken_during = wake
+                .as_ref()
+                .zip(started)
+                .is_some_and(|(wake, started)| wake.generation() != started);
+            let more = wakes_after_tick(
+                woken_during,
+                applied_before_failure.load(Ordering::Acquire),
+                &ticked,
+            );
+            if let Some(wake) = wake.filter(|_| more) {
+                wake.wake();
+            }
             (epoch, ticked)
         }));
         error
@@ -467,28 +489,95 @@ impl Replica {
     }
 }
 
-/// Hand the received socket events to the session in their order.
+/// Whether a tick that ended wakes the clocks for the next one: applied frames wait for the
+/// projection of the shell, and a wake during the tick is work for the next one. A tick that
+/// failed wakes them only for the frames that it applied before a frame failed, so a failure
+/// that lasts never ticks at once again.
+fn wakes_after_tick(
+    woken_during: bool,
+    applied_before_failure: bool,
+    ticked: &ClientResult<Vec<PeerSyncEvent>>,
+) -> bool {
+    match ticked {
+        Ok(synced) => woken_during || !synced.is_empty(),
+        Err(_) => applied_before_failure,
+    }
+}
+
+/// Hand the received socket events to the session in their order, the events of each socket
+/// as one batch. A frame that fails stops neither the frames after it nor the sync events of the
+/// others, and the first failure comes back with them.
 fn deliver(
     session: &mut WorkspaceSession,
     host: &mut dyn HostBridge,
     url: &str,
     events: Vec<(affine_client::WsHandle, SocketEvent)>,
     now_ms: i64,
-) -> ClientResult<Vec<PeerSyncEvent>> {
+) -> (Vec<PeerSyncEvent>, ClientResult<()>) {
     let mut synced = Vec::new();
-    for (handle, event) in events {
-        synced.extend(match event {
-            SocketEvent::Opened => session.on_ws_open_for(host, handle, url, now_ms)?,
-            SocketEvent::Text(frame) => {
-                session.on_ws_text_for(host, handle, url, &frame, now_ms)?
-            }
-            SocketEvent::Binary(frame) => {
-                session.on_ws_binary_for(host, handle, url, &frame, now_ms)?
-            }
-            SocketEvent::Closed(reason) => {
-                session.on_ws_error_for(host, handle, url, &reason, now_ms)?
-            }
-        });
+    let mut first_error = Ok(());
+    let mut events = events.into_iter().peekable();
+    while let Some((handle, event)) = events.next() {
+        let mut batch = vec![ws_event(event)];
+        while let Some((_, event)) = events.next_if(|(next, _)| *next == handle) {
+            batch.push(ws_event(event));
+        }
+        let (delivered, result) = session.on_ws_events_for(host, handle, url, batch, now_ms);
+        synced.extend(delivered);
+        if first_error.is_ok() {
+            first_error = result;
+        }
     }
-    Ok(synced)
+    (synced, first_error)
+}
+
+fn ws_event(event: SocketEvent) -> WsEvent {
+    match event {
+        SocketEvent::Opened => WsEvent::Open,
+        SocketEvent::Text(frame) => WsEvent::Text(frame),
+        SocketEvent::Binary(frame) => WsEvent::Binary(frame),
+        SocketEvent::Closed(reason) => WsEvent::Closed(reason),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use affine_client::ClientError;
+    use affine_store::PeerSyncEvent;
+
+    use super::wakes_after_tick;
+
+    #[test]
+    fn only_a_tick_with_applied_events_or_new_work_wakes_the_clocks_again() {
+        let failed = || Err(ClientError::Store("disk full".into()));
+        // (case, woken during the tick, applied before a failed frame, tick result, wakes)
+        for (case, woken, partial, ticked, wakes) in [
+            ("idle", false, false, Ok(Vec::new()), false),
+            (
+                "applied events",
+                false,
+                false,
+                Ok(vec![PeerSyncEvent::Ready]),
+                true,
+            ),
+            ("work during the tick", true, false, Ok(Vec::new()), true),
+            ("failed", false, false, failed(), false),
+            (
+                "failed with work during the tick",
+                true,
+                false,
+                failed(),
+                false,
+            ),
+            (
+                "a frame failed after others applied",
+                false,
+                true,
+                failed(),
+                true,
+            ),
+        ] {
+            assert_eq!(wakes_after_tick(woken, partial, &ticked), wakes, "{case}");
+        }
+    }
 }

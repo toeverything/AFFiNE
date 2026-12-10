@@ -5,11 +5,18 @@
 //! each account workspace, and one access token for each account. Windows that open the same
 //! account workspace at once wait for one open.
 
-use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+};
 
 use affine_client::{
     ClientError, ClientResult,
     auth::{AuthEffect, CredentialVault, NativeCredential, NativeRefresh, TokenStamp, VaultError},
+    doc_sync::SyncWake,
     enable_cloud::SourceFuture,
     remote::{OpaqueEventHub, RemoteError},
     search::BlockSearchHit,
@@ -54,6 +61,8 @@ pub struct CloudShared {
     search: BlockSearchService,
     /// The custom events of the connections of every replica.
     pub(crate) opaque_events: OpaqueEventHub,
+    /// Frames, editor edits, and ticks with work for the next one wake the window clocks.
+    pub(crate) wake: SyncWake,
 }
 
 impl CloudShared {
@@ -78,6 +87,7 @@ impl CloudShared {
             opening: RefCell::default(),
             discards: RefCell::default(),
             opaque_events: OpaqueEventHub::new(is_reserved_event),
+            wake: SyncWake::default(),
         }
     }
 
@@ -234,11 +244,27 @@ impl CloudShared {
             .insert(scope.clone(), (observed, error));
     }
 
-    fn refresh_sockets(self: &Rc<Self>, now_ms: i64) {
+    /// The replicas that `sends` lets send in this tick.
+    fn sending_replicas(&self, sends: &dyn Fn(&AccountScope, &str) -> bool) -> BTreeSet<Key> {
+        self.replicas
+            .borrow()
+            .keys()
+            .filter(|(scope, id)| sends(scope, id))
+            .cloned()
+            .collect()
+    }
+
+    /// Refresh the credentials and the sockets of the replicas in `sending` only, so an account
+    /// that may not send makes no refresh request and no reconnect.
+    fn refresh_sockets(self: &Rc<Self>, sending: &BTreeSet<Key>, now_ms: i64) {
         self.auth.settle_flights();
         let mut stale = BTreeMap::new();
         let mut checks = BTreeMap::new();
-        for ((scope, _), replica) in self.replicas.borrow().iter() {
+        for (key, replica) in self.replicas.borrow().iter() {
+            if !sending.contains(key) {
+                continue;
+            }
+            let scope = &key.0;
             let Some(token) = self.auth.token(scope) else {
                 continue;
             };
@@ -367,19 +393,28 @@ impl DesktopCloudHost for NativeCloudHost {
     fn tick_web_workspace(
         &mut self,
         _visible: Option<(&AccountScope, &str, &[String])>,
+        sends: &dyn Fn(&AccountScope, &str) -> bool,
         now_ms: i64,
     ) -> Vec<(AccountScope, Option<String>, RemoteError)> {
         let shared = &self.0;
-        shared.refresh_sockets(now_ms);
+        let sending = shared.sending_replicas(sends);
+        shared.refresh_sockets(&sending, now_ms);
         let mut errors = Vec::new();
         for (scope, (stamp, error)) in shared.terminal.borrow().iter() {
             if self.1.insert(scope.clone(), *stamp) != Some(*stamp) {
                 errors.push((scope.clone(), None, error.clone()));
             }
         }
-        for ((scope, id), replica) in shared.replicas.borrow_mut().iter_mut() {
-            let mut allow_network = true;
-            if replica.needs_connection(now_ms)
+        for (key, replica) in shared.replicas.borrow_mut().iter_mut() {
+            let (scope, id) = key;
+            let mut allow_network = sending.contains(key);
+            // A window that may not send leaves a syncing replica to the windows that may: a
+            // tick of its own would hold their ticks back. Their ticks merge its edits too.
+            if !allow_network && replica.is_active() {
+                continue;
+            }
+            if allow_network
+                && replica.needs_connection(now_ms)
                 && let Some(token) = shared.auth.token(scope)
             {
                 allow_network = shared.connection_allowed(scope, &token, now_ms);
@@ -533,7 +568,8 @@ impl DesktopCloudHost for NativeCloudHost {
                         shared.data_dir.clone(),
                         scope.clone(),
                         id.to_owned(),
-                        SocketHost::new(shared.sockets.clone(), shared.installation_id.clone()),
+                        SocketHost::new(shared.sockets.clone(), shared.installation_id.clone())
+                            .waking(shared.wake.clone()),
                         Some(shared.opaque_events.link(scope, id)),
                         shared.runtime.clone(),
                         now_ms,

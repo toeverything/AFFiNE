@@ -1,7 +1,8 @@
 //! Replica ownership: one database for each account, one open for each account workspace, a
 //! discard that leaves nothing on disk, also behind an open that it overtakes, an open that its
-//! caller drops and that leaves no open database, a save that reports its failure to a quit, and
-//! ticks that never outlive their sync epoch.
+//! caller drops and that leaves no open database, a save that reports its failure to a quit,
+//! ticks that never outlive their sync epoch, frames that wake the window clocks, a window that
+//! may not send and holds back no other window, and a tick that wakes the clocks only for work.
 
 use std::{
     cell::Cell,
@@ -23,7 +24,7 @@ use ui::{
 
 use super::{
     NativeCloud, NativeCloudConfig,
-    host::NativeCloudHost,
+    host::{CloudShared, NativeCloudHost},
     replica::{Replica, account_dir, account_path},
     sockets::SocketHost,
     tests::{NOW, Server, Tape, fresh_dir, resume, runtime, scope, settle, shared},
@@ -256,6 +257,91 @@ fn two_windows_that_open_one_account_workspace_at_once_share_one_replica_and_one
     std::fs::remove_dir_all(dir).expect("clean up");
 }
 
+/// Tick each window six times, each with whether it lets the replicas send.
+fn tick_both(
+    windows: [&mut NativeCloudHost; 2],
+    sends: [bool; 2],
+    shared: &CloudShared,
+    server: &Server,
+) {
+    let [first, second] = windows;
+    for _ in 0..6 {
+        assert!(
+            first
+                .tick_web_workspace(None, &|_, _| sends[0], NOW)
+                .is_empty()
+        );
+        assert!(
+            second
+                .tick_web_workspace(None, &|_, _| sends[1], NOW)
+                .is_empty()
+        );
+        for replica in shared.replicas.borrow_mut().values_mut() {
+            replica.settle().expect("tick");
+        }
+        server.answer();
+    }
+}
+
+#[test]
+fn received_frames_wake_the_window_clocks_and_a_window_that_may_not_send_holds_back_no_other_window()
+ {
+    let dir = fresh_dir("wake");
+    let runtime = runtime();
+    let server = Arc::new(Server::default());
+    let shared = shared(&dir, &runtime, &server);
+    let mut waiter = shared.wake.waiter();
+    // Two windows share the replica of `ws`.
+    let (mut first, mut second) = (
+        NativeCloudHost::new(shared.clone()),
+        NativeCloudHost::new(shared.clone()),
+    );
+    resume(&mut first, "alice", "alice-token");
+    let workspace = block_on(first.open_workspace(&scope("alice"), "ws")).expect("open");
+    // The server greets the new socket: its frames wake the clocks before any tick.
+    let woken = runtime.block_on(async {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            waiter.wait_or(std::future::pending()),
+        )
+        .await
+    });
+    assert_eq!(woken, Ok(true), "the frames woke no clock");
+
+    let page = create_page(&workspace, "Held page");
+    // While no window may send, the page stays local.
+    tick_both([&mut first, &mut second], [false, false], &shared, &server);
+    assert!(
+        pushed(&server).iter().all(|(_, doc)| doc != &page),
+        "a window that may not send sent its page"
+    );
+    // The second window signs in again while the first one still waits for its sign-in: the
+    // waiting window holds back no tick of the other one.
+    tick_both([&mut first, &mut second], [false, true], &shared, &server);
+    assert!(pushed(&server).contains(&("alice-token".to_owned(), page.clone())));
+
+    // A stop of the account stops the replica for every window.
+    block_on(first.apply_account_effect(
+        AuthEffect::StopSync {
+            scope: scope("alice"),
+            workspace_id: None,
+        },
+        NOW,
+    ))
+    .expect("stop");
+    let (sent, sockets) = (pushed(&server).len(), server.users().len());
+    let late = create_page(&workspace, "Late page");
+    tick_both([&mut first, &mut second], [true, true], &shared, &server);
+    assert_eq!(pushed(&server).len(), sent, "a stopped account sent {late}");
+    assert_eq!(
+        server.users().len(),
+        sockets,
+        "a stopped account connected again"
+    );
+    shared.close_all().expect("close");
+    std::fs::remove_dir_all(dir).expect("clean up");
+}
+
 struct Front;
 
 impl Render for Front {
@@ -411,5 +497,51 @@ fn the_custom_event_link_of_a_replica_follows_its_sync_and_closes_with_it() {
     assert_eq!(events.ready_connection(&alice, "ws"), None);
     assert!(refused(&events));
     drop(workspace);
+    std::fs::remove_dir_all(dir).expect("clean up");
+}
+
+#[test]
+fn windows_that_tick_during_a_running_tick_wake_no_clock_and_a_wake_during_it_wakes_once_more() {
+    let dir = fresh_dir("rerun");
+    let runtime = runtime();
+    let server = Arc::new(Server::default());
+    let shared = shared(&dir, &runtime, &server);
+    let mut host = NativeCloudHost::new(shared.clone());
+    resume(&mut host, "alice", "alice-token");
+    let workspace = block_on(host.open_workspace(&scope("alice"), "ws")).expect("open");
+    assert!(settle(&mut host, &server).is_empty());
+    let tick_all = || {
+        for replica in shared.replicas.borrow_mut().values_mut() {
+            assert!(replica.tick_sync(NOW, true).is_none());
+        }
+    };
+    let settle_all = || {
+        for replica in shared.replicas.borrow_mut().values_mut() {
+            replica.settle().expect("tick");
+        }
+    };
+    // Apply the last answers, then let one tick find nothing.
+    for _ in 0..2 {
+        tick_all();
+        settle_all();
+    }
+    // (case, whether a wake comes while the tick runs, wakes after the start of the tick)
+    for (case, woken, wakes) in [("idle", false, 0), ("woken", true, 2)] {
+        let before = shared.wake.generation();
+        {
+            // The held session keeps the tick of the first window running while both windows
+            // tick again.
+            let _held = workspace.session.lock().expect("session");
+            for _ in 0..4 {
+                tick_all();
+            }
+            if woken {
+                shared.wake.wake();
+            }
+        }
+        settle_all();
+        assert_eq!(shared.wake.generation() - before, wakes, "{case}");
+    }
+    shared.close_all().expect("close");
     std::fs::remove_dir_all(dir).expect("clean up");
 }

@@ -66,6 +66,7 @@ mod mount {
     use std::rc::Rc;
 
     use affine_client::{
+        doc_sync::SyncWake,
         host::PlatformKind,
         remote::{
             BlobManagementPort, ByteStreamPort, CatalogPort, OpaqueEventHub, PublicDocAddress,
@@ -224,7 +225,7 @@ mod mount {
                         || CookiePorts::new(http.clone(), origin.clone(), notices.clone());
                     let replicas = Replicas::default();
                     let opaque_events = OpaqueEventHub::new(is_reserved_event);
-                    let host = WebHost {
+                    let web_host = || WebHost {
                         browser: browser.clone(),
                         origin: origin.to_string(),
                         replicas: replicas.clone(),
@@ -238,6 +239,18 @@ mod mount {
                         sign_out_copies: Vec::new(),
                         opaque_events: opaque_events.clone(),
                     };
+                    let host = web_host();
+                    // The clock ticks the replicas through a host of its own, and the frames
+                    // that the connections receive wake it.
+                    let pump = web_host();
+                    let wake = SyncWake::default();
+                    let wake_on_frames = {
+                        let wake = wake.clone();
+                        Closure::<dyn FnMut()>::new(move || wake.wake())
+                    };
+                    let wake_on_frames: js_sys::Function =
+                        wasm_bindgen::JsCast::unchecked_into(wake_on_frames.into_js_value());
+                    browser.set_wake(&wake_on_frames);
                     let vault = CookieVault {
                         vault: browser.vault(),
                         origin: origin.clone(),
@@ -301,7 +314,12 @@ mod mount {
                             replicas,
                         }));
                         shell.attach_cloud(cloud, cx);
-                        shell.start_web_cloud_clock(|| js_sys::Date::now() as i64, cx);
+                        shell.start_cloud_replica_clock(
+                            Box::new(pump),
+                            wake,
+                            || js_sys::Date::now() as i64,
+                            cx,
+                        );
 
                         let weak = cx.weak_entity();
                         let app = cx.to_async();

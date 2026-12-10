@@ -221,6 +221,8 @@ impl WorkspaceSession {
                 first_err = Some(err);
             }
         }
+        // A receipt lets the updates that waited for it go out in the same flush.
+        self.release_held_pushes(now_ms);
         if let Some(err) = first_err {
             return Err(err);
         }
@@ -402,11 +404,15 @@ impl WorkspaceSession {
             }
             match self.local_diff_for_doc(doc_id, remote_sv)? {
                 Some(diff) if is_non_empty_update(&diff) => {
+                    // Updates that wait for a receipt go out before the reconciliation push.
+                    self.release_held_push_of(doc_id, now_ms);
                     self.push_reconcile_doc_update(doc_id, diff, PushIntent::Update, now_ms)?;
                 }
                 Some(_) if self.web_replica => {
                     // A cold replica needs a receipt even if the server already has its state.
                     if let Some(full) = self.local_full_state_for_doc(doc_id)? {
+                        // Updates that wait for a receipt go out before the reconciliation push.
+                        self.release_held_push_of(doc_id, now_ms);
                         self.push_reconcile_doc_update(doc_id, full, PushIntent::Update, now_ms)?;
                     }
                 }
@@ -568,6 +574,8 @@ impl WorkspaceSession {
             && let Some(full) = self.local_full_state_for_doc(doc_id)?
             && is_non_empty_update(&full)
         {
+            // Updates that wait for a receipt go out before the reconciliation push.
+            self.release_held_push_of(doc_id, now_ms);
             self.push_reconcile_doc_update(doc_id, full, PushIntent::Create, now_ms)?;
         }
         Ok(())
