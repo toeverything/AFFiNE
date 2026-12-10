@@ -312,7 +312,7 @@ pub(super) fn render_dropdown(
         .child(row(
             "desktop.header.share.selection",
             Key::CollabLocalShareCopyBlockLink.t(locale),
-            icons::BLOCK_LINK,
+            icons::BLOCK,
             selection_link,
             !has_selection,
         ))

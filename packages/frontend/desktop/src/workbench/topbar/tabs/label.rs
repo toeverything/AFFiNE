@@ -13,6 +13,7 @@ use crate::{
     CLOSE_ICON_SVG, COLLECTION_ICON_SVG, DOC_ICON_SVG, DesktopFlexExt, EDGELESS_ICON_SVG,
     JOURNAL_ICON_SVG, TAG_ICON_SVG, TRASH_ICON_SVG,
     split_view::{DesktopRoute, DocViewMode},
+    workbench::page_header::doc_icon::DocFallbackIcon,
 };
 
 use super::{
@@ -47,17 +48,20 @@ fn tab_color(mode: ThemeMode, token: &str, fallback: ui::Hsla) -> ui::Hsla {
 /// The 16px glyph of a view: the icon that the web tab shows for its route.
 fn route_icon(shell: &DesktopShellView, route: &DesktopRoute, mode: DocViewMode) -> &'static [u8] {
     match route {
-        DesktopRoute::Doc(id)
-            if shell
+        DesktopRoute::Doc(id) => {
+            let date = shell
                 .state
                 .store
                 .get_doc(id)
-                .is_some_and(|entry| entry.meta.journal_date.is_some()) =>
-        {
-            JOURNAL_ICON_SVG
+                .and_then(|entry| entry.meta.journal_date.as_deref());
+            match date {
+                Some(date) => {
+                    DocFallbackIcon::journal(date, Some(&shell.state.today_date)).icon_svg()
+                }
+                None if mode == DocViewMode::Edgeless => EDGELESS_ICON_SVG,
+                None => DOC_ICON_SVG,
+            }
         }
-        DesktopRoute::Doc(_) if mode == DocViewMode::Edgeless => EDGELESS_ICON_SVG,
-        DesktopRoute::Doc(_) => DOC_ICON_SVG,
         DesktopRoute::AllDocs => icons::ALL_DOCS.svg.as_bytes(),
         DesktopRoute::Journals => JOURNAL_ICON_SVG,
         DesktopRoute::Collection(_) => COLLECTION_ICON_SVG,

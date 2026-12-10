@@ -1,3 +1,4 @@
+mod actions;
 mod thread;
 
 use std::{cmp::Reverse, rc::Rc};
@@ -221,8 +222,7 @@ impl RenderOnce for CommentsPanel {
                     }),
             );
         }
-        let thread_actionable = writable && !busy;
-        let pending_delete = state.pending_delete.as_ref();
+        let pending_delete = state.pending_delete.as_ref().filter(|_| writable && !busy);
         visible.sort_by_key(|row| {
             (
                 Some(row.entry.id.as_str()) != focus,
@@ -234,7 +234,8 @@ impl RenderOnce for CommentsPanel {
                 row,
                 user.as_deref(),
                 mine,
-                thread_actionable,
+                writable,
+                busy,
                 focus,
                 pending_delete,
                 &delete_focus,
@@ -594,7 +595,99 @@ mod tests {
 
     #[cfg(not(target_family = "wasm"))]
     #[test]
-    fn edit_click_loads_entry_lazily_and_delete_sets_pending_delete() {
+    fn a_comment_menu_stays_closed_after_its_trigger_scrolls_out_and_back() {
+        use super::super::comments_tests::{Desktop, DiscussionPorts, THREAD, TIME, comment_entry};
+        use super::{CommentDraftTarget, Composer};
+
+        let threads = (0..40)
+            .map(|index| {
+                let id = if index == 0 {
+                    THREAD.into()
+                } else {
+                    format!("thread-{index}")
+                };
+                let mut entry =
+                    comment_entry(&id, "lin", "Lin", "A note for the next release.", None);
+                entry.created_at_ms = TIME - index * 60_000;
+                Comment {
+                    entry,
+                    resolved: false,
+                    replies: Vec::new(),
+                }
+            })
+            .collect();
+        let desktop = Desktop::open_with(
+            ui_tokens::ThemeMode::Light,
+            DiscussionPorts {
+                threads: Some(threads),
+                ..Default::default()
+            },
+            Box::new(DiscussionPorts::default()),
+        );
+        let panel = "desktop.comments.action_menu.thread";
+        let trigger = "desktop.comments.actions.thread";
+        desktop.update(|_, window, _| {
+            let frame = window.frame_snapshot();
+            let entry = frame.elements["desktop.comments.entry.thread"].bounds;
+            let time = frame.elements["desktop.comments.time.thread"].bounds;
+            assert_eq!(
+                entry.x + entry.width,
+                time.x + time.width,
+                "no-quote comment"
+            );
+        });
+        let thread_visible = || {
+            desktop.update(|_, window, _| {
+                window
+                    .frame_snapshot()
+                    .elements
+                    .get("desktop.comments.thread.thread")
+                    .is_some_and(|row| {
+                        row.bounds.bottom() > row.content_mask.y
+                            && row.bounds.y < row.content_mask.bottom()
+                    })
+            })
+        };
+        desktop.open_actions(THREAD);
+        assert!(desktop.has(panel));
+        desktop.scroll_comments(-2400.0);
+        assert!(!thread_visible());
+        assert!(!desktop.has(panel));
+        desktop.scroll_comments(2400.0);
+        assert!(thread_visible());
+        assert!(!desktop.has(panel));
+
+        desktop.open_actions(THREAD);
+        assert!(desktop.has(panel));
+        desktop.press_key("escape");
+        assert!(!desktop.has(panel));
+        desktop.update(|_, window, _| {
+            assert!(
+                window.frame_snapshot().elements[trigger].focused,
+                "Escape restores focus"
+            );
+        });
+        desktop.press_key("enter");
+        assert!(desktop.has(panel));
+        desktop.press_key("down");
+        desktop.press_key("space");
+        assert!(!desktop.has(panel));
+        assert!(desktop.update(|_, _, cx| {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .is_some_and(|text| text.ends_with("commentId=thread"))
+        }));
+
+        desktop.press_key("enter");
+        assert!(desktop.has(panel));
+        desktop.press_key("enter");
+        assert!(!desktop.has(panel));
+        assert!(desktop.update(|shell, _, _| matches!(shell.cloud.comments.composer, Some(Composer::New(CommentDraftTarget::Reply(ref id))) if id == THREAD)));
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn menus_copy_the_thread_link_and_open_the_selected_edit_or_delete() {
         use affine_client::remote::{CommentAuthor, Reply};
         use serde_json::json;
 
@@ -656,9 +749,19 @@ mod tests {
             },
             Box::new(DiscussionPorts::default()),
         );
-        assert!(desktop.has("desktop.comments.edit.thread"));
-        assert!(desktop.has("desktop.comments.edit.reply-own"));
-
+        assert!(!desktop.has("desktop.comments.edit.thread"));
+        assert!(!desktop.has("desktop.comments.edit.reply-own"));
+        desktop.open_actions("thread");
+        assert!(desktop.has("desktop.comments.copy_link.thread"));
+        desktop.click("desktop.comments.copy_link.thread");
+        assert_eq!(
+            desktop.update(|_, _, cx| cx.read_from_clipboard().and_then(|item| item.text())),
+            Some(
+                "https://example.com/workspace/design-team/doc-sync?mode=page&commentId=thread"
+                    .into()
+            )
+        );
+        desktop.open_actions("thread");
         desktop.click("desktop.comments.edit.thread");
         assert!(
             desktop.update(|shell, _, _| shell.cloud.comments.composer.clone())
@@ -669,6 +772,8 @@ mod tests {
                 })
         );
 
+        desktop.open_actions("reply-own");
+        assert!(!desktop.has("desktop.comments.copy_link.reply-own"));
         desktop.click("desktop.comments.edit.reply-own");
         assert!(
             desktop.update(|shell, _, _| shell.cloud.comments.composer.clone())
@@ -679,6 +784,9 @@ mod tests {
                 })
         );
 
+        desktop.update(|shell, _, cx| shell.cancel_comment_composer(cx));
+        desktop.frame();
+        desktop.open_actions("reply-own");
         desktop.click("desktop.comments.delete.reply-own");
         assert_eq!(
             desktop.update(|shell, _, _| shell.cloud.comments.pending_delete.clone()),

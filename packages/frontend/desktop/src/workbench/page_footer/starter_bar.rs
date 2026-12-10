@@ -13,7 +13,7 @@ use ui_tokens::{ThemeMode, icons};
 
 use super::DesktopShellView;
 use crate::{
-    DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG, JOURNAL_ICON_SVG,
+    DesktopFlexExt, DesktopPalette,
     doc_store::ExplorerIconData,
     motion::anchored_overlay::{OverlayPlacement, TriggerBounds},
     sidebar::{
@@ -21,7 +21,7 @@ use crate::{
         template_menu::{create_template, template_row},
     },
     split_view::DocViewMode,
-    workbench::page_header::doc_icon::doc_icon_or_palette,
+    workbench::page_header::doc_icon::{DocFallbackIcon, doc_icon_or_palette},
 };
 
 pub(super) const STARTER_BAR_HEIGHT: f32 = 34.0;
@@ -57,13 +57,8 @@ pub(super) fn snapshot_starter_bar(
                 } else {
                     tpl.title.clone().into()
                 };
-                let fallback_svg = if tpl.journal_date.is_some() {
-                    JOURNAL_ICON_SVG
-                } else if tpl.default_mode == DocMode::Edgeless {
-                    EDGELESS_ICON_SVG
-                } else {
-                    DOC_ICON_SVG
-                };
+                let fallback_svg =
+                    DocFallbackIcon::from_doc(tpl, Some(&shell.state.today_date)).icon_svg();
                 StarterTemplateSnapshot {
                     id: tpl.id.clone(),
                     label,

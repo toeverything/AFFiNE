@@ -316,7 +316,7 @@ impl RenderOnce for OutlinePanel {
                     .hover(move |s| s.bg(palette.hover_color))
                     .child(
                         svg()
-                            .data(icons::VIEW_LAYERS.svg.as_bytes())
+                            .data(icons::SORT.svg.as_bytes())
                             .size(px(18.0))
                             .text_color(if sorting_enabled {
                                 palette.accent

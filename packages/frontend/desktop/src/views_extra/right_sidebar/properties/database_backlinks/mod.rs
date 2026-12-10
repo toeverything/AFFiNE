@@ -402,17 +402,17 @@ impl Panel<'_> {
         match column.column_type.as_str() {
             "checkbox" => {
                 let checked = value.as_bool().unwrap_or(false);
-                let glyph = if checked {
-                    icons::CHECKBOX_CHECKED_LINEAR
+                let checkbox = if checked {
+                    icon(icons::CHECKBOX_CHECKED_SOLID, palette.accent)
                 } else {
-                    icons::CHECKBOX_UNCHECKED
+                    icon(icons::CHECKBOX_UNCHECKED, palette.text_muted)
                 };
                 if !self.writable {
                     return div()
                         .flex()
                         .items_center()
                         .min_h(px(30.0))
-                        .child(icon(glyph, palette.text_muted))
+                        .child(checkbox)
                         .into_any_element();
                 }
                 let save = self.commit(row, &column.id, |value| {
@@ -420,8 +420,8 @@ impl Panel<'_> {
                         value == "true",
                     )))
                 });
-                let (control, stop) = self.control(&format!("{key}.value"), Some(glyph));
-                activate(control, stop, move |_, app| {
+                let (control, stop) = self.control(&format!("{key}.value"), None);
+                activate(control.child(checkbox), stop, move |_, app| {
                     save((!checked).to_string(), app);
                 })
                 .into_any_element()

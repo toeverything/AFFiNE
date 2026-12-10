@@ -83,7 +83,7 @@ impl<'a> Table<'a> {
                     Some(author) => cell
                         .child(
                             svg()
-                                .data(icons::ACCOUNT.svg.as_bytes())
+                                .data(icons::MEMBER.svg.as_bytes())
                                 .size(px(16.0))
                                 .text_color(self.icon_secondary),
                         )

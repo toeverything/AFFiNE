@@ -468,7 +468,48 @@ impl Desktop {
         self.update(|_, window, _| window.frame_snapshot().elements.contains_key(id))
     }
 
-    pub(super) fn click(&self, id: &str) {
+    pub(super) fn hover(&self, id: &str) {
+        let position = self.center(id);
+        self.window
+            .dispatch_input(ui::PlatformInput::MouseMove(ui::MouseMoveEvent {
+                position,
+                pressed_button: None,
+                modifiers: Default::default(),
+            }));
+        self.frame();
+    }
+
+    pub(super) fn open_actions(&self, id: &str) {
+        self.hover(&format!("desktop.comments.entry.{id}"));
+        self.click(&format!("desktop.comments.actions.{id}"));
+    }
+
+    pub(super) fn scroll_comments(&self, delta_y: f32) {
+        self.window
+            .dispatch_input(ui::PlatformInput::Scroll(ui::ScrollEvent {
+                position: self.center("desktop.comments"),
+                delta: ui::ScrollDelta::Pixels(point(px(0.0), px(delta_y))),
+                modifiers: Default::default(),
+                touch_phase: ui::TouchPhase::Moved,
+                source: ui::ScrollSource::Pointer,
+            }));
+        self.frame();
+    }
+
+    pub(super) fn press_key(&self, key: &str) {
+        self.window
+            .dispatch_input(ui::PlatformInput::KeyDown(ui::KeyDownEvent {
+                keystroke: ui::Keystroke {
+                    key: key.into(),
+                    ..Default::default()
+                },
+                is_held: false,
+                prefer_character_input: false,
+            }));
+        self.frame();
+    }
+
+    fn center(&self, id: &str) -> ui::Point<ui::Pixels> {
         let bounds = self.update(|_, window, _| {
             window
                 .frame_snapshot()
@@ -477,10 +518,14 @@ impl Desktop {
                 .unwrap_or_else(|| panic!("missing snapshot {id}"))
                 .bounds
         });
-        self.window.simulate_click(point(
+        point(
             px(bounds.x + bounds.width / 2.0),
             px(bounds.y + bounds.height / 2.0),
-        ));
+        )
+    }
+
+    pub(super) fn click(&self, id: &str) {
+        self.window.simulate_click(self.center(id));
         self.frame();
     }
 
@@ -492,6 +537,51 @@ impl Desktop {
         let image = self.update(|_, window, _| window.render_to_image().expect("render desktop"));
         assert_eq!(image.dimensions(), (1280, 800));
         image.save(out.join(file)).expect("save desktop evidence");
+    }
+}
+
+#[test]
+fn comment_toolbar_and_open_menu_fit_in_light_and_dark() {
+    for theme in [ThemeMode::Light, ThemeMode::Dark] {
+        let desktop = Desktop::open(theme);
+        let from = |id| format!("desktop.comments.time.{id}");
+        desktop.update(|_, window, _| {
+            let frame = window.frame_snapshot();
+            let edge = |id| {
+                let bounds = frame.elements[&from(id)].bounds;
+                bounds.x + bounds.width
+            };
+            assert_eq!(edge(THREAD), edge("reply"), "{theme:?}");
+        });
+        desktop.hover("desktop.comments.thread.thread");
+        desktop.update(|_, window, _| {
+            let frame = window.frame_snapshot();
+            let bounds = |id: &str| frame.elements[id].bounds;
+            let card = bounds("desktop.comments.thread.thread");
+            let quote = bounds("desktop.comments.anchor.thread");
+            let resolve = bounds("desktop.comments.resolve.thread");
+            let more = bounds("desktop.comments.actions.thread");
+            assert_eq!(quote.x + quote.width, card.x + card.width - 11.0);
+            assert!(quote.x <= resolve.x, "{theme:?}");
+            assert!(resolve.x + resolve.width <= more.x, "{theme:?}");
+            assert!(more.x + more.width <= card.x + card.width, "{theme:?}");
+            assert_eq!(resolve.y, more.y);
+        });
+        desktop.open_actions(THREAD);
+        desktop.update(|_, window, _| {
+            let frame = window.frame_snapshot();
+            let bounds = |id: &str| frame.elements[id].bounds;
+            let menu = bounds("desktop.comments.action_menu.thread");
+            let reply = bounds("desktop.comments.reply.thread");
+            let copy = bounds("desktop.comments.copy_link.thread");
+            let delete = bounds("desktop.comments.delete.thread");
+            assert!(menu.x >= 0.0 && menu.x + menu.width <= 1280.0);
+            assert!(reply.y < copy.y && copy.y < delete.y, "{theme:?}");
+            assert!(
+                delete.y + delete.height <= menu.y + menu.height,
+                "{theme:?}"
+            );
+        });
     }
 }
 

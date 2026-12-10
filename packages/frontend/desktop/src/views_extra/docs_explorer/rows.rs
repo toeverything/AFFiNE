@@ -18,11 +18,11 @@ use super::{
     max_width, selection_icon,
 };
 use crate::{
-    DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG, SPLIT_ICON_SVG,
-    STAR_FILLED_SVG, STAR_ICON_SVG, TRASH_ICON_SVG,
+    DesktopFlexExt, DesktopPalette, SPLIT_ICON_SVG, STAR_FILLED_SVG, STAR_ICON_SVG, TRASH_ICON_SVG,
     dnd::{DragOrigin, DragSource},
     doc_store::{DesktopDocMeta, DisplayPreference, ExplorerPropertySnapshot},
     theme_color, theme_tokens_for,
+    workbench::page_header::doc_icon::DocFallbackIcon,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -99,13 +99,7 @@ pub(super) fn doc_card(
 }
 
 pub(in crate::views_extra) fn doc_icon(doc: &DesktopDocMeta) -> &'static [u8] {
-    if doc.journal_date.is_some() {
-        crate::JOURNAL_ICON_SVG
-    } else if doc.default_mode == DocMode::Edgeless {
-        EDGELESS_ICON_SVG
-    } else {
-        DOC_ICON_SVG
-    }
+    DocFallbackIcon::from_doc(doc, None).icon_svg()
 }
 
 pub(super) fn doc_title(doc: &DesktopDocMeta, untitled: &'static str) -> SharedString {
@@ -139,8 +133,9 @@ fn doc_item(
     let id = &display.doc_id;
     let identity = doc_identity(id);
     let group = "desktop-explorer-row";
-    let icon = doc_icon(doc);
-    let custom_icon = controls.shell.read(app).state.store.doc_icon(id);
+    let state = &controls.shell.read(app).state;
+    let icon = DocFallbackIcon::from_doc(doc, Some(&state.today_date)).icon_svg();
+    let custom_icon = state.store.doc_icon(id);
     let base = div()
         .id(("DesktopExplorerRow", identity))
         .snapshot(

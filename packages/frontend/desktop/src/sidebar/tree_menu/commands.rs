@@ -11,8 +11,7 @@ use super::{
     begin_rename, close_drawer, create_linked_page, create_tagged_page,
 };
 use crate::{
-    COLLECTION_ICON_SVG, DOC_ICON_SVG, FOLDER_ICON_SVG, INFO_ICON_SVG, PLUS_ICON_SVG,
-    TRASH_ICON_SVG,
+    COLLECTION_ICON_SVG, DOC_ICON_SVG, FOLDER_ICON_SVG, INFO_ICON_SVG, TRASH_ICON_SVG,
     sidebar_tree::TreeGroup,
     split_view::{DesktopRoute, DocViewMode},
     workbench::DesktopShellView,
@@ -147,9 +146,9 @@ impl Command {
             Self::AddLinkedPage => ("Add linked doc", icons::LINKED_PAGE.svg.as_bytes()),
             Self::Duplicate => ("Duplicate", icons::DUPLICATE.svg.as_bytes()),
             Self::Rename => ("Rename", icons::EDIT.svg.as_bytes()),
-            Self::RemovePlacement => ("Remove from folder", FOLDER_ICON_SVG),
+            Self::RemovePlacement => ("Remove from folder", icons::REMOVE_FOLDER.svg.as_bytes()),
             Self::Trash => ("Move to trash", TRASH_ICON_SVG),
-            Self::ChildDoc => ("New doc", PLUS_ICON_SVG),
+            Self::ChildDoc => ("New doc", icons::PAGE.svg.as_bytes()),
             Self::ChildFolder => ("New folder", FOLDER_ICON_SVG),
             Self::AddTags => ("Add tags", icons::TAG.svg.as_bytes()),
             Self::AddCollections => ("Add collections", COLLECTION_ICON_SVG),

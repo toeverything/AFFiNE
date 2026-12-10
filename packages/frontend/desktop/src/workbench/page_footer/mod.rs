@@ -11,7 +11,6 @@ use std::{
 };
 
 use affine_i18n::Key;
-use affine_store::directory::DocMode;
 use ui::{
     Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, svg,
@@ -20,8 +19,9 @@ use ui_i18n::Locale;
 
 use super::{DesktopShellView, page_header::KeyedPageSlot, search_input};
 use crate::{
-    DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG, JOURNAL_ICON_SVG,
+    DesktopFlexExt, DesktopPalette,
     doc_store::{DatabaseBacklink, DatabaseBacklinks},
+    workbench::page_header::doc_icon::DocFallbackIcon,
 };
 pub(crate) use backlink_preview::expand_rich_text_plain;
 use backlink_preview::{
@@ -36,38 +36,11 @@ const COLLAPSED_HEIGHT: f32 = 46.0;
 const SECTION_HEADER_HEIGHT: f32 = 24.0;
 pub(super) const LINK_ROW_HEIGHT: f32 = 28.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum FooterLinkKind {
-    Doc,
-    Edgeless,
-    Journal,
-}
-
-impl FooterLinkKind {
-    fn from_meta(meta: &crate::doc_store::DesktopDocMeta) -> Self {
-        if meta.journal_date.is_some() {
-            Self::Journal
-        } else if meta.default_mode == DocMode::Edgeless {
-            Self::Edgeless
-        } else {
-            Self::Doc
-        }
-    }
-
-    fn icon_svg(self) -> &'static [u8] {
-        match self {
-            Self::Journal => JOURNAL_ICON_SVG,
-            Self::Edgeless => EDGELESS_ICON_SVG,
-            Self::Doc => DOC_ICON_SVG,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct FooterLinkItem {
     id: String,
     title: String,
-    kind: FooterLinkKind,
+    kind: DocFallbackIcon,
     excerpts: Vec<BacklinkExcerpt>,
 }
 
@@ -77,6 +50,7 @@ struct FooterLinksKey {
     meta_rev: u64,
     link_index_rev: u64,
     display_language: String,
+    today_date: String,
     backlink_revs: Vec<(String, u64)>,
 }
 
@@ -199,7 +173,7 @@ fn footer_content_key(
     doc_id: &str,
     expanded: bool,
     show_starter: bool,
-    template_menu_rev: Option<u64>,
+    template_menu_key: Option<(u64, &str)>,
     expanded_backlink_ids: &[String],
     display_language: &str,
     links: Option<&(Rc<[FooterLinkItem]>, Rc<[FooterLinkItem]>)>,
@@ -215,7 +189,7 @@ fn footer_content_key(
             doc_id,
             expanded,
             show_starter,
-            template_menu_rev,
+            template_menu_key,
             expanded_backlink_ids,
             display_language,
             backlink_items,
@@ -271,14 +245,17 @@ pub(crate) fn slot(
         Vec::new()
     };
 
-    let template_menu_rev = template_menu_open.then_some(shell.state.store.derived.meta_rev);
+    let template_menu_key = template_menu_open.then_some((
+        shell.state.store.derived.meta_rev,
+        shell.state.today_date.as_str(),
+    ));
     let content_key = footer_content_key(
         pane_idx,
         ws_id,
         doc_id,
         expanded,
         show_starter,
-        template_menu_rev,
+        template_menu_key,
         &expanded_backlink_ids,
         shell.state.display_language.as_str(),
         links.as_ref(),
@@ -353,6 +330,7 @@ fn resolve_links(
         meta_rev: store.derived.meta_rev,
         link_index_rev: store.derived_work().link_index_updates,
         display_language: shell.state.display_language.clone(),
+        today_date: shell.state.today_date.clone(),
         backlink_revs,
     };
     let mut cache = shell.page_footer_cache.borrow_mut();
@@ -413,7 +391,7 @@ fn collect_backlink_items(
             rows.push(FooterLinkItem {
                 id: meta.id.clone(),
                 title: meta.title.clone(),
-                kind: FooterLinkKind::from_meta(meta),
+                kind: DocFallbackIcon::from_doc(meta, Some(&shell.state.today_date)),
                 excerpts,
             });
         }
@@ -426,7 +404,7 @@ fn collect_backlink_items(
             rows.push(FooterLinkItem {
                 id: entry.meta.id.clone(),
                 title: entry.meta.title.clone(),
-                kind: FooterLinkKind::from_meta(&entry.meta),
+                kind: DocFallbackIcon::from_doc(&entry.meta, Some(&shell.state.today_date)),
                 excerpts: vec![BacklinkExcerpt {
                     block_id: db_row.database_id.clone(),
                     preview: db_row.database_name.clone(),
@@ -450,7 +428,7 @@ fn collect_outgoing_items(shell: &DesktopShellView, refs: &[String]) -> Vec<Foot
             rows.push(FooterLinkItem {
                 id: entry.meta.id.clone(),
                 title: entry.meta.title.clone(),
-                kind: FooterLinkKind::from_meta(&entry.meta),
+                kind: DocFallbackIcon::from_doc(&entry.meta, Some(&shell.state.today_date)),
                 excerpts: Vec::new(),
             });
         }

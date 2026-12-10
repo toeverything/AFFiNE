@@ -7,6 +7,7 @@ use ui::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 use ui_i18n::Locale;
+use ui_tokens::icons;
 
 use super::{
     DocPath, DocRoot, Expand, FavoriteExpansion, RowOpenMode, SPLIT_BREAKPOINT, SidebarRow,
@@ -16,7 +17,7 @@ use super::{
     row_shell::{NodeIcon, chevron, icon_view, indent, nav_row, node_icon, row_shell, title_label},
 };
 use crate::{
-    COLLECTION_ICON_SVG, DesktopPalette, JOURNAL_ICON_SVG, PLUS_ICON_SVG, TRASH_ICON_SVG,
+    COLLECTION_ICON_SVG, DesktopPalette, JOURNAL_ICON_SVG, TRASH_ICON_SVG,
     doc_store::{DesktopDocStore, DocViews},
     sidebar::{SidebarState, TreeTarget, add_doc_or_folder, route_row},
     split_view::DesktopRoute,
@@ -36,7 +37,7 @@ pub(super) fn render_row(
     store: &DesktopDocStore,
     views: &DocViews,
     active_route: &DesktopRoute,
-    (locale, learn_more): (Locale, &'static str),
+    (locale, learn_more, today_date): (Locale, &'static str, &str),
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
 ) -> ui::AnyElement {
@@ -44,6 +45,7 @@ pub(super) fn render_row(
         sidebar,
         store,
         active_route,
+        today_date,
         locale,
         palette,
         cx,
@@ -308,6 +310,7 @@ struct RowPresentation<'a, 'b> {
     sidebar: &'a SidebarState,
     store: &'a DesktopDocStore,
     active_route: &'a DesktopRoute,
+    today_date: &'a str,
     locale: Locale,
     palette: DesktopPalette,
     cx: &'a Context<'b, DesktopShellView>,
@@ -370,7 +373,11 @@ fn add_target_action(
     })
 }
 
-fn add_button_el(size: f32, palette: DesktopPalette) -> ui::Stateful<ui::Div> {
+fn add_button_el(
+    size: f32,
+    glyph: icons::IconDef,
+    palette: DesktopPalette,
+) -> ui::Stateful<ui::Div> {
     div()
         .id("add")
         .flex_shrink(0.0)
@@ -379,5 +386,5 @@ fn add_button_el(size: f32, palette: DesktopPalette) -> ui::Stateful<ui::Div> {
         .justify_center()
         .size(px(size))
         .rounded(px(4.0))
-        .child(icon_view(PLUS_ICON_SVG, palette).size(px(14.0)))
+        .child(icon_view(glyph.svg.as_bytes(), palette).size(px(14.0)))
 }

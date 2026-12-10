@@ -510,19 +510,23 @@ pub(super) fn workspace_list(
         }
         has_cloud_section = true;
         if previous_server != Some(&scope.origin) {
-            let heading = cloud
+            let official = cloud
                 .servers
                 .iter()
                 .find(|entry| entry.base_url == scope.origin.as_str())
-                .filter(|entry| !entry.is_self_hosted)
-                .map_or_else(|| scope.origin.to_string(), |_| "AFFiNE Cloud".to_owned());
+                .is_some_and(|entry| !entry.is_self_hosted);
+            let (icon, heading) = if official {
+                (ui_tokens::icons::LOGO_1, "AFFiNE Cloud".to_owned())
+            } else {
+                (ui_tokens::icons::SELFHOST, scope.origin.to_string())
+            };
             let subtitle = if cloud.access(scope) == AccountAccess::ReauthRequired {
                 Some(Key::CollabSurfacesSessionExpiredNotice.t(locale).into())
             } else {
                 account.email().map(|email| email.to_owned().into())
             };
             list = list.child(server_header(
-                ui_tokens::icons::LOGO_1.svg.as_bytes(),
+                icon.svg.as_bytes(),
                 heading,
                 subtitle,
                 palette,
@@ -695,7 +699,7 @@ pub(super) fn workspace_list(
         .children(show_add_account.then(|| {
             menu_action_row(
                 "desktop.sidebar.cloud_sign_in",
-                ui_tokens::icons::LOGO_1.svg.as_bytes(),
+                ui_tokens::icons::ACCOUNT.svg.as_bytes(),
                 Key::ShellWorkbenchAddAccount.t(locale),
                 palette.text_secondary,
                 palette.text_primary,

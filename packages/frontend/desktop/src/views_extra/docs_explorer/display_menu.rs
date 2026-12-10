@@ -17,9 +17,9 @@ use ui_tokens::ThemeMode;
 use super::{
     Controls,
     display_sections::{
-        SUBMENU_ROOT, StopSlot, menu_divider, property_pill, render_grouping_list,
-        render_ordering_list, render_quick_actions_list, render_select_row, section_label,
-        submenu_trigger,
+        SUBMENU_ROOT, StopSlot, menu_divider, order_direction_icon, property_pill,
+        render_grouping_list, render_ordering_list, render_quick_actions_list, render_select_row,
+        section_label, submenu_trigger,
     },
     popup_anchor::TriggerBounds,
 };
@@ -377,7 +377,7 @@ pub(super) fn render_display_menu(
     content = content.child(submenu_trigger(
         "desktop.explorer.display.grouping",
         Key::ShellWorkbenchGrouping.t(locale),
-        &group_label,
+        (&group_label, None),
         DisplaySubmenu::Grouping,
         grouping_open,
         palette,
@@ -386,22 +386,18 @@ pub(super) fn render_display_menu(
         menu_entity,
     ));
 
-    let order_label = format!(
-        "{} {}",
-        match prefs.order {
-            ExplorerOrder::Updated => Key::ShellWorkbenchUpdated.t(locale),
-            ExplorerOrder::Created => Key::ShellWorkbenchCreated.t(locale),
-            ExplorerOrder::Title => Key::ShellWorkbenchTitle.t(locale),
-        },
-        if prefs.ascending { "↑" } else { "↓" }
-    );
+    let order_label = match prefs.order {
+        ExplorerOrder::Updated => Key::ShellWorkbenchUpdated.t(locale),
+        ExplorerOrder::Created => Key::ShellWorkbenchCreated.t(locale),
+        ExplorerOrder::Title => Key::ShellWorkbenchTitle.t(locale),
+    };
     let ordering_stop = next_stop();
     let ordering_focus = ordering_stop.0.clone();
     let ordering_open = active_submenu == Some(DisplaySubmenu::Ordering);
     content = content.child(submenu_trigger(
         "desktop.explorer.display.ordering",
         Key::ShellLabelsOrdering.t(locale),
-        &order_label,
+        (order_label, Some(order_direction_icon(prefs.ascending))),
         DisplaySubmenu::Ordering,
         ordering_open,
         palette,
@@ -539,7 +535,7 @@ pub(super) fn render_display_menu(
     content = content.child(submenu_trigger(
         "desktop.explorer.display.quick_actions",
         Key::ShellLabelsQuickActions.t(locale),
-        "",
+        ("", None),
         DisplaySubmenu::QuickActions,
         quick_open,
         palette,

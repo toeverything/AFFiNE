@@ -101,7 +101,7 @@ pub(super) fn section_label(label: &'static str, palette: DesktopPalette) -> Div
 pub(super) fn submenu_trigger(
     id: &'static str,
     label: &'static str,
-    current: &str,
+    (current, current_icon): (&str, Option<icons::IconDef>),
     kind: DisplaySubmenu,
     open: bool,
     palette: DesktopPalette,
@@ -159,6 +159,13 @@ pub(super) fn submenu_trigger(
                             .child(current.to_owned()),
                     )
                 })
+                .children(current_icon.map(|glyph| {
+                    svg()
+                        .data(glyph.svg.as_bytes())
+                        .size(px(14.0))
+                        .flex_shrink(0.0)
+                        .text_color(palette.accent)
+                }))
                 .child(
                     svg()
                         .data(icons::ARROW_RIGHT_SMALL.svg.as_bytes())
@@ -371,6 +378,14 @@ pub(super) fn render_grouping_list(
     list
 }
 
+pub(super) fn order_direction_icon(ascending: bool) -> icons::IconDef {
+    if ascending {
+        icons::SORT_UP
+    } else {
+        icons::SORT_DOWN
+    }
+}
+
 pub(super) fn render_ordering_list(
     prefs: &DisplayPreference,
     scope: ExplorerRouteScope,
@@ -424,11 +439,7 @@ pub(super) fn render_ordering_list(
             .when(active, |r| {
                 r.child(
                     svg()
-                        .data(if prefs.ascending {
-                            icons::ARROW_UP_BIG.svg.as_bytes()
-                        } else {
-                            icons::ARROW_DOWN_BIG.svg.as_bytes()
-                        })
+                        .data(order_direction_icon(prefs.ascending).svg.as_bytes())
                         .size(px(14.0))
                         .text_color(palette.accent),
                 )

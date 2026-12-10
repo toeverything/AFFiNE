@@ -2,7 +2,9 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use affine_client::domain::CivilDate;
 use affine_i18n::Key;
+use affine_store::directory::DocMode;
 use ui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled,
     WeakEntity, div, px, svg,
@@ -12,7 +14,8 @@ use ui_tokens::{ThemeMode, icons};
 
 use super::{HeaderTarget, KeyedPageSlot, PageHeaderOverlayKind, emoji_font};
 use crate::{
-    doc_store::ExplorerIconData, playground_theme_for, theme_color, theme_tokens_for,
+    doc_store::{DesktopDocMeta, ExplorerIconData},
+    playground_theme_for, theme_color, theme_tokens_for,
     workbench::DesktopShellView,
 };
 
@@ -21,6 +24,46 @@ const GLYPH_SIZE: f32 = 60.0;
 const ADD_ICON_HEIGHT: f32 = 28.0;
 /// Padding below the icon. The title has no top padding of its own.
 const BOTTOM_PADDING: f32 = 8.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum DocFallbackIcon {
+    Page,
+    Edgeless,
+    Yesterday,
+    Today,
+    Tomorrow,
+}
+
+impl DocFallbackIcon {
+    pub(crate) fn journal(date: &str, today: Option<&str>) -> Self {
+        let days = CivilDate::parse(date).zip(today.and_then(CivilDate::parse));
+        match days.map(|(day, today)| day.cmp(&today)) {
+            Some(std::cmp::Ordering::Less) => Self::Yesterday,
+            Some(std::cmp::Ordering::Greater) => Self::Tomorrow,
+            _ => Self::Today,
+        }
+    }
+
+    pub(crate) fn from_doc(doc: &DesktopDocMeta, today: Option<&str>) -> Self {
+        match doc.journal_date.as_deref() {
+            Some(date) => Self::journal(date, today),
+            None if doc.default_mode == DocMode::Edgeless => Self::Edgeless,
+            None => Self::Page,
+        }
+    }
+
+    pub(crate) fn icon_svg(self) -> &'static [u8] {
+        match self {
+            Self::Page => icons::PAGE,
+            Self::Edgeless => icons::EDGELESS,
+            Self::Yesterday => icons::YESTERDAY,
+            Self::Today => icons::TODAY,
+            Self::Tomorrow => icons::TOMORROW,
+        }
+        .svg
+        .as_bytes()
+    }
+}
 
 struct DocIconSnapshot {
     icon: Option<ExplorerIconData>,
@@ -300,6 +343,24 @@ mod custom_icon_tests {
     use ui::px;
 
     use super::*;
+
+    #[test]
+    fn journal_icons_compare_calendar_days_across_year_boundaries() {
+        for (date, today, icon) in [
+            ("2026-12-31", "2027-01-01", icons::YESTERDAY),
+            ("2027-01-01", "2027-01-01", icons::TODAY),
+            ("2027-01-02", "2027-01-01", icons::TOMORROW),
+            ("2027-01-02", "2027-01-02", icons::TODAY),
+            ("2027-01-02", "2027-01-03", icons::YESTERDAY),
+            ("2027-02-30", "2027-01-01", icons::TODAY),
+        ] {
+            assert_eq!(
+                DocFallbackIcon::journal(date, Some(today)).icon_svg(),
+                icon.svg.as_bytes(),
+                "{date} vs {today}",
+            );
+        }
+    }
 
     #[test]
     fn custom_doc_icon_renders_emoji_with_fallbacks_and_affine_icon_or_falls_back() {

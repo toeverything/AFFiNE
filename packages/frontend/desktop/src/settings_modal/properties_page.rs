@@ -158,7 +158,7 @@ pub(super) fn kind_icon(kind: &str) -> IconDef {
         "number" => icons::NUMBER,
         "checkbox" => icons::CHECKBOX_CHECKED_LINEAR,
         "date" | "updatedAt" => icons::DATE_TIME,
-        "createdBy" | "updatedBy" => icons::ACCOUNT,
+        "createdBy" | "updatedBy" => icons::MEMBER,
         "createdAt" => icons::HISTORY,
         "docPrimaryMode" => icons::FILE,
         "journal" => icons::TODAY,

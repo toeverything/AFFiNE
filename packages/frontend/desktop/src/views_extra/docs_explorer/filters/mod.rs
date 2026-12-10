@@ -335,7 +335,7 @@ pub(super) const FILTERS: &[FilterDef] = &[
     },
     FilterDef {
         key: "docPrimaryMode",
-        icon: icons::PAGE.svg.as_bytes(),
+        icon: icons::FILE.svg.as_bytes(),
         methods: IS,
         default: Some(("is", Some("page"))),
         value: ValueKind::Choice(&["page", "edgeless"]),

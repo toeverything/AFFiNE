@@ -372,19 +372,19 @@ impl Panel<'_> {
         let value_id = ControlKey::Field(id, "value");
         if row.kind == "Checkbox" {
             let checked = row.value == "true";
-            let glyph = if checked {
-                icons::CHECKBOX_CHECKED_LINEAR
+            let checkbox = if checked {
+                icon(icons::CHECKBOX_CHECKED_SOLID, palette.accent)
             } else {
-                icons::CHECKBOX_UNCHECKED
+                icon(icons::CHECKBOX_UNCHECKED, palette.text_muted)
             };
             if writable {
                 let save = self.value_commit(id);
-                let (button, stop) = self.control(value_id, "", Some(glyph));
-                value = value.child(activate(button, stop, move |_, app| {
+                let (button, stop) = self.control(value_id, "", None);
+                value = value.child(activate(button.child(checkbox), stop, move |_, app| {
                     save((!checked).to_string(), app);
                 }));
             } else {
-                value = value.child(icon(glyph, palette.text_muted));
+                value = value.child(checkbox);
             }
         } else if writable {
             let hint = if row.kind == "Date" {

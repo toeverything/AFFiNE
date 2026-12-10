@@ -287,7 +287,7 @@ pub(super) fn render_add_pinned_menu(
                 })
                 .child(
                     svg()
-                        .data(icons::PROPERTY.svg.as_bytes())
+                        .data(icons::FILTER.svg.as_bytes())
                         .size(px(16.0))
                         .flex_shrink(0.0)
                         .text_color(palette.text_secondary),

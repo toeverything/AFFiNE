@@ -60,7 +60,9 @@ impl Panel<'_> {
         key: &str,
     ) -> ui::AnyElement {
         let palette = self.properties.palette;
-        let theme = self.properties.shell.read(self.app).state.theme;
+        let shell = self.properties.shell.read(self.app);
+        let theme = shell.state.theme;
+        let locale = shell.state.locale();
         let options = column.select_options();
         let selected = value.as_string_list();
         let mut chips = div()
@@ -83,7 +85,11 @@ impl Panel<'_> {
             ));
         }
         if !any {
-            chips = chips.child(div().text_color(palette.text_muted).child("Empty"));
+            chips = chips.child(
+                div()
+                    .text_color(palette.text_muted)
+                    .child(Key::DocPageHeaderEmpty.t(locale)),
+            );
         }
         if !self.writable {
             return chips.into_any_element();
@@ -165,7 +171,9 @@ impl Panel<'_> {
         anchor: PropertyFocusStop,
     ) -> impl IntoElement + use<> {
         let palette = self.properties.palette;
-        let theme = self.properties.shell.read(self.app).state.theme;
+        let shell = self.properties.shell.read(self.app);
+        let theme = shell.state.theme;
+        let locale = shell.state.locale();
         let multiple = column.column_type == "multi-select";
         let prefix = self.properties.location.snapshot_prefix();
         let (menu_w, shift_x) = picker_horizontal_layout(
@@ -216,7 +224,11 @@ impl Panel<'_> {
             let sections = self.sections.clone();
             let (control, stop) = self.control(&format!("{key}.create"), Some(icons::PLUS));
             let control = control
-                .child(div().text_color(palette.text_muted).child("Create"))
+                .child(
+                    div()
+                        .text_color(palette.text_muted)
+                        .child(Key::ShellWorkbenchCreate.t(locale)),
+                )
                 .child(option_chip(
                     &query,
                     select_option_rgb(
@@ -241,7 +253,7 @@ impl Panel<'_> {
                     .px(px(8.0))
                     .py(px(4.0))
                     .text_color(palette.text_muted)
-                    .child("No options"),
+                    .child(Key::ShellWorkbenchNoResults.t(locale)),
             );
         }
         let option_menu = self.sections.read(self.app).option_menu.clone();

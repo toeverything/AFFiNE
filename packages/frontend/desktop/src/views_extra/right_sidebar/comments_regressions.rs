@@ -203,7 +203,11 @@ fn editing_a_comment_keeps_a_plain_body_and_never_rewrites_a_rich_body() {
         comments,
         Box::new(DiscussionPorts::default()),
     );
+    desktop.open_actions("plain");
     assert!(desktop.has("desktop.comments.edit.plain"));
+    desktop.press_key("escape");
+    assert!(!desktop.has("desktop.comments.edit.plain"));
+    desktop.open_actions("rich");
     assert!(!desktop.has("desktop.comments.edit.rich"));
     assert!(desktop.has("desktop.comments.delete.rich"));
 
@@ -497,6 +501,7 @@ fn resolving_or_deleting_a_comment_syncs_document_marks_when_locked_or_switched(
         true
     )));
 
+    desktop.hover("desktop.comments.thread.thread");
     desktop.click("desktop.comments.resolve.thread");
     assert!(comment_mark_states(&desktop, DOC).contains(&(
         "annotation".into(),
@@ -507,6 +512,7 @@ fn resolving_or_deleting_a_comment_syncs_document_marks_when_locked_or_switched(
     assert!(!desktop.has("desktop.comments.resolve.thread"));
     desktop.click("desktop.comments.filter");
     desktop.click("desktop.comments.filter.resolved");
+    desktop.hover("desktop.comments.thread.thread");
     desktop.click("desktop.comments.resolve.thread");
     assert!(comment_mark_states(&desktop, DOC).contains(&(
         "annotation".into(),
@@ -514,6 +520,7 @@ fn resolving_or_deleting_a_comment_syncs_document_marks_when_locked_or_switched(
         true
     )));
 
+    desktop.open_actions("thread");
     desktop.click("desktop.comments.delete.thread");
     desktop.click("desktop.comments.delete.confirm.thread");
     assert!(
@@ -602,6 +609,7 @@ fn deleting_a_comment_or_reply_requires_inline_confirmation_and_cancels_on_cance
         let confirm_btn = format!("desktop.comments.delete.confirm.{id}");
         let count_before = deleted.borrow().len();
 
+        desktop.open_actions(id);
         desktop.click(&delete_btn);
         assert!(desktop.has(&bar), "{id}");
         assert!(desktop.has(&confirm_btn), "{id}");
@@ -610,26 +618,18 @@ fn deleting_a_comment_or_reply_requires_inline_confirmation_and_cancels_on_cance
 
         desktop.click(&cancel_btn);
         assert!(!desktop.has(&bar), "{id}");
-        assert!(desktop.has(&delete_btn), "{id}");
+        assert!(!desktop.has(&delete_btn), "{id}");
         assert_eq!(deleted.borrow().len(), count_before, "{id}");
 
+        desktop.open_actions(id);
         desktop.click(&delete_btn);
         assert!(desktop.has(&bar), "{id}");
-        desktop
-            .window
-            .dispatch_input(ui::PlatformInput::KeyDown(ui::KeyDownEvent {
-                keystroke: ui::Keystroke {
-                    key: "escape".into(),
-                    ..Default::default()
-                },
-                is_held: false,
-                prefer_character_input: false,
-            }));
-        desktop.frame();
+        desktop.press_key("escape");
         assert!(!desktop.has(&bar), "{id}");
-        assert!(desktop.has(&delete_btn), "{id}");
+        assert!(!desktop.has(&delete_btn), "{id}");
         assert_eq!(deleted.borrow().len(), count_before, "{id}");
 
+        desktop.open_actions(id);
         desktop.click(&delete_btn);
         desktop.click(&confirm_btn);
         assert!(!desktop.has(&bar), "{id}");

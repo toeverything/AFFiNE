@@ -1,11 +1,12 @@
 //! The rows of documents, groups, folders, and sections.
 
 use affine_i18n::Key;
-use affine_store::directory::DocMode;
 use ui::{
     ClickEvent, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px,
 };
+
+use ui_tokens::icons;
 
 use super::{
     DocPath, Expand, NodeIcon, RowOpenMode, RowPresentation, SPLIT_BREAKPOINT, SidebarRowKey,
@@ -13,12 +14,12 @@ use super::{
     node_icon, open_sidebar_route, row_shell, title_label,
 };
 use crate::{
-    COLLECTION_ICON_SVG, DOC_ICON_SVG, EDGELESS_ICON_SVG, FOLDER_ICON_SVG, JOURNAL_ICON_SVG,
-    TAG_ICON_SVG,
+    COLLECTION_ICON_SVG, FOLDER_ICON_SVG, TAG_ICON_SVG,
     doc_store::{DocViews, ExplorerIconKind},
     sidebar::{SidebarSection, TreeTarget},
     split_view::DesktopRoute,
     theme_color, theme_tokens_for,
+    workbench::page_header::doc_icon::DocFallbackIcon,
 };
 
 impl RowPresentation<'_, '_> {
@@ -176,15 +177,19 @@ impl RowPresentation<'_, '_> {
             | SidebarSection::Collections => {
                 let show = self.show_actions(&key);
                 self.hover_row(row, key).when(show, |el| {
-                    let parent_id = match section {
-                        SidebarSection::Favorites => "desktop.sidebar.sec.favorites",
-                        SidebarSection::Folders => "desktop.sidebar.sec.folders",
-                        SidebarSection::Collections => "desktop.sidebar.sec.collections",
-                        SidebarSection::Tags => "desktop.sidebar.sec.tags",
-                        SidebarSection::Others => "desktop.sidebar.sec.others",
+                    let (parent_id, icon) = match section {
+                        SidebarSection::Favorites => ("desktop.sidebar.sec.favorites", icons::PLUS),
+                        SidebarSection::Folders => {
+                            ("desktop.sidebar.sec.folders", icons::ADD_ORGANIZE)
+                        }
+                        SidebarSection::Collections => {
+                            ("desktop.sidebar.sec.collections", icons::ADD_COLLECTION)
+                        }
+                        SidebarSection::Tags => ("desktop.sidebar.sec.tags", icons::ADD_TAG),
+                        SidebarSection::Others => ("desktop.sidebar.sec.others", icons::PLUS),
                     };
                     let button =
-                        add_button_el(22.0, palette).snapshot(add_snap_id, Some(parent_id));
+                        add_button_el(22.0, icon, palette).snapshot(add_snap_id, Some(parent_id));
                     el.child(div().flex_1()).child(add_target_action(
                         self.cx.entity(),
                         button,
@@ -208,13 +213,7 @@ impl RowPresentation<'_, '_> {
         let Some(doc) = self.store.get_doc(path.doc_id()).map(|doc| &doc.meta) else {
             return div().into_any_element();
         };
-        let icon = if doc.journal_date.is_some() {
-            JOURNAL_ICON_SVG
-        } else if doc.default_mode == DocMode::Edgeless {
-            EDGELESS_ICON_SVG
-        } else {
-            DOC_ICON_SVG
-        };
+        let icon = DocFallbackIcon::from_doc(doc, Some(self.today_date)).icon_svg();
         let expandable = can_expand(self.sidebar, &path);
         let expanded = expandable && self.sidebar.expanded_docs.contains(&path);
         let doc_icon = NodeIcon::Doc(self.store.doc_icon(&doc.id), icon);
@@ -343,7 +342,7 @@ impl RowPresentation<'_, '_> {
         allow_add: bool,
     ) -> ui::Stateful<ui::Div> {
         if allow_add && self.show_actions(key) {
-            let button = add_button_el(24.0, self.palette).snapshot(
+            let button = add_button_el(24.0, icons::PLUS, self.palette).snapshot(
                 ui::snap_id!("desktop.sidebar.node.add"),
                 Some("desktop.sidebar.scroll"),
             );

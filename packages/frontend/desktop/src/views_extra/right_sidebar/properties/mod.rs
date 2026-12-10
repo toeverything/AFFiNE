@@ -392,7 +392,7 @@ impl RenderOnce for Properties {
                     if let Some(label) = label {
                         value = value
                             .child(custom_rows::icon(
-                                ui_tokens::icons::ACCOUNT,
+                                ui_tokens::icons::MEMBER,
                                 icon_secondary(palette),
                             ))
                             .child(label.to_owned());
