@@ -8,7 +8,8 @@ use ui::{
 use unicode_linebreak::linebreaks;
 
 use super::shaping::{
-    GraphemeCell, ParagraphShaper, StyledFragment, append_fragment_cells, visual_ranges,
+    GraphemeCell, ParagraphShaper, StyledFragment, append_fragment_cells, is_complex_bidi,
+    is_wide_cjk, visual_ranges,
 };
 use super::{
     CaretPosition, InlineDecoration, RichParagraph, RichParagraphStyle, RichSpan, TextBiIndex,
@@ -101,16 +102,89 @@ pub struct LaidOutRichParagraph {
     line_height: Pixels,
 }
 
-fn line_break_cluster(s: &str) -> bool {
-    matches!(
-        s,
-        "\n" | "\r" | "\r\n" | "\u{000b}" | "\u{000c}" | "\u{0085}" | "\u{2028}" | "\u{2029}"
-    )
+#[derive(Default)]
+struct WrapState {
+    breaks: Option<Vec<usize>>,
+    buf: Vec<usize>,
+    prev_fitted: Option<usize>,
 }
+
+type Frags<'a> = Vec<StyledFragment<'a>>;
+type FitResult<'a> = (usize, Option<Frags<'a>>);
 
 enum ProbeResult<'a> {
     Fits(Vec<StyledFragment<'a>>),
     Overflow(Pixels, StyledFragment<'a>),
+}
+
+struct LineSearch<'a, 'b>(&'b ParagraphLayout<'a>, usize, Option<&'b [usize]>);
+
+impl<'a> LineSearch<'a, '_> {
+    fn at(&self, i: usize) -> usize {
+        self.2.map_or(i, |b| b[i])
+    }
+
+    fn try_fit(&self, i: usize) -> Option<Frags<'a>> {
+        match self.0.probe(self.1, self.at(i)) {
+            ProbeResult::Fits(f) => Some(f),
+            ProbeResult::Overflow(..) => None,
+        }
+    }
+
+    fn bisect(&self, r: Range<usize>, mut lf: Option<Frags<'a>>, exp: bool) -> FitResult<'a> {
+        let (mut lo, mut hi) = (r.start, r.end);
+        if exp {
+            let mut step = 1usize;
+            while hi - lo > 1 {
+                let p = lo.saturating_add(step).min(hi - 1);
+                if let Some(f) = self.try_fit(p) {
+                    (lo, lf, step) = (p, Some(f), step.saturating_mul(2));
+                } else {
+                    hi = p;
+                    break;
+                }
+            }
+        }
+        while hi - lo > 1 {
+            let m = lo + (hi - lo) / 2;
+            match self.try_fit(m) {
+                Some(f) => (lo, lf) = (m, Some(f)),
+                None => hi = m,
+            }
+        }
+        (self.at(lo), lf)
+    }
+
+    fn retreat(&self, r: Range<usize>) -> Result<FitResult<'a>, usize> {
+        let (lo_min, mut hi, mut step) = (r.start, r.end, 1usize);
+        while hi > lo_min {
+            if hi - lo_min == 1 && self.at(lo_min) == self.1 + 1 {
+                return Ok((self.1 + 1, None));
+            }
+            let p = hi.saturating_sub(step).max(lo_min);
+            if let Some(f) = self.try_fit(p) {
+                return Ok(self.bisect(p..hi, Some(f), false));
+            }
+            (hi, step) = (p, step.saturating_mul(2));
+        }
+        let first = self.at(lo_min);
+        (first == self.1 + 1)
+            .then_some((self.1 + 1, None))
+            .ok_or(first)
+    }
+
+    fn fit_from(&self, r: Range<usize>, idx: usize) -> Result<FitResult<'a>, usize> {
+        let end = self.at(idx);
+        match self.0.probe(self.1, end) {
+            ProbeResult::Fits(f) => Ok(self.bisect(idx..r.end, Some(f), true)),
+            ProbeResult::Overflow(gp, gf) if idx == r.start && end == self.1 + 1 => {
+                let ok = gp == Pixels::ZERO
+                    && gf.bytes.end == self.0.shaper.paragraph.index.grapheme_byte(self.1 + 1);
+                Ok((self.1 + 1, ok.then(|| vec![gf])))
+            }
+            ProbeResult::Overflow(..) => self.retreat(r.start..idx),
+        }
+    }
 }
 
 struct ParagraphLayout<'a> {
@@ -135,20 +209,46 @@ impl<'a> ParagraphLayout<'a> {
         ProbeResult::Fits(frags)
     }
 
-    fn try_fit(&self, start: usize, end: usize) -> Option<Vec<StyledFragment<'a>>> {
-        match self.probe(start, end) {
-            ProbeResult::Fits(frags) => Some(frags),
-            ProbeResult::Overflow(..) => None,
+    fn is_ltr_slice(&self, start: usize, hi: usize) -> bool {
+        let p = self.shaper.paragraph;
+        p.index.is_ascii() || {
+            let sl = &p.source[p.index.grapheme_byte(start)..p.index.grapheme_byte(hi)];
+            sl.is_ascii() || !sl.chars().any(is_complex_bidi)
         }
     }
 
-    fn initial_probe_window(&self) -> usize {
-        if self.shaper.style.letter_spacing < 0.0 {
+    fn probe_window(&self, start: usize, end: usize, prev: Option<usize>) -> usize {
+        let (s, p) = (self.shaper.style, self.shaper.paragraph);
+        if s.letter_spacing < 0.0 {
             return 256;
         }
-        let s = self.shaper.style;
-        let min_font = s.font_size.min(s.code_font_size).clamp(1.0, 12.0);
-        ((f32::from(self.limit) / (min_font * 0.20)).ceil() as usize).clamp(24, 256)
+        let lim = f32::from(self.limit);
+        let mf = s.font_size.min(s.code_font_size).clamp(1.0, 12.0);
+        let cap = ((lim / (mf * 0.20)).ceil() as usize).clamp(24, 256);
+        let ce = start.saturating_add(cap).min(end);
+        if s.gfx_per_delta_rtl || end - start <= 8 || !self.is_ltr_slice(start, ce) {
+            return cap;
+        }
+        if let Some(prev) = prev {
+            return (prev + (prev >> 2) + 4).clamp(8, cap);
+        }
+        let code = p.spans.iter().any(|sp| sp.marks.code);
+        let eff = s
+            .font_size
+            .min(if code { s.code_font_size } else { s.font_size })
+            .max(1.0);
+        if p.index.is_ascii() {
+            return ((lim / (eff * 0.32)).ceil() as usize + 2).clamp(8, cap);
+        }
+        let sl = &p.source[p.index.grapheme_byte(start)..p.index.grapheme_byte(ce)];
+        let n = sl
+            .chars()
+            .scan(0.0_f32, |acc, ch| {
+                *acc += eff * if is_wide_cjk(ch) { 0.85 } else { 0.32 };
+                (*acc <= lim).then_some(())
+            })
+            .count();
+        (n + 3).clamp(8, cap)
     }
 
     fn guess_fit_end(
@@ -188,10 +288,8 @@ impl<'a> ParagraphLayout<'a> {
 
         let frag_start = index.grapheme_at_or_before_byte_in(start..probe_end, frag.bytes.start);
         let frag_end = index.grapheme_before_end_byte_in(start..probe_end, frag.bytes.end);
-        let (frag_w, rem_w) = (
-            f32::from(frag.width()),
-            f32::from((self.limit - prior_width).max(Pixels::ZERO)),
-        );
+        let frag_w = f32::from(frag.width());
+        let rem_w = f32::from((self.limit - prior_width).max(Pixels::ZERO));
         let guess = if frag_w > 0.0 && frag_end > frag_start {
             frag_start + (((frag_end - frag_start) as f32) * (rem_w / frag_w)).floor() as usize
         } else {
@@ -201,87 +299,130 @@ impl<'a> ParagraphLayout<'a> {
         guess.clamp(min_g, max_g)
     }
 
-    fn refine_bracket(
+    fn snap(
         &self,
-        start: usize,
-        mut lo: usize,
-        mut lo_frags: Option<Vec<StyledFragment<'a>>>,
-        mut hi: usize,
-    ) -> (usize, Option<Vec<StyledFragment<'a>>>) {
-        while hi - lo > 1 {
-            let mid = lo + (hi - lo) / 2;
-            if let Some(mid_frags) = self.try_fit(start, mid) {
-                (lo, lo_frags) = (mid, Some(mid_frags));
-            } else {
-                hi = mid;
+        s: usize,
+        end: usize,
+        (fit, f): FitResult<'a>,
+        ws: &mut WrapState,
+    ) -> FitResult<'a> {
+        if fit < end {
+            let p = self.shaper.paragraph;
+            let all = ws.breaks.get_or_insert_with(|| p.break_opportunities());
+            let i = all.partition_point(|&b| b <= p.index.grapheme_byte(fit));
+            if let Some(&byte) = i.checked_sub(1).and_then(|j| all.get(j))
+                && byte > p.index.grapheme_byte(s)
+                && let Some(b) = p.index.exact_grapheme_at_byte(byte)
+            {
+                return (b, (b == fit).then_some(f).flatten());
             }
         }
-        (lo, lo_frags)
+        (fit, f)
     }
 
-    /// Finds the longest grapheme prefix `lo` in `[start + 1, end]` that fits `self.limit`,
-    /// returning its shaped fragments when already computed to avoid reshaping the line.
-    fn fit_line(&self, start: usize, end: usize) -> (usize, Option<Vec<StyledFragment<'a>>>) {
+    fn monotonic_breaks<'b>(
+        &self,
+        s: usize,
+        hi: usize,
+        frag: &StyledFragment<'_>,
+        ws: &'b mut WrapState,
+    ) -> Option<&'b [usize]> {
+        let (st, p) = (self.shaper.style, self.shaper.paragraph);
+        if st.letter_spacing < 0.0
+            || st.gfx_per_delta_rtl
+            || !frag.is_monotonic_ltr_run()
+            || !self.is_ltr_slice(s, hi)
+        {
+            return None;
+        }
+        let all = ws.breaks.get_or_insert_with(|| p.break_opportunities());
+        let lo = all.partition_point(|&b| b <= p.index.grapheme_byte(s));
+        let raw = &all[lo..all.partition_point(|&b| b < p.index.grapheme_byte(hi))];
+        if raw.is_empty() {
+            return None;
+        }
+        if p.index.is_ascii() {
+            return Some(raw);
+        }
+        ws.buf.clear();
+        for &b in raw {
+            ws.buf.push(p.index.exact_grapheme_at_byte(b)?);
+        }
+        Some(ws.buf.as_slice())
+    }
+
+    /// Finds the wrapped line end in `[start + 1, end]` and returns its shaped fragments when
+    /// already computed to avoid reshaping the line.
+    fn fit_wrapped_line(&self, start: usize, end: usize, ws: &mut WrapState) -> FitResult<'a> {
         if end <= start + 1 {
             return (end, Some(self.shaper.fragments(start, end).collect()));
         }
-        let probe_end = start.saturating_add(self.initial_probe_window()).min(end);
-        let (prior_width, overflow_frag) = match self.probe(start, probe_end) {
-            ProbeResult::Fits(frags) if probe_end == end => return (end, Some(frags)),
+        let pe = start
+            .saturating_add(self.probe_window(start, end, ws.prev_fitted))
+            .min(end);
+        let raw = LineSearch(self, start, None);
+        let (span, res) = match self.probe(start, pe) {
+            ProbeResult::Fits(frags) if pe == end => return (end, Some(frags)),
             ProbeResult::Fits(frags) => {
-                let (mut lo, mut lo_frags, mut step) =
-                    (probe_end, Some(frags), (probe_end - start).max(1));
-                while lo < end {
+                let (mut lo, mut lf, mut step) = (pe, Some(frags), (pe - start).max(1));
+                loop {
+                    if lo >= end {
+                        return (lo, lf);
+                    }
                     let hi = lo.saturating_add(step).min(end);
-                    if let Some(next_frags) = self.try_fit(start, hi) {
-                        (lo, lo_frags) = (hi, Some(next_frags));
-                        step = step.saturating_mul(2);
+                    let of = match self.probe(start, hi) {
+                        ProbeResult::Fits(nf) => {
+                            (lo, lf, step) = (hi, Some(nf), step.saturating_mul(2));
+                            continue;
+                        }
+                        ProbeResult::Overflow(_, of) => of,
+                    };
+                    break if let Some(c) = self.monotonic_breaks(start, hi, &of, ws) {
+                        let bs = LineSearch(self, start, Some(c));
+                        let r = match c.partition_point(|&g| g <= lo).checked_sub(1) {
+                            Some(i) => {
+                                bs.bisect(i..c.len(), (c[i] == lo).then_some(lf).flatten(), false)
+                            }
+                            None => bs
+                                .fit_from(0..c.len(), 0)
+                                .unwrap_or_else(|b0| raw.bisect(lo..b0, lf, false)),
+                        };
+                        (r.0.max(lo) - start, r)
                     } else {
-                        return self.refine_bracket(start, lo, lo_frags, hi);
-                    }
+                        let r = raw.bisect(lo..hi, lf, false);
+                        (r.0 - start, self.snap(start, end, r, ws))
+                    };
                 }
-                return (lo, lo_frags);
             }
-            ProbeResult::Overflow(prior_width, overflow_frag) => (prior_width, overflow_frag),
+            ProbeResult::Overflow(pw, of) => {
+                let g = self.guess_fit_end(start, pe, pw, &of);
+                if let Some(c) = self.monotonic_breaks(start, pe, &of, ws) {
+                    let bs = LineSearch(self, start, Some(c));
+                    let r = match c.partition_point(|&b| b <= g).checked_sub(1) {
+                        None => match raw
+                            .fit_from((start + 1)..(c[0] + 1), g)
+                            .unwrap_or((start + 1, None))
+                        {
+                            (fit, f) if fit == c[0] => bs.bisect(0..c.len(), f, true),
+                            r => r,
+                        },
+                        Some(idx) => bs.fit_from(0..c.len(), idx).unwrap_or_else(|b0| {
+                            raw.retreat((start + 1)..b0).unwrap_or((start + 1, None))
+                        }),
+                    };
+                    ((r.0 - start).max(g - start), r)
+                } else {
+                    let r = raw
+                        .fit_from((start + 1)..pe, g)
+                        .unwrap_or((start + 1, None));
+                    (r.0 - start, self.snap(start, end, r, ws))
+                }
+            }
         };
-
-        let guess = self.guess_fit_end(start, probe_end, prior_width, &overflow_frag);
-        match self.probe(start, guess) {
-            ProbeResult::Fits(frags) => {
-                let (mut lo, mut lo_frags, mut hi, mut step) = (guess, Some(frags), probe_end, 1);
-                while hi - lo > 1 {
-                    let probe = lo.saturating_add(step).min(hi - 1);
-                    if let Some(probe_frags) = self.try_fit(start, probe) {
-                        (lo, lo_frags, step) = (probe, Some(probe_frags), step.saturating_mul(2));
-                    } else {
-                        hi = probe;
-                        break;
-                    }
-                }
-                self.refine_bracket(start, lo, lo_frags, hi)
-            }
-            ProbeResult::Overflow(gp, gf) if guess == start + 1 => {
-                let end_byte = self.shaper.paragraph.index.grapheme_byte(start + 1);
-                let ok = gp == Pixels::ZERO && gf.bytes.end == end_byte;
-                (start + 1, ok.then(|| vec![gf]))
-            }
-            ProbeResult::Overflow(..) => {
-                let (mut lo, mut lo_frags, mut hi, mut step) = (start + 1, None, guess, 1);
-                while hi - lo > 1 {
-                    let probe = hi.saturating_sub(step).max(start + 1);
-                    if let Some(probe_frags) = self.try_fit(start, probe) {
-                        (lo, lo_frags) = (probe, Some(probe_frags));
-                        break;
-                    }
-                    hi = probe;
-                    if hi == start + 1 {
-                        return (start + 1, None);
-                    }
-                    step = step.saturating_mul(2);
-                }
-                self.refine_bracket(start, lo, lo_frags, hi)
-            }
+        if self.shaper.paragraph.display.is_none() {
+            ws.prev_fitted = Some(span);
         }
+        res
     }
 
     fn line_from_fragments(
@@ -359,6 +500,9 @@ impl RichParagraph {
     /// object (UAX #14 class CB) rather than like the space that stands for it in the
     /// document, so the words before it stay on their line when only the reference wraps.
     fn break_opportunities(&self) -> Vec<usize> {
+        if self.display.is_none() {
+            return linebreaks(&self.source).map(|(byte, _)| byte).collect();
+        }
         const OBJECT: char = '\u{fffc}';
         let mut text = String::with_capacity(self.source.len());
         let mut references = Vec::new();
@@ -410,53 +554,58 @@ impl RichParagraph {
             line_height,
             baseline,
         };
-        let mut breaks: Option<Vec<usize>> = None;
-        let mut lines = Vec::new();
-        let mut decorations = Vec::new();
-        let mut width = Pixels::ZERO;
-        let mut top = Pixels::ZERO;
-        let mut start = 0;
-        let mut append = |a, b, frags| {
-            let line = layout.line_from_fragments(a, b, top, frags, &mut decorations);
-            width = width.max(line.x + line.width);
-            lines.push(line);
-            top += line_height;
-        };
-        for end in (0..self.index.grapheme_count())
-            .filter(|&i| {
-                line_break_cluster(
-                    &self.source[self.index.grapheme_byte(i)..self.index.grapheme_byte(i + 1)],
-                )
-            })
-            .chain(std::iter::once(self.index.grapheme_count()))
-        {
+        let mut ws = WrapState::default();
+        let (mut lines, mut decorations) = (Vec::new(), Vec::new());
+        let (mut width, mut top, mut start) = (Pixels::ZERO, Pixels::ZERO, 0usize);
+        let mut layout_hard_segment = |end: usize| {
+            let mut push = |a, b, frags| {
+                let line = layout.line_from_fragments(a, b, top, frags, &mut decorations);
+                width = width.max(line.x + line.width);
+                lines.push(line);
+                top += line_height;
+            };
             if start == end {
-                append(start, end, Vec::new());
+                push(start, end, Vec::new());
             }
             while start < end {
-                let (fitted, fitted_frags) = layout.fit_line(start, end);
-                let mut next = fitted;
-                if fitted < end {
-                    let breaks = breaks.get_or_insert_with(|| self.break_opportunities());
-                    let fitted_byte = self.index.grapheme_byte(fitted);
-                    let i = breaks.partition_point(|&b| b <= fitted_byte);
-                    if let Some(&byte) = i.checked_sub(1).and_then(|j| breaks.get(j))
-                        && byte > self.index.grapheme_byte(start)
-                        && let Some(boundary) = self.index.exact_grapheme_at_byte(byte)
-                    {
-                        next = boundary;
-                    }
-                }
-                let frags = if next == fitted {
-                    fitted_frags.unwrap_or_else(|| layout.shaper.fragments(start, next).collect())
-                } else {
-                    layout.shaper.fragments(start, next).collect()
-                };
-                append(start, next, frags);
+                let (next, fitted) = layout.fit_wrapped_line(start, end, &mut ws);
+                let frags =
+                    fitted.unwrap_or_else(|| layout.shaper.fragments(start, next).collect());
+                push(start, next, frags);
                 start = next;
             }
             start = end + 1;
+        };
+        let grapheme_count = self.index.grapheme_count();
+        let ascii_br = |b: u8| matches!(b, b'\n' | b'\r' | 0x0b | 0x0c);
+        if self.index.is_ascii() {
+            for (i, b) in self.source.bytes().enumerate() {
+                if ascii_br(b) {
+                    layout_hard_segment(i);
+                }
+            }
+        } else if self
+            .source
+            .bytes()
+            .any(|b| ascii_br(b) || b == 0xc2 || b == 0xe2)
+        {
+            for i in 0..grapheme_count {
+                let r = self.index.grapheme_byte(i)..self.index.grapheme_byte(i + 1);
+                if matches!(
+                    &self.source[r],
+                    "\n" | "\r"
+                        | "\r\n"
+                        | "\u{000b}"
+                        | "\u{000c}"
+                        | "\u{0085}"
+                        | "\u{2028}"
+                        | "\u{2029}"
+                ) {
+                    layout_hard_segment(i);
+                }
+            }
         }
+        layout_hard_segment(grapheme_count);
         let shape_calls = layout.shaper.shape_calls();
         (
             LaidOutRichParagraph {
@@ -1234,6 +1383,24 @@ mod tests {
         }
     }
 
+    fn reference_break_opportunities(paragraph: &RichParagraph) -> Vec<usize> {
+        const OBJECT: char = '\u{fffc}';
+        let mut text = String::with_capacity(paragraph.source.len());
+        let mut references = Vec::new();
+        for span in &paragraph.spans {
+            if span.chip {
+                references.push(text.len());
+                text.push(OBJECT);
+            } else {
+                text.push_str(&paragraph.source[span.source_bytes.clone()]);
+            }
+        }
+        let extra = OBJECT.len_utf8() - 1;
+        linebreaks(&text)
+            .map(|(byte, _)| byte - extra * references.partition_point(|&at| at < byte))
+            .collect()
+    }
+
     /// Reference implementation mirroring the pre-optimization exponential `fit_end` and
     /// two-pass shaping loop for bit-for-bit parity checks.
     fn legacy_layout_counted(
@@ -1293,7 +1460,8 @@ mod tests {
             }
             lo
         };
-        let breaks = paragraph.break_opportunities();
+        let breaks = reference_break_opportunities(paragraph);
+        assert_eq!(paragraph.break_opportunities(), breaks);
         let mut lines = Vec::new();
         let mut decorations = Vec::new();
         let mut width = Pixels::ZERO;
@@ -1308,9 +1476,16 @@ mod tests {
         };
         for end in (0..paragraph.index.grapheme_count())
             .filter(|&i| {
-                line_break_cluster(
+                matches!(
                     &paragraph.source
                         [paragraph.index.grapheme_byte(i)..paragraph.index.grapheme_byte(i + 1)],
+                    "\n" | "\r"
+                        | "\r\n"
+                        | "\u{000b}"
+                        | "\u{000c}"
+                        | "\u{0085}"
+                        | "\u{2028}"
+                        | "\u{2029}"
                 )
             })
             .chain(std::iter::once(paragraph.index.grapheme_count()))
@@ -1366,10 +1541,64 @@ mod tests {
                 a.source_utf16, e.source_utf16,
                 "{label}: line {idx} source_utf16"
             );
-            assert_eq!(a.x, e.x, "{label}: line {idx} x");
-            assert_eq!(a.width, e.width, "{label}: line {idx} width");
-            assert_eq!(a.baseline_y, e.baseline_y, "{label}: line {idx} baseline_y");
-            assert_eq!(a.top, e.top, "{label}: line {idx} top");
+            assert_eq!(
+                f32::from(a.x).to_bits(),
+                f32::from(e.x).to_bits(),
+                "{label}: line {idx} x"
+            );
+            assert_eq!(
+                f32::from(a.width).to_bits(),
+                f32::from(e.width).to_bits(),
+                "{label}: line {idx} width"
+            );
+            assert_eq!(
+                f32::from(a.baseline_y).to_bits(),
+                f32::from(e.baseline_y).to_bits(),
+                "{label}: line {idx} baseline_y"
+            );
+            assert_eq!(
+                f32::from(a.top).to_bits(),
+                f32::from(e.top).to_bits(),
+                "{label}: line {idx} top"
+            );
+            assert_eq!(
+                a.fragments.len(),
+                e.fragments.len(),
+                "{label}: line {idx} fragment count"
+            );
+            for (fi, (af, ef)) in a.fragments.iter().zip(&e.fragments).enumerate() {
+                assert_eq!(af.bytes, ef.bytes, "{label}: line {idx} frag {fi} bytes");
+                assert_eq!(af.is_chip, ef.is_chip, "{label}: line {idx} frag {fi} chip");
+                assert_eq!(
+                    af.base_rtl, ef.base_rtl,
+                    "{label}: line {idx} frag {fi} base_rtl"
+                );
+                assert_eq!(
+                    f32::from(af.x).to_bits(),
+                    f32::from(ef.x).to_bits(),
+                    "{label}: line {idx} frag {fi} x"
+                );
+                assert_eq!(
+                    f32::from(af.cell_left).to_bits(),
+                    f32::from(ef.cell_left).to_bits(),
+                    "{label}: line {idx} frag {fi} cell_left"
+                );
+                assert_eq!(
+                    f32::from(af.cell_right).to_bits(),
+                    f32::from(ef.cell_right).to_bits(),
+                    "{label}: line {idx} frag {fi} cell_right"
+                );
+                assert_eq!(
+                    f32::from(af.inset_start).to_bits(),
+                    f32::from(ef.inset_start).to_bits(),
+                    "{label}: line {idx} frag {fi} inset_start"
+                );
+                assert_eq!(
+                    f32::from(af.shaped.width()).to_bits(),
+                    f32::from(ef.shaped.width()).to_bits(),
+                    "{label}: line {idx} frag {fi} shaped width"
+                );
+            }
         }
         assert_eq!(
             actual.inline_decorations().len(),
@@ -1609,6 +1838,79 @@ mod tests {
                     },
                     vec![60.0, 140.0, 480.0],
                 ),
+                (
+                    "arabic ligatures 60 widths",
+                    vec![insert(
+                        "مرحبا بالعالم هذا نص عربي طويل جدا لا كلام للاختبار مع اللام ألف لا ولا",
+                        None,
+                    )],
+                    base_style.clone(),
+                    (9..=68).map(|i| (i * 5) as f32).collect(),
+                ),
+                (
+                    "ascii vertical tab and form feed hard breaks",
+                    vec![insert(
+                        "alpha beta\x0bgamma delta wraps here\x0cepsilon\rzeta\nend",
+                        None,
+                    )],
+                    base_style.clone(),
+                    vec![1.0, 48.0, 96.0, 320.0],
+                ),
+                (
+                    "unicode nel ls ps hard breaks",
+                    vec![insert(
+                        "中文一段落\u{0085}中文二段落\u{2028}中文三段落\u{2029}尾行",
+                        None,
+                    )],
+                    base_style.clone(),
+                    vec![24.0, 72.0, 240.0],
+                ),
+                (
+                    "trailing multi spaces wrap",
+                    vec![insert("Alpha     Beta     Gamma     Delta     Epsilon", None)],
+                    base_style.clone(),
+                    vec![30.0, 42.0, 58.0, 76.0, 105.0, 140.0, 300.0],
+                ),
+                (
+                    "embed object without chips",
+                    vec![
+                        insert("Before embed ", None),
+                        TextDeltaOp::Insert {
+                            insert: TextInsert::Embed(vec![Any::True]),
+                            format: None,
+                        },
+                        insert(" after embed words wrap cleanly.", None),
+                    ],
+                    base_style.clone(),
+                    vec![20.0, 65.0, 120.0, 260.0],
+                ),
+                (
+                    "emoji and zwj mixed with latin and cjk",
+                    vec![insert(
+                        "Hello 😀👨‍👩‍👧‍👦🎉 world 中文混排与Emoji折行测试 🚀🔥✨ end",
+                        None,
+                    )],
+                    base_style.clone(),
+                    vec![16.0, 52.0, 110.0, 180.0, 400.0],
+                ),
+                (
+                    "wide cjk followed by narrow ascii i run",
+                    vec![insert(
+                        "全宽中文段落首行折行测试内容然后紧跟窄字符序列 iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii end",
+                        None,
+                    )],
+                    base_style.clone(),
+                    vec![48.0, 96.0, 150.0, 220.0, 500.0],
+                ),
+                (
+                    "narrow ascii i run followed by wide cjk",
+                    vec![insert(
+                        "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii 全宽中文段落续行测试内容包含标点符号，以及更多中文字符与English混排。",
+                        None,
+                    )],
+                    base_style.clone(),
+                    vec![48.0, 96.0, 150.0, 220.0, 500.0],
+                ),
             ];
 
             for (name, ops, style, widths) in cases {
@@ -1644,6 +1946,92 @@ mod tests {
                         }
                     }
                 }
+            }
+
+            // Ultra-narrow-to-wide Arabic ligature sweep (60 widths: 5..=300px) matches the
+            // exact pre-optimization character-level `fit_line` baseline bit-for-bit, confirming
+            // the non-monotonic guard never engages break-sequence bisection on Arabic/RTL.
+            let arabic_para = RichParagraph::from_delta(vec![insert(
+                "مرحبا بالعالم هذا نص عربي طويل جدا لا كلام للاختبار مع اللام ألف لا ولا",
+                None,
+            )])
+            .unwrap();
+            let baseline_char_layout = |para: &RichParagraph, max_width: f32| {
+                let line_height = px(base_style.line_height.max(1.));
+                let mut font = ui::font(base_style.font_family.clone());
+                font.weight = base_style.base_weight;
+                let id = ts.resolve_font(&font);
+                let ascent = ts.ascent(id, px(base_style.font_size));
+                let descent = ts.descent(id, px(base_style.font_size)).abs();
+                let layout = ParagraphLayout {
+                    shaper: ParagraphShaper::new(para, &base_style, &ts),
+                    limit: px(max_width.max(0.)),
+                    line_height,
+                    baseline: ((line_height + ascent - descent) / 2.).round(),
+                };
+                let mut ws = WrapState::default();
+                let (mut lines, mut decorations) = (Vec::new(), Vec::new());
+                let (mut width, mut top, mut start) = (Pixels::ZERO, Pixels::ZERO, 0usize);
+                let end = para.index.grapheme_count();
+                while start < end {
+                    let min_f = base_style.font_size.min(base_style.code_font_size).clamp(1.0, 12.0);
+                    let cap = ((f32::from(layout.limit) / (min_f * 0.20)).ceil() as usize).clamp(24, 256);
+                    let probe_end = start.saturating_add(cap).min(end);
+                    let raw = LineSearch(&layout, start, None);
+                    let (fitted, fitted_frags) = if end <= start + 1 {
+                        (end, Some(layout.shaper.fragments(start, end).collect()))
+                    } else {
+                        match layout.probe(start, probe_end) {
+                            ProbeResult::Fits(frags) if probe_end == end => (end, Some(frags)),
+                            ProbeResult::Fits(frags) => {
+                                let (mut lo, mut lf, mut step) =
+                                    (probe_end, Some(frags), (probe_end - start).max(1));
+                                while lo < end {
+                                    let hi = lo.saturating_add(step).min(end);
+                                    if let Some(nf) = raw.try_fit(hi) {
+                                        (lo, lf, step) = (hi, Some(nf), step.saturating_mul(2));
+                                    } else {
+                                        (lo, lf) = raw.bisect(lo..hi, lf, false);
+                                        break;
+                                    }
+                                }
+                                (lo, lf)
+                            }
+                            ProbeResult::Overflow(pw, of) => {
+                                let guess = layout.guess_fit_end(start, probe_end, pw, &of);
+                                raw.fit_from((start + 1)..probe_end, guess)
+                                    .unwrap_or((start + 1, None))
+                            }
+                        }
+                    };
+                    let (next, frags) =
+                        layout.snap(start, end, (fitted, fitted_frags), &mut ws);
+                    let frags =
+                        frags.unwrap_or_else(|| layout.shaper.fragments(start, next).collect());
+                    let line = layout.line_from_fragments(start, next, top, frags, &mut decorations);
+                    width = width.max(line.x + line.width);
+                    lines.push(line);
+                    top += line_height;
+                    start = next;
+                }
+                LaidOutRichParagraph {
+                    lines,
+                    decorations,
+                    style: base_style.clone(),
+                    size: size(width, top),
+                    line_height,
+                }
+            };
+            for i in 1..=60 {
+                let w = (i * 5) as f32;
+                let actual = arabic_para.layout(&ts, &base_style, w);
+                let expected = baseline_char_layout(&arabic_para, w);
+                assert_layouts_bit_identical(
+                    &format!("arabic ligatures baseline char fit @ width={w}"),
+                    &arabic_para,
+                    &actual,
+                    &expected,
+                );
             }
         });
     }

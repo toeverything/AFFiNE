@@ -1,11 +1,10 @@
-use std::borrow::Cow;
 use std::cell::Cell;
 use std::ops::Range;
 use std::sync::Arc;
 
 use ui::{
-    Bounds, FontFallbacks, FontStyle, FontWeight, Hsla, Pixels, RenderImage, ShapedLine, Size,
-    TextRun, WindowTextSystem, point, px, size,
+    Bounds, FontFallbacks, FontStyle, FontWeight, Hsla, Pixels, RenderImage, ShapedLine,
+    SharedString, Size, TextRun, WindowTextSystem, point, px, size,
 };
 use unicode_bidi::BidiInfo;
 
@@ -13,6 +12,22 @@ use super::{
     DecorationKind, InlineDecoration, PAGE_PREFIX, RichParagraph, RichParagraphStyle, RichSpan,
     TextBiIndex, reference_trailing_inset, span_color,
 };
+
+pub(super) fn is_complex_bidi(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{0590}'..='\u{109F}' | '\u{1780}'..='\u{17FF}' | '\u{200C}'..='\u{206F}'
+            | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}'
+    )
+}
+
+pub(super) fn is_wide_cjk(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{2E80}'..='\u{9FFF}' | '\u{AC00}'..='\u{D7AF}' | '\u{F900}'..='\u{FAFF}'
+            | '\u{FF01}'..='\u{FF60}' | '\u{FFE0}'..='\u{FFE6}'
+    )
+}
 
 /// Logical ends of a grapheme have decreasing x in an RTL run.
 #[derive(Debug, PartialEq)]
@@ -261,6 +276,25 @@ pub(super) struct StyledFragment<'a> {
 }
 
 impl StyledFragment<'_> {
+    pub(super) fn is_monotonic_ltr_run(&self) -> bool {
+        if self.width() < Pixels::ZERO {
+            return false;
+        }
+        if self.spans.first().is_some_and(|sp| sp.chip) {
+            return true;
+        }
+        let mut prev = px(f32::NEG_INFINITY);
+        self.base_rtl != Some(true)
+            && self.shaped.runs.iter().all(|r| {
+                !r.is_rtl()
+                    && r.glyphs.iter().all(|g| {
+                        let ok = g.position.x >= prev;
+                        prev = g.position.x;
+                        ok
+                    })
+            })
+    }
+
     pub(super) fn width(&self) -> Pixels {
         let body = self
             .math
@@ -459,6 +493,72 @@ impl<'a> ParagraphShaper<'a> {
         color
     }
 
+    fn make_text_run(
+        &self,
+        s: &RichSpan,
+        bytes: &Range<usize>,
+        display_len: usize,
+        is_code: bool,
+        is_latex: bool,
+        is_latex_error: bool,
+    ) -> TextRun {
+        let style = self.style;
+        let mut font = ui::font(if is_code {
+            &style.code_font_family
+        } else {
+            &style.font_family
+        });
+        font.fallbacks = Some(self.fallbacks.clone());
+        // CSS `bolder`: regular and medium text step to 700, heavier text to 900.
+        font.weight = if is_latex {
+            FontWeight::MEDIUM
+        } else if !s.marks.bold {
+            style.base_weight
+        } else if style.base_weight.0 <= 500.0 {
+            FontWeight::BOLD
+        } else {
+            FontWeight::BLACK
+        };
+        if (s.marks.italic || style.base_italic) && !is_latex {
+            font.style = FontStyle::Italic;
+        }
+        let color = if is_latex_error {
+            self.latex_error_color()
+        } else if is_latex {
+            self.latex_color()
+        } else {
+            span_color(style, s)
+        };
+        let len = if s.chip {
+            display_len
+        } else {
+            s.source_bytes.end.min(bytes.end) - s.source_bytes.start.max(bytes.start)
+        };
+        TextRun {
+            len,
+            font,
+            color,
+            ..Default::default()
+        }
+    }
+
+    fn shape_runs(
+        &self,
+        text: SharedString,
+        font_size: Pixels,
+        runs: &[TextRun],
+        base_rtl: Option<bool>,
+    ) -> ShapedLine {
+        self.shape_calls.set(self.shape_calls.get() + 1);
+        if base_rtl == Some(true) {
+            self.ts
+                .shape_line_with_direction(text, font_size, runs, None, ui::BaseDirection::Rtl)
+        } else {
+            self.ts
+                .shape_line_with_spacing(text, font_size, runs, self.style.letter_spacing)
+        }
+    }
+
     pub(super) fn fragments(
         &self,
         from: usize,
@@ -532,80 +632,30 @@ impl<'a> ParagraphShaper<'a> {
             } else {
                 style.font_size
             };
-            let display_text: Cow<'_, str> = if is_latex {
+            let display_shared = if is_latex {
                 if is_latex_error {
-                    Cow::Borrowed("Error equation")
+                    SharedString::new_static("Error equation")
                 } else {
                     let raw_tex = first.marks.latex.as_deref().unwrap_or("").trim();
                     if raw_tex.is_empty() {
-                        Cow::Borrowed("Equation")
+                        SharedString::new_static("Equation")
                     } else {
-                        Cow::Borrowed(text)
+                        SharedString::from(text)
                     }
                 }
             } else {
-                Cow::Borrowed(text)
+                SharedString::from(text)
             };
-            let text_runs = group
-                .iter()
-                .map(|s| {
-                    let mut font = ui::font(if is_code {
-                        &style.code_font_family
-                    } else {
-                        &style.font_family
-                    });
-                    font.fallbacks = Some(self.fallbacks.clone());
-                    // CSS `bolder`: regular and medium text step to 700, heavier text to 900.
-                    font.weight = if is_latex {
-                        FontWeight::MEDIUM
-                    } else if !s.marks.bold {
-                        style.base_weight
-                    } else if style.base_weight.0 <= 500.0 {
-                        FontWeight::BOLD
-                    } else {
-                        FontWeight::BLACK
-                    };
-                    if (s.marks.italic || style.base_italic) && !is_latex {
-                        font.style = FontStyle::Italic;
-                    }
-                    let color = if is_latex_error {
-                        self.latex_error_color()
-                    } else if is_latex {
-                        self.latex_color()
-                    } else {
-                        span_color(style, s)
-                    };
-                    let len = if s.chip {
-                        display_text.len()
-                    } else {
-                        s.source_bytes.end.min(bytes.end) - s.source_bytes.start.max(bytes.start)
-                    };
-                    TextRun {
-                        len,
-                        font,
-                        color,
-                        ..Default::default()
-                    }
-                })
-                .collect::<Vec<_>>();
+            let display_len = display_shared.len();
             let base_rtl = (style.gfx_per_delta_rtl && !first.chip)
-                .then(|| crate::surface::is_gfx_text_rtl(&display_text));
-            self.shape_calls.set(self.shape_calls.get() + 1);
-            let shaped = if base_rtl == Some(true) {
-                self.ts.shape_line_with_direction(
-                    display_text.into_owned().into(),
-                    px(font_size),
-                    &text_runs,
-                    None,
-                    ui::BaseDirection::Rtl,
-                )
+                .then(|| crate::surface::is_gfx_text_rtl(&display_shared));
+            let make =
+                |s| self.make_text_run(s, &bytes, display_len, is_code, is_latex, is_latex_error);
+            let shaped = if let [single] = group {
+                self.shape_runs(display_shared, px(font_size), &[make(single)], base_rtl)
             } else {
-                self.ts.shape_line_with_spacing(
-                    display_text.into_owned().into(),
-                    px(font_size),
-                    &text_runs,
-                    style.letter_spacing,
-                )
+                let text_runs: Vec<TextRun> = group.iter().map(make).collect();
+                self.shape_runs(display_shared, px(font_size), &text_runs, base_rtl)
             };
             let (inset_start, inset_end) = if first.chip && first.marks.reference.is_some() {
                 (
@@ -641,6 +691,8 @@ impl<'a> ParagraphShaper<'a> {
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+
     use super::*;
     use ui::{
         FontId, FontMetrics, FontRun, GlyphId, LineLayout, PlatformTextSystem, Point,
