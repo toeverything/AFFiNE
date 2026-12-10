@@ -15,7 +15,7 @@ use crate::{
     peek_view::tooltip_bubble,
     views_extra::{
         button, display_time,
-        docs_explorer::{resolve_overview_tag_color, rows::doc_icon},
+        docs_explorer::rows::doc_icon,
         max_width,
         scroll::{TRASH_ROW_HEIGHT, doc_identity},
         selection_icon,
@@ -107,7 +107,11 @@ pub(super) fn trash_row(
         Some(toggle) => title.on_click(toggle),
         None => title.on_click(controls.open(doc.id.clone())),
     };
-    let tags = (!compact && !doc.tags.is_empty()).then(|| {
+    let defined_tags = (!compact && !doc.tags.is_empty())
+        .then(|| views.defined_doc_tags(&doc.tags))
+        .filter(|tags| !tags.is_empty());
+    let tags = defined_tags.map(|defined_tags| {
+        let tokens = crate::theme_tokens_for(theme);
         max_width(div(), ui::relative(0.35))
             .snapshot(
                 ui::snap_id!("desktop.trash.tags.{}", doc.id),
@@ -117,8 +121,8 @@ pub(super) fn trash_row(
             .min_w_0()
             .overflow_hidden()
             .gap(px(4.0))
-            .children(doc.tags.iter().map(|tag| {
-                let color = ui::rgb(resolve_overview_tag_color(tag, store, theme));
+            .children(defined_tags.into_iter().map(|tag| {
+                let color = ui::rgb(tag.color(tokens));
                 max_width(div(), ui::relative(1.0))
                     .flex()
                     .flex_shrink(0.0)
@@ -141,7 +145,7 @@ pub(super) fn trash_row(
                         div()
                             .min_w_0()
                             .truncate()
-                            .child(views.tag_label(tag).to_owned()),
+                            .child(tag.definition.name.clone()),
                     )
             }))
     });
@@ -273,5 +277,85 @@ struct QuickActionTooltip(&'static str, ThemeMode);
 impl Render for QuickActionTooltip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         tooltip_bubble(self.0, self.1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use affine_store::directory::DocMode;
+    use ui::{
+        AppContext as _, Application, Bounds, HeadlessPlatform, WindowBounds, WindowOptions, point,
+        px, size,
+    };
+    use ui_tokens::ThemeMode;
+
+    use crate::{DesktopAppState, DesktopRoute, DesktopShellView, register_desktop_fonts};
+
+    #[test]
+    fn trash_row_hides_undefined_tag_ids_and_keeps_definition_order() {
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-10");
+        let doc = state
+            .store
+            .create_doc("Trashed Tagged", DocMode::Page, None, 2_000_000_000_000);
+        state.store.docs.get_mut(&doc).unwrap().meta.tags =
+            vec!["architecture".into(), "ZMUt3P1UEZ".into(), "rust".into()];
+        assert!(state.store.trash_doc(&doc, 2_000_000_000_100));
+        state.navigate_active_pane(DesktopRoute::Trash);
+
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let handle = app.update(|cx| {
+            register_desktop_fonts(cx).unwrap();
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(1280.0), px(800.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| cx.new(|cx| DesktopShellView::new(state, cx)),
+            )
+            .unwrap()
+        });
+        platform
+            .windows()
+            .into_iter()
+            .next()
+            .unwrap()
+            .request_frame();
+        platform.run_until_parked();
+
+        app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| {
+                    let elements = &window.frame_snapshot().elements;
+                    let tags_bounds = elements[&format!("desktop.trash.tags.{doc}")].bounds;
+                    assert!(tags_bounds.width > 0.0);
+                    assert!(
+                        !elements
+                            .values()
+                            .any(|el| el.text.as_deref() == Some("ZMUt3P1UEZ"))
+                    );
+                    let frame = window.render_to_image().unwrap();
+                    let rust_x = (tags_bounds.x as u32..tags_bounds.right() as u32)
+                        .find(|&x| {
+                            (tags_bounds.y as u32..tags_bounds.bottom() as u32)
+                                .any(|y| frame.get_pixel(x, y).0[..3] == [0x1e, 0x96, 0xeb])
+                        })
+                        .expect("rust dot in trash row");
+                    let arch_x = (tags_bounds.x as u32..tags_bounds.right() as u32)
+                        .find(|&x| {
+                            (tags_bounds.y as u32..tags_bounds.bottom() as u32)
+                                .any(|y| frame.get_pixel(x, y).0[..3] == [0x7c, 0x5c, 0xfa])
+                        })
+                        .expect("architecture dot in trash row");
+                    assert!(
+                        rust_x < arch_x,
+                        "rust ({rust_x}) must precede arch ({arch_x})"
+                    );
+                })
+                .unwrap();
+        });
     }
 }

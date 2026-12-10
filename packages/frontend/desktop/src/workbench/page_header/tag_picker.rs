@@ -71,10 +71,10 @@ pub(super) fn render(
         |rows| {
             let mut list = div().flex().flex_col().gap(px(results.gap));
             for (index, tag_id) in tags.iter().enumerate().take(rows.end).skip(rows.start) {
-                let label = views.tag_label(tag_id).to_owned();
                 let Some(tag) = views.tag(tag_id) else {
                     continue;
                 };
+                let label = tag.definition.name.clone();
                 let attached = doc.is_some_and(|entry| entry.meta.tags.contains(tag_id));
                 let color_rgb = tag.color(theme);
                 let pane_id = overlay.pane_id;

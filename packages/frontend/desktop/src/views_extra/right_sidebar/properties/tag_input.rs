@@ -42,11 +42,11 @@ pub(super) fn tag_options(store: &DesktopDocStore, query: &str) -> Vec<TagOption
     let needle = query.to_lowercase();
     let mut exact = false;
     let mut options = Vec::new();
-    for (tag, _, _) in store.all_tags_with_counts() {
-        let label = store.tag_label(&tag);
+    for tag in &store.views().tags {
+        let label = &tag.definition.name;
         exact |= label == query;
         if label.to_lowercase().contains(&needle) {
-            options.push(TagOption::Existing(tag));
+            options.push(TagOption::Existing(tag.definition.id.clone()));
         }
     }
     if !query.is_empty() && !exact {
@@ -121,7 +121,14 @@ impl Properties {
             .state
             .store
             .get_doc(&self.doc)
-            .is_none_or(|entry| entry.meta.tags.is_empty());
+            .is_none_or(|entry| {
+                shell_ref
+                    .state
+                    .store
+                    .views()
+                    .defined_doc_tags(&entry.meta.tags)
+                    .is_empty()
+            });
         let locale = shell_ref.state.locale();
         let label = if is_empty {
             Key::DocPageHeaderEmpty.t(locale)
@@ -330,7 +337,12 @@ impl TagInput {
         let Some(entry) = store.get_doc(&self.doc) else {
             return false;
         };
-        let tags = &entry.meta.tags;
+        let views = store.views();
+        let tags: Vec<String> = views
+            .defined_doc_tags(&entry.meta.tags)
+            .into_iter()
+            .map(|tag| tag.definition.id.clone())
+            .collect();
         let Some(last) = tags.len().checked_sub(1) else {
             return false;
         };
@@ -699,6 +711,7 @@ mod tests {
         let attached = tags();
         assert!(attached > 0);
         key("down");
+        key("down");
         key("backspace");
         assert_eq!(tags(), attached - 1);
         key("enter");
@@ -971,5 +984,53 @@ mod tests {
             text.as_deref(),
             Some(Key::DocPageHeaderAddTagPill.t(Locale::ZhHans))
         );
+    }
+
+    #[test]
+    fn backspace_removes_duplicate_tag_ids_in_one_keystroke() {
+        const DOC: &str = "doc-sync";
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-10");
+        state.open_doc_in_active_pane(DOC);
+        state.inspector_tab = Some(DocInspectorTab::Info);
+        state.store.docs.get_mut(DOC).expect("doc").meta.tags = vec!["rust".into(), "rust".into()];
+        state.store.touch_meta();
+        let (_, app, handle, window) = open_test_shell(state, 1280, 800);
+        window.request_frame();
+        let add = app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| {
+                    window.frame_snapshot().elements["desktop.inspector.tag.add"].bounds
+                })
+                .expect("desktop view")
+        });
+        window.simulate_click(point(
+            px(add.x + add.width / 2.0),
+            px(add.y + add.height / 2.0),
+        ));
+        window.request_frame();
+        app.update(|cx| {
+            AnyWindowHandle::from(handle)
+                .update(cx, |_, window, cx| {
+                    window.dispatch_keystroke(Keystroke::parse("backspace").expect("key"), cx);
+                })
+                .expect("desktop window");
+        });
+        window.request_frame();
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    assert!(
+                        shell
+                            .state
+                            .store
+                            .get_doc(DOC)
+                            .expect("doc")
+                            .meta
+                            .tags
+                            .is_empty()
+                    );
+                })
+                .expect("desktop view")
+        });
     }
 }

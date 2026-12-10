@@ -18,7 +18,6 @@ use super::{
     grouping::{ExplorerGroup, build_grouped_row_keys, group_display_order, group_docs},
     order_docs,
     overview::OverviewRow,
-    overview_color, resolve_tag_color,
     rows::doc_title,
 };
 use crate::doc_store::{
@@ -143,6 +142,7 @@ impl CachedExplorerOrder {
             return Rc::clone(row);
         }
         let views = store.views();
+        let tokens = crate::theme_tokens_for(theme);
         let row = Rc::new(CachedRowDisplay {
             doc_id: SharedString::from(&doc.id),
             title: doc_title(doc, Key::ShellWorkbenchUntitled.t(locale)),
@@ -153,13 +153,13 @@ impl CachedExplorerOrder {
                 .get(&doc.id)
                 .map(|&created| format!("Created {}", display_time(Some(created))).into()),
             updated_label: display_time(Some(doc.updated_at_ms)).into(),
-            tag_chips: doc
-                .tags
-                .iter()
+            tag_chips: views
+                .defined_doc_tags(&doc.tags)
+                .into_iter()
                 .map(|tag| {
                     (
-                        views.tag_label(tag).into(),
-                        resolve_tag_color(tag, store, theme),
+                        SharedString::from(tag.definition.name.clone()),
+                        tag.color(tokens),
                     )
                 })
                 .collect(),
@@ -418,14 +418,17 @@ pub(super) fn resolve_order(
             .iter()
             .map(|entry| make_row(&entry.id, &entry.name, None))
             .collect(),
-        Destination::Tags => views
-            .tags
-            .iter()
-            .map(|tag| {
-                let tag = &tag.definition;
-                make_row(&tag.id, &tag.name, Some(overview_color(&tag.color, theme)))
-            })
-            .collect(),
+        Destination::Tags => {
+            let tokens = crate::theme_tokens_for(theme);
+            views
+                .tags
+                .iter()
+                .map(|visible| {
+                    let tag = &visible.definition;
+                    make_row(&tag.id, &tag.name, Some(visible.color(tokens)))
+                })
+                .collect()
+        }
         Destination::Docs => Vec::new(),
     };
     if let Some(ascending) = sort {
@@ -687,17 +690,17 @@ mod tests {
         assert!(initial.row_display.as_ref().borrow().is_empty());
         let row = display(&initial, &store, light, "en");
         assert_eq!(row.title, Key::ShellWorkbenchUntitled.t(Locale::En));
-        assert_eq!(row.tag_chips.as_ref(), &[("Topic".into(), 0xe1eeff)]);
+        assert_eq!(row.tag_chips.as_ref(), &[("Topic".into(), 0x4f90ff)]);
         assert_eq!(initial.row_display.as_ref().borrow().len(), 1);
         let hit = resolve(&mut store, date, light, "en");
         assert!(Rc::ptr_eq(&row, &display(&hit, &store, light, "en")));
 
         let mut previous = row;
         for (date, theme, language, color) in [
-            ("2026-12-04", light, "en", 0xe1eeff),
-            ("2026-12-04", dark, "en", 0x084388),
-            ("2026-12-04", dark, "en-US", 0x084388),
-            ("2026-12-04", dark, "de", 0x084388),
+            ("2026-12-04", light, "en", 0x4f90ff),
+            ("2026-12-04", dark, "en", 0x4f90ff),
+            ("2026-12-04", dark, "en-US", 0x4f90ff),
+            ("2026-12-04", dark, "de", 0x4f90ff),
         ] {
             let cached = resolve(&mut store, date, theme, language);
             assert!(cached.row_display.as_ref().borrow().is_empty());
@@ -723,7 +726,7 @@ mod tests {
         let retagged = resolve(&mut store, date, dark, "de");
         assert!(retagged.row_display.as_ref().borrow().is_empty());
         let retagged = display(&retagged, &store, dark, "de");
-        assert_eq!(retagged.tag_chips.as_ref(), &[("New tag".into(), 0x084388)]);
+        assert_eq!(retagged.tag_chips.as_ref(), &[("New tag".into(), 0x4f90ff)]);
     }
 
     #[test]

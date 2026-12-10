@@ -428,6 +428,8 @@ fn tag_candidates_scroll_into_view_on_arrow_keys_and_enter_selects_the_highlight
     const LIST: &str = "desktop.header.info.tag.list";
     let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
     state.open_doc_in_active_pane(DOC);
+    state.store.docs.get_mut(DOC).unwrap().meta.tags = vec!["release".into()];
+    state.store.touch_meta();
     for index in 0..12 {
         assert!(state.store.create_tag(&format!("Candidate {index:02}")));
     }

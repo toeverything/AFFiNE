@@ -731,7 +731,7 @@ mod tests {
 
     #[test]
     fn all_docs_list_and_grid_use_theme_tag_colors_and_keep_literal_rgb() -> Result<()> {
-        for (mode, semantic) in [(ThemeMode::Light, 0xe1eeff), (ThemeMode::Dark, 0x084388)] {
+        for (mode, semantic) in [(ThemeMode::Light, 0x4f90ff), (ThemeMode::Dark, 0x4f90ff)] {
             let mut state = DesktopAppState::seed_showcase(mode, "2026-12-02");
             let store = &mut state.store;
             for (id, color) in [

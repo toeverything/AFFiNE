@@ -350,8 +350,8 @@ fn picker_ime_paste_keyboard_navigation_and_escape_restore_editor_focus() {
 #[test]
 fn tag_picker_resolves_theme_tokens_and_preserves_custom_rgb() {
     for (theme, blue) in [
-        (ThemeMode::Light, [225, 238, 255]),
-        (ThemeMode::Dark, [8, 67, 136]),
+        (ThemeMode::Light, [0x4f, 0x90, 0xff]),
+        (ThemeMode::Dark, [0x4f, 0x90, 0xff]),
     ] {
         let shell = Shell::open(
             theme,
@@ -362,6 +362,7 @@ fn tag_picker_resolves_theme_tokens_and_preserves_custom_rgb() {
         );
         shell.click(TOGGLE);
         shell.click("desktop.page_header.add_tag");
+        shell.scroll_to_bottom(&format!("{TAG_PICKER}.results"));
         let token = shell
             .bounds(&format!("{TAG_PICKER}.item.a-token"))
             .expect("token row");

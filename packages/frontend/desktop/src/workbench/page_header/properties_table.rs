@@ -341,21 +341,13 @@ fn snapshot_tags(store: &DesktopDocStore, doc_id: &str, theme: ThemeMode) -> Rc<
     };
     let views = store.views();
     let tokens = theme_tokens_for(theme);
-    entry
-        .meta
-        .tags
-        .iter()
-        .map(|tag| {
-            let color_rgb = views
-                .tag(tag)
-                .map(|t| t.color(tokens))
-                .or_else(|| store.tag_colors.get(tag).copied())
-                .unwrap_or(DesktopDocStore::FALLBACK_TAG_RGB);
-            TagChipSnapshot {
-                id: SharedString::from(tag.clone()),
-                label: SharedString::from(views.tag_label(tag).to_owned()),
-                color_rgb,
-            }
+    views
+        .defined_doc_tags(&entry.meta.tags)
+        .into_iter()
+        .map(|tag| TagChipSnapshot {
+            id: SharedString::from(tag.definition.id.clone()),
+            label: SharedString::from(tag.definition.name.clone()),
+            color_rgb: tag.color(tokens),
         })
         .collect::<Vec<_>>()
         .into()
@@ -1162,5 +1154,24 @@ mod tests {
             DesktopDocStore::doc_properties_meta(None),
             (false, None, None)
         );
+    }
+
+    #[test]
+    fn page_header_tags_filter_undefined_ids_and_follow_definition_order() {
+        const DOC: &str = "doc-sync";
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-10");
+        state.store.docs.get_mut(DOC).unwrap().meta.tags = vec![
+            "architecture".into(),
+            "ZMUt3P1UEZ".into(),
+            "rust".into(),
+            "rust".into(),
+        ];
+        state.store.touch_meta();
+        let chips = snapshot_tags(&state.store, DOC, ThemeMode::Light);
+        let pairs: Vec<(&str, &str)> = chips
+            .iter()
+            .map(|c| (c.id.as_ref(), c.label.as_ref()))
+            .collect();
+        assert_eq!(pairs, [("rust", "rust"), ("architecture", "architecture")]);
     }
 }

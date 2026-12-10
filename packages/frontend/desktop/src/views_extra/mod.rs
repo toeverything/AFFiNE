@@ -310,12 +310,17 @@ fn update_tag(state: &mut crate::state::DesktopAppState, id: &str, tag: &str, ad
         return false;
     };
     let mut tags = entry.meta.tags.clone();
-    match (add, tags.iter().position(|existing| existing == tag)) {
-        (true, None) => tags.push(tag.to_owned()),
-        (false, Some(index)) => {
-            tags.remove(index);
+    if add {
+        if tags.iter().any(|existing| existing == tag) {
+            return true;
         }
-        _ => return true,
+        tags.push(tag.to_owned());
+    } else {
+        let before = tags.len();
+        tags.retain(|existing| existing != tag);
+        if tags.len() == before {
+            return true;
+        }
     }
     let now = state.next_timestamp_ms();
     let store = &mut state.store;

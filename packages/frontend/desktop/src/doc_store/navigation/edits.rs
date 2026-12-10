@@ -7,7 +7,7 @@ use std::{
 
 use affine_client::{
     ClientError, ClientResult,
-    domain::{CollectionRule, FilterParams, FilterRule, FilterScope},
+    domain::{CollectionRule, FilterParams, FilterRule, FilterScope, tag_color::default_tag_color},
 };
 use affine_store::{
     StoreResult,
@@ -19,7 +19,7 @@ use blocksuite_playground_doc::try_random_client_id;
 use ui_tokens::LIGHT_THEME;
 
 use super::{
-    DesktopCollection, DesktopDocStore, NavigationSnapshot, resolve_tag_color, single_tag,
+    DesktopCollection, DesktopDocStore, NavigationSnapshot, resolve_tag_dot_color, single_tag,
 };
 
 impl DesktopDocStore {
@@ -104,9 +104,13 @@ impl DesktopDocStore {
         self.touch_meta();
     }
 
+    pub(crate) fn next_default_tag_color(&self) -> &'static str {
+        default_tag_color(self.views().tags.len())
+    }
+
     pub(crate) fn create_tag(&mut self, name: &str) -> bool {
-        self.create_tag_with_color(name, "var(--affine-palette-line-blue)")
-            .is_some()
+        let color = self.next_default_tag_color();
+        self.create_tag_with_color(name, color).is_some()
     }
 
     pub(crate) fn create_tag_with_color(&mut self, name: &str, color: &str) -> Option<String> {
@@ -146,7 +150,10 @@ impl DesktopDocStore {
             } else {
                 self.derived.navigation.entry(ws_id.clone()).or_default()
             };
-            let projected = projection.tags.as_mut().and_then(|tags| tags.get_mut(id));
+            let projected = projection
+                .tags
+                .as_mut()
+                .and_then(|tags| tags.iter_mut().find(|tag| tag.id == id));
             let (_, local) = projection
                 .local_tag_colors
                 .entry(id.into())
@@ -160,7 +167,7 @@ impl DesktopDocStore {
             if let Some(tag) = projected {
                 color.clone_into(&mut tag.color);
                 self.tag_colors
-                    .insert(id.into(), resolve_tag_color(color, &LIGHT_THEME));
+                    .insert(id.into(), resolve_tag_dot_color(color, &LIGHT_THEME));
             }
             self.touch_meta();
         }

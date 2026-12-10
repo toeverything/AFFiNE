@@ -214,9 +214,9 @@ impl DesktopShellView {
             return false;
         };
         let mut tags = entry.meta.tags.clone();
-        if let Some(pos) = tags.iter().position(|existing| existing == tag_id) {
-            tags.remove(pos);
-        } else {
+        let before = tags.len();
+        tags.retain(|existing| existing != tag_id);
+        if tags.len() == before {
             tags.push(tag_id.to_owned());
         }
         let now = self.state.next_timestamp_ms();
@@ -467,7 +467,7 @@ mod tests {
 
     use affine_client::{auth::AccountAccess, remote::RemoteWorkspace};
     use affine_store::{AccountScope, CanonicalOrigin};
-    use ui::{AppContext as _, Application, HeadlessPlatform};
+    use ui::{AppContext as _, Application, HeadlessPlatform, WindowOptions};
     use ui_tokens::ThemeMode;
 
     use crate::{
@@ -799,5 +799,34 @@ mod tests {
                     .expect("assert");
             });
         }
+    }
+
+    #[test]
+    fn toggle_doc_tag_removes_duplicate_tag_ids_in_one_click() {
+        const DOC: &str = "doc-sync";
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-10");
+        state.store.docs.get_mut(DOC).expect("doc").meta.tags =
+            vec!["rust".into(), "rust".into(), "release".into()];
+        state.store.touch_meta();
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|_| {});
+        let handle = app.update(|cx| {
+            crate::register_desktop_fonts(cx).expect("fonts");
+            cx.open_window(WindowOptions::default(), |_, cx| {
+                cx.new(|cx| DesktopShellView::new(state, cx))
+            })
+            .expect("window")
+        });
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    assert!(shell.toggle_doc_tag(DOC, "rust"));
+                    assert_eq!(
+                        shell.state.store.get_doc(DOC).expect("doc").meta.tags,
+                        ["release"]
+                    );
+                })
+                .expect("toggle")
+        });
     }
 }

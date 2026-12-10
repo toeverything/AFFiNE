@@ -27,7 +27,7 @@ use search::SearchCache;
 
 use super::{
     DesktopDocMeta, DesktopDocStore,
-    navigation::{created_dates, resolve_tag_color},
+    navigation::{created_dates, resolve_tag_dot_color},
     stored_ms,
 };
 
@@ -66,6 +66,7 @@ pub(crate) struct DocViewData {
     pub(crate) trashed: Arc<[String]>,
     pub(crate) journals: Arc<[String]>,
     pub(crate) tags: Vec<VisibleTag>,
+    tag_indices: HashMap<String, usize>,
     /// Matching visible document count of each collection, in `DesktopDocStore::collections` order.
     collection_counts: Vec<OnceLock<usize>>,
     collection_ids: Vec<OnceLock<Arc<[String]>>>,
@@ -92,33 +93,55 @@ impl VisibleTag {
     }
 
     pub(crate) fn color(&self, theme: &ThemeTokens) -> u32 {
-        resolve_tag_color(&self.definition.color, theme)
+        resolve_tag_dot_color(&self.definition.color, theme)
     }
 }
 
-fn visible_tags(store: &DesktopDocStore, visible: &[&DesktopDocMeta]) -> Vec<VisibleTag> {
+fn visible_tags(
+    store: &DesktopDocStore,
+    visible: &[&DesktopDocMeta],
+) -> (Vec<VisibleTag>, HashMap<String, usize>) {
     let navigation = store.derived.navigation.get(&store.active_workspace().id);
     let definitions = navigation.and_then(|navigation| navigation.tags.as_ref());
+    if let Some(definitions) = definitions {
+        let mut tags = Vec::with_capacity(definitions.len());
+        let mut indices = HashMap::with_capacity(definitions.len());
+        for tag in definitions {
+            indices.insert(tag.id.clone(), tags.len());
+            tags.push(VisibleTag {
+                definition: tag.clone(),
+                docs: Vec::new(),
+                explorer_ids: OnceLock::new(),
+            });
+        }
+        for doc in visible {
+            for id in &doc.tags {
+                let Some(&index) = indices.get(id.as_str()) else {
+                    continue;
+                };
+                let tag = &mut tags[index];
+                if tag.docs.last() != Some(&doc.id) {
+                    tag.docs.push(doc.id.clone());
+                }
+            }
+        }
+        return (tags, indices);
+    }
+
+    if store.active_workspace().kind == super::WorkspaceKind::Cloud {
+        return (Vec::new(), HashMap::new());
+    }
+
     let local_color = |id: &str| {
         navigation?
             .local_tag_colors
             .get(id)
             .map(|(_, color)| color.clone())
     };
-    let mut tags = BTreeMap::new();
-    if let Some(definitions) = definitions {
-        tags.extend(definitions.iter().map(|(id, tag)| {
-            (
-                id.as_str(),
-                VisibleTag {
-                    definition: tag.clone(),
-                    docs: Vec::new(),
-                    explorer_ids: OnceLock::new(),
-                },
-            )
-        }));
-    } else {
-        tags.extend(store.tag_colors.iter().map(|(id, rgb)| {
+    let mut tags: BTreeMap<&str, VisibleTag> = store
+        .tag_colors
+        .iter()
+        .map(|(id, rgb)| {
             (
                 id.as_str(),
                 VisibleTag {
@@ -131,32 +154,31 @@ fn visible_tags(store: &DesktopDocStore, visible: &[&DesktopDocMeta]) -> Vec<Vis
                     explorer_ids: OnceLock::new(),
                 },
             )
-        }));
-    }
+        })
+        .collect();
     for doc in visible {
         for id in &doc.tags {
-            let tag = if definitions.is_some() {
-                let Some(tag) = tags.get_mut(id.as_str()) else {
-                    continue;
-                };
-                tag
-            } else {
-                tags.entry(id).or_insert_with(|| VisibleTag {
-                    definition: WorkspaceTag {
-                        id: id.clone(),
-                        name: id.clone(),
-                        color: local_color(id).unwrap_or_default(),
-                    },
-                    docs: Vec::new(),
-                    explorer_ids: OnceLock::new(),
-                })
-            };
+            let tag = tags.entry(id.as_str()).or_insert_with(|| VisibleTag {
+                definition: WorkspaceTag {
+                    id: id.clone(),
+                    name: id.clone(),
+                    color: local_color(id).unwrap_or_default(),
+                },
+                docs: Vec::new(),
+                explorer_ids: OnceLock::new(),
+            });
             if tag.docs.last() != Some(&doc.id) {
                 tag.docs.push(doc.id.clone());
             }
         }
     }
-    tags.into_values().collect()
+    let tags: Vec<VisibleTag> = tags.into_values().collect();
+    let indices = tags
+        .iter()
+        .enumerate()
+        .map(|(index, tag)| (tag.definition.id.clone(), index))
+        .collect();
+    (tags, indices)
 }
 
 impl DocViews {
@@ -187,7 +209,7 @@ impl DocViews {
             .collect();
         journals.sort_by(|a, b| b.journal_date.cmp(&a.journal_date).then(a.id.cmp(&b.id)));
 
-        let tags = visible_tags(store, &visible);
+        let (tags, tag_indices) = visible_tags(store, &visible);
         let folders = SidebarFolderTree::build(store.folder_forest().as_deref(), store, &tags);
         let favorites = Self::visible_favorites(store, &folders, &tags);
         Self {
@@ -198,6 +220,7 @@ impl DocViews {
                 trashed: ids(trashed),
                 journals: ids(journals),
                 tags,
+                tag_indices,
                 collection_counts: store.collections.iter().map(|_| OnceLock::new()).collect(),
                 collection_ids: store.collections.iter().map(|_| OnceLock::new()).collect(),
                 uses_property_filters: store.saved_property_filters(),
@@ -291,11 +314,28 @@ impl DocViews {
     }
 
     pub(crate) fn tag(&self, id: &str) -> Option<&VisibleTag> {
-        let index = self
-            .tags
-            .binary_search_by_key(&id, |tag| tag.definition.id.as_str())
-            .ok()?;
+        let &index = self.tag_indices.get(id)?;
         self.tags.get(index)
+    }
+
+    /// Return the document's tags that exist in the workspace tag list, ordered by that
+    /// definition list and deduplicated.
+    pub(crate) fn defined_doc_tags<'a>(&'a self, doc_tag_ids: &[String]) -> Vec<&'a VisibleTag> {
+        if doc_tag_ids.is_empty() {
+            return Vec::new();
+        }
+        let mut matched: Vec<(usize, &'a VisibleTag)> = doc_tag_ids
+            .iter()
+            .filter_map(|id| {
+                let &index = self.tag_indices.get(id.as_str())?;
+                Some((index, self.tags.get(index)?))
+            })
+            .collect();
+        if matched.len() > 1 {
+            matched.sort_unstable_by_key(|(index, _)| *index);
+            matched.dedup_by_key(|(index, _)| *index);
+        }
+        matched.into_iter().map(|(_, tag)| tag).collect()
     }
 
     /// The name of tag `id`, or `id` when no visible tag has that ID.

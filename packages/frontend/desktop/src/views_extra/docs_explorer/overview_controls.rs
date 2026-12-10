@@ -12,7 +12,6 @@ use ui_tokens::{ThemeMode, icons};
 use super::{
     Controls, Destination, Menu, Popup, collection_create,
     overview::{OverviewRow, RowAction, dot, glyph, icon_button, request_delete, row_action},
-    overview_color,
     popup_anchor::MenuPlacement,
     text_field::TextField,
 };
@@ -28,19 +27,9 @@ use crate::{
     },
 };
 
+pub(super) use affine_client::domain::tag_color::DEFAULT_TAG_COLORS as COLORS;
 pub(super) const ROOT: &str = "desktop.workbench";
 pub(super) const DIALOG: &str = "desktop.explorer.overview.dialog";
-pub(super) const COLORS: [&str; 9] = [
-    "var(--affine-palette-line-red)",
-    "var(--affine-palette-line-magenta)",
-    "var(--affine-palette-line-orange)",
-    "var(--affine-palette-line-yellow)",
-    "var(--affine-palette-line-green)",
-    "var(--affine-palette-line-teal)",
-    "var(--affine-palette-line-blue)",
-    "var(--affine-palette-line-purple)",
-    "var(--affine-palette-line-grey)",
-];
 
 pub(super) fn table_header(
     controls: &Controls,
@@ -152,7 +141,10 @@ pub(super) fn render_popup(
                     .tab_stop(true)
                     .cursor_pointer()
                     .hover(move |s| s.bg(palette.hover_overlay))
-                    .child(dot(overview_color(color, theme), 14.))
+                    .child(dot(
+                        DesktopDocStore::resolve_tag_dot_color(color, theme),
+                        14.,
+                    ))
                     .on_click({
                         let state = controls.state.clone();
                         move |_, window, app| {
@@ -401,7 +393,7 @@ pub(super) fn begin_name(
     }
     let store = &shell.state.store;
     let collections = destination == Destination::Collections;
-    let mut color = COLORS[6].to_owned();
+    let mut color = store.next_default_tag_color().to_owned();
     let name = match id.as_deref() {
         Some(id) if collections => store.collection_record(id).map(|row| row.name),
         Some(id) => store.views().tag(id).map(|row| {
@@ -563,7 +555,10 @@ pub(super) fn name_fields(
         .flex()
         .items_center()
         .justify_center()
-        .child(dot(overview_color(&editor.color, theme), 14.))
+        .child(dot(
+            DesktopDocStore::resolve_tag_dot_color(&editor.color, theme),
+            14.,
+        ))
         .when(writable, |b| {
             controls
                 .track_popup_button(b.tab_stop(true).cursor_pointer(), &Menu::Tag, app)

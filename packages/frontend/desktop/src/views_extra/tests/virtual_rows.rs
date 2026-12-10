@@ -370,15 +370,20 @@ fn virtual_rows_keep_pixel_scroll_independent_of_wheel_step_size() {
 }
 
 #[test]
-fn explorer_list_and_grid_draw_unhydrated_peer_tags_in_the_inspector_fallback_color() {
+fn explorer_list_and_grid_hide_undefined_tags_and_keep_definition_order() {
     let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
     let views = state.store.views();
-    let known = views.tag("architecture").unwrap();
-    let known = known.color(crate::theme_tokens_for(ThemeMode::Light));
-    assert!(views.tag("peer-new").is_none());
-    assert!(!state.store.tag_colors.contains_key("peer-new"));
+    let rust = views
+        .tag("rust")
+        .unwrap()
+        .color(crate::theme_tokens_for(ThemeMode::Light));
+    let arch = views
+        .tag("architecture")
+        .unwrap()
+        .color(crate::theme_tokens_for(ThemeMode::Light));
+    assert!(views.tag("ZMUt3P1UEZ").is_none());
     let doc = state.store.docs.get_mut("doc-sync").unwrap();
-    doc.meta.tags = vec!["architecture".into(), "peer-new".into()];
+    doc.meta.tags = vec!["architecture".into(), "ZMUt3P1UEZ".into(), "rust".into()];
     state.store.touch_meta();
     state.navigate_active_pane(DesktopRoute::AllDocs);
     let app = Shell::with_state(1280, state);
@@ -390,11 +395,33 @@ fn explorer_list_and_grid_draw_unhydrated_peer_tags_in_the_inspector_fallback_co
         let frame = app.update(|_, window, _| window.render_to_image().unwrap());
         let (x, y) = (area.x as u32, area.y as u32);
         let row = frame.view(x, y, area.width as u32, area.height as u32);
-        for rgb in [known, crate::doc_store::DesktopDocStore::FALLBACK_TAG_RGB] {
+        let mut dots = Vec::new();
+        for rgb in [rust, arch] {
             let [_, r, g, b] = rgb.to_be_bytes();
-            let dot = row.pixels().any(|(_, _, pixel)| pixel.0[..3] == [r, g, b]);
-            assert!(dot, "grid {grid}: no tag dot of #{rgb:06x}");
+            let min_x = row
+                .pixels()
+                .filter(|(_, _, pixel)| pixel.0[..3] == [r, g, b])
+                .map(|(px_x, _, _)| px_x)
+                .min();
+            assert!(
+                min_x.is_some(),
+                "grid {grid}: missing defined tag dot #{rgb:06x}"
+            );
+            dots.push(min_x.unwrap());
         }
+        assert!(
+            dots[0] < dots[1],
+            "grid {grid}: rust (index 0) must render before architecture (index 1): {dots:?}"
+        );
+        app.update(|_, window, _| {
+            let elements = &window.frame_snapshot().elements;
+            assert!(
+                !elements
+                    .values()
+                    .any(|el| el.text.as_deref() == Some("ZMUt3P1UEZ")),
+                "grid {grid}: dangling tag ID leaked into rendered elements"
+            );
+        });
     }
 }
 

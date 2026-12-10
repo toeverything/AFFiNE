@@ -102,79 +102,25 @@ impl MobilePalette {
     /// Resolve a workspace tag color string (`#RRGGBB`, `#RGB`, or `var(--...)`) into the
     /// vivid palette-line color used by the mobile tag dot indicator.
     pub(crate) fn tag_dot_color(&self, raw: Option<&str>) -> Hsla {
+        use affine_client::domain::tag_color::{TagDotColor, parse_tag_dot_color};
+
         let tokens = match self.mode {
             ThemeMode::Light => &LIGHT_THEME,
             ThemeMode::Dark => &DARK_THEME,
         };
-        let trimmed = raw.unwrap_or_default().trim();
-        if let Some(hex) = trimmed.strip_prefix('#') {
-            if let Some(rgba) = parse_hex_rgba(hex) {
-                return rgba_to_hsla(rgba);
-            }
-        }
-        let css_var = trimmed
-            .strip_prefix("var(")
-            .and_then(|s| s.strip_suffix(')'))
-            .map_or(trimmed, str::trim);
-        let mapped = match css_var {
-            "--affine-tag-red" | "--affine-v2-chip-label-red" | "--affine-chip-label-red" => {
-                "--affine-palette-line-red"
-            }
-            "--affine-tag-teal" | "--affine-v2-chip-label-teal" | "--affine-chip-label-teal" => {
-                "--affine-palette-line-teal"
-            }
-            "--affine-tag-blue" | "--affine-v2-chip-label-blue" | "--affine-chip-label-blue" => {
-                "--affine-palette-line-blue"
-            }
-            "--affine-tag-yellow"
-            | "--affine-v2-chip-label-yellow"
-            | "--affine-chip-label-yellow" => "--affine-palette-line-yellow",
-            "--affine-tag-pink"
-            | "--affine-v2-chip-label-magenta"
-            | "--affine-chip-label-magenta" => "--affine-palette-line-magenta",
-            "--affine-tag-white" | "--affine-v2-chip-label-white" | "--affine-chip-label-white" => {
-                "--affine-palette-line-white"
-            }
-            "--affine-tag-gray" | "--affine-v2-chip-label-grey" | "--affine-chip-label-grey" => {
-                "--affine-palette-line-grey"
-            }
-            "--affine-tag-orange"
-            | "--affine-v2-chip-label-orange"
-            | "--affine-chip-label-orange" => "--affine-palette-line-orange",
-            "--affine-tag-purple"
-            | "--affine-v2-chip-label-purple"
-            | "--affine-chip-label-purple" => "--affine-palette-line-purple",
-            "--affine-tag-green" | "--affine-v2-chip-label-green" | "--affine-chip-label-green" => {
-                "--affine-palette-line-green"
-            }
-            other => other,
-        };
         let fallback = tokens
             .color("--affine-palette-line-blue")
             .unwrap_or(Rgba::new(79, 144, 255, 255));
-        rgba_to_hsla(tokens.color(mapped).unwrap_or(fallback))
-    }
-}
-
-fn parse_hex_rgba(hex: &str) -> Option<Rgba> {
-    match hex.len() {
-        3 => {
-            let mut b = hex
-                .as_bytes()
-                .iter()
-                .map(|ch| u8::from_str_radix(std::str::from_utf8(&[*ch, *ch]).ok()?, 16).ok());
-            Some(Rgba::new(b.next()??, b.next()??, b.next()??, 255))
-        }
-        6 => {
-            let rgb = u32::from_str_radix(hex, 16).ok()?;
-            Some(Rgba::new(
+        match raw.and_then(parse_tag_dot_color) {
+            Some(TagDotColor::Rgb(rgb)) => rgba_to_hsla(Rgba::new(
                 ((rgb >> 16) & 0xff) as u8,
                 ((rgb >> 8) & 0xff) as u8,
                 (rgb & 0xff) as u8,
                 255,
-            ))
+            )),
+            Some(TagDotColor::Token(name)) => rgba_to_hsla(tokens.color(name).unwrap_or(fallback)),
+            None => rgba_to_hsla(fallback),
         }
-        _ => None,
     }
 }
 
@@ -228,14 +174,44 @@ mod tests {
         );
         assert_eq!(bits(ui::white()), bits(hsla(0.0, 0.0, 1.0, 1.0)));
 
-        let light = palette_for(ThemeMode::Light);
-        assert_eq!(
-            bits(light.tag_dot_color(Some("var(--affine-tag-red)"))),
-            bits(rgba_to_hsla(Rgba::new(237, 63, 63, 255)))
-        );
-        assert_eq!(
-            bits(light.tag_dot_color(Some("#1e96eb"))),
-            bits(rgba_to_hsla(Rgba::new(0x1e, 0x96, 0xeb, 255)))
-        );
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let palette = palette_for(mode);
+            let tokens = match mode {
+                ThemeMode::Light => &LIGHT_THEME,
+                ThemeMode::Dark => &DARK_THEME,
+            };
+            for (raw, line_token) in [
+                ("var(--affine-tag-red)", "--affine-palette-line-red"),
+                ("var(--affine-tag-orange)", "--affine-palette-line-orange"),
+                ("var(--affine-tag-yellow)", "--affine-palette-line-yellow"),
+                ("var(--affine-tag-green)", "--affine-palette-line-green"),
+                ("var(--affine-tag-teal)", "--affine-palette-line-teal"),
+                ("var(--affine-tag-blue)", "--affine-palette-line-blue"),
+                ("var(--affine-tag-purple)", "--affine-palette-line-purple"),
+                ("var(--affine-tag-pink)", "--affine-palette-line-magenta"),
+                ("var(--affine-tag-magenta)", "--affine-palette-line-magenta"),
+                ("var(--affine-tag-gray)", "--affine-palette-line-grey"),
+                ("var(--affine-tag-grey)", "--affine-palette-line-grey"),
+                ("var(--affine-tag-white)", "--affine-palette-line-white"),
+                (
+                    "var(--affine-v2-chip-label-purple)",
+                    "--affine-palette-line-purple",
+                ),
+            ] {
+                assert_eq!(
+                    bits(palette.tag_dot_color(Some(raw))),
+                    bits(rgba_to_hsla(tokens.color(line_token).unwrap())),
+                    "{mode:?} {raw}"
+                );
+            }
+            assert_eq!(
+                bits(palette.tag_dot_color(Some("#1e96eb"))),
+                bits(rgba_to_hsla(Rgba::new(0x1e, 0x96, 0xeb, 255)))
+            );
+            assert_eq!(
+                bits(palette.tag_dot_color(Some("#abc"))),
+                bits(rgba_to_hsla(Rgba::new(0xaa, 0xbb, 0xcc, 255)))
+            );
+        }
     }
 }

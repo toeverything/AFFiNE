@@ -10,9 +10,7 @@ use ui_tokens::icons;
 
 use crate::DesktopFlexExt;
 
-use super::{
-    Properties, PropertiesScrollState, TagEdit, Tags, apply_tag_edit, keyed_id, resolve_tag_color,
-};
+use super::{Properties, PropertiesScrollState, TagEdit, Tags, apply_tag_edit, keyed_id};
 
 const TAG_HEIGHT: f32 = 22.0;
 const TAG_MAX_WIDTH: f32 = 128.0;
@@ -45,11 +43,14 @@ impl Properties {
             .input
             .as_ref()
             .and_then(|input| input.read(app).focused_tag(window));
-        for (index, tag) in entry.meta.tags.iter().enumerate() {
+        let views = store.views();
+        let defined_tags = views.defined_doc_tags(&entry.meta.tags);
+        for (index, tag) in defined_tags.iter().enumerate() {
             let focused = focused_tag == Some(index);
-            let color = resolve_tag_color(tag, store, theme) & 0x00ff_ffff;
+            let id = &tag.definition.id;
+            let color = tag.color(tokens) & 0x00ff_ffff;
             let mut pill = div()
-                .snapshot(ui::snap_id!("{prefix}.tag.attached.{tag}"), parent_snapshot)
+                .snapshot(ui::snap_id!("{prefix}.tag.attached.{id}"), parent_snapshot)
                 .snapshot_focused(focused)
                 .flex()
                 .flex_shrink(0.0)
@@ -74,12 +75,17 @@ impl Properties {
                         .rounded(px(4.0))
                         .bg(ui::rgb(color)),
                 )
-                .child(div().min_w_0().truncate().child(store.tag_label(tag)));
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(tag.definition.name.clone()),
+                );
             let remove_width = if writable { TAG_REMOVE_SIZE } else { 0.0 };
             pill.style().max_size.width = Some(px(TAG_MAX_WIDTH + remove_width).into());
             let pill = pill.when(writable, |pill| {
                 let (sh, pk) = (self.shell.clone(), picker.downgrade());
-                let (doc, ws, t) = (self.doc.clone(), self.workspace.clone(), tag.clone());
+                let (doc, ws, t) = (self.doc.clone(), self.workspace.clone(), id.clone());
                 pill.child(
                     div()
                         .id(keyed_id("inspector-tag-remove", &t))
@@ -107,7 +113,7 @@ impl Properties {
         }
         if writable {
             tags.child(self.add_tag_button(picker, scroll, window, app))
-        } else if entry.meta.tags.is_empty() {
+        } else if defined_tags.is_empty() {
             let empty = Key::DocPageHeaderEmpty.t(shell.state.locale());
             tags.child(
                 div()
@@ -140,6 +146,24 @@ mod tests {
             state.display_language = "en".into();
             state.open_doc_in_active_pane(DOC);
             state.inspector_tab = Some(DocInspectorTab::Info);
+            for id in ["x", "y", "architecture-notes", "design-system-tokens"] {
+                state
+                    .store
+                    .directory
+                    .db_mut()
+                    .edit_navigation(
+                        &affine_store::workspace_db::NavigationEdit::CreateTag(
+                            affine_store::workspace_db::WorkspaceTag {
+                                id: id.into(),
+                                name: id.into(),
+                                color: "var(--affine-tag-blue)".into(),
+                            },
+                        ),
+                        1_764_331_100,
+                    )
+                    .unwrap();
+            }
+            state.store.load_navigation();
             let meta = &mut state.store.docs.get_mut(DOC).unwrap().meta;
             meta.tags = vec![
                 "x".into(),
@@ -192,5 +216,133 @@ mod tests {
                 last.y
             );
         }
+    }
+
+    #[test]
+    fn right_sidebar_hides_undefined_tag_ids_and_orders_defined_pills() {
+        const DOC: &str = "doc-sync";
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-10");
+        state.open_doc_in_active_pane(DOC);
+        state.inspector_tab = Some(DocInspectorTab::Info);
+        state.store.docs.get_mut(DOC).unwrap().meta.tags =
+            vec!["architecture".into(), "ZMUt3P1UEZ".into(), "rust".into()];
+        state.store.touch_meta();
+        let (_, app, handle, window) = open_test_shell(state, 1280, 800);
+        window.request_frame();
+        app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| {
+                    let elements = &window.frame_snapshot().elements;
+                    let rust = elements["desktop.inspector.tag.attached.rust"].bounds;
+                    let arch = elements["desktop.inspector.tag.attached.architecture"].bounds;
+                    assert!(rust.y < arch.y || (rust.y == arch.y && rust.x < arch.x));
+                    assert!(!elements.contains_key("desktop.inspector.tag.attached.ZMUt3P1UEZ"));
+                    assert!(
+                        !elements
+                            .values()
+                            .any(|el| el.text.as_deref() == Some("ZMUt3P1UEZ"))
+                    );
+                })
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn cloud_workspace_hides_tag_pills_until_root_definitions_arrive() {
+        use affine_store::workspace_db::{NavigationEdit, WorkspaceDb, WorkspaceTag};
+        use ui::{
+            AppContext as _, Application, Bounds, HeadlessPlatform, WindowBounds, WindowOptions,
+            size,
+        };
+
+        const DOC_ID: &str = "doc-sync";
+        const TAG_ID: &str = "cloud-tag-1";
+        const NOW: i64 = 1_764_302_000;
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let handle = app.update(|cx| {
+            crate::register_desktop_fonts(cx).expect("fonts");
+            let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-10");
+            let ws_id = state.store.active_workspace().id.clone();
+            state.store.workspaces[state.store.active_workspace_idx].kind =
+                crate::WorkspaceKind::Cloud;
+            let bare_db = WorkspaceDb::new(&ws_id, affine_store::LOCAL_USER_ID, 7);
+            assert_eq!(bare_db.root().navigation_tags().unwrap(), None);
+            state.store.directory = affine_store::directory::WorkspaceDirectory::new(bare_db);
+            state.store.tag_colors.insert(TAG_ID.into(), 0x1e96eb);
+            state.store.docs.get_mut(DOC_ID).unwrap().meta.tags = vec![TAG_ID.into()];
+            state.store.load_navigation();
+            state.store.touch_meta();
+            assert!(state.store.views().tags.is_empty());
+            state.open_doc_in_active_pane(DOC_ID);
+            state.inspector_tab = Some(DocInspectorTab::Info);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(1280.0), px(800.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| cx.new(|cx| crate::DesktopShellView::new(state, cx)),
+            )
+            .expect("window")
+        });
+        let window = platform.windows().into_iter().next().unwrap();
+        window.request_frame();
+        platform.run_until_parked();
+
+        // Frame 1: cloud workspace with missing `options` hides the raw tag ID pill.
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, window, cx| {
+                    let elements = &window.frame_snapshot().elements;
+                    assert!(
+                        !elements.contains_key(&format!("desktop.inspector.tag.attached.{TAG_ID}"))
+                    );
+                    assert!(
+                        !elements
+                            .values()
+                            .any(|el| el.text.as_deref() == Some(TAG_ID))
+                    );
+                    let db = shell.state.store.directory.db_mut();
+                    db.initialize_meta().expect("init meta");
+                    db.edit_navigation(
+                        &NavigationEdit::CreateTag(WorkspaceTag {
+                            id: TAG_ID.into(),
+                            name: "Cloud Tag".into(),
+                            color: "var(--affine-tag-purple)".into(),
+                        }),
+                        NOW,
+                    )
+                    .expect("create tag");
+                    shell.state.store.load_navigation();
+                    cx.notify();
+                })
+                .expect("frame 1");
+        });
+        window.request_frame();
+        platform.run_until_parked();
+
+        // Frame 2: once definitions arrive, the pill renders with its real name and palette-line color.
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, window, _| {
+                    let elements = &window.frame_snapshot().elements;
+                    assert!(
+                        elements.contains_key(&format!("desktop.inspector.tag.attached.{TAG_ID}"))
+                    );
+                    assert_eq!(shell.state.store.tag_label(TAG_ID), "Cloud Tag");
+                    let inspector = elements["desktop.inspector"].bounds;
+                    let frame = window.render_to_image().expect("render inspector");
+                    assert!(frame.enumerate_pixels().any(|(x, y, pixel)| {
+                        x >= inspector.x as u32
+                            && x < (inspector.x + inspector.width) as u32
+                            && y < 300
+                            && pixel.0[..3] == [0x6e, 0x52, 0xdf]
+                    }));
+                })
+                .expect("frame 2");
+        });
     }
 }

@@ -56,7 +56,7 @@ use super::{
     doc_order::{DocOrder, order_docs},
     journals::LocalZone,
     masonry::{MasonryGroupInput, MasonryLayout, MasonryLayoutKey, masonry_scroll},
-    max_width, menu_button, normalize_timestamp, resolve_tag_color,
+    max_width, menu_button, normalize_timestamp, resolve_tag_color as resolve_overview_tag_color,
     scroll::{DocRowKey, RowStyle, doc_identity, virtual_scroll},
     selection_icon, update_tag, vertical_scroll,
 };
@@ -681,51 +681,4 @@ impl RenderOnce for DocsExplorer {
         .children(controls.render_save_filters((palette, theme, writable), window, app))
         .into_any_element()
     }
-}
-
-pub(super) fn resolve_overview_tag_color(
-    tag: &str,
-    store: &crate::DesktopDocStore,
-    theme: ui_tokens::ThemeMode,
-) -> u32 {
-    if let Some(visible) = store.views().tag(tag) {
-        return overview_color(&visible.definition.color, theme);
-    }
-    store
-        .tag_colors
-        .get(tag)
-        .copied()
-        .unwrap_or(crate::DesktopDocStore::FALLBACK_TAG_RGB)
-}
-
-fn overview_color(color: &str, theme: ui_tokens::ThemeMode) -> u32 {
-    let color = color.trim();
-    if let Some(hex) = color.strip_prefix('#')
-        && hex.len() == 6
-        && let Ok(rgb) = u32::from_str_radix(hex, 16)
-    {
-        return rgb;
-    }
-    let name = color
-        .strip_prefix("var(")
-        .and_then(|inner| inner.strip_suffix(')'))
-        .map_or(color, str::trim);
-    let mapped = match name {
-        "--affine-tag-red" | "--affine-v2-chip-label-red" => "--affine-palette-line-red",
-        "--affine-tag-teal" | "--affine-v2-chip-label-teal" => "--affine-palette-line-teal",
-        "--affine-tag-blue" | "--affine-v2-chip-label-blue" => "--affine-palette-line-blue",
-        "--affine-tag-yellow" | "--affine-v2-chip-label-yellow" => "--affine-palette-line-yellow",
-        "--affine-tag-pink" | "--affine-v2-chip-label-magenta" => "--affine-palette-line-magenta",
-        "--affine-tag-white" | "--affine-v2-chip-label-white" => "--affine-palette-line-white",
-        "--affine-tag-gray" | "--affine-v2-chip-label-grey" => "--affine-palette-line-grey",
-        "--affine-tag-orange" | "--affine-v2-chip-label-orange" => "--affine-palette-line-orange",
-        "--affine-tag-purple" | "--affine-v2-chip-label-purple" => "--affine-palette-line-purple",
-        "--affine-tag-green" | "--affine-v2-chip-label-green" => "--affine-palette-line-green",
-        _ => name,
-    };
-    crate::theme_tokens_for(theme)
-        .color(mapped)
-        .map_or(crate::DesktopDocStore::FALLBACK_TAG_RGB, |rgba| {
-            rgba.to_u32() >> 8
-        })
 }

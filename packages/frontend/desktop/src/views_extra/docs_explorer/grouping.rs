@@ -17,9 +17,7 @@ use ui::{
 use ui_i18n::Locale;
 use ui_tokens::{ThemeMode, icons};
 
-use super::{
-    Controls, DocRowKey, ExplorerState, LocalZone, normalize_timestamp, resolve_tag_color,
-};
+use super::{Controls, DocRowKey, ExplorerState, LocalZone, normalize_timestamp};
 use crate::{
     DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG, JOURNAL_ICON_SVG,
     STAR_FILLED_SVG, STAR_ICON_SVG,
@@ -151,43 +149,38 @@ pub(super) fn group_docs(
         }
         ExplorerGroupBy::Tags => {
             let views = store.views();
-            let mut by_tag: HashMap<&str, Vec<String>> = HashMap::new();
+            let tokens = crate::theme_tokens_for(theme);
+            let mut by_tag: HashMap<&str, (&str, u32, Vec<String>)> = HashMap::new();
             let mut untagged: Vec<String> = Vec::new();
-            let mut seen: HashSet<&str> = HashSet::new();
             for doc in docs {
-                if doc.tags.is_empty() {
+                let defined = views.defined_doc_tags(&doc.tags);
+                if defined.is_empty() {
                     untagged.push(doc.id.clone());
-                } else if doc.tags.len() == 1 {
-                    let tag = doc.tags[0].as_str();
-                    if let Some(ids) = by_tag.get_mut(tag) {
-                        ids.push(doc.id.clone());
-                    } else {
-                        by_tag.insert(tag, vec![doc.id.clone()]);
-                    }
                 } else {
-                    seen.clear();
-                    for tag in &doc.tags {
-                        if seen.insert(tag.as_str()) {
-                            if let Some(ids) = by_tag.get_mut(tag.as_str()) {
-                                ids.push(doc.id.clone());
-                            } else {
-                                by_tag.insert(tag.as_str(), vec![doc.id.clone()]);
-                            }
+                    for tag in defined {
+                        let id = tag.definition.id.as_str();
+                        if let Some((_, _, ids)) = by_tag.get_mut(id) {
+                            ids.push(doc.id.clone());
+                        } else {
+                            by_tag.insert(
+                                id,
+                                (
+                                    tag.definition.name.as_str(),
+                                    tag.color(tokens),
+                                    vec![doc.id.clone()],
+                                ),
+                            );
                         }
                     }
                 }
             }
             let mut tagged: Vec<ExplorerGroup> = by_tag
                 .into_iter()
-                .map(|(tag_id, doc_ids)| {
-                    let label = views.tag_label(tag_id).to_owned();
-                    let color = resolve_tag_color(tag_id, store, theme);
-                    ExplorerGroup {
-                        key: tag_id.to_owned(),
-                        label,
-                        icon: GroupHeaderIcon::TagDot(color),
-                        doc_ids: doc_ids.into(),
-                    }
+                .map(|(tag_id, (label, color, doc_ids))| ExplorerGroup {
+                    key: tag_id.to_owned(),
+                    label: label.to_owned(),
+                    icon: GroupHeaderIcon::TagDot(color),
+                    doc_ids: doc_ids.into(),
                 })
                 .collect();
             tagged
@@ -775,6 +768,41 @@ mod tests {
             alpha_group.doc_ids.iter().filter(|id| *id == &d0).count(),
             1
         );
+    }
+
+    #[test]
+    fn tag_grouping_places_dangling_only_docs_in_untagged_without_orphan_header() {
+        let mut store = DesktopDocStore::seed_showcase("2026-12-10");
+        let d_only_orphan = store.create_doc("Orphan Only", DocMode::Page, None, 2_000_000_010);
+        let d_mixed = store.create_doc("Mixed", DocMode::Page, None, 2_000_000_020);
+        store.docs.get_mut(&d_only_orphan).expect("d0").meta.tags = vec!["ZMUt3P1UEZ".into()];
+        store.docs.get_mut(&d_mixed).expect("d1").meta.tags =
+            vec!["ZMUt3P1UEZ".into(), "rust".into()];
+        store.touch_meta();
+
+        let props = store.explorer_property_snapshot();
+        let docs = [&store.docs[&d_only_orphan].meta, &store.docs[&d_mixed].meta];
+        let groups = group_docs(
+            &ExplorerGroupBy::Tags,
+            &docs,
+            &store,
+            &props,
+            "2026-12-10",
+            ThemeMode::Light,
+            Locale::En,
+        );
+        assert!(
+            !groups
+                .iter()
+                .any(|g| g.key == "ZMUt3P1UEZ" || g.label == "ZMUt3P1UEZ")
+        );
+        let rust_group = groups.iter().find(|g| g.key == "rust").expect("rust group");
+        assert_eq!(rust_group.doc_ids.as_ref(), &[d_mixed]);
+        let untagged = groups
+            .iter()
+            .find(|g| g.key.is_empty())
+            .expect("untagged group");
+        assert_eq!(untagged.doc_ids.as_ref(), &[d_only_orphan]);
     }
 
     struct HeaderTestView {

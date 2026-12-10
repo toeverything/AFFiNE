@@ -1011,11 +1011,11 @@ mod tags_overview {
             shell.click("desktop.explorer.nav.tags");
 
             for (index, expected_rgb) in [
-                (0, 0x7c5cfa), // architecture
-                (1, 0xe11d48), // design
-                (2, 0xd97706), // journal
-                (3, 0x16a34a), // release
-                (4, 0x1e96eb), // rust
+                (0, 0x1e96eb), // rust
+                (1, 0x7c5cfa), // architecture
+                (2, 0x16a34a), // release
+                (3, 0xe11d48), // design
+                (4, 0xd97706), // journal
             ] {
                 assert_row_tag_dot(&shell, index, expected_rgb, label);
             }
@@ -1035,7 +1035,7 @@ mod tags_overview {
             shell.update(|s, _, _| {
                 assert_eq!(
                     s.state.split.active().active_route(),
-                    &DesktopRoute::Tag("architecture".into())
+                    &DesktopRoute::Tag("rust".into())
                 );
             });
             assert!(shell.contains("desktop.explorer.breadcrumb.tag"));
@@ -1130,7 +1130,8 @@ mod tags_overview {
                 }
             });
             let wheel = point(px(620.0), px(450.0));
-            for (index, (_, _, expected_rgb)) in cases.iter().enumerate() {
+            for (offset, (_, _, expected_rgb)) in cases.iter().enumerate() {
+                let index = offset + 5;
                 let bounds = themed_shell.bounds(&format!("desktop.explorer.group.{index}"));
                 if bounds.bottom() > 1400.0 {
                     themed_shell.scroll(wheel, -2.0 * bounds.height);
@@ -1138,7 +1139,7 @@ mod tags_overview {
                 assert_row_tag_dot(&themed_shell, index, *expected_rgb, label);
             }
             themed_shell.scroll(wheel, 1400.0);
-            themed_shell.click("desktop.explorer.group.0");
+            themed_shell.click("desktop.explorer.group.5");
             themed_shell.update(|s, _, _| {
                 assert_eq!(
                     s.state.split.active().active_route(),
@@ -1146,6 +1147,59 @@ mod tags_overview {
                 );
             });
         }
+    }
+
+    #[test]
+    fn new_tag_defaults_rotate_nine_color_palette_and_match_preview_dot() {
+        use affine_client::domain::tag_color::default_tag_color;
+
+        let shell = ExplorerShell::open(
+            1280,
+            800,
+            DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-10"),
+        );
+        shell.click("desktop.explorer.nav.tags");
+
+        let mut created = Vec::new();
+        for key_name in ["q", "w"] {
+            let expected_token = shell.update(|s, _, _| {
+                let len = s.state.store.views().tags.len();
+                (len, default_tag_color(len))
+            });
+            let expected_rgb = crate::doc_store::DesktopDocStore::resolve_tag_dot_color(
+                expected_token.1,
+                ThemeMode::Light,
+            );
+            let [_, er, eg, eb] = expected_rgb.to_be_bytes();
+
+            shell.click("desktop.explorer.overview.create");
+            shell.update(|_, window, _| {
+                let b =
+                    window.frame_snapshot().elements["desktop.explorer.overview.palette"].bounds;
+                let image = window.render_to_image().expect("render new tag preview");
+                let px = image
+                    .get_pixel((b.x + b.width / 2.0) as u32, (b.y + b.height / 2.0) as u32)
+                    .0;
+                assert_eq!(px[..3], [er, eg, eb], "preview dot mismatch for {key_name}");
+            });
+            shell.key(key_name);
+            shell.click("desktop.explorer.overview.save");
+            let saved_color = shell.update(|s, _, _| {
+                let views = s.state.store.views();
+                assert_eq!(views.tags.len(), expected_token.0 + 1);
+                views
+                    .tags
+                    .iter()
+                    .find(|tag| tag.definition.name == key_name)
+                    .expect("created tag")
+                    .definition
+                    .color
+                    .clone()
+            });
+            assert_eq!(saved_color, expected_token.1);
+            created.push(saved_color);
+        }
+        assert_ne!(created[0], created[1]);
     }
 }
 

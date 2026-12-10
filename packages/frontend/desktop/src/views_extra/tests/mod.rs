@@ -192,8 +192,8 @@ fn explorer_overview_links_return_from_collection_and_tag_details() {
         (
             "desktop.explorer.nav.tags",
             [
-                (DesktopRoute::Tag("architecture".into()), "doc-arch"),
-                (DesktopRoute::Tag("design".into()), "doc-board"),
+                (DesktopRoute::Tag("rust".into()), "doc-sync"),
+                (DesktopRoute::Tag("architecture".into()), "doc-board"),
             ],
         ),
     ];

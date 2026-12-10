@@ -135,7 +135,7 @@ pub(super) fn build_property_rows(
                 _ => return None,
             };
             let empty = match &value {
-                RowValue::Tags => meta.tags.is_empty(),
+                RowValue::Tags => store.views().defined_doc_tags(&meta.tags).is_empty(),
                 RowValue::Text(text) | RowValue::Custom(text) => text.is_empty(),
                 RowValue::Journal(date) => date.is_none(),
                 RowValue::Author(author) => author.is_none(),
@@ -426,5 +426,29 @@ mod tests {
                 .iter()
                 .any(|row| row.id.as_ref() == id && row.value == RowValue::Custom("42".into()))
         );
+    }
+
+    #[test]
+    fn hide_when_empty_tags_property_treats_only_undefined_tag_ids_as_empty() {
+        let mut store = DesktopDocStore::seed_showcase("2026-12-10");
+        assert!(store.edit_workspace_custom_property("tags", None, Some("hide-when-empty"), false));
+        store.docs.get_mut(DOC).expect("doc").meta.tags = vec!["ZMUt3P1UEZ".into()];
+        store.touch_meta();
+        let tags_row = rows(&store)
+            .into_iter()
+            .find(|(id, _)| id == "tags")
+            .expect("tags row");
+        assert!(
+            tags_row.1,
+            "dangling-only tags must hide when hide-when-empty"
+        );
+
+        store.docs.get_mut(DOC).expect("doc").meta.tags = vec!["ZMUt3P1UEZ".into(), "rust".into()];
+        store.touch_meta();
+        let tags_row = rows(&store)
+            .into_iter()
+            .find(|(id, _)| id == "tags")
+            .expect("tags row");
+        assert!(!tags_row.1, "defined tag must show tags row");
     }
 }

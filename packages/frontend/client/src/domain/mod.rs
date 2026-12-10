@@ -19,6 +19,7 @@ use crate::{ClientError, ClientResult};
 
 mod filter;
 mod properties;
+pub mod tag_color;
 pub use filter::*;
 pub use properties::*;
 use properties::{PropertySnapshot, WorkspacePropertyKind};

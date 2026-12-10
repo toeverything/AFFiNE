@@ -242,7 +242,7 @@ fn clearing_the_query_restores_the_explicit_tag_index_in_both_views() {
         let (prefix, app) = properties(dialog);
         let id = |tag| format!("{prefix}.tag.option.{tag}");
         app.click(&format!("{prefix}.tag.add"));
-        for _ in 0..4 {
+        for _ in 0..3 {
             app.key("down");
         }
         assert!(app.is_highlighted(&id("release")), "{prefix}");

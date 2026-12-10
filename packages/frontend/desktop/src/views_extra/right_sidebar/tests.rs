@@ -21,11 +21,11 @@ use crate::{
 fn inspector_and_sidebar_tag_colors_track_the_theme_and_preserve_literal_rgb() {
     let mut store = DesktopDocStore::seed_showcase("2026-12-02");
     let cases = [
-        ("literal", "#E1EEFF", 0xe1eeff),
-        ("token", "var(--affine-tag-blue)", 0x084388),
-        ("bare-token", "--affine-tag-blue", 0x084388),
+        ("literal", "#E1EEFF", 0xe1eeff, 0xe1eeff),
+        ("token", "var(--affine-tag-blue)", 0x4f90ff, 0x4f90ff),
+        ("bare-token", "--affine-tag-blue", 0x4f90ff, 0x4f90ff),
     ];
-    for (id, color, _) in cases {
+    for (id, color, _, _) in cases {
         store
             .directory
             .db_mut()
@@ -44,10 +44,10 @@ fn inspector_and_sidebar_tag_colors_track_the_theme_and_preserve_literal_rgb() {
     store.touch_meta();
 
     let views = store.views();
-    for (id, _, dark) in cases {
+    for (id, _, light, dark) in cases {
         let tag = views.tag(id).expect("sidebar tag");
         for (mode, tokens, expected) in [
-            (ThemeMode::Light, &LIGHT_THEME, 0xe1eeff),
+            (ThemeMode::Light, &LIGHT_THEME, light),
             (ThemeMode::Dark, &DARK_THEME, dark),
         ] {
             assert_eq!(tag.color(tokens), expected, "{id} in {mode:?}");
@@ -70,7 +70,7 @@ fn inspector_and_sidebar_tag_colors_track_the_theme_and_preserve_literal_rgb() {
 }
 
 #[test]
-fn inspector_renders_peer_tags_before_navigation_reload() {
+fn inspector_hides_undefined_peer_tags_until_their_definition_arrives() {
     const DOC_ID: &str = "doc-sync";
     const NOW: i64 = 1_764_301_000;
     let tags = ["architecture".into(), "peer-new".into()];
@@ -129,33 +129,75 @@ fn inspector_renders_peer_tags_before_navigation_reload() {
         )
         .expect("window")
     });
-    platform
-        .windows()
-        .into_iter()
-        .next()
-        .unwrap()
-        .request_frame();
+    let window = platform.windows().into_iter().next().unwrap();
+    window.request_frame();
+    platform.run_until_parked();
+
+    app.update(|cx| {
+        handle
+            .update(cx, |shell, window, cx| {
+                let elements = &window.frame_snapshot().elements;
+                assert!(elements.contains_key("desktop.inspector.tag.attached.architecture"));
+                assert!(!elements.contains_key("desktop.inspector.tag.attached.peer-new"));
+                let inspector = elements["desktop.inspector"].bounds;
+                let frame = window.render_to_image().expect("render inspector");
+                assert!(frame.enumerate_pixels().any(|(x, y, pixel)| {
+                    x >= inspector.x as u32
+                        && x < (inspector.x + inspector.width) as u32
+                        && y < 300
+                        && pixel.0[..3] == [0x7c, 0x5c, 0xfa]
+                }));
+
+                // Once the peer's tag definition arrives, the pill renders in its palette-line color.
+                shell
+                    .state
+                    .store
+                    .with_session(NOW + 1, |session| {
+                        let mut dir = session.directory().lock_directory();
+                        let db = dir.db_mut();
+                        let mut peer = WorkspaceDb::from_root_update_v1(
+                            db.space_id(),
+                            "u-peer",
+                            2,
+                            &db.root().encode_update_v1()?,
+                            &[],
+                        )?;
+                        let update = peer
+                            .edit_navigation(
+                                &NavigationEdit::CreateTag(WorkspaceTag {
+                                    id: "peer-new".into(),
+                                    name: "Peer New".into(),
+                                    color: "var(--affine-tag-purple)".into(),
+                                }),
+                                NOW + 1,
+                            )?
+                            .unwrap();
+                        db.apply_remote_root_update(&update)?;
+                        Ok(())
+                    })
+                    .expect("bound writer")
+                    .expect("apply peer definition");
+                shell.state.store.load_connected_navigation();
+                cx.notify();
+            })
+            .expect("view");
+    });
+    window.request_frame();
     platform.run_until_parked();
 
     app.update(|cx| {
         handle
             .update(cx, |_, window, _| {
-                let inspector = window.frame_snapshot().elements["desktop.inspector"].bounds;
+                let elements = &window.frame_snapshot().elements;
+                assert!(elements.contains_key("desktop.inspector.tag.attached.peer-new"));
+                let inspector = elements["desktop.inspector"].bounds;
                 let frame = window.render_to_image().expect("render inspector");
-                for (tag, rgb) in [
-                    ("architecture", [0x7c, 0x5c, 0xfa]),
-                    ("peer-new", [0x1e, 0x96, 0xeb]),
-                ] {
-                    assert!(
-                        frame.enumerate_pixels().any(|(x, y, pixel)| {
-                            x >= inspector.x as u32
-                                && x < (inspector.x + inspector.width) as u32
-                                && y < 300
-                                && pixel.0[..3] == rgb
-                        }),
-                        "no color dot for {tag}"
-                    );
-                }
+                assert!(frame.enumerate_pixels().any(|(x, y, pixel)| {
+                    x >= inspector.x as u32
+                        && x < (inspector.x + inspector.width) as u32
+                        && y < 300
+                        && pixel.0[..3] == [0x6e, 0x52, 0xdf]
+                }));
             })
             .expect("view");
     });

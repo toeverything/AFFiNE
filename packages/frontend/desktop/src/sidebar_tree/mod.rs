@@ -810,7 +810,7 @@ mod tests {
 
         assert_eq!(
             store.all_tags_with_counts(),
-            [("unassigned".into(), 0xe1eeff, 0)]
+            [("unassigned".into(), 0x4f90ff, 0)]
         );
         let empty_group = TreeGroup::Tag("unassigned".into());
         sidebar.expanded_groups.insert(empty_group);

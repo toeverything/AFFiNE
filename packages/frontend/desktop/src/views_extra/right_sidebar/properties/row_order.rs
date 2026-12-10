@@ -91,7 +91,10 @@ pub(super) fn metadata_rows<'a>(
         .filter_map(|(id, kind, name, index, show)| {
             let &(kind, _, _) = SYSTEM_PROPERTIES.iter().find(|(key, _, _)| *key == kind)?;
             let (label, populated) = match kind {
-                "tags" => (Key::DocPageHeaderTags.t(locale), !meta.tags.is_empty()),
+                "tags" => (
+                    Key::DocPageHeaderTags.t(locale),
+                    !store.views().defined_doc_tags(&meta.tags).is_empty(),
+                ),
                 "docPrimaryMode" => (Key::DocPageHeaderDocMode.t(locale), true),
                 "journal" => (
                     Key::DocPageHeaderJournal.t(locale),
@@ -333,5 +336,36 @@ impl Panel<'_> {
                 changed
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::metadata_rows;
+    use crate::doc_store::DesktopDocStore;
+    use ui_i18n::Locale;
+
+    #[test]
+    fn hide_when_empty_tags_row_hides_when_doc_has_only_undefined_tag_ids() {
+        const DOC: &str = "doc-arch";
+        let mut store = DesktopDocStore::seed_showcase("2026-12-10");
+        assert!(store.edit_workspace_custom_property("tags", None, Some("hide-when-empty"), false));
+        store.docs.get_mut(DOC).expect("doc").meta.tags = vec!["ZMUt3P1UEZ".into()];
+        store.touch_meta();
+        let definitions = store.custom_property_rows(DOC);
+        let row = metadata_rows(&definitions, &store, DOC, true, Locale::En)
+            .into_iter()
+            .find(|row| row.id == "tags")
+            .expect("tags row");
+        assert!(row.hidden);
+
+        store.docs.get_mut(DOC).expect("doc").meta.tags = vec!["ZMUt3P1UEZ".into(), "rust".into()];
+        store.touch_meta();
+        let definitions = store.custom_property_rows(DOC);
+        let row = metadata_rows(&definitions, &store, DOC, true, Locale::En)
+            .into_iter()
+            .find(|row| row.id == "tags")
+            .expect("tags row");
+        assert!(!row.hidden);
     }
 }

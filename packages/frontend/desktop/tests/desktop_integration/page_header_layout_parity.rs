@@ -3,10 +3,11 @@
 use std::{cell::RefCell, rc::Rc};
 
 use affine_desktop::{
-    DesktopAppState, DesktopShellView, DocInspectorTab,
+    DesktopAppState, DesktopDocStore, DesktopShellView, DocInspectorTab,
     doc_store::{ExplorerIconData, PageWidth},
     register_desktop_fonts,
 };
+use affine_store::workspace_db::{NavigationEdit, WorkspaceTag};
 use blocksuite_editor::editor_session::{DocPoint, DocumentSelection};
 use playground::SelectionEndpointAnchor;
 use ui::{
@@ -40,7 +41,41 @@ impl Shell {
     }
 
     fn open_at(width: u32, height: u32, setup: impl FnOnce(&mut DesktopAppState, &str)) -> Self {
-        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, TODAY);
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, TODAY);
+        Self::open_state_at(width, height, state, setup)
+    }
+
+    fn open_with_tags(
+        width: u32,
+        height: u32,
+        tags: impl IntoIterator<Item = String>,
+        setup: impl FnOnce(&mut DesktopAppState, &str),
+    ) -> Self {
+        let mut store = DesktopDocStore::seed_showcase(TODAY);
+        for tag in tags {
+            store
+                .directory
+                .db_mut()
+                .edit_navigation(
+                    &NavigationEdit::CreateTag(WorkspaceTag {
+                        id: tag.clone(),
+                        name: tag,
+                        color: "var(--affine-tag-blue)".into(),
+                    }),
+                    42,
+                )
+                .expect("seed tag");
+        }
+        let state = DesktopAppState::from_doc_store_in_memory(store, ThemeMode::Light, TODAY);
+        Self::open_state_at(width, height, state, setup)
+    }
+
+    fn open_state_at(
+        width: u32,
+        height: u32,
+        mut state: DesktopAppState,
+        setup: impl FnOnce(&mut DesktopAppState, &str),
+    ) -> Self {
         let doc = state
             .split
             .active()
@@ -243,7 +278,8 @@ fn icon_title_table_and_body_keep_the_web_order_and_distances_at_each_page_width
 
 #[test]
 fn wrapped_tags_move_the_body_by_the_measured_table_height() {
-    let shell = Shell::open(1280, |_, _| {});
+    let tags: Vec<String> = (0..24).map(|index| format!("Long label {index}")).collect();
+    let shell = Shell::open_with_tags(1280, 800, tags.clone(), |_, _| {});
     shell.click(TOGGLE);
     let before = (
         shell.bounds("desktop.page_header.prop.tags").height,
@@ -256,7 +292,7 @@ fn wrapped_tags_move_the_body_by_the_measured_table_height() {
             .docs
             .get_mut(&shell.doc)
             .expect("document");
-        entry.meta.tags = (0..24).map(|index| format!("Long label {index}")).collect();
+        entry.meta.tags = tags;
         cx.notify();
     });
     shell.draw();
@@ -269,12 +305,13 @@ fn wrapped_tags_move_the_body_by_the_measured_table_height() {
 
 #[test]
 fn locking_a_page_with_the_table_out_of_the_viewport_moves_the_body_as_on_screen() {
-    let shell = Shell::open_at(890, 400, |state, doc| {
+    let tags: Vec<String> = (0..24).map(|index| format!("Project {index:02}")).collect();
+    let shell = Shell::open_with_tags(890, 400, tags.clone(), |state, doc| {
         state
             .store
             .set_doc_icon(doc, Some(&ExplorerIconData::emoji("📘")));
         let entry = state.store.docs.get_mut(doc).expect("document");
-        entry.meta.tags = (0..24).map(|index| format!("Project {index:02}")).collect();
+        entry.meta.tags = tags;
     });
     shell.click(TOGGLE);
     let editor = shell.editor();

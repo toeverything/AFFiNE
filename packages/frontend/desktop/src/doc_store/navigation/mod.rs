@@ -3,13 +3,14 @@
 mod edits;
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, TryLockError, Weak},
 };
 
 use affine_client::domain::{
     CivilDate, CollectionRule, CompiledFilter, DocFacts, FilterRule, FilterScope, LocalCalendar,
     filters_match, property_table_revisions,
+    tag_color::{TagDotColor, parse_tag_dot_color},
 };
 use affine_store::{
     StoreResult,
@@ -29,7 +30,7 @@ pub(super) struct PropertiesKey {
 
 #[derive(Default)]
 pub(super) struct NavigationProjection {
-    pub(super) tags: Option<BTreeMap<String, WorkspaceTag>>,
+    pub(super) tags: Option<Vec<WorkspaceTag>>,
     legacy_colors: BTreeMap<String, u32>,
     pub(super) local_tag_colors: HashMap<String, (String, String)>,
 }
@@ -107,10 +108,12 @@ impl DesktopDocStore {
     pub(crate) fn load_navigation(&mut self) {
         self.derived.properties_key.set(None);
         *self.derived.created_dates.get_mut() = None;
-        self.project_navigation(NavigationSnapshot::read(self.directory.db().root()));
+        if self.project_navigation(NavigationSnapshot::read(self.directory.db().root())) {
+            self.touch_meta();
+        }
     }
 
-    pub(super) fn load_connected_navigation(&mut self) {
+    pub(crate) fn load_connected_navigation(&mut self) {
         self.derived.properties_key.set(None);
         *self.derived.created_dates.get_mut() = None;
         let now = self.writer_now();
@@ -189,23 +192,27 @@ impl DesktopDocStore {
         let mut changed = false;
         if let Ok(tags) = snapshot.tags {
             let tags = tags.map(|tags| {
-                tags.into_iter()
-                    .map(|mut tag| {
-                        if let Some((original, local)) = projection.local_tag_colors.get(&tag.id) {
-                            if tag.color == *original {
-                                tag.color.clone_from(local);
-                            } else {
-                                projection.local_tag_colors.remove(&tag.id);
-                            }
+                let mut seen = HashSet::with_capacity(tags.len());
+                let mut ordered = Vec::with_capacity(tags.len());
+                for mut tag in tags {
+                    if !seen.insert(tag.id.clone()) {
+                        continue;
+                    }
+                    if let Some((original, local)) = projection.local_tag_colors.get(&tag.id) {
+                        if tag.color == *original {
+                            tag.color.clone_from(local);
+                        } else {
+                            projection.local_tag_colors.remove(&tag.id);
                         }
-                        (tag.id.clone(), tag)
-                    })
-                    .collect::<BTreeMap<_, _>>()
+                    }
+                    ordered.push(tag);
+                }
+                ordered
             });
             if let Some(tags) = &tags {
                 projection
                     .local_tag_colors
-                    .retain(|id, _| tags.contains_key(id));
+                    .retain(|id, _| tags.iter().any(|tag| tag.id == *id));
             }
             if projection.tags != tags {
                 if projection.tags.is_none() {
@@ -213,10 +220,13 @@ impl DesktopDocStore {
                 }
                 self.tag_colors = tags.as_ref().map_or_else(
                     || std::mem::take(&mut projection.legacy_colors),
-                    |tags: &BTreeMap<String, WorkspaceTag>| {
+                    |tags: &Vec<WorkspaceTag>| {
                         tags.iter()
-                            .map(|(id, tag)| {
-                                (id.clone(), resolve_tag_color(&tag.color, &LIGHT_THEME))
+                            .map(|tag| {
+                                (
+                                    tag.id.clone(),
+                                    resolve_tag_dot_color(&tag.color, &LIGHT_THEME),
+                                )
                             })
                             .collect()
                     },
@@ -280,7 +290,7 @@ impl DesktopDocStore {
         Arc::new(FilterScope {
             today: self.derived.today,
             calendar: self.derived.calendar.clone(),
-            tags: tags.map(|tags| tags.keys().cloned().collect()),
+            tags: tags.map(|tags| tags.iter().map(|tag| tag.id.clone()).collect()),
             created,
             properties: Some(Arc::clone(&self.derived.properties)),
             shared: self.shared_doc_ids(),
@@ -343,11 +353,15 @@ impl DesktopDocStore {
 }
 
 impl DesktopDocStore {
-    /// Dot color of a tag whose color does not resolve: a tag that a peer added before its
-    /// definition arrived, or a color that no theme token names. Web `0.27.5` gives such a
-    /// color to CSS as written and paints no dot. The shell paints the brand color
-    /// (`--affine-brand-color`, the same in both themes) so that the tag stays visible.
+    /// Dot color of a defined tag whose color string does not resolve (or a legacy local tag
+    /// without a known color). Web `0.27.5` gives such a color to CSS as written and paints no
+    /// dot; the shell paints the brand color (`--affine-brand-color`, the same in both themes)
+    /// so that defined tags stay visible. Undefined tag IDs are filtered by `defined_doc_tags`.
     pub(crate) const FALLBACK_TAG_RGB: u32 = 0x1e96eb;
+
+    pub(crate) fn resolve_tag_dot_color(color: &str, theme: ui_tokens::ThemeMode) -> u32 {
+        resolve_tag_dot_color(color, crate::theme_tokens_for(theme))
+    }
 }
 
 pub(super) fn resolve_tag_color(color: &str, theme: &ThemeTokens) -> u32 {
@@ -365,6 +379,16 @@ pub(super) fn resolve_tag_color(color: &str, theme: &ThemeTokens) -> u32 {
     theme
         .color(name)
         .map_or(DesktopDocStore::FALLBACK_TAG_RGB, |rgba| rgba.to_u32() >> 8)
+}
+
+pub(super) fn resolve_tag_dot_color(color: &str, theme: &ThemeTokens) -> u32 {
+    match parse_tag_dot_color(color) {
+        Some(TagDotColor::Rgb(rgb)) => rgb,
+        Some(TagDotColor::Token(name)) => theme
+            .color(name)
+            .map_or(DesktopDocStore::FALLBACK_TAG_RGB, |rgba| rgba.to_u32() >> 8),
+        None => DesktopDocStore::FALLBACK_TAG_RGB,
+    }
 }
 
 impl DesktopDocMeta {
@@ -893,21 +917,43 @@ pub(super) mod tests {
     fn tag_colors_use_current_theme_keep_custom_rgb_and_fall_back_to_the_brand_color() {
         let fallback = DesktopDocStore::FALLBACK_TAG_RGB;
         for (color, light, dark) in [
-            ("var(--affine-tag-blue)", 0xe1eeff, 0x084388),
-            ("--affine-tag-blue", 0xe1eeff, 0x084388),
+            ("var(--affine-tag-red)", 0xed3f3f, 0xed3f3f),
+            ("var(--affine-tag-orange)", 0xffaf38, 0xffaf38),
+            ("var(--affine-tag-yellow)", 0xffd338, 0xffd338),
+            ("var(--affine-tag-green)", 0x7cc270, 0x7cc270),
+            ("var(--affine-tag-teal)", 0x7ae2d5, 0x7ae2d5),
+            ("var(--affine-tag-blue)", 0x4f90ff, 0x4f90ff),
+            ("--affine-tag-blue", 0x4f90ff, 0x4f90ff),
+            ("var(--affine-tag-purple)", 0x6e52df, 0x6e52df),
+            ("var(--affine-tag-pink)", 0xe660a4, 0xe660a4),
+            ("var(--affine-tag-magenta)", 0xe660a4, 0xe660a4),
+            ("var(--affine-tag-gray)", 0xbfc0bf, 0xbfc0bf),
+            ("var(--affine-tag-grey)", 0xbfc0bf, 0xbfc0bf),
+            ("var(--affine-tag-white)", 0xffffff, 0xffffff),
+            ("var(--affine-v2-chip-label-purple)", 0x6e52df, 0x6e52df),
+            ("var(--affine-v2-chip-label-blue)", 0x4f90ff, 0x4f90ff),
             ("var(--affine-palette-line-blue)", 0x4f90ff, 0x4f90ff),
             ("#17aC09", 0x17ac09, 0x17ac09),
+            ("#abc", 0xaabbcc, 0xaabbcc),
             ("var(--affine-brand-color)", fallback, fallback),
             ("var(--unknown-color)", fallback, fallback),
             ("", fallback, fallback),
         ] {
-            assert_eq!(resolve_tag_color(color, &LIGHT_THEME), light, "{color}");
+            assert_eq!(resolve_tag_dot_color(color, &LIGHT_THEME), light, "{color}");
             assert_eq!(
-                resolve_tag_color(color, &ui_tokens::DARK_THEME),
+                resolve_tag_dot_color(color, &ui_tokens::DARK_THEME),
                 dark,
                 "{color}"
             );
         }
+        assert_eq!(
+            resolve_tag_color("var(--affine-tag-blue)", &LIGHT_THEME),
+            0xe1eeff
+        );
+        assert_eq!(
+            resolve_tag_color("var(--affine-tag-blue)", &ui_tokens::DARK_THEME),
+            0x084388
+        );
     }
 
     #[test]
@@ -938,8 +984,8 @@ pub(super) mod tests {
                 let tag = views.tag(id).expect("legacy tag");
                 assert_eq!(tag.definition.name, id);
                 assert_eq!(tag.definition.color, token);
-                assert_eq!(tag.color(&LIGHT_THEME), 0xe1eeff);
-                assert_eq!(tag.color(&ui_tokens::DARK_THEME), 0x084388);
+                assert_eq!(tag.color(&LIGHT_THEME), 0x4f90ff);
+                assert_eq!(tag.color(&ui_tokens::DARK_THEME), 0x4f90ff);
             };
             assert!(
                 store.derived.navigation[SCRATCH_WORKSPACE_ID]
@@ -994,7 +1040,7 @@ pub(super) mod tests {
             }
         };
         apply(&mut store, Ok(Some(vec![definition])));
-        let expected = vec![("defined".to_owned(), 0xe1eeff, 0)];
+        let expected = vec![("defined".to_owned(), 0x4f90ff, 0)];
         assert_eq!(store.all_tags_with_counts(), expected);
         assert!(store.docs_for_tag("legacy").is_empty());
         apply(
@@ -1057,17 +1103,15 @@ pub(super) mod tests {
             (visible, trashed, fresh)
         });
         let expected = |restored: usize| {
-            let mut tags = vec![
+            vec![
                 (
                     "legacy-trashed".to_owned(),
                     DesktopDocStore::FALLBACK_TAG_RGB,
                     restored,
                 ),
                 ("legacy-visible".to_owned(), 0x7c5cfa, 1),
-                (fresh.clone(), 0x4f90ff, 0),
-            ];
-            tags.sort();
-            tags
+                (fresh.clone(), 0xe660a4, 0),
+            ]
         };
         open_with_local_writes(&storage, 1, |store| {
             assert_eq!(store.all_tags_with_counts(), expected(0));
@@ -1482,5 +1526,69 @@ pub(super) mod tests {
         let refreshed = store.visible_created_dates();
         assert!(!Arc::ptr_eq(&first, &refreshed));
         assert_eq!(refreshed.get("doc-new"), Some(&1_700_000_009_000));
+    }
+
+    #[test]
+    fn tags_preserve_definition_array_order_dedupe_first_and_cycle_default_colors() {
+        let mut store = DesktopDocStore::seed_showcase("2026-12-10");
+        store.switch_workspace(1);
+        store.docs.clear();
+
+        assert!(store.project_navigation(NavigationSnapshot {
+            tags: Ok(Some(vec![
+                WorkspaceTag {
+                    id: "z-id".into(),
+                    name: "First".into(),
+                    color: "var(--affine-tag-purple)".into(),
+                },
+                WorkspaceTag {
+                    id: "a-id".into(),
+                    name: "Second".into(),
+                    color: "var(--affine-tag-blue)".into(),
+                },
+                WorkspaceTag {
+                    id: "z-id".into(),
+                    name: "Duplicate First".into(),
+                    color: "var(--affine-tag-red)".into(),
+                },
+                WorkspaceTag {
+                    id: "m-id".into(),
+                    name: "Third".into(),
+                    color: "var(--affine-tag-green)".into(),
+                },
+            ])),
+            collections: None,
+            created: BTreeMap::new(),
+        }));
+        store.touch_meta();
+
+        let views = store.views();
+        let ordered: Vec<(&str, &str)> = views
+            .tags
+            .iter()
+            .map(|t| (t.definition.id.as_str(), t.definition.name.as_str()))
+            .collect();
+        assert_eq!(
+            ordered,
+            [("z-id", "First"), ("a-id", "Second"), ("m-id", "Third")]
+        );
+        assert_eq!(views.tag("z-id").unwrap().color(&LIGHT_THEME), 0x6e52df);
+        assert_eq!(views.tag("a-id").unwrap().color(&LIGHT_THEME), 0x4f90ff);
+        assert_eq!(views.tag("m-id").unwrap().color(&LIGHT_THEME), 0x7cc270);
+
+        let mut fresh_store = DesktopDocStore::seed_showcase("2026-12-10");
+        fresh_store.switch_workspace(1);
+        let initial_len = fresh_store.views().tags.len();
+        for idx in 0..9 {
+            assert!(fresh_store.create_tag(&format!("Auto {idx}")));
+        }
+        let created_colors: std::collections::BTreeSet<u32> = fresh_store
+            .views()
+            .tags
+            .iter()
+            .skip(initial_len)
+            .map(|tag| tag.color(&LIGHT_THEME))
+            .collect();
+        assert_eq!(created_colors.len(), 9);
     }
 }
