@@ -1,4 +1,6 @@
-use image::{ImageEncoder, RgbaImage, codecs::png::PngEncoder};
+use image::RgbaImage;
+#[cfg(not(target_family = "wasm"))]
+use image::{ImageEncoder, codecs::png::PngEncoder};
 use ui::{App, Entity, Window};
 
 use crate::PlaygroundView;
@@ -62,6 +64,13 @@ impl DocumentCapture {
         self.rgba
     }
 
+    /// The Web has no capture, so it has no PNG encoder.
+    #[cfg(target_family = "wasm")]
+    pub fn encode_png(&self) -> Result<Vec<u8>, CaptureError> {
+        Err(CaptureError::Unsupported)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
     pub fn encode_png(&self) -> Result<Vec<u8>, CaptureError> {
         let mut bytes = Vec::new();
         PngEncoder::new(&mut bytes)

@@ -456,7 +456,7 @@ impl PlaygroundView {
         updates: impl IntoIterator<Item = (String, std::task::Poll<Option<Vec<u8>>>)>,
         cx: &mut Context<Self>,
     ) {
-        use crate::block_flow::{ImageSlot, decode_image};
+        use crate::block_flow::ImageSlot;
         use std::task::Poll;
 
         let mut any_changed = false;
@@ -481,12 +481,11 @@ impl PlaygroundView {
                     {
                         false
                     } else {
-                        let slot =
-                            decode_image(&bytes).map_or(ImageSlot::Unavailable, ImageSlot::Ready);
+                        let bytes = std::sync::Arc::new(bytes);
                         self.state
                             .blobs
-                            .extend_synced([(source_id.clone(), std::sync::Arc::new(bytes))]);
-                        self.images.insert(source_id, slot)
+                            .extend_synced([(source_id.clone(), bytes.clone())]);
+                        self.images.decode_into_slot(source_id, &bytes)
                     }
                 }
             };

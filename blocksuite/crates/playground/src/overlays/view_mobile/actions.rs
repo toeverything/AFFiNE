@@ -648,10 +648,10 @@ impl PlaygroundView {
     }
 
     /// Maximum encoded image size accepted when picking a new photo on mobile/Web (32 MiB).
-    /// Existing room blobs up to `MAX_BLOB_BYTES` (64 MiB) remain readable via `decode_image`.
+    /// Existing room blobs up to `MAX_BLOB_BYTES` (64 MiB) remain readable.
     const MAX_PICKED_IMAGE_BYTES: usize = 32 * 1024 * 1024;
 
-    /// Decodes chosen image bytes in a single pass, stores and uploads the content-addressed
+    /// Reads the header of chosen image bytes, decodes them, stores and uploads the content-addressed
     /// SHA-256 blob, and inserts an `affine:image` block with its intrinsic logical dimensions
     /// as one Undo step. Invalid or oversized bytes leave the document untouched.
     pub(super) fn insert_picked_image_bytes(
@@ -681,7 +681,11 @@ impl PlaygroundView {
             self.show_timed_context_toast(Key::EditorMediaPickerImageTooLarge.t(self.locale), cx);
             return Ok(());
         }
-        let Some((render_img, px_w, px_h)) = crate::block_flow::decode_image_with_dimensions(bytes)
+        let Some(crate::block_flow::ImageHeader {
+            width: px_w,
+            height: px_h,
+            ..
+        }) = crate::block_flow::probe_image_header(bytes)
         else {
             return Ok(());
         };
@@ -702,10 +706,8 @@ impl PlaygroundView {
         self.state
             .blobs
             .insert(source_id.clone(), shared_bytes.clone());
-        self.images.insert(
-            source_id.clone(),
-            crate::block_flow::ImageSlot::Ready(render_img),
-        );
+        self.images
+            .decode_into_slot(source_id.clone(), &shared_bytes);
         self.queue_blob_upload(source_id.clone(), shared_bytes, cx);
         self.env_rev += 1;
         self.commit_picked_media_block(spec, ignore_pending, false, window, cx)

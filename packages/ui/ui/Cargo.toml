@@ -61,8 +61,11 @@ web-time.workspace = true
 async-channel = { workspace = true, features = ["std"] }
 backtrace.workspace = true
 icu_segmenter.workspace = true
+# The browser decodes raster images on the Web.
+image = { workspace = true, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 num_cpus.workspace = true
 pollster.workspace = true
+resvg = { workspace = true, features = ["raster-images"] }
 url.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies]
@@ -83,6 +86,7 @@ wasm-bindgen-futures.workspace = true
 web-sys = { workspace = true, features = [
     "console",
     "Blob",
+    "BlobPropertyBag",
     "Clipboard",
     "ClipboardEvent",
     "ClipboardItem",
@@ -103,6 +107,8 @@ web-sys = { workspace = true, features = [
     "HtmlTextAreaElement",
     "IdleDeadline",
     "IdleRequestOptions",
+    "ImageBitmap",
+    "ImageBitmapOptions",
     "ImageData",
     "InputEvent",
     "KeyboardEvent",
@@ -113,6 +119,7 @@ web-sys = { workspace = true, features = [
     "OffscreenCanvas",
     "OffscreenCanvasRenderingContext2d",
     "PointerEvent",
+    "PremultiplyAlpha",
     "ResizeObserver",
     "ResizeObserverBoxOptions",
     "ResizeObserverEntry",

@@ -57,6 +57,7 @@ ui-harness = { workspace = true, optional = true }
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 axum = { version = "0.8", features = ["ws"] }
 blocksuite-playground-doc = { path = "../doc", features = ["server"] }
+image = { workspace = true, features = ["ico"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]

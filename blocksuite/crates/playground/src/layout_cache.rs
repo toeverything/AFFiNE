@@ -36,7 +36,7 @@ fn extract_page_snippet(snap: &PageSnapshot) -> String {
 use crate::{
     HOME_PAGE_ID, PILL_EDGELESS_X, PILL_PAGE_X, PILL_TRANSITION_MS, PlaygroundMode,
     PlaygroundTheme, PlaygroundView,
-    block_flow::{FlowInput, FlowLayout, FormFactor, ImageSlot, decode_image},
+    block_flow::{FlowInput, FlowLayout, FormFactor},
     directory,
     room_client::RoomCommand,
     view_room::BlobFetchState,
@@ -379,8 +379,7 @@ impl PlaygroundView {
                 if self.blob_fetches.remove(&source_id).is_some()
                     || self.images.needs_decode(&source_id)
                 {
-                    let slot = decode_image(bytes).map_or(ImageSlot::Unavailable, ImageSlot::Ready);
-                    self.images.insert(source_id, slot);
+                    self.images.decode_into_slot(source_id, bytes);
                 }
             } else if let Some(room) = &self.room
                 && !self.blob_fetches.contains_key(&source_id)

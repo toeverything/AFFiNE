@@ -3,10 +3,12 @@ use crate::{
     AnyElement, AnyImageCache, App, Asset, AssetLogger, Bounds, DefiniteLength, Element, ElementId,
     Entity, GlobalElementId, Hitbox, Image, ImageCache, InteractiveElement, Interactivity,
     LayoutId, Length, ObjectFit, Pixels, RenderImage, Resource, SharedString, SharedUri,
-    StyleRefinement, Styled, Task, Window, decode_gif_image, decode_static_image,
-    decode_webp_image, px,
+    StyleRefinement, Styled, Task, Window, px,
 };
 use anyhow::Result;
+
+#[cfg(target_family = "wasm")]
+use crate::web::image_decode::decode_web_image_sendable as decode_in_browser;
 
 use crate::gpui_util::ResultExt;
 use crate::scheduler::Instant;
@@ -604,7 +606,14 @@ impl Asset for ImageDecoder {
         cx: &mut App,
     ) -> impl Future<Output = Self::Output> + Send + 'static {
         let renderer = cx.svg_renderer();
-        async move { source.to_image_data(renderer).map_err(Into::into) }
+        async move {
+            #[cfg(target_family = "wasm")]
+            if source.format != crate::ImageFormat::Svg {
+                let (bytes, mime) = (source.bytes.clone(), source.format.mime_type());
+                return Ok(decode_in_browser(bytes, mime).await?);
+            }
+            source.to_image_data(renderer).map_err(Into::into)
+        }
     }
 }
 
@@ -645,13 +654,15 @@ impl Asset for ImageAssetLoader {
             };
 
             if let Ok(format) = image::guess_format(&bytes) {
-                let data = match format {
-                    ImageFormat::Gif => decode_gif_image(&bytes)?,
-                    ImageFormat::WebP => decode_webp_image(&bytes)?,
-                    _ => decode_static_image(&bytes, format)?,
-                };
-
-                Ok(Arc::new(RenderImage::new(data)))
+                #[cfg(target_family = "wasm")]
+                let image = decode_in_browser(bytes, format.to_mime_type()).await?;
+                #[cfg(not(target_family = "wasm"))]
+                let image = Arc::new(RenderImage::new(match format {
+                    ImageFormat::Gif => crate::decode_gif_image(&bytes)?,
+                    ImageFormat::WebP => crate::decode_webp_image(&bytes)?,
+                    _ => crate::decode_static_image(&bytes, format)?,
+                }));
+                Ok(image)
             } else {
                 svg_renderer
                     .render_single_frame(&bytes, 1.0)

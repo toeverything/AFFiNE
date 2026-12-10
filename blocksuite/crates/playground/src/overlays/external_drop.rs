@@ -383,7 +383,8 @@ impl PlaygroundView {
             if bytes.len() > 32 * 1024 * 1024 {
                 return None;
             }
-            let (_, width, height) = crate::block_flow::decode_image_with_dimensions(bytes)?;
+            let header = crate::block_flow::probe_image_header(bytes)?;
+            let (width, height) = (header.width, header.height);
             let w = f64::from(width.max(1)).min(720.0);
             let h = (f64::from(height.max(1)) * w / f64::from(width.max(1)))
                 .round()

@@ -81,7 +81,7 @@ frame-audit = { path = "../../tools/frame-audit" }
 futures = "0.3.34"
 getrandom = { version = "0.3.4", features = ["wasm_js"] }
 icu_segmenter = { version = "2.3.0", default-features = false, features = ["compiled_data"] }
-image = { version = "0.25.1", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
+image = { version = "0.25.1", default-features = false }
 indexmap = { version = "2.7.0", features = ["serde"] }
 itertools = "0.14.0"
 jiff = "1.0"
@@ -188,7 +188,7 @@ pin-project = "1.1.10"
 pollster = "0.4.0"
 rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng", "small_rng", "thread_rng"] }
 raw-window-handle = "0.6"
-resvg = { version = "0.47.0", default-features = false, features = ["raster-images"] }
+resvg = { version = "0.47.0", default-features = false }
 rustc-hash = "2.1.0"
 seahash = "4.1"
 semver = { version = "1.0", features = ["serde"] }

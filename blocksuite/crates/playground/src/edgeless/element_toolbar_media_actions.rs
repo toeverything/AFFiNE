@@ -413,9 +413,7 @@ impl PlaygroundView {
             self.images.remove(&sid);
             self.blob_fetches.remove(&sid);
             if let Some(bytes) = self.state.blobs.get(&sid) {
-                let slot = crate::block_flow::decode_image(bytes)
-                    .map_or(ImageSlot::Unavailable, ImageSlot::Ready);
-                self.images.insert(sid, slot);
+                self.images.decode_into_slot(sid, bytes);
             } else if let Some(room) = &self.room {
                 self.blob_fetches.insert(
                     sid.clone(),

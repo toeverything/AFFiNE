@@ -52,8 +52,8 @@ use anyhow::{Context as _, Result};
 use async_task::Runnable;
 use futures::channel::oneshot;
 use image::RgbaImage;
-use image::codecs::{gif::GifDecoder, webp::WebPDecoder};
-use image::{DynamicImage, Frame, Rgba};
+#[cfg(not(target_family = "wasm"))]
+use image::{DynamicImage, Frame, Rgba, codecs::gif::GifDecoder, codecs::webp::WebPDecoder};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use seahash::SeaHasher;
 use serde::{Deserialize, Serialize};
@@ -61,7 +61,6 @@ use smallvec::SmallVec;
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::hash::{Hash, Hasher};
-use std::io::Cursor;
 use std::ops;
 use std::time::Duration;
 use std::{
@@ -3152,16 +3151,18 @@ pub struct Image {
     pub id: u64,
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn decode_static_image(
     bytes: &[u8],
     format: image::ImageFormat,
 ) -> Result<SmallVec<[Frame; 1]>> {
-    let decoder = image::ImageReader::with_format(Cursor::new(bytes), format)
+    let decoder = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
         .into_decoder()
         .context("creating image decoder")?;
     decode_static_image_from_decoder(decoder)
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn decode_static_image_from_decoder(
     mut decoder: impl image::ImageDecoder,
 ) -> Result<SmallVec<[Frame; 1]>> {
@@ -3179,6 +3180,7 @@ pub(crate) fn decode_static_image_from_decoder(
     Ok(SmallVec::from_elem(Frame::new(data), 1))
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn decode_animated_frames<'a>(
     decoder: impl image::AnimationDecoder<'a>,
     format_name: &str,
@@ -3207,13 +3209,15 @@ fn decode_animated_frames<'a>(
     Ok(frames)
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn decode_gif_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
-    let decoder = GifDecoder::new(Cursor::new(bytes))?;
+    let decoder = GifDecoder::new(std::io::Cursor::new(bytes))?;
     decode_animated_frames(decoder, "GIF")
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn decode_webp_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
-    let mut decoder = WebPDecoder::new(Cursor::new(bytes))?;
+    let mut decoder = WebPDecoder::new(std::io::Cursor::new(bytes))?;
 
     if decoder.has_animation() {
         let _ = decoder.set_background_color(Rgba([0, 0, 0, 0]));
@@ -3262,24 +3266,23 @@ impl Image {
     }
 
     /// Convert the clipboard image to an `ImageData` object.
+    /// On the Web this decodes only SVG: the browser decodes raster formats asynchronously.
     pub fn to_image_data(&self, svg_renderer: SvgRenderer) -> Result<Arc<RenderImage>> {
-        let frames = match self.format {
+        if self.format == ImageFormat::Svg {
+            return Ok(svg_renderer.render_single_frame(&self.bytes, 1.0)?);
+        }
+        #[cfg(target_family = "wasm")]
+        anyhow::bail!("the browser decodes {} images", self.format.extension());
+        #[cfg(not(target_family = "wasm"))]
+        Ok(Arc::new(RenderImage::new(match self.format {
             ImageFormat::Gif => decode_gif_image(&self.bytes)?,
-            ImageFormat::Png => decode_static_image(&self.bytes, image::ImageFormat::Png)?,
-            ImageFormat::Jpeg => decode_static_image(&self.bytes, image::ImageFormat::Jpeg)?,
             ImageFormat::Webp => decode_webp_image(&self.bytes)?,
-            ImageFormat::Bmp => decode_static_image(&self.bytes, image::ImageFormat::Bmp)?,
-            ImageFormat::Tiff => decode_static_image(&self.bytes, image::ImageFormat::Tiff)?,
-            ImageFormat::Ico => decode_static_image(&self.bytes, image::ImageFormat::Ico)?,
-            ImageFormat::Svg => {
-                return svg_renderer
-                    .render_single_frame(&self.bytes, 1.0)
-                    .map_err(Into::into);
-            }
-            ImageFormat::Pnm => decode_static_image(&self.bytes, image::ImageFormat::Pnm)?,
-        };
-
-        Ok(Arc::new(RenderImage::new(frames)))
+            format => decode_static_image(
+                &self.bytes,
+                image::ImageFormat::from_extension(format.extension())
+                    .context("unknown image format")?,
+            )?,
+        })))
     }
 
     /// Get the format of the clipboard image

@@ -12,7 +12,7 @@ use crate::{
 #[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
 use {
     crate::{
-        block_flow::{ImageSlot, decode_image},
+        block_flow::ImageSlot,
         room_client::{RoomEffects, RoomEvent, RoomProtocol, RoomStatus},
     },
     blocksuite_editor::i18n::{self, Key},
@@ -347,9 +347,9 @@ impl PlaygroundView {
                 // Present bytes are decoded once; bytes that are no image stay unavailable
                 // and are never fetched again.
                 self.blob_fetches.remove(&source_id);
-                let slot = decode_image(&bytes).map_or(ImageSlot::Unavailable, ImageSlot::Ready);
-                self.state.blobs.insert(source_id.clone(), Arc::new(bytes));
-                self.images.insert(source_id, slot);
+                let bytes = Arc::new(bytes);
+                self.state.blobs.insert(source_id.clone(), bytes.clone());
+                self.images.decode_into_slot(source_id, &bytes);
                 blob_arrived = true;
                 Ok(RoomEffects::default())
             }

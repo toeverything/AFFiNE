@@ -57,9 +57,11 @@ pub use code_preview::{
 };
 pub use display_sig::{block_drawn_link_snapshot, collect_image_affected_blocks};
 pub use embed_blocks::civil_from_days;
+#[cfg(not(target_family = "wasm"))]
+pub use inline::decode_image;
 pub use inline::{
-    ImageSlot, InlineAlign, InlineBaseline, InlineLayout, InlineStyle, decode_image,
-    decode_image_with_dimensions, image_slot_fingerprint, layout_inline,
+    ImageHeader, ImageSlot, InlineAlign, InlineBaseline, InlineLayout, InlineStyle,
+    decode_image_async, image_slot_fingerprint, layout_inline, probe_image_header,
 };
 pub use layout::{BlockFlow, ContainerTextStyle};
 #[cfg(not(target_arch = "wasm32"))]

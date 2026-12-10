@@ -9,7 +9,10 @@ use crate::{rich_text::LaidOutRichParagraph, theme::IconPaint};
 
 use super::FlowRect;
 
+mod image_header;
 mod wrap;
+
+pub use image_header::{ImageHeader, probe_image_header};
 
 #[cfg(test)]
 pub(super) use wrap::inline_segments;
@@ -476,39 +479,44 @@ pub fn image_slot_fingerprint(
 /// remain readable (picker admission enforces its own stricter limit separately).
 const MAX_IMAGE_DECODE_BYTES: usize = blocksuite_playground_doc::MAX_BLOB_BYTES;
 
-/// Decode PNG, JPEG, WebP, GIF (first frame) or BMP bytes into a renderable image along
-/// with its intrinsic pixel `(width, height)` in a single pass; any other format or payload
-/// exceeding [`MAX_IMAGE_DECODE_BYTES`] is rejected.
-pub fn decode_image_with_dimensions(bytes: &[u8]) -> Option<(Arc<RenderImage>, u32, u32)> {
-    use image::ImageFormat::{Bmp, Gif, Jpeg, Png, WebP};
-    if bytes.len() > MAX_IMAGE_DECODE_BYTES {
-        return None;
-    }
-    let format = image::guess_format(bytes)
-        .ok()
-        .filter(|format| matches!(format, Png | Jpeg | WebP | Gif | Bmp))?;
-    let mut buffer = image::load_from_memory_with_format(bytes, format)
-        .ok()?
-        .into_rgba8();
-    let (width, height) = (buffer.width(), buffer.height());
-    if width == 0 || height == 0 {
+/// Decode PNG, JPEG, WebP, GIF (first frame) or BMP bytes, with the EXIF orientation
+/// applied, into a renderable image; any other format or a payload over
+/// [`MAX_IMAGE_DECODE_BYTES`] is rejected. The Web decodes with [`decode_image_async`].
+#[cfg(not(target_family = "wasm"))]
+pub fn decode_image(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+    use image::{DynamicImage, ImageDecoder, ImageReader};
+    let header = probe_image_header(bytes)?;
+    let format = image::ImageFormat::from_mime_type(header.mime)?;
+    let mut decoder = ImageReader::with_format(std::io::Cursor::new(bytes), format)
+        .into_decoder()
+        .ok()?;
+    let orientation = decoder.orientation().ok()?;
+    let mut image = DynamicImage::from_decoder(decoder).ok()?;
+    image.apply_orientation(orientation);
+    let mut buffer = image.into_rgba8();
+    if buffer.width() == 0 || buffer.height() == 0 {
         return None;
     }
     // The renderer samples BGRA.
     for pixel in buffer.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
-    Some((
-        Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])),
-        width,
-        height,
-    ))
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
-/// Decode PNG, JPEG, WebP, GIF (first frame) or BMP bytes into a renderable image; any
-/// other format is rejected.
-pub fn decode_image(bytes: &[u8]) -> Option<Arc<RenderImage>> {
-    decode_image_with_dimensions(bytes).map(|(img, _, _)| img)
+/// Decode an image as [`decode_image`] does. On the Web the browser decodes it.
+pub async fn decode_image_async(bytes: Arc<Vec<u8>>) -> Option<Arc<RenderImage>> {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        decode_image(&bytes)
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        let mime = probe_image_header(&bytes)?.mime;
+        ui::web::image_decode::decode_web_image(&bytes, mime)
+            .await
+            .ok()
+    }
 }
 
 /// Paint primitive of a block, positioned relative to the block's own origin.

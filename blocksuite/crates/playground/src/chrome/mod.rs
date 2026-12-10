@@ -694,6 +694,7 @@ impl ui::Render for PlaygroundView {
                 self.render_edgeless(&palette, viewport_width, viewport_height, window, cx)
             }
         };
+        self.start_queued_image_decodes(cx);
         #[cfg(target_arch = "wasm32")]
         self.reconcile_wasm_html_embeds(viewport_width, viewport_height);
         let mut popovers = Vec::new();

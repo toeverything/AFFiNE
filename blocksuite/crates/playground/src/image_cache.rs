@@ -105,6 +105,10 @@ pub(crate) struct ImageStore {
     dirty_sources: Option<BTreeSet<String>>,
     pending_dropped: HashMap<ImageId, Arc<RenderImage>>,
     download_sink: Option<BlobDownloadFn>,
+    /// Number of the browser decode that each source waits for; a newer slot drops its result.
+    decodes_in_flight: HashMap<String, u64>,
+    decode_counter: u64,
+    queued_decodes: Vec<(String, Arc<Vec<u8>>, u64)>,
 }
 
 impl Deref for ImageStore {
@@ -164,6 +168,7 @@ impl ImageStore {
     /// for cross-frame GPU atlas reclamation. Returns `true` when the visual slot changed.
     pub(crate) fn insert(&mut self, source_id: String, slot: ImageSlot) -> bool {
         self.missing_bytes.remove(&source_id);
+        self.decodes_in_flight.remove(&source_id);
         self.gen_counter = self.gen_counter.wrapping_add(1);
         self.access_gen.insert(source_id.clone(), self.gen_counter);
         let old_fp = self
@@ -204,9 +209,35 @@ impl ImageStore {
         !self.slots.contains_key(source_id) || self.missing_bytes.contains(source_id)
     }
 
+    /// Decode `bytes` into the slot of `source_id`. Natively this decodes now. On the Web a
+    /// bad header fails now, and the slot shows `Loading` until
+    /// [`PlaygroundView::start_queued_image_decodes`] gets the browser decode. Returns `true`
+    /// when the slot changed or a decode waits for the next draw.
+    pub(crate) fn decode_into_slot(&mut self, source_id: String, bytes: &Arc<Vec<u8>>) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        let slot = crate::block_flow::decode_image(bytes);
+        #[cfg(target_family = "wasm")]
+        let slot = None;
+        if !cfg!(target_family = "wasm") || crate::block_flow::probe_image_header(bytes).is_none() {
+            return self.insert(
+                source_id,
+                slot.map_or(ImageSlot::Unavailable, ImageSlot::Ready),
+            );
+        }
+        self.insert(source_id.clone(), ImageSlot::Loading);
+        self.decode_counter += 1;
+        self.decodes_in_flight
+            .insert(source_id.clone(), self.decode_counter);
+        self.queued_decodes
+            .push((source_id, bytes.clone(), self.decode_counter));
+        // The caller draws the view again, and the draw starts the decode.
+        true
+    }
+
     /// Remove one image slot by `source_id`, queueing any decoded [`RenderImage`] for GPU reclamation.
     pub(crate) fn remove(&mut self, source_id: &str) {
         self.missing_bytes.remove(source_id);
+        self.decodes_in_flight.remove(source_id);
         self.access_gen.remove(source_id);
         let old_fp = self
             .slots
@@ -239,6 +270,8 @@ impl ImageStore {
         }
         self.missing_bytes.clear();
         self.access_gen.clear();
+        self.decodes_in_flight.clear();
+        self.queued_decodes.clear();
         self.discard_dirty_tracking();
         if had_entries {
             self.rev = self.rev.wrapping_add(1);
@@ -291,6 +324,7 @@ impl ImageStore {
         for source_id in unreferenced_placeholders {
             self.slots.remove(&source_id);
             self.access_gen.remove(&source_id);
+            self.decodes_in_flight.remove(&source_id);
         }
 
         // Most-recently-used first; tie-break deterministically by source_id.
@@ -375,6 +409,26 @@ impl ImageStore {
 }
 
 impl PlaygroundView {
+    /// Start the browser decodes that [`ImageStore::decode_into_slot`] queued. A decode that
+    /// fills its slot keeps the reading anchor and draws the view again.
+    pub(crate) fn start_queued_image_decodes(&mut self, cx: &mut Context<Self>) {
+        for (source_id, bytes, number) in std::mem::take(&mut self.images.queued_decodes) {
+            cx.spawn(async move |view, cx| {
+                let image = crate::block_flow::decode_image_async(bytes).await;
+                view.update(cx, |view, cx| {
+                    if view.images.decodes_in_flight.get(&source_id) == Some(&number) {
+                        view.capture_reading_anchor();
+                        let slot = image.map_or(ImageSlot::Unavailable, ImageSlot::Ready);
+                        view.images.insert(source_id, slot);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
     /// Register the host callback that saves downloaded media or attachment bytes; `None` hides
     /// `Download` on hosts without a browser.
     pub fn set_on_blob_download(&mut self, callback: Option<BlobDownloadFn>) {

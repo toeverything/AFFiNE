@@ -10,15 +10,8 @@ use crate::clipboard::{
 };
 
 enum PasteMedia {
-    Slice {
-        blobs: SliceBlobs,
-        skipped: usize,
-    },
-    Image {
-        source: String,
-        bytes: Arc<Vec<u8>>,
-        image: Arc<ui::RenderImage>,
-    },
+    Slice { blobs: SliceBlobs, skipped: usize },
+    Image { source: String, bytes: Arc<Vec<u8>> },
 }
 
 enum PasteTarget {
@@ -119,16 +112,16 @@ impl PlaygroundView {
             return None;
         }
         let page_id = self.page_id.as_deref()?;
-        let (bytes, (image, width, height)) = item.entries().iter().find_map(|entry| {
+        let (bytes, header) = item.entries().iter().find_map(|entry| {
             let ui::ClipboardEntry::Image(image) = entry else {
                 return None;
             };
             if image.bytes.len() > MAX_CLIPBOARD_BLOB_BYTES {
                 return None;
             }
-            crate::block_flow::decode_image_with_dimensions(&image.bytes)
-                .map(|decoded| (&image.bytes, decoded))
+            crate::block_flow::probe_image_header(&image.bytes).map(|header| (&image.bytes, header))
         })?;
+        let (width, height) = (header.width, header.height);
         let source = crate::overlays::sha256_base64url(bytes);
         let w = f64::from(width.max(1)).min(720.0);
         let h = (f64::from(height) * w / f64::from(width.max(1)))
@@ -155,7 +148,6 @@ impl PlaygroundView {
             PasteMedia::Image {
                 source,
                 bytes: Arc::new(bytes.clone()),
-                image,
             },
         ))
     }
@@ -164,16 +156,15 @@ impl PlaygroundView {
         &mut self,
         source: String,
         bytes: Arc<Vec<u8>>,
-        image: Option<Arc<ui::RenderImage>>,
+        is_image: bool,
         cx: &Context<Self>,
     ) {
         if self.state.blobs.contains_key(&source) {
             return;
         }
         self.state.blobs.insert(source.clone(), bytes.clone());
-        if let Some(image) = image {
-            self.images
-                .insert(source.clone(), crate::block_flow::ImageSlot::Ready(image));
+        if is_image {
+            self.images.decode_into_slot(source.clone(), &bytes);
         }
         self.queue_blob_upload(source, bytes, cx);
         self.env_rev += 1;
@@ -205,16 +196,12 @@ impl PlaygroundView {
             if bytes.is_empty() || crate::overlays::sha256_base64url(&bytes) != source {
                 continue;
             }
-            let image = if block.flavour == "affine:image" {
-                let Some(image) = crate::block_flow::decode_image(&bytes) else {
-                    continue;
-                };
-                Some(image)
-            } else {
-                None
-            };
+            let is_image = block.flavour == "affine:image";
+            if is_image && crate::block_flow::probe_image_header(&bytes).is_none() {
+                continue;
+            }
             stored_total += bytes.len();
-            self.store_clipboard_blob(source.to_owned(), Arc::new(bytes), image, cx);
+            self.store_clipboard_blob(source.to_owned(), Arc::new(bytes), is_image, cx);
         }
         size_skipped
     }
@@ -685,11 +672,9 @@ impl PlaygroundView {
                 PasteMedia::Slice { blobs, skipped } => {
                     self.apply_clipboard_slice_blobs(&slice, blobs, skipped, cx);
                 }
-                PasteMedia::Image {
-                    source,
-                    bytes,
-                    image,
-                } => self.store_clipboard_blob(source, bytes, Some(image), cx),
+                PasteMedia::Image { source, bytes } => {
+                    self.store_clipboard_blob(source, bytes, true, cx)
+                }
             }
         }
         if is_block_paste {

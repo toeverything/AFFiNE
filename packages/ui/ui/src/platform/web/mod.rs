@@ -15,6 +15,8 @@ mod fast;
 #[cfg(any(target_family = "wasm", test))]
 mod glyph_cache;
 #[cfg(target_family = "wasm")]
+pub mod image_decode;
+#[cfg(target_family = "wasm")]
 mod ime_mirror;
 #[cfg(target_family = "wasm")]
 mod keyboard;
