@@ -1,4 +1,5 @@
 use crate::InspectorElementId;
+use crate::arena::ArenaBox;
 use crate::{
     AnyElement, AnyEntity, AnyWeakEntity, App, Bounds, Context, Element, ElementId, Entity,
     EntityId, GlobalElementId, IntoElement, LayoutId, Pixels, Render, RenderOnce, StyleRefinement,
@@ -9,6 +10,7 @@ use anyhow::Result;
 use std::{
     any::{TypeId, type_name},
     fmt,
+    marker::PhantomData,
 };
 
 /// A dynamically-typed view handle that can be downcast to a specific `Entity<V>`.
@@ -40,7 +42,7 @@ impl AnyView {
     /// [Context::notify] was called on the backing entity since it was rendered
     /// (or [Window::refresh] is called, which ignores caching).
     pub fn cached(self, style: StyleRefinement) -> ViewElement<AnyView> {
-        self.into_element().cached(style)
+        ViewElement(crate::fast::splice::cached(self, style), PhantomData)
     }
 
     /// Convert this to a weak handle.
@@ -98,23 +100,18 @@ impl View for AnyView {
 }
 
 impl<V: 'static + Render> IntoElement for Entity<V> {
-    type Element = ViewElement<Entity<V>>;
+    type Element = ErasedViewElement;
 
     fn into_element(self) -> Self::Element {
-        crate::fast::splice::rebuildable(self.clone(), self.into())
-    }
-
-    #[inline(never)]
-    fn into_any_element(self) -> AnyElement {
-        self.into_element().into_any()
+        AnyView::from(self).into_element()
     }
 }
 
 impl IntoElement for AnyView {
-    type Element = ViewElement<AnyView>;
+    type Element = ErasedViewElement;
 
     fn into_element(self) -> Self::Element {
-        crate::fast::splice::rebuildable(self.clone(), self)
+        crate::fast::splice::rebuildable(self)
     }
 }
 
@@ -238,65 +235,100 @@ impl<T: Render> Entity<T> {
     /// uncached case.
     #[track_caller]
     pub fn cached(self, style: StyleRefinement) -> ViewElement<Entity<T>> {
-        crate::fast::splice::cached(self.clone(), self.into(), style)
+        ViewElement(crate::fast::splice::cached(self.into(), style), PhantomData)
     }
 }
 
 /// The element type for [`View`] implementations. Wraps a `View` and hooks it
 /// into layout, prepaint, and paint. Constructed via [`ViewElement::new`].
+/// It draws as an [`ErasedViewElement`], so that all views share one element.
 #[doc(hidden)]
-pub struct ViewElement<V: View> {
-    pub(crate) view: Option<V>,
+pub struct ViewElement<V: View>(ErasedViewElement, PhantomData<fn(V)>);
+
+impl<V: View> ViewElement<V> {
+    /// Wrap a [`View`] as an element.
+    #[track_caller]
+    pub fn new(view: V) -> Self {
+        let entity_id = view.entity_id();
+        let mut view = Some(view);
+        let render = crate::window::with_element_arena(|arena| {
+            arena.alloc(|| {
+                move |window: &mut Window, cx: &mut App| {
+                    Some(view.take()?.render(window, cx).into_any_element())
+                }
+            })
+        })
+        .map(|render| render as &mut RenderOnceView);
+        let view = ErasedView::Once(render);
+        Self(
+            ErasedViewElement::new(view, type_name::<V>(), entity_id),
+            PhantomData,
+        )
+    }
+}
+
+impl<V: View> IntoElement for ViewElement<V> {
+    type Element = ErasedViewElement;
+
+    fn into_element(self) -> ErasedViewElement {
+        self.0
+    }
+}
+
+type RenderOnceView = dyn FnMut(&mut Window, &mut App) -> Option<AnyElement>;
+
+/// How an [`ErasedViewElement`] renders its view.
+pub(crate) enum ErasedView {
+    /// An entity, rendered through its [`AnyView`].
+    Entity(AnyView),
+    /// Any other view, held in the element arena, as the element that draws
+    /// it is, by a closure that renders it the first time it is called.
+    Once(ArenaBox<RenderOnceView>),
+}
+
+impl ErasedView {
+    pub(crate) fn render(self, window: &mut Window, cx: &mut App) -> AnyElement {
+        match self {
+            ErasedView::Entity(view) => (view.render)(&view, window, cx),
+            ErasedView::Once(mut render) => render(window, cx).expect("a view renders once"),
+        }
+    }
+}
+
+/// The element that every [`ViewElement`] draws as, whatever the type of its
+/// view.
+#[doc(hidden)]
+pub struct ErasedViewElement {
+    pub(crate) view: Option<ErasedView>,
+    /// The view's type, which keys the element state of a view without an
+    /// entity.
+    pub(crate) type_name: &'static str,
     pub(crate) entity_id: Option<EntityId>,
+    /// The style the view is cached at. Only entity-backed views are cached:
+    /// [`Context::notify`] is the contract that busts the cache. Set through
+    /// [`Entity::cached`] or [`AnyView::cached`].
     pub(crate) cached_style: Option<StyleRefinement>,
     pub(crate) rebuild: crate::fast::splice::RebuildHandle,
     #[cfg(debug_assertions)]
     source: &'static core::panic::Location<'static>,
 }
 
-impl<V: View> ViewElement<V> {
-    /// Wrap a [`View`] as an element.
+impl ErasedViewElement {
     #[track_caller]
-    pub fn new(view: V) -> Self {
-        Self::with_type_name(view, type_name::<V>())
-    }
-
-    /// Wraps a view whose draw time profiling attributes to `view_type_name`,
-    /// such as an entity's type rather than [`Entity`]'s.
-    #[track_caller]
-    pub(crate) fn with_type_name(view: V, view_type_name: &'static str) -> Self {
-        let entity_id = view.entity_id();
-        ViewElement {
-            entity_id,
+    pub(crate) fn new(view: ErasedView, name: &'static str, id: Option<EntityId>) -> Self {
+        ErasedViewElement {
+            view: Some(view),
+            type_name: name,
+            entity_id: id,
             cached_style: None,
             rebuild: crate::fast::splice::RebuildHandle::default(),
-            view: Some(view),
             #[cfg(debug_assertions)]
             source: core::panic::Location::caller(),
         }
     }
-
-    /// Enable caching of this view's rendered subtree, laid out at `style`.
-    /// The composer supplies the layout style because caching skips rendering
-    /// the contents to measure them.
-    ///
-    /// Crate-private on purpose: caching is only sound for entity-backed views,
-    /// where [`Context::notify`] is the contract that busts the cache. A stateless
-    /// view has no such contract, so a frozen subtree could never be invalidated.
-    /// Reach this through [`Entity::cached`] or [`AnyView::cached`], which are
-    /// entity-backed by construction.
-    pub(crate) fn cached(mut self, style: StyleRefinement) -> Self {
-        self.cached_style = Some(style);
-        self
-    }
 }
 
-#[inline]
-pub(crate) fn render_view<V: View>(view: V, window: &mut Window, cx: &mut App) -> AnyElement {
-    view.render(window, cx).into_any_element()
-}
-
-impl<V: View> Element for ViewElement<V> {
+impl Element for ErasedViewElement {
     type RequestLayoutState = crate::fast::retained::ViewLayoutState;
     type PrepaintState = crate::fast::retained::ViewPrepaintState;
 

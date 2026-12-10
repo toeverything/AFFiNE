@@ -20,11 +20,11 @@ use crate::collections::{FxHashMap, FxHashSet};
 use crate::fast::dependencies::{DependencyRecording, RecordedDependencies, RenderDependencies};
 use crate::fast::splice::{Prebuilt, Rebuild, Splice, SplicedPrepaint};
 use crate::refineable::Refineable;
+use crate::view::ErasedViewElement;
 use crate::window::{PaintIndex, PrepaintStateIndex};
 use crate::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, ElementId, EntityId, GlobalElementId,
-    HitboxId, LayoutId, Pixels, PlatformInputHandler, Size, Style, TextStyle, View, ViewElement,
-    Window,
+    HitboxId, LayoutId, Pixels, PlatformInputHandler, Size, Style, TextStyle, Window,
 };
 use smallvec::SmallVec;
 use std::{any::TypeId, cell::RefCell, mem, ops::Range, rc::Rc};
@@ -1392,7 +1392,7 @@ impl Window {
     }
 }
 
-// These two are the associated types of `impl Element for ViewElement<V>`, so
+// These two are the associated types of `impl Element for ErasedViewElement`, so
 // Rust requires them to be `pub`; this module is private and they are not
 // exported, so nothing outside the crate can name them.
 
@@ -1449,7 +1449,7 @@ pub(crate) enum ViewPrepaint {
     Prebuilt(Box<(Prebuilt, ViewPrepaintState)>),
 }
 
-impl<V: View> ViewElement<V> {
+impl ErasedViewElement {
     fn request_view_layout_inner(
         &mut self,
         global_id: Option<&GlobalElementId>,
@@ -1488,8 +1488,7 @@ impl<V: View> ViewElement<V> {
                         }
                         let start = note_rendering(window, cx, entity_id);
                         let mut recording = window.begin_retained_layout(cx);
-                        let mut element =
-                            crate::view::render_view(self.view.take().unwrap(), window, cx);
+                        let mut element = self.view.take().unwrap().render(window, cx);
                         note_rendered(window, cx, entity_id, start);
                         recording.rendered(cx);
                         let layout_id = element.request_layout(window, cx);
@@ -1503,8 +1502,7 @@ impl<V: View> ViewElement<V> {
                         )
                     }
                     _ => {
-                        let mut element =
-                            crate::view::render_view(self.view.take().unwrap(), window, cx);
+                        let mut element = self.view.take().unwrap().render(window, cx);
                         let layout_id = element.request_layout(window, cx);
                         (
                             layout_id,
@@ -1518,21 +1516,17 @@ impl<V: View> ViewElement<V> {
             })
         } else {
             // Stateless path: isolate subtree via type name (no entity identity).
-            window.with_id(
-                ElementId::Name(std::any::type_name::<V>().into()),
-                |window| {
-                    let mut element =
-                        crate::view::render_view(self.view.take().unwrap(), window, cx);
-                    let layout_id = element.request_layout(window, cx);
-                    (
-                        layout_id,
-                        ViewLayout::Built {
-                            element,
-                            retained: None,
-                        },
-                    )
-                },
-            )
+            window.with_id(ElementId::Name(self.type_name.into()), |window| {
+                let mut element = self.view.take().unwrap().render(window, cx);
+                let layout_id = element.request_layout(window, cx);
+                (
+                    layout_id,
+                    ViewLayout::Built {
+                        element,
+                        retained: None,
+                    },
+                )
+            })
         }
     }
 
@@ -1549,12 +1543,9 @@ impl<V: View> ViewElement<V> {
             let ViewLayout::Built { mut element, .. } = layout else {
                 unreachable!("a stateless view is always built");
             };
-            window.with_id(
-                ElementId::Name(std::any::type_name::<V>().into()),
-                |window| {
-                    element.prepaint(window, cx);
-                },
-            );
+            window.with_id(ElementId::Name(self.type_name.into()), |window| {
+                element.prepaint(window, cx);
+            });
             return ViewPrepaint::Built {
                 element,
                 record: None,
@@ -1677,8 +1668,7 @@ impl<V: View> ViewElement<V> {
                     }
                     let start = note_rendering(window, cx, entity_id);
                     let recording = window.begin_retained(global_id, cx);
-                    let mut element =
-                        crate::view::render_view(self.view.take().unwrap(), window, cx);
+                    let mut element = self.view.take().unwrap().render(window, cx);
                     note_rendered(window, cx, entity_id, start);
                     let render = recording.rendered(cx);
                     element.layout_as_root(bounds.size.into(), window, cx);
@@ -1754,7 +1744,7 @@ impl<V: View> ViewElement<V> {
         let start = entity_id.map(|entity_id| note_rendering(window, cx, entity_id));
         let view = self.view.take().unwrap();
         let (mut element, layout_id) = window.with_layout_key_of_prepainting_element(|window| {
-            let mut element = crate::view::render_view(view, window, cx);
+            let mut element = view.render(window, cx);
             if let (Some(entity_id), Some(start)) = (entity_id, start) {
                 note_rendered(window, cx, entity_id, start);
             }
@@ -1822,9 +1812,8 @@ fn note_rendered(window: &mut Window, cx: &App, entity_id: EntityId, start: u64)
 /// Lays the view out as [`crate::Element::request_layout`] does, drawing it
 /// again from last frame when it is retained and nothing it depends on
 /// changed.
-#[inline(always)]
-pub(crate) fn request_view_layout<V: View>(
-    view: &mut ViewElement<V>,
+pub(crate) fn request_view_layout(
+    view: &mut ErasedViewElement,
     global_id: Option<&GlobalElementId>,
     window: &mut Window,
     cx: &mut App,
@@ -1849,9 +1838,8 @@ pub(crate) fn cached_layout_state(
 
 /// Prepaints the view as [`crate::Element::prepaint`] does, following up on how
 /// [`request_view_layout`] laid it out.
-#[inline(always)]
-pub(crate) fn prepaint_view<V: View>(
-    view: &mut ViewElement<V>,
+pub(crate) fn prepaint_view(
+    view: &mut ErasedViewElement,
     global_id: Option<&GlobalElementId>,
     bounds: Bounds<Pixels>,
     layout: &mut ViewLayoutState,
@@ -1864,9 +1852,8 @@ pub(crate) fn prepaint_view<V: View>(
 }
 
 /// Paints the view as [`crate::Element::paint`] does.
-#[inline(always)]
-pub(crate) fn paint_view<V: View>(
-    view: &mut ViewElement<V>,
+pub(crate) fn paint_view(
+    view: &mut ErasedViewElement,
     global_id: Option<&GlobalElementId>,
     prepaint: &mut ViewPrepaintState,
     window: &mut Window,
@@ -1877,7 +1864,7 @@ pub(crate) fn paint_view<V: View>(
         paint_entity_view(entity_id, global_id, &mut prepaint.0, window, cx);
     } else {
         // Stateless path: just paint the element.
-        paint_component(std::any::type_name::<V>(), &mut prepaint.0, window, cx);
+        paint_component(view.type_name, &mut prepaint.0, window, cx);
     }
 }
 

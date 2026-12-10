@@ -29,45 +29,39 @@ use crate::fast::retained::{
 };
 use crate::fast::text_style::TextStyleStack;
 use crate::key_dispatch::{DispatchNodeId, DispatchTree};
+use crate::view::{ErasedView, ErasedViewElement};
 use crate::window::DeferredDraw;
 use crate::window::{PaintIndex, PrepaintStateIndex};
 use crate::{
     AnyView, App, Bounds, ContentMask, ElementId, EntityId, FocusId, GlobalElementId, HitboxId,
-    LayoutId, Pixels, Point, StyleRefinement, View, ViewElement, Window,
+    LayoutId, Pixels, Point, StyleRefinement, Window,
 };
 use smallvec::SmallVec;
 use std::{any::TypeId, mem, ops::Range, rc::Rc};
 
-/// The view a [`ViewElement`] renders, kept so that it can be built again on
-/// its own. Empty for a view that is not an entity or an [`AnyView`].
+/// The view a [`ViewElement`](crate::ViewElement) renders, kept so that it
+/// can be built again on its own. Empty for a view that is not an entity or an [`AnyView`].
 #[derive(Default)]
 pub(crate) struct RebuildHandle(Option<AnyView>);
 
 /// `view` drawn as a cached view laid out at `style`, as
 /// [`AnyView::cached`](crate::AnyView::cached) and
-/// [`Entity::cached`](crate::Entity::cached) draw it, kept as `any` so that it
-/// can be built again on its own.
-#[inline(always)]
-pub(crate) fn cached<V: View>(view: V, any: AnyView, style: StyleRefinement) -> ViewElement<V> {
-    rebuildable(view, any).cached(style)
+/// [`Entity::cached`](crate::Entity::cached) draw it, kept so that it can be
+/// built again on its own.
+pub(crate) fn cached(view: AnyView, style: StyleRefinement) -> ErasedViewElement {
+    let mut element = rebuildable(view);
+    element.cached_style = Some(style);
+    element
 }
 
-/// `view` drawn as a view that can be built again on its own, kept as `any`,
-/// as [`Entity::into_element`](crate::IntoElement::into_element) and
+/// `view` drawn as a view that can be built again on its own, as
+/// [`Entity::into_element`](crate::IntoElement::into_element) and
 /// [`AnyView::into_element`](crate::IntoElement::into_element) draw it.
-#[inline(always)]
-pub(crate) fn rebuildable<V: View>(view: V, any: AnyView) -> ViewElement<V> {
-    let view_type_name = any.view_type_name;
-    ViewElement::with_type_name(view, view_type_name).rebuildable(any)
-}
-
-impl<V: View> ViewElement<V> {
-    /// Keeps `view`, which renders what this element does, to build it again
-    /// on its own. See [`crate::fast::splice`].
-    pub(crate) fn rebuildable(mut self, view: AnyView) -> Self {
-        self.rebuild = RebuildHandle(Some(view));
-        self
-    }
+pub(crate) fn rebuildable(view: AnyView) -> ErasedViewElement {
+    let (name, id) = (view.view_type_name, Some(view.entity_id()));
+    let mut element = ErasedViewElement::new(ErasedView::Entity(view.clone()), name, id);
+    element.rebuild = RebuildHandle(Some(view));
+    element
 }
 
 /// What it takes to build a view again on its own, where it was drawn.
@@ -127,7 +121,7 @@ pub(crate) struct Gap {
     /// Its record in the last frame.
     record: usize,
     global_id: GlobalElementId,
-    view: ViewElement<AnyView>,
+    view: ErasedViewElement,
     layout: ViewLayoutState,
     layout_id: LayoutId,
     /// Where a cached view nested in a cached view is drawn: it is laid out on
@@ -168,7 +162,7 @@ pub(crate) struct PrebuiltGap {
 /// A nested view built for a view that could not be drawn around it after
 /// all, taken over by its element when the view around it is built.
 pub(crate) struct Prebuilt {
-    view: ViewElement<AnyView>,
+    view: ErasedViewElement,
     layout: ViewLayoutState,
 }
 
@@ -603,7 +597,7 @@ impl Window {
             crate::fast::layout_key::pop_layout_key(window);
             key
         });
-        let mut view = ViewElement::new(rebuild.view.clone()).rebuildable(rebuild.view.clone());
+        let mut view = rebuildable(rebuild.view.clone());
         view.cached_style = rebuild.cached_style.clone();
         // Nothing is read laying it out, but what it reads from here on is
         // checked from now.
@@ -657,7 +651,7 @@ impl Window {
         let element_states_start = self.next_frame.accessed_element_states.len();
         let dependency_recording = cx.begin_recording_dependencies();
         let inherited = self.enter_gap(&global_id, &rebuild, &context);
-        let mut view = ViewElement::new(rebuild.view.clone()).rebuildable(rebuild.view.clone());
+        let mut view = rebuildable(rebuild.view.clone());
         view.cached_style = rebuild.cached_style.clone();
         // What its element's request for layout does, inside the view around
         // it.
