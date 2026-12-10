@@ -1,6 +1,6 @@
 //! The server administration dialog of the shell (`AdminModal`): the `Setup` page of a new
-//! self-hosted server, the `Accounts` and `About` pages, and the pages that an app root adds
-//! with `WindowContributions::add_admin_page`.
+//! self-hosted server, the `Accounts`, `Settings`, `Signing keys`, and `About` pages, and the
+//! pages that an app root adds with `WindowContributions::add_admin_page`.
 //!
 //! Every answer of the server stays in memory, keyed by the account and its sign-in
 //! (`AdminTarget`). A sign-out, another account, a new sign-in, a closed dialog, or a refusal
@@ -11,7 +11,9 @@ mod about_page;
 mod accounts_dialogs;
 mod accounts_page;
 mod ops;
+mod settings_page;
 mod setup_page;
+mod signing_keys_page;
 mod view;
 mod widgets;
 
@@ -22,8 +24,9 @@ use std::{collections::BTreeMap, rc::Rc};
 
 use affine_client::{
     admin::{
-        AdminError, AdminPort, AdminSetupPort, AdminUser, ImportOutcome, ImportRow, PasswordLimits,
-        ServerAbout, UserPage,
+        AdminError, AdminPort, AdminSettings, AdminSetupPort, AdminUser, ImportOutcome, ImportRow,
+        MailDeliverySummary, PasswordLimits, ServerAbout, SigningKeysSummary, UserPage,
+        ValidationIssue,
     },
     remote::ServerDeployment,
 };
@@ -33,6 +36,8 @@ use ui_i18n::Locale;
 use ui_tokens::icons::IconDef;
 
 pub(crate) use view::render_admin_modal;
+
+use self::settings_page::SettingsGroup;
 
 use crate::cloud::DesktopCloud;
 
@@ -99,6 +104,8 @@ pub(crate) enum AdminTarget {
 pub(crate) enum AdminTab {
     Setup,
     Accounts,
+    Settings,
+    SigningKeys,
     About,
     Contributed(&'static str),
 }
@@ -110,9 +117,9 @@ pub(crate) enum Danger {
     Delete,
 }
 
-/// The open dialog over the `Accounts` page.
+/// The open dialog over a page.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum AccountDialog {
+pub(crate) enum AdminDialog {
     Add,
     Edit(AdminUser),
     Confirm(Danger, AdminUser),
@@ -121,6 +128,10 @@ pub(crate) enum AccountDialog {
         unreadable: bool,
         outcomes: Option<Vec<ImportOutcome>>,
     },
+    /// Rotate the active signing key of this ID.
+    RotateKey(String),
+    /// Delete the retired signing key of this ID.
+    DeleteKey(String),
 }
 
 /// What the last change gave, as the page tells it.
@@ -129,6 +140,15 @@ pub(crate) enum AdminNotice {
     Saved,
     LinkCopied,
     Failed(AdminError),
+    /// The server saved the settings and uses them now.
+    HotApplied,
+    /// The server saved the settings and uses them after a restart.
+    RestartRequired,
+    /// A check found issues, which show at their fields.
+    Invalid,
+    /// The server accepts the checked settings.
+    Checked,
+    MailSent,
 }
 
 /// The open dialog and every answer that it shows. It prints nothing, because its form can
@@ -151,11 +171,28 @@ pub(crate) struct AdminSession {
     pub(crate) users_error: Option<AdminError>,
     /// The refusal of the last `About` read.
     pub(crate) about_error: Option<AdminError>,
+    pub(crate) settings: Option<AdminSettings>,
+    /// The refusal of the last settings read.
+    pub(crate) settings_error: Option<AdminError>,
+    /// `None` also when the server does not tell the counts.
+    pub(crate) mail_delivery: Option<MailDeliverySummary>,
+    pub(crate) keys: Option<SigningKeysSummary>,
+    /// The refusal of the last signing key read.
+    pub(crate) keys_error: Option<AdminError>,
+    /// The issues of the last settings check or save, which show at their fields.
+    pub(crate) issues: Vec<ValidationIssue>,
+    /// The settings group of the last check or save, where its notice shows.
+    pub(crate) group: Option<SettingsGroup>,
+    /// The number of the settings save that runs.
+    pub(crate) applying: Option<u64>,
+    /// The refusal of the last mail delivery read. `None` also when the server does not tell
+    /// the counts.
+    pub(crate) mail_delivery_error: Option<AdminError>,
     pub(crate) selected: Option<String>,
     pub(crate) about: Option<ServerAbout>,
     /// The password lengths that the server accepts, for the import file.
     pub(crate) limits: Option<PasswordLimits>,
-    pub(crate) dialog: Option<AccountDialog>,
+    pub(crate) dialog: Option<AdminDialog>,
     pub(crate) notice: Option<AdminNotice>,
     /// The account that the setup created.
     pub(crate) created: Option<String>,
@@ -184,6 +221,15 @@ impl AdminSession {
             seat_limit: None,
             users_error: None,
             about_error: None,
+            settings: None,
+            settings_error: None,
+            mail_delivery: None,
+            keys: None,
+            keys_error: None,
+            issues: Vec::new(),
+            group: None,
+            applying: None,
+            mail_delivery_error: None,
             selected: None,
             about: None,
             limits: None,
@@ -206,6 +252,14 @@ impl AdminSession {
     pub(crate) fn new_draft(&mut self, values: impl IntoIterator<Item = (&'static str, String)>) {
         self.draft += 1;
         self.form = values.into_iter().collect();
+    }
+
+    /// Start new form inputs without the values of the inputs that hold a secret.
+    pub(crate) fn drop_secrets(&mut self) {
+        let kept: Vec<_> = (std::mem::take(&mut self.form).into_iter())
+            .filter(|(name, _)| !widgets::SECRET_FIELDS.contains(name))
+            .collect();
+        self.new_draft(kept);
     }
 
     pub(crate) fn scope(&self) -> Option<&AccountScope> {

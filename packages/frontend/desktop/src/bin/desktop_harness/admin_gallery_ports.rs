@@ -1,17 +1,21 @@
 //! The server administration ports of the `cloud-collab` fixture: a self-hosted server with
-//! ten seats, five accounts, a newer release, and a server-wide license. `setup` makes the
-//! server report that it has no account yet, for the `Setup` page.
+//! ten seats, five accounts, its settings with a stored mail password, two session signing
+//! keys, a newer release, and a server-wide license. `setup` makes the server report that it
+//! has no account yet, for the `Setup` page.
 
 use std::{cell::Cell, rc::Rc};
 
 use affine_client::{
     admin::{
-        AdminError, AdminFuture, AdminPort, AdminSettings, AdminSetupPort, AdminUser, AdminViewer,
-        ConfigOutcome, ImportOutcome, InitialAdmin, InitialAdminCreated, MailDeliverySummary,
-        MailerConfig, NewUser, ServerAbout, ServerLicense, ServerRelease, ServerSetupStatus,
-        SettingsChange, SigningKeysSummary, UserPage, UserPatch, UserQuery, ValidationIssue,
+        AccessPasswordConfig, AdminError, AdminFuture, AdminPort, AdminSettings, AdminSetupPort,
+        AdminUser, AdminViewer, ConfigOutcome, ConfigSource, ImportOutcome, InfraSummary,
+        InitialAdmin, InitialAdminCreated, MailDeliverySummary, MailerConfig, MailerSettings,
+        NewUser, OAuthProviderSummary, ObjectStorageSummary, PasswordLimits, ServerAbout,
+        ServerBasicsConfig, ServerLicense, ServerRelease, ServerSetupStatus, SettingsChange,
+        SigningKey, SigningKeySource, SigningKeyStatus, SigningKeysSummary, UserPage, UserPatch,
+        UserQuery, ValidationIssue,
     },
-    remote::ServerDeployment,
+    remote::{OAuthProvider, ServerDeployment},
 };
 use affine_store::{AccountScope, CanonicalOrigin};
 
@@ -30,6 +34,92 @@ const ACCOUNTS: [(&str, &str, &str, bool, bool, bool); 5] = [
 
 fn ready<'a, T: 'a>(result: Result<T, AdminError>) -> AdminFuture<'a, T> {
     Box::pin(std::future::ready(result))
+}
+
+fn settings() -> AdminSettings {
+    AdminSettings {
+        basics: ServerBasicsConfig {
+            name: Some("Notes".into()),
+            external_url: "https://notes.example.com".into(),
+            hosts: vec!["notes.internal".into()],
+        },
+        access: AccessPasswordConfig {
+            allow_signup: true,
+            allow_signup_for_oauth: true,
+            require_email_domain_verification: false,
+            password_requirements: PasswordLimits {
+                min_length: 8,
+                max_length: 32,
+            },
+        },
+        mailer: MailerSettings {
+            config: MailerConfig {
+                host: "smtp.example.com".into(),
+                port: 465,
+                username: "notes".into(),
+                sender: "noreply@example.com".into(),
+                ..MailerConfig::default()
+            },
+            password_configured: true,
+        },
+        storage: ObjectStorageSummary {
+            configured: true,
+            source: ConfigSource::Database,
+        },
+        oauth: OAuthProvider::ALL
+            .into_iter()
+            .map(|provider| OAuthProviderSummary {
+                provider,
+                configured: provider == OAuthProvider::Google,
+                source: if provider == OAuthProvider::Google {
+                    ConfigSource::Environment
+                } else {
+                    ConfigSource::Default
+                },
+            })
+            .collect(),
+        infra: InfraSummary {
+            database_configured: true,
+            redis_host: Some("redis".into()),
+            redis_port: Some(6379),
+            redis_db: Some(0),
+            indexer_provider: Some("manticoresearch".into()),
+            indexer_endpoint: Some("http://indexer:9308".into()),
+            listen_addr: Some("0.0.0.0".into()),
+            port: Some(3010),
+            trusted_cloudflare_headers: false,
+        },
+    }
+}
+
+fn signing_keys() -> SigningKeysSummary {
+    let key = |id: &str, status, source, created: i64, retired: Option<i64>| SigningKey {
+        id: id.into(),
+        status,
+        source,
+        created_at_ms: Some(created),
+        retired_at_ms: retired,
+        verify_until_ms: retired.map(|ms| ms + 30 * 86_400_000),
+        can_delete: retired.is_some(),
+    };
+    SigningKeysSummary {
+        keys: vec![
+            key(
+                "sk_2026_11_01_7f3a",
+                SigningKeyStatus::Active,
+                SigningKeySource::Admin,
+                1_793_491_200_000,
+                None,
+            ),
+            key(
+                "sk_2026_06_14_c2d9",
+                SigningKeyStatus::Retiring,
+                SigningKeySource::Auto,
+                1_781_395_200_000,
+                Some(1_793_491_200_000),
+            ),
+        ],
+    }
 }
 
 impl AdminSetupPort for GalleryAdmin {
@@ -146,7 +236,7 @@ impl AdminPort for GalleryAdmin {
         ready(Ok(()))
     }
     fn settings<'a>(&'a mut self, _: &'a AccountScope) -> AdminFuture<'a, AdminSettings> {
-        ready(Err(AdminError::Unsupported))
+        ready(Ok(settings()))
     }
     fn validate_settings<'a>(
         &'a mut self,
@@ -173,10 +263,18 @@ impl AdminPort for GalleryAdmin {
         &'a mut self,
         _: &'a AccountScope,
     ) -> AdminFuture<'a, MailDeliverySummary> {
-        ready(Err(AdminError::Unsupported))
+        ready(Ok(MailDeliverySummary {
+            window_hours: 24,
+            total: 42,
+            sent: 40,
+            failed: 1,
+            queued: 1,
+            success_rate: 40.0 / 41.0,
+            ..MailDeliverySummary::default()
+        }))
     }
     fn signing_keys<'a>(&'a mut self, _: &'a AccountScope) -> AdminFuture<'a, SigningKeysSummary> {
-        ready(Ok(SigningKeysSummary { keys: Vec::new() }))
+        ready(Ok(signing_keys()))
     }
     fn rotate_signing_key<'a>(
         &'a mut self,

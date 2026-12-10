@@ -1,6 +1,6 @@
 //! The administration dialog end to end on a headless shell: which sign-in its answers belong
-//! to, how a refused session closes it, its keys, its contributed pages, and the setup of a new
-//! server from the sign-in dialog.
+//! to, how a refused session closes it, its keys, its contributed pages, its settings and
+//! signing keys, and the setup of a new server from the sign-in dialog.
 
 use std::{
     cell::RefCell,
@@ -11,15 +11,19 @@ use std::{
 
 use affine_client::{
     admin::{
-        AdminError, AdminFuture, AdminPort, AdminSettings, AdminSetupPort, AdminUser, AdminViewer,
-        ConfigOutcome, ImportOutcome, InitialAdmin, InitialAdminCreated, MailDeliverySummary,
-        MailerConfig, NewUser, ServerAbout, ServerSetupStatus, SettingsChange, SigningKeysSummary,
-        UserPage, UserPatch, UserQuery, ValidationIssue,
+        AccessPasswordConfig, AdminError, AdminField, AdminFuture, AdminPort, AdminSettings,
+        AdminSetupPort, AdminUser, AdminViewer, ConfigOutcome, ConfigSource, ImportOutcome,
+        InfraSummary, InitialAdmin, InitialAdminCreated, IssueReason, MailDeliverySummary,
+        MailerConfig, MailerSettings, NewUser, OAuthProviderSummary, ObjectStorageSummary,
+        PasswordLimits, ServerAbout, ServerBasicsConfig, ServerSetupStatus, SettingsChange,
+        SigningKey, SigningKeySource, SigningKeyStatus, SigningKeysSummary, UserPage, UserPatch,
+        UserQuery, ValidationIssue,
     },
     auth::{AccountAccess, SignInStep},
-    remote::ServerDeployment,
+    remote::{OAuthProvider, ServerDeployment},
 };
 use affine_store::{AccountScope, CanonicalOrigin};
+use ui::PlatformWindow as _;
 use ui::{
     AnyView, AppContext as _, Application, ApplicationHandle, Bounds, Context, HeadlessPlatform,
     HeadlessWindow, IntoElement, ParentElement, Render, Window, WindowBounds, WindowHandle,
@@ -28,8 +32,8 @@ use ui::{
 use ui_tokens::{ThemeMode, icons};
 
 use super::{
-    AccountDialog, AdminNotice, AdminPage, AdminPorts, AdminSession, AdminTab, AdminTarget, Danger,
-    ops::DEFAULT_PASSWORD_LIMITS,
+    AdminDialog, AdminNotice, AdminPage, AdminPorts, AdminSession, AdminTab, AdminTarget, Danger,
+    ops::DEFAULT_PASSWORD_LIMITS, widgets::SECRET_FIELDS,
 };
 use crate::{
     DesktopAppState, DesktopModal, DesktopShellView, cloud::CloudDialog, register_desktop_fonts,
@@ -42,6 +46,15 @@ struct Server {
     /// The error of every account list.
     fail_list: Option<AdminError>,
     needs_setup: bool,
+    /// The answer of each settings save.
+    outcome: Option<ConfigOutcome>,
+    /// The refusal of each test email.
+    fail_mail: Option<AdminError>,
+    /// The refusal of each settings save.
+    fail_apply: Option<AdminError>,
+    /// The settings that a read gives, in place of `settings()`.
+    settings: Option<AdminSettings>,
+    keys: SigningKeysSummary,
     /// Holds every answer while it is `true`, with the wakers of the held answers.
     held: bool,
     wakers: Vec<Waker>,
@@ -228,28 +241,40 @@ impl AdminPort for Fake {
         self.done(format!("set_admin {id} {admin}"))
     }
     fn settings<'a>(&'a mut self, _: &'a AccountScope) -> AdminFuture<'a, AdminSettings> {
-        self.answer(Err(AdminError::Unsupported))
+        self.call("settings");
+        let read = self.0.borrow().settings.clone();
+        self.answer(Ok(read.unwrap_or_else(settings)))
     }
     fn validate_settings<'a>(
         &'a mut self,
         _: &'a AccountScope,
-        _: &'a SettingsChange,
+        change: &'a SettingsChange,
     ) -> AdminFuture<'a, Vec<ValidationIssue>> {
-        self.answer(Err(AdminError::Unsupported))
+        self.call(&format!("validate {change:?}"));
+        self.answer(Ok(Vec::new()))
     }
     fn apply_settings<'a>(
         &'a mut self,
         _: &'a AccountScope,
-        _: &'a SettingsChange,
+        change: &'a SettingsChange,
     ) -> AdminFuture<'a, ConfigOutcome> {
-        self.answer(Err(AdminError::Unsupported))
+        self.call(&format!("apply {change:?}"));
+        let server = self.0.borrow();
+        let answer = match (&server.fail_apply, &server.outcome) {
+            (Some(error), _) => Err(error.clone()),
+            (None, outcome) => Ok(outcome.clone().unwrap_or(ConfigOutcome::HotApplied)),
+        };
+        drop(server);
+        self.answer(answer)
     }
     fn send_test_email<'a>(
         &'a mut self,
         _: &'a AccountScope,
-        _: &'a MailerConfig,
+        mailer: &'a MailerConfig,
     ) -> AdminFuture<'a, ()> {
-        self.answer(Err(AdminError::Unsupported))
+        self.call(&format!("test_email {}", mailer.host));
+        let failure = self.0.borrow().fail_mail.clone();
+        self.answer(failure.map_or(Ok(()), Err))
     }
     fn mail_delivery_summary<'a>(
         &'a mut self,
@@ -258,21 +283,39 @@ impl AdminPort for Fake {
         self.answer(Err(AdminError::Unsupported))
     }
     fn signing_keys<'a>(&'a mut self, _: &'a AccountScope) -> AdminFuture<'a, SigningKeysSummary> {
-        self.answer(Err(AdminError::Unsupported))
+        self.call("signing_keys");
+        let keys = self.0.borrow().keys.clone();
+        self.answer(Ok(keys))
     }
     fn rotate_signing_key<'a>(
         &'a mut self,
         _: &'a AccountScope,
-        _: &'a str,
+        expected: &'a str,
     ) -> AdminFuture<'a, SigningKeysSummary> {
-        self.answer(Err(AdminError::Unsupported))
+        self.call(&format!("rotate {expected}"));
+        let keys = {
+            let mut server = self.0.borrow_mut();
+            for key in &mut server.keys.keys {
+                key.status = SigningKeyStatus::Retiring;
+                key.can_delete = true;
+            }
+            server.keys.keys.insert(0, signing_key("new", true));
+            server.keys.clone()
+        };
+        self.answer(Ok(keys))
     }
     fn delete_signing_key<'a>(
         &'a mut self,
         _: &'a AccountScope,
-        _: &'a str,
+        id: &'a str,
     ) -> AdminFuture<'a, SigningKeysSummary> {
-        self.answer(Err(AdminError::Unsupported))
+        self.call(&format!("delete_key {id}"));
+        let keys = {
+            let mut server = self.0.borrow_mut();
+            server.keys.keys.retain(|key| key.id != id);
+            server.keys.clone()
+        };
+        self.answer(Ok(keys))
     }
     fn about<'a>(&'a mut self, _: &'a AccountScope) -> AdminFuture<'a, ServerAbout> {
         self.call("about");
@@ -306,6 +349,52 @@ fn user(id: &str, email: &str) -> AdminUser {
         avatar_url: None,
         disabled: false,
         is_admin: false,
+    }
+}
+
+fn settings() -> AdminSettings {
+    AdminSettings {
+        basics: ServerBasicsConfig {
+            name: Some("Notes".into()),
+            external_url: String::new(),
+            hosts: Vec::new(),
+        },
+        access: AccessPasswordConfig {
+            allow_signup: true,
+            allow_signup_for_oauth: true,
+            require_email_domain_verification: false,
+            password_requirements: PasswordLimits {
+                min_length: 8,
+                max_length: 32,
+            },
+        },
+        mailer: MailerSettings {
+            config: MailerConfig {
+                host: "smtp.example.com".into(),
+                port: 465,
+                ..MailerConfig::default()
+            },
+            password_configured: true,
+        },
+        storage: ObjectStorageSummary::default(),
+        oauth: Vec::new(),
+        infra: InfraSummary::default(),
+    }
+}
+
+fn signing_key(id: &str, active: bool) -> SigningKey {
+    SigningKey {
+        id: id.into(),
+        status: if active {
+            SigningKeyStatus::Active
+        } else {
+            SigningKeyStatus::Retiring
+        },
+        source: SigningKeySource::Auto,
+        created_at_ms: Some(1_796_860_800_000),
+        retired_at_ms: None,
+        verify_until_ms: None,
+        can_delete: !active,
     }
 }
 
@@ -398,17 +487,56 @@ impl Shell {
         })
     }
 
+    /// Click the element `id`, after scrolling the page of the dialog until it shows.
     fn click(&self, id: &str) {
-        let bounds = self.update(|_, window, _| {
-            let elements = &window.frame_snapshot().elements;
-            elements.get(id).unwrap_or_else(|| panic!("no {id}")).bounds
-        });
-        self.window.simulate_click(point(
-            px(bounds.x + bounds.width / 2.0),
-            px(bounds.y + bounds.height / 2.0),
-        ));
-        self.platform.run_until_parked();
-        self.window.request_frame();
+        for _ in 0..20 {
+            let (bounds, modal) = self.update(|_, window, _| {
+                let elements = &window.frame_snapshot().elements;
+                let bounds = elements.get(id).unwrap_or_else(|| panic!("no {id}")).bounds;
+                (
+                    bounds,
+                    elements
+                        .get(super::view::MODAL_ID)
+                        .map(|modal| modal.bounds),
+                )
+            });
+            let center = point(
+                px(bounds.x + bounds.width / 2.0),
+                px(bounds.y + bounds.height / 2.0),
+            );
+            let step = modal.and_then(|modal| {
+                let (top, bottom) = (modal.y + 24.0, modal.y + modal.height - 24.0);
+                let y = bounds.y + bounds.height / 2.0;
+                let page = point(
+                    px(modal.x + modal.width - 80.0),
+                    px(modal.y + modal.height / 2.0),
+                );
+                (y > bottom)
+                    .then_some((page, -240.0))
+                    .or((y < top).then_some((page, 240.0)))
+            });
+            let Some((page, delta)) = step else {
+                self.window.simulate_click(center);
+                self.platform.run_until_parked();
+                self.window.request_frame();
+                return;
+            };
+            self.window
+                .dispatch_input(ui::PlatformInput::MouseMove(ui::MouseMoveEvent {
+                    position: page,
+                    pressed_button: None,
+                    modifiers: ui::Modifiers::default(),
+                }));
+            self.window
+                .dispatch_input(ui::PlatformInput::Scroll(ui::ScrollEvent {
+                    position: page,
+                    delta: ui::ScrollDelta::Pixels(point(px(0.0), px(delta))),
+                    ..Default::default()
+                }));
+            self.platform.run_until_parked();
+            self.window.request_frame();
+        }
+        panic!("{id} does not scroll into the dialog");
     }
 
     fn session<T>(&self, f: impl FnOnce(&mut AdminSession) -> T) -> T {
@@ -421,6 +549,29 @@ impl Shell {
                 session.form.insert(name, (*value).to_owned());
             }
         });
+    }
+
+    /// Type `text` into the focused input, one character for each frame, through the input
+    /// handler of the window, as a keyboard does.
+    fn type_keys(&self, text: &str) {
+        for ch in text.chars() {
+            let mut window = self.window.clone();
+            let mut input = window.take_input_handler().expect("focused input");
+            input.replace_text_in_range(None, &ch.to_string());
+            window.set_input_handler(input);
+            self.platform.run_until_parked();
+            self.window.request_frame();
+        }
+    }
+
+    /// Paste `text` into the focused input at once.
+    fn paste(&self, text: &str) {
+        let mut window = self.window.clone();
+        let mut input = window.take_input_handler().expect("focused input");
+        input.replace_text_in_range(None, text);
+        window.set_input_handler(input);
+        self.platform.run_until_parked();
+        self.window.request_frame();
     }
 
     fn clipboard(&self) -> Option<String> {
@@ -512,7 +663,7 @@ mod cases {
         shell.open();
         shell.update(|view, window, cx| {
             let target = user("ada", "ada@example.com");
-            view.open_account_dialog(AccountDialog::Confirm(Danger::Ban, target), cx);
+            view.open_account_dialog(AdminDialog::Confirm(Danger::Ban, target), window, cx);
             window.focus(&view.settings_focus, cx);
         });
         shell.press("escape");
@@ -532,9 +683,9 @@ mod cases {
     fn a_ban_waits_for_the_typed_email_of_its_account() {
         let shell = Shell::new();
         shell.open();
-        shell.update(|view, _, cx| {
+        shell.update(|view, window, cx| {
             let target = user("ada", "ada@example.com");
-            view.open_account_dialog(AccountDialog::Confirm(Danger::Ban, target), cx);
+            view.open_account_dialog(AdminDialog::Confirm(Danger::Ban, target), window, cx);
         });
         for (typed, sent) in [("ada@example.co", false), ("ada@example.com", true)] {
             shell.update(|view, _, _| {
@@ -614,9 +765,9 @@ mod cases {
             let elements = &window.frame_snapshot().elements;
             (
                 elements
-                    .get("desktop.admin.nav.2")
+                    .get("desktop.admin.nav.4")
                     .map(|nav| nav.text.clone()),
-                elements.contains_key("desktop.admin.nav.3"),
+                elements.contains_key("desktop.admin.nav.5"),
             )
         });
         assert_eq!(nav, (Some(Some("Audit".into())), false));
@@ -769,7 +920,7 @@ mod cases {
         let csv = "Username,Email,Password\r\nA,a@example.com,longenough\r\nB,bad,\r\n";
         let rows = |shell: &Shell| {
             shell.session(|session| match &session.dialog {
-                Some(AccountDialog::Import {
+                Some(AdminDialog::Import {
                     rows, unreadable, ..
                 }) => (rows.len(), *unreadable),
                 other => panic!("{other:?}"),
@@ -795,7 +946,7 @@ mod cases {
                 .contains(&"import_users a@example.com".to_owned())
         );
         let outcomes = shell.session(|session| match &session.dialog {
-            Some(AccountDialog::Import { outcomes, .. }) => outcomes.as_ref().map(Vec::len),
+            Some(AdminDialog::Import { outcomes, .. }) => outcomes.as_ref().map(Vec::len),
             _ => None,
         });
         assert_eq!(outcomes, Some(1));
@@ -855,7 +1006,7 @@ mod cases {
         let csv = b"Username,Email,Password\nA,a@example.com,\n".to_vec();
         shell.update(|view, _, cx| view.read_import_file(earlier, Ok(Some(csv)), cx));
         let rows = shell.session(|session| match &session.dialog {
-            Some(AccountDialog::Import { rows, .. }) => rows.len(),
+            Some(AdminDialog::Import { rows, .. }) => rows.len(),
             _ => usize::MAX,
         });
         assert_eq!(rows, 0);
@@ -895,9 +1046,9 @@ mod cases {
         shell.update(|view, _, cx| view.page_admin_users(20, cx));
         let last = shell.session(|session| session.users.as_ref().map(|page| page.users.len()));
         assert_eq!(last, Some(1));
-        shell.update(|view, _, cx| {
+        shell.update(|view, window, cx| {
             let target = user("u20", "u20@example.com");
-            view.open_account_dialog(AccountDialog::Confirm(Danger::Delete, target), cx);
+            view.open_account_dialog(AdminDialog::Confirm(Danger::Delete, target), window, cx);
         });
         shell.type_into(&[("confirm.email", "u20@example.com")]);
         shell.click("desktop.admin.dialog.submit");
@@ -908,6 +1059,397 @@ mod cases {
             )
         });
         assert_eq!((offset, shown), (0, Some(20)));
+    }
+
+    /// Open the dialog on the `Settings` page, with the form that the settings read started.
+    fn open_settings(shell: &Shell) {
+        shell.open();
+        shell.update(|view, _, cx| view.select_admin_tab(AdminTab::Settings, cx));
+    }
+
+    fn calls_with(shell: &Shell, prefix: &str) -> Vec<String> {
+        (shell.server.calls().into_iter())
+            .filter(|call| call.starts_with(prefix))
+            .collect()
+    }
+
+    #[test]
+    fn settings_saves_send_only_changed_groups_and_drop_the_secrets() {
+        let shell = Shell::new();
+        open_settings(&shell);
+        let name = shell.session(|session| session.value("basics.name"));
+        assert_eq!(name, "Notes", "the read starts the draft");
+        // The prefilled form changes nothing, so its buttons send nothing.
+        shell.click("desktop.admin.settings.basics.save");
+        shell.click("desktop.admin.settings.mailer.check");
+        assert_eq!(calls_with(&shell, "apply"), Vec::<String>::new());
+        assert_eq!(calls_with(&shell, "validate"), Vec::<String>::new());
+        let reads = calls_with(&shell, "settings").len();
+        shell.type_into(&[("basics.name", "Team notes")]);
+        shell.click("desktop.admin.settings.basics.check");
+        shell.click("desktop.admin.settings.basics.save");
+        let basics = "Basics(ServerBasicsPatch { name: Some(Some(\"Team notes\")), external_url: None, hosts: None })";
+        assert_eq!(
+            calls_with(&shell, "validate"),
+            [format!("validate {basics}")]
+        );
+        assert_eq!(calls_with(&shell, "apply"), [format!("apply {basics}")]);
+        assert_eq!(
+            calls_with(&shell, "settings").len(),
+            reads + 1,
+            "a save reads the settings again"
+        );
+        let draft = shell.session(|session| session.draft);
+        shell.type_into(&[
+            ("mailer.password", "smtp-secret"),
+            ("storage.secret", "s3-secret"),
+        ]);
+        shell.click("desktop.admin.settings.mailer.save");
+        let applied = calls_with(&shell, "apply");
+        assert!(
+            applied[1].contains("password: Some(\"<redacted>\")"),
+            "{applied:?}"
+        );
+        assert!(!applied.concat().contains("secret\""), "{applied:?}");
+        let (form, notice, newer) = shell.session(|session| {
+            (
+                session.form.clone(),
+                session.notice.clone(),
+                session.draft > draft,
+            )
+        });
+        for name in SECRET_FIELDS {
+            assert!(!form.contains_key(name), "{name} stays in the form");
+        }
+        assert_eq!(notice, Some(AdminNotice::HotApplied));
+        assert!(newer, "new inputs drop the typed secrets");
+        // Another page drops every value of the form.
+        shell.type_into(&[("oauth.secret", "client-secret")]);
+        shell.update(|view, _, cx| view.select_admin_tab(AdminTab::About, cx));
+        assert!(shell.session(|session| session.form.is_empty()));
+    }
+
+    #[test]
+    fn settings_issues_show_at_their_fields() {
+        let shell = Shell::new();
+        open_settings(&shell);
+        // The client refuses the lengths itself and sends nothing.
+        shell.type_into(&[("access.min", "40")]);
+        shell.click("desktop.admin.settings.access.save");
+        assert_eq!(calls_with(&shell, "apply"), Vec::<String>::new());
+        let shown = |shell: &Shell| {
+            shell.update(|_, window, _| {
+                (window.frame_snapshot().elements.iter())
+                    .filter(|(id, _)| id.starts_with("desktop.admin.issue"))
+                    .filter_map(|(_, element)| element.text.clone())
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(shown(&shell), ["The minimum must be below the maximum."]);
+        let reads = calls_with(&shell, "settings").len();
+        // The server refuses a field with its own text.
+        let refused = ValidationIssue {
+            field: AdminField::SmtpHost,
+            reason: IssueReason::Server("unknown host".into()),
+        };
+        shell.server.0.borrow_mut().outcome = Some(ConfigOutcome::Invalid(vec![refused.clone()]));
+        shell.type_into(&[("access.min", "8"), ("mailer.host", "smtp.invalid")]);
+        shell.click("desktop.admin.settings.mailer.save");
+        let (issues, notice) =
+            shell.session(|session| (session.issues.clone(), session.notice.clone()));
+        assert_eq!(
+            (issues, notice),
+            (vec![refused], Some(AdminNotice::Invalid))
+        );
+        assert_eq!(shown(&shell), ["unknown host"]);
+        assert_eq!(
+            calls_with(&shell, "settings").len(),
+            reads,
+            "a refused save keeps the draft"
+        );
+    }
+
+    #[test]
+    fn a_test_email_waits_for_the_stored_password_and_tells_whether_the_mail_server_took_it() {
+        for (failure, notice) in [
+            (None, AdminNotice::MailSent),
+            (
+                Some(AdminError::MailDeliveryFailed),
+                AdminNotice::Failed(AdminError::MailDeliveryFailed),
+            ),
+        ] {
+            let shell = Shell::new();
+            shell.server.0.borrow_mut().fail_mail = failure;
+            open_settings(&shell);
+            // The server holds a password and sends no test email without it.
+            shell.click("desktop.admin.settings.mailer.test");
+            assert_eq!(calls_with(&shell, "test_email"), Vec::<String>::new());
+            shell.type_into(&[("mailer.password", "smtp-secret")]);
+            shell.click("desktop.admin.settings.mailer.test");
+            assert_eq!(
+                calls_with(&shell, "test_email"),
+                ["test_email smtp.example.com"]
+            );
+            assert_eq!(
+                shell.session(|session| session.notice.clone()),
+                Some(notice)
+            );
+        }
+    }
+
+    #[test]
+    fn signing_key_changes_wait_for_their_confirmation() {
+        let shell = Shell::new();
+        shell.server.0.borrow_mut().keys = SigningKeysSummary {
+            keys: vec![signing_key("k2", true), signing_key("k1", false)],
+        };
+        shell.open();
+        shell.update(|view, _, cx| view.select_admin_tab(AdminTab::SigningKeys, cx));
+        type Step = fn(&Shell);
+        let cases: [(Step, AdminDialog, &str, &[&str]); 2] = [
+            (
+                |shell| shell.click("desktop.admin.keys.rotate"),
+                AdminDialog::RotateKey("k2".into()),
+                "rotate k2",
+                &["new", "k2", "k1"],
+            ),
+            (
+                |shell| shell.click("desktop.admin.keys.delete-2"),
+                AdminDialog::DeleteKey("k1".into()),
+                "delete_key k1",
+                &["new", "k2"],
+            ),
+        ];
+        for (open, dialog, call, ids) in cases {
+            open(&shell);
+            assert_eq!(
+                shell.session(|session| session.dialog.clone()),
+                Some(dialog)
+            );
+            assert!(!shell.server.calls().contains(&call.to_owned()), "{call}");
+            shell.click("desktop.admin.dialog.submit");
+            assert!(shell.server.calls().contains(&call.to_owned()), "{call}");
+            let shown = shell.session(|session| {
+                let keys = session.keys.as_ref().map(|keys| keys.keys.clone());
+                (keys.unwrap_or_default().into_iter())
+                    .map(|key| key.id)
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(shown, ids, "{call}");
+            assert_eq!(shell.session(|session| session.dialog.clone()), None);
+        }
+    }
+
+    #[test]
+    fn a_full_list_answered_after_a_search_still_counts_the_seats() {
+        let shell = Shell::new();
+        {
+            let mut server = shell.server.0.borrow_mut();
+            server.users = (0..20)
+                .map(|index| user(&format!("u{index}"), &format!("u{index}@example.com")))
+                .collect();
+            server.seat_limit = Some(20);
+        }
+        shell.update(|view, _, cx| view.read_admin_viewer(scope("lin"), cx));
+        shell.server.hold(true);
+        shell.update(|view, _, cx| view.open_admin_panel(cx));
+        shell.update(|view, _, cx| view.search_admin_users("u19".into(), cx));
+        shell.server.hold(false);
+        shell.update(|_, _, _| {});
+        let (shown, seats) = shell.session(|session| {
+            let shown = session.users.as_ref().map(|page| page.users.len());
+            (shown, session.used_seats.zip(session.seat_limit))
+        });
+        assert_eq!((shown, seats), (Some(1), Some((20, 20))));
+        for id in [
+            "desktop.admin.accounts.add",
+            "desktop.admin.accounts.import",
+        ] {
+            shell.click(id);
+            assert_eq!(
+                shell.session(|session| session.dialog.clone()),
+                None,
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dialog_over_a_page_takes_the_keyboard_escape_and_a_press_beside_it() {
+        let shell = Shell::new();
+        shell.open();
+        shell.click("desktop.admin.accounts.add");
+        shell.click("desktop.admin.field.add.email");
+        // The shell keeps the focus in the dialog from frame to frame, so each key lands.
+        shell.type_keys("new@example.com");
+        let typed = shell.session(|session| session.value("add.email"));
+        assert_eq!(typed, "new@example.com");
+        let dialog_open = |shell: &Shell| shell.session(|session| session.dialog.is_some());
+        type Step = fn(&Shell);
+        let steps: [(&str, Step); 2] = [
+            ("escape", |shell| shell.press("escape")),
+            ("press beside", |shell| {
+                shell.window.simulate_click(point(px(40.0), px(760.0)));
+                shell.platform.run_until_parked();
+                shell.window.request_frame();
+            }),
+        ];
+        for (label, step) in steps {
+            for busy in [true, false] {
+                shell.update(|view, window, cx| {
+                    let dialog = AdminDialog::Add;
+                    view.open_account_dialog(dialog, window, cx);
+                    window.focus(&view.settings_focus, cx);
+                });
+                shell.session(|session| session.busy = busy);
+                step(&shell);
+                // A running change keeps its dialog; otherwise only the dialog closes.
+                assert_eq!(dialog_open(&shell), busy, "{label} busy={busy}");
+                assert!(shell.open_now(), "{label} busy={busy}");
+                shell.session(|session| session.busy = false);
+                shell.update(|view, _, cx| view.close_account_dialog(cx));
+            }
+        }
+    }
+
+    #[test]
+    fn a_pasted_apple_key_keeps_its_line_breaks() {
+        let shell = Shell::new();
+        open_settings(&shell);
+        shell.click("desktop.admin.settings.oauth.apple");
+        shell.click("desktop.admin.field.oauth.apple_p8");
+        let pem = "-----BEGIN PRIVATE KEY-----\nMIGT\nAgEA\n-----END PRIVATE KEY-----";
+        shell.paste(pem);
+        assert_eq!(
+            shell.session(|session| session.value("oauth.apple_p8")),
+            pem
+        );
+    }
+
+    #[test]
+    fn a_settings_read_after_a_save_keeps_the_edits_of_the_other_groups() {
+        let shell = Shell::new();
+        open_settings(&shell);
+        shell.click("desktop.admin.settings.storage.s3");
+        shell.click("desktop.admin.settings.oauth.github");
+        shell.type_into(&[
+            ("mailer.host", "smtp.edited.example.com"),
+            ("basics.name", "Team notes"),
+        ]);
+        // Another administrator changed the external URL meanwhile.
+        let mut changed = settings();
+        changed.basics.external_url = "https://new.example.com".into();
+        shell.server.0.borrow_mut().settings = Some(changed);
+        shell.server.hold(true);
+        shell.click("desktop.admin.settings.basics.save");
+        // An edit while the save runs stays too.
+        shell.type_into(&[("mailer.port", "2525")]);
+        shell.server.hold(false);
+        shell.update(|_, _, _| {});
+        let form = shell.session(|session| session.form.clone());
+        for (name, value) in [
+            ("basics.name", "Team notes"),
+            ("basics.url", "https://new.example.com"),
+            ("mailer.host", "smtp.edited.example.com"),
+            ("mailer.port", "2525"),
+            ("storage.kind", "s3"),
+            ("oauth.provider", "1"),
+        ] {
+            assert_eq!(form.get(name).map(String::as_str), Some(value), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_edit_or_another_kind_drops_the_issues_that_it_answers() {
+        let shell = Shell::new();
+        open_settings(&shell);
+        shell.type_into(&[("access.min", "40")]);
+        shell.click("desktop.admin.settings.access.save");
+        assert_eq!(shell.session(|session| session.issues.len()), 1);
+        shell.click("desktop.admin.field.access.min");
+        shell.paste("0");
+        // `400` is still refused by the client, but the issue waits for the next check.
+        let (issues, notice) =
+            shell.session(|session| (session.issues.clone(), session.notice.clone()));
+        assert_eq!((issues, notice), (Vec::new(), None));
+        shell.click("desktop.admin.settings.storage.save");
+        let refused = shell.session(|session| session.issues.clone());
+        assert!(
+            refused
+                .iter()
+                .any(|issue| issue.field == AdminField::StorageBucket),
+            "{refused:?}"
+        );
+        shell.click("desktop.admin.settings.storage.r2");
+        let (issues, notice) =
+            shell.session(|session| (session.issues.clone(), session.notice.clone()));
+        assert_eq!((issues, notice), (Vec::new(), None));
+    }
+
+    #[test]
+    fn a_failed_save_drops_the_secrets_too() {
+        let shell = Shell::new();
+        shell.server.0.borrow_mut().fail_apply = Some(AdminError::TransientNetwork);
+        open_settings(&shell);
+        shell.type_into(&[
+            ("mailer.password", "smtp-secret"),
+            ("oauth.secret", "client-secret"),
+            ("basics.name", "Team notes"),
+        ]);
+        shell.click("desktop.admin.settings.mailer.save");
+        let (form, notice) =
+            shell.session(|session| (session.form.clone(), session.notice.clone()));
+        for name in SECRET_FIELDS {
+            assert!(!form.contains_key(name), "{name} stays in the form");
+        }
+        assert_eq!(
+            form.get("basics.name").map(String::as_str),
+            Some("Team notes")
+        );
+        assert_eq!(
+            notice,
+            Some(AdminNotice::Failed(AdminError::TransientNetwork))
+        );
+    }
+
+    #[test]
+    fn storage_and_provider_saves_send_whole_settings_and_reset_only_saved_providers() {
+        let shell = Shell::new();
+        let mut read = settings();
+        read.oauth = [
+            (OAuthProvider::Google, ConfigSource::Environment),
+            (OAuthProvider::GitHub, ConfigSource::Database),
+        ]
+        .into_iter()
+        .map(|(provider, source)| OAuthProviderSummary {
+            provider,
+            configured: true,
+            source,
+        })
+        .collect();
+        shell.server.0.borrow_mut().settings = Some(read);
+        open_settings(&shell);
+        shell.click("desktop.admin.settings.storage.s3");
+        shell.type_into(&[
+            ("storage.bucket", "blobs"),
+            ("storage.region", "us-east-1"),
+            ("storage.secret", "s3-secret"),
+        ]);
+        shell.click("desktop.admin.settings.storage.save");
+        // A provider other than Apple sends nothing without its client secret.
+        shell.type_into(&[("oauth.client_id", "google-id")]);
+        shell.click("desktop.admin.settings.oauth.save");
+        // The Google setting comes from the deployment, so it cannot be reset here.
+        shell.click("desktop.admin.settings.oauth.remove");
+        shell.click("desktop.admin.settings.oauth.github");
+        shell.click("desktop.admin.settings.oauth.remove");
+        let applied = calls_with(&shell, "apply");
+        assert_eq!(applied.len(), 2, "{applied:?}");
+        assert!(
+            applied[0].starts_with("apply Storage(S3 { bucket: \"blobs\", region: \"us-east-1\"")
+        );
+        assert!(!applied[0].contains("s3-secret"), "{applied:?}");
+        assert_eq!(applied[1], "apply OAuth(Clear(GitHub))");
     }
 
     fn sign_in_dialog(email: String) -> CloudDialog {

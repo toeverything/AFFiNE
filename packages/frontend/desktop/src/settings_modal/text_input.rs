@@ -94,8 +94,8 @@ impl SettingsTextInput {
     }
 
     fn reset_buffer(&mut self) {
-        let limit = self.buffer.max_utf16_len;
-        self.buffer = Utf16ImeBuffer::new(self.source.clone(), false);
+        let (limit, multiline) = (self.buffer.max_utf16_len, self.buffer.multiline);
+        self.buffer = Utf16ImeBuffer::new(self.source.clone(), multiline);
         self.buffer.max_utf16_len = limit;
     }
 
@@ -106,6 +106,12 @@ impl SettingsTextInput {
     /// Mask the input as a password field.
     pub(crate) fn set_secret(&mut self, secret: bool) {
         self.secret = secret;
+    }
+
+    /// Keep the line breaks of pasted text, as a PEM key needs. The input still shows one line,
+    /// and `Enter` still submits.
+    pub(crate) fn set_multiline(&mut self, multiline: bool) {
+        self.buffer.multiline = multiline;
     }
 
     pub(super) fn register_stop(&self, stops: &mut FocusStops) -> Option<FocusStop> {
@@ -623,7 +629,8 @@ mod tests {
                 })
                 .expect("input");
         });
-        for key in ["ctrl-a", "ctrl-c", "ctrl-x"] {
+        // The Edit menu sends the same keystrokes, so these are every way to copy or cut.
+        for key in ["ctrl-a", "ctrl-c", "ctrl-x", "cmd-a", "cmd-c", "cmd-x"] {
             app.update(|cx| {
                 ui::AnyWindowHandle::from(handle)
                     .update(cx, |_, window, cx| {

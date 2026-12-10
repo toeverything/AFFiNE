@@ -594,21 +594,13 @@ fn pick_file(app: &App) -> ui::Task<Picked> {
     })
 }
 
-#[cfg(target_arch = "wasm32")]
-#[wasm_bindgen::prelude::wasm_bindgen(module = "/src/import_export/browser.js")]
-extern "C" {
-    /// Picks one file and reads at most `max_bytes` of it: `{ name, bytes }`, or `null` when
-    /// the picker is canceled.
-    fn pick_file_head(accept: &str, max_bytes: usize) -> js_sys::Promise;
-}
-
 /// The browser file picker for one file. The read stops one byte past the license limit, so
 /// the page can refuse a larger file without reading all of it.
 #[cfg(target_arch = "wasm32")]
 fn pick_file(app: &App) -> ui::Task<Picked> {
     use affine_client::remote::MAX_LICENSE_FILE_BYTES;
 
-    let picked = pick_file_head(".lic,.license", MAX_LICENSE_FILE_BYTES + 1);
+    let picked = crate::import_export::pick_file_head(".lic,.license", MAX_LICENSE_FILE_BYTES + 1);
     app.foreground_executor().spawn(async move {
         let file = picked.await.map_err(|_| ())?;
         if file.is_null() || file.is_undefined() {

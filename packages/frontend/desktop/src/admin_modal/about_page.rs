@@ -1,58 +1,101 @@
 //! The `About` page: the server version, a newer release, the read-only server license, and the
-//! links to the documentation and the issue tracker.
+//! links of the `0.27` admin panel (GitHub, the issue tracker, the self-host documentation, and
+//! the Team plan).
+
+use std::rc::Rc;
 
 use affine_client::{admin::ServerAbout, remote::ServerDeployment};
 use affine_i18n::Key;
 use ui::{
     AnyElement, App, Entity, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, div, px,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, svg,
 };
 use ui_i18n::Locale;
+use ui_tokens::icons::{self, IconDef};
 
 use super::{
     view::MODAL_ID,
-    widgets::{error_line, info_row, page_header},
+    widgets::{Tone, action_button, error_line, info_row, page_header, utc_day},
 };
-use crate::{DesktopPalette, DesktopShellView};
+use crate::{DesktopFlexExt, DesktopPalette, DesktopShellView};
 
-const DOCS_URL: &str = "https://docs.affine.pro/self-host-affine";
-const ISSUES_URL: &str = "https://github.com/toeverything/AFFiNE/issues";
+const GITHUB_URL: &str = "https://github.com/toeverything/AFFiNE";
 
-/// The day of `ms` after the Unix epoch, as `YYYY-MM-DD` in UTC.
-pub(super) fn utc_day(ms: i64) -> String {
-    let days = ms.div_euclid(86_400_000);
-    // Civil date from days (H. Hinnant, `civil_from_days`).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}")
-}
+/// The links of the page, as the `0.27` admin panel lists them.
+const LINKS: [(&str, Key, IconDef, &str); 4] = [
+    (
+        "about.github",
+        Key::SettingsAdminAboutStar,
+        icons::GITHUB,
+        GITHUB_URL,
+    ),
+    (
+        "about.issues",
+        Key::SettingsAdminIssues,
+        icons::WARNING,
+        GITHUB_URL,
+    ),
+    (
+        "about.docs",
+        Key::SettingsAdminAboutDocs,
+        icons::ALL_DOCS,
+        "https://docs.affine.pro/docs/self-host-affine",
+    ),
+    (
+        "about.upgrade",
+        Key::SettingsAdminAboutUpgradeTeam,
+        icons::CLOUD_WORKSPACE,
+        "https://affine.pro/pricing/?type=selfhost#table",
+    ),
+];
 
-fn link(
-    id: &'static str,
-    label: &'static str,
-    url: &'static str,
-    palette: DesktopPalette,
-) -> impl IntoElement {
+/// The links in one card, each with its icon, its label, and an arrow.
+fn links(locale: Locale, palette: DesktopPalette) -> ui::Div {
+    let rows = LINKS
+        .iter()
+        .enumerate()
+        .map(|(index, &(id, label, icon, url))| {
+            let label = label.t(locale);
+            div()
+                .id(id)
+                .snapshot(ui::snap_id!("desktop.admin.{id}"), Some(MODAL_ID))
+                .snapshot_text(label)
+                .h(px(40.0))
+                .px(px(12.0))
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .text_size(px(14.0))
+                .cursor_pointer()
+                .when(index > 0, |row| {
+                    row.border_t_1().border_color(palette.border)
+                })
+                .hover(move |style| style.bg(palette.hover_overlay))
+                .child(
+                    svg()
+                        .data(icon.svg.as_bytes())
+                        .size(px(20.0))
+                        .flex_shrink(0.0)
+                        .text_color(palette.icon_secondary),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                .child(
+                    svg()
+                        .data(icons::ARROW_RIGHT_SMALL.svg.as_bytes())
+                        .size(px(20.0))
+                        .flex_shrink(0.0)
+                        .text_color(palette.icon_secondary),
+                )
+                .on_click(move |_, _, app| app.open_url(url))
+        });
     div()
-        .id(id)
-        .snapshot(ui::snap_id!("desktop.admin.{id}"), Some(MODAL_ID))
-        .snapshot_text(label)
-        .h(px(28.0))
         .flex()
-        .items_center()
-        .text_size(px(14.0))
-        .text_color(palette.accent)
-        .cursor_pointer()
-        .hover(|style| style.underline())
-        .child(label)
-        .on_click(move |_, _, app| app.open_url(url))
+        .flex_col()
+        .overflow_hidden()
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(palette.border)
+        .children(rows)
 }
 
 fn rows(about: &ServerAbout, locale: Locale, palette: DesktopPalette) -> Vec<ui::Div> {
@@ -150,7 +193,18 @@ pub(super) fn render(
             .flex_col()
             .children(rows(about, locale, palette))
             .into_any_element(),
-        None if session.about_error.is_some() => div().into_any_element(),
+        None if session.about_error.is_some() => div()
+            .flex()
+            .child(action_button(
+                "about.retry",
+                Key::SettingsAdminRetry.t(locale),
+                Tone::Plain,
+                !session.busy,
+                &shell.downgrade(),
+                palette,
+                Rc::new(|view, _, cx| view.read_admin_about(cx)),
+            ))
+            .into_any_element(),
         None => div()
             .text_size(px(14.0))
             .text_color(palette.text_secondary)
@@ -168,22 +222,6 @@ pub(super) fn render(
         ))
         .children(error_line(session.about_error.as_ref(), locale, palette))
         .child(body)
-        .child(
-            div()
-                .flex()
-                .gap(px(24.0))
-                .child(link(
-                    "about.docs",
-                    Key::SettingsAdminDocs.t(locale),
-                    DOCS_URL,
-                    palette,
-                ))
-                .child(link(
-                    "about.issues",
-                    Key::SettingsAdminIssues.t(locale),
-                    ISSUES_URL,
-                    palette,
-                )),
-        )
+        .child(links(locale, palette))
         .into_any_element()
 }

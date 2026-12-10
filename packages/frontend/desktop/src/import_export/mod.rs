@@ -21,7 +21,7 @@ mod zip_install;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use native::{choose_files, deliver, deliver_visual};
 #[cfg(target_arch = "wasm32")]
-pub(crate) use web::{choose_files, deliver};
+pub(crate) use web::{choose_files, deliver, pick_file_head};
 
 use std::collections::{HashMap, HashSet};
 

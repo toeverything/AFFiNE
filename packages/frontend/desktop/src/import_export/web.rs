@@ -16,6 +16,9 @@ extern "C" {
     #[wasm_bindgen(catch)]
     fn print_document(bytes: &[u8]) -> Result<(), JsValue>;
     fn download_document_png(name: &str, bytes: &[u8]) -> Promise;
+    /// Picks one file and reads at most `max_bytes` of it: `{ name, bytes }`, or `null` when
+    /// the picker is canceled.
+    pub(crate) fn pick_file_head(accept: &str, max_bytes: usize) -> Promise;
 }
 
 pub(crate) fn choose_files(

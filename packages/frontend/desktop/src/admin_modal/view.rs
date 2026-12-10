@@ -11,7 +11,10 @@ use ui::{
 use ui_i18n::Locale;
 use ui_tokens::{FONT_SANS, icons};
 
-use super::{AdminTab, AdminTarget, about_page, accounts_dialogs, accounts_page, setup_page};
+use super::{
+    AdminTab, AdminTarget, about_page, accounts_dialogs, accounts_page, settings_page, setup_page,
+    signing_keys_page,
+};
 use crate::{
     DesktopFlexExt, DesktopPalette, DesktopShellView, rgba_to_hsla,
     settings_modal::{FocusStops, ScrollRegion, scroll_area},
@@ -65,9 +68,19 @@ fn tabs(
                     icons::ACCOUNT.svg.as_bytes(),
                 ),
                 (
+                    AdminTab::Settings,
+                    Key::SettingsAdminNavSettings.t(locale),
+                    icons::SETTINGS.svg.as_bytes(),
+                ),
+                (
+                    AdminTab::SigningKeys,
+                    Key::SettingsAdminNavSigningKeys.t(locale),
+                    icons::LOCK.svg.as_bytes(),
+                ),
+                (
                     AdminTab::About,
                     Key::SettingsAdminNavAbout.t(locale),
-                    icons::INFORMATION.svg.as_bytes(),
+                    icons::SELFHOST.svg.as_bytes(),
                 ),
             ]
             .into_iter()
@@ -180,6 +193,10 @@ impl RenderOnce for AdminModal {
             AdminTab::Accounts => {
                 accounts_page::render(&self.shell, palette, locale, &mut stops, window, app)
             }
+            AdminTab::Settings => {
+                settings_page::render(&self.shell, palette, locale, &mut stops, window, app)
+            }
+            AdminTab::SigningKeys => signing_keys_page::render(&self.shell, palette, locale, app),
             AdminTab::About => about_page::render(&self.shell, palette, locale, app),
             AdminTab::Contributed(_) => view.map_or_else(
                 || div().into_any_element(),
@@ -197,7 +214,6 @@ impl RenderOnce for AdminModal {
             .relative()
             .w(px(width))
             .h(px(height))
-            .track_focus(&self.focus)
             .capture_key_down(move |event, window, app| {
                 let m = &event.keystroke.modifiers;
                 if event.keystroke.key == "tab"
@@ -211,20 +227,6 @@ impl RenderOnce for AdminModal {
                     app.stop_propagation();
                 }
             })
-            .on_key_down(move |event, window, app| {
-                if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
-                    let _ = esc_shell.update(app, |view, cx| {
-                        let session = view.admin.session.as_ref();
-                        if session.is_some_and(|session| session.dialog.is_some()) {
-                            view.close_account_dialog(cx);
-                        } else {
-                            view.dismiss_admin_modal(window, cx);
-                        }
-                    });
-                    window.prevent_default();
-                    app.stop_propagation();
-                }
-            })
             .occlude()
             .overflow_hidden()
             .rounded(px(12.0))
@@ -232,8 +234,6 @@ impl RenderOnce for AdminModal {
             .border_1()
             .border_color(palette.border)
             .shadow(crate::theme_shadow(mode, "--affine-popover-shadow"))
-            .font_family(FONT_SANS)
-            .text_color(palette.text_primary)
             .flex()
             .flex_row()
             .child(nav(
@@ -283,9 +283,10 @@ impl RenderOnce for AdminModal {
                         let _ = close_shell
                             .update(app, |view, cx| view.dismiss_admin_modal(window, cx));
                     }),
-            )
-            .children(overlay);
+            );
         let dismiss_shell = shell.clone();
+        // The root holds the focus, the keys, the font, and the text color of the panel and of
+        // the dialog over a page, which sits beside the panel.
         div()
             .absolute()
             .top_0()
@@ -294,6 +295,23 @@ impl RenderOnce for AdminModal {
             .flex()
             .items_center()
             .justify_center()
+            .track_focus(&self.focus)
+            .font_family(FONT_SANS)
+            .text_color(palette.text_primary)
+            .on_key_down(move |event, window, app| {
+                if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+                    let _ = esc_shell.update(app, |view, cx| {
+                        let session = view.admin.session.as_ref();
+                        if session.is_some_and(|session| session.dialog.is_some()) {
+                            view.close_account_dialog(cx);
+                        } else {
+                            view.dismiss_admin_modal(window, cx);
+                        }
+                    });
+                    window.prevent_default();
+                    app.stop_propagation();
+                }
+            })
             .child(backdrop(
                 "desktop.admin.backdrop",
                 DesktopPalette {
@@ -306,6 +324,9 @@ impl RenderOnce for AdminModal {
                 },
             ))
             .child(modal)
+            // The dialog over a page covers the whole window, as the portal of the `0.27` dialog
+            // does, so the frame of the panel draws no edge around it.
+            .children(overlay)
             .into_any_element()
     }
 }
@@ -314,7 +335,10 @@ impl DesktopShellView {
     /// Close the dialog, unless a change of an open form runs, so that its answer still shows.
     fn dismiss_admin_modal(&mut self, window: &mut Window, cx: &mut ui::Context<Self>) {
         let session = self.admin.session.as_ref();
-        if !session.is_some_and(|session| session.busy && session.dialog.is_some()) {
+        let form_runs = session.is_some_and(|session| {
+            session.busy && (session.dialog.is_some() || session.tab == AdminTab::Settings)
+        });
+        if !form_runs {
             self.dismiss_modal(window, cx);
         }
     }

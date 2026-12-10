@@ -1,5 +1,5 @@
-//! The dialogs over the `Accounts` page: add and edit an account, confirm a ban or a delete by
-//! the email of the account, and import accounts from a CSV file.
+//! The dialogs over the pages: add and edit an account, confirm a ban or a delete by the email
+//! of the account, import accounts from a CSV file, and confirm a change of a signing key.
 
 use std::rc::Rc;
 
@@ -8,15 +8,16 @@ use affine_client::admin::{
 };
 use affine_i18n::Key;
 use ui::{
-    App, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled,
-    Window, div, px,
+    App, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 use ui_i18n::Locale;
 use ui_tokens::ThemeMode;
 
 use super::{
-    AccountDialog, Danger,
+    AdminDialog, Danger,
     ops::{DEFAULT_PASSWORD_LIMITS, Request},
+    signing_keys_page,
     view::MODAL_ID,
     widgets::{Action, AdminStyleExt, Tone, action_button, field, notice_line, value_of},
 };
@@ -29,11 +30,17 @@ use crate::{
 const MAX_IMPORT_BYTES: usize = 1 << 20;
 
 impl DesktopShellView {
-    /// Open a dialog over the `Accounts` page, unless a change runs.
-    pub(crate) fn open_account_dialog(&mut self, dialog: AccountDialog, cx: &mut Context<Self>) {
+    /// Open a dialog over the page, unless a change runs. The focus leaves the inputs of the
+    /// page, so that the keys go to the dialog.
+    pub(crate) fn open_account_dialog(
+        &mut self,
+        dialog: AdminDialog,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(session) = self.admin.session.as_mut().filter(|session| !session.busy) {
             let values = match &dialog {
-                AccountDialog::Edit(user) => {
+                AdminDialog::Edit(user) => {
                     vec![
                         ("edit.name", user.name.clone()),
                         ("edit.email", user.email.clone()),
@@ -44,6 +51,7 @@ impl DesktopShellView {
             session.new_draft(values);
             session.dialog = Some(dialog);
             session.notice = None;
+            window.focus(&self.settings_focus, cx);
             cx.notify();
         }
     }
@@ -72,7 +80,7 @@ impl DesktopShellView {
             return;
         };
         let limits = session.limits.unwrap_or(DEFAULT_PASSWORD_LIMITS);
-        let Some(AccountDialog::Import {
+        let Some(AdminDialog::Import {
             rows,
             unreadable,
             outcomes,
@@ -152,17 +160,8 @@ fn pick_csv(app: &App) -> ui::Task<Picked> {
 }
 
 #[cfg(target_arch = "wasm32")]
-#[wasm_bindgen::prelude::wasm_bindgen(module = "/src/import_export/browser.js")]
-extern "C" {
-    /// Picks one file and reads at most `max_bytes` of it: `{ name, bytes }`, or `null` when
-    /// the picker is canceled.
-    #[wasm_bindgen(js_name = pick_file_head)]
-    fn pick_csv_head(accept: &str, max_bytes: usize) -> js_sys::Promise;
-}
-
-#[cfg(target_arch = "wasm32")]
 fn pick_csv(app: &App) -> ui::Task<Picked> {
-    let picked = pick_csv_head(".csv,text/csv", MAX_IMPORT_BYTES + 1);
+    let picked = crate::import_export::pick_file_head(".csv,text/csv", MAX_IMPORT_BYTES + 1);
     app.foreground_executor().spawn(async move {
         let file = picked.await.map_err(|_| ())?;
         if file.is_null() || file.is_undefined() {
@@ -185,10 +184,11 @@ fn pick_action(draft: (u64, u64)) -> Action {
     })
 }
 
-type Submit = Option<(String, Tone, bool, Action)>;
+/// The label, the look, whether it is on, and the action of the button that confirms a dialog.
+pub(super) type Submit = Option<(String, Tone, bool, Action)>;
 
 fn form(
-    dialog: &AccountDialog,
+    dialog: &AdminDialog,
     (shell, busy, locale, palette): (&Entity<DesktopShellView>, bool, Locale, DesktopPalette),
     stops: &mut FocusStops,
     window: &mut Window,
@@ -213,7 +213,10 @@ fn form(
     };
     let weak = shell.downgrade();
     match dialog {
-        AccountDialog::Add => {
+        AdminDialog::RotateKey(_) | AdminDialog::DeleteKey(_) => {
+            signing_keys_page::confirm(dialog, busy, locale)
+        }
+        AdminDialog::Add => {
             let rows = vec![
                 input(
                     "add.name",
@@ -254,7 +257,7 @@ fn form(
                 Some((label, Tone::Primary, !busy, submit)),
             )
         }
-        AccountDialog::Edit(user) => {
+        AdminDialog::Edit(user) => {
             let rows = vec![
                 input(
                     "edit.name",
@@ -291,7 +294,7 @@ fn form(
                 Some((label, Tone::Primary, changed && !busy, submit)),
             )
         }
-        AccountDialog::Confirm(danger, user) => {
+        AdminDialog::Confirm(danger, user) => {
             let (title, desc, label) = match danger {
                 Danger::Ban => (
                     Key::SettingsAdminBanTitle,
@@ -337,7 +340,7 @@ fn form(
                 )),
             )
         }
-        AccountDialog::Import {
+        AdminDialog::Import {
             rows,
             unreadable,
             outcomes,
@@ -517,6 +520,7 @@ pub(super) fn render(
         )
         .child(footer);
     let stops = Rc::new(stops);
+    let outside_shell = weak.clone();
     Some(
         div()
             .id("desktop.admin.dialog.layer")
@@ -540,6 +544,10 @@ pub(super) fn render(
                     window.prevent_default();
                     app.stop_propagation();
                 }
+            })
+            // A press beside the card closes the dialog, unless its change runs.
+            .on_click(move |_, _, app| {
+                let _ = outside_shell.update(app, |view, cx| view.close_account_dialog(cx));
             })
             .child(card),
     )

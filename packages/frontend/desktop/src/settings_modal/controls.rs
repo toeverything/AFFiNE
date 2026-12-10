@@ -167,9 +167,15 @@ impl ui::Element for ScrollBody {
     ) {
         let viewport = window.content_mask().bounds;
         let max = f32::from(bounds.size.height - viewport.size.height);
-        self.region
-            .axis
-            .set(ScrollAxis::new(self.region.axis.get().offset, max));
+        let axis = self.region.axis.get();
+        let next = ScrollAxis::new(axis.offset, max);
+        self.region.axis.set(next);
+        // The render of this frame read the old range: render the view again on the next frame,
+        // so that the scroll range and the wheel use the height that the body has now. A
+        // refresh would do nothing here, because the window draws.
+        if next.max != axis.max {
+            window.request_animation_frame();
+        }
         self.region.viewport.set(viewport);
         if let Some((top, height)) = self.region.pending_reveal.take() {
             self.region.reveal(top, height);

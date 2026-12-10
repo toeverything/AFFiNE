@@ -2,8 +2,9 @@
 
 use std::rc::Rc;
 
-use affine_client::admin::{AdminError, IssueReason};
+use affine_client::admin::{AdminError, IssueReason, ValidationIssue};
 use affine_i18n::Key;
+use blocksuite_editor::block_flow::civil_from_days;
 use ui::{
     App, Div, ElementId, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder,
@@ -79,8 +80,21 @@ pub(super) fn action_button(
         })
 }
 
-/// The form inputs that hold a password.
-const SECRET_FIELDS: [&str; 2] = ["setup.password", "add.password"];
+/// The form inputs that hold a password or a key. They paint a mask, copy nothing, and leave
+/// the form after each settings save.
+pub(super) const SECRET_FIELDS: [&str; 7] = [
+    "setup.password",
+    "add.password",
+    "mailer.password",
+    "storage.access_key",
+    "storage.secret",
+    "oauth.secret",
+    "oauth.apple_p8",
+];
+
+/// The form inputs that keep the line breaks of pasted text: the Apple `.p8` key is a PEM
+/// block.
+const MULTILINE_FIELDS: [&str; 1] = ["oauth.apple_p8"];
 
 /// A labelled input of a form. Its value lives in the form of the dialog session under
 /// `name`, so a render of the shell never resets what the user typed.
@@ -113,6 +127,7 @@ pub(super) fn field(
                 let _ = weak.update(app, |view, cx| {
                     if let Some(session) = &mut view.admin.session {
                         session.form.insert(name, text);
+                        session.edited(name);
                         cx.notify();
                     }
                 });
@@ -125,7 +140,8 @@ pub(super) fn field(
         app,
     );
     input.update(app, |input, _| {
-        input.set_secret(SECRET_FIELDS.contains(&name))
+        input.set_secret(SECRET_FIELDS.contains(&name));
+        input.set_multiline(MULTILINE_FIELDS.contains(&name));
     });
     div()
         .flex()
@@ -161,14 +177,8 @@ pub(super) fn error_text(error: &AdminError, locale: Locale) -> String {
         AdminError::InvalidEmail => Key::SettingsAdminErrorInvalidEmail,
         AdminError::InvalidPassword => Key::SettingsAdminErrorInvalidPassword,
         AdminError::ValidationFailed(issues) => {
-            return issues
-                .iter()
-                .map(|issue| match &issue.reason {
-                    IssueReason::Server(text) => text.clone(),
-                    IssueReason::Required => Key::SettingsAdminErrorRequired.t(locale).to_owned(),
-                    _ => Key::SettingsAdminErrorValidation.t(locale).to_owned(),
-                })
-                .next()
+            return (issues.first())
+                .map(|issue| issue_text(&issue.reason, locale))
                 .unwrap_or_else(|| Key::SettingsAdminErrorValidation.t(locale).to_owned());
         }
         AdminError::LastAdminProtected => Key::SettingsAdminErrorLastAdmin,
@@ -183,11 +193,111 @@ pub(super) fn error_text(error: &AdminError, locale: Locale) -> String {
         AdminError::RateLimited { .. } | AdminError::TransientNetwork => {
             Key::SettingsAdminErrorNetwork
         }
-        AdminError::MailerNotConfigured
-        | AdminError::MailDeliveryFailed
-        | AdminError::Protocol(_) => Key::SettingsAdminErrorFailed,
+        AdminError::MailerNotConfigured => Key::SettingsAdminErrorMailerNotConfigured,
+        AdminError::MailDeliveryFailed => Key::SettingsAdminErrorMailDelivery,
+        AdminError::Protocol(_) => Key::SettingsAdminErrorFailed,
     };
     key.t(locale).to_owned()
+}
+
+/// Why a field was refused. A reason of the server is its own text.
+pub(super) fn issue_text(reason: &IssueReason, locale: Locale) -> String {
+    let key = match reason {
+        IssueReason::Server(text) => return text.clone(),
+        IssueReason::Required => Key::SettingsAdminErrorRequired,
+        IssueReason::PasswordLengthRange => Key::SettingsAdminIssuePasswordRange,
+        IssueReason::PasswordMinNotBelowMax => Key::SettingsAdminIssuePasswordMinMax,
+        IssueReason::ZeroPort => Key::SettingsAdminIssueZeroPort,
+        IssueReason::MissingOidcIssuer => Key::SettingsAdminIssueOidcIssuer,
+        IssueReason::IssuerOnlyForOidc => Key::SettingsAdminIssueIssuerOnlyOidc,
+        IssueReason::AppleKeyOnlyForApple => Key::SettingsAdminIssueAppleKeyOnly,
+        IssueReason::MissingAppleSecret => Key::SettingsAdminIssueAppleSecret,
+    };
+    key.t(locale).to_owned()
+}
+
+/// The lines that tell why the fields of `field` were refused, under its input.
+pub(super) fn issue_lines(
+    issues: &[ValidationIssue],
+    field: affine_client::admin::AdminField,
+    locale: Locale,
+    palette: DesktopPalette,
+) -> impl Iterator<Item = Div> {
+    (issues.iter())
+        .filter(move |issue| issue.field == field)
+        .map(move |issue| {
+            let text = issue_text(&issue.reason, locale);
+            div()
+                .snapshot(ui::snap_id!("desktop.admin.issue"), Some(MODAL_ID))
+                .snapshot_text(text.clone())
+                .text_size(px(12.0))
+                .line_height(px(18.0))
+                .text_color(palette.danger)
+                .child(text)
+        })
+}
+
+/// A labelled switch that flips the form value `name` between `"1"` and empty.
+pub(super) fn toggle(
+    name: &'static str,
+    label: &str,
+    checked: bool,
+    enabled: bool,
+    shell: &WeakEntity<DesktopShellView>,
+    palette: DesktopPalette,
+) -> Div {
+    let shell = shell.clone();
+    // The 36 x 20 switch sits in a 40 x 24 hit target.
+    let pill = div()
+        .w(px(36.0))
+        .h(px(20.0))
+        .p(px(2.0))
+        .flex()
+        .items_center()
+        .when(checked, |pill| pill.justify_end())
+        .rounded(px(10.0))
+        .bg(if checked {
+            palette.accent
+        } else {
+            palette.border_strong
+        })
+        .child(div().size(px(16.0)).rounded(px(8.0)).bg(ui::white()));
+    let switch = div()
+        .id(("desktop.admin.toggle", ui::hash(&name)))
+        .snapshot(ui::snap_id!("desktop.admin.toggle.{name}"), Some(MODAL_ID))
+        .snapshot_text(if checked { "on" } else { "off" })
+        .w(px(40.0))
+        .h(px(24.0))
+        .flex_shrink(0.0)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(pill)
+        .map(|switch| {
+            if !enabled {
+                return switch.opacity(0.45);
+            }
+            switch.cursor_pointer().on_click(move |_, _, app| {
+                app.stop_propagation();
+                let _ = shell.update(app, |view, cx| {
+                    if let Some(session) = &mut view.admin.session {
+                        let next = if checked { "" } else { "1" };
+                        session.form.insert(name, next.to_owned());
+                        session.edited(name);
+                        cx.notify();
+                    }
+                });
+            })
+        });
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(16.0))
+        .min_h(px(28.0))
+        .text_size(px(14.0))
+        .child(div().child(label.to_owned()))
+        .child(switch)
 }
 
 /// The line that tells what the last change gave, if anything.
@@ -206,6 +316,26 @@ pub(super) fn notice_line(
             palette.text_secondary,
         ),
         AdminNotice::Failed(error) => (error_text(error, locale), palette.danger),
+        AdminNotice::HotApplied => (
+            Key::SettingsAdminHotApplied.t(locale).to_owned(),
+            palette.text_secondary,
+        ),
+        AdminNotice::RestartRequired => (
+            Key::SettingsAdminRestartRequired.t(locale).to_owned(),
+            palette.text_secondary,
+        ),
+        AdminNotice::Invalid => (
+            Key::SettingsAdminInvalid.t(locale).to_owned(),
+            palette.danger,
+        ),
+        AdminNotice::Checked => (
+            Key::SettingsAdminChecked.t(locale).to_owned(),
+            palette.text_secondary,
+        ),
+        AdminNotice::MailSent => (
+            Key::SettingsAdminTestEmailSent.t(locale).to_owned(),
+            palette.text_secondary,
+        ),
     };
     Some(
         div()
@@ -234,6 +364,12 @@ pub(super) fn error_line(
             .text_color(palette.danger)
             .child(text),
     )
+}
+
+/// The day of `ms` after the Unix epoch, as `YYYY-MM-DD` in UTC.
+pub(super) fn utc_day(ms: i64) -> String {
+    let (year, month, day) = civil_from_days(ms.div_euclid(86_400_000));
+    format!("{year:04}-{month:02}-{day:02}")
 }
 
 /// The title and the description of a page.

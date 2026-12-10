@@ -5,8 +5,9 @@
 
 use affine_client::{
     admin::{
-        AdminError, AdminResult, ImportOutcome, InitialAdmin, NewUser, PasswordLimits, ServerAbout,
-        ServerSetupStatus, UserPage, UserPatch, UserQuery,
+        AdminError, AdminResult, AdminSettings, ConfigOutcome, ImportOutcome, InitialAdmin,
+        MailDeliverySummary, MailerConfig, NewUser, PasswordLimits, ServerAbout, ServerSetupStatus,
+        SettingsChange, SigningKeysSummary, UserPage, UserPatch, UserQuery, ValidationIssue,
     },
     auth::AccountAccess,
     remote::RemoteError,
@@ -15,7 +16,7 @@ use affine_store::{AccountScope, CanonicalOrigin};
 use ui::{ClipboardItem, Context};
 
 use super::{
-    AccountDialog, AdminNotice, AdminPorts, AdminScope, AdminSession, AdminTab, AdminTarget,
+    AdminDialog, AdminNotice, AdminPorts, AdminScope, AdminSession, AdminTab, AdminTarget,
 };
 use crate::{DesktopModal, DesktopShellView, cloud::CloudDialog};
 
@@ -45,6 +46,16 @@ pub(crate) enum Request {
     Import(Vec<NewUser>),
     Status,
     CreateAdmin(InitialAdmin),
+    Settings,
+    MailDelivery,
+    Keys,
+    /// Check a settings change without saving it.
+    Check(SettingsChange),
+    Apply(SettingsChange),
+    TestEmail(MailerConfig),
+    /// Rotate the signing key whose ID is still the active one.
+    RotateKey(String),
+    DeleteKey(String),
 }
 
 enum Reply {
@@ -57,6 +68,12 @@ enum Reply {
     Imported(Vec<ImportOutcome>),
     Status(ServerSetupStatus),
     Created(String),
+    Settings(AdminSettings),
+    MailDelivery(MailDeliverySummary),
+    Keys(SigningKeysSummary),
+    Checked(Vec<ValidationIssue>),
+    Applied(ConfigOutcome),
+    MailSent,
 }
 
 /// A read of the open dialog.
@@ -70,6 +87,9 @@ enum Read {
     Seats,
     About,
     Limits,
+    Settings,
+    MailDelivery,
+    Keys,
 }
 
 /// Who waits for an answer.
@@ -129,6 +149,18 @@ async fn perform(
         Request::Delete(id) => done(port.delete_user(scope, &id).await),
         Request::ResetLink(id) => port.password_reset_link(scope, &id).await.map(Reply::Link),
         Request::Import(users) => port.import_users(scope, &users).await.map(Reply::Imported),
+        Request::Settings => port.settings(scope).await.map(Reply::Settings),
+        Request::MailDelivery => (port.mail_delivery_summary(scope).await).map(Reply::MailDelivery),
+        Request::Keys => port.signing_keys(scope).await.map(Reply::Keys),
+        Request::Check(change) => {
+            (port.validate_settings(scope, &change).await).map(Reply::Checked)
+        }
+        Request::Apply(change) => (port.apply_settings(scope, &change).await).map(Reply::Applied),
+        Request::TestEmail(mailer) => {
+            (port.send_test_email(scope, &mailer).await).map(|()| Reply::MailSent)
+        }
+        Request::RotateKey(id) => (port.rotate_signing_key(scope, &id).await).map(Reply::Keys),
+        Request::DeleteKey(id) => (port.delete_signing_key(scope, &id).await).map(Reply::Keys),
         Request::Status | Request::CreateAdmin(_) => Err(AdminError::Unsupported),
     }
 }
@@ -206,13 +238,16 @@ impl DesktopShellView {
         session.tab = tab;
         session.dialog = None;
         session.notice = None;
+        session.issues.clear();
+        session.group = None;
         session.new_draft([]);
-        let (about, users) = (session.about.is_none(), session.users.is_none());
-        if tab == AdminTab::About && about {
-            session.about_error = None;
-            self.admin_read(Request::About, Read::About, cx);
-        } else if tab == AdminTab::Accounts && users {
-            self.reload_admin_users(cx);
+        match tab {
+            AdminTab::About if session.about.is_none() => self.read_admin_about(cx),
+            AdminTab::Accounts if session.users.is_none() => self.reload_admin_users(cx),
+            AdminTab::Settings if session.settings.is_some() => session.prefill_settings(None),
+            AdminTab::Settings => self.read_admin_settings(cx),
+            AdminTab::SigningKeys if session.keys.is_none() => self.read_signing_keys(cx),
+            _ => {}
         }
         cx.notify();
     }
@@ -293,6 +328,29 @@ impl DesktopShellView {
             all: session.keyword.trim().is_empty(),
         };
         self.admin_read(Request::Users(query), read, cx);
+    }
+
+    pub(crate) fn read_admin_about(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = &mut self.admin.session {
+            session.about_error = None;
+            self.admin_read(Request::About, Read::About, cx);
+        }
+    }
+
+    /// Read the settings and the mail delivery counts again.
+    pub(crate) fn read_admin_settings(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = &mut self.admin.session {
+            session.settings_error = None;
+            self.admin_read(Request::Settings, Read::Settings, cx);
+            self.admin_read(Request::MailDelivery, Read::MailDelivery, cx);
+        }
+    }
+
+    pub(crate) fn read_signing_keys(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = &mut self.admin.session {
+            session.keys_error = None;
+            self.admin_read(Request::Keys, Read::Keys, cx);
+        }
     }
 
     /// Search the accounts for `keyword` from the first page.
@@ -468,15 +526,26 @@ impl DesktopShellView {
                         session.users_error = Some(error);
                     }
                     Read::About => session.about_error = Some(error),
+                    Read::Settings => session.settings_error = Some(error),
+                    Read::Keys => session.keys_error = Some(error),
+                    // A server that does not tell the counts shows none, and no error.
+                    Read::MailDelivery if error != AdminError::Unsupported => {
+                        session.mail_delivery_error = Some(error);
+                    }
                     _ => {}
                 }
                 return;
             }
         };
         match (read, reply) {
-            (Read::Users { read, all }, Reply::Users(page)) if read == session.users_read => {
+            (Read::Users { read, all }, Reply::Users(page)) => {
+                // A list without a keyword counts the seats, also when a search came after it.
                 if all {
                     session.used_seats = Some(page.total_count);
+                    session.seat_limit = page.seat_limit;
+                }
+                if read != session.users_read {
+                    return;
                 }
                 session.seat_limit = page.seat_limit;
                 // A change emptied the last page: show the page that is last now.
@@ -498,6 +567,16 @@ impl DesktopShellView {
             }
             (Read::About, Reply::About(about)) => session.about = Some(about),
             (Read::Limits, Reply::Limits(limits)) => session.limits = Some(limits),
+            (Read::Settings, Reply::Settings(settings)) => {
+                session.limits = Some(settings.access.password_requirements);
+                let before = session.settings.replace(settings);
+                session.prefill_settings(before.as_ref());
+            }
+            (Read::MailDelivery, Reply::MailDelivery(counts)) => {
+                session.mail_delivery = Some(counts);
+                session.mail_delivery_error = None;
+            }
+            (Read::Keys, Reply::Keys(keys)) => session.keys = Some(keys),
             _ => {}
         }
     }
@@ -516,6 +595,11 @@ impl DesktopShellView {
         if latest {
             session.busy = false;
         }
+        // A save drops the secrets that the form held, whatever the answer.
+        if session.applying == Some(number) {
+            session.applying = None;
+            session.drop_secrets();
+        }
         let reply = match result {
             Ok(reply) => reply,
             Err(error @ (AdminError::Forbidden | AdminError::SessionExpired)) => {
@@ -523,11 +607,22 @@ impl DesktopShellView {
             }
             Err(error) => {
                 if latest {
+                    if let AdminError::ValidationFailed(issues) = &error {
+                        session.issues = issues.clone();
+                    }
+                    // A key that changed since the read: show the keys of the server now.
+                    let stale_keys = matches!(error, AdminError::Conflict(_))
+                        && session.tab == AdminTab::SigningKeys;
                     session.notice = Some(AdminNotice::Failed(error));
+                    if stale_keys {
+                        session.dialog = None;
+                        self.read_signing_keys(cx);
+                    }
                 }
                 return;
             }
         };
+        let mut reread_settings = false;
         let reload = match reply {
             Reply::Done => {
                 if latest {
@@ -545,7 +640,7 @@ impl DesktopShellView {
                 false
             }
             Reply::Imported(outcomes) => {
-                if let Some(AccountDialog::Import {
+                if let Some(AdminDialog::Import {
                     outcomes: shown, ..
                 }) = &mut session.dialog
                 {
@@ -558,6 +653,41 @@ impl DesktopShellView {
                 session.new_draft([]);
                 false
             }
+            Reply::Checked(issues) if latest => {
+                session.notice = Some(if issues.is_empty() {
+                    AdminNotice::Checked
+                } else {
+                    AdminNotice::Invalid
+                });
+                session.issues = issues;
+                false
+            }
+            Reply::Applied(outcome) if latest => {
+                let notice = match outcome {
+                    ConfigOutcome::Invalid(issues) => {
+                        session.issues = issues;
+                        AdminNotice::Invalid
+                    }
+                    ConfigOutcome::Saved => AdminNotice::Saved,
+                    ConfigOutcome::HotApplied => AdminNotice::HotApplied,
+                    ConfigOutcome::RestartRequired => AdminNotice::RestartRequired,
+                };
+                reread_settings = notice != AdminNotice::Invalid;
+                session.notice = Some(notice);
+                false
+            }
+            Reply::MailSent if latest => {
+                session.notice = Some(AdminNotice::MailSent);
+                false
+            }
+            Reply::Keys(keys) => {
+                session.keys = Some(keys);
+                if latest {
+                    session.notice = Some(AdminNotice::Saved);
+                    session.dialog = None;
+                }
+                false
+            }
             _ => false,
         };
         if reload {
@@ -566,6 +696,9 @@ impl DesktopShellView {
             if !all {
                 self.admin_read(Request::Seats, Read::Seats, cx);
             }
+        }
+        if reread_settings {
+            self.read_admin_settings(cx);
         }
     }
 

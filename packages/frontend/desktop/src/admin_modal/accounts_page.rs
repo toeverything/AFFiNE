@@ -12,7 +12,7 @@ use ui::{
 use ui_i18n::Locale;
 
 use super::{
-    AccountDialog, Danger,
+    AdminDialog, Danger,
     ops::{Request, USER_PAGE_SIZE},
     view::MODAL_ID,
     widgets::{AdminStyleExt, Tone, action_button, error_line, notice_line, page_header},
@@ -238,7 +238,9 @@ fn user_actions(
         !busy,
         shell,
         palette,
-        Rc::new(move |view, _, cx| view.open_account_dialog(AccountDialog::Edit(edit.clone()), cx)),
+        Rc::new(move |view, window, cx| {
+            view.open_account_dialog(AdminDialog::Edit(edit.clone()), window, cx)
+        }),
     )];
     if !own {
         let (label, request): (_, fn(String) -> Request) = if user.is_admin {
@@ -284,8 +286,8 @@ fn user_actions(
     let danger = (!own).then(|| {
         let confirm = |danger: Danger| -> super::widgets::Action {
             let user = user.clone();
-            Rc::new(move |view, _, cx| {
-                view.open_account_dialog(AccountDialog::Confirm(danger, user.clone()), cx);
+            Rc::new(move |view, window, cx| {
+                view.open_account_dialog(AdminDialog::Confirm(danger, user.clone()), window, cx);
             })
         };
         div()
@@ -430,7 +432,7 @@ pub(super) fn render(
             !snap.busy && !snap.full && snap.page.is_some(),
             &weak,
             palette,
-            Rc::new(|view, _, cx| view.open_account_dialog(AccountDialog::Add, cx)),
+            Rc::new(|view, window, cx| view.open_account_dialog(AdminDialog::Add, window, cx)),
         ))
         .child(action_button(
             "accounts.import",
@@ -439,13 +441,13 @@ pub(super) fn render(
             !snap.busy && !snap.full && snap.page.is_some(),
             &weak,
             palette,
-            Rc::new(|view, _, cx| {
-                let dialog = AccountDialog::Import {
+            Rc::new(|view, window, cx| {
+                let dialog = AdminDialog::Import {
                     rows: Vec::new(),
                     unreadable: false,
                     outcomes: None,
                 };
-                view.open_account_dialog(dialog, cx);
+                view.open_account_dialog(dialog, window, cx);
             }),
         ));
     let list: AnyElement = match &snap.page {
