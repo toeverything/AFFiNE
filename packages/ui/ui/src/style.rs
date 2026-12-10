@@ -15,15 +15,6 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
-/// Use this struct for interfacing with the 'debug_below' styling from your own elements.
-/// If a parent element has this style set on it, then this struct will be set as a global in
-/// GPUI.
-#[cfg(debug_assertions)]
-pub struct DebugBelow;
-
-#[cfg(debug_assertions)]
-impl crate::Global for DebugBelow {}
-
 /// How to fit the image into the bounds of the element.
 pub enum ObjectFit {
     /// The image will be stretched to fill the bounds of the element.
@@ -258,10 +249,6 @@ pub struct Style {
     /// Whether to draw a red debugging outline around this element
     #[cfg(debug_assertions)]
     pub debug: bool,
-
-    /// Whether to draw a red debugging outline around this element and all of its conforming children
-    #[cfg(debug_assertions)]
-    pub debug_below: bool,
 }
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StyleRefinement {
@@ -336,9 +323,6 @@ pub struct StyleRefinement {
     #[cfg(debug_assertions)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub debug: Option<bool>,
-    #[cfg(debug_assertions)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub debug_below: Option<bool>,
 }
 
 impl crate::refineable::IsEmpty for StyleRefinement {
@@ -428,10 +412,6 @@ impl crate::refineable::IsEmpty for StyleRefinement {
         #[cfg(debug_assertions)]
         {
             empty = empty && self.debug.is_none();
-        }
-        #[cfg(debug_assertions)]
-        {
-            empty = empty && self.debug_below.is_none();
         }
         empty
     }
@@ -524,10 +504,6 @@ impl crate::refineable::Refineable for Style {
         #[cfg(debug_assertions)]
         if let Some(ref val) = refinement.debug {
             self.debug = val.clone();
-        }
-        #[cfg(debug_assertions)]
-        if let Some(ref val) = refinement.debug_below {
-            self.debug_below = val.clone();
         }
     }
 
@@ -736,14 +712,6 @@ impl crate::refineable::Refineable for Style {
         {
             sup = sup && refinement.debug.as_ref().is_none_or(|v| &self.debug == v);
         }
-        #[cfg(debug_assertions)]
-        {
-            sup = sup
-                && refinement
-                    .debug_below
-                    .as_ref()
-                    .is_none_or(|v| &self.debug_below == v);
-        }
         sup
     }
 
@@ -832,10 +800,6 @@ impl crate::refineable::Refineable for Style {
         #[cfg(debug_assertions)]
         if refinement.debug.as_ref() != Some(&self.debug) {
             out.debug = Some(self.debug.clone());
-        }
-        #[cfg(debug_assertions)]
-        if refinement.debug_below.as_ref() != Some(&self.debug_below) {
-            out.debug_below = Some(self.debug_below.clone());
         }
         out
     }
@@ -928,10 +892,6 @@ impl crate::refineable::Refineable for StyleRefinement {
         #[cfg(debug_assertions)]
         if let Some(ref val) = refinement.debug {
             self.debug = Some(val.clone());
-        }
-        #[cfg(debug_assertions)]
-        if let Some(ref val) = refinement.debug_below {
-            self.debug_below = Some(val.clone());
         }
     }
 
@@ -1144,14 +1104,6 @@ impl crate::refineable::Refineable for StyleRefinement {
                     .as_ref()
                     .is_none_or(|v| self.debug.as_ref() == Some(v));
         }
-        #[cfg(debug_assertions)]
-        {
-            sup = sup
-                && refinement
-                    .debug_below
-                    .as_ref()
-                    .is_none_or(|v| self.debug_below.as_ref() == Some(v));
-        }
         sup
     }
 
@@ -1240,10 +1192,6 @@ impl crate::refineable::Refineable for StyleRefinement {
         #[cfg(debug_assertions)]
         if self.debug != refinement.debug {
             out.debug = self.debug.clone();
-        }
-        #[cfg(debug_assertions)]
-        if self.debug_below != refinement.debug_below {
-            out.debug_below = self.debug_below.clone();
         }
         out
     }
@@ -2147,12 +2095,7 @@ impl Style {
         continuation: impl FnOnce(&mut Window, &mut App),
     ) {
         #[cfg(debug_assertions)]
-        if self.debug_below {
-            cx.set_global(DebugBelow)
-        }
-
-        #[cfg(debug_assertions)]
-        if self.debug || cx.has_global::<DebugBelow>() {
+        if self.debug {
             window.paint_quad(crate::outline(bounds, crate::red(), BorderStyle::default()));
         }
 
@@ -2209,11 +2152,6 @@ impl Style {
                 self.border_style,
             ));
         }
-
-        #[cfg(debug_assertions)]
-        if self.debug_below {
-            cx.remove_global::<DebugBelow>();
-        }
     }
 
     fn is_border_visible(&self) -> bool {
@@ -2268,8 +2206,6 @@ impl Default for Style {
 
             #[cfg(debug_assertions)]
             debug: false,
-            #[cfg(debug_assertions)]
-            debug_below: false,
         }
     }
 }

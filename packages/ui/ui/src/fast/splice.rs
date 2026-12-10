@@ -100,9 +100,6 @@ impl Window {
         cached_style: Option<&StyleRefinement>,
         parent_layout_key: Option<u64>,
     ) -> Option<Rebuild> {
-        if !self.image_cache_stack.is_empty() {
-            return None;
-        }
         Some(Rebuild {
             view: handle.0.clone()?,
             parent_layout_key: parent_layout_key?,

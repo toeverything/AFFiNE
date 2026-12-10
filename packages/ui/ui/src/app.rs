@@ -33,15 +33,14 @@ use crate::{
     Action, ActionBuildError, ActionRegistry, ActivationPolicy, ActivityGuard, Any, AnyView,
     AnyWindowHandle, AppContext, AppLifecyclePhase, Arena, ArenaBox, Asset, AssetSource,
     BackgroundExecutor, Bounds, ClipboardItem, ClipboardReadError, CursorStyle, DispatchPhase,
-    DisplayChanges, DisplayEvent, DisplayId, EventEmitter, ExternalDragPayload, FocusHandle,
-    FocusMap, ForegroundExecutor, Global, KeyBinding, KeyContext, Keymap, Keystroke, LayoutId,
-    Menu, MenuItem, MissingGlyph, OwnedMenu, PathPromptOptions, Pixels, Platform, PlatformDisplay,
-    PlatformKeyboardLayout, PlatformKeyboardMapper, Point, PowerMode, Priority, PromptBuilder,
-    PromptButton, PromptHandle, PromptLevel, Render, RenderImage, RenderablePromptHandle,
-    Reservation, ScreenCaptureSource, SharedString, SubscriberSet, Subscription, SvgRenderer,
-    SystemNotification, SystemNotificationResponse, Task, TextRenderingMode, TextSystem,
-    ThermalState, Window, WindowAppearance, WindowBounds, WindowButtonLayout, WindowHandle,
-    WindowId, WindowInvalidator, WindowingRequest, hash, init_app_menus,
+    DisplayId, EventEmitter, ExternalDragPayload, FocusHandle, FocusMap, ForegroundExecutor,
+    Global, KeyBinding, KeyContext, Keymap, Keystroke, LayoutId, Menu, MenuItem, MissingGlyph,
+    OwnedMenu, PathPromptOptions, Pixels, Platform, PlatformDisplay, PlatformKeyboardLayout,
+    PlatformKeyboardMapper, Point, PowerMode, Priority, PromptBuilder, PromptButton, PromptHandle,
+    PromptLevel, Render, RenderImage, RenderablePromptHandle, Reservation, SharedString,
+    SubscriberSet, Subscription, SvgRenderer, Task, TextRenderingMode, TextSystem, ThermalState,
+    Window, WindowAppearance, WindowBounds, WindowButtonLayout, WindowHandle, WindowId,
+    WindowInvalidator, WindowingRequest, hash, init_app_menus,
 };
 
 mod async_context;
@@ -338,25 +337,12 @@ impl Application {
 
 type Handler = Box<dyn FnMut(&mut App) -> bool + 'static>;
 type AppLifecycleHandler = Box<dyn FnMut(AppLifecyclePhase, &mut App) -> bool + 'static>;
-type DisplayHandler = Box<dyn FnMut(DisplayEvent, &mut App) -> bool + 'static>;
 
 /// The properties of a display that GPUI reports changes to.
 #[derive(Clone, Copy, PartialEq)]
 struct DisplayState {
     bounds: Bounds<Pixels>,
     refresh_interval: Option<Duration>,
-}
-
-impl DisplayState {
-    fn changes_from(&self, previous: &DisplayState) -> DisplayChanges {
-        let mut changes = DisplayChanges::empty();
-        changes.set(DisplayChanges::BOUNDS, self.bounds != previous.bounds);
-        changes.set(
-            DisplayChanges::REFRESH_INTERVAL,
-            self.refresh_interval != previous.refresh_interval,
-        );
-        changes
-    }
 }
 
 fn read_displays(platform: &dyn Platform) -> HashMap<DisplayId, DisplayState> {
@@ -371,25 +357,6 @@ fn read_displays(platform: &dyn Platform) -> HashMap<DisplayId, DisplayState> {
             (display.id(), state)
         })
         .collect()
-}
-
-/// The events that turn one snapshot of the connected displays into the next.
-fn display_events(
-    previous: &HashMap<DisplayId, DisplayState>,
-    current: &HashMap<DisplayId, DisplayState>,
-) -> Vec<DisplayEvent> {
-    let removed = previous
-        .keys()
-        .filter(|id| !current.contains_key(id))
-        .map(|id| DisplayEvent::Removed(*id));
-    let added_or_changed = current.iter().filter_map(|(id, state)| {
-        let Some(previous_state) = previous.get(id) else {
-            return Some(DisplayEvent::Added(*id));
-        };
-        let changes = state.changes_from(previous_state);
-        (!changes.is_empty()).then_some(DisplayEvent::Changed { id: *id, changes })
-    });
-    removed.chain(added_or_changed).collect()
 }
 type Listener = Box<dyn FnMut(&dyn Any, &mut App) -> bool + 'static>;
 type MissingGlyphCallback = Box<dyn FnMut(&[MissingGlyph], &mut App) + 'static>;
@@ -467,22 +434,6 @@ pub enum QuitMode {
     LastWindowClosed,
     /// Quit only when requested via [`App::quit`].
     Explicit,
-}
-
-/// Controls when GPUI hides the mouse cursor in response to keyboard input.
-///
-/// Restoration on mouse motion is handled by the platform layer; this enum
-/// only describes the policy for *triggering* a hide.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub enum CursorHideMode {
-    /// Never hide the cursor automatically.
-    Never,
-    /// Hide on character-producing key presses (typing).
-    OnTyping,
-    /// Hide on character-producing key presses, *and* when a key binding
-    /// resolves to an action that consumes the keystroke.
-    #[default]
-    OnTypingAndAction,
 }
 
 #[doc(hidden)]
@@ -754,7 +705,6 @@ pub struct App {
     pub(crate) keyboard_layout_observers: SingleSubscriberSet<Handler>,
     missing_glyph_callback: Rc<MissingGlyphCallbackSlot>,
     pub(crate) thermal_state_observers: SingleSubscriberSet<Handler>,
-    pub(crate) display_observers: SingleSubscriberSet<DisplayHandler>,
     /// The connected displays, as of the platform's last display change
     /// notification.
     displays: HashMap<DisplayId, DisplayState>,
@@ -809,7 +759,6 @@ pub struct App {
 
     pub(crate) window_update_stack: Vec<WindowUpdateEntry>,
     pub(crate) mode: GpuiMode,
-    pub(crate) cursor_hide_mode: CursorHideMode,
     pub(crate) reduce_motion: bool,
     /// Origin of the shared clock that phase-locks synced repeating animations.
     pub(crate) synced_animation_epoch: Instant,
@@ -900,7 +849,6 @@ impl App {
                 keyboard_layout_observers: SingleSubscriberSet::new(),
                 missing_glyph_callback: Rc::default(),
                 thermal_state_observers: SingleSubscriberSet::new(),
-                display_observers: SingleSubscriberSet::new(),
                 displays: read_displays(platform.as_ref()),
                 system_sleep_observers: SingleSubscriberSet::new(),
                 system_wake_observers: SingleSubscriberSet::new(),
@@ -917,7 +865,6 @@ impl App {
                 prompt_builder: Some(PromptBuilder::Default),
                 quit_mode: QuitMode::default(),
                 quitting: false,
-                cursor_hide_mode: CursorHideMode::default(),
                 reduce_motion: false,
                 synced_animation_epoch,
                 power_mode,
@@ -1194,23 +1141,9 @@ impl App {
         self.platform.graphical_environment()
     }
 
-    /// Returns the current policy for hiding the cursor in response to
-    /// keyboard input.
-    pub fn cursor_hide_mode(&self) -> CursorHideMode {
-        self.cursor_hide_mode
-    }
-
-    /// Sets the policy controlling when GPUI hides the cursor in response
-    /// to keyboard input.
-    pub fn set_cursor_hide_mode(&mut self, mode: CursorHideMode) {
-        self.cursor_hide_mode = mode;
-    }
-
     /// Returns whether the cursor is currently visible according to the
     /// platform. This will report `false` after a keyboard input has hidden
     /// the cursor and the user has not yet moved the mouse to restore it.
-    ///
-    /// See [`App::set_cursor_hide_mode`].
     pub fn is_cursor_visible(&self) -> bool {
         self.platform.is_cursor_visible()
     }
@@ -1495,18 +1428,6 @@ impl App {
         self.platform.primary_display()
     }
 
-    /// Returns whether `screen_capture_sources` may work.
-    pub fn is_screen_capture_supported(&self) -> bool {
-        self.platform.is_screen_capture_supported()
-    }
-
-    /// Returns a list of available screen capture sources.
-    pub fn screen_capture_sources(
-        &self,
-    ) -> oneshot::Receiver<Result<Vec<Rc<dyn ScreenCaptureSource>>>> {
-        self.platform.screen_capture_sources()
-    }
-
     /// Returns the display with the given ID, if one exists.
     pub fn find_display(&self, id: DisplayId) -> Option<Rc<dyn PlatformDisplay>> {
         self.displays()
@@ -1611,26 +1532,23 @@ impl App {
     }
 
     pub(crate) fn displays_changed(&mut self) {
-        let current = read_displays(self.platform.as_ref());
-        let events = display_events(&self.displays, &current);
-        self.displays = current;
-        for event in &events {
-            let DisplayEvent::Changed { id, .. } = *event else {
-                continue;
-            };
-            for handle in self.windows() {
-                self.update_window(handle, |_, window, cx| {
-                    if window.display_id == Some(id) {
-                        window.notify_display_observers(cx);
-                    }
-                })
-                .log_err();
-            }
+        let previous = mem::replace(&mut self.displays, read_displays(self.platform.as_ref()));
+        let changed: Vec<DisplayId> = self
+            .displays
+            .iter()
+            .filter(|(id, state)| previous.get(id).is_some_and(|before| before != *state))
+            .map(|(id, _)| *id)
+            .collect();
+        if changed.is_empty() {
+            return;
         }
-        for event in events {
-            self.display_observers
-                .clone()
-                .retain(|callback| (callback)(event, self));
+        for handle in self.windows() {
+            self.update_window(handle, |_, window, cx| {
+                if window.display_id.is_some_and(|id| changed.contains(&id)) {
+                    window.notify_display_observers(cx);
+                }
+            })
+            .log_err();
         }
     }
 
@@ -1642,18 +1560,6 @@ impl App {
     /// display change notification.
     pub(crate) fn display_refresh_interval(&self, id: DisplayId) -> Option<Duration> {
         self.displays.get(&id)?.refresh_interval
-    }
-
-    /// Invokes a handler when a display is connected, disconnected, or its
-    /// properties change.
-    pub fn observe_displays<F>(&self, mut callback: F) -> Subscription
-    where
-        F: 'static + FnMut(DisplayEvent, &mut App),
-    {
-        self.display_observers.insert(Box::new(move |event, cx| {
-            callback(event, cx);
-            true
-        }))
     }
 
     /// Invokes a handler when the system wakes from sleep.
@@ -1847,40 +1753,6 @@ impl App {
     /// before opening windows or posting notifications.
     pub fn set_app_identity(&self, identifier: &str, name: &str) {
         self.platform.set_app_identity(identifier, name);
-    }
-
-    /// Posts a notification to the operating system's notification center.
-    ///
-    /// Posting a notification whose [`SystemNotification::tag`] matches an
-    /// earlier one replaces that notification where the platform supports it.
-    /// No-op on platforms without notification support, or when delivery is
-    /// unavailable (e.g. authorization was denied).
-    pub fn show_system_notification(&self, notification: SystemNotification) {
-        self.platform.show_system_notification(notification);
-    }
-
-    /// Removes the delivered or pending notification with this tag.
-    ///
-    /// Best-effort: some platforms cannot retract a notification once shown,
-    /// in which case it ages out of the notification center on its own.
-    pub fn dismiss_system_notification(&self, tag: &str) {
-        self.platform.dismiss_system_notification(tag);
-    }
-
-    /// Registers the handler invoked when the user activates a system
-    /// notification, either by clicking its body or one of its action
-    /// buttons. Subsequent registrations replace the handler.
-    pub fn on_system_notification_response<F>(&self, mut callback: F)
-    where
-        F: 'static + FnMut(SystemNotificationResponse, &mut App),
-    {
-        let this = self.this.clone();
-        self.platform
-            .on_system_notification_response(Box::new(move |response| {
-                if let Some(app) = this.upgrade() {
-                    callback(response, &mut app.borrow_mut());
-                }
-            }));
     }
 
     /// Returns the full pathname of the current app bundle.

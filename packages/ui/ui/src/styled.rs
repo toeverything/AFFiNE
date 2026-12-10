@@ -570,11 +570,4 @@ pub trait Styled: Sized {
         self.style().debug = Some(true);
         self
     }
-
-    /// Draws a debug border on all conforming elements below this element.
-    #[cfg(debug_assertions)]
-    fn debug_below(mut self) -> Self {
-        self.style().debug_below = Some(true);
-        self
-    }
 }

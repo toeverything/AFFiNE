@@ -30,11 +30,6 @@ pub mod wgpu;
 /// Types for configuring parent-anchored popup windows such as menus, dropdowns and tooltips.
 pub mod popup;
 
-#[cfg(any(test, feature = "harness"))]
-mod threaded_dispatcher;
-
-pub(crate) type PlatformScreenCaptureFrame = ();
-
 use crate::collections::FxHashMap;
 use crate::scheduler::Instant;
 pub use crate::scheduler::RunnableMeta;
@@ -115,36 +110,6 @@ impl WindowVisibility {
     }
 }
 
-/// A change to the connected displays, reported through
-/// [`App::observe_displays`](crate::App::observe_displays).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum DisplayEvent {
-    /// A display was connected.
-    Added(DisplayId),
-    /// A display was disconnected. Windows on it are moved to another
-    /// display by the platform.
-    Removed(DisplayId),
-    /// A connected display's properties changed.
-    Changed {
-        /// The display that changed.
-        id: DisplayId,
-        /// Which of its properties changed.
-        changes: DisplayChanges,
-    },
-}
-
-bitflags::bitflags! {
-    /// The properties of a display that a [`DisplayEvent::Changed`] reports.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    pub struct DisplayChanges: u8 {
-        /// [`PlatformDisplay::bounds`] changed.
-        const BOUNDS = 1 << 0;
-        /// [`PlatformDisplay::refresh_interval`] changed.
-        const REFRESH_INTERVAL = 1 << 1;
-    }
-}
-
 /// Converts a refresh rate in hertz to the time between refreshes, rejecting
 /// the zero, negative, and non-finite rates platforms use to mean "unknown".
 pub fn refresh_interval_from_hz(hertz: f64) -> Option<Duration> {
@@ -166,9 +131,6 @@ pub enum ActivationPolicy {
     Accessory,
 }
 
-#[cfg(any(test, feature = "harness"))]
-pub use threaded_dispatcher::ThreadedDispatcher;
-
 /// Keeps an operating system activity, such as an idle sleep inhibitor, alive until dropped.
 pub struct ActivityGuard {
     _release: crate::gpui_util::Deferred<Box<dyn FnOnce() + Send>>,
@@ -188,18 +150,6 @@ impl ActivityGuard {
     }
 }
 
-// TODO(jk): return an enum instead of a string
-/// Return which compositor we're guessing we'll use.
-/// Does not attempt to connect to the given compositor.
-#[cfg(target_os = "linux")]
-#[inline]
-pub fn guess_compositor() -> &'static str {
-    if std::env::var_os("ZED_HEADLESS").is_some() {
-        return "headless";
-    }
-    GraphicalEnvironment::detect().guess_compositor()
-}
-
 /// The graphical session to connect to: the variables that locate its display server, as some
 /// process sees them.
 ///
@@ -217,11 +167,6 @@ pub struct GraphicalEnvironment {
     pub x11_display: Option<OsString>,
     /// `XDG_RUNTIME_DIR`: the directory containing Wayland sockets.
     pub xdg_runtime_dir: Option<OsString>,
-    /// `XDG_CURRENT_DESKTOP`: the session's desktop environment, such as `ubuntu:GNOME`.
-    ///
-    /// Only reported by [`GraphicalEnvironment::desktop_environment`]; [`GraphicalEnvironment::apply_to`]
-    /// leaves it alone.
-    pub current_desktop: Option<OsString>,
     /// `XDG_ACTIVATION_TOKEN`: lets the first window take focus on Wayland.
     ///
     /// A platform takes this process's token from its environment when it's created, and uses
@@ -250,11 +195,6 @@ impl GraphicalEnvironment {
 
     /// Does nothing on this platform.
     pub fn apply_to(&self, _command: &mut std::process::Command) {}
-
-    /// Returns `None`: this platform has no desktop environments to tell apart.
-    pub fn desktop_environment(&self) -> Option<String> {
-        None
-    }
 }
 
 /// A display mode for [`App::request_windowing`] to switch to.
@@ -277,7 +217,6 @@ impl GraphicalEnvironment {
             wayland_display: std::env::var_os("WAYLAND_DISPLAY"),
             x11_display: std::env::var_os("DISPLAY"),
             xdg_runtime_dir: std::env::var_os("XDG_RUNTIME_DIR"),
-            current_desktop: std::env::var_os("XDG_CURRENT_DESKTOP"),
             activation_token: None,
         }
     }
@@ -296,39 +235,6 @@ impl GraphicalEnvironment {
                 None => command.env_remove(name),
             };
         }
-    }
-
-    /// Returns the session's desktop environment, if `XDG_CURRENT_DESKTOP` names one.
-    ///
-    /// The value is a colon-separated list ordered from most to least specific,
-    /// such as `ubuntu:GNOME`.
-    pub fn desktop_environment(&self) -> Option<String> {
-        self.current_desktop
-            .as_ref()
-            .and_then(|desktop| desktop.to_str())
-            .filter(|desktop| !desktop.is_empty())
-            .map(str::to_owned)
-    }
-
-    /// Returns the compositor this environment selects: Wayland, then X11, then headless.
-    ///
-    /// Does not attempt to connect to the compositor.
-    pub fn guess_compositor(&self) -> &'static str {
-        "headless"
-    }
-}
-
-#[cfg(target_os = "linux")]
-bitflags::bitflags! {
-    /// The windowing modes a platform may start in or switch to.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub struct WindowingModes: u8 {
-        /// Connected to a Wayland compositor.
-        const WAYLAND = 1 << 0;
-        /// Connected to an X server.
-        const X11 = 1 << 1;
-        /// No display server. Windows lay out and handle input but draw nothing.
-        const HEADLESS = 1 << 2;
     }
 }
 
@@ -373,22 +279,6 @@ pub trait Platform: 'static {
     fn active_window(&self) -> Option<AnyWindowHandle>;
     fn window_stack(&self) -> Option<Vec<AnyWindowHandle>> {
         None
-    }
-
-    fn is_screen_capture_supported(&self) -> bool {
-        false
-    }
-
-    fn screen_capture_sources(
-        &self,
-    ) -> oneshot::Receiver<anyhow::Result<Vec<Rc<dyn ScreenCaptureSource>>>> {
-        let (sources_tx, sources_rx) = oneshot::channel();
-        sources_tx
-            .send(Err(anyhow::anyhow!(
-                "gpui was compiled without the screen-capture feature"
-            )))
-            .ok();
-        sources_rx
     }
 
     fn open_window(
@@ -502,36 +392,6 @@ pub trait Platform: 'static {
         _ = (identifier, name);
     }
 
-    /// Posts a notification to the operating system's notification center.
-    ///
-    /// Posting a notification whose [`SystemNotification::tag`] matches an
-    /// earlier one replaces that notification where the platform supports it.
-    /// No-op on platforms without notification support, or when delivery is
-    /// unavailable (e.g. authorization was denied).
-    fn show_system_notification(&self, notification: SystemNotification) {
-        _ = notification;
-    }
-
-    /// Removes the delivered or pending notification with this tag.
-    ///
-    /// Best-effort: some platforms cannot retract a notification once shown,
-    /// in which case it ages out of the notification center on its own.
-    fn dismiss_system_notification(&self, tag: &str) {
-        _ = tag;
-    }
-
-    /// Registers the callback invoked when the user activates a system
-    /// notification, either by clicking its body or one of its action
-    /// buttons.
-    ///
-    /// Implementations must invoke the callback on the main thread.
-    fn on_system_notification_response(
-        &self,
-        callback: Box<dyn FnMut(SystemNotificationResponse)>,
-    ) {
-        _ = callback;
-    }
-
     fn compositor_name(&self) -> &'static str {
         ""
     }
@@ -642,43 +502,6 @@ pub trait PlatformDisplay: Debug {
     }
 }
 
-/// A notification posted to the operating system's notification center,
-/// rather than rendered as in-app UI.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SystemNotification {
-    /// Stable identity for the notification. Posting a new notification with
-    /// the same tag replaces the previous one where the platform supports it,
-    /// and responses carry the tag back to the application.
-    pub tag: SharedString,
-    /// The notification's headline.
-    pub title: SharedString,
-    /// Additional text displayed below the title.
-    pub body: SharedString,
-    /// Buttons offered on the notification. Platforms that cannot display
-    /// action buttons show the notification without them.
-    pub actions: Vec<SystemNotificationAction>,
-}
-
-/// A button offered on a [`SystemNotification`].
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct SystemNotificationAction {
-    /// Identifies the action in [`SystemNotificationResponse::action_id`]
-    /// when the user presses this button.
-    pub id: SharedString,
-    /// The button's user-visible label.
-    pub label: SharedString,
-}
-
-/// The user's activation of a [`SystemNotification`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SystemNotificationResponse {
-    /// The [`SystemNotification::tag`] of the activated notification.
-    pub tag: SharedString,
-    /// The pressed action button's [`SystemNotificationAction::id`], or
-    /// `None` when the user activated the notification body itself.
-    pub action_id: Option<SharedString>,
-}
-
 /// The operating system's preference for energy use versus performance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PowerMode {
@@ -705,42 +528,6 @@ pub enum ThermalState {
     /// System is critically constrained, minimize all resource usage
     Critical,
 }
-
-/// Metadata for a given [ScreenCaptureSource]
-#[derive(Clone)]
-pub struct SourceMetadata {
-    /// Opaque identifier of this screen.
-    pub id: u64,
-    /// Human-readable label for this source.
-    pub label: Option<SharedString>,
-    /// Whether this source is the main display.
-    pub is_main: Option<bool>,
-    /// Video resolution of this source.
-    pub resolution: Size<DevicePixels>,
-}
-
-/// A source of on-screen video content that can be captured.
-pub trait ScreenCaptureSource {
-    /// Returns metadata for this source.
-    fn metadata(&self) -> Result<SourceMetadata>;
-
-    /// Start capture video from this source, invoking the given callback
-    /// with each frame.
-    fn stream(
-        &self,
-        foreground_executor: &ForegroundExecutor,
-        frame_callback: Box<dyn Fn(ScreenCaptureFrame) + Send>,
-    ) -> oneshot::Receiver<Result<Box<dyn ScreenCaptureStream>>>;
-}
-
-/// A video stream captured from a screen.
-pub trait ScreenCaptureStream {
-    /// Returns metadata for this source.
-    fn metadata(&self) -> Result<SourceMetadata>;
-}
-
-/// A frame of video captured from a screen.
-pub struct ScreenCaptureFrame(pub PlatformScreenCaptureFrame);
 
 /// An opaque identifier for a hardware display
 #[derive(PartialEq, Eq, Hash, Copy, Clone)]
@@ -1263,8 +1050,6 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         false
     }
     fn start_window_resize(&self, _edge: ResizeEdge) {}
-    fn set_exclusive_zone(&self, _zone: Pixels) {}
-    fn set_input_region(&self, _region: Option<&[Bounds<Pixels>]>) {}
     fn window_decorations(&self) -> Decorations {
         Decorations::Server
     }
@@ -1395,13 +1180,6 @@ pub trait PlatformDispatcher: Send + Sync {
 
     fn prevent_app_nap(&self, _reason: &str) -> ActivityGuard {
         ActivityGuard::noop()
-    }
-
-    // This cfg must match the `threaded_dispatcher` module's, which implements
-    // this method whenever it compiles.
-    #[cfg(any(test, feature = "harness"))]
-    fn as_threaded(&self) -> Option<&ThreadedDispatcher> {
-        None
     }
 }
 
@@ -1751,65 +1529,6 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
         if let Some(tile) = self.tiles_by_key.remove(key) {
             self.backend.remove(tile);
         }
-    }
-}
-
-/// A sprite atlas for windows without a GPU. It hands out uniquely identified
-/// tiles without uploading any pixels, so glyph, SVG, and image painting can
-/// run to completion in tests and headless platforms.
-#[derive(Default)]
-pub struct HeadlessAtlas(parking_lot::Mutex<AtlasState<HeadlessAtlasBackend>>);
-
-#[doc(hidden)]
-#[derive(Default)]
-pub struct HeadlessAtlasBackend {
-    next_id: u32,
-}
-
-impl AtlasBackend for HeadlessAtlasBackend {
-    fn insert(
-        &mut self,
-        kind: AtlasTextureKind,
-        size: Size<DevicePixels>,
-        _bytes: &[u8],
-    ) -> Result<AtlasTile> {
-        self.next_id += 1;
-        let texture_id = self.next_id;
-        self.next_id += 1;
-        let tile_id = self.next_id;
-        Ok(AtlasTile {
-            texture_id: AtlasTextureId {
-                index: texture_id,
-                kind,
-            },
-            tile_id: TileId(tile_id),
-            padding: 0,
-            bounds: Bounds {
-                origin: Point::default(),
-                size,
-            },
-        })
-    }
-
-    fn remove(&mut self, _tile: AtlasTile) {}
-}
-
-impl PlatformAtlas for HeadlessAtlas {
-    fn get_or_insert_with<'a>(
-        &self,
-        key: AtlasKey,
-        build: &mut dyn FnMut() -> Result<Option<(Size<DevicePixels>, Cow<'a, [u8]>)>>,
-    ) -> Result<Option<AtlasTile>> {
-        self.0.lock().get_or_insert_with(key, build)
-    }
-
-    fn remove(&self, key: &AtlasKey) {
-        self.0.lock().remove(key);
-    }
-
-    #[cfg(any(test, feature = "harness"))]
-    fn contains(&self, key: &AtlasKey) -> bool {
-        self.0.lock().contains(key)
     }
 }
 
