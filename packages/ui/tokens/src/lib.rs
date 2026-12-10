@@ -18,13 +18,10 @@ pub mod icons {
 #[path = "../file_icons.rs"]
 pub mod file_icons;
 
-#[allow(dead_code)]
-pub mod brand_icons {
-    use crate::icons::IconDef;
-    include!("../brand_icons.rs");
-}
+#[path = "../brand_icons.rs"]
+pub mod brand_icons;
 
-pub use icons::{IconDef, icon_by_name};
+pub use icons::{IconDef, IconLayer, icon_by_name, icon_layers};
 pub use tokens::{DARK_THEME, LIGHT_THEME, Rgba, ShadowLayer, TYPOGRAPHY, ThemeMode, ThemeTokens};
 
 /// Base UI and document font family.
