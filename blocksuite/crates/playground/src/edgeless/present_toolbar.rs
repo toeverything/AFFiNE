@@ -500,13 +500,17 @@ fn setting(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use ui::{AppContext, DevicePixels, HeadlessPlatform, SvgRenderer, SvgSize, size};
 
     use super::super::edgeless_toolbar_tests::{build_edgeless_toolbar_test_doc, maybe_save_png};
     use crate::{PlaygroundMode, PlaygroundOptions, PlaygroundTheme, PlaygroundView, theme::icons};
 
-    fn rasterize_alpha_mask(renderer: &SvgRenderer, svg_bytes: &[u8], px_size: i32) -> Vec<u8> {
+    pub(in crate::edgeless) fn rasterize_alpha_mask(
+        renderer: &SvgRenderer,
+        svg_bytes: &[u8],
+        px_size: i32,
+    ) -> Vec<u8> {
         let parsed = renderer.parse_svg(svg_bytes).expect("parse icon svg");
         let image = renderer
             .render_parsed(
@@ -520,6 +524,42 @@ mod tests {
             .chunks_exact(4)
             .map(|bgra| bgra[3])
             .collect()
+    }
+
+    #[track_caller]
+    pub(in crate::edgeless) fn assert_alpha_mask_close(
+        name: &str,
+        actual: &[u8],
+        legacy: &[u8],
+        max_delta: u8,
+        max_differing_pixels: usize,
+        max_total_delta: usize,
+    ) {
+        assert_eq!(actual.len(), legacy.len(), "{name}: mask lengths differ");
+        assert!(
+            actual.iter().any(|&alpha| alpha > 0) && legacy.iter().any(|&alpha| alpha > 0),
+            "{name}: empty alpha mask"
+        );
+        let mut differing_pixels = 0;
+        let mut total_delta = 0;
+        for (index, (&actual_alpha, &legacy_alpha)) in actual.iter().zip(legacy).enumerate() {
+            let delta = actual_alpha.abs_diff(legacy_alpha);
+            assert!(
+                delta <= max_delta,
+                "{name}: pixel {index} delta {delta} exceeds {max_delta}"
+            );
+            differing_pixels += usize::from(delta > 0);
+            total_delta += usize::from(delta);
+        }
+        assert!(
+            differing_pixels <= max_differing_pixels,
+            "{name}: {differing_pixels} differing pixels exceed {max_differing_pixels}"
+        );
+        // A fixed mask size makes the total delta an exact bound on the mean.
+        assert!(
+            total_delta <= max_total_delta,
+            "{name}: total alpha delta {total_delta} exceeds {max_total_delta}"
+        );
     }
 
     #[test]
@@ -546,18 +586,22 @@ mod tests {
         let app = ui::Application::with_platform(platform).run_embedded(|_| {});
         let renderer = app.update(|cx| cx.svg_renderer());
 
-        for (def, legacy_svg) in [
-            (&icons::START_POINT_ARROW, LEGACY_PREVIOUS),
-            (&icons::END_POINT_ARROW, LEGACY_NEXT),
-            (&icons::LAYER, LEGACY_ORDER),
-            (&icons::STOP_AI, LEGACY_STOP),
+        // Use the measured limits for the peak, pixel count, and total alpha delta.
+        for (def, legacy_svg, max_delta, max_pixels, max_total) in [
+            (&icons::START_POINT_ARROW, LEGACY_PREVIOUS, 0, 0, 0),
+            (&icons::END_POINT_ARROW, LEGACY_NEXT, 0, 0, 0),
+            (&icons::LAYER, LEGACY_ORDER, 32, 51, 976),
+            (&icons::STOP_AI, LEGACY_STOP, 16, 1, 16),
         ] {
             let token_mask = rasterize_alpha_mask(&renderer, def.svg.as_bytes(), SIZE);
             let legacy_mask = rasterize_alpha_mask(&renderer, legacy_svg, SIZE);
-            assert_eq!(
-                token_mask, legacy_mask,
-                "alpha mask mismatch for {}",
-                def.name
+            assert_alpha_mask_close(
+                def.name,
+                &token_mask,
+                &legacy_mask,
+                max_delta,
+                max_pixels,
+                max_total,
             );
         }
 

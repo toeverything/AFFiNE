@@ -821,7 +821,10 @@ mod tests {
 
     #[test]
     fn presentation_production_code_has_no_inline_svg_and_matches_legacy_mask() {
-        use ui::{DevicePixels, HeadlessPlatform, SvgSize, size};
+        use crate::edgeless::present_toolbar::tests::{
+            assert_alpha_mask_close, rasterize_alpha_mask,
+        };
+        use ui::HeadlessPlatform;
 
         let source = include_str!("present.rs");
         let (production, _) = source
@@ -836,24 +839,8 @@ mod tests {
         let platform = HeadlessPlatform::new(64, 64, 1.0);
         let app = ui::Application::with_platform(platform).run_embedded(|_| {});
         let renderer = app.update(|cx| cx.svg_renderer());
-        let alpha_mask = |svg_bytes: &[u8]| -> Vec<u8> {
-            let parsed = renderer.parse_svg(svg_bytes).expect("parse icon svg");
-            let image = renderer
-                .render_parsed(
-                    &parsed,
-                    SvgSize::ExactSize(size(DevicePixels(48), DevicePixels(48))),
-                )
-                .expect("rasterize icon svg");
-            image
-                .as_bytes(0)
-                .expect("rendered frame bytes")
-                .chunks_exact(4)
-                .map(|bgra| bgra[3])
-                .collect()
-        };
-        assert_eq!(
-            alpha_mask(PRESENTATION_ICON),
-            alpha_mask(LEGACY_PRESENTATION)
-        );
+        let token_mask = rasterize_alpha_mask(&renderer, PRESENTATION_ICON, 48);
+        let legacy_mask = rasterize_alpha_mask(&renderer, LEGACY_PRESENTATION, 48);
+        assert_alpha_mask_close("PresentationIcon", &token_mask, &legacy_mask, 64, 31, 751);
     }
 }

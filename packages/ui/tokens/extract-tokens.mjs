@@ -1077,12 +1077,72 @@ function parseSvgAttributes(tagText) {
   return attrs;
 }
 
+function quantizePathData(data) {
+  const command = /[MmZzLlHhVvCcSsQqTtAa]/y;
+  const separator = /[\t\n\r ,]+/y;
+  const number = /[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/iy;
+  let arcArgument = -1;
+  let previousNumber = '';
+  let previousChanged = false;
+  let result = '';
+  for (let offset = 0; offset < data.length;) {
+    command.lastIndex = separator.lastIndex = number.lastIndex = offset;
+    const commandToken = command.exec(data)?.[0];
+    const boundary = commandToken ?? separator.exec(data)?.[0];
+    if (boundary) {
+      if (commandToken) arcArgument = /a/i.test(commandToken) ? 0 : -1;
+      previousNumber = '';
+      previousChanged = false;
+      result += boundary;
+      offset += boundary.length;
+      continue;
+    }
+
+    // Each arc flag is one digit. The flags and the next coordinate can touch.
+    if (arcArgument === 3 || arcArgument === 4) {
+      const flag = data[offset];
+      if (flag !== '0' && flag !== '1') throw new Error(`Invalid SVG arc flag in ${data}`);
+      result += flag;
+      arcArgument += 1;
+      previousNumber = '';
+      previousChanged = false;
+      offset += 1;
+      continue;
+    }
+
+    const token = number.exec(data)?.[0];
+    if (!token) throw new Error(`Invalid SVG path number in ${data}`);
+    const [mantissa, exponent = '0'] = token.split(/e/i);
+    const decimalPlaces = (mantissa.split('.')[1]?.length ?? 0) - Number(exponent);
+    let rounded = token;
+    if (Object.is(Number(token), -0)) {
+      rounded = '0';
+    } else if (decimalPlaces > 2) {
+      const cents = Math.round(Math.abs(Number(`${mantissa}e${Number(exponent) + 2}`)));
+      const sign = cents > 0 && /^[+-]/.test(token) ? token[0] : '';
+      rounded = sign + String(cents / 100).replace(/^0\./, '.');
+    }
+
+    // Keep adjacent coordinates separate if rounding removes a sign or decimal point.
+    if (previousNumber && (previousChanged || rounded !== token) &&
+        (/^\d/.test(rounded) || (rounded.startsWith('.') && !/[.e]/i.test(previousNumber)))) {
+      result += ' ';
+    }
+    result += rounded;
+    previousNumber = rounded;
+    previousChanged = rounded !== token;
+    offset = number.lastIndex;
+    if (arcArgument >= 0) arcArgument = (arcArgument + 1) % 7;
+  }
+  return result;
+}
+
 function buildMonochromeIconSvg(viewBox, paths, compact) {
   let svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}"${compact ? '' : ' fill="none"'}>`;
   for (const p of paths) {
     svg += p.rect
       ? '<rect' + p.rect.map(([name, value]) => ` ${name}="${value}"`).join('')
-      : `<path d="${p.d}"`;
+      : `<path d="${quantizePathData(p.d)}"`;
     const attr = (name, value) => {
       if (value) {
         svg += ` ${name}="${value}"`;
@@ -1108,6 +1168,13 @@ function buildMonochromeIconSvg(viewBox, paths, compact) {
 
 function compactSvg(svg) {
   return svg
+    .replace(/<(?:!--[\s\S]*?--|!\[CDATA\[[\s\S]*?\]\]|(?:[^"'<>]|"[^"]*"|'[^']*')+)>/g, tag =>
+      /^<path\s/.test(tag)
+        ? tag.replace(/([\w:.-]+)(\s*=\s*)(["'])(.*?)\3/gs, (attribute, name, equals, quote, value) =>
+            name === 'd' ? `${name}${equals}${quote}${quantizePathData(value)}${quote}` : attribute
+          )
+        : tag
+    )
     .replace(/\s+/g, ' ')
     .replace(/> </g, '><')
     .replace(/ (\/?>)/g, '$1');
@@ -1423,9 +1490,11 @@ function generateIconsRs(nodeModulesDir, { version, templates }) {
     )
     .join('\n');
 
-  const tableEntries = sortedByExport
-    .map(item => `    ${item.rustConstName},`)
-    .join('\n');
+  const tableEntries = [];
+  for (let index = 0; index < sortedByExport.length; index += 2) {
+    const names = sortedByExport.slice(index, index + 2).map(item => item.rustConstName);
+    tableEntries.push(`    ${names.join(', ')},`);
+  }
 
   const panelEntries = extracted.slice(core.length).map((icon, index) => {
     const keywords = [...new Set(panel[index].keywords)].join('|');
@@ -1469,8 +1538,9 @@ pub const TEMPLATE_COLORED: &str = ${rustStr(staticIconSvg(templates, 'TemplateC
 // Card style thumbnails from AFFiNE components/src/icons/text.ts.
 ${generateCardStyleThumbnails()}
 
+#[rustfmt::skip]
 pub const ALL_ICONS: &[IconDef] = &[
-${tableEntries}
+${tableEntries.join('\n')}
 ];
 
 #[rustfmt::skip]
