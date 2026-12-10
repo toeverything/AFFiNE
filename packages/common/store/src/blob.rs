@@ -7,6 +7,12 @@ pub fn compute_blob_key(bytes: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(digest)
 }
 
+/// Check a blob key against its SHA-256 digest with or without base64url padding.
+pub fn matches_blob_sha256(key: &str, bytes: &[u8]) -> bool {
+    let digest_key = compute_blob_key(bytes);
+    key.strip_suffix('=').unwrap_or(key) == digest_key
+}
+
 /// Compute the 64-character lowercase hexadecimal SHA-256 digest of `bytes`.
 pub fn compute_sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
@@ -96,4 +102,32 @@ pub enum BlobSource {
         doc_id: String,
         timestamp_ms: i64,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blob_sha256_accepts_both_encodings_and_rejects_other_keys() {
+        let bytes = b"abc";
+        let key = "ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0";
+        assert_eq!(compute_blob_key(bytes), key);
+        for (candidate, expected) in [
+            (key.to_string(), true),
+            (format!("{key}="), true),
+            (format!("{key}=="), false),
+            (format!("{key} "), false),
+            (format!("../{key}"), false),
+            (key.to_ascii_lowercase(), false),
+            (format!("{}1=", &key[..42]), false),
+            (compute_blob_key(b"other bytes"), false),
+        ] {
+            assert_eq!(
+                matches_blob_sha256(&candidate, bytes),
+                expected,
+                "{candidate}"
+            );
+        }
+    }
 }

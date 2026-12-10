@@ -368,7 +368,7 @@ impl EnableCloud {
             let Some(blob) = source.read_blob(&key).await? else {
                 continue;
             };
-            if affine_store::blob::compute_blob_key(&blob.bytes) != key {
+            if !affine_store::blob::matches_blob_sha256(&key, &blob.bytes) {
                 let err = MigrationError::Blob(key.clone());
                 self.failure = Some(err);
                 return Err(ClientError::Store(format!(

@@ -28,6 +28,11 @@ impl BlockSpec {
             ("sys:children".to_string(), SessionValue::Array(Vec::new())),
         ];
 
+        let image_size = match &self {
+            Self::SizedImage { size, .. } => (*size).max(0),
+            _ => 0,
+        };
+
         match self {
             Self::Page { title } => {
                 entries.push(("prop:title".to_string(), text_value(&title)));
@@ -155,6 +160,14 @@ impl BlockSpec {
                 width,
                 height,
                 xywh,
+            }
+            | Self::SizedImage {
+                source_id,
+                caption,
+                width,
+                height,
+                xywh,
+                ..
             } => {
                 entries.extend([
                     (
@@ -191,7 +204,13 @@ impl BlockSpec {
                         "prop:rotate".to_string(),
                         SessionValue::Any(Any::Integer(0)),
                     ),
-                    ("prop:size".to_string(), SessionValue::Any(Any::Integer(-1))),
+                    (
+                        "prop:size".to_string(),
+                        SessionValue::Any(i32::try_from(image_size).map_or_else(
+                            |_| Any::Float64((image_size as f64).into()),
+                            Any::Integer,
+                        )),
+                    ),
                 ]);
             }
             Self::Bookmark {
@@ -554,5 +573,46 @@ fn push_edgeless_props(entries: &mut Vec<(String, SessionValue)>) {
         ("prop:rotate", Any::Integer(0)),
     ] {
         entries.push((k.to_string(), SessionValue::Any(v)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_encoding_writes_the_byte_size_and_defaults_to_zero() {
+        let image = BlockSpec::Image {
+            source_id: "image".into(),
+            caption: String::new(),
+            width: 10.0,
+            height: 10.0,
+            xywh: None,
+        };
+        let bytes = b"image payload";
+        for (size, expected) in [
+            (None, Any::Integer(0)),
+            (Some(-1), Any::Integer(0)),
+            (Some(bytes.len() as i64), Any::Integer(bytes.len() as i32)),
+            (Some(3_000_000_000), Any::Float64(3_000_000_000.0.into())),
+        ] {
+            let sized_image = size.map_or_else(
+                || image.clone(),
+                |size| BlockSpec::SizedImage {
+                    source_id: "image".into(),
+                    caption: String::new(),
+                    width: 10.0,
+                    height: 10.0,
+                    xywh: None,
+                    size,
+                },
+            );
+            let entries = sized_image.into_yblock_entries("img");
+            assert!(entries.contains(&(
+                "sys:flavour".into(),
+                SessionValue::Any(Any::String("affine:image".into())),
+            )));
+            assert!(entries.contains(&("prop:size".into(), SessionValue::Any(expected))));
+        }
     }
 }

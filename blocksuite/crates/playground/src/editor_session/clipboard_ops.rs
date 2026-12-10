@@ -137,6 +137,7 @@ impl PlaygroundView {
                 version: Some(1),
                 props: BTreeMap::from([
                     ("sourceId".into(), serde_json::json!(source)),
+                    ("size".into(), serde_json::json!(bytes.len())),
                     ("width".into(), serde_json::json!(w)),
                     ("height".into(), serde_json::json!(h)),
                 ]),
@@ -193,7 +194,11 @@ impl PlaygroundView {
                 size_skipped += 1;
                 continue;
             }
-            if bytes.is_empty() || crate::overlays::sha256_base64url(&bytes) != source {
+            if bytes.is_empty() {
+                continue;
+            }
+            let padded_key = crate::overlays::sha256_base64url(&bytes);
+            if padded_key != source && padded_key.strip_suffix('=') != Some(source) {
                 continue;
             }
             let is_image = block.flavour == "affine:image";
@@ -920,6 +925,10 @@ mod tests {
                                     .count()
                             };
                             assert_eq!(image_count(&after), image_count(&before) + 1);
+                            let image = blocks.iter().find(|block| {
+                                block.props.get("prop:sourceId").and_then(serde_json::Value::as_str) == Some(source.as_str())
+                            }).expect("pasted image");
+                            assert_eq!(image.props["prop:size"].as_u64(), Some(png.len() as u64));
                             assert_eq!(view.state.blobs.get(&source).unwrap().as_slice(), png);
                             assert!(!blocks.iter().filter_map(|b| text_content(b))
                                 .any(|text| text.contains("Rich clipboard first")

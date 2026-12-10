@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use affine_store::{AccountScope, DocRoute, blob::compute_blob_key};
+use affine_store::{AccountScope, DocRoute, blob::matches_blob_sha256};
 
 use crate::{
     ClientError, ClientResult,
@@ -70,7 +70,7 @@ impl BlobSyncQueue {
             let Some((record, bytes)) = session.blobs.get_mut(&key) else {
                 continue;
             };
-            if compute_blob_key(bytes) != key {
+            if !matches_blob_sha256(&key, bytes) {
                 record.upload_state = BlobUploadState::Failed;
                 let at = now_ms.saturating_add(self.backoff_ms(&key));
                 self.schedule(&key, at);
@@ -155,7 +155,7 @@ impl BlobSyncQueue {
             return Err(ClientError::SyncOriginMismatch);
         }
         let bytes = port.download(source, key).await?;
-        if compute_blob_key(&bytes) != key {
+        if !matches_blob_sha256(key, &bytes) {
             return Err(RemoteError::Protocol("blob content does not match its key".into()).into());
         }
         Ok(bytes)
@@ -311,7 +311,7 @@ mod tests {
     #[test]
     fn downloads_check_the_account_and_the_content_hash() {
         let alice = scope("alice");
-        let key = compute_blob_key(b"image");
+        let key = affine_store::blob::compute_blob_key(b"image");
         let mut port = MemoryBlobs::default();
         port.stored
             .insert(("ws-1".into(), key.clone()), b"image".to_vec());

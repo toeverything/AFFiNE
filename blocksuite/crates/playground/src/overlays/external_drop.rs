@@ -389,12 +389,13 @@ impl PlaygroundView {
             let h = (f64::from(height.max(1)) * w / f64::from(width.max(1)))
                 .round()
                 .max(1.0);
-            BlockSpec::Image {
+            BlockSpec::SizedImage {
                 source_id: source_id.clone(),
                 caption: String::new(),
                 width: w,
                 height: h,
                 xywh: None,
+                size: bytes.len() as i64,
             }
         } else {
             attachment_spec(bytes, name, mime, source_id.clone())
@@ -533,7 +534,7 @@ impl PlaygroundView {
                     let (w, h) = match spec {
                         // The canvas lays out media in a column at least 60 px wide. A
                         // narrower frame clips a small centered image out of that column.
-                        BlockSpec::Image { width, height, .. } => (width.max(60.0), *height),
+                        BlockSpec::SizedImage { width, height, .. } => (width.max(60.0), *height),
                         BlockSpec::Bookmark { .. } => (752.0, 116.0),
                         BlockSpec::Attachment { embed: true, .. } => (320.0, 420.0),
                         _ => (320.0, 72.0),
@@ -872,7 +873,8 @@ mod tests {
     }
 
     #[test]
-    fn external_drop_inserts_files_and_urls_at_one_gap_with_one_undo() {
+    fn external_drop_inserts_files_and_urls_with_image_size_and_one_undo() {
+        let png = crate::showcase::showcase_gradient_png();
         let session = open(1280, 800, PlaygroundTheme::Light);
         let quote = element(&session.frame(), "page.block.showcase-quote").bounds;
         let position = point(px(quote.x + 40.0), px(quote.y + 2.0));
@@ -890,6 +892,7 @@ mod tests {
                 vec![
                     ("paper.pdf".into(), String::new(), b"%PDF-sample".to_vec()),
                     ("notes.txt".into(), "text/plain".into(), b"Notes".to_vec()),
+                    ("photo.png".into(), "image/png".into(), png.clone()),
                     ("empty.txt".into(), String::new(), Vec::new()),
                 ],
                 vec!["https://example.com/".into(), "file:///tmp/notes".into()],
@@ -904,16 +907,23 @@ mod tests {
             );
         });
         let after = children(&session, "showcase-note");
-        assert_eq!(after.len(), before.len() + 3);
+        assert_eq!(after.len(), before.len() + 4);
         assert_eq!(&after[..index], &before[..index]);
-        assert_eq!(&after[index + 3..], &before[index..]);
-        let flavours = after[index..index + 3]
+        assert_eq!(&after[index + 4..], &before[index..]);
+        let image = block(&session, &after[index + 2]).expect("dropped image");
+        assert_eq!(image.props["prop:size"].as_u64(), Some(png.len() as u64));
+        let flavours = after[index..index + 4]
             .iter()
             .map(|id| block(&session, id).expect("dropped block").flavour)
             .collect::<Vec<_>>();
         assert_eq!(
             flavours,
-            ["affine:attachment", "affine:attachment", "affine:bookmark"]
+            [
+                "affine:attachment",
+                "affine:attachment",
+                "affine:image",
+                "affine:bookmark",
+            ]
         );
         session.undo();
         assert_eq!(children(&session, "showcase-note"), before);

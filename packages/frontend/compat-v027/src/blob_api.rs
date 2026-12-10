@@ -8,7 +8,7 @@ use affine_client::{
 use affine_store::{
     AccountScope, DocRoute, IdConverter, StoreResult, WorkspaceResource,
     address::ParsedUrl,
-    blob::{BlobSource, compute_blob_key},
+    blob::{BlobSource, matches_blob_sha256},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -456,7 +456,7 @@ fn verified_blob(
         return Ok(None);
     }
     check_status(&response, now_ms)?;
-    if compute_blob_key(&response.body) != key {
+    if !matches_blob_sha256(key, &response.body) {
         return Err(protocol("Downloaded blob hash does not match"));
     }
     Ok(Some(response.body))
@@ -472,11 +472,11 @@ impl<T: RawHttpTransport> BlobPort for CompatV027Adapter<T> {
         bytes: Vec<u8>,
     ) -> RemoteFuture<'a, BlobReceipt> {
         Box::pin(async move {
-            if compute_blob_key(&bytes) != key {
+            if !matches_blob_sha256(key, &bytes) {
                 return Err(protocol("Upload blob hash does not match"));
             }
             let ctx = self.scoped_context(scope)?;
-            let request = multipart(
+            let mut request = multipart(
                 &ctx,
                 GraphqlRequest {
                     operation_name: "setBlob".into(),
@@ -488,6 +488,9 @@ impl<T: RawHttpTransport> BlobPort for CompatV027Adapter<T> {
                 mime,
                 &bytes,
             )?;
+            request
+                .headers
+                .push(("apollo-require-preflight".into(), "true".into()));
             let data: Value = self.graphql(&scope.origin, request).await?;
             if data["setBlob"].as_str() != Some(key) {
                 return Err(protocol("Blob upload has no matching receipt"));
@@ -660,7 +663,7 @@ mod tests {
 
     #[cfg(not(target_family = "wasm"))]
     #[tokio::test]
-    async fn get_blob_forwards_no_store_header_for_current_and_history_and_verifies_body_hash() {
+    async fn blob_upload_and_download_preserve_padded_and_unpadded_keys() {
         use std::collections::VecDeque;
 
         use affine_store::{DocAddress, WorkspaceResource};
@@ -692,70 +695,94 @@ mod tests {
             },
         };
         let payload = b"verified blob bytes".to_vec();
-        let key = compute_blob_key(&payload);
+        let unpadded = affine_store::blob::compute_blob_key(&payload);
+        let padded = format!("{unpadded}=");
 
-        let mut adapter = CompatV027Adapter::new(
-            Tape {
-                replies: VecDeque::from([
-                    Ok(RawHttpResponse {
-                        status: 200,
-                        headers: vec![],
-                        body: payload.clone(),
-                    }),
-                    Ok(RawHttpResponse {
-                        status: 200,
-                        headers: vec![],
-                        body: payload.clone(),
-                    }),
-                    Ok(RawHttpResponse {
-                        status: 200,
-                        headers: vec![],
-                        body: b"tampered bytes".to_vec(),
-                    }),
-                ]),
-                ..Tape::default()
-            },
-            HttpClient::Web {
-                origin: scope.origin.clone(),
-            },
-            1_700_000_000_000,
-        );
-        adapter.bind_cookie(Some(scope));
-
-        let current = adapter
-            .get_blob(&AuthorizedBlobSource::Current(address.clone()), &key)
-            .await
-            .unwrap();
-        assert_eq!(current, Some(payload.clone()));
-
-        let history = adapter
-            .get_blob(
-                &AuthorizedBlobSource::History {
-                    address: address.clone(),
-                    timestamp_ms: 42,
+        for (key, alternate_key) in [(&unpadded, &padded), (&padded, &unpadded)] {
+            let ok = |body| {
+                Ok(RawHttpResponse {
+                    status: 200,
+                    headers: vec![],
+                    body,
+                })
+            };
+            let receipt =
+                |key: &str| serde_json::to_vec(&json!({"data": {"setBlob": key}})).unwrap();
+            let mut adapter = CompatV027Adapter::new(
+                Tape {
+                    replies: VecDeque::from([
+                        ok(receipt(key)),
+                        ok(receipt(alternate_key)),
+                        ok(payload.clone()),
+                        ok(payload.clone()),
+                        ok(b"tampered bytes".to_vec()),
+                    ]),
+                    ..Tape::default()
                 },
-                &key,
-            )
-            .await
-            .unwrap();
-        assert_eq!(history, Some(payload));
+                HttpClient::Web {
+                    origin: scope.origin.clone(),
+                },
+                1_700_000_000_000,
+            );
+            adapter.bind_cookie(Some(scope.clone()));
 
-        let mismatch = adapter
-            .get_blob(&AuthorizedBlobSource::Current(address), &key)
-            .await;
-        assert!(matches!(mismatch, Err(RemoteError::Protocol(_))));
+            let upload = adapter
+                .upload(&scope, "ws-1", key, "image/png", payload.clone())
+                .await;
+            assert_eq!(
+                upload.unwrap(),
+                BlobReceipt {
+                    scope: scope.clone(),
+                    workspace_id: "ws-1".into(),
+                    key: key.clone(),
+                    kind: BlobReceiptKind::Uploaded,
+                }
+            );
+            let mismatched_receipt = adapter
+                .upload(&scope, "ws-1", key, "image/png", payload.clone())
+                .await;
+            assert!(matches!(mismatched_receipt, Err(RemoteError::Protocol(_))));
 
-        let tape = adapter.into_transport();
-        assert!(tape.replies.is_empty());
-        assert_eq!(tape.requests.len(), 3);
-        for req in &tape.requests {
-            let cache_controls: Vec<&str> = req
-                .headers
-                .iter()
-                .filter(|(name, _)| name.eq_ignore_ascii_case("cache-control"))
-                .map(|(_, value)| value.as_str())
-                .collect();
-            assert_eq!(cache_controls, vec!["no-store"]);
+            let current = AuthorizedBlobSource::Current(address.clone());
+            let history = AuthorizedBlobSource::History {
+                address: address.clone(),
+                timestamp_ms: 42,
+            };
+            assert_eq!(adapter.download(&current, key).await.unwrap(), payload);
+            assert_eq!(adapter.download(&history, key).await.unwrap(), payload);
+            assert!(matches!(
+                adapter.download(&current, key).await,
+                Err(RemoteError::Protocol(_))
+            ));
+
+            let tape = adapter.into_transport();
+            assert!(tape.replies.is_empty());
+            assert_eq!(tape.requests.len(), 5);
+            for request in &tape.requests[..2] {
+                assert_eq!(request.method, ApiHttpMethod::Post);
+                assert_eq!(request.url, "https://example.com/graphql");
+                assert!(request.headers.iter().any(|(name, value)| {
+                    name == "apollo-require-preflight" && value == "true"
+                }));
+                let body = std::str::from_utf8(request.body.as_deref().unwrap()).unwrap();
+                assert!(body.contains("\"operationName\":\"setBlob\""));
+                assert!(body.contains(&format!("filename=\"{key}\"\r\n")));
+                assert!(body.contains("\r\n\r\nverified blob bytes\r\n"));
+            }
+            let encoded_key = encode_uri_component(key);
+            for request in &tape.requests[2..] {
+                assert_eq!(request.method, ApiHttpMethod::Get);
+                assert!(request.url.starts_with(&format!(
+                    "https://example.com/api/workspaces/ws-1/blobs/v1/{encoded_key}?"
+                )));
+                let cache_controls: Vec<_> = request
+                    .headers
+                    .iter()
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("cache-control"))
+                    .map(|(_, value)| value.as_str())
+                    .collect();
+                assert_eq!(cache_controls, ["no-store"]);
+            }
         }
     }
 }

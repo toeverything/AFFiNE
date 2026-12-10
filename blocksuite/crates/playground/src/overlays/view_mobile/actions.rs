@@ -118,12 +118,17 @@ fn clone_block_spec(node: &BlockNode) -> BlockSpec {
             width,
             height,
             ..
-        } => BlockSpec::Image {
+        } => BlockSpec::SizedImage {
             source_id: source_id.clone(),
             caption: caption.clone(),
             width: width.unwrap_or(320.0),
             height: height.unwrap_or(180.0),
             xywh: None,
+            size: node
+                .props
+                .get("prop:size")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0),
         },
         BlockContent::Bookmark {
             url,
@@ -692,15 +697,14 @@ impl PlaygroundView {
         let w = (px_w.max(1) as f64).min(720.0);
         let scale = w / (px_w.max(1) as f64);
         let h = ((px_h.max(1) as f64) * scale).round().max(1.0);
-        let spec = BlockSpec::Image {
-            source_id: sha256_base64url(bytes),
+        let source_id = sha256_base64url(bytes);
+        let spec = BlockSpec::SizedImage {
+            source_id: source_id.clone(),
             caption: caption.to_string(),
             width: w,
             height: h,
             xywh: None,
-        };
-        let BlockSpec::Image { ref source_id, .. } = spec else {
-            unreachable!();
+            size: bytes.len() as i64,
         };
         let shared_bytes = std::sync::Arc::new(bytes.to_vec());
         self.state
@@ -708,7 +712,7 @@ impl PlaygroundView {
             .insert(source_id.clone(), shared_bytes.clone());
         self.images
             .decode_into_slot(source_id.clone(), &shared_bytes);
-        self.queue_blob_upload(source_id.clone(), shared_bytes, cx);
+        self.queue_blob_upload(source_id, shared_bytes, cx);
         self.env_rev += 1;
         self.commit_picked_media_block(spec, ignore_pending, false, window, cx)
     }
@@ -747,6 +751,49 @@ impl PlaygroundView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picked_image_writes_the_file_size_to_the_document() {
+        use crate::{PlaygroundTheme, overlays::tests::open};
+
+        let session = open(420, 700, PlaygroundTheme::Light);
+        let bytes = crate::showcase::showcase_gradient_png();
+        let key = sha256_base64url(&bytes);
+        session.frame();
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |view, window, cx| {
+                    view.select_document_range(
+                        DocumentSelection::caret(DocPoint::new("showcase-intro", 0)),
+                        window,
+                        cx,
+                    );
+                    view.dispatch_overlay(
+                        OverlayEvent::InsertImageBytes {
+                            bytes: bytes.clone(),
+                            caption: "Picked photo".into(),
+                        },
+                        window,
+                        cx,
+                    );
+                    let snapshot = view.page().unwrap().read_page_snapshot().unwrap();
+                    let image = snapshot
+                        .root
+                        .iter()
+                        .flat_map(BlockNode::walk)
+                        .find(|block| {
+                            matches!(&block.content,
+                                BlockContent::Image { source_id, caption, .. }
+                                    if source_id == &key && caption == "Picked photo"
+                            )
+                        })
+                        .expect("picked image");
+                    assert_eq!(image.props["prop:size"].as_u64(), Some(bytes.len() as u64));
+                })
+                .unwrap();
+        });
+    }
 
     #[test]
     fn local_date_formatter_matches_0275_formats_and_crosses_midnight() {

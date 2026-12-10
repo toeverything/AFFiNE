@@ -40,6 +40,15 @@ pub enum BlockSpec {
         height: f64,
         xywh: Option<String>,
     },
+    /// An image with a known size in bytes.
+    SizedImage {
+        source_id: String,
+        caption: String,
+        width: f64,
+        height: f64,
+        xywh: Option<String>,
+        size: i64,
+    },
     Bookmark {
         url: String,
         title: Option<String>,
@@ -220,7 +229,7 @@ impl BlockSpec {
             Self::List { .. } => "affine:list",
             Self::Divider => "affine:divider",
             Self::Code { .. } => "affine:code",
-            Self::Image { .. } => "affine:image",
+            Self::Image { .. } | Self::SizedImage { .. } => "affine:image",
             Self::Bookmark { .. } => "affine:bookmark",
             Self::Frame { .. } => "affine:frame",
             Self::EdgelessText { .. } => "affine:edgeless-text",

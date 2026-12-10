@@ -4,7 +4,7 @@ use affine_client::remote::{
 };
 use affine_store::{
     IdConverter,
-    blob::{BlobSource, compute_blob_key},
+    blob::{BlobSource, matches_blob_sha256},
 };
 
 use crate::{
@@ -181,7 +181,7 @@ impl<T: RawHttpTransport> PublicDocReader for CompatV027PublicReader<T> {
             let response = self
                 .checked(ApiHttpMethod::Get, address, request.path_and_query)
                 .await?;
-            if compute_blob_key(&response.body) != key {
+            if !matches_blob_sha256(key, &response.body) {
                 return Err(RemoteError::Protocol(
                     "Downloaded blob hash does not match".into(),
                 ));

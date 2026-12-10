@@ -662,10 +662,15 @@ pub(crate) fn multipart(
     if mime.is_empty() || !mime.bytes().all(|b| b.is_ascii_graphic() || b == b' ') {
         return Err(protocol("Invalid upload media type"));
     }
-    if !filename
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE};
+
+    let plain_filename = filename
         .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    {
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    let padded_blob_key = filename.len() == 44
+        && filename.ends_with('=')
+        && URL_SAFE.decode_slice(filename, &mut [0_u8; 33]) == Ok(32);
+    if !plain_filename && !padded_blob_key {
         return Err(protocol("Invalid upload filename"));
     }
     let operations =
@@ -904,6 +909,38 @@ mod tests {
             assert_eq!(response.status, 401);
             assert_eq!(sent, 1);
             assert_eq!(renewals.get(), 1);
+        }
+    }
+
+    #[test]
+    fn multipart_rejects_invalid_padded_filenames() {
+        let ctx = ApiRequestContext::native(None);
+        let operations = GraphqlRequest {
+            operation_name: "setBlob".into(),
+            query: "mutation setBlob($blob: Upload!) { setBlob(blob: $blob) }".into(),
+            variables: json!({"blob": null}),
+        };
+        for filename in [
+            "notes.txt=",
+            "ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0==",
+            "ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa1=",
+            "../file",
+            "line\r\nbreak",
+            "quote\"",
+            "control\0",
+        ] {
+            let result = multipart(
+                &ctx,
+                operations.clone(),
+                "blob",
+                filename,
+                "image/png",
+                b"x",
+            );
+            assert!(
+                matches!(result, Err(RemoteError::Protocol(_))),
+                "{filename:?}"
+            );
         }
     }
 

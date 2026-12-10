@@ -699,7 +699,7 @@ impl WorkspaceSession {
         mime_type: &str,
         now_ms: i64,
     ) -> ClientResult<()> {
-        if bytes.is_empty() || affine_store::blob::compute_blob_key(&bytes) != key {
+        if bytes.is_empty() || !affine_store::blob::matches_blob_sha256(key, &bytes) {
             return Err(ClientError::Store(
                 "The blob key does not match its content.".into(),
             ));

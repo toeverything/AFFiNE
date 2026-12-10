@@ -133,12 +133,13 @@ fn build_media_block_spec(record: &IngestedBlobRecord, caption: &str) -> BlockSp
             let (w, h) = record
                 .dimensions
                 .unwrap_or((DEFAULT_IMAGE_WIDTH, DEFAULT_IMAGE_HEIGHT));
-            BlockSpec::Image {
+            BlockSpec::SizedImage {
                 source_id: record.key.clone(),
                 caption: caption.to_string(),
                 width: f64::from(w),
                 height: f64::from(h),
                 xywh: None,
+                size: record.byte_size as i64,
             }
         }
         PickedMediaKind::Attachment => BlockSpec::Attachment {
