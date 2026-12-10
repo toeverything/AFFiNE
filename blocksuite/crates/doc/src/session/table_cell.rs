@@ -1,6 +1,6 @@
 //! Live incremental `Y.Text` splicing and relative-position tracking for `affine:table` cells.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use y_octo::{
     Any, RelativePosition, SessionReadValue, SessionValue, TextDeltaOp, TextInsert, TypeIdentity,
@@ -9,7 +9,10 @@ use y_octo::{
 
 use crate::DocResult;
 
-use super::{PageCommit, PageDocSession};
+use super::{
+    PageCommit, PageDocSession,
+    table_axes::{axis_names, logical_id},
+};
 
 /// Live state of a verified `affine:table` cell (table block, row, and column all exist).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,7 +44,99 @@ pub(super) enum CellWriteTarget {
     },
 }
 
+/// Whether a table block holds a flat `prop:cells.<row>:<column>.text` key.
+pub(super) fn any_flat_cell(block_entries: &BTreeMap<String, SessionReadValue>) -> bool {
+    block_entries
+        .range("prop:cells.".to_owned()..)
+        .map_while(|(k, _)| k.strip_prefix("prop:cells."))
+        .any(|rest| {
+            rest.strip_suffix(".text")
+                .is_some_and(|ck| ck.contains(':'))
+        })
+}
+
+/// True when the block has no nested axis or cell map, every flat axis key is its own logical
+/// ID, and every flat cell names a flat row and column. Then the decoded rows and columns
+/// hold every reserved axis ID.
+pub(super) fn flat_axes_are_identity(entries: &BTreeMap<String, SessionReadValue>) -> bool {
+    let mut rows = BTreeSet::new();
+    let mut cols = BTreeSet::new();
+    let mut cells = Vec::new();
+    for (key, value) in entries {
+        if matches!(key.as_str(), "prop:rows" | "prop:columns" | "prop:cells")
+            && matches!(value, SessionReadValue::Map(_))
+        {
+            return false;
+        }
+        for (row, set) in [(true, &mut rows), (false, &mut cols)] {
+            let (prefix, _, field) = axis_names(row);
+            if let Some((physical, attr)) =
+                key.strip_prefix(prefix).and_then(|r| r.rsplit_once('.'))
+            {
+                if attr == field && logical_id(Some(value)).is_some_and(|id| id != physical) {
+                    return false;
+                }
+                set.insert(physical);
+            }
+        }
+        if let Some((cell, _)) = key
+            .strip_prefix("prop:cells.")
+            .and_then(|r| r.rsplit_once('.'))
+            && let Some(pair) = cell.split_once(':')
+        {
+            cells.push(pair);
+        }
+    }
+    cells
+        .iter()
+        .all(|(r, c)| rows.contains(r) && cols.contains(c))
+}
+
+/// The cell value of a `text` field.
+fn cell_text_value(value: Option<SessionReadValue>) -> ResolvedCellValue {
+    match value {
+        Some(SessionReadValue::Text(text_id)) => ResolvedCellValue::LiveText(text_id),
+        Some(SessionReadValue::Any(Any::String(s))) => ResolvedCellValue::PlainString(s),
+        _ => ResolvedCellValue::Empty,
+    }
+}
+
 impl PageDocSession {
+    /// Check in O(1) whether `sys:flavour` of `block` is `affine:table`.
+    pub(super) fn is_table_block(&self, block: &TypeTarget) -> bool {
+        matches!(
+            self.session.get_map_value(block, "sys:flavour"),
+            Ok(Some(SessionReadValue::Any(Any::String(s)))) if s == "affine:table"
+        )
+    }
+
+    /// Prove in O(1) that the flat key `id` of an axis has the logical ID `id`, so that
+    /// `table_axis_keys(..).active()` holds `id`. `false` means unknown, not absent.
+    pub(super) fn flat_axis_has_identity_id(
+        &self,
+        block: &TypeTarget,
+        row: bool,
+        id: &str,
+    ) -> DocResult<bool> {
+        let (prefix, _, field) = axis_names(row);
+        if id.is_empty() {
+            return Ok(false);
+        }
+        Ok(
+            match self
+                .session
+                .get_map_value(block, &format!("{prefix}{id}.{field}"))?
+            {
+                Some(SessionReadValue::Any(Any::String(s))) if !s.is_empty() => s == id,
+                Some(_) => true,
+                None => self
+                    .session
+                    .get_map_value(block, &format!("{prefix}{id}.order"))?
+                    .is_some(),
+            },
+        )
+    }
+
     /// Check whether `block_id` is a live `affine:table` whose row and column sets still contain
     /// `row_id` and `column_id` (using `read_table` flat-overrides-nested precedence).
     ///
@@ -192,106 +287,88 @@ impl PageDocSession {
         column_id: &str,
     ) -> DocResult<Option<(CellWriteTarget, ResolvedCellValue)>> {
         let block_target = TypeTarget::Path(TypePath::root("blocks").key(block_id));
-        let Ok(raw_entries) = self.session.read_map(&block_target) else {
-            return Ok(None);
-        };
-        let block_entries: BTreeMap<String, SessionReadValue> = raw_entries.into_iter().collect();
-        let is_table = matches!(
-            block_entries.get("sys:flavour"),
-            Some(SessionReadValue::Any(Any::String(flavour))) if flavour == "affine:table"
-        );
-        if !is_table {
+        if !self.is_table_block(&block_target) {
             return Ok(None);
         }
-
-        if !self
-            .table_axis_keys(&block_entries, true, false)?
-            .active()
-            .values()
-            .any(|id| id == row_id)
-            || !self
-                .table_axis_keys(&block_entries, false, false)?
-                .active()
-                .values()
-                .any(|id| id == column_id)
+        // Flat keys of both axes win over nested maps. A present flat cell key, or the absence
+        // of a nested `prop:cells` map, then fixes the flat cell as the target.
+        if self.flat_axis_has_identity_id(&block_target, true, row_id)?
+            && self.flat_axis_has_identity_id(&block_target, false, column_id)?
         {
-            return Ok(None);
-        }
-
-        let any_flat_cell = block_entries.keys().any(|k| {
-            k.strip_prefix("prop:cells.")
-                .and_then(|r| r.strip_suffix(".text"))
-                .is_some_and(|ck| ck.contains(':'))
-        });
-        let flat_key = format!("prop:cells.{row_id}:{column_id}.text");
-
-        if any_flat_cell {
-            let value = match block_entries.get(&flat_key) {
-                Some(SessionReadValue::Text(text_id)) => {
-                    ResolvedCellValue::LiveText(text_id.clone())
-                }
-                Some(SessionReadValue::Any(Any::String(s))) => {
-                    ResolvedCellValue::PlainString(s.clone())
-                }
-                _ => ResolvedCellValue::Empty,
+            let flat_key = format!("prop:cells.{row_id}:{column_id}.text");
+            let value = match self.session.get_map_value(&block_target, &flat_key)? {
+                Some(value) => Some(cell_text_value(Some(value))),
+                None => (!matches!(
+                    self.session.get_map_value(&block_target, "prop:cells")?,
+                    Some(SessionReadValue::Map(_))
+                ))
+                .then_some(ResolvedCellValue::Empty),
             };
-            return Ok(Some((
-                CellWriteTarget::Flat {
+            if let Some(value) = value {
+                let target = CellWriteTarget::Flat {
                     block_target,
                     flat_key,
-                },
-                value,
-            )));
-        }
-
-        if let Some(SessionReadValue::Map(cells_id)) = block_entries.get("prop:cells") {
-            let cells_target = TypeTarget::Identity(cells_id.clone());
-            let cell_key = format!("{row_id}:{column_id}");
-            match self.session.get_map_value(&cells_target, &cell_key)? {
-                Some(SessionReadValue::Map(cell_id)) => {
-                    let cell_target = TypeTarget::Identity(cell_id);
-                    let value = match self.session.get_map_value(&cell_target, "text")? {
-                        Some(SessionReadValue::Text(text_id)) => {
-                            ResolvedCellValue::LiveText(text_id)
-                        }
-                        Some(SessionReadValue::Any(Any::String(s))) => {
-                            ResolvedCellValue::PlainString(s)
-                        }
-                        _ => ResolvedCellValue::Empty,
-                    };
-                    return Ok(Some((
-                        CellWriteTarget::LegacyNestedCellMap { cell_target },
-                        value,
-                    )));
-                }
-                Some(SessionReadValue::Any(Any::String(s))) => {
-                    return Ok(Some((
-                        CellWriteTarget::LegacyNestedCellsMap {
-                            cells_target,
-                            cell_key,
-                        },
-                        ResolvedCellValue::PlainString(s),
-                    )));
-                }
-                _ => {
-                    return Ok(Some((
-                        CellWriteTarget::LegacyNestedCellsMap {
-                            cells_target,
-                            cell_key,
-                        },
-                        ResolvedCellValue::Empty,
-                    )));
-                }
+                };
+                return Ok(Some((target, value)));
             }
         }
+        let block_entries: BTreeMap<String, SessionReadValue> =
+            self.session.read_map(&block_target)?.into_iter().collect();
+        for (row, id) in [(true, row_id), (false, column_id)] {
+            let keys = self.table_axis_keys(&block_entries, row, false)?;
+            if !keys.active().values().any(|v| v == id) {
+                return Ok(None);
+            }
+        }
+        self.resolve_table_cell_in_entries(
+            &block_entries,
+            any_flat_cell(&block_entries),
+            &block_target,
+            row_id,
+            column_id,
+        )
+        .map(Some)
+    }
 
-        Ok(Some((
-            CellWriteTarget::Flat {
-                block_target,
-                flat_key,
-            },
-            ResolvedCellValue::Empty,
-        )))
+    /// Resolve the write target and value of a cell whose row and column exist, from the
+    /// entries of its table block. `any_flat_cell` is [`any_flat_cell`] of `block_entries`.
+    pub(super) fn resolve_table_cell_in_entries(
+        &self,
+        block_entries: &BTreeMap<String, SessionReadValue>,
+        any_flat_cell: bool,
+        block_target: &TypeTarget,
+        row_id: &str,
+        column_id: &str,
+    ) -> DocResult<(CellWriteTarget, ResolvedCellValue)> {
+        let flat_key = format!("prop:cells.{row_id}:{column_id}.text");
+        let nested = match block_entries.get("prop:cells") {
+            Some(SessionReadValue::Map(cells_id)) if !any_flat_cell => cells_id,
+            _ => {
+                let value = cell_text_value(block_entries.get(&flat_key).cloned());
+                let target = CellWriteTarget::Flat {
+                    block_target: block_target.clone(),
+                    flat_key,
+                };
+                return Ok((target, value));
+            }
+        };
+        let cells_target = TypeTarget::Identity(nested.clone());
+        let cell_key = format!("{row_id}:{column_id}");
+        let cell = self.session.get_map_value(&cells_target, &cell_key)?;
+        if let Some(SessionReadValue::Map(cell_id)) = cell {
+            let cell_target = TypeTarget::Identity(cell_id);
+            let value = cell_text_value(self.session.get_map_value(&cell_target, "text")?);
+            return Ok((CellWriteTarget::LegacyNestedCellMap { cell_target }, value));
+        }
+        let value = match cell {
+            Some(SessionReadValue::Any(Any::String(s))) => ResolvedCellValue::PlainString(s),
+            _ => ResolvedCellValue::Empty,
+        };
+        let target = CellWriteTarget::LegacyNestedCellsMap {
+            cells_target,
+            cell_key,
+        };
+        Ok((target, value))
     }
 
     /// Insert a new row after `after_row_id` (or at the end when `None`) in one atomic undo step,
@@ -505,5 +582,214 @@ impl PageDocSession {
             })
             .flatten();
         Ok((rows_nested, cols_nested, cells_nested))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use y_octo::{Any, SessionValue};
+
+    use super::{CellWriteTarget, ResolvedCellValue};
+    use crate::{schema::BlockSpec, session::PageDocSession};
+
+    fn str_val(s: &str) -> SessionValue {
+        SessionValue::Any(Any::String(s.to_owned()))
+    }
+
+    fn text_val(s: &str) -> SessionValue {
+        SessionValue::Text(vec![y_octo::TextDeltaOp::Insert {
+            insert: y_octo::TextInsert::Text(s.to_owned()),
+            format: None,
+        }])
+    }
+
+    fn page_with(flavour: &str, props: Vec<(&str, SessionValue)>) -> PageDocSession {
+        let mut page = PageDocSession::new("doc:cell-probe", 23).unwrap();
+        page.add_block("root", BlockSpec::Page { title: "P".into() }, None, None, 1)
+            .unwrap();
+        page.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            2,
+        )
+        .unwrap();
+        let props = props.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+        page.add_raw_block("tbl", flavour, 1, props, Some("note"), None, 3)
+            .unwrap();
+        page
+    }
+
+    fn describe(page: &PageDocSession, row: &str, col: &str) -> Option<(&'static str, String)> {
+        let (target, value) = page
+            .resolve_live_table_cell_inner("tbl", row, col)
+            .unwrap()?;
+        let target = match target {
+            CellWriteTarget::Flat { flat_key, .. } => {
+                assert_eq!(flat_key, format!("prop:cells.{row}:{col}.text"));
+                "flat"
+            }
+            CellWriteTarget::LegacyNestedCellMap { .. } => "nested-cell",
+            CellWriteTarget::LegacyNestedCellsMap { cell_key, .. } => {
+                assert_eq!(cell_key, format!("{row}:{col}"));
+                "nested-cells"
+            }
+        };
+        let value = match value {
+            ResolvedCellValue::LiveText(id) => {
+                format!(
+                    "text:{}",
+                    page.session
+                        .read_text_string(&y_octo::TypeTarget::Identity(id))
+                        .unwrap()
+                )
+            }
+            ResolvedCellValue::PlainString(s) => format!("str:{s}"),
+            ResolvedCellValue::Empty => "empty".into(),
+        };
+        Some((target, value))
+    }
+
+    #[test]
+    fn resolve_live_table_cell_probes_match_the_full_scan_on_every_storage_form() {
+        let flat_axes = || {
+            vec![
+                ("prop:rows.r.1.rowId", str_val("r.1")),
+                ("prop:rows.r.1.order", str_val("a0")),
+                ("prop:rows.r2.order", str_val("a1")),
+                ("prop:rows.phys.rowId", str_val("log")),
+                ("prop:rows.phys.order", str_val("a2")),
+                ("prop:rows.blank.rowId", str_val("")),
+                ("prop:columns.c.1.columnId", str_val("c.1")),
+                ("prop:columns.c.1.order", str_val("a0")),
+            ]
+        };
+        let nested_cells = || {
+            SessionValue::Map(vec![
+                (
+                    "r.1:c.1".into(),
+                    SessionValue::Map(vec![("text".into(), str_val("nested"))]),
+                ),
+                ("r2:c.1".into(), str_val("scalar")),
+            ])
+        };
+        let mut dense = flat_axes();
+        dense.push(("prop:cells.r.1:c.1.text", text_val("live")));
+        dense.push(("prop:cells.r2:c.1.text", str_val("plain")));
+        let mut shadowed = dense.clone();
+        shadowed.push(("prop:cells", nested_cells()));
+        let mut mixed = flat_axes();
+        mixed.push(("prop:cells", nested_cells()));
+        let nested = vec![
+            (
+                "prop:rows",
+                SessionValue::Map(vec![(
+                    "r.1".into(),
+                    SessionValue::Map(vec![("order".into(), str_val("a0"))]),
+                )]),
+            ),
+            (
+                "prop:columns",
+                SessionValue::Map(vec![(
+                    "c.1".into(),
+                    SessionValue::Map(vec![("columnId".into(), str_val("c.1"))]),
+                )]),
+            ),
+            ("prop:cells", nested_cells()),
+        ];
+        let cases: Vec<(&str, PageDocSession, Vec<(&str, Option<(&str, &str)>)>)> = vec![
+            (
+                "dense flat with dotted ids",
+                page_with("affine:table", dense),
+                vec![
+                    ("r.1", Some(("flat", "text:live"))),
+                    ("r2", Some(("flat", "str:plain"))),
+                    ("log", Some(("flat", "empty"))),
+                    ("blank", Some(("flat", "empty"))),
+                    ("phys", None),
+                    ("gone", None),
+                ],
+            ),
+            (
+                "flat cells shadow a nested map",
+                page_with("affine:table", shadowed),
+                vec![
+                    ("r.1", Some(("flat", "text:live"))),
+                    ("log", Some(("flat", "empty"))),
+                ],
+            ),
+            (
+                "flat axes with nested cells",
+                page_with("affine:table", mixed),
+                vec![
+                    ("r.1", Some(("nested-cell", "str:nested"))),
+                    ("r2", Some(("nested-cells", "str:scalar"))),
+                    ("log", Some(("nested-cells", "empty"))),
+                    ("phys", None),
+                ],
+            ),
+            (
+                "sparse flat",
+                page_with("affine:table", flat_axes()),
+                vec![
+                    ("r.1", Some(("flat", "empty"))),
+                    ("log", Some(("flat", "empty"))),
+                    ("phys", None),
+                ],
+            ),
+            (
+                "nested",
+                page_with("affine:table", nested),
+                vec![("r.1", Some(("nested-cell", "str:nested"))), ("r2", None)],
+            ),
+            (
+                "not a table",
+                page_with("affine:paragraph", flat_axes()),
+                vec![("r.1", None)],
+            ),
+        ];
+        for (name, page, rows) in cases {
+            for (row, expected) in rows {
+                let expected = expected.map(|(t, v)| (t, v.to_owned()));
+                assert_eq!(describe(&page, row, "c.1"), expected, "{name}: {row}");
+            }
+            assert_eq!(describe(&page, "r.1", "c9"), None, "{name}: missing column");
+        }
+        let page = page_with("affine:table", flat_axes());
+        assert!(
+            page.resolve_live_table_cell_inner("missing", "r.1", "c.1")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn splice_on_a_remapped_flat_key_writes_nothing() {
+        let mut page = page_with(
+            "affine:table",
+            vec![
+                ("prop:rows.r1.rowId", str_val("other")),
+                ("prop:rows.r1.order", str_val("a0")),
+                ("prop:columns.c1.order", str_val("a0")),
+            ],
+        );
+        let rev = page.revision();
+        let commit = page
+            .splice_table_cell_text("tbl", "r1", "c1", 0, 0, "x", 4)
+            .unwrap();
+        assert!(commit.is_none());
+        assert_eq!(page.revision(), rev);
+        page.splice_table_cell_text("tbl", "other", "c1", 0, 0, "x", 5)
+            .unwrap()
+            .unwrap();
+        let table = page.read_table_block("tbl").unwrap().unwrap();
+        let cell = &table.cells[&("other".to_owned(), "c1".to_owned())];
+        assert_eq!(cell.text.plain, "x");
+        assert!(
+            !table
+                .cells
+                .contains_key(&("r1".to_owned(), "c1".to_owned()))
+        );
     }
 }

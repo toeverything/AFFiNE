@@ -3,13 +3,15 @@
 //! row/column reorder, and row/column clear — all as single atomic undo steps preserving both
 //! flat dotted-key and nested `Y.Map` table schemas.
 
-use y_octo::{Any, SessionValue, TextDeltaOp, TypePath, TypeTarget};
+use std::collections::{BTreeMap, BTreeSet};
+
+use y_octo::{Any, SessionReadValue, SessionValue, TextDeltaOp, TypePath, TypeTarget};
 
 use crate::{DocError, DocResult, read::TableData};
 
 use super::{
     PageCommit, PageDocSession,
-    table_cell::{CellWriteTarget, ResolvedCellValue},
+    table_cell::{CellWriteTarget, ResolvedCellValue, any_flat_cell},
 };
 
 fn compose_plain_with_delta(initial: &str, delta: &[TextDeltaOp]) -> Vec<TextDeltaOp> {
@@ -81,37 +83,7 @@ impl PageDocSession {
         };
         let composed_ops = compose_plain_with_delta(&initial, delta);
         self.structural_edit(now_ms, move |page| {
-            match &write_target {
-                CellWriteTarget::Flat {
-                    block_target,
-                    flat_key,
-                } => {
-                    page.session.map_set(
-                        block_target,
-                        flat_key.clone(),
-                        SessionValue::Text(composed_ops.clone()),
-                    )?;
-                }
-                CellWriteTarget::LegacyNestedCellMap { cell_target } => {
-                    page.session.map_set(
-                        cell_target,
-                        "text".to_string(),
-                        SessionValue::Text(composed_ops.clone()),
-                    )?;
-                }
-                CellWriteTarget::LegacyNestedCellsMap {
-                    cells_target,
-                    cell_key,
-                } => {
-                    let cell_val = SessionValue::Map(vec![(
-                        "text".into(),
-                        SessionValue::Text(composed_ops.clone()),
-                    )]);
-                    page.session
-                        .map_set(cells_target, cell_key.clone(), cell_val)?;
-                }
-            }
-            Ok(())
+            page.write_cell_text(&write_target, composed_ops.clone())
         })
     }
 
@@ -395,76 +367,147 @@ impl PageDocSession {
         axis_id: &str,
         now_ms: u64,
     ) -> DocResult<PageCommit> {
-        let Some(table) = self.read_table_block(block_id)? else {
+        let block_target = TypeTarget::Path(TypePath::root("blocks").key(block_id));
+        if !self.is_table_block(&block_target) {
             return Ok(None);
-        };
-        let pairs: Vec<(String, String)> = if is_row {
-            table
-                .columns
-                .iter()
-                .map(|c| (axis_id.to_string(), c.column_id.clone()))
-                .collect()
+        }
+        let entries: BTreeMap<String, SessionReadValue> =
+            self.session.read_map(&block_target)?.into_iter().collect();
+        let axis = self.table_axis_keys(&entries, is_row, false)?;
+        let others = if axis.active().values().any(|id| id == axis_id) {
+            self.table_axis_ids_in_order(&entries, !is_row)?
         } else {
-            table
-                .rows
-                .iter()
-                .map(|r| (r.row_id.clone(), axis_id.to_string()))
-                .collect()
+            Vec::new()
         };
-        let bid = block_id.to_string();
+        let any_flat_cell = any_flat_cell(&entries);
+        // Plan once from one read: a clear writes no key that changes the target of another cell.
+        let mut ops = Vec::new();
+        for other in others {
+            let (rid, cid) = if is_row {
+                (axis_id, other.as_str())
+            } else {
+                (other.as_str(), axis_id)
+            };
+            let (target, value) = self.resolve_table_cell_in_entries(
+                &entries,
+                any_flat_cell,
+                &block_target,
+                rid,
+                cid,
+            )?;
+            match value {
+                ResolvedCellValue::LiveText(identity) => {
+                    let text = TypeTarget::Identity(identity);
+                    // An inline embed has no plain text but has length.
+                    if self.session.read_text_len(&text)? > 0 {
+                        ops.push(CellClear::Text(text));
+                    }
+                }
+                ResolvedCellValue::PlainString(s) if !s.is_empty() => {
+                    ops.push(CellClear::Upgrade(target));
+                }
+                _ => {}
+            }
+        }
+        if ops.is_empty() {
+            // An edit without writes still ends the undo capture.
+            if self.session.tx_depth() == 0 {
+                self.stop_capturing()?;
+                self.advance_time(now_ms);
+            }
+            return Ok(None);
+        }
         self.structural_edit(now_ms, move |page| {
-            for (rid, cid) in &pairs {
-                let Some((write_target, resolved)) =
-                    page.resolve_live_table_cell_inner(&bid, rid, cid)?
-                else {
-                    continue;
-                };
-                match resolved {
-                    ResolvedCellValue::LiveText(identity) => {
-                        let target = TypeTarget::Identity(identity);
-                        let len = page.session.read_text_len(&target)?;
+            for op in &ops {
+                match op {
+                    CellClear::Text(text) => {
+                        let len = page.session.read_text_len(text)?;
                         if len > 0 {
-                            page.session.text_apply_delta(
-                                &target,
-                                &[TextDeltaOp::Delete { delete: len }],
-                            )?;
+                            page.session
+                                .text_apply_delta(text, &[TextDeltaOp::Delete { delete: len }])?;
                         }
                     }
-                    ResolvedCellValue::PlainString(s) if !s.is_empty() => match write_target {
-                        CellWriteTarget::Flat {
-                            block_target,
-                            flat_key,
-                        } => {
-                            page.session.map_set(
-                                &block_target,
-                                flat_key,
-                                SessionValue::Text(Vec::new()),
-                            )?;
-                        }
-                        CellWriteTarget::LegacyNestedCellMap { cell_target } => {
-                            page.session.map_set(
-                                &cell_target,
-                                "text".to_string(),
-                                SessionValue::Text(Vec::new()),
-                            )?;
-                        }
-                        CellWriteTarget::LegacyNestedCellsMap {
-                            cells_target,
-                            cell_key,
-                        } => {
-                            let val = SessionValue::Map(vec![(
-                                "text".to_string(),
-                                SessionValue::Text(Vec::new()),
-                            )]);
-                            page.session.map_set(&cells_target, cell_key, val)?;
-                        }
-                    },
-                    _ => {}
+                    CellClear::Upgrade(target) => page.write_cell_text(target, Vec::new())?,
                 }
             }
             Ok(())
         })
     }
+
+    /// Logical IDs of the rows (`row == true`) or columns of a table block in visible order,
+    /// each once, as `read_table` orders them.
+    fn table_axis_ids_in_order(
+        &self,
+        entries: &BTreeMap<String, SessionReadValue>,
+        row: bool,
+    ) -> DocResult<Vec<String>> {
+        let keys = self.table_axis_keys(entries, row, false)?;
+        let group = if row { "prop:rows" } else { "prop:columns" };
+        let nested = match entries.get(group) {
+            Some(SessionReadValue::Map(id)) if !keys.is_flat() => {
+                Some(TypeTarget::Identity(id.clone()))
+            }
+            _ => None,
+        };
+        let mut ordered = Vec::with_capacity(keys.active().len());
+        for (physical, logical) in keys.active() {
+            let order = match &nested {
+                None => entries.get(&format!("{group}.{physical}.order")).cloned(),
+                Some(target) => match self.session.get_map_value(target, physical)? {
+                    Some(SessionReadValue::Map(item)) => self
+                        .session
+                        .get_map_value(&TypeTarget::Identity(item), "order")?,
+                    _ => None,
+                },
+            };
+            let order = match order {
+                Some(SessionReadValue::Any(Any::String(s))) => s,
+                _ => String::new(),
+            };
+            ordered.push((order, logical.as_str()));
+        }
+        ordered.sort();
+        let mut seen = BTreeSet::new();
+        Ok(ordered
+            .into_iter()
+            .filter(|(_, id)| seen.insert(*id))
+            .map(|(_, id)| id.to_owned())
+            .collect())
+    }
+
+    /// Write `delta` as the new `Y.Text` of a cell.
+    fn write_cell_text(&mut self, target: &CellWriteTarget, delta: Vec<TextDeltaOp>) -> DocResult {
+        match target {
+            CellWriteTarget::Flat {
+                block_target,
+                flat_key,
+            } => {
+                self.session
+                    .map_set(block_target, flat_key.clone(), SessionValue::Text(delta))?;
+            }
+            CellWriteTarget::LegacyNestedCellMap { cell_target } => {
+                self.session
+                    .map_set(cell_target, "text".to_string(), SessionValue::Text(delta))?;
+            }
+            CellWriteTarget::LegacyNestedCellsMap {
+                cells_target,
+                cell_key,
+            } => {
+                let cell = SessionValue::Map(vec![("text".into(), SessionValue::Text(delta))]);
+                self.session.map_set(cells_target, cell_key.clone(), cell)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One planned write of [`PageDocSession::clear_table_axis`].
+#[derive(Clone)]
+enum CellClear {
+    /// Delete all content of a live `Y.Text`.
+    Text(TypeTarget),
+    /// Replace a non-empty scalar string with an empty `Y.Text`.
+    Upgrade(CellWriteTarget),
 }
 
 /// `(id, order)` of every row (`is_row == true`) or column in visible order.
@@ -791,6 +834,128 @@ mod tests {
                 before,
                 "{case}: one undo step"
             );
+        }
+    }
+
+    #[test]
+    fn clear_table_axis_clears_embeds_and_scalars_in_one_step_and_skips_no_ops() {
+        use y_octo::SessionReadValue;
+
+        let str_val = |s: &str| SessionValue::Any(Any::String(s.into()));
+        let embed = SessionValue::Text(vec![TextDeltaOp::Insert {
+            insert: TextInsert::Embed(vec![Any::String("ref".into())]),
+            format: None,
+        }]);
+        let mut props: Vec<(String, SessionValue)> = vec![
+            ("prop:rows.r1.order".into(), str_val("a0")),
+            ("prop:rows.r2.order".into(), str_val("a1")),
+            ("prop:rows.r2.rowId".into(), str_val("r1")),
+            ("prop:rows.r3.order".into(), str_val("a2")),
+        ];
+        for (col, cell) in [
+            ("c.1", Some(embed)),
+            ("c2", Some(str_val("x"))),
+            ("c3", Some(str_val(""))),
+            ("c4", Some(SessionValue::Text(Vec::new()))),
+            ("c5", None),
+        ] {
+            props.push((format!("prop:columns.{col}.order"), str_val("a0")));
+            if let Some(cell) = cell {
+                props.push((format!("prop:cells.r1:{col}.text"), cell));
+            }
+        }
+        props.push(("prop:cells.r3:c2.text".into(), str_val("keep")));
+        let mut page = PageDocSession::new("p-clear", 9).unwrap();
+        page.add_block("page", BlockSpec::Page { title: "T".into() }, None, None, 1)
+            .unwrap();
+        page.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("page"),
+            None,
+            2,
+        )
+        .unwrap();
+        page.add_raw_block("tbl", "affine:table", 1, props, Some("note"), None, 3)
+            .unwrap();
+        page.stop_capturing().unwrap();
+        let before = page.read_table_block("tbl").unwrap().unwrap();
+        let block = TypeTarget::Path(TypePath::root("blocks").key("tbl"));
+        let cell = |page: &PageDocSession, col: &str| {
+            page.session
+                .get_map_value(&block, &format!("prop:cells.r1:{col}.text"))
+                .unwrap()
+        };
+        let text_len = |page: &PageDocSession, col: &str| match cell(page, col) {
+            Some(SessionReadValue::Text(id)) => page
+                .session
+                .read_text_len(&TypeTarget::Identity(id))
+                .unwrap(),
+            other => panic!("{col}: expected a Y.Text, got {other:?}"),
+        };
+        let rev = page.revision();
+        for (is_row, axis) in [(true, "missing"), (false, "missing"), (true, "r3x")] {
+            assert!(
+                page.clear_table_axis("tbl", is_row, axis, 4)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        assert!(
+            page.clear_table_axis("tbl", false, "c5", 4)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            page.clear_table_axis("note", true, "r1", 4)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(page.revision(), rev, "no-op clears write nothing");
+
+        page.clear_table_axis("tbl", true, "r1", 5)
+            .unwrap()
+            .unwrap();
+        assert_eq!(text_len(&page, "c.1"), 0, "an embed-only cell is cleared");
+        assert_eq!(text_len(&page, "c2"), 0, "a scalar becomes an empty Y.Text");
+        assert_eq!(
+            cell(&page, "c3"),
+            Some(SessionReadValue::Any(Any::String(String::new())))
+        );
+        assert_eq!(cell(&page, "c5"), None);
+        let after = page.read_table_block("tbl").unwrap().unwrap();
+        assert_eq!(after.cells[&("r3".into(), "c2".into())].text.plain, "keep");
+        assert!(
+            page.clear_table_axis("tbl", true, "r1", 6)
+                .unwrap()
+                .is_none()
+        );
+        page.undo().unwrap().unwrap();
+        assert_eq!(page.read_table_block("tbl").unwrap().unwrap(), before);
+        page.redo().unwrap().unwrap();
+        assert_eq!(page.read_table_block("tbl").unwrap().unwrap(), after);
+
+        // A clear without writes still splits typing into two undo steps.
+        let plain = |page: &PageDocSession| {
+            let table = page.read_table_block("tbl").unwrap().unwrap();
+            table.cells[&("r3".into(), "c2".into())].text.plain.clone()
+        };
+        for (axis, now) in [("c5", 41), ("missing", 51)] {
+            page.splice_table_cell_text("tbl", "r3", "c2", 0, 0, "a", now)
+                .unwrap()
+                .unwrap();
+            assert!(
+                page.clear_table_axis("tbl", false, axis, now + 1)
+                    .unwrap()
+                    .is_none()
+            );
+            page.splice_table_cell_text("tbl", "r3", "c2", 0, 0, "b", now + 2)
+                .unwrap()
+                .unwrap();
+            page.undo().unwrap().unwrap();
+            assert_eq!(plain(&page), "akeep", "{axis}");
+            page.undo().unwrap().unwrap();
+            assert_eq!(plain(&page), "keep", "{axis}");
         }
     }
 }

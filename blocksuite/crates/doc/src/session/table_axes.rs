@@ -2,9 +2,9 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use y_octo::{Any, SessionReadValue, SessionValue, TypePath, TypeTarget};
+use y_octo::{Any, SessionReadValue, SessionTxOrigin, SessionValue, TypePath, TypeTarget};
 
-use super::{PageCommit, PageDocSession};
+use super::{PageCommit, PageDocSession, table_cell::flat_axes_are_identity};
 use crate::{DocError, DocResult, read::TableData};
 
 type Entries = BTreeMap<String, SessionReadValue>;
@@ -31,7 +31,7 @@ fn insert_str(set: &mut HashSet<String>, value: &str) {
     }
 }
 
-fn logical_id(value: Option<&SessionReadValue>) -> Option<&str> {
+pub(super) fn logical_id(value: Option<&SessionReadValue>) -> Option<&str> {
     match value {
         Some(SessionReadValue::Any(Any::String(id))) if !id.is_empty() => Some(id),
         _ => None,
@@ -85,11 +85,7 @@ impl PageDocSession {
         row: bool,
         include_shadowed: bool,
     ) -> DocResult<AxisKeys> {
-        let (prefix, group, field) = if row {
-            ("prop:rows.", "prop:rows", "rowId")
-        } else {
-            ("prop:columns.", "prop:columns", "columnId")
-        };
+        let (prefix, group, field) = axis_names(row);
         let mut keys = AxisKeys::default();
         for (key, value) in entries.range(prefix.to_owned()..) {
             let Some(rest) = key.strip_prefix(prefix) else {
@@ -129,54 +125,58 @@ impl PageDocSession {
         Ok(keys)
     }
 
-    pub(super) fn set_table_axis_field(
+    /// Write one axis field as one undo step. One write cannot fail halfway, so outside an
+    /// open transaction it skips the validation copy of `structural_edit`. When the write
+    /// keeps the reserved axis IDs, give `cache_rev`: a cache entry of that revision moves
+    /// to the new revision.
+    ///
+    /// It stops the undo capture before and after the write, as `structural_edit` does, so
+    /// that each call is one undo step.
+    fn write_table_axis_field(
         &mut self,
         block_id: &str,
-        row: bool,
-        id: &str,
-        field: &str,
+        target: TypeTarget,
+        key: String,
         value: Option<SessionValue>,
         now_ms: u64,
+        cache_rev: Option<u64>,
     ) -> DocResult<PageCommit> {
-        let block = TypeTarget::Path(TypePath::root("blocks").key(block_id));
-        let Ok(raw) = self.session.read_map(&block) else {
-            return Ok(None);
-        };
-        let entries: Entries = raw.into_iter().collect();
-        if !matches!(entries.get("sys:flavour"), Some(SessionReadValue::Any(Any::String(s))) if s == "affine:table")
-        {
-            return Ok(None);
-        }
-        let keys = self.table_axis_keys(&entries, row, false)?;
-        let Some((physical, _)) = keys
-            .active()
-            .iter()
-            .find(|(_, logical)| logical.as_str() == id)
-        else {
-            return Ok(None);
-        };
-        let group = if row { "prop:rows" } else { "prop:columns" };
-        let (target, key) = if keys.flat.is_empty() {
-            (
-                TypeTarget::Path(
-                    TypePath::root("blocks")
-                        .key(block_id)
-                        .key(group)
-                        .key(physical.as_str()),
-                ),
-                field.to_owned(),
-            )
-        } else {
-            (block, format!("{group}.{physical}.{field}"))
-        };
-        self.structural_edit(now_ms, move |page| {
-            if let Some(v) = value {
-                page.session.map_set(&target, key, v)?;
-            } else {
-                page.session.map_remove(&target, &key)?;
-            }
+        let apply = move |page: &mut Self| {
+            match value.clone() {
+                Some(v) => page.session.map_set(&target, key.clone(), v)?,
+                None => page.session.map_remove(&target, &key)?,
+            };
             Ok(())
-        })
+        };
+        // In an open transaction, the write joins that transaction.
+        if self.session.tx_depth() > 0 {
+            return self.structural_edit(now_ms, apply);
+        }
+        self.stop_capturing()?;
+        self.advance_time(now_ms);
+        self.session.begin_tx(SessionTxOrigin::Tracked)?;
+        let result = apply(self);
+        let commit = self.session.commit_tx();
+        let stop = self.stop_capturing();
+        if result.is_err() || commit.is_err() || stop.is_err() {
+            self.registration_order.get_mut().raw_mutation = true;
+            self.invalidate_after_inner_mut();
+        }
+        stop?;
+        result?;
+        let commit = self.record_commit(commit?);
+        // The write changes no axis key, so the reserved axis IDs of `rev` stay correct.
+        if let Some(rev) = cache_rev
+            && commit.is_some()
+        {
+            let new_rev = self.revision();
+            if let Some(entry) = self.table_extra_axis_ids.get_mut().get_mut(block_id)
+                && entry.0 == rev
+            {
+                entry.0 = new_rev;
+            }
+        }
+        Ok(commit)
     }
 
     pub(crate) fn cache_table_extra_axis_ids(
@@ -192,6 +192,68 @@ impl PageDocSession {
             block_id.to_owned(),
             (self.revision(), extra_rows, extra_cols),
         );
+    }
+
+    pub(super) fn set_table_axis_field(
+        &mut self,
+        block_id: &str,
+        row: bool,
+        id: &str,
+        field: &str,
+        value: Option<SessionValue>,
+        now_ms: u64,
+    ) -> DocResult<PageCommit> {
+        let block = TypeTarget::Path(TypePath::root("blocks").key(block_id));
+        if !self.is_table_block(&block) {
+            return Ok(None);
+        }
+        let (_, group, _) = axis_names(row);
+        let rev = self.revision();
+        let keeps_axes = matches!(field, "width" | "order" | "backgroundColor");
+        // A valid cache with zero extra IDs on this axis proves that every flat key is the
+        // logical ID of exactly one row or column, so the key `id` is the one to write.
+        let cached_identity = keeps_axes
+            && self.session.tx_depth() == 0
+            && self
+                .table_extra_axis_ids
+                .borrow()
+                .get(block_id)
+                .is_some_and(|(cached, rows, cols)| {
+                    *cached == rev && (if row { rows } else { cols }).is_empty()
+                });
+        if cached_identity && self.flat_axis_has_identity_id(&block, row, id)? {
+            let key = format!("{group}.{id}.{field}");
+            return self.write_table_axis_field(block_id, block, key, value, now_ms, Some(rev));
+        }
+        let entries: Entries = self.session.read_map(&block)?.into_iter().collect();
+        let keys = self.table_axis_keys(&entries, row, false)?;
+        let Some((physical, _)) = keys
+            .active()
+            .iter()
+            .find(|(_, logical)| logical.as_str() == id)
+        else {
+            return Ok(None);
+        };
+        // A set on an existing key keeps the reserved axis IDs. A removal can drop the key.
+        let keeps_cache = keeps_axes && value.is_some();
+        if keeps_cache && !cached_identity && flat_axes_are_identity(&entries) {
+            self.cache_table_extra_axis_ids(block_id, Vec::new(), Vec::new());
+        }
+        let cache_rev = keeps_cache.then_some(rev);
+        let (target, key) = if keys.is_flat() {
+            (block, format!("{group}.{physical}.{field}"))
+        } else {
+            (
+                TypeTarget::Path(
+                    TypePath::root("blocks")
+                        .key(block_id)
+                        .key(group)
+                        .key(physical.as_str()),
+                ),
+                field.to_owned(),
+            )
+        };
+        self.write_table_axis_field(block_id, target, key, value, now_ms, cache_rev)
     }
 
     /// Visit every descriptor key, logical ID, and orphan cell axis ID without cloning sets.
@@ -443,6 +505,20 @@ impl PageDocSession {
             }
             Ok(())
         })
+    }
+}
+
+impl AxisKeys {
+    pub(super) fn is_flat(&self) -> bool {
+        !self.flat.is_empty()
+    }
+}
+
+pub(super) fn axis_names(row: bool) -> (&'static str, &'static str, &'static str) {
+    if row {
+        ("prop:rows.", "prop:rows", "rowId")
+    } else {
+        ("prop:columns.", "prop:columns", "columnId")
     }
 }
 
@@ -797,5 +873,71 @@ mod tests {
         page.insert_table_row("tbl", None, "r_new", 5)
             .unwrap()
             .unwrap();
+    }
+
+    #[test]
+    fn set_table_axis_field_writes_the_first_alias_key_and_keeps_the_cache_across_drags() {
+        use y_octo::SessionReadValue;
+
+        let alias = || {
+            vec![
+                ("prop:rows.a_alias.rowId".into(), str_val("r1")),
+                ("prop:rows.a_alias.order".into(), str_val("a0")),
+                ("prop:rows.r1.rowId".into(), str_val("r1")),
+                ("prop:rows.r1.order".into(), str_val("a1")),
+                ("prop:columns.c1.order".into(), str_val("a0")),
+            ]
+        };
+        for warm in [false, true] {
+            let mut page = seed_table_page(alias());
+            if warm {
+                page.read_table_block("tbl").unwrap().unwrap();
+            }
+            page.set_table_axis_background("tbl", true, "r1", Some("blue"), 4)
+                .unwrap()
+                .unwrap();
+            let block = crate::session::block_target("tbl");
+            let read = |key: &str| page.session.get_map_value(&block, key).unwrap();
+            assert_eq!(
+                read("prop:rows.a_alias.backgroundColor"),
+                Some(SessionReadValue::Any(Any::String("blue".into()))),
+                "warm={warm}"
+            );
+            assert_eq!(read("prop:rows.r1.backgroundColor"), None, "warm={warm}");
+        }
+
+        // Column width drags: the first frame seeds the cache, every next frame keeps it.
+        let mut page = seed_table_page(vec![
+            ("prop:rows.r1.rowId".into(), str_val("r1")),
+            ("prop:rows.r1.order".into(), str_val("a0")),
+            ("prop:columns.c.1.order".into(), str_val("a0")),
+            ("prop:cells.r1:c.1.text".into(), str_val("x")),
+        ]);
+        page.stop_capturing().unwrap();
+        let before = page.read_table_block("tbl").unwrap().unwrap();
+        page.table_extra_axis_ids.borrow_mut().clear();
+        for frame in 0..10u32 {
+            let width = f64::from(100 + frame * 10);
+            page.set_table_column_width("tbl", "c.1", width, 10 + u64::from(frame))
+                .unwrap()
+                .unwrap();
+            let cached = page.table_extra_axis_ids.borrow().get("tbl").cloned();
+            assert_eq!(cached, Some((page.revision(), Vec::new(), Vec::new())));
+        }
+        page.set_table_axis_background("tbl", false, "c.1", Some("red"), 30)
+            .unwrap()
+            .unwrap();
+        let table = page.read_table_block("tbl").unwrap().unwrap();
+        assert_eq!(table.columns[0].width, Some(190.0));
+        let cached = page.reserved_table_axis_ids("tbl", &table).unwrap();
+        page.table_extra_axis_ids.borrow_mut().clear();
+        assert_eq!(page.reserved_table_axis_ids("tbl", &table).unwrap(), cached);
+        for _ in 0..11 {
+            page.undo().unwrap().unwrap();
+        }
+        assert_eq!(page.read_table_block("tbl").unwrap().unwrap(), before);
+        page.redo().unwrap().unwrap();
+        let table = page.read_table_block("tbl").unwrap().unwrap();
+        assert_eq!(table.columns[0].width, Some(100.0));
     }
 }
