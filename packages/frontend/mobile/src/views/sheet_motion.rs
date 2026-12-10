@@ -204,6 +204,12 @@ pub(super) fn render_sheet_frame(
     // shows, a new layout of the panel scrolls to the end to keep both above the keyboard.
     let keep_end =
         keyboard_shown && matches!(sheet_kind, MobileSheet::SignIn | MobileSheet::AddServer);
+    // The field of `Doc Info` sits in its scrolled list, so a new layout while the keyboard
+    // shows scrolls only as far as it must to keep the row of the field in view.
+    let keep_field =
+        (keyboard_shown && sheet_kind == MobileSheet::DocInfo && state.doc_property_field_shown())
+            .then(|| state.page_session.property_field_span.get())
+            .flatten();
     // Keep the last close frame so the editor can release the outline after the fade.
     let finishing_toc = sheet_kind == MobileSheet::Toc && !accepts_input && progress <= 1e-4;
     let shell = cx.entity().downgrade();
@@ -225,10 +231,15 @@ pub(super) fn render_sheet_frame(
             let redraw = shell
                 .update(cx, |this, _| {
                     let state = &mut this.state;
-                    let offset = if keep_end && state.sheet_extent != extent {
-                        extent.max_scroll()
-                    } else {
-                        state.sheet_scroll_y.clamp(0.0, extent.max_scroll())
+                    let new_layout = state.sheet_extent != extent;
+                    let offset = match keep_field {
+                        _ if keep_end && new_layout => extent.max_scroll(),
+                        Some((top, bottom)) if new_layout => state
+                            .sheet_scroll_y
+                            .max(bottom - extent.viewport)
+                            .min(top)
+                            .clamp(0.0, extent.max_scroll()),
+                        _ => state.sheet_scroll_y.clamp(0.0, extent.max_scroll()),
                     };
                     let viewport_changed = matches!(
                         sheet_kind,

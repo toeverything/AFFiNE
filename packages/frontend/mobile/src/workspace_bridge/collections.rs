@@ -1,7 +1,7 @@
 //! Single-pass workspace property and saved collection projection into the mobile shell.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     sync::Arc,
 };
 
@@ -25,6 +25,8 @@ pub(super) struct ProjectedProperties {
     pub(super) doc_properties: Vec<MobileDocProperty>,
     pub(super) collections: Vec<MobileCollection>,
     pub(super) collection_rules: BTreeMap<String, Vec<CollectionRule>>,
+    /// Documents that `isTemplate` marks as templates.
+    pub(super) templates: BTreeSet<String>,
 }
 
 struct ScannedProperties {
@@ -34,6 +36,7 @@ struct ScannedProperties {
     edgeless: HashSet<String>,
     journals: BTreeMap<String, String>,
     page_widths: BTreeMap<String, String>,
+    templates: BTreeSet<String>,
     facts: Option<DocPropertyFacts>,
 }
 
@@ -63,8 +66,10 @@ fn scan_workspace_properties(db: &WorkspaceDb, collect_facts: bool) -> ScannedPr
     let mut journals = BTreeMap::new();
     let mut page_widths = BTreeMap::new();
     let mut facts = collect_facts.then(DocPropertyFacts::default);
+    let mut templates = BTreeSet::new();
     if let Some(table) = db.db_table(WorkspaceDbTableName::DocProperties) {
         let has_columns = !columns.is_empty();
+        let mut template_candidates = Vec::new();
         table.for_each_row_field(|doc, field, read_text| match field {
             "primaryMode" => {
                 if let Some(mode) = read_text()
@@ -86,6 +91,9 @@ fn scan_workspace_properties(db: &WorkspaceDb, collect_facts: bool) -> ScannedPr
                 }
             }
             _ => {
+                if field == "isTemplate" {
+                    template_candidates.push(doc.to_owned());
+                }
                 if facts
                     .as_mut()
                     .is_some_and(|facts| facts.visit(doc, field, read_text))
@@ -101,6 +109,12 @@ fn scan_workspace_properties(db: &WorkspaceDb, collect_facts: bool) -> ScannedPr
                 }
             }
         });
+        // The flag is a boolean, which the text reader of the scan does not read.
+        table.for_each_selected_row_bool(&template_candidates, "isTemplate", |doc, flag| {
+            if flag {
+                templates.insert(doc.to_owned());
+            }
+        });
     }
 
     ScannedProperties {
@@ -109,6 +123,7 @@ fn scan_workspace_properties(db: &WorkspaceDb, collect_facts: bool) -> ScannedPr
         edgeless,
         journals,
         page_widths,
+        templates,
         facts,
     }
 }
@@ -135,6 +150,7 @@ pub(super) fn project_properties_and_collections(
         edgeless,
         journals,
         page_widths,
+        templates,
         facts,
     } = scan_workspace_properties(db, needs_property_source);
 
@@ -198,6 +214,7 @@ pub(super) fn project_properties_and_collections(
         doc_properties,
         collections,
         collection_rules,
+        templates,
     }
 }
 
@@ -583,6 +600,26 @@ mod tests {
             );
         }
         assert!(projection.doc_properties.is_empty());
+    }
+
+    #[test]
+    fn templates_project_from_the_boolean_document_flag() {
+        let mut db = WorkspaceDb::new("workspace", "user", 1);
+        db.initialize_meta().unwrap();
+        for row in [
+            serde_json::json!({"id": "flagged", "isTemplate": true}),
+            serde_json::json!({"id": "cleared", "isTemplate": false}),
+            serde_json::json!({"id": "text-flag", "isTemplate": "true"}),
+            serde_json::json!({"id": "plain", "primaryMode": "page"}),
+        ] {
+            db.upsert_db_row(WorkspaceDbTableName::DocProperties, &row)
+                .unwrap();
+        }
+        let projection = project_properties_and_collections(&db, None, &[]);
+        assert_eq!(
+            projection.templates,
+            BTreeSet::from(["flagged".to_string()])
+        );
     }
 
     #[test]

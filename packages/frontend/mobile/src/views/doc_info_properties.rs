@@ -148,8 +148,12 @@ pub(super) fn render_doc_properties(
     for (property, value) in rows {
         let id = format!("{DOC_INFO_PROPERTY_PREFIX}{}", property.id);
         let name = property_name(property, locale);
-        let edit = editing.filter(|edit| edit.property_id() == property.id);
+        let edit = editing.filter(|edit| edit.property_id() == Some(property.id.as_str()));
         if let Some(PropertyEdit::Field(_)) = edit {
+            state
+                .page_session
+                .property_field_span
+                .set(Some((*top, *top + ROW_H)));
             let mut row = render_property_field_row(
                 state,
                 (id, property_icon(property.kind), &name),

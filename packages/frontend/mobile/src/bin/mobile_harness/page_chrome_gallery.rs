@@ -1,7 +1,8 @@
 //! Offscreen evidence of the page chrome (`mobile-harness page-chrome-gallery --out <dir>`):
 //! the header before and after the page scrolls past its title (with `Share` and the
 //! `Read-only` eye), `Doc Info` with its properties, `+ Add property`, the field and the
-//! calendar of a value, the database rows that link to the page, and expanded outgoing links,
+//! calendar of a value, the database rows that link to the page with the editors of their
+//! cells, and expanded outgoing links,
 //! `Today's activity` of a journal, the immersive chrome of a landscape Edgeless page, and
 //! the keyboard toolbar that holds the bottom edge without the tab bar (its `+` panel open, and
 //! the toolbar after `Dismiss` took the keyboard down), in light and dark. `Doc Info` shows its
@@ -179,6 +180,36 @@ fn doc_info_field_and_database(
     Ok(())
 }
 
+/// `Doc Info` with the database row expanded and the option list of its `Status` cell open.
+fn doc_info_database_options(
+    view: &mut MobileShellView,
+    cx: &mut Context<MobileShellView>,
+) -> Result<()> {
+    doc_info(view, cx)?;
+    ensure!(view.state.toggle_doc_info_database_row(0), "expand the row");
+    let cell = "mobile.sheet.doc_info.database.0.cell.col-status";
+    ensure!(
+        view.perform_a11y_action(cell, affine_mobile::MobileA11yAction::Activate, cx),
+        "open the options of Status"
+    );
+    Ok(())
+}
+
+/// `Doc Info` with the database row expanded and its `Notes` cell in the field.
+fn doc_info_database_field(
+    view: &mut MobileShellView,
+    cx: &mut Context<MobileShellView>,
+) -> Result<()> {
+    doc_info(view, cx)?;
+    ensure!(view.state.toggle_doc_info_database_row(0), "expand the row");
+    let cell = "mobile.sheet.doc_info.database.0.cell.col-notes";
+    ensure!(
+        view.perform_a11y_action(cell, affine_mobile::MobileA11yAction::Activate, cx),
+        "edit Notes"
+    );
+    Ok(())
+}
+
 fn scroll_sheet(view: &mut MobileShellView, _: &mut Context<MobileShellView>) -> Result<()> {
     let state = &mut view.state;
     state.sheet_scroll_y = state.sheet_extent.max_scroll();
@@ -240,7 +271,7 @@ type Shot = (
     Option<ViewSetup>,
 );
 
-const SHOTS: [Shot; 13] = [
+const SHOTS: [Shot; 15] = [
     ("page-header-top", 390, 844, "2026-12-06", header_top, None),
     (
         "page-header-scrolled",
@@ -296,6 +327,22 @@ const SHOTS: [Shot; 13] = [
         844,
         "2026-12-06",
         doc_info_field_and_database,
+        Some(scroll_sheet),
+    ),
+    (
+        "doc-info-database-options-end",
+        390,
+        844,
+        "2026-12-06",
+        doc_info_database_options,
+        Some(scroll_sheet),
+    ),
+    (
+        "doc-info-database-field-end",
+        390,
+        844,
+        "2026-12-06",
+        doc_info_database_field,
         Some(scroll_sheet),
     ),
     (

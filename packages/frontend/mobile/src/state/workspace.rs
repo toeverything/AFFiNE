@@ -96,6 +96,7 @@ pub(crate) struct NavigationTargets {
     pub(crate) collection_rules: BTreeMap<String, Vec<CollectionRule>>,
     pub(crate) page_widths: BTreeMap<String, String>,
     pub(crate) doc_properties: Vec<MobileDocProperty>,
+    pub(crate) templates: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -158,6 +159,8 @@ pub struct WorkspaceData {
     pub tag_colors: BTreeMap<String, String>,
     /// Properties in the order of their `index`, shown in `Doc Info`.
     pub doc_properties: Vec<MobileDocProperty>,
+    /// Documents that `isTemplate` marks as templates.
+    pub(crate) template_docs: BTreeSet<String>,
     pub(crate) favorite_records: Option<Vec<FavoriteRecord>>,
     pub(crate) navigation_revision: u64,
     pub link_graph: LinkGraph,
@@ -206,6 +209,7 @@ impl WorkspaceData {
             tags: Vec::new(),
             tag_colors: BTreeMap::new(),
             doc_properties: Vec::new(),
+            template_docs: BTreeSet::new(),
             favorite_records: None,
             navigation_revision: 0,
             link_graph: LinkGraph::default(),
@@ -278,6 +282,7 @@ impl WorkspaceData {
             || self.collection_rules != targets.collection_rules
             || self.doc_page_widths != targets.page_widths
             || self.doc_properties != targets.doc_properties
+            || self.template_docs != targets.templates
         {
             self.tags = targets.tags;
             self.tag_colors = targets.tag_colors;
@@ -285,6 +290,7 @@ impl WorkspaceData {
             self.collection_rules = targets.collection_rules;
             self.doc_page_widths = targets.page_widths;
             self.doc_properties = targets.doc_properties;
+            self.template_docs = targets.templates;
             self.navigation_revision = next_revision();
         }
     }

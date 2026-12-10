@@ -169,6 +169,12 @@ impl MobileWorkspaceBridge {
         &mut self.session
     }
 
+    /// Keep the session state of the loaded document `doc_id` in the shell cache.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn cache_doc_bytes(&mut self, state: &mut MobileAppState, doc_id: &str) {
+        self.sync_single_doc_into_state(state, doc_id, true);
+    }
+
     /// Total CRDT bytes that forward syncs read from the shell cache and merged into the session.
     pub fn merged_crdt_bytes(&self) -> u64 {
         self.merged_crdt_bytes

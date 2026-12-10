@@ -174,6 +174,7 @@ mod tests {
             collection_rules: ws.collection_rules.clone(),
             page_widths: ws.doc_page_widths.clone(),
             doc_properties: ws.doc_properties.clone(),
+            templates: ws.template_docs.clone(),
         };
         targets.collections.push(MobileCollection {
             id: "col-core-2".into(),

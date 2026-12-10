@@ -418,6 +418,8 @@ impl Render for MobileShellView {
         if self.state.active_sheet != MobileSheet::DocInfo {
             self.commit_doc_property_field(now_ms);
         }
+        #[cfg(not(target_family = "wasm"))]
+        self.scan_store_database_rows(cx);
         self.state.settle_animations(now_ms);
         self.page_editor.drain_events(&mut self.state, now_ms);
         self.sync_discussion(cx);

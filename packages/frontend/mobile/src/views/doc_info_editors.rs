@@ -415,6 +415,17 @@ impl MobileShellView {
         {
             return self.create_doc_property_action(kind, now_ms);
         }
+        if let Some((index, cell)) = node_id
+            .strip_prefix("mobile.sheet.doc_info.database.")
+            .and_then(|rest| rest.split_once(".cell."))
+            .and_then(|(index, cell)| Some((index.parse::<usize>().ok()?, cell.to_owned())))
+        {
+            // A cell opens its editor or flips; an option of the open list is picked.
+            return match cell.split_once(".option.") {
+                Some((_, option)) => self.pick_database_option_action(option, now_ms),
+                None => self.tap_database_cell_action(index, &cell, now_ms),
+            };
+        }
         if let Some(date) = node_id.strip_prefix("mobile.sheet.doc_info.date.day.") {
             let date = date.to_owned();
             return self.pick_doc_property_date(&date, now_ms);

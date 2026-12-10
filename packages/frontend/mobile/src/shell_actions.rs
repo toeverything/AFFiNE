@@ -466,18 +466,24 @@ impl MobileShellView {
             .set_doc_property_scoped(ws_id, doc_id, property_id, value)
     }
 
-    /// Write the value that the field of the edited property of `Doc Info` holds, and end the
-    /// edit.
+    /// Write the value that the field of the edited property or cell of `Doc Info` holds, and
+    /// end the edit.
     pub fn commit_doc_property_field(&mut self, now_ms: f64) -> bool {
+        if let Some((row, column, edit)) = self.state.take_doc_cell_field() {
+            return self.write_database_cell(&row, &column, edit, now_ms);
+        }
         let Some((ws_id, doc_id, property_id, value)) = self.state.take_doc_property_field() else {
             return false;
         };
         self.set_doc_property_action(&ws_id, &doc_id, &property_id, &value, now_ms)
     }
 
-    /// Write `date` (`YYYY-MM-DD`) to the `date` property whose calendar `Doc Info` shows, and
-    /// close the calendar.
+    /// Write `date` (`YYYY-MM-DD`) to the `date` property or the `date` cell whose calendar
+    /// `Doc Info` shows, and close the calendar.
     pub fn pick_doc_property_date(&mut self, date: &str, now_ms: f64) -> bool {
+        if let Some((row, column, edit)) = self.state.take_database_cell_date(date) {
+            return self.write_database_cell(&row, &column, edit, now_ms);
+        }
         let Some((doc_id, property_id)) = self.state.take_doc_property_date() else {
             return false;
         };

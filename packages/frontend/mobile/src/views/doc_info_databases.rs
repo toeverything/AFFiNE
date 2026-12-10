@@ -3,20 +3,27 @@
 //! document of the database, and, once expanded, the cells of the row.
 
 use affine_i18n::Key;
+use std::{cell::Cell, rc::Rc};
+
 use blocksuite_playground_doc::read::{DatabaseCellValue, DatabaseColumn};
+use ui::prelude::FluentBuilder;
 use ui::{
-    Context, Direction, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, px,
-    svg,
+    Context, Direction, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Window, canvas, div, px, svg,
 };
 use ui_i18n::Locale;
 use ui_kit::LogicalStyled;
 use ui_tokens::{IconDef, icons};
 
-use crate::{locale_format, state::MobileAppState};
+use crate::{
+    locale_format,
+    state::{CellEditor, MobileAppState, PropertyEdit},
+};
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView,
     doc_card::tag_pill,
+    doc_info_editors::{render_date_picker, render_property_field_row},
     doc_info_properties::{BORDER, GAP},
     doc_info_sheet::{group_box, info_row, info_row_frame},
     format_local_ms, row_dir,
@@ -135,18 +142,25 @@ fn icon(def: IconDef, size: f32, color: ui::Hsla) -> ui::Svg {
         .text_color(color)
 }
 
+/// Width of the track of a `progress` cell, and of its border.
+const PROGRESS_TRACK_W: f32 = 96.0;
+const BORDER_W: f32 = 1.0;
+
 /// The sections of the database rows, with `top` the content offset of the first on entry and
-/// of the bottom of the last on return.
+/// of the bottom of the last on return. A writer of the document of `Doc Info` and of the
+/// document of a row edits the cells of the row in place.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_database_backlinks(
     state: &MobileAppState,
     accepts_input: bool,
     visible: &dyn Fn(f32) -> bool,
     top: &mut f32,
+    text_focus: (&FocusHandle, bool),
     palette: MobilePalette,
     dir: Direction,
     locale: Locale,
     a11y_bounds: &A11yBoundsMap,
+    window: &Window,
     cx: &mut Context<MobileShellView>,
 ) -> Vec<ui::AnyElement> {
     let Some(info) = state.page_session.doc_info.as_ref() else {
@@ -180,6 +194,8 @@ pub(super) fn render_database_backlinks(
         ));
         if accepts_input {
             header = header.on_click(cx.listener(move |this, _, _, cx| {
+                let t = this.now_ms(cx);
+                this.commit_doc_property_field(t);
                 this.state.toggle_doc_info_database_row(index);
                 cx.notify();
             }));
@@ -203,6 +219,7 @@ pub(super) fn render_database_backlinks(
         if accepts_input {
             doc = doc.on_click(cx.listener(move |this, _, _, cx| {
                 let t = this.now_ms(cx);
+                this.commit_doc_property_field(t);
                 this.state.activate_doc_info_database_doc(index, t);
                 cx.notify();
             }));
@@ -210,41 +227,252 @@ pub(super) fn render_database_backlinks(
         *top += ROW_H;
         let mut group = group_box(palette).child(header).child(doc);
         if open {
+            let writable = accepts_input && state.can_edit_database_row(row);
+            let key = row.key();
             for (column, value) in &row.cells {
-                let shown = database_cell_shown(column, value, state.utc_offset_minutes);
+                let id = doc_info_database_cell_id(index, &column.id);
                 let name = database_column_name(column, locale);
-                let cell = info_row_frame(
-                    doc_info_database_cell_id(index, &column.id),
-                    dir,
-                    visible(*top),
-                    Some(a11y_bounds),
-                )
-                .ps(px(28.0), dir)
-                .border_t(px(BORDER))
-                .border_color(palette.border)
-                .child(icon(
-                    database_column_icon(&column.column_type),
-                    18.0,
-                    palette.text_secondary,
-                ))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .truncate()
-                        .text_size(px(14.0))
-                        .text_color(palette.text_primary)
-                        .align_start_for(dir)
-                        .child(name),
-                );
-                group = group.child(cell_value(cell, shown, palette, dir, locale));
+                let editor = match &info.editing {
+                    Some(PropertyEdit::Cell { cell, editor })
+                        if writable && cell.row == key && cell.column == column.id =>
+                    {
+                        Some(editor)
+                    }
+                    _ => None,
+                };
+                if editor == Some(&CellEditor::Field) {
+                    state
+                        .page_session
+                        .property_field_span
+                        .set(Some((*top, *top + ROW_H)));
+                    let row = render_property_field_row(
+                        state,
+                        (id, database_column_icon(&column.column_type), &name),
+                        visible(*top),
+                        text_focus,
+                        palette,
+                        dir,
+                        locale,
+                        a11y_bounds,
+                        window,
+                        cx,
+                    )
+                    .ps(px(28.0), dir)
+                    .border_t(px(BORDER))
+                    .border_color(palette.border);
+                    group = group.child(row);
+                    *top += ROW_H;
+                    continue;
+                }
+                let shown = database_cell_shown(column, value, state.utc_offset_minutes);
+                let mut cell = info_row_frame(id, dir, visible(*top), Some(a11y_bounds))
+                    .ps(px(28.0), dir)
+                    .border_t(px(BORDER))
+                    .border_color(palette.border)
+                    .child(icon(
+                        database_column_icon(&column.column_type),
+                        18.0,
+                        palette.text_secondary,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .truncate()
+                            .text_size(px(14.0))
+                            .text_color(palette.text_primary)
+                            .align_start_for(dir)
+                            .child(name),
+                    );
+                if column.column_type == "progress" {
+                    let percent = value.as_i64().unwrap_or(0);
+                    let target = writable.then(|| (index, column.id.clone()));
+                    cell = cell.child(progress_bar(
+                        (index, &column.id, percent),
+                        target,
+                        palette,
+                        dir,
+                        cx,
+                    ));
+                } else {
+                    cell = cell_value(cell, shown, palette, dir, locale);
+                    if writable {
+                        let column_id = column.id.clone();
+                        cell = cell.on_click(cx.listener(move |this, _, _, cx| {
+                            let t = this.now_ms(cx);
+                            this.tap_database_cell_action(index, &column_id, t);
+                            cx.notify();
+                        }));
+                    }
+                }
+                group = group.child(cell);
                 *top += ROW_H;
+                match editor {
+                    Some(CellEditor::Date { month }) => {
+                        let selected = value
+                            .as_f64()
+                            .map(|ms| format_local_ms(ms as i64, state.utc_offset_minutes))
+                            .and_then(|local| local.get(..10).map(str::to_owned))
+                            .unwrap_or_default();
+                        group = group.children(render_date_picker(
+                            state,
+                            (month, &selected),
+                            accepts_input,
+                            visible,
+                            top,
+                            palette,
+                            dir,
+                            a11y_bounds,
+                            cx,
+                        ));
+                    }
+                    Some(CellEditor::Options) => {
+                        group = group.children(option_rows(
+                            (index, column, value),
+                            visible,
+                            top,
+                            palette,
+                            dir,
+                            a11y_bounds,
+                            cx,
+                        ));
+                    }
+                    _ => {}
+                }
             }
         }
         *top += BORDER;
         sections.push(group.into_any_element());
     }
     sections
+}
+
+/// Accessibility ID of option `option` in the option list of cell `column_id` of database row
+/// `index`.
+pub(crate) fn doc_info_database_option_id(index: usize, column_id: &str, option: &str) -> String {
+    format!(
+        "{}.option.{option}",
+        doc_info_database_cell_id(index, column_id)
+    )
+}
+
+/// The option list of a `select` or `multi-select` cell below its row: each option with a
+/// check on the selected ones. A tap picks an option.
+fn option_rows(
+    (index, column, value): (usize, &DatabaseColumn, &DatabaseCellValue),
+    visible: &dyn Fn(f32) -> bool,
+    top: &mut f32,
+    palette: MobilePalette,
+    dir: Direction,
+    a11y_bounds: &A11yBoundsMap,
+    cx: &mut Context<MobileShellView>,
+) -> Vec<ui::AnyElement> {
+    let selected = value.as_string_list();
+    let mut rows = Vec::new();
+    for option in column.select_options() {
+        let checked = selected.contains(&option.id);
+        let id = doc_info_database_option_id(index, &column.id, &option.id);
+        let row = info_row_frame(id, dir, visible(*top), Some(a11y_bounds))
+            .ps(px(46.0), dir)
+            .border_t(px(BORDER))
+            .border_color(palette.border)
+            .child(row_dir(dir).flex_1().min_w(px(0.0)).child(tag_pill(
+                &option.value,
+                palette.tag_dot_color(Some(&option.color)),
+                palette,
+                dir,
+            )))
+            .when(checked, |row| {
+                row.child(icon(icons::DONE, 18.0, palette.accent))
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let t = this.now_ms(cx);
+                this.pick_database_option_action(&option.id, t);
+                cx.notify();
+            }));
+        rows.push(row.into_any_element());
+        *top += ROW_H;
+    }
+    rows
+}
+
+/// The bar and the percent of a `progress` cell, as `0.27.5` `ProgressCell` draws them, filled
+/// from the start edge of the locale. With `target`, a tap on the track sets the percent at the
+/// tapped point; the percent beside it takes no tap.
+fn progress_bar(
+    (index, column_id, percent): (usize, &str, i64),
+    target: Option<(usize, String)>,
+    palette: MobilePalette,
+    dir: Direction,
+    cx: &mut Context<MobileShellView>,
+) -> ui::Div {
+    let rtl = dir == Direction::Rtl;
+    let percent = percent.clamp(0, 100);
+    let bounds = Rc::new(Cell::new(None));
+    let measure = {
+        let bounds = bounds.clone();
+        canvas(move |frame, _, _| bounds.set(Some(frame)), |_, (), _, _| {})
+            .absolute()
+            .inset_0()
+    };
+    // The fill is the first flex child, so it starts at the start edge of the locale, and it
+    // spans the inner width of the track inside its border.
+    let inner = PROGRESS_TRACK_W - 2.0 * BORDER_W;
+    let mut track = row_dir(dir)
+        .id(format!(
+            "{}.progress",
+            doc_info_database_cell_id(index, column_id)
+        ))
+        .relative()
+        .w(px(PROGRESS_TRACK_W))
+        .h(px(8.0))
+        .flex_shrink(0.0)
+        .rounded(px(4.0))
+        .overflow_hidden()
+        .bg(palette.bg_pill)
+        .border_1()
+        .border_color(palette.border)
+        .when(percent > 0, |track| {
+            track.child(
+                div()
+                    .h(px(8.0 - 2.0 * BORDER_W))
+                    .w(px((inner * percent as f32 / 100.0).max(4.0)))
+                    .flex_shrink(0.0)
+                    .rounded(px(4.0))
+                    .bg(palette.accent),
+            )
+        })
+        .child(measure);
+    if let Some((index, column_id)) = target {
+        track = track.on_click(cx.listener(move |this, event: &ui::ClickEvent, _, cx| {
+            let Some(frame) = bounds.get() else {
+                return;
+            };
+            let width = f32::from(frame.size.width);
+            let x = f32::from(event.position().x - frame.origin.x);
+            if width <= 0.0 || !(0.0..=width).contains(&x) {
+                return;
+            }
+            let x = if rtl { width - x } else { x };
+            let next = ((x / width) * 100.0).round() as i64;
+            let t = this.now_ms(cx);
+            this.set_database_progress_action(index, &column_id, next, t);
+            cx.notify();
+        }));
+    }
+    row_dir(dir)
+        .flex_shrink(0.0)
+        .gap(px(8.0))
+        .h(px(ROW_H))
+        .child(track)
+        .child(
+            div()
+                .w(px(36.0))
+                .flex_shrink(0.0)
+                .text_size(px(13.0))
+                .text_color(palette.text_secondary)
+                .child(format!("{percent}%")),
+        )
 }
 
 /// `cell` with the value that it shows at its end.

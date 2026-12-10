@@ -118,6 +118,7 @@ impl MobileWorkspaceBridge {
                 collection_rules: projected.collection_rules,
                 page_widths: projected.page_widths,
                 doc_properties: projected.doc_properties,
+                templates: projected.templates,
             };
             (
                 pages,

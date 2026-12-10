@@ -157,10 +157,13 @@ pub struct PageSession {
     /// Whether the keyboard toolbar or one of its panels of the page editor shows, which owns
     /// the bottom edge in place of the tab bar.
     pub(crate) keyboard_toolbar_visible: bool,
-    /// The field of the `text` or `number` value that `Doc Info` edits.
+    /// The field of the property value or the cell that `Doc Info` edits.
     pub(crate) property_field: super::TextFieldState,
     /// Where the value in `property_field` belongs.
     pub(crate) property_field_target: Option<super::doc_info::PropertyFieldTarget>,
+    /// The content offsets of the top and the bottom of the row of the field of `Doc Info` in
+    /// the last layout, which the sheet keeps above the keyboard.
+    pub(crate) property_field_span: std::cell::Cell<Option<(f32, f32)>>,
 }
 
 impl PageSession {

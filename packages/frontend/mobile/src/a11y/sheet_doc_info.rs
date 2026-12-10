@@ -13,12 +13,12 @@ use affine_i18n::Key;
 
 use crate::locale_format;
 use crate::{
-    state::{ADDABLE_PROPERTY_KINDS, MobileAppState, PropertyEdit},
+    state::{ADDABLE_PROPERTY_KINDS, CellEditor, MobileAppState, PropertyEdit},
     views::{
         DOC_INFO_BACKLINKS_ID, OUTGOING_LINKS_ID, doc_info_crumb_label,
         doc_info_databases::{
             CellShown, database_cell_shown, database_column_name, doc_info_database_cell_id,
-            doc_info_database_doc_id, doc_info_database_id,
+            doc_info_database_doc_id, doc_info_database_id, doc_info_database_option_id,
         },
         doc_info_editors::{
             DOC_INFO_ADD_PROPERTY, DOC_INFO_DATE_MONTH, DOC_INFO_DATE_NEXT, DOC_INFO_DATE_PREV,
@@ -221,6 +221,93 @@ pub(super) fn insert_scroll_rows(
     }
 }
 
+/// The field of the edited value and its `Done` button, on the row of the value.
+fn field_rows(rows: &mut ScrollRows, state: &MobileAppState, name: &str) {
+    let text = &state.page_session.property_field.text;
+    let role = AccessibilityRole::TextField;
+    let line = (ROW_H, Inline::Before(ROW_H));
+    let a11y = AccessibilityState::default();
+    let field = DOC_INFO_PROPERTY_FIELD.to_owned();
+    rows.push_inline(field, role, format!("{name}: {text}"), a11y, line);
+    let done = Key::ShellLabelsDone.t(state.locale()).to_owned();
+    let (role, line) = (AccessibilityRole::Button, (ROW_H, Inline::End(ROW_H)));
+    let a11y = AccessibilityState::default();
+    rows.push_inline(DOC_INFO_PROPERTY_DONE.into(), role, done, a11y, line);
+    rows.skip(ROW_H);
+}
+
+/// The cells of the expanded database row `index`, with the editor of the edited one: a cell
+/// that takes an edit is a button (a checkbox a switch), and a `progress` cell, which takes its
+/// value from the point of a tap, is a region.
+fn database_cell_rows(
+    rows: &mut ScrollRows,
+    state: &MobileAppState,
+    index: usize,
+    row: &affine_client::doc_backlinks::DatabaseBacklinkRow,
+) {
+    let locale = state.locale();
+    let writable = state.can_edit_database_row(row);
+    let key = row.key();
+    let editing = state
+        .page_session
+        .doc_info
+        .as_ref()
+        .and_then(|info| info.editing.as_ref());
+    for (column, value) in &row.cells {
+        let id = doc_info_database_cell_id(index, &column.id);
+        let name = database_column_name(column, locale);
+        let editor = match editing {
+            Some(PropertyEdit::Cell { cell, editor })
+                if writable && cell.row == key && cell.column == column.id =>
+            {
+                Some(editor)
+            }
+            _ => None,
+        };
+        if editor == Some(&CellEditor::Field) {
+            field_rows(rows, state, &name);
+            continue;
+        }
+        let shown = match database_cell_shown(column, value, state.utc_offset_minutes) {
+            CellShown::Text(text) => text,
+            CellShown::Checkbox(checked) => {
+                rows.switch(id, name, checked, !writable);
+                continue;
+            }
+            CellShown::Options(options) => {
+                let names: Vec<_> = options.into_iter().map(|(name, _)| name).collect();
+                names.join(", ")
+            }
+            CellShown::Empty => Key::MobileShellPropertyEmpty.t(locale).to_owned(),
+        };
+        let label = format!("{name}: {shown}");
+        if writable && column.column_type != "progress" {
+            rows.button(id, label, editor.is_some(), false);
+        } else {
+            rows.region(id, label);
+        }
+        match editor {
+            Some(CellEditor::Date { month }) => {
+                let selected = value
+                    .as_f64()
+                    .map(|ms| crate::views::format_local_ms(ms as i64, state.utc_offset_minutes))
+                    .and_then(|local| local.get(..10).map(str::to_owned))
+                    .unwrap_or_default();
+                date_picker_rows(rows, state, month, &selected);
+            }
+            Some(CellEditor::Options) => {
+                let selected = value.as_string_list();
+                for option in column.select_options() {
+                    let checked = selected.contains(&option.id);
+                    let id = doc_info_database_option_id(index, &column.id, &option.id);
+                    rows.switch(id, option.value, checked, false);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Rows of the calendar of an edited `date` value, as `render_date_picker` lays them out.
 fn date_picker_rows(rows: &mut ScrollRows, state: &MobileAppState, month: &str, value: &str) {
     let locale = state.locale();
@@ -322,21 +409,9 @@ pub(super) fn doc_info_rows(state: &MobileAppState, viewport_h: f32) -> ScrollRo
     for (property, value) in &properties {
         let id = format!("{DOC_INFO_PROPERTY_PREFIX}{}", property.id);
         let name = property_name(property, locale);
-        let edit = editing.filter(|edit| edit.property_id() == property.id);
+        let edit = editing.filter(|edit| edit.property_id() == Some(property.id.as_str()));
         match (property.kind, edit) {
-            (_, Some(PropertyEdit::Field(_))) => {
-                let text = &state.page_session.property_field.text;
-                let role = AccessibilityRole::TextField;
-                let line = (ROW_H, Inline::Before(ROW_H));
-                let a11y = AccessibilityState::default();
-                let field = DOC_INFO_PROPERTY_FIELD.to_owned();
-                rows.push_inline(field, role, format!("{name}: {text}"), a11y, line);
-                let done = Key::ShellLabelsDone.t(locale).to_owned();
-                let (role, line) = (AccessibilityRole::Button, (ROW_H, Inline::End(ROW_H)));
-                let a11y = AccessibilityState::default();
-                rows.push_inline(DOC_INFO_PROPERTY_DONE.into(), role, done, a11y, line);
-                rows.skip(ROW_H);
-            }
+            (_, Some(PropertyEdit::Field(_))) => field_rows(&mut rows, state, &name),
             (PropertyKind::Checkbox, _) => rows.switch(id, name, *value == "true", !writable),
             (_, _) => {
                 let label = format!("{name}: {}", property_value(value, locale));
@@ -385,25 +460,7 @@ pub(super) fn doc_info_rows(state: &MobileAppState, viewport_h: f32) -> ScrollRo
             .map_or_else(|| row.doc_id.clone(), |doc| doc.display_title(locale));
         rows.button(doc_info_database_doc_id(index), doc, false, false);
         if open {
-            for (column, value) in &row.cells {
-                let shown = match database_cell_shown(column, value, state.utc_offset_minutes) {
-                    CellShown::Text(text) => text,
-                    CellShown::Checkbox(checked) => {
-                        let id = doc_info_database_cell_id(index, &column.id);
-                        let name = database_column_name(column, locale);
-                        rows.switch(id, name, checked, true);
-                        continue;
-                    }
-                    CellShown::Options(options) => {
-                        let names: Vec<_> = options.into_iter().map(|(name, _)| name).collect();
-                        names.join(", ")
-                    }
-                    CellShown::Empty => Key::MobileShellPropertyEmpty.t(locale).to_owned(),
-                };
-                let name = database_column_name(column, locale);
-                let id = doc_info_database_cell_id(index, &column.id);
-                rows.region(id, format!("{name}: {shown}"));
-            }
+            database_cell_rows(&mut rows, state, index, row);
         }
         rows.skip(BORDER);
     }

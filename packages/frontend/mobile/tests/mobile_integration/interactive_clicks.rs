@@ -3115,6 +3115,35 @@ fn search_ime_underlines_are_visible_for_ltr_rtl_and_mixed_text() {
 }
 
 #[test]
+fn search_query_drops_pasted_line_breaks_and_ignores_a_return() {
+    let t = TestApp::launch(390, 844, Locale::En);
+    t.click_id("mobile.home.quick_search");
+    t.click_id("mobile.search.input");
+    for (typed, expected) in [
+        ("roadmap\r\nnotes", "roadmapnotes"),
+        ("\n", "roadmapnotes"),
+        ("\r\n", "roadmapnotes"),
+    ] {
+        let query = t
+            .app
+            .update(|cx| {
+                t.window_handle.update(cx, |v, window, cx| {
+                    let len = v.text_length_utf16(window, cx).unwrap();
+                    let range = if typed.trim().is_empty() {
+                        len..len
+                    } else {
+                        0..len
+                    };
+                    v.replace_text_in_range(Some(range), typed, window, cx);
+                    v.state.search_query.clone()
+                })
+            })
+            .unwrap();
+        assert_eq!(query, expected, "{typed:?}");
+    }
+}
+
+#[test]
 fn field_pointer_clicks_stop_at_extended_grapheme_boundaries() {
     for locale in [Locale::En, Locale::Ar] {
         let t = TestApp::launch(390, 844, locale);
@@ -3130,7 +3159,6 @@ fn field_pointer_clicks_stop_at_extended_grapheme_boundaries() {
             "👍🏽",
             "👨‍👩‍👧",
             "ب\u{064E}",
-            "\r\n",
         ] {
             let len = text.encode_utf16().count();
             t.app

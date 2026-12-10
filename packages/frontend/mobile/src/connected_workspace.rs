@@ -205,6 +205,23 @@ impl MobileShellView {
         Ok(true)
     }
 
+    /// Load `doc_id` from SQLite and keep its state in the shell cache, so a shell edit of it
+    /// merges as an editor edit does. Returns whether the cache holds the state.
+    pub(crate) fn cache_connected_doc(&mut self, doc_id: &str, now_ms: i64) -> bool {
+        if self.hydrate_connected_doc(doc_id, now_ms).is_err() {
+            return false;
+        }
+        let Some(shared) = &self.workspace_bridge else {
+            return false;
+        };
+        let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
+        bridge.cache_doc_bytes(&mut self.state, doc_id);
+        self.state
+            .active_workspace()
+            .doc_crdt_updates()
+            .contains_key(doc_id)
+    }
+
     /// Commit the shell's edits of the connected workspace to SQLite now. Returns the number of
     /// written rows. The call waits for a running sync tick.
     pub fn flush_connected_workspace(&mut self, now_ms: i64) -> ClientResult<usize> {

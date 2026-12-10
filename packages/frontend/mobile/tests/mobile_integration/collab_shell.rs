@@ -872,6 +872,53 @@ fn members_sheet_pages_invites_manages_links_and_members_from_capabilities() {
 }
 
 #[test]
+fn invitation_email_drops_pasted_line_breaks_and_a_return_sends_nothing() {
+    use ui::EntityInputHandler;
+
+    let ports = Ports(Arc::new(Mutex::new(Server {
+        capabilities: Some(capabilities(false, None, 3)),
+        members: team(3),
+        ..Default::default()
+    })));
+    let shell = Shell::new(cloud_state(0), Some(&ports));
+    shell.update(|v, _| {
+        v.state
+            .open_sheet_from(MobileSheet::WorkspaceSelector, None, 0.0)
+    });
+    shell.settle();
+    shell.tap("mobile.sheet.ws.members_btn");
+    assert_eq!(shell.read(|v| v.state.active_sheet), MobileSheet::Members);
+    let calls_before = ports.0.lock().unwrap().calls.len();
+    // `(typed text, replaces the field, email in the field)`.
+    for (typed, replace, expected) in [
+        ("dan@\r\nexample.com\n", true, "dan@example.com"),
+        ("\n", false, "dan@example.com"),
+        ("\r\n", false, "dan@example.com"),
+    ] {
+        let email = shell
+            .app
+            .update(|cx| {
+                shell.view.update(cx, |v, window, cx| {
+                    let len = v.text_length_utf16(window, cx).unwrap();
+                    let range = if replace { 0..len } else { len..len };
+                    v.replace_text_in_range(Some(range), typed, window, cx);
+                    v.state.collab.invite_email.text.clone()
+                })
+            })
+            .unwrap();
+        shell.platform.run_until_parked();
+        assert_eq!(email, expected, "{typed:?}");
+    }
+    let calls = ports.0.lock().unwrap().calls.clone();
+    assert!(
+        !calls[calls_before..]
+            .iter()
+            .any(|call| call.starts_with("invite ")),
+        "{calls:?}"
+    );
+}
+
+#[test]
 fn owner_with_a_seat_limit_sees_seats_and_role_and_ownership_actions() {
     let ports = Ports(Arc::new(Mutex::new(Server {
         capabilities: Some(capabilities(true, Some(10), 4)),

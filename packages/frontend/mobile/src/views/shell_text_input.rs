@@ -12,8 +12,9 @@ use affine_client::SignInStep;
 
 impl MobileShellView {
     /// `text` as a one-line field takes it, as a paste would otherwise break the line: the field
-    /// of a property value turns each line break into a space, and the fields of `Sign in` and
-    /// `Add server` drop them, as an HTML text, email, URL, or password input does.
+    /// of a property value or a cell of `Doc Info` turns each line break into a space, and the
+    /// fields of `Sign in`, `Add server`, the invitation email, and the `Search` query drop them,
+    /// as an HTML text, email, URL, search, or password input does.
     fn single_line_text<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
         if !text.contains(['\r', '\n']) {
             return text.into();
@@ -22,8 +23,10 @@ impl MobileShellView {
             text.replace("\r\n", " ").replace(['\r', '\n'], " ").into()
         } else if matches!(
             self.state.active_sheet,
-            MobileSheet::SignIn | MobileSheet::AddServer
-        ) {
+            MobileSheet::SignIn | MobileSheet::AddServer | MobileSheet::Members
+        ) || (self.state.active_sheet == MobileSheet::None
+            && self.state.route == crate::state::MobileRoute::Search)
+        {
             text.replace(['\r', '\n'], "").into()
         } else {
             text.into()
@@ -139,9 +142,13 @@ impl EntityInputHandler for MobileShellView {
         if matches!(text, "\n" | "\r" | "\r\n") && self.submit_single_line_field(cx) {
             return cx.notify();
         }
-        let text = self.single_line_text(text);
+        let line = self.single_line_text(text);
+        // A lone return in a field that it does not submit changes nothing.
+        if line.is_empty() && !text.is_empty() {
+            return;
+        }
         if let Some(mut field) = self.state.active_text_field() {
-            field.replace(range, &text);
+            field.replace(range, &line);
             cx.notify();
         }
     }

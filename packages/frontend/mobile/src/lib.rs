@@ -16,6 +16,7 @@ mod cloud_migration_actions;
 mod cloud_source;
 mod collab_actions;
 pub mod contributions;
+mod database_cell_actions;
 pub use contributions::{
     CONTRIBUTED_ID_PREFIX, ContextAction, ContributedPresentation, ContributedSheet,
     DocDirectoryEntry, DocScope, DocSyncStatus, EditorError, HeaderAction, HeaderActionSurface,

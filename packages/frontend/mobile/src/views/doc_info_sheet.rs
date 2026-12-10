@@ -384,10 +384,12 @@ pub(super) fn render_doc_info_content(
         accepts_input,
         &visible,
         &mut top,
+        text_focus,
         palette,
         dir,
         locale,
         a11y_bounds,
+        window,
         cx,
     ));
 

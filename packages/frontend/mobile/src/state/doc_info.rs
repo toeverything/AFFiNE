@@ -3,31 +3,17 @@
 
 use std::collections::BTreeSet;
 
-use affine_client::{BacklinksResult, BreadcrumbDerivation, Origin, domain::PropertyKind};
-use blocksuite_playground_doc::{
-    read::{BlockContent, BlockNode, DatabaseCellValue, DatabaseColumn},
-    session::PageDocSession,
+use affine_client::{
+    BacklinksResult, BreadcrumbDerivation, Origin,
+    doc_backlinks::{DatabaseBacklinkRow, DatabaseBacklinkScan, DocCandidates},
+    domain::PropertyKind,
 };
 
 use super::{
     CLOUD_FIELD_TEXT_SIZE, MobileAppState, MobileDocProperty, TextFieldMut,
+    doc_info_cells::{CellEditor, CellRef},
     workspace::next_revision,
 };
-
-/// Column types that the database rows show, as `0.27.5` `DatabaseRendererTypes` lists them.
-pub(crate) const DATABASE_BACKLINK_CELL_TYPES: [&str; 8] = [
-    "rich-text",
-    "checkbox",
-    "date",
-    "number",
-    "link",
-    "progress",
-    "select",
-    "multi-select",
-];
-
-/// Search limit of `0.27.5` `DocsSearchService::watchDatabasesTo`.
-const MAX_DATABASE_BACKLINK_CANDIDATES: usize = 100;
 
 /// The property types that `+ Add property` creates and the sheet shows, in the order of the
 /// `0.27.5` type list.
@@ -63,14 +49,25 @@ pub(crate) fn unique_property_name(name: &str, taken: &[&str]) -> String {
     candidate
 }
 
-/// The `text` or `number` value in the field of `Doc Info`: where it belongs and the text that
-/// the field started with.
-#[derive(Clone, Debug, Default)]
+/// What the field of `Doc Info` edits: the value of a workspace property, or a cell of a
+/// database row.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum FieldOwner {
+    Property(String),
+    Cell(CellRef),
+}
+
+/// The value in the field of `Doc Info`: where it belongs and the text that the field started
+/// with. `doc_id` is the document that the value belongs to, the document of the database row
+/// for a cell.
+#[derive(Clone, Debug)]
 pub(crate) struct PropertyFieldTarget {
     pub(crate) ws_id: String,
     pub(crate) doc_id: String,
-    pub(crate) property_id: String,
+    pub(crate) owner: FieldOwner,
     pub(crate) initial: String,
+    /// The database row of a cell, as the field opened on it.
+    pub(crate) cell_row: Option<DatabaseBacklinkRow>,
 }
 
 #[derive(Clone, Debug)]
@@ -86,6 +83,13 @@ pub(crate) struct DocInfoContext {
     pub(crate) database_rows: Vec<DatabaseBacklinkRow>,
     /// Keys of the expanded database rows. Rows start collapsed, as in `0.27.5`.
     pub(crate) database_open: BTreeSet<String>,
+    /// Whether the rows still wait for the documents that only the store of the connected
+    /// workspace holds.
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    pub(crate) database_store_scan: bool,
+    /// The opening of the sheet, which the rows read from the store must still belong to.
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    pub(crate) opened: u64,
     /// Whether the type list of `+ Add property` shows.
     pub(crate) add_property_open: bool,
     pub(crate) editing: Option<PropertyEdit>,
@@ -98,60 +102,33 @@ pub(crate) enum PropertyEdit {
     Field(String),
     /// A `date` value in the calendar below its row, which shows the month of `month`.
     Date { property_id: String, month: String },
+    /// A cell of a database row, in the editor of its column type.
+    Cell { cell: CellRef, editor: CellEditor },
 }
 
 impl PropertyEdit {
-    pub(crate) fn property_id(&self) -> &str {
+    /// The workspace property of the edit, or `None` for a cell.
+    pub(crate) fn property_id(&self) -> Option<&str> {
         match self {
             Self::Field(id)
             | Self::Date {
                 property_id: id, ..
-            } => id,
+            } => Some(id),
+            Self::Cell { .. } => None,
         }
     }
 }
 
-/// One row of an `affine:database` block that links to the document of `Doc Info`.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct DatabaseBacklinkRow {
-    pub(crate) doc_id: String,
-    pub(crate) database_id: String,
-    pub(crate) database_name: String,
-    pub(crate) row_id: String,
-    /// The shown columns and the values of the row in them, sorted by column name.
-    pub(crate) cells: Vec<(DatabaseColumn, DatabaseCellValue)>,
-}
-
-impl DatabaseBacklinkRow {
-    /// `<doc_id>/<database_id>/<row_id>`, unique among the rows of one document.
-    pub(crate) fn key(&self) -> String {
-        format!("{}/{}/{}", self.doc_id, self.database_id, self.row_id)
-    }
-}
-
-/// Sort key of a name: case-insensitive first, then the name itself.
-fn name_key(name: &str) -> (String, &str) {
-    (name.to_lowercase(), name)
-}
-
-/// Whether `row` itself references `target`, with or without a `?` or `#` part after the
-/// document ID: its text holds a `LinkedPage` reference, or it is a linked or synced document.
-fn row_references(row: &BlockNode, target: &str) -> bool {
-    let matches_target = |id: &str| id.trim().split(['?', '#']).next() == Some(target);
-    match &row.content {
-        BlockContent::EmbedLinkedDoc { page_id, .. }
-        | BlockContent::EmbedSyncedDoc { page_id, .. } => matches_target(page_id),
-        _ => row
-            .props
-            .get("prop:text")
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|ops| {
-                ops.iter().any(|op| {
-                    op.pointer("/attributes/reference/pageId")
-                        .and_then(serde_json::Value::as_str)
-                        .is_some_and(matches_target)
-                })
-            }),
+impl FieldOwner {
+    /// The edit of `Doc Info` while the field edits this owner.
+    pub(crate) fn edit(&self) -> PropertyEdit {
+        match self {
+            Self::Property(id) => PropertyEdit::Field(id.clone()),
+            Self::Cell(cell) => PropertyEdit::Cell {
+                cell: cell.clone(),
+                editor: CellEditor::Field,
+            },
+        }
     }
 }
 
@@ -170,84 +147,82 @@ impl MobileAppState {
             properties_expanded: false,
             database_rows,
             database_open: BTreeSet::new(),
+            database_store_scan: self.has_store_only_docs(),
+            opened: next_revision(),
             add_property_open: false,
             editing: None,
         }
     }
 
     /// Rows of `affine:database` blocks in the other untrashed documents whose state the shell
-    /// holds that link to `target`, sorted by database name. As `0.27.5` does, the search stops after
-    /// 100 linked rows, and a row shows only when its database has a column of a shown type.
-    pub(crate) fn database_backlinks(&self, target: &str) -> Vec<DatabaseBacklinkRow> {
+    /// holds that link to `target`, outside templates and sorted by database name, as `0.27.5`
+    /// `DocDatabaseBacklinksService` finds them. `stored` adds the candidates read before from
+    /// documents that only the store holds, by document ID; the state of the shell wins over
+    /// them, and the limit applies to all documents in the order of their IDs.
+    pub(crate) fn database_backlinks_with(
+        &self,
+        target: &str,
+        stored: &[(String, DocCandidates)],
+    ) -> Vec<DatabaseBacklinkRow> {
+        enum Source<'a> {
+            Cached(&'a [u8]),
+            Stored(&'a DocCandidates),
+        }
         let ws = self.active_workspace();
-        let needle = target.as_bytes();
-        let mut rows = Vec::new();
-        let mut candidates = 0;
-        'docs: for (doc_id, update) in ws.doc_crdt_updates() {
-            // A reference stores the document ID as UTF-8, so other documents need no decode.
-            if needle.is_empty()
-                || ws.doc(doc_id).is_none_or(|doc| doc.trashed)
-                || !update.windows(needle.len()).any(|bytes| bytes == needle)
-            {
-                continue;
-            }
-            let Some(snapshot) =
-                PageDocSession::new(doc_id.as_str(), 1)
-                    .ok()
-                    .and_then(|mut page| {
-                        page.apply_remote_update_v1(update).ok()?;
-                        page.read_page_snapshot().ok()
-                    })
-            else {
-                continue;
-            };
-            let blocks = snapshot.root.iter().chain(&snapshot.detached);
-            for database in blocks.flat_map(BlockNode::walk) {
-                let BlockContent::Database(data) = &database.content else {
-                    continue;
-                };
-                for row in database.children.iter() {
-                    if !row_references(row, target) {
-                        continue;
-                    }
-                    candidates += 1;
-                    // A row of the document itself counts toward the limit but does not show,
-                    // as `0.27.5` `DocsSearchService::watchDatabasesTo` drops it.
-                    if doc_id == target {
-                        if candidates == MAX_DATABASE_BACKLINK_CANDIDATES {
-                            break 'docs;
-                        }
-                        continue;
-                    }
-                    let mut cells: Vec<_> = data
-                        .columns
-                        .iter()
-                        .filter(|column| {
-                            DATABASE_BACKLINK_CELL_TYPES.contains(&column.column_type.as_str())
-                        })
-                        .map(|column| {
-                            let value = data.cell(&row.id, &column.id).cloned();
-                            (column.clone(), value.unwrap_or(DatabaseCellValue::Null))
-                        })
-                        .collect();
-                    if !cells.is_empty() {
-                        cells.sort_by(|(a, _), (b, _)| name_key(&a.name).cmp(&name_key(&b.name)));
-                        rows.push(DatabaseBacklinkRow {
-                            doc_id: doc_id.clone(),
-                            database_id: database.id.clone(),
-                            database_name: data.title.plain.clone(),
-                            row_id: row.id.clone(),
-                            cells,
-                        });
-                    }
-                    if candidates == MAX_DATABASE_BACKLINK_CANDIDATES {
-                        break 'docs;
-                    }
-                }
+        let cache = ws.doc_crdt_updates();
+        let mut sources: Vec<(&str, Source<'_>)> = cache
+            .iter()
+            .map(|(id, update)| (id.as_str(), Source::Cached(update)))
+            .chain(
+                stored
+                    .iter()
+                    .filter(|(id, _)| !cache.contains_key(id))
+                    .map(|(id, candidates)| (id.as_str(), Source::Stored(candidates))),
+            )
+            .filter(|(id, _)| ws.doc(id).is_some_and(|doc| !doc.trashed))
+            .collect();
+        sources.sort_by(|a, b| a.0.cmp(b.0));
+        let mut scan = DatabaseBacklinkScan::new(target);
+        for (doc_id, source) in sources {
+            match source {
+                Source::Cached(update) => scan.scan_update(doc_id, update),
+                Source::Stored(candidates) => scan.push(candidates.clone()),
             }
         }
-        rows.sort_by(|a, b| name_key(&a.database_name).cmp(&name_key(&b.database_name)));
-        rows
+        scan.into_rows(|doc_id| ws.template_docs.contains(doc_id))
+    }
+
+    pub(crate) fn database_backlinks(&self, target: &str) -> Vec<DatabaseBacklinkRow> {
+        self.database_backlinks_with(target, &[])
+    }
+
+    /// Show the rows of `Doc Info` with the candidates that the store read for the opening
+    /// `opened` of the sheet in the workspace of `scope`. A read for another workspace, another
+    /// account, or an earlier opening changes nothing.
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    pub(crate) fn apply_store_database_rows(
+        &mut self,
+        scope: &affine_client::Scope,
+        opened: u64,
+        stored: &[(String, DocCandidates)],
+    ) -> bool {
+        if self.active_workspace().scope != *scope {
+            return false;
+        }
+        let Some(target) = self
+            .page_session
+            .doc_info
+            .as_ref()
+            .filter(|info| info.opened == opened)
+            .map(|info| info.doc_id.clone())
+        else {
+            return false;
+        };
+        let rows = self.database_backlinks_with(&target, stored);
+        if let Some(info) = self.page_session.doc_info.as_mut() {
+            info.database_rows = rows;
+        }
+        true
     }
 
     /// Expand or collapse database row `index` of `Doc Info`.
@@ -374,7 +349,7 @@ impl MobileAppState {
         let Some(info) = self.page_session.doc_info.as_mut() else {
             return false;
         };
-        if info.editing.as_ref().map(PropertyEdit::property_id) == Some(property_id) {
+        if info.editing.as_ref().and_then(PropertyEdit::property_id) == Some(property_id) {
             info.editing = None;
         } else {
             if matches!(edit, PropertyEdit::Field(_)) {
@@ -382,8 +357,9 @@ impl MobileAppState {
                 self.page_session.property_field_target = Some(PropertyFieldTarget {
                     ws_id,
                     doc_id,
-                    property_id: property_id.to_owned(),
+                    owner: FieldOwner::Property(property_id.to_owned()),
                     initial: value,
+                    cell_row: None,
                 });
             }
             info.editing = Some(edit);
@@ -393,13 +369,20 @@ impl MobileAppState {
 
     /// Move the calendar of the edited `date` value by `step` months.
     pub(crate) fn shift_doc_property_month(&mut self, step: i64) -> bool {
-        let Some(PropertyEdit::Date { month, .. }) = self
+        let month = match self
             .page_session
             .doc_info
             .as_mut()
             .and_then(|info| info.editing.as_mut())
-        else {
-            return false;
+        {
+            Some(
+                PropertyEdit::Date { month, .. }
+                | PropertyEdit::Cell {
+                    editor: CellEditor::Date { month },
+                    ..
+                },
+            ) => month,
+            _ => return false,
         };
         *month = crate::views::shift_iso_month(month, step);
         true
@@ -412,13 +395,11 @@ impl MobileAppState {
     /// close, and a number reads as one. The field keeps where it belongs, so a sheet that
     /// another sheet replaced still writes it, and a switch to another workspace drops it.
     pub(crate) fn take_doc_property_field(&mut self) -> Option<(String, String, String, String)> {
-        let target = self.page_session.property_field_target.take()?;
-        if let Some(info) = self.page_session.doc_info.as_mut() {
-            let field = PropertyEdit::Field(target.property_id.clone());
-            info.editing.take_if(|edit| *edit == field);
-        }
-        let text = std::mem::take(&mut self.page_session.property_field.text);
-        self.page_session.property_field.clear();
+        let (target, text) =
+            self.take_field_if(|owner| matches!(owner, FieldOwner::Property(_)))?;
+        let FieldOwner::Property(property_id) = &target.owner else {
+            return None;
+        };
         if text == target.initial || self.active_workspace_id() != target.ws_id {
             return None;
         }
@@ -427,7 +408,7 @@ impl MobileAppState {
             .active_workspace()
             .doc_properties
             .iter()
-            .find(|property| property.id == target.property_id)?;
+            .find(|property| property.id == *property_id)?;
         let valid = match property.kind {
             PropertyKind::Number => {
                 value.is_empty() || value.parse::<f64>().is_ok_and(f64::is_finite)
@@ -438,13 +419,28 @@ impl MobileAppState {
             .values
             .get(&target.doc_id)
             .map_or("", String::as_str);
-        let PropertyFieldTarget {
-            ws_id,
-            doc_id,
-            property_id,
-            ..
-        } = target;
+        let property_id = property_id.clone();
+        let PropertyFieldTarget { ws_id, doc_id, .. } = target;
         (valid && stored != value).then_some((ws_id, doc_id, property_id, value))
+    }
+
+    /// End the edit of the field when `owns` accepts its owner, and return its target and the
+    /// text that it holds.
+    pub(crate) fn take_field_if(
+        &mut self,
+        owns: impl Fn(&FieldOwner) -> bool,
+    ) -> Option<(PropertyFieldTarget, String)> {
+        let target = self
+            .page_session
+            .property_field_target
+            .take_if(|target| owns(&target.owner))?;
+        if let Some(info) = self.page_session.doc_info.as_mut() {
+            let field = target.owner.edit();
+            info.editing.take_if(|edit| *edit == field);
+        }
+        let text = std::mem::take(&mut self.page_session.property_field.text);
+        self.page_session.property_field.clear();
+        Some((target, text))
     }
 
     /// End the edit of a `text` or `number` value and write nothing.
@@ -453,7 +449,7 @@ impl MobileAppState {
             return false;
         };
         if let Some(info) = self.page_session.doc_info.as_mut() {
-            let field = PropertyEdit::Field(target.property_id);
+            let field = target.owner.edit();
             info.editing.take_if(|edit| *edit == field);
         }
         self.page_session.property_field.clear();
@@ -473,19 +469,30 @@ impl MobileAppState {
         Some((info.doc_id.clone(), property_id))
     }
 
-    /// Whether the field of a property value of `Doc Info` shows and takes text: its row is in
-    /// the list, and the open document is still writable.
+    /// Whether the field of `Doc Info` shows and takes text: the row of its property value is
+    /// in the list and the open document is still writable, or the row of its cell shows and
+    /// takes an edit.
     pub(crate) fn doc_property_field_shown(&self) -> bool {
         let Some(PropertyFieldTarget {
             ws_id,
             doc_id,
-            property_id,
+            owner,
             ..
         }) = &self.page_session.property_field_target
         else {
             return false;
         };
-        let field = PropertyEdit::Field(property_id.clone());
+        let field = owner.edit();
+        let property_id = match owner {
+            FieldOwner::Property(id) => id,
+            FieldOwner::Cell(cell) => {
+                return self.page_session.doc_info.as_ref().is_some_and(|info| {
+                    info.editing.as_ref() == Some(&field) && info.database_open.contains(&cell.row)
+                }) && self.database_cell(cell).is_some_and(|(row, ..)| {
+                    row.doc_id == *doc_id && self.can_edit_database_row(row)
+                });
+            }
+        };
         self.page_session
             .doc_info
             .as_ref()
@@ -507,7 +514,7 @@ impl MobileAppState {
 
 #[cfg(test)]
 mod tests {
-    use affine_client::domain::PropertyKind;
+    use affine_client::{doc_backlinks::doc_candidates, domain::PropertyKind};
     use blocksuite_playground_doc::read::DatabaseCellValue;
     use ui_tokens::ThemeMode;
 
@@ -552,27 +559,72 @@ mod tests {
         );
         assert_eq!(cells[2].1.as_f64(), Some(3.0));
 
-        // `(document of the database, its target, trashed, rows of doc-arch)`.
-        for (source, target, trashed, expected) in [
-            ("doc-sync", "doc-journal", false, 0),
-            ("doc-sync", "doc-arch", true, 0),
+        // `(document of the database, its target, trashed, template, rows of doc-arch)`.
+        for (source, target, trashed, template, expected) in [
+            ("doc-sync", "doc-journal", false, false, 0),
+            ("doc-sync", "doc-arch", true, false, 0),
+            // A template that links to the document does not show, as in `0.27.5`.
+            ("doc-sync", "doc-arch", false, true, 0),
             // A row of the document itself counts toward the limit but does not show.
-            ("doc-arch", "doc-arch", false, 0),
+            ("doc-arch", "doc-arch", false, false, 0),
         ] {
             let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
             seed_showcase_database_backlink(&mut state, source, target).unwrap();
-            state
-                .active_workspace_mut()
-                .doc_mut(source)
-                .unwrap()
-                .trashed = trashed;
+            let ws = state.active_workspace_mut();
+            ws.doc_mut(source).unwrap().trashed = trashed;
+            if template {
+                ws.template_docs.insert(source.to_owned());
+            }
             let rows = state.database_backlinks("doc-arch");
             assert_eq!(
                 rows.len(),
                 expected,
-                "{source} -> {target}, trashed {trashed}"
+                "{source} -> {target}, trashed {trashed}, template {template}"
             );
         }
+    }
+
+    #[test]
+    fn database_backlinks_read_documents_that_only_the_store_holds_for_their_opening() {
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
+        seed_showcase_database_backlink(&mut state, "doc-sync", "doc-arch").unwrap();
+        let ws = state.active_workspace_mut();
+        let bytes = ws.doc_crdt_updates()["doc-sync"].clone();
+        ws.remove_doc_crdt_update("doc-sync");
+        ws.store_backed = true;
+        assert!(state.database_backlinks("doc-arch").is_empty());
+        assert!(state.has_store_only_docs());
+        let stored = vec![(
+            "doc-sync".to_string(),
+            doc_candidates("doc-arch", "doc-sync", &bytes),
+        )];
+        doc_info(&mut state, "doc-arch");
+        let info = state.page_session.doc_info.as_ref().unwrap();
+        assert!(
+            info.database_store_scan,
+            "a store-backed workspace reads its store"
+        );
+        assert!(info.database_rows.is_empty());
+        let (first, scope) = (info.opened, state.active_workspace().scope.clone());
+        // A read of an earlier opening, or of the same workspace ID under another account,
+        // changes nothing; the read of the current opening joins the rows.
+        doc_info(&mut state, "doc-arch");
+        let opened = state.page_session.doc_info.as_ref().unwrap().opened;
+        let mut other = scope.clone();
+        other.account_id.push_str("-other");
+        for (scope, opened, applied) in [
+            (&scope, first, false),
+            (&other, opened, false),
+            (&scope, opened, true),
+        ] {
+            assert_eq!(
+                state.apply_store_database_rows(scope, opened, &stored),
+                applied
+            );
+        }
+        let rows = &state.page_session.doc_info.as_ref().unwrap().database_rows;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].key(), "doc-sync/db-roadmap/row-linked");
     }
 
     #[test]

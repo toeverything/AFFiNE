@@ -20,6 +20,7 @@ pub mod blob_ingest;
 #[cfg(all(feature = "block-search", not(target_family = "wasm")))]
 pub mod block_search;
 pub mod bootstrap;
+pub mod doc_backlinks;
 pub mod doc_directory;
 pub mod doc_sync;
 pub mod domain;
