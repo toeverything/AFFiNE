@@ -1,6 +1,6 @@
 //! Shared database block header (title, view tabs, mobile read-only notice) and view dispatcher.
 
-use std::{collections::BTreeMap, rc::Rc};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 use blocksuite_playground_doc::read::{DatabaseData, DatabaseView, DatabaseViewMode};
 use ui::Window;
@@ -17,6 +17,7 @@ use super::{
     DatabaseAuthoringHit, DatabaseAuthoringHitKind, DatabaseHitKind, DatabasePopoverAnchor,
     DatabaseUiState, InlineAxis, filter_search_and_sort_view_rows, filter_sort_bar,
     render_calendar, render_chrome, render_kanban, render_table, render_table_parts,
+    rich_cell_cache::{CellCacheEnvironment, DatabaseBlockCellCache},
     table_selection,
 };
 
@@ -36,6 +37,39 @@ pub fn layout_database_block(
     offset_at_ms: &dyn Fn(i64) -> i32,
     page_titles: &BTreeMap<String, String>,
     window: &Window,
+) -> DatabaseLayoutOutput {
+    layout_database_block_cached(
+        data,
+        ui_state,
+        width,
+        theme,
+        direction,
+        locale,
+        form_factor,
+        mobile_readonly,
+        now_ms,
+        offset_at_ms,
+        page_titles,
+        window,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn layout_database_block_cached(
+    data: &DatabaseData,
+    ui_state: &DatabaseUiState,
+    width: f32,
+    theme: PlaygroundTheme,
+    direction: ui::Direction,
+    locale: crate::i18n::Locale,
+    form_factor: crate::block_flow::FormFactor,
+    mobile_readonly: bool,
+    now_ms: i64,
+    offset_at_ms: &dyn Fn(i64) -> i32,
+    page_titles: &BTreeMap<String, String>,
+    window: &Window,
+    cache: Option<(&RefCell<DatabaseBlockCellCache>, u64)>,
 ) -> DatabaseLayoutOutput {
     let palette = theme.palette();
     let axis = InlineAxis::new(direction, width);
@@ -94,6 +128,7 @@ pub fn layout_database_block(
         page_titles,
         pointer_in_view: None,
         window,
+        cell_cache: None,
     };
     let measured_tabs =
         render_chrome::measure_view_tabs(&base_ctx, active_view, &views_to_show, tab_h, max_tab_w);
@@ -280,8 +315,16 @@ pub fn layout_database_block(
     let ordered_rows =
         filter_search_and_sort_view_rows(active_view, data, page_titles, &ui_state.search_query);
 
+    let cell_cache = cache.map(|(cache, env_rev)| {
+        cache.borrow_mut().begin_pass(
+            CellCacheEnvironment::new(theme, locale, window, env_rev),
+            ordered_rows.len(),
+        );
+        cache
+    });
     let ctx = DbRenderCtx {
         rows: &ordered_rows,
+        cell_cache,
         ..base_ctx
     };
     // A grouped Table groups its rows once, for select-all and for the Table body.
@@ -376,6 +419,10 @@ pub fn layout_database_block(
             )
         }
     };
+
+    if let Some(cache) = cell_cache {
+        cache.borrow_mut().finish_pass(data.rows.len());
+    }
 
     prims.extend(view_prims);
     hits.extend(view_hits);

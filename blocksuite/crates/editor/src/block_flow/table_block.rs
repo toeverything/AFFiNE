@@ -14,7 +14,7 @@ use blocksuite_playground_doc::read::{RichText, TableData, TextAlign as BlockAli
 use ui::{FontWeight, Hsla, TextAlign};
 
 use crate::{
-    rich_text::{RichParagraph, RichParagraphStyle},
+    rich_text::{PreparedRichParagraph, RichParagraph, RichParagraphStyle},
     theme::TYPOGRAPHY,
 };
 
@@ -84,7 +84,7 @@ impl FlowPass<'_> {
         spec: &TextSpec,
         ink: Hsla,
         align: BlockAlign,
-    ) -> Option<(RichParagraph, RichParagraphStyle)> {
+    ) -> Option<(PreparedRichParagraph, RichParagraphStyle)> {
         let family = self
             .container_text_style
             .font_family
@@ -92,10 +92,8 @@ impl FlowPass<'_> {
             .unwrap_or_else(|| self.input.typography.unwrap_or_default().style().family());
         let has_workspace_index =
             !self.input.page_titles.is_empty() || self.input.doc_directory.is_some();
-        let paragraph = RichParagraph::from_delta_with_reference_resolver(
-            text.delta.clone(),
-            self.input.locale,
-            |page_id| {
+        let paragraph =
+            RichParagraph::prepare_from_delta(&text.delta, self.input.locale, |page_id| {
                 let id = crate::directory::EditorDocId::from(page_id);
                 let dir = self.input.doc_directory;
                 let display = || dir.and_then(|d| d.doc_display(&id)).unwrap_or_default();
@@ -108,9 +106,8 @@ impl FlowPass<'_> {
                 } else {
                     crate::rich_text::ReferenceResolution::Unknown
                 }
-            },
-        )
-        .ok()?;
+            })
+            .ok()?;
         let mut style = RichParagraphStyle::from_theme(self.input.theme.mode());
         // Inline code is set 3px below the block's size; its measured box scales
         // with it.
@@ -142,7 +139,7 @@ impl FlowPass<'_> {
 
     pub(super) fn layout_block_text(
         &self,
-        prepared: Option<&(RichParagraph, RichParagraphStyle)>,
+        prepared: Option<&(PreparedRichParagraph, RichParagraphStyle)>,
         plain: &str,
         spec: &TextSpec,
         ink: Hsla,
@@ -399,7 +396,8 @@ impl FlowPass<'_> {
     ) -> BlockBody {
         let ui_state = self.database_state.state_for(block_id);
         let offset_at = |ms: i64| self.input.utc_offset_for(ms);
-        let output = crate::database::layout_database_block(
+        let cache = self.database_state.cell_cache(block_id);
+        let output = crate::database::layout_database_block_cached(
             data,
             &ui_state,
             width,
@@ -412,6 +410,7 @@ impl FlowPass<'_> {
             &offset_at,
             &self.input.page_titles,
             self.window,
+            Some((&cache, self.input.env_rev)),
         );
         self.database_hits.insert(block_id.to_string(), output.hits);
         self.database_authoring_hits

@@ -647,6 +647,7 @@ mod tests {
                 let mut run_pass = |scroll_y: f32| {
                     ui_state.authoring.select_scroll_y = scroll_y;
                     let ctx = DbRenderCtx {
+                        cell_cache: None,
                         data: &data,
                         view: &data.views[0],
                         rows: &[],

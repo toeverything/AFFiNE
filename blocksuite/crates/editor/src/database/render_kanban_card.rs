@@ -19,6 +19,7 @@ use super::{
     format_database_date, format_database_progress, format_number_cell,
     render::{DatabasePrim, DbRenderCtx},
     resolve_rich_text_display,
+    rich_cell_cache::CellSlot,
 };
 
 const CARD_PAD: f32 = 8.0;
@@ -238,6 +239,7 @@ pub(super) fn render_kanban_card<'a>(
         title_inner_w,
         title_editing,
         align,
+        (&row.row_id, CellSlot::Title),
     );
     let title_lines = title_laid.as_ref().map_or(1, |l| l.lines().len().max(1));
     let title_h = (title_lines as f32 * 20.0 + 4.0).max(24.0);
@@ -270,6 +272,7 @@ pub(super) fn render_kanban_card<'a>(
                     (inner_w - 4.0).max(1.0),
                     true,
                     align,
+                    (&row.row_id, CellSlot::Column(&ed.column_id)),
                 )?;
                 Some((ed.column_id.clone(), laid))
             });

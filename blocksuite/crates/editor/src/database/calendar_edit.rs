@@ -1153,6 +1153,7 @@ mod tests {
         let entries = app.update(|cx| {
             win.update(cx, |_, window, _| {
                 let ctx = super::DbRenderCtx {
+                    cell_cache: None,
                     data: &data,
                     view: &data.views[0],
                     rows: &data.rows,
@@ -1330,6 +1331,7 @@ mod tests {
             let (all_entries, filtered_entries) = app.update(|cx| {
                 win.update(cx, |_, window, _| {
                     let ctx = super::DbRenderCtx {
+                        cell_cache: None,
                         data: &data,
                         view: &data.views[0],
                         rows: &data.rows,

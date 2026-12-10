@@ -534,6 +534,7 @@ mod tests {
         app.update(|cx| {
             win.update(cx, |_, window, _| {
                 let ctx = DbRenderCtx {
+                    cell_cache: None,
                     data: &data,
                     view: &view,
                     rows: &[],

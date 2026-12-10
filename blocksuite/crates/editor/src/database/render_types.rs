@@ -1,6 +1,6 @@
 //! Shared render primitive, layout output, and rendering context types for `affine:database`.
 
-use std::{collections::BTreeMap, rc::Rc, sync::Arc};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
 
 use blocksuite_playground_doc::read::{DatabaseData, DatabaseRow, DatabaseView};
 use ui::{Hsla, Pixels, Point, Window};
@@ -14,7 +14,10 @@ use crate::{
     theme::{IconPaint, Palette, PlaygroundTheme},
 };
 
-use super::{DatabaseAuthoringHit, DatabaseHitTarget, DatabasePopoverAnchor, DatabaseUiState};
+use super::{
+    DatabaseAuthoringHit, DatabaseHitTarget, DatabasePopoverAnchor, DatabaseUiState,
+    rich_cell_cache::DatabaseBlockCellCache,
+};
 
 /// Paint primitives emitted by the database renderer and converted into `block_flow::Prim`.
 #[derive(Clone)]
@@ -95,6 +98,7 @@ pub(super) struct DbRenderCtx<'a> {
     pub page_titles: &'a BTreeMap<String, String>,
     pub pointer_in_view: Option<Point<Pixels>>,
     pub window: &'a Window,
+    pub cell_cache: Option<&'a RefCell<DatabaseBlockCellCache>>,
 }
 
 impl DbRenderCtx<'_> {
@@ -494,6 +498,7 @@ mod tests {
         app.update(|cx| {
             win.update(cx, |_, window, _| {
                 f(&DbRenderCtx {
+                    cell_cache: None,
                     data: &data,
                     view: &view,
                     rows: &[],
@@ -595,6 +600,7 @@ mod tests {
             win.update(cx, |_, window, _| {
                 let origin_rect = FlowRect::new(0.0, 0.0, 120.0, 28.0);
                 let mut ctx = DbRenderCtx {
+                    cell_cache: None,
                     data: &data,
                     view: &data.views[0],
                     rows: &[],

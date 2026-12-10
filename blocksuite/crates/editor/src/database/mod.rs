@@ -32,6 +32,7 @@ mod render_kanban_card;
 mod render_table;
 mod render_table_parts;
 mod render_types;
+mod rich_cell_cache;
 mod row_ops;
 mod search;
 mod select_popover;
@@ -52,7 +53,10 @@ mod wire_entries;
 pub use column_ops::column_menu_scroll_limit;
 pub use view_tabs::{ViewMenuAction, ViewMenuState, rename_view};
 
-use std::collections::{BTreeSet, HashMap};
+use std::{
+    cell::{RefCell, RefMut},
+    collections::{BTreeSet, HashMap},
+};
 
 use crate::block_flow::FlowRect;
 
@@ -99,6 +103,7 @@ pub use group_label::GroupLabel;
 use group_label::MONTH_SHORT;
 pub use popover_overlay::{DatabasePopoverOverlay, PopoverTarget, layout_database_popover_overlay};
 pub use query::{eval_database_filter_with_titles, sort_database_rows_with_titles};
+pub(crate) use render::layout_database_block_cached;
 pub use render::{DatabaseLayoutOutput, DatabasePrim, layout_database_block};
 pub use render_calendar::resolve_calendar_display_month;
 pub use render_types::DatabaseActiveCellLayout;
@@ -212,7 +217,7 @@ pub struct DatabaseUiState {
 }
 
 /// Host-injected view-layer state for all `affine:database` blocks inside a [`crate::block_flow::BlockFlow`].
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct DatabaseFlowState {
     /// Private, so each change of the state of one block goes through a method that marks
     /// that block dirty.
@@ -222,9 +227,42 @@ pub struct DatabaseFlowState {
     revision: u64,
     /// Blocks whose view state changed since the host last took them for a layout pass.
     dirty_blocks: BTreeSet<String>,
+    cell_caches: RefCell<Vec<(String, RefCell<rich_cell_cache::DatabaseBlockCellCache>)>>,
+}
+
+impl Clone for DatabaseFlowState {
+    fn clone(&self) -> Self {
+        Self {
+            ui_states: self.ui_states.clone(),
+            clock_ms: self.clock_ms,
+            mobile_readonly: self.mobile_readonly,
+            revision: self.revision,
+            dirty_blocks: self.dirty_blocks.clone(),
+            cell_caches: RefCell::default(),
+        }
+    }
 }
 
 impl DatabaseFlowState {
+    pub(crate) fn cell_cache(
+        &self,
+        block_id: &str,
+    ) -> RefMut<'_, RefCell<rich_cell_cache::DatabaseBlockCellCache>> {
+        const MAX_BLOCKS: usize = 16;
+        RefMut::map(self.cell_caches.borrow_mut(), |caches| {
+            if let Some(index) = caches.iter().position(|(id, _)| id == block_id) {
+                caches[index..].rotate_left(1);
+            } else {
+                if caches.len() == MAX_BLOCKS {
+                    caches.remove(0);
+                }
+                caches.push((block_id.to_owned(), RefCell::default()));
+            }
+            let last = caches.len() - 1;
+            &mut caches[last].1
+        })
+    }
+
     pub fn revision(&self) -> u64 {
         self.revision
     }

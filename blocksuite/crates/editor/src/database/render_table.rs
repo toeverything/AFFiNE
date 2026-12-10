@@ -933,7 +933,9 @@ mod tests {
 
         use crate::{
             block_flow::FormFactor,
-            database::{DatabaseUiState, cell_editor::layout_rich_cell_sized},
+            database::{
+                DatabaseUiState, cell_editor::layout_rich_cell_sized, rich_cell_cache::CellSlot,
+            },
             theme::PlaygroundTheme,
         };
 
@@ -1015,6 +1017,7 @@ mod tests {
                 for theme in [PlaygroundTheme::Light, PlaygroundTheme::Dark] {
                     for direction in [Direction::Ltr, Direction::Rtl] {
                         let ctx = DbRenderCtx {
+                            cell_cache: None,
                             data: &data,
                             view: &view,
                             rows: &rows,
@@ -1052,12 +1055,30 @@ mod tests {
                         for row in &rows {
                             let cells = [
                                 layout_rich_cell_sized(
-                                    &ctx, &row.title, size, 20.0, 500.0, ink, 134.0, false, align,
+                                    &ctx,
+                                    &row.title,
+                                    size,
+                                    20.0,
+                                    500.0,
+                                    ink,
+                                    134.0,
+                                    false,
+                                    align,
+                                    (&row.row_id, CellSlot::Title),
                                 ),
                                 data.cell(&row.row_id, "col-notes")
                                     .and_then(|cell| match cell {
                                         DatabaseCellValue::RichText(rt) => layout_rich_cell_sized(
-                                            &ctx, rt, size, 20.0, 400.0, ink, 94.0, false, align,
+                                            &ctx,
+                                            rt,
+                                            size,
+                                            20.0,
+                                            400.0,
+                                            ink,
+                                            94.0,
+                                            false,
+                                            align,
+                                            (&row.row_id, CellSlot::Column("col-notes")),
                                         ),
                                         _ => None,
                                     }),

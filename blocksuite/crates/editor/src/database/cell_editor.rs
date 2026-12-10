@@ -1,15 +1,18 @@
 //! In-place cell property editors for `affine:database` (Table & Kanban):
 //! validation/parsing for Number, Date, URL, Progress, RichText, Title;
-//! rich-text cell layout helpers; and Tab / Shift+Tab navigation across editable cells.
+//! rich-text cell layout helpers, and Tab / Shift+Tab navigation across editable cells.
+
+use std::sync::Arc;
 
 use blocksuite_playground_doc::{
-    read::{DatabaseColumn, DatabaseData, DatabaseRow},
+    read::{DatabaseColumn, DatabaseData, DatabaseRow, RichText},
     schema::DatabaseCellSpec,
 };
 
 use crate::{
     block_flow::{FlowRect, InlineAlign},
     i18n::Key,
+    rich_text::{LaidOutRichParagraph, RichParagraph, RichParagraphStyle},
     theme::TYPOGRAPHY,
 };
 
@@ -18,6 +21,7 @@ use super::{
     column_ops::TAG_COLOR_PALETTE,
     format_database_date,
     render::{DatabasePrim, DbRenderCtx},
+    rich_cell_cache::{CellSlot, ResolvedReference},
 };
 
 /// Result of validating and parsing an inline cell draft string for commit.
@@ -265,20 +269,18 @@ pub fn next_tag_color(existing_count: usize) -> &'static str {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn layout_rich_cell_sized(
     ctx: &DbRenderCtx<'_>,
-    rt: &blocksuite_playground_doc::read::RichText,
+    rt: &RichText,
     font_size: f32,
     line_height: f32,
     weight: f32,
     ink: ui::Hsla,
     max_width: f32,
-    allow_empty: bool,
+    is_active: bool,
     align: InlineAlign,
-) -> Option<std::sync::Arc<crate::rich_text::LaidOutRichParagraph>> {
-    if !allow_empty && rt.delta.is_empty() && rt.plain.is_empty() {
-        return None;
-    }
+    cell: (&str, CellSlot<'_>),
+) -> Option<Arc<LaidOutRichParagraph>> {
     let style = rich_cell_style(ctx, font_size, line_height, weight, ink, align);
-    layout_rich_cell_styled(ctx, rt, &style, max_width, allow_empty)
+    layout_rich_cell_styled(ctx, rt, &style, max_width, is_active, cell)
 }
 
 /// Paragraph style of a database rich cell.
@@ -289,8 +291,8 @@ fn rich_cell_style(
     weight: f32,
     ink: ui::Hsla,
     align: InlineAlign,
-) -> crate::rich_text::RichParagraphStyle {
-    let mut style = crate::rich_text::RichParagraphStyle::from_theme(ctx.theme.mode());
+) -> RichParagraphStyle {
+    let mut style = RichParagraphStyle::from_theme(ctx.theme.mode());
     let code_font_size = (font_size - 2.0).max(9.0);
     let code_scale = code_font_size / style.code_font_size;
     style.code_font_size = code_font_size;
@@ -309,44 +311,50 @@ fn rich_cell_style(
     style
 }
 
-/// Lay out `rt` in `style`. Gives `None` when `rt` is empty and `allow_empty` is not set.
+/// The active cell always uses fresh geometry for caret and selection.
 fn layout_rich_cell_styled(
     ctx: &DbRenderCtx<'_>,
-    rt: &blocksuite_playground_doc::read::RichText,
-    style: &crate::rich_text::RichParagraphStyle,
+    rt: &RichText,
+    style: &RichParagraphStyle,
     max_width: f32,
-    allow_empty: bool,
-) -> Option<std::sync::Arc<crate::rich_text::LaidOutRichParagraph>> {
-    if !allow_empty && rt.delta.is_empty() && rt.plain.is_empty() {
+    is_active: bool,
+    (row_id, slot): (&str, CellSlot<'_>),
+) -> Option<Arc<LaidOutRichParagraph>> {
+    if !is_active && rt.delta.is_empty() && rt.plain.is_empty() {
         return None;
     }
-    let has_workspace_index = !ctx.page_titles.is_empty();
-    let paragraph = crate::rich_text::RichParagraph::from_delta_with_reference_resolver(
-        rt.delta.clone(),
-        ctx.locale,
-        |page_id| {
-            if let Some(title) = ctx.page_titles.get(page_id) {
-                crate::rich_text::ReferenceResolution::Found(title.clone(), Default::default())
-            } else if has_workspace_index {
-                crate::rich_text::ReferenceResolution::Deleted
-            } else {
-                crate::rich_text::ReferenceResolution::Unknown
-            }
-        },
-    )
-    .ok()?;
-    Some(std::sync::Arc::new(paragraph.layout(
-        ctx.window.text_system(),
-        style,
-        max_width.max(1.0),
-    )))
+    let max_width = max_width.max(1.0);
+    let layout = || {
+        let paragraph = RichParagraph::prepare_from_delta(&rt.delta, ctx.locale, |page_id| {
+            ResolvedReference::lookup(ctx.page_titles, page_id).into_owned()
+        })
+        .ok()?;
+        Some(Arc::new(paragraph.layout(
+            ctx.window.text_system(),
+            style,
+            max_width,
+        )))
+    };
+    if let Some(cache) = ctx.cell_cache.filter(|_| !is_active) {
+        cache.borrow_mut().get_or_layout(
+            row_id,
+            slot,
+            rt,
+            ctx.page_titles,
+            style,
+            max_width,
+            layout,
+        )
+    } else {
+        layout()
+    }
 }
 
 /// Paragraph styles of the Table `title` (weight 500) and `rich-text` (weight 400) cells. All
 /// rows of one Table view share them.
 pub(super) struct TableRichStyles {
-    title: crate::rich_text::RichParagraphStyle,
-    body: crate::rich_text::RichParagraphStyle,
+    title: RichParagraphStyle,
+    body: RichParagraphStyle,
 }
 
 impl TableRichStyles {
@@ -384,14 +392,30 @@ pub(super) fn prelayout_table_row_rich_cells(
             .as_ref()
             .is_some_and(|e| e.row_id == row.row_id && e.column_id == col.id);
         let laid = if col.col_type == "title" {
-            layout_rich_cell_styled(ctx, &row.title, &styles.title, inner_w, is_active)
+            layout_rich_cell_styled(
+                ctx,
+                &row.title,
+                &styles.title,
+                inner_w,
+                is_active,
+                (&row.row_id, CellSlot::Title),
+            )
         } else if col.col_type == "rich-text" {
             let rt = match ctx.data.cell(&row.row_id, &col.id) {
                 Some(blocksuite_playground_doc::read::DatabaseCellValue::RichText(rt)) => Some(rt),
                 _ if is_active => Some(&empty_rt),
                 _ => None,
             };
-            rt.and_then(|rt| layout_rich_cell_styled(ctx, rt, &styles.body, inner_w, is_active))
+            rt.and_then(|rt| {
+                layout_rich_cell_styled(
+                    ctx,
+                    rt,
+                    &styles.body,
+                    inner_w,
+                    is_active,
+                    (&row.row_id, CellSlot::Column(&col.id)),
+                )
+            })
         } else {
             None
         };

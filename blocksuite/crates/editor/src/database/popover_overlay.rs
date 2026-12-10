@@ -135,6 +135,7 @@ pub fn layout_database_popover_overlay(
     let palette = theme.palette();
 
     let ctx = DbRenderCtx {
+        cell_cache: None,
         data,
         view: active_view,
         rows: &ordered_rows,

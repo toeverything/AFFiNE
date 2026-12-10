@@ -239,11 +239,22 @@ impl RichParagraph {
         locale: Locale,
         resolve_reference: impl Fn(&str) -> ReferenceResolution,
     ) -> anyhow::Result<Self> {
+        let mut paragraph = Self::prepare_from_delta(&delta, locale, resolve_reference)?.0;
+        paragraph.delta = delta;
+        Ok(paragraph)
+    }
+
+    /// Prepare a snapshot for layout without keeping a copy of its delta.
+    pub(crate) fn prepare_from_delta(
+        delta: &[TextDeltaOp],
+        locale: Locale,
+        resolve_reference: impl Fn(&str) -> ReferenceResolution,
+    ) -> anyhow::Result<PreparedRichParagraph> {
         let mut source = String::new();
         let mut display: Option<String> = None;
         let mut spans = Vec::new();
         let mut utf16 = 0;
-        for op in &delta {
+        for op in delta {
             let TextDeltaOp::Insert { insert, format } = op else {
                 anyhow::bail!(
                     "paragraph layout requires a document snapshot containing insert operations"
@@ -330,14 +341,14 @@ impl RichParagraph {
             }
         }
         let index = Arc::new(TextBiIndex::new(&source));
-        Ok(Self {
-            delta,
+        Ok(PreparedRichParagraph(Self {
+            delta: Vec::new(),
             source,
             display,
             spans,
             index,
             locale,
-        })
+        }))
     }
 
     pub fn delta(&self) -> &[TextDeltaOp] {
@@ -378,6 +389,24 @@ impl RichParagraph {
                     .utf8_to_utf16(s.source_bytes.start + (offset - s.display_bytes.start))
             }
         })
+    }
+}
+
+/// A paragraph that keeps only the data that layout needs.
+pub(crate) struct PreparedRichParagraph(RichParagraph);
+
+impl PreparedRichParagraph {
+    pub(crate) fn index(&self) -> &TextBiIndex {
+        self.0.index()
+    }
+
+    pub(crate) fn layout(
+        &self,
+        text_system: &ui::WindowTextSystem,
+        style: &RichParagraphStyle,
+        max_width: f32,
+    ) -> LaidOutRichParagraph {
+        self.0.layout(text_system, style, max_width)
     }
 }
 
