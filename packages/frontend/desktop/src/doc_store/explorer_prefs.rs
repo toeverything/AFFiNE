@@ -516,13 +516,18 @@ fn read_property_snapshot(db: &WorkspaceDb, visible_ids: &[String]) -> ExplorerP
         && !visible_ids.is_empty()
         && let Some(table) = db.db_table(WorkspaceDbTableName::DocProperties)
     {
-        let visible_set: HashSet<&str> = visible_ids.iter().map(String::as_str).collect();
+        let mut seen = HashSet::with_capacity(visible_ids.len());
+        let mut unique_ids = Vec::with_capacity(visible_ids.len());
+        for id in visible_ids {
+            if seen.insert(id.as_str()) {
+                unique_ids.push(id.as_str());
+            }
+        }
         let custom_def_ids: HashSet<&str> = custom_defs.iter().map(|def| def.id.as_str()).collect();
         let mut cur_pk_buf = String::new();
         let mut has_cur = false;
-        let mut keep_row = false;
         let mut per_doc: BTreeMap<String, String> = BTreeMap::new();
-        table.for_each_row_field(|row_pk, field, read_text| {
+        table.for_each_selected_row_field(&unique_ids, |row_pk, field, read_text| {
             if !has_cur || row_pk != cur_pk_buf.as_str() {
                 if has_cur && !per_doc.is_empty() {
                     custom_values.insert(cur_pk_buf.clone(), std::mem::take(&mut per_doc));
@@ -530,10 +535,6 @@ fn read_property_snapshot(db: &WorkspaceDb, visible_ids: &[String]) -> ExplorerP
                 cur_pk_buf.clear();
                 cur_pk_buf.push_str(row_pk);
                 has_cur = true;
-                keep_row = visible_set.contains(row_pk);
-            }
-            if !keep_row {
-                return;
             }
             let Some(prop_id) = field.strip_prefix("custom:") else {
                 return;
@@ -559,13 +560,12 @@ fn read_property_snapshot(db: &WorkspaceDb, visible_ids: &[String]) -> ExplorerP
             custom_values.insert(cur_pk_buf, per_doc);
         }
     }
-    let created_at_ms = db
-        .root()
-        .list_pages()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|page| Some((page.id, stored_ms(page.create_date_ms)?)))
-        .collect();
+    let mut created_at_ms = BTreeMap::new();
+    let _ = db.root().for_each_page(|page| {
+        if let Some(ms) = stored_ms(page.create_date_ms) {
+            created_at_ms.insert(page.id.clone(), ms);
+        }
+    });
     ExplorerPropertySnapshot {
         custom_defs,
         custom_values,
@@ -1014,5 +1014,92 @@ mod tests {
                 .map(String::as_str),
             Some("val-2-0")
         );
+    }
+
+    #[test]
+    fn read_property_snapshot_dedupes_visible_ids_handles_empty_and_full_and_keeps_all_created_dates()
+     {
+        use affine_store::workspace_db::PageIdSource;
+
+        let mut db = affine_store::workspace_db::WorkspaceDb::new("ws-dup", "u-dup", 1);
+        db.initialize_meta().unwrap();
+        db.upsert_db_row(
+            WorkspaceDbTableName::DocCustomPropertyInfo,
+            &DocCustomPropertyInfoRow {
+                id: "prop-a".into(),
+                name: Some("Prop A".into()),
+                property_type: "text".into(),
+                show: None,
+                index: Some("a0".into()),
+                icon: None,
+                additional_data: None,
+                is_deleted: None,
+            },
+        )
+        .unwrap();
+        db.upsert_db_row(
+            WorkspaceDbTableName::DocCustomPropertyInfo,
+            &DocCustomPropertyInfoRow {
+                id: "prop-b".into(),
+                name: Some("Prop B".into()),
+                property_type: "text".into(),
+                show: None,
+                index: Some("a1".into()),
+                icon: None,
+                additional_data: None,
+                is_deleted: None,
+            },
+        )
+        .unwrap();
+
+        let pages = [
+            ("d1", "First", 1_700_000_001_000_i64),
+            ("d2", "Second", 1_700_000_002_i64),
+            ("d3", "Hidden", 1_700_000_003_000_i64),
+            ("d4", "ZeroDate", 0_i64),
+        ];
+        for (id, title, created) in pages {
+            db.create_page(PageIdSource::Explicit(id), title, created)
+                .unwrap();
+            db.upsert_db_row(
+                WorkspaceDbTableName::DocProperties,
+                &serde_json::json!({
+                    "id": id,
+                    "custom:prop-a": format!("  a-{id}  "),
+                    "custom:prop-b": format!("b-{id}"),
+                }),
+            )
+            .unwrap();
+        }
+        let expected_created: BTreeMap<String, i64> = db
+            .root()
+            .list_pages()
+            .unwrap()
+            .into_iter()
+            .filter_map(|page| Some((page.id, stored_ms(page.create_date_ms)?)))
+            .collect();
+
+        let cases: &[Vec<String>] = &[
+            vec![],
+            vec![
+                "d1".into(),
+                "d1".into(),
+                "d2".into(),
+                "d1".into(),
+                "missing".into(),
+            ],
+            pages.iter().map(|(id, _, _)| (*id).to_owned()).collect(),
+        ];
+        for visible_ids in cases {
+            let snap = read_property_snapshot(&db, visible_ids);
+            let expected_values = reference_custom_values(&db, &snap.custom_defs, visible_ids);
+            assert_eq!(
+                snap.custom_values, expected_values,
+                "visible={visible_ids:?}"
+            );
+            assert_eq!(snap.created_at_ms, expected_created);
+            assert!(snap.created_at_ms.contains_key("d3"));
+            assert!(!snap.created_at_ms.contains_key("d4"));
+        }
     }
 }

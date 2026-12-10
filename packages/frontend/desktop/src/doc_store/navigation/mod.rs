@@ -63,11 +63,13 @@ impl NavigationSnapshot {
 }
 
 pub(super) fn created_dates(root: &WorkspaceRootDoc) -> BTreeMap<String, i64> {
-    root.list_pages()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|page| Some((page.id, stored_ms(page.create_date_ms)?)))
-        .collect()
+    let mut dates = BTreeMap::new();
+    let _ = root.for_each_page(|page| {
+        if let Some(ms) = stored_ms(page.create_date_ms) {
+            dates.insert(page.id.clone(), ms);
+        }
+    });
+    dates
 }
 
 impl DesktopDocStore {
@@ -83,19 +85,18 @@ impl DesktopDocStore {
         {
             return Arc::clone(dates);
         }
-        let dates: Arc<HashMap<String, i64>> = Arc::new(
-            root.list_pages()
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|page| {
-                    !page.trashed
-                        && !page.id.is_empty()
-                        && !page.id.starts_with("db$")
-                        && !page.id.starts_with("userdata$")
-                })
-                .filter_map(|page| Some((page.id, stored_ms(page.create_date_ms)?)))
-                .collect(),
-        );
+        let mut dates = HashMap::with_capacity(self.docs.len());
+        let _ = root.for_each_page(|page| {
+            if !page.trashed
+                && !page.id.is_empty()
+                && !page.id.starts_with("db$")
+                && !page.id.starts_with("userdata$")
+                && let Some(ms) = stored_ms(page.create_date_ms)
+            {
+                dates.insert(page.id.clone(), ms);
+            }
+        });
+        let dates = Arc::new(dates);
         *self.derived.created_dates.borrow_mut() =
             Some(((workspace_id.to_owned(), revision), Arc::clone(&dates)));
         dates
@@ -1206,5 +1207,104 @@ pub(super) mod tests {
             assert!(!store.collections.iter().any(|c| c.id == collection));
             assert!(store.collections.iter().any(|c| c.id == "col-rust-core"));
         });
+    }
+
+    #[test]
+    fn created_dates_and_visible_created_dates_match_list_pages_and_refresh_cache() {
+        use affine_store::workspace_db::PageIdSource;
+
+        let mut store = DesktopDocStore::seed_showcase("2026-12-03");
+        {
+            let db = store.directory.db_mut();
+            db.create_page(PageIdSource::Explicit("doc-ok"), "OK", 1_700_000_001_000)
+                .unwrap();
+            db.create_page(PageIdSource::Explicit("doc-sec"), "Sec", 1_700_000_002)
+                .unwrap();
+            db.create_page(PageIdSource::Explicit("doc-zero"), "Zero", 0)
+                .unwrap();
+            db.create_page(
+                PageIdSource::Explicit("doc-trashed"),
+                "Trashed",
+                1_700_000_003_000,
+            )
+            .unwrap();
+            db.trash_page("doc-trashed", 1_700_000_004_000).unwrap();
+            let base = db.root().encode_update_v1().unwrap();
+            let mut remote = DocSession::<()>::with_config(
+                DocOptions::from_identity(909, db.space_id().to_owned()),
+                SessionConfig {
+                    undo: SessionUndoConfig::Disabled,
+                },
+            );
+            remote.apply_update_v1(&base).unwrap();
+            let pages_target = TypeTarget::Path(y_octo::TypePath::root("meta").key("pages"));
+            remote.begin_tx(SessionTxOrigin::Untracked).unwrap();
+            for (sys_id, ts) in [
+                ("db$docProperties", 1_700_000_005_000_f64),
+                ("userdata$u1$favorite", 1_700_000_006_000_f64),
+            ] {
+                let page_map = SessionValue::Map(vec![
+                    (
+                        "id".to_owned(),
+                        SessionValue::Any(y_octo::Any::String(sys_id.to_owned())),
+                    ),
+                    (
+                        "title".to_owned(),
+                        SessionValue::Any(y_octo::Any::String("System".to_owned())),
+                    ),
+                    (
+                        "createDate".to_owned(),
+                        SessionValue::Any(y_octo::Any::Float64(ts.into())),
+                    ),
+                    ("tags".to_owned(), SessionValue::Array(Vec::new())),
+                ]);
+                remote.array_push(&pages_target, vec![page_map]).unwrap();
+            }
+            let sys_update = remote.commit_tx().unwrap().unwrap().update;
+            db.apply_remote_root_update(&sys_update).unwrap();
+        }
+
+        let root = store.directory.db().root();
+        let expected_all: BTreeMap<String, i64> = root
+            .list_pages()
+            .unwrap()
+            .into_iter()
+            .filter_map(|page| Some((page.id, stored_ms(page.create_date_ms)?)))
+            .collect();
+        let expected_visible: HashMap<String, i64> = root
+            .list_pages()
+            .unwrap()
+            .into_iter()
+            .filter(|page| {
+                !page.trashed
+                    && !page.id.is_empty()
+                    && !page.id.starts_with("db$")
+                    && !page.id.starts_with("userdata$")
+            })
+            .filter_map(|page| Some((page.id, stored_ms(page.create_date_ms)?)))
+            .collect();
+
+        assert_eq!(created_dates(root), expected_all);
+        let first = store.visible_created_dates();
+        assert_eq!(*first, expected_visible);
+        assert_eq!(first.get("doc-sec"), Some(&1_700_000_002_000));
+        assert!(!first.contains_key("doc-zero"));
+        assert!(!first.contains_key("doc-trashed"));
+        assert!(!first.contains_key("db$docProperties"));
+        assert!(!first.contains_key("userdata$u1$favorite"));
+
+        // Second call at the same revision hits the RefCell cache.
+        let second = store.visible_created_dates();
+        assert!(Arc::ptr_eq(&first, &second));
+
+        // Mutating the root bumps revision and replaces the cached map cleanly.
+        store
+            .directory
+            .db_mut()
+            .create_page(PageIdSource::Explicit("doc-new"), "New", 1_700_000_009_000)
+            .unwrap();
+        let refreshed = store.visible_created_dates();
+        assert!(!Arc::ptr_eq(&first, &refreshed));
+        assert_eq!(refreshed.get("doc-new"), Some(&1_700_000_009_000));
     }
 }

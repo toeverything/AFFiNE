@@ -203,12 +203,6 @@ fn push_base_letters(out: &mut String, c: char) {
     out.push_str(base);
 }
 
-fn is_template(db: &WorkspaceDb, doc_id: &str) -> bool {
-    db.db_table(WorkspaceDbTableName::DocProperties)
-        .and_then(|table| table.get_row_bool(doc_id, "isTemplate"))
-        .unwrap_or(false)
-}
-
 fn template_revision(db: &WorkspaceDb) -> Option<u64> {
     db.db_table(WorkspaceDbTableName::DocProperties)
         .map(|table| table.revision())
@@ -277,13 +271,20 @@ impl DesktopDocStore {
         }
         count(|work| work.row_builds += 1);
         let (rows, sources) = self.collect_database_backlinks(doc_id);
-        let parents: BTreeSet<&str> = rows.iter().map(|row| row.doc_id.as_str()).collect();
+        let mut parents: Vec<&str> = rows.iter().map(|row| row.doc_id.as_str()).collect();
+        parents.sort_unstable();
+        parents.dedup();
         let read = |db: &WorkspaceDb| {
-            let templates: BTreeSet<String> = parents
-                .iter()
-                .filter(|doc| is_template(db, doc))
-                .map(|doc| (*doc).to_owned())
-                .collect();
+            let mut templates = BTreeSet::new();
+            if !parents.is_empty()
+                && let Some(table) = db.db_table(WorkspaceDbTableName::DocProperties)
+            {
+                table.for_each_selected_row_bool(&parents, "isTemplate", |doc, is_tpl| {
+                    if is_tpl {
+                        templates.insert(doc.to_owned());
+                    }
+                });
+            }
             (template_revision(db), templates)
         };
         let (templates, flags) = match self.with_doc_properties(read) {
@@ -343,8 +344,7 @@ impl DesktopDocStore {
                     })
                     .map(|column| {
                         let value = data
-                            .cells
-                            .get(&(row.row_id.clone(), column.id.clone()))
+                            .cell(&row.row_id, &column.id)
                             .cloned()
                             .unwrap_or(DatabaseCellValue::Null);
                         (NameKey::new(&column.name), (column.clone(), value))
@@ -492,8 +492,7 @@ impl DesktopDocStore {
             DatabaseCellEdit::RichText(text) => {
                 let current = match entry.snapshot.block(database).map(|node| &node.content) {
                     Some(BlockContent::Database(data)) => data
-                        .cells
-                        .get(&(row_id.to_owned(), column_id.to_owned()))
+                        .cell(row_id, column_id)
                         .and_then(DatabaseCellValue::as_str),
                     _ => None,
                 };
@@ -871,5 +870,198 @@ mod tests {
             );
         }
         assert_note(&replay_frames, "deferred edit");
+    }
+
+    #[test]
+    fn database_backlinks_batch_filters_templates_short_circuits_empty_and_reads_cells() {
+        use std::collections::BTreeMap;
+
+        use affine_store::workspace_db::{
+            LOCAL_USER_ID, PageIdSource, WorkspaceDb, WorkspaceDbTableName,
+        };
+        use blocksuite_playground_doc::{
+            client_id_from_seed,
+            read::DatabaseCellValue,
+            schema::{
+                BlockSpec, DatabaseCellSpec, DatabaseColumnSpec, DatabaseSpec, DatabaseViewSpec,
+            },
+            session::PageDocSession,
+        };
+        use serde_json::json;
+
+        use super::DatabaseBacklinks;
+        use crate::doc_store::{DesktopDocStore, load::hydrated_doc_entry, load_workspace};
+
+        const SPACE: &str = "ws-db-bl-batch";
+        const TARGET: &str = "doc-target";
+        const NOW_MS: i64 = 1_764_820_000_000;
+
+        let make_parent_bytes = |doc_id: &str, db_title: &str, seed: u64, row_count: usize| {
+            let mut page = PageDocSession::new(doc_id, client_id_from_seed(seed)).expect("page");
+            page.add_block(
+                "root",
+                BlockSpec::Page {
+                    title: doc_id.into(),
+                },
+                None,
+                None,
+                1,
+            )
+            .unwrap();
+            page.add_block(
+                "note",
+                BlockSpec::Note { xywh: None },
+                Some("root"),
+                None,
+                2,
+            )
+            .unwrap();
+            let mut cells = BTreeMap::new();
+            for r in 0..row_count {
+                cells.insert(
+                    format!("row-{r}"),
+                    BTreeMap::from([(
+                        "col-note".into(),
+                        DatabaseCellSpec::RichText(format!("val-{doc_id}-{r}")),
+                    )]),
+                );
+            }
+            page.add_block(
+                "db-1",
+                BlockSpec::Database(DatabaseSpec {
+                    title: db_title.into(),
+                    columns: vec![
+                        DatabaseColumnSpec {
+                            id: "col-note".into(),
+                            column_type: "rich-text".into(),
+                            name: "Alpha".into(),
+                            data: json!({}),
+                        },
+                        DatabaseColumnSpec {
+                            id: "col-empty".into(),
+                            column_type: "number".into(),
+                            name: "Beta".into(),
+                            data: json!({}),
+                        },
+                    ],
+                    views: vec![DatabaseViewSpec {
+                        id: "view-1".into(),
+                        name: "Table".into(),
+                        mode: "table".into(),
+                        raw: json!({"columns": []}),
+                    }],
+                    cells,
+                }),
+                Some("note"),
+                None,
+                3,
+            )
+            .unwrap();
+            for r in 0..row_count {
+                page.add_block(
+                    &format!("row-{r}"),
+                    BlockSpec::EmbedLinkedDoc {
+                        page_id: TARGET.into(),
+                        style: "horizontal".into(),
+                        caption: String::new(),
+                    },
+                    Some("db-1"),
+                    None,
+                    4 + r as u64,
+                )
+                .unwrap();
+            }
+            page.encode_update_v1().unwrap()
+        };
+
+        let mut db = WorkspaceDb::new(SPACE, LOCAL_USER_ID, client_id_from_seed(940));
+        db.initialize_meta().unwrap();
+        let parents = [
+            ("doc-tpl", "A-Tpl", 1_usize),
+            ("doc-keep-multi", "B-KeepMulti", 2),
+            ("doc-keep-false", "C-KeepFalse", 1),
+            ("doc-keep-str", "D-KeepStr", 1),
+            ("doc-keep-deleted", "E-KeepDeleted", 1),
+            ("doc-keep-missing", "F-KeepMissing", 1),
+        ];
+        db.create_page(PageIdSource::Explicit(TARGET), "Target", NOW_MS)
+            .unwrap();
+        db.create_page(PageIdSource::Explicit("doc-no-links"), "Lonely", NOW_MS)
+            .unwrap();
+        for (id, _, _) in parents {
+            db.create_page(PageIdSource::Explicit(id), id, NOW_MS)
+                .unwrap();
+        }
+        db.upsert_db_row(
+            WorkspaceDbTableName::DocProperties,
+            &json!({"id": "doc-tpl", "isTemplate": true}),
+        )
+        .unwrap();
+        db.upsert_db_row(
+            WorkspaceDbTableName::DocProperties,
+            &json!({"id": "doc-keep-false", "isTemplate": false}),
+        )
+        .unwrap();
+        db.upsert_db_row(
+            WorkspaceDbTableName::DocProperties,
+            &json!({"id": "doc-keep-str", "isTemplate": "true"}),
+        )
+        .unwrap();
+        db.upsert_db_row(
+            WorkspaceDbTableName::DocProperties,
+            &json!({"id": "doc-keep-deleted", "isTemplate": true}),
+        )
+        .unwrap();
+        db.soft_delete_db_row(WorkspaceDbTableName::DocProperties, "doc-keep-deleted")
+            .unwrap();
+
+        let mut store = DesktopDocStore::seed_showcase("2026-12-09");
+        store.workspaces[0].id = SPACE.to_owned();
+        let mut loaded = load_workspace(db, client_id_from_seed(941)).unwrap();
+        for (idx, (id, db_title, row_count)) in parents.iter().enumerate() {
+            let meta = loaded.docs.get(*id).unwrap().meta.clone();
+            let bytes = make_parent_bytes(id, db_title, 950 + idx as u64, *row_count);
+            let entry =
+                hydrated_doc_entry(meta, client_id_from_seed(960 + idx as u64), &bytes).unwrap();
+            loaded.docs.insert((*id).to_owned(), entry);
+        }
+        store.directory = loaded.directory;
+        store.docs = loaded.docs;
+        store.reindex_all();
+
+        // Empty parents short-circuits cleanly and settles.
+        let mut empty_cache = DatabaseBacklinks::default();
+        let (empty_rows, empty_settled) =
+            store.database_backlink_rows("doc-no-links", &mut empty_cache);
+        assert!(empty_rows.is_empty());
+        assert!(empty_settled);
+
+        // Batch isTemplate check filters only live boolean true rows, handles duplicate parent rows.
+        let mut cache = DatabaseBacklinks::default();
+        let (rows, settled) = store.database_backlink_rows(TARGET, &mut cache);
+        assert!(settled);
+        let row_docs: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|r| (r.doc_id.as_str(), r.row_id.as_str()))
+            .collect();
+        assert_eq!(
+            row_docs,
+            vec![
+                ("doc-keep-multi", "row-0"),
+                ("doc-keep-multi", "row-1"),
+                ("doc-keep-false", "row-0"),
+                ("doc-keep-str", "row-0"),
+                ("doc-keep-deleted", "row-0"),
+                ("doc-keep-missing", "row-0"),
+            ]
+        );
+
+        // database_backlink_cells reads cells via DatabaseData::cell without key tuple cloning.
+        let cells = store.database_backlink_cells(&mut cache, &rows[0]);
+        assert_eq!(cells.len(), 2);
+        assert_eq!(cells[0].0.name, "Alpha");
+        assert_eq!(cells[0].1.as_str(), Some("val-doc-keep-multi-0"));
+        assert_eq!(cells[1].0.name, "Beta");
+        assert_eq!(cells[1].1, DatabaseCellValue::Null);
     }
 }

@@ -291,9 +291,9 @@ pub(crate) fn project_favorites_into(db: &WorkspaceDb, docs: &mut BTreeMap<Strin
 /// replicas.
 pub(crate) fn read_workspace_metadata(db: &WorkspaceDb) -> Result<WorkspaceMetadataProjection> {
     let folder_rows = read_folder_rows(db)?;
-    let props_by_id = scan_doc_property_flags(db);
+    let mut props_by_id = scan_doc_property_flags(db);
     let favorites = doc_favorite_ids(db);
-    let root_pages = db.root().list_pages().with_context(|| {
+    let root_pages = db.root().list_pages_shared().with_context(|| {
         format!(
             "failed to list pages from workspace root `{}`",
             db.space_id()
@@ -301,8 +301,15 @@ pub(crate) fn read_workspace_metadata(db: &WorkspaceDb) -> Result<WorkspaceMetad
     })?;
 
     let mut docs = BTreeMap::new();
-    for page in root_pages {
-        let props = props_by_id.get(&page.id).map(|(_, flags)| flags);
+    for page in root_pages.iter() {
+        let props = props_by_id.get_mut(&page.id).map(|(_, flags)| flags);
+        let default_mode =
+            DocMode::from_wire(props.as_deref().and_then(|p| p.primary_mode.as_deref()));
+        let page_width =
+            PageWidth::from_wire(props.as_deref().and_then(|p| p.page_width.as_deref()));
+        let journal_date = props
+            .and_then(|p| p.journal.take())
+            .filter(|s| !s.is_empty());
         let meta = DesktopDocMeta {
             id: page.id.clone(),
             title: if page.title.trim().is_empty() {
@@ -311,18 +318,16 @@ pub(crate) fn read_workspace_metadata(db: &WorkspaceDb) -> Result<WorkspaceMetad
                 page.title.clone()
             },
             summary: String::new(),
-            default_mode: DocMode::from_wire(props.and_then(|p| p.primary_mode.as_deref())),
-            page_width: PageWidth::from_wire(props.and_then(|p| p.page_width.as_deref())),
+            default_mode,
+            page_width,
             tags: page.tags.clone(),
             is_favorite: favorites.contains(page.id.as_str()),
             trashed: page.trashed,
-            journal_date: props
-                .and_then(|p| p.journal.clone())
-                .filter(|s| !s.is_empty()),
+            journal_date,
             updated_at_ms: page.updated_date_ms.unwrap_or(page.create_date_ms),
             outgoing_refs: Vec::new(),
         };
-        docs.insert(page.id, meta);
+        docs.insert(page.id.clone(), meta);
     }
     Ok(WorkspaceMetadataProjection { docs, folder_rows })
 }
@@ -702,5 +707,56 @@ mod tests {
                 ref_favs.contains(&FavoriteRef::new(FavoriteKind::Doc, id))
             );
         }
+    }
+
+    #[test]
+    fn read_workspace_metadata_shared_pages_matches_list_pages_for_untitled_tags_and_trash() {
+        let mut db = WorkspaceDb::new("ws-shared-meta", "u-shared", 1);
+        db.initialize_meta().unwrap();
+        db.create_page(
+            PageIdSource::Explicit("doc-blank"),
+            "   \t ",
+            1_700_000_001_000,
+        )
+        .unwrap();
+        db.create_page(
+            PageIdSource::Explicit("doc-tagged"),
+            "Named",
+            1_700_000_002_000,
+        )
+        .unwrap();
+        db.set_page_tags("doc-tagged", &["t1".to_owned(), "t2".to_owned()])
+            .unwrap();
+        db.create_page(
+            PageIdSource::Explicit("doc-trash"),
+            "Gone",
+            1_700_000_003_000,
+        )
+        .unwrap();
+        db.trash_page("doc-trash", 1_700_000_050_000).unwrap();
+
+        let actual = read_workspace_metadata(&db).unwrap();
+        let ref_pages = db.root().list_pages().unwrap();
+        assert_eq!(actual.docs.len(), ref_pages.len());
+        for page in ref_pages {
+            let meta = actual.docs.get(&page.id).expect("projected doc");
+            let expected_title = if page.title.trim().is_empty() {
+                "Untitled"
+            } else {
+                page.title.as_str()
+            };
+            assert_eq!(meta.id, page.id);
+            assert_eq!(meta.title, expected_title);
+            assert_eq!(meta.tags, page.tags);
+            assert_eq!(meta.trashed, page.trashed);
+            assert_eq!(
+                meta.updated_at_ms,
+                page.updated_date_ms.unwrap_or(page.create_date_ms)
+            );
+        }
+        assert_eq!(actual.docs["doc-blank"].title, "Untitled");
+        assert_eq!(actual.docs["doc-tagged"].tags, vec!["t1", "t2"]);
+        assert_eq!(actual.docs["doc-tagged"].updated_at_ms, 1_700_000_002_000);
+        assert!(actual.docs["doc-trash"].trashed);
     }
 }
