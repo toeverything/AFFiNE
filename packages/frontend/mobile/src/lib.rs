@@ -20,9 +20,10 @@ mod database_cell_actions;
 pub use contributions::{
     CONTRIBUTED_ID_PREFIX, ContextAction, ContributedPresentation, ContributedSheet,
     DocDirectoryEntry, DocScope, DocSyncStatus, EditorError, HeaderAction, HeaderActionSurface,
-    KeyboardToolbarAction, MobileEditorHandle, MobileEditors, SheetHandle, ShellConfigure,
-    ShellDocDirectory, ShellLocale, ShellNavigation, ShellPreferencesStore, ShellTheme,
-    StreamPorts, WindowContributions,
+    HostAction, HostActionEvent, HostActionSurface, KeyboardToolbarAction, MediaPickKind,
+    MobileEditorAction, MobileEditorHandle, MobileEditors, PickStartError, PickedMediaInput,
+    SheetHandle, ShellConfigure, ShellDocDirectory, ShellLocale, ShellNavigation,
+    ShellPreferencesStore, ShellTheme, StreamPorts, WindowContributions,
 };
 #[cfg(not(target_family = "wasm"))]
 mod connected_workspace;

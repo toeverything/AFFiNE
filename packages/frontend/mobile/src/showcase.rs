@@ -432,6 +432,7 @@ pub fn seed_showcase_state(locale: Locale, theme: ThemeMode, today_date: &str) -
         contrib_home_header_a11y: Vec::new(),
         contrib_page_header_a11y: Vec::new(),
         contrib_keyboard_toolbar_a11y: Vec::new(),
+        contrib_edgeless_selection_a11y: Vec::new(),
         pending_delete_target: None,
         sheet_trigger_a11y_id: None,
         focused_a11y_id: None,

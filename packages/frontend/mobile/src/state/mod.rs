@@ -319,6 +319,9 @@ pub struct MobileAppState {
     pub(crate) contrib_page_header_a11y: Vec<(&'static str, &'static str)>,
     /// Visible contributed `KeyboardToolbar` `(id, label)` actions for accessibility tree publication.
     pub(crate) contrib_keyboard_toolbar_a11y: Vec<(&'static str, &'static str)>,
+    /// Visible contributed Phone Edgeless selection `(id, label)` actions for accessibility tree
+    /// publication (only populated when the editor's floating Edgeless toolbar is hidden on Phone).
+    pub(crate) contrib_edgeless_selection_a11y: Vec<(&'static str, &'static str)>,
     /// Scoped `(workspace_id, doc_id)` awaiting confirmation in `MobileSheet::ConfirmDeleteDoc`
     /// or `MobileSheet::ConfirmTrashDoc`.
     pub pending_delete_target: Option<(String, String)>,

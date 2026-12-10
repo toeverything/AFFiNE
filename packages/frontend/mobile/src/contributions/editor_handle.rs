@@ -23,7 +23,7 @@ pub(crate) struct LiveMobileEditor {
     /// The document is read-only, in the trash, or the workspace is write-fenced.
     pub(crate) readonly: bool,
     /// The history sequence of the visit that opened this page.
-    visit_seq: u64,
+    pub(crate) visit_seq: u64,
 }
 
 /// Snapshot of the live mobile editor, read only while the shell renders.
@@ -183,6 +183,23 @@ impl MobileEditorHandle {
             .ok_or(EditorError::Stale)?;
         selection.readonly |= shell_readonly;
         Ok(selection)
+    }
+
+    /// The real Edgeless camera zoom factor, or `None` in Page mode, before the canvas has
+    /// non-zero layout dimensions, or when the handle is stale.
+    pub fn edgeless_zoom(&self, cx: &App) -> Option<f64> {
+        let (view, _) = self.view(cx).ok()?;
+        let shown = view.read(cx);
+        shown.edgeless_viewport_bounds()?;
+        Some(f64::from(shown.edgeless_camera().zoom))
+    }
+
+    /// Visible world-space viewport `[x, y, w, h]` when the editor shows an Edgeless canvas, or
+    /// `None` in Page mode, before the canvas has non-zero layout dimensions, or when the handle
+    /// is stale.
+    pub fn edgeless_viewport_bounds(&self, cx: &App) -> Option<[f64; 4]> {
+        let (view, _) = self.view(cx).ok()?;
+        view.read(cx).edgeless_viewport_bounds()
     }
 
     /// The page that the editor shows, as it last read it, without copying.

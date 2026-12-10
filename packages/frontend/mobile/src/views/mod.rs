@@ -279,12 +279,16 @@ impl MobileShellView {
     }
 
     /// Whether window coordinate `(x, y)` lies inside a floating shell overlay painted above the
-    /// embedded page editor (such as the contributed keyboard toolbar strip).
+    /// embedded page editor (such as the contributed keyboard toolbar or Edgeless selection strip).
     pub fn hit_tests_floating_overlay(&self, x: f32, y: f32) -> bool {
         let bounds = self.a11y_bounds.borrow();
-        bounds
-            .get("mobile.keyboard_toolbar.contrib")
-            .is_some_and(|rect| {
+        [
+            "mobile.keyboard_toolbar.contrib",
+            "mobile.edgeless_selection.contrib",
+        ]
+        .into_iter()
+        .any(|id| {
+            bounds.get(id).is_some_and(|rect| {
                 rect.width > 0.0
                     && rect.height > 0.0
                     && x >= rect.x
@@ -292,6 +296,7 @@ impl MobileShellView {
                     && y >= rect.y
                     && y <= rect.y + rect.height
             })
+        })
     }
 
     pub(crate) fn page_editor_entity(&self) -> Option<&ui::Entity<playground::PlaygroundView>> {
@@ -405,7 +410,10 @@ impl Render for MobileShellView {
         self.refresh_history_revert_context();
         window.set_touch_gestures_enabled(true);
         #[cfg(not(target_family = "wasm"))]
-        self.cancel_media_for_hidden_page();
+        {
+            self.cancel_media_for_hidden_page();
+            self.reconcile_contributed_media();
+        }
         self.reconcile_native_auth();
         if self.public_view.is_some() {
             return self.render_public_doc_screen(window, cx);
@@ -455,6 +463,8 @@ impl Render for MobileShellView {
         };
         if !self.contributions.is_empty() {
             self.sync_live_editor();
+            self.sync_editor_actions(cx);
+            self.sync_edgeless_selection_a11y(cx);
         }
         match std::mem::take(&mut self.contrib_focus_sync) {
             ContribFocusSync::None => {}
@@ -591,13 +601,15 @@ impl Render for MobileShellView {
                 editor_owns_bottom =
                     editor_entity.is_some() && self.state.page_view_mode(&doc_id) == DocMode::Page;
                 let page_scope = (!self.contributions.header_actions.is_empty()
-                    || !self.contributions.keyboard_toolbar_actions.is_empty())
+                    || !self.contributions.keyboard_toolbar_actions.is_empty()
+                    || !self.contributions.editor_actions.is_empty())
                 .then(|| self.doc_scope(&doc_id));
                 page::render_page(
                     &mut self.state,
                     &doc_id,
                     &self.contributions.header_actions,
                     &self.contributions.keyboard_toolbar_actions,
+                    &self.contributions.editor_actions,
                     page_scope.as_ref(),
                     keyboard.max(safe_metrics.bottom),
                     (content_w, avail_h),

@@ -1,12 +1,53 @@
 //! Bottom sheet extension slot for mobile contributions, integrated with the shell's
 //! `MobileSheet` presentation and `MobileBackCoordinator` back stack.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, fmt, rc::Rc};
 
+use affine_client::PickedMediaInput;
 use ui::{AnyView, App, Context, WeakEntity};
 
 use super::{DocScope, LiveEditorState};
 use crate::{Locale, MobileSheet, MobileShellView, views::ContribFocusSync};
+
+/// Kind of native OS media picker requested by an active contributed sheet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaPickKind {
+    /// OS photo library / camera picker (wire kind `1`).
+    Image,
+    /// OS file / document picker (wire kind `2`).
+    File,
+}
+
+impl MediaPickKind {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) const fn wire_bits(self) -> u32 {
+        match self {
+            Self::Image => 1,
+            Self::File => 2,
+        }
+    }
+}
+
+/// Synchronous failure when starting a native media pick from a contributed sheet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickStartError {
+    /// Another native media picker request is already pending or presented.
+    Busy,
+    /// Native media picking is unavailable on this host, while rendering, or for an inactive
+    /// sheet handle.
+    Unavailable,
+}
+
+impl fmt::Display for PickStartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Busy => f.write_str("a native media picker request is already active"),
+            Self::Unavailable => f.write_str("native media picking is unavailable"),
+        }
+    }
+}
+
+impl std::error::Error for PickStartError {}
 
 /// How the mobile shell presents a [`ContributedSheet`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -88,6 +129,8 @@ impl ContributedSheet {
 /// Active (or closing-animation) instance of a contributed overlay.
 pub(crate) struct ActiveContributedSheet {
     pub(crate) id: &'static str,
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    pub(crate) instance_id: u64,
     pub(crate) title: &'static str,
     pub(crate) title_in: Option<fn(Locale) -> &'static str>,
     pub(crate) takes_text: bool,
@@ -110,6 +153,8 @@ impl ActiveContributedSheet {
 pub struct SheetHandle {
     shell: WeakEntity<MobileShellView>,
     live: Rc<RefCell<LiveEditorState>>,
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    owner_instance: Option<u64>,
 }
 
 impl SheetHandle {
@@ -117,7 +162,19 @@ impl SheetHandle {
         shell: WeakEntity<MobileShellView>,
         live: Rc<RefCell<LiveEditorState>>,
     ) -> Self {
-        Self { shell, live }
+        Self {
+            shell,
+            live,
+            owner_instance: None,
+        }
+    }
+
+    fn with_owner(&self, instance_id: u64) -> Self {
+        Self {
+            shell: self.shell.clone(),
+            live: self.live.clone(),
+            owner_instance: Some(instance_id),
+        }
     }
 
     fn ready(&self) -> Option<ui::Entity<MobileShellView>> {
@@ -146,7 +203,16 @@ impl SheetHandle {
         if !sheet.shows(&scope, cx) {
             return false;
         }
-        let view = (sheet.build)(&scope, self, cx);
+        let instance_id = entity.update(cx, |shell, _| {
+            shell.contributions.next_sheet_instance = shell
+                .contributions
+                .next_sheet_instance
+                .wrapping_add(1)
+                .max(1);
+            shell.contributions.next_sheet_instance
+        });
+        let bound_handle = self.with_owner(instance_id);
+        let view = (sheet.build)(&scope, &bound_handle, cx);
         let reduce_motion = cx.reduce_motion();
         entity.update(cx, |shell, cx| {
             if shell.contributions.sheet(sheet.id).is_none() {
@@ -175,6 +241,7 @@ impl SheetHandle {
             }
             shell.contributions.active_sheet = Some(ActiveContributedSheet {
                 id: sheet.id,
+                instance_id,
                 title: sheet.title,
                 title_in: sheet.title_in,
                 takes_text: sheet.takes_text,
@@ -184,6 +251,8 @@ impl SheetHandle {
                 view,
                 on_sub_overlay_cancel: None,
             });
+            #[cfg(not(target_family = "wasm"))]
+            shell.reconcile_contributed_media();
             let animate = presentation.animates_slide() && !reduce_motion;
             shell
                 .state
@@ -216,6 +285,8 @@ impl SheetHandle {
                 .unwrap_or(shell.state.contrib_sheet_presentation);
             let animate = presentation.animates_slide() && !reduce_motion;
             shell.state.close_contributed_sheet(animate, now_ms);
+            #[cfg(not(target_family = "wasm"))]
+            shell.reconcile_contributed_media();
             cx.notify();
             true
         })
@@ -316,6 +387,38 @@ impl SheetHandle {
             .flatten()
     }
 
+    /// Request a native OS image or file pick on behalf of the active contributed sheet instance
+    /// that received this handle in [`ContributedSheet::build`].
+    ///
+    /// Returns [`PickStartError::Unavailable`] when called on a non-view handle, while rendering,
+    /// on Wasm, when native media picking is disabled, or after the sheet instance closes or
+    /// reopens. Returns [`PickStartError::Busy`] when another picker request already occupies the
+    /// single native media slot.
+    pub fn request_media_pick(
+        &self,
+        kind: MediaPickKind,
+        done: impl FnOnce(Option<PickedMediaInput>, &mut App) + 'static,
+        cx: &mut App,
+    ) -> Result<(), PickStartError> {
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = (kind, done, cx);
+            Err(PickStartError::Unavailable)
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let Some(instance_id) = self.owner_instance else {
+                return Err(PickStartError::Unavailable);
+            };
+            let Some(entity) = self.ready() else {
+                return Err(PickStartError::Unavailable);
+            };
+            entity.update(cx, |shell, cx| {
+                shell.start_contributed_media_pick(instance_id, kind, Box::new(done), cx)
+            })
+        }
+    }
+
     /// Mark whether a sub-picker or secondary overlay is open inside the active contributed
     /// sheet. When active, the next back gesture cancels the sub-picker (invoking `on_cancel`)
     /// before closing the sheet itself.
@@ -364,6 +467,8 @@ impl MobileShellView {
             self.state.contrib_sheet_title = None;
             self.state.contrib_sheet_presentation = ContributedPresentation::BottomSheet;
             self.state.contrib_sheet_bound_doc_id = None;
+            #[cfg(not(target_family = "wasm"))]
+            self.reconcile_contributed_media();
         } else if let Some(active) = self.contributions.active_sheet.as_ref() {
             self.state.contrib_sheet_title = Some(active.title(self.state.locale()));
             self.state.contrib_sheet_presentation = active.presentation;

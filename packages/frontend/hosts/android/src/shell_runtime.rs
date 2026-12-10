@@ -230,7 +230,28 @@ impl AndroidEditorRuntime {
         request: u32,
         input: affine_client::PickedMediaInput,
     ) -> bool {
-        self.with_shell_sync(|sync, s, now_ms, cx| sync.ingest_media(s, request, input, now_ms, cx))
+        let mut input = Some(input);
+        if let Some(accepted) = self.with_shell_sync(|sync, s, now_ms, cx| {
+            input
+                .take()
+                .is_some_and(|picked| sync.ingest_media(s, request, picked, now_ms, cx))
+        }) {
+            return accepted;
+        }
+        let (Some(shell), Some(picked)) = (self.root.shell(), input.take()) else {
+            return false;
+        };
+        self.app
+            .update(|cx| {
+                shell.update(cx, |s, _, cx| {
+                    if s.is_contributed_media_request(request) {
+                        s.ingest_native_media(request, picked, 0, cx)
+                    } else {
+                        s.consume_orphaned_media_request(request);
+                        false
+                    }
+                })
+            })
             .unwrap_or(false)
     }
 

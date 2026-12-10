@@ -6,6 +6,7 @@
 //! contributions, leaving rendering and per-frame allocations unchanged.
 
 mod doc_directory;
+mod editor_actions;
 mod editor_handle;
 mod navigation;
 mod preferences_store;
@@ -29,15 +30,23 @@ use affine_store::AccountScope;
 use ui::{App, AppContext as _, Context, Entity, WeakEntity};
 use ui_tokens::{IconDef, ThemeMode};
 
+pub use affine_client::PickedMediaInput;
 use doc_directory::LiveDirectory;
 pub use doc_directory::{DocDirectoryEntry, DocSyncStatus, ShellDocDirectory};
+use editor_actions::BoundEditorActions;
+pub use editor_actions::MobileEditorAction;
+pub(crate) use editor_actions::{EDGELESS_SELECTION_A11Y_PREFIX, edgeless_selection_a11y_id};
 pub(crate) use editor_handle::LiveEditorState;
 pub use editor_handle::{EditorError, MobileEditorHandle, MobileEditors};
 pub use navigation::ShellNavigation;
-pub use playground::{EditRejected, EditorSelection, PageEdit};
+pub use playground::{
+    EditRejected, EditorSelection, HostAction, HostActionEvent, HostActionSurface, PageEdit,
+};
 pub use preferences_store::ShellPreferencesStore;
 use sheet_slot::ActiveContributedSheet;
-pub use sheet_slot::{ContributedPresentation, ContributedSheet, SheetHandle};
+pub use sheet_slot::{
+    ContributedPresentation, ContributedSheet, MediaPickKind, PickStartError, SheetHandle,
+};
 
 use crate::{
     Locale, MobileShellView,
@@ -173,7 +182,12 @@ pub struct WindowContributions<'a> {
     shell: &'a mut MobileShellView,
 }
 
-impl WindowContributions<'_> {
+impl<'a> WindowContributions<'a> {
+    #[cfg(test)]
+    pub(crate) fn for_test(shell: &'a mut MobileShellView) -> Self {
+        Self { shell }
+    }
+
     /// Add a row to the `DocActions` sheet. An action with the same ID replaces it. An action
     /// whose ID does not start with [`CONTRIBUTED_ID_PREFIX`] is not added.
     pub fn add_context_action(&mut self, action: ContextAction) {
@@ -221,6 +235,23 @@ impl WindowContributions<'_> {
         let actions = &mut self.shell.contributions.keyboard_toolbar_actions;
         actions.retain(|known| known.id != action.id);
         actions.push(action);
+    }
+
+    /// Add an action to one or more embedded mobile editor surfaces (`SlashMenu`,
+    /// `EmptyParagraph`, `CodeBlockToolbar`, `ImageBlockToolbar`, `EdgelessSelection`). An action
+    /// with the same ID replaces it. An action whose ID does not start with
+    /// [`CONTRIBUTED_ID_PREFIX`] is ignored.
+    pub fn add_editor_action(&mut self, action: MobileEditorAction) {
+        if !action.action.id.starts_with(CONTRIBUTED_ID_PREFIX) {
+            return;
+        }
+        let contributions = &mut self.shell.contributions;
+        contributions
+            .editor_actions
+            .retain(|known| known.action.id != action.action.id);
+        contributions.editor_actions.push(action);
+        contributions.editor_actions_revision =
+            contributions.editor_actions_revision.wrapping_add(1);
     }
 
     /// Register a contributed bottom sheet. A sheet with the same ID replaces it. A sheet whose
@@ -301,8 +332,12 @@ pub(crate) struct Contributions {
     pub(crate) context_actions: Vec<ContextAction>,
     pub(crate) header_actions: Vec<HeaderAction>,
     pub(crate) keyboard_toolbar_actions: Vec<KeyboardToolbarAction>,
+    pub(crate) editor_actions: Vec<MobileEditorAction>,
+    pub(crate) editor_actions_revision: u64,
+    pub(crate) bound_editor_actions: Option<BoundEditorActions>,
     sheets: Vec<ContributedSheet>,
-    active_sheet: Option<ActiveContributedSheet>,
+    pub(crate) next_sheet_instance: u64,
+    pub(crate) active_sheet: Option<ActiveContributedSheet>,
     stream_ports: Option<StreamPorts>,
     opaque_events: Option<OpaqueEventHub>,
     theme: ShellTheme,
@@ -326,7 +361,11 @@ impl Contributions {
             context_actions: Vec::new(),
             header_actions: Vec::new(),
             keyboard_toolbar_actions: Vec::new(),
+            editor_actions: Vec::new(),
+            editor_actions_revision: 0,
+            bound_editor_actions: None,
             sheets: Vec::new(),
+            next_sheet_instance: 0,
             active_sheet: None,
             stream_ports: None,
             opaque_events: None,
@@ -346,6 +385,7 @@ impl Contributions {
         self.context_actions.is_empty()
             && self.header_actions.is_empty()
             && self.keyboard_toolbar_actions.is_empty()
+            && self.editor_actions.is_empty()
             && self.sheets.is_empty()
             && self.active_sheet.is_none()
             && !self.directory_used.get()
@@ -575,7 +615,9 @@ impl MobileShellView {
         node_id: &str,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !node_id.starts_with(CONTRIBUTED_ID_PREFIX) {
+        if !node_id.starts_with(CONTRIBUTED_ID_PREFIX)
+            && !node_id.starts_with(EDGELESS_SELECTION_A11Y_PREFIX)
+        {
             return false;
         }
         if self.state.active_sheet == MobileSheet::DocActions {
@@ -604,8 +646,22 @@ impl MobileShellView {
                 }
                 if !self.state.page_readonly(&doc_id)
                     && self.state.page_session.keyboard_toolbar_visible
+                    && self.run_keyboard_toolbar_action(node_id, &doc_id, cx)
                 {
-                    return self.run_keyboard_toolbar_action(node_id, &doc_id, cx);
+                    return true;
+                }
+                if !self.state.page_readonly(&doc_id)
+                    && self.state.page_view_mode(&doc_id) == crate::state::DocMode::Edgeless
+                    && let Some(raw_id) = node_id.strip_prefix(EDGELESS_SELECTION_A11Y_PREFIX)
+                    && let Some((action_id, _)) = self
+                        .state
+                        .contrib_edgeless_selection_a11y
+                        .iter()
+                        .find(|(id, _)| *id == raw_id)
+                        .copied()
+                {
+                    self.dispatch_edgeless_selection_action(action_id, cx);
+                    return true;
                 }
                 false
             }

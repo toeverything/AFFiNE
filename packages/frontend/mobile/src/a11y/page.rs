@@ -221,6 +221,36 @@ pub(super) fn insert_page_a11y_nodes(
         }
     }
 
+    if !in_trash
+        && !state.page_readonly(doc_id)
+        && state.page_view_mode(doc_id) == crate::state::DocMode::Edgeless
+        && !state.contrib_edgeless_selection_a11y.is_empty()
+    {
+        let bar_y = (viewport_height - safe.bottom - 12.0 - 44.0).max(safe_top);
+        for (idx, (id, label)) in state.contrib_edgeless_selection_a11y.iter().enumerate() {
+            let node_id = crate::contributions::edgeless_selection_a11y_id(id);
+            nodes.insert(
+                node_id.clone(),
+                AccessibilityNode {
+                    id: node_id.clone(),
+                    role: AccessibilityRole::Button,
+                    name: (*label).to_string(),
+                    value: None,
+                    state: AccessibilityState::default(),
+                    focused: false,
+                    bounds: AccessibilityBounds {
+                        x: end_slot(idx as f32),
+                        y: bar_y,
+                        width: 44.0,
+                        height: 44.0,
+                    },
+                    children: Vec::new(),
+                },
+            );
+            main_children.push(node_id);
+        }
+    }
+
     if header && !in_trash {
         main_children.extend(super::insert_journal_strip_nodes(
             state,
