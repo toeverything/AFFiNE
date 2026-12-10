@@ -750,10 +750,16 @@ jobs:
           if [ "${NP_ALLOW_PERF_BOOTSTRAP:-0}" = "1" ]; then
             STRICT_PERF_FLAG=""
           fi
+          PERF_BASELINE_BRANCH="darksky/native-playground"
+          case "${GITHUB_BASE_REF:-$GITHUB_REF_NAME}" in
+            darksky/np/mobile|darksky/np/mobile-*)
+              PERF_BASELINE_BRANCH="darksky/np/mobile"
+              ;;
+          esac
           node perf/compare-n3.mjs \
             --fetch-github \
             --repo "${{ github.repository }}" \
-            --branch darksky/native-playground \
+            --branch "$PERF_BASELINE_BRANCH" \
             --workflow native-playground.yml \
             --run-id "${{ github.run_id }}" \
             --current artifacts/perf-metrics.json \
