@@ -179,13 +179,13 @@ pub(super) fn write_multi_row_cells_in_tx(
                                         )?
                                         .is_some();
                                     if !has_col_id {
-                                        page.inner_mut().map_set(
+                                        page.session_mut_in_tx()?.map_set(
                                             &cell_target,
                                             "columnId".to_string(),
                                             SessionValue::Any(Any::String(col_id)),
                                         )?;
                                     }
-                                    page.inner_mut().map_set(
+                                    page.session_mut_in_tx()?.map_set(
                                         &cell_target,
                                         "value".to_string(),
                                         val,
@@ -194,18 +194,26 @@ pub(super) fn write_multi_row_cells_in_tx(
                                 Some(SessionReadValue::Any(Any::Object(cell_obj))) => {
                                     let upgraded =
                                         upgrade_cell_object_to_map(*cell_obj, &col_id, val);
-                                    page.inner_mut().map_set(&row_target, col_id, upgraded)?;
+                                    page.session_mut_in_tx()?.map_set(
+                                        &row_target,
+                                        col_id,
+                                        upgraded,
+                                    )?;
                                 }
                                 Some(_) | None => {
                                     let cell_val = new_cell_map(&col_id, val);
-                                    page.inner_mut().map_set(&row_target, col_id, cell_val)?;
+                                    page.session_mut_in_tx()?.map_set(
+                                        &row_target,
+                                        col_id,
+                                        cell_val,
+                                    )?;
                                 }
                             }
                         }
                     }
                     Some(SessionReadValue::Any(Any::Object(row_obj))) => {
                         let upgraded_row = fold_updates_into_row_object(*row_obj, cell_updates);
-                        page.inner_mut()
+                        page.session_mut_in_tx()?
                             .map_set(&cells_target, row_id, upgraded_row)?;
                     }
                     _ => {
@@ -216,7 +224,7 @@ pub(super) fn write_multi_row_cells_in_tx(
                                 (col_id, cell_val)
                             })
                             .collect();
-                        page.inner_mut().map_set(
+                        page.session_mut_in_tx()?.map_set(
                             &cells_target,
                             row_id,
                             SessionValue::Map(entries),
@@ -253,7 +261,7 @@ pub(super) fn write_multi_row_cells_in_tx(
                 .map(|(k, v)| (k, any_to_session_value(v)))
                 .collect();
             upgraded.extend(updated_rows);
-            page.inner_mut().map_set(
+            page.session_mut_in_tx()?.map_set(
                 &db_target,
                 "prop:cells".to_string(),
                 SessionValue::Map(upgraded),
@@ -274,7 +282,7 @@ pub(super) fn write_multi_row_cells_in_tx(
                     .collect();
                 rows_vec.push((row_id, SessionValue::Map(entries)));
             }
-            page.inner_mut().map_set(
+            page.session_mut_in_tx()?.map_set(
                 &db_target,
                 "prop:cells".to_string(),
                 SessionValue::Map(rows_vec),
@@ -567,9 +575,9 @@ impl PageDocSession {
                 }
                 let arr_target =
                     TypeTarget::Path(TypePath::root("blocks").key(&block_id).key("sys:children"));
-                page.inner_mut()
+                page.session_mut_in_tx()?
                     .array_remove(&arr_target, from_idx as u64, 1)?;
-                page.inner_mut().array_insert(
+                page.session_mut_in_tx()?.array_insert(
                     &arr_target,
                     target_idx as u64,
                     vec![SessionValue::Any(Any::String(row_id.clone()))],

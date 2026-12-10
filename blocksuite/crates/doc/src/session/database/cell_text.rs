@@ -162,7 +162,7 @@ impl PageDocSession {
         let row_id = row_id.to_string();
         self.structural_edit(now_ms, move |page| {
             let row_target = TypeTarget::Path(TypePath::root("blocks").key(&row_id));
-            page.inner_mut().map_set(
+            page.session_mut_in_tx()?.map_set(
                 &row_target,
                 "prop:text".to_string(),
                 SessionValue::Text(delta),

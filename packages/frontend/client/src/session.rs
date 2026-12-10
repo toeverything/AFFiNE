@@ -11,9 +11,7 @@ use affine_store::{AccountScope, CanonicalOrigin};
 use affine_store::{
     PushIntent,
     directory::WorkspaceDirectory,
-    workspace_db::{
-        PendingDocUpdate, WorkspaceDb, derive_page_id_for_op, rotate_doc_session_client_if_required,
-    },
+    workspace_db::{PendingDocUpdate, WorkspaceDb, derive_page_id_for_op},
 };
 use blocksuite_editor::{
     DirectoryError, DocQueryPage, DocQueryRequest, EditorDocId, EditorDocMode, EditorDocSummary,
@@ -75,7 +73,8 @@ impl WorkspaceSyncStatus {
 }
 
 pub(crate) fn rotate_page_client_if_required(page: &mut PageDocSession) -> ClientResult<()> {
-    rotate_doc_session_client_if_required(page.inner_mut())
+    page.rotate_client_id_if_required()
+        .map(|_| ())
         .map_err(|e| ClientError::Store(e.to_string()))
 }
 

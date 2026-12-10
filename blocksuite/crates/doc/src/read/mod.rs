@@ -95,6 +95,7 @@ impl TextAlign {
 }
 
 mod cache;
+mod cache_assemble;
 mod database;
 mod database_views;
 mod heading;
@@ -382,8 +383,15 @@ enum BlockEntries<'a> {
 }
 
 impl PageDocSession {
-    /// Read Page-visible block fields for search indexing, bypassing [`SnapshotReadCache`].
+    /// Read Page-visible block fields for search indexing. Reuses [`SnapshotReadCache`] when
+    /// already initialized outside a transaction, and reads directly from `y-octo` when cold.
     pub fn read_searchable_page_snapshot(&self) -> DocResult<PageSnapshot> {
+        if self.tx_depth() == 0 {
+            let mut cache = self.snapshot_cache_mut();
+            if let Some(project) = cache.searchable_projector() {
+                return project(self, &mut cache);
+            }
+        }
         let mut blocks: Vec<_> = self
             .inner()
             .read_map(self.blocks_target())?

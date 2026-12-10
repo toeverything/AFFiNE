@@ -139,25 +139,26 @@ impl PageDocSession {
         now_ms: u64,
     ) -> DocResult<PageCommit> {
         ensure_database_block_exists(self, block_id)?;
-        let snap = self.read_page_snapshot()?;
-        let (existing_col_ids, existing_row_ids): (Vec<(String, i32)>, Vec<String>) = snap
-            .block(block_id)
-            .and_then(|b| match &b.content {
-                BlockContent::Database(db) => Some((
-                    db.columns
-                        .iter()
-                        .map(|c| {
-                            (
-                                c.id.clone(),
-                                if c.column_type == "title" { 220 } else { 180 },
-                            )
-                        })
-                        .collect(),
-                    db.rows.iter().map(|r| r.row_id.clone()).collect(),
-                )),
-                _ => None,
-            })
-            .unwrap_or_default();
+        let (existing_col_ids, existing_row_ids): (Vec<(String, i32)>, Vec<String>) = {
+            let snap = self.read_page_snapshot_arc()?;
+            snap.block(block_id)
+                .and_then(|b| match &b.content {
+                    BlockContent::Database(db) => Some((
+                        db.columns
+                            .iter()
+                            .map(|c| {
+                                (
+                                    c.id.clone(),
+                                    if c.column_type == "title" { 220 } else { 180 },
+                                )
+                            })
+                            .collect(),
+                        db.rows.iter().map(|r| r.row_id.clone()).collect(),
+                    )),
+                    _ => None,
+                })
+                .unwrap_or_default()
+        };
 
         let block_id = block_id.to_string();
         let view_id = view_id.map(str::to_string);
@@ -168,10 +169,11 @@ impl PageDocSession {
             let col_val = column_spec_to_session_value(&spec);
             if let Some(idx) = insert_index {
                 let clamped = idx.min(existing.len()) as u64;
-                page.inner_mut()
+                page.session_mut_in_tx()?
                     .array_insert(&cols_target, clamped, vec![col_val])?;
             } else {
-                page.inner_mut().array_push(&cols_target, vec![col_val])?;
+                page.session_mut_in_tx()?
+                    .array_push(&cols_target, vec![col_val])?;
             }
 
             // Mirror into view.columns so explicit view column order stays consistent.
@@ -212,16 +214,17 @@ impl PageDocSession {
                                 } else {
                                     entries.push(new_entry);
                                 }
-                                page.inner_mut().array_push(&arr_target, entries)?;
+                                page.session_mut_in_tx()?.array_push(&arr_target, entries)?;
                             } else if let Some(idx) = insert_index {
                                 let clamped = idx.min(cur.len()) as u64;
-                                page.inner_mut().array_insert(
+                                page.session_mut_in_tx()?.array_insert(
                                     &arr_target,
                                     clamped,
                                     vec![new_entry],
                                 )?;
                             } else {
-                                page.inner_mut().array_push(&arr_target, vec![new_entry])?;
+                                page.session_mut_in_tx()?
+                                    .array_push(&arr_target, vec![new_entry])?;
                             }
                         }
                         None => {
@@ -235,7 +238,7 @@ impl PageDocSession {
                             } else {
                                 entries.push(new_entry);
                             }
-                            page.inner_mut().map_set(
+                            page.session_mut_in_tx()?.map_set(
                                 &view_target,
                                 "columns".to_string(),
                                 SessionValue::Array(entries),
@@ -302,7 +305,7 @@ impl PageDocSession {
                 "cannot delete the title column".into(),
             ));
         }
-        let snap = self.read_page_snapshot()?;
+        let snap = self.read_page_snapshot_arc()?;
         let Some(BlockContent::Database(db)) = snap.block(block_id).map(|b| &b.content) else {
             return Err(DocError::BlockNotFound(block_id.to_string()));
         };
@@ -347,13 +350,15 @@ impl PageDocSession {
             }
         }
 
+        drop(snap);
+
         let block_id = block_id.to_string();
         let column_id = column_id.to_string();
         self.structural_edit(now_ms, move |page| {
             let db_path = TypePath::root("blocks").key(&block_id);
             let cols_target = TypeTarget::Path(db_path.clone().key("prop:columns"));
             if let Some((idx, _)) = find_column_index_in_tx(page, &block_id, &column_id)? {
-                page.inner_mut()
+                page.session_mut_in_tx()?
                     .array_remove(&cols_target, idx as u64, 1)?;
             }
 
@@ -387,7 +392,8 @@ impl PageDocSession {
                             }
                         }
                         for idx in remove_indices.into_iter().rev() {
-                            page.inner_mut().array_remove(&arr_target, idx, 1)?;
+                            page.session_mut_in_tx()?
+                                .array_remove(&arr_target, idx, 1)?;
                         }
                     }
 
@@ -399,25 +405,25 @@ impl PageDocSession {
                         vid.as_deref().and_then(|id| view_cleanups.get(id))
                     {
                         if let Some(f) = next_filter {
-                            page.inner_mut().map_set(
+                            page.session_mut_in_tx()?.map_set(
                                 &view_target,
                                 "filter".to_string(),
                                 json_to_session_value(f),
                             )?;
                         }
                         if let Some(s) = next_sort {
-                            page.inner_mut().map_set(
+                            page.session_mut_in_tx()?.map_set(
                                 &view_target,
                                 "sort".to_string(),
                                 json_to_session_value(s),
                             )?;
                         }
                         if *clear_gb {
-                            let _ = page.inner_mut().map_remove(&view_target, "groupBy");
+                            let _ = page.session_mut_in_tx()?.map_remove(&view_target, "groupBy");
                         }
                         if *clear_date {
                             if page.inner().get_map_value(&view_target, "date")?.is_some() {
-                                let _ = page.inner_mut().map_remove(&view_target, "date");
+                                let _ = page.session_mut_in_tx()?.map_remove(&view_target, "date");
                             }
                             if let Some(SessionReadValue::Map(header_id)) =
                                 page.inner().get_map_value(&view_target, "header")?
@@ -428,7 +434,9 @@ impl PageDocSession {
                                     .get_map_value(&h_target, "dateColumn")?
                                     .is_some()
                                 {
-                                    let _ = page.inner_mut().map_remove(&h_target, "dateColumn");
+                                    let _ = page
+                                        .session_mut_in_tx()?
+                                        .map_remove(&h_target, "dateColumn");
                                 }
                             }
                         }
@@ -444,7 +452,8 @@ impl PageDocSession {
                         SessionReadValue::Map(row_map_id) => {
                             let row_target = TypeTarget::Identity(row_map_id);
                             if page.inner().get_map_value(&row_target, &column_id)?.is_some() {
-                                page.inner_mut().map_remove(&row_target, &column_id)?;
+                                page.session_mut_in_tx()?
+                                    .map_remove(&row_target, &column_id)?;
                             }
                         }
                         SessionReadValue::Any(Any::Object(mut row_obj)) => {
@@ -455,7 +464,8 @@ impl PageDocSession {
                                         .map(|(k, v)| (k, any_to_session_value(v)))
                                         .collect(),
                                 );
-                                page.inner_mut().map_set(&cells_target, row_id, upgraded)?;
+                                page.session_mut_in_tx()?
+                                    .map_set(&cells_target, row_id, upgraded)?;
                             }
                         }
                         _ => {}
@@ -483,7 +493,7 @@ impl PageDocSession {
                 "cannot convert a non-title column to title".into(),
             ));
         }
-        let snap = self.read_page_snapshot()?;
+        let snap = self.read_page_snapshot_arc()?;
         let Some(BlockContent::Database(db)) = snap.block(block_id).map(|b| &b.content) else {
             return Err(DocError::BlockNotFound(block_id.to_string()));
         };
@@ -526,6 +536,8 @@ impl PageDocSession {
             }
         }
 
+        drop(snap);
+
         let block_id = block_id.to_string();
         let column_id = column_id.to_string();
         let target_type = target_type.to_string();
@@ -554,7 +566,7 @@ impl PageDocSession {
                             page.inner().get_map_value(&view_target, "id")?
                             && let Some(next_f) = pruned_view_filters.get(&vid)
                         {
-                            page.inner_mut().map_set(
+                            page.session_mut_in_tx()?.map_set(
                                 &view_target,
                                 "filter".to_string(),
                                 json_to_session_value(next_f),
@@ -591,7 +603,8 @@ pub(super) fn update_column_fields_in_tx(
     let cols_target = TypeTarget::Path(TypePath::root("blocks").key(block_id).key("prop:columns"));
     if target != cols_target {
         for (k, v) in fields {
-            page.inner_mut().map_set(&target, k.to_string(), v)?;
+            page.session_mut_in_tx()?
+                .map_set(&target, k.to_string(), v)?;
         }
         return Ok(true);
     }
@@ -609,8 +622,12 @@ pub(super) fn update_column_fields_in_tx(
     for (k, v) in fields {
         entries.push((k.to_string(), v));
     }
-    page.inner_mut().array_remove(&cols_target, idx as u64, 1)?;
-    page.inner_mut()
-        .array_insert(&cols_target, idx as u64, vec![SessionValue::Map(entries)])?;
+    page.session_mut_in_tx()?
+        .array_remove(&cols_target, idx as u64, 1)?;
+    page.session_mut_in_tx()?.array_insert(
+        &cols_target,
+        idx as u64,
+        vec![SessionValue::Map(entries)],
+    )?;
     Ok(true)
 }

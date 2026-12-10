@@ -394,6 +394,28 @@ impl PageDocSession {
         &mut self.session
     }
 
+    pub(crate) fn session_mut_in_tx(&mut self) -> DocResult<&mut DocSession<SelectionSnapshot>> {
+        if self.session.tx_depth() == 0 {
+            return Err(DocError::InvalidState(
+                "session_mut_in_tx requires an active transaction".into(),
+            ));
+        }
+        self.last_text_deletion = None;
+        Ok(&mut self.session)
+    }
+
+    /// Rotate this session's client ID via CSPRNG if an applied update reused the active
+    /// client ID. Keeps `revision`, registration order, and [`SnapshotReadCache`] intact
+    /// because changing the client ID only affects future local writes.
+    pub fn rotate_client_id_if_required(&mut self) -> DocResult<bool> {
+        if !self.session.client_required() {
+            return Ok(false);
+        }
+        let next_id = crate::try_random_client_id()?;
+        self.session.set_client(next_id);
+        Ok(true)
+    }
+
     pub fn advance_time(&self, now_ms: u64) {
         // Zero is the undo manager's stop-capturing sentinel. Preserve clock differences at scheduler startup.
         self.session.advance_time(now_ms.saturating_add(1));

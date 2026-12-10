@@ -206,9 +206,18 @@ impl PageDocSession {
         let result = apply(self, false);
         self.in_untracked_tx.set(false);
         let commit = self.session.commit_tx();
-        if !untracked && close_capture_after {
-            self.stop_capturing()?;
+        let stop_result = if !untracked && close_capture_after {
+            self.stop_capturing()
+        } else {
+            Ok(())
+        };
+        if result.is_err() || commit.is_err() || stop_result.is_err() {
+            if self.session.tx_depth() == 0 {
+                self.registration_order.get_mut().raw_mutation = true;
+            }
+            self.invalidate_after_inner_mut();
         }
+        stop_result?;
         result?;
         let commit = commit?;
         if untracked {

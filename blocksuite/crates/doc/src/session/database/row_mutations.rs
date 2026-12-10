@@ -87,7 +87,7 @@ fn write_new_row_cells_entry_in_tx(
     let cells_target = TypeTarget::Path(db_path.key("prop:cells"));
     match page.inner().get_map_value(&db_map_target, "prop:cells")? {
         Some(SessionReadValue::Map(_)) => {
-            page.inner_mut()
+            page.session_mut_in_tx()?
                 .map_set(&cells_target, row_id.to_string(), row_value)?;
         }
         Some(SessionReadValue::Any(Any::Object(cells_obj))) => {
@@ -97,14 +97,14 @@ fn write_new_row_cells_entry_in_tx(
                 .map(|(r_id, r_val)| (r_id, any_to_session_value(r_val)))
                 .collect();
             upgraded.push((row_id.to_string(), row_value));
-            page.inner_mut().map_set(
+            page.session_mut_in_tx()?.map_set(
                 &db_map_target,
                 "prop:cells".to_string(),
                 SessionValue::Map(upgraded),
             )?;
         }
         None => {
-            page.inner_mut().map_set(
+            page.session_mut_in_tx()?.map_set(
                 &db_map_target,
                 "prop:cells".to_string(),
                 SessionValue::Map(vec![(row_id.to_string(), row_value)]),
@@ -144,7 +144,7 @@ impl PageDocSession {
                 "database prop:cells has unsupported scalar representation".into(),
             ));
         }
-        if let Ok(snap) = self.read_page_snapshot()
+        if let Ok(snap) = self.read_page_snapshot_arc()
             && let Some(BlockContent::Database(db)) = snap.block(block_id).map(|b| &b.content)
         {
             for col in &db.columns {
@@ -183,8 +183,11 @@ impl PageDocSession {
             }
             .into_yblock_entries(&row_id);
             let blocks_target = TypeTarget::Path(TypePath::root("blocks"));
-            page.inner_mut()
-                .map_set(&blocks_target, row_id.clone(), SessionValue::Map(entries))?;
+            page.session_mut_in_tx()?.map_set(
+                &blocks_target,
+                row_id.clone(),
+                SessionValue::Map(entries),
+            )?;
             if had_dups {
                 page.dedup_children_in_tx(&block_id)?;
             }
@@ -192,10 +195,11 @@ impl PageDocSession {
             let item = vec![SessionValue::Any(Any::String(row_id.clone()))];
             match insert_idx {
                 Some(idx) => {
-                    page.inner_mut().array_insert(&children, idx, item)?;
+                    page.session_mut_in_tx()?
+                        .array_insert(&children, idx, item)?;
                 }
                 None => {
-                    page.inner_mut().array_push(&children, item)?;
+                    page.session_mut_in_tx()?.array_push(&children, item)?;
                 }
             }
             Ok(())
@@ -275,12 +279,12 @@ impl PageDocSession {
             }
             // Remove the last run first, so the indices of the runs before it stay valid.
             for &(start, len) in runs.iter().rev() {
-                page.inner_mut()
+                page.session_mut_in_tx()?
                     .array_remove(&children_target(&block_id), start, len)?;
             }
             let blocks_target = TypeTarget::Path(TypePath::root("blocks"));
             for id in &remove_ids {
-                page.inner_mut().map_remove(&blocks_target, id)?;
+                page.session_mut_in_tx()?.map_remove(&blocks_target, id)?;
             }
             let db_path = TypePath::root("blocks").key(&block_id);
             let db_target = TypeTarget::Path(db_path.clone());
@@ -289,7 +293,8 @@ impl PageDocSession {
                     let cells_target = TypeTarget::Path(db_path.key("prop:cells"));
                     for row_id in &rows {
                         if page.inner().get_map_value(&cells_target, row_id)?.is_some() {
-                            page.inner_mut().map_remove(&cells_target, row_id)?;
+                            page.session_mut_in_tx()?
+                                .map_remove(&cells_target, row_id)?;
                         }
                     }
                 }
@@ -303,7 +308,7 @@ impl PageDocSession {
                             .into_iter()
                             .map(|(k, v)| (k, any_to_session_value(v)))
                             .collect();
-                        page.inner_mut().map_set(
+                        page.session_mut_in_tx()?.map_set(
                             &db_target,
                             "prop:cells".to_string(),
                             SessionValue::Map(upgraded),
@@ -354,7 +359,7 @@ impl PageDocSession {
                 *val = SessionValue::Text(title_delta);
             }
             let blocks_target = TypeTarget::Path(TypePath::root("blocks"));
-            page.inner_mut().map_set(
+            page.session_mut_in_tx()?.map_set(
                 &blocks_target,
                 new_row_id.clone(),
                 SessionValue::Map(entries),
@@ -362,7 +367,7 @@ impl PageDocSession {
             if had_dups {
                 page.dedup_children_in_tx(&block_id)?;
             }
-            page.inner_mut().array_insert(
+            page.session_mut_in_tx()?.array_insert(
                 &children_target(&block_id),
                 insert_idx,
                 vec![SessionValue::Any(Any::String(new_row_id.clone()))],
