@@ -56,7 +56,7 @@ impl FontPool {
         let face_count = ttf_parser::fonts_in_collection(&data).unwrap_or(1) as usize;
         let mut parsed_faces = 0usize;
         let mut discovered_families = Vec::new();
-        let mut new_codepoints = Vec::new();
+        let mut new_ranges = Vec::new();
 
         for index in 0..face_count {
             if let Ok(face) = ttf_parser::Face::parse(&data, index as u32)
@@ -68,7 +68,7 @@ impl FontPool {
                 {
                     discovered_families.push(family);
                 }
-                collect_face_codepoints(&face, &mut new_codepoints);
+                collect_face_codepoint_ranges(&face, 0, &mut new_ranges);
             }
         }
 
@@ -103,7 +103,7 @@ impl FontPool {
         {
             self.mermaid_measurer = Arc::new(OnceLock::new());
         }
-        merge_codepoint_ranges(&mut self.covered_ranges, new_codepoints);
+        merge_range_slices(&mut self.covered_ranges, new_ranges);
         for family in discovered_families {
             if !self.families.contains(&family) {
                 self.families.push(family);
@@ -267,21 +267,31 @@ pub(crate) fn ranges_contain(ranges: &[(u32, u32)], cp: u32) -> bool {
 
 #[cfg(feature = "mermaid")]
 pub(crate) fn face_non_ascii_ranges(face: &ttf_parser::Face<'_>) -> Arc<[(u32, u32)]> {
+    let mut ranges = Vec::new();
+    collect_face_codepoint_ranges(face, 128, &mut ranges);
+    coalesce_ranges(&mut ranges);
+    Arc::from(ranges)
+}
+
+fn collect_face_codepoint_ranges(
+    face: &ttf_parser::Face<'_>,
+    min_cp: u32,
+    out: &mut Vec<(u32, u32)>,
+) {
     let Some(cmap) = face.tables().cmap else {
-        return Arc::from([]);
+        return;
     };
-    let mut ranges: Vec<(u32, u32)> = Vec::new();
     for subtable in cmap.subtables {
         if !subtable.is_unicode() {
             continue;
         }
         let mut run: Option<(u32, u32)> = None;
         subtable.codepoints(|cp| {
-            if cp >= 128 && char::from_u32(cp).is_some() && subtable.glyph_index(cp).is_some() {
+            if cp >= min_cp && char::from_u32(cp).is_some() && subtable.glyph_index(cp).is_some() {
                 match &mut run {
                     Some((_, end)) if cp == end.saturating_add(1) => *end = cp,
                     Some(prev) => {
-                        ranges.push(*prev);
+                        out.push(*prev);
                         *prev = (cp, cp);
                     }
                     None => run = Some((cp, cp)),
@@ -289,14 +299,13 @@ pub(crate) fn face_non_ascii_ranges(face: &ttf_parser::Face<'_>) -> Arc<[(u32, u
             }
         });
         if let Some(last) = run {
-            ranges.push(last);
+            out.push(last);
         }
     }
-    if face.glyph_index('\u{FFFF}').is_some() {
-        ranges.push((0xFFFF, 0xFFFF));
+    // Format 4 lookup can map its end marker to a glyph.
+    if min_cp <= 0xFFFF && face.glyph_index('\u{FFFF}').is_some() {
+        out.push((0xFFFF, 0xFFFF));
     }
-    coalesce_ranges(&mut ranges);
-    Arc::from(ranges)
 }
 
 fn coalesce_ranges(ranges: &mut Vec<(u32, u32)>) {
@@ -317,48 +326,9 @@ fn coalesce_ranges(ranges: &mut Vec<(u32, u32)>) {
     ranges.truncate(write + 1);
 }
 
-fn collect_face_codepoints(face: &ttf_parser::Face<'_>, out: &mut Vec<u32>) {
-    let Some(cmap) = face.tables().cmap else {
-        return;
-    };
-    for subtable in cmap.subtables {
-        if !subtable.is_unicode() {
-            continue;
-        }
-        subtable.codepoints(|cp| {
-            if let Some(ch) = char::from_u32(cp)
-                && face.glyph_index(ch).is_some()
-            {
-                out.push(cp);
-            }
-        });
-    }
-}
-
-fn merge_codepoint_ranges(ranges: &mut Vec<(u32, u32)>, mut points: Vec<u32>) {
-    if points.is_empty() {
-        return;
-    }
-    points.sort_unstable();
-    points.dedup();
-
-    let was_empty = ranges.is_empty();
-    let mut start = points[0];
-    let mut end = points[0];
-    for &cp in &points[1..] {
-        if cp == end.saturating_add(1) {
-            end = cp;
-        } else {
-            ranges.push((start, end));
-            start = cp;
-            end = cp;
-        }
-    }
-    ranges.push((start, end));
-
-    if !was_empty {
-        coalesce_ranges(ranges);
-    }
+fn merge_range_slices(dst: &mut Vec<(u32, u32)>, src: Vec<(u32, u32)>) {
+    dst.extend(src);
+    coalesce_ranges(dst);
 }
 
 fn extract_family_name(face: &ttf_parser::Face<'_>) -> Option<String> {
@@ -384,6 +354,10 @@ fn extract_family_name(face: &ttf_parser::Face<'_>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn merge_codepoint_ranges(ranges: &mut Vec<(u32, u32)>, points: Vec<u32>) {
+        merge_range_slices(ranges, points.into_iter().map(|cp| (cp, cp)).collect());
+    }
 
     #[test]
     fn empty_pool_loads_zero_system_fonts() {
@@ -466,6 +440,57 @@ mod tests {
                 ranges_contain(&ranges, cp),
                 expected,
                 "unexpected containment result for codepoint {cp:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn registered_ranges_match_all_unicode_scalars_in_a_multisubtable_font() {
+        let mut bytes = typst_assets::fonts()
+            .next()
+            .expect("typst bundled font")
+            .to_vec();
+        let table_count = u16::from_be_bytes(bytes[4..6].try_into().unwrap()) as usize;
+        let cmap_record = (12..12 + 16 * table_count)
+            .step_by(16)
+            .find(|&idx| &bytes[idx..idx + 4] == b"cmap")
+            .expect("font has a cmap");
+        let format4: [u16; 16] = [
+            4, 32, 0, 4, 4, 1, 0, 0x41, 0xFFFF, 0, 0x41, 0xFFFF, 0xFFC0, 2, 0, 0,
+        ];
+        let groups: [[u32; 3]; 3] = [[0x41, 0x42, 0], [0xD800, 0xD800, 1], [0x10000, 0x10001, 1]];
+        let mut cmap = Vec::new();
+        // Two Windows Unicode records. Format 4 starts at byte 20, Format 12 at byte 52.
+        for word in [0_u16, 2, 3, 1, 0, 20, 3, 10, 0, 52]
+            .into_iter()
+            .chain(format4)
+        {
+            cmap.extend(word.to_be_bytes());
+        }
+        for word in [12_u32 << 16, 52, 0, 3]
+            .into_iter()
+            .chain(groups.into_iter().flatten())
+        {
+            cmap.extend(word.to_be_bytes());
+        }
+        let offset = bytes.len() as u32;
+        bytes[cmap_record + 8..cmap_record + 12].copy_from_slice(&offset.to_be_bytes());
+        bytes[cmap_record + 12..cmap_record + 16]
+            .copy_from_slice(&(cmap.len() as u32).to_be_bytes());
+        bytes.extend(cmap);
+
+        let face = ttf_parser::Face::parse(&bytes, 0).expect("font parses with the new cmap");
+        let mut pool = FontPool::new();
+        assert_eq!(pool.register_font_bytes(bytes.clone()).unwrap(), 1);
+        assert_eq!(pool.covered_ranges, [(0x41, 0x42), (0xFFFF, 0x10001)]);
+        for cp in 0..=0x10FFFF {
+            let expected = char::from_u32(cp)
+                .and_then(|ch| face.glyph_index(ch))
+                .is_some();
+            assert_eq!(
+                ranges_contain(&pool.covered_ranges, cp),
+                expected,
+                "U+{cp:04X}"
             );
         }
     }

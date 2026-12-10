@@ -252,11 +252,13 @@ pub struct EvictionReport {
     pub evicted_bytes: usize,
 }
 
-struct CacheEntry {
+struct Slot<K> {
+    key: K,
     image: Arc<RgbaImageBuffer>,
     bytes: usize,
     pin_count: usize,
     last_touch: u64,
+    heap_pos: Option<usize>,
 }
 
 /// Dual-limit (entry count + pixel bytes) LRU cache with on-screen pin protection.
@@ -267,7 +269,11 @@ struct CacheEntry {
 /// `pin_count == 0`.
 pub struct PinnedPixelCache<K> {
     limits: CacheLimits,
-    entries: HashMap<K, CacheEntry>,
+    slots: Vec<Option<Slot<K>>>,
+    free: Vec<usize>,
+    index: HashMap<K, usize>,
+    // The root is the unpinned slot with the oldest access.
+    unpinned_heap: Vec<usize>,
     total_bytes: usize,
     pinned_entries: usize,
     pinned_bytes: usize,
@@ -279,7 +285,10 @@ impl<K: Eq + Hash + Clone> PinnedPixelCache<K> {
     pub fn new(limits: CacheLimits) -> Self {
         Self {
             limits,
-            entries: HashMap::new(),
+            slots: Vec::new(),
+            free: Vec::new(),
+            index: HashMap::new(),
+            unpinned_heap: Vec::new(),
             total_bytes: 0,
             pinned_entries: 0,
             pinned_bytes: 0,
@@ -294,17 +303,17 @@ impl<K: Eq + Hash + Clone> PinnedPixelCache<K> {
 
     /// Returns the number of cached entries (pinned and unpinned).
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.index.len()
     }
 
     /// Returns true when the cache contains no entries.
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.index.is_empty()
     }
 
     /// Returns true when `key` is stored in the cache without updating LRU order.
     pub fn contains_key(&self, key: &K) -> bool {
-        self.entries.contains_key(key)
+        self.index.contains_key(key)
     }
 
     /// Returns the total pixel bytes stored across all entries.
@@ -324,7 +333,10 @@ impl<K: Eq + Hash + Clone> PinnedPixelCache<K> {
 
     /// Returns the current pin count for `key`.
     pub fn pin_count(&self, key: &K) -> usize {
-        self.entries.get(key).map_or(0, |entry| entry.pin_count)
+        self.index
+            .get(key)
+            .and_then(|&idx| self.slots[idx].as_ref())
+            .map_or(0, |entry| entry.pin_count)
     }
 
     /// Returns true when `key` exists in cache and has `pin_count > 0`.
@@ -335,9 +347,14 @@ impl<K: Eq + Hash + Clone> PinnedPixelCache<K> {
     /// Looks up `key` and marks it most-recently-used.
     pub fn get(&mut self, key: &K) -> Option<Arc<RgbaImageBuffer>> {
         let tick = self.next_tick();
-        let entry = self.entries.get_mut(key)?;
+        let &idx = self.index.get(key)?;
+        let entry = self.slots[idx].as_mut()?;
+        let image = Arc::clone(&entry.image);
         entry.last_touch = tick;
-        Some(Arc::clone(&entry.image))
+        if let Some(pos) = entry.heap_pos {
+            self.sift_down(pos);
+        }
+        Some(image)
     }
 
     /// Inserts or replaces `key` and evicts unpinned LRU entries if limits are exceeded.
@@ -357,15 +374,20 @@ impl<K: Eq + Hash + Clone> PinnedPixelCache<K> {
     /// Returns false if `key` is not in the cache.
     pub fn acquire_pin(&mut self, key: &K) -> bool {
         let tick = self.next_tick();
-        let Some(entry) = self.entries.get_mut(key) else {
+        let idx = self.index.get(key).copied();
+        let Some(entry) = idx.and_then(|idx| self.slots[idx].as_mut()) else {
             return false;
         };
+        let pos = entry.heap_pos;
         if entry.pin_count == 0 {
             self.pinned_entries += 1;
             self.pinned_bytes += entry.bytes;
         }
         entry.pin_count += 1;
         entry.last_touch = tick;
+        if let Some(pos) = pos {
+            self.heap_remove(pos);
+        }
         true
     }
 
@@ -373,16 +395,18 @@ impl<K: Eq + Hash + Clone> PinnedPixelCache<K> {
     ///
     /// Returns false if `key` is not in the cache or was not pinned.
     pub fn release_pin(&mut self, key: &K) -> bool {
-        let Some(entry) = self.entries.get_mut(key) else {
+        let Some(&idx) = self.index.get(key) else {
             return false;
         };
-        if entry.pin_count == 0 {
+        let slot = self.slots[idx].as_mut();
+        let Some(entry) = slot.filter(|entry| entry.pin_count > 0) else {
             return false;
-        }
+        };
         entry.pin_count -= 1;
         if entry.pin_count == 0 {
             self.pinned_entries = self.pinned_entries.saturating_sub(1);
             self.pinned_bytes = self.pinned_bytes.saturating_sub(entry.bytes);
+            self.heap_push(idx);
             self.evict_if_needed();
         }
         true
@@ -390,7 +414,11 @@ impl<K: Eq + Hash + Clone> PinnedPixelCache<K> {
 
     /// Removes all entries (including pinned entries) and resets byte accounting.
     pub fn clear(&mut self) {
-        self.entries.clear();
+        self.slots.clear();
+        self.free.clear();
+        self.index.clear();
+        self.unpinned_heap.clear();
+        self.clock = 0;
         self.total_bytes = 0;
         self.pinned_entries = 0;
         self.pinned_bytes = 0;
@@ -398,20 +426,9 @@ impl<K: Eq + Hash + Clone> PinnedPixelCache<K> {
 
     /// Removes all unpinned entries while keeping pinned entries intact.
     pub fn clear_unpinned(&mut self) -> EvictionReport {
-        let unpinned_keys: Vec<K> = self
-            .entries
-            .iter()
-            .filter(|(_, entry)| entry.pin_count == 0)
-            .map(|(key, _)| key.clone())
-            .collect();
-
         let mut report = EvictionReport::default();
-        for key in unpinned_keys {
-            if let Some(removed) = self.entries.remove(&key) {
-                self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
-                report.evicted_entries += 1;
-                report.evicted_bytes += removed.bytes;
-            }
+        while let Some(idx) = self.unpinned_heap.pop() {
+            self.remove_unpinned_slot(idx, &mut report);
         }
         report
     }
@@ -423,12 +440,11 @@ impl<K: Eq + Hash + Clone> PinnedPixelCache<K> {
         pin: bool,
     ) -> EvictionReport {
         let bytes = image.byte_len();
-        let existing_is_pinned = self
-            .entries
-            .get(&key)
+        let existing_idx = self.index.get(&key).copied();
+        let existing_is_pinned = existing_idx
+            .and_then(|idx| self.slots[idx].as_ref())
             .is_some_and(|entry| entry.pin_count > 0);
-        // Skip unpinned entries that cannot fit in the remaining unpinned budget
-        // without evicting live cache items and then immediately evicting themselves.
+        // Keep existing entries when the new unpinned image cannot fit.
         if !pin
             && !existing_is_pinned
             && (self.limits.max_entries == 0
@@ -438,8 +454,9 @@ impl<K: Eq + Hash + Clone> PinnedPixelCache<K> {
             return EvictionReport::default();
         }
         let tick = self.next_tick();
-
-        if let Some(existing) = self.entries.get_mut(&key) {
+        if let Some(idx) = existing_idx
+            && let Some(existing) = self.slots[idx].as_mut()
+        {
             self.total_bytes = self.total_bytes.saturating_sub(existing.bytes) + bytes;
             if existing.pin_count > 0 {
                 self.pinned_bytes = self.pinned_bytes.saturating_sub(existing.bytes) + bytes;
@@ -447,62 +464,156 @@ impl<K: Eq + Hash + Clone> PinnedPixelCache<K> {
                 self.pinned_entries += 1;
                 self.pinned_bytes += bytes;
             }
-            if pin {
-                existing.pin_count += 1;
-            }
+            existing.pin_count += usize::from(pin);
             existing.image = image;
             existing.bytes = bytes;
             existing.last_touch = tick;
+            if let Some(pos) = existing.heap_pos {
+                if pin {
+                    self.heap_remove(pos);
+                } else {
+                    self.sift_down(pos);
+                }
+            }
         } else {
-            let pin_count = usize::from(pin);
             if pin {
                 self.pinned_entries += 1;
                 self.pinned_bytes += bytes;
             }
             self.total_bytes += bytes;
-            self.entries.insert(
+            let idx = self.free.pop().unwrap_or(self.slots.len());
+            self.index.insert(key.clone(), idx);
+            let slot = Some(Slot {
                 key,
-                CacheEntry {
-                    image,
-                    bytes,
-                    pin_count,
-                    last_touch: tick,
-                },
-            );
+                image,
+                bytes,
+                pin_count: usize::from(pin),
+                last_touch: tick,
+                heap_pos: None,
+            });
+            if idx == self.slots.len() {
+                // Leave space for one insertion before eviction and for all recycled slots.
+                if self.slots.len() + 1 >= self.slots.capacity() {
+                    self.slots.reserve(2);
+                    let capacity = self.slots.capacity();
+                    self.index.reserve(capacity - self.index.len());
+                    self.free.reserve(capacity - self.free.len());
+                    self.unpinned_heap
+                        .reserve(capacity - self.unpinned_heap.len());
+                }
+                self.slots.push(slot);
+            } else {
+                self.slots[idx] = slot;
+            }
+            if !pin {
+                self.heap_push(idx);
+            }
         }
-
         self.evict_if_needed()
     }
 
     fn evict_if_needed(&mut self) -> EvictionReport {
         let mut report = EvictionReport::default();
-
-        while self.entries.len() > self.limits.max_entries
-            || self.total_bytes > self.limits.max_bytes
+        while self.index.len() > self.limits.max_entries || self.total_bytes > self.limits.max_bytes
         {
-            let victim = self
-                .entries
-                .iter()
-                .filter(|(_, entry)| entry.pin_count == 0)
-                .min_by_key(|(_, entry)| entry.last_touch)
-                .map(|(key, _)| key.clone());
-
-            let Some(victim_key) = victim else {
+            let Some(&idx) = self.unpinned_heap.first() else {
                 break;
             };
-
-            if let Some(removed) = self.entries.remove(&victim_key) {
-                self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
-                report.evicted_entries += 1;
-                report.evicted_bytes += removed.bytes;
-            }
+            self.heap_remove(0);
+            self.remove_unpinned_slot(idx, &mut report);
         }
-
         report
     }
 
+    fn remove_unpinned_slot(&mut self, idx: usize, report: &mut EvictionReport) {
+        if let Some(slot) = self.slots[idx].take() {
+            self.index.remove(&slot.key);
+            self.free.push(idx);
+            self.total_bytes = self.total_bytes.saturating_sub(slot.bytes);
+            report.evicted_entries += 1;
+            report.evicted_bytes += slot.bytes;
+        }
+    }
+
+    fn heap_push(&mut self, idx: usize) {
+        let pos = self.unpinned_heap.len();
+        self.unpinned_heap.push(idx);
+        self.set_heap_pos(idx, Some(pos));
+        self.sift_up(pos);
+    }
+    fn heap_remove(&mut self, pos: usize) {
+        let idx = self.unpinned_heap.swap_remove(pos);
+        self.set_heap_pos(idx, None);
+        if let Some(&last) = self.unpinned_heap.get(pos) {
+            self.set_heap_pos(last, Some(pos));
+            self.sift_up(pos);
+            self.sift_down(pos);
+        }
+    }
+    fn set_heap_pos(&mut self, idx: usize, pos: Option<usize>) {
+        if let Some(slot) = &mut self.slots[idx] {
+            slot.heap_pos = pos;
+        }
+    }
+    fn heap_tick(&self, pos: usize) -> u64 {
+        let slot = &self.slots[self.unpinned_heap[pos]];
+        slot.as_ref().map_or(0, |slot| slot.last_touch)
+    }
+    fn heap_swap(&mut self, first: usize, second: usize) {
+        self.unpinned_heap.swap(first, second);
+        self.set_heap_pos(self.unpinned_heap[first], Some(first));
+        self.set_heap_pos(self.unpinned_heap[second], Some(second));
+    }
+
+    fn sift_up(&mut self, mut pos: usize) {
+        while pos > 0 {
+            let parent = (pos - 1) / 2;
+            if self.heap_tick(parent) <= self.heap_tick(pos) {
+                break;
+            }
+            self.heap_swap(pos, parent);
+            pos = parent;
+        }
+    }
+    fn sift_down(&mut self, mut pos: usize) {
+        let len = self.unpinned_heap.len();
+        while pos < len / 2 {
+            let mut child = 2 * pos + 1;
+            if child + 1 < len && self.heap_tick(child + 1) < self.heap_tick(child) {
+                child += 1;
+            }
+            if self.heap_tick(pos) <= self.heap_tick(child) {
+                break;
+            }
+            self.heap_swap(pos, child);
+            pos = child;
+        }
+    }
     fn next_tick(&mut self) -> u64 {
-        self.clock = self.clock.wrapping_add(1);
+        if let Some(next) = self.clock.checked_add(1) {
+            self.clock = next;
+            return next;
+        }
+        self.rebase_clock()
+    }
+    #[cold]
+    fn rebase_clock(&mut self) -> u64 {
+        let mut live: Vec<_> = self
+            .slots
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(idx, slot)| Some((idx, slot.as_mut()?)))
+            .collect();
+        live.sort_unstable_by_key(|(_, slot)| slot.last_touch);
+        self.unpinned_heap.clear();
+        self.clock = live.len() as u64 + 1;
+        for (rank, (idx, slot)) in live.into_iter().enumerate() {
+            slot.last_touch = rank as u64 + 1;
+            if slot.pin_count == 0 {
+                slot.heap_pos = Some(self.unpinned_heap.len());
+                self.unpinned_heap.push(idx);
+            }
+        }
         self.clock
     }
 }
@@ -519,6 +630,275 @@ mod tests {
             logical_height: height as f32,
             pixels: vec![0u8; (width * height * 4) as usize],
         })
+    }
+
+    #[test]
+    fn release_preserves_last_touch_and_evicts_an_oversize_entry() {
+        let mut cache = PinnedPixelCache::new(CacheLimits {
+            max_entries: 2,
+            max_bytes: 8,
+        });
+        let image = dummy_buffer(1, 1);
+        cache.insert_pinned('a', Arc::clone(&image));
+        cache.insert('b', Arc::clone(&image));
+        assert!(cache.release_pin(&'a'));
+        cache.insert('c', image);
+        assert!(!cache.contains_key(&'a'));
+        assert!(cache.contains_key(&'b'));
+        cache.insert_pinned('d', dummy_buffer(3, 1));
+        assert!(cache.release_pin(&'d'));
+        assert!(cache.is_empty());
+        assert_eq!(cache.total_bytes(), 0);
+    }
+
+    #[test]
+    fn replacement_updates_lru_and_pin_accounting_before_clear() {
+        for (was_pinned, pin) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut cache = PinnedPixelCache::new(CacheLimits {
+                max_entries: 2,
+                max_bytes: 16,
+            });
+            let image = dummy_buffer(1, 1);
+            cache.insert_internal('a', Arc::clone(&image), was_pinned);
+            cache.insert('b', Arc::clone(&image));
+            cache.insert_internal('a', dummy_buffer(2, 1), pin);
+            let pins = usize::from(was_pinned) + usize::from(pin);
+            assert_eq!(cache.pin_count(&'a'), pins);
+            assert_eq!(cache.pinned_bytes(), if pins > 0 { 8 } else { 0 });
+            assert_eq!(
+                cache.insert('c', Arc::clone(&image)),
+                EvictionReport {
+                    evicted_entries: 1,
+                    evicted_bytes: 4
+                }
+            );
+            assert!(!cache.contains_key(&'b'));
+            assert!(cache.contains_key(&'a'));
+            assert_eq!(
+                cache.clear_unpinned(),
+                if pins > 0 {
+                    EvictionReport {
+                        evicted_entries: 1,
+                        evicted_bytes: 4,
+                    }
+                } else {
+                    EvictionReport {
+                        evicted_entries: 2,
+                        evicted_bytes: 12,
+                    }
+                },
+            );
+            assert_eq!(cache.len(), usize::from(pins > 0));
+            assert_eq!(cache.total_bytes(), cache.pinned_bytes());
+            cache.clear();
+            assert!(cache.is_empty());
+            assert!(cache.slots.is_empty());
+            assert!(cache.free.is_empty());
+            assert!(cache.unpinned_heap.is_empty());
+            assert_eq!(
+                (
+                    cache.total_bytes(),
+                    cache.pinned_bytes(),
+                    cache.pinned_count()
+                ),
+                (0, 0, 0)
+            );
+            cache.insert('b', image);
+            assert!(cache.contains_key(&'b'));
+        }
+    }
+
+    #[test]
+    fn clock_rebase_preserves_pinned_and_unpinned_order() {
+        let mut cache = PinnedPixelCache::new(CacheLimits {
+            max_entries: 3,
+            max_bytes: 16,
+        });
+        let image = dummy_buffer(1, 1);
+        cache.insert('a', Arc::clone(&image));
+        cache.clock = u64::MAX - 1;
+        cache.insert_pinned('b', Arc::clone(&image));
+        cache.insert('c', Arc::clone(&image));
+        assert!(cache.release_pin(&'b'));
+        for (new, evicted) in [('d', 'a'), ('e', 'b'), ('f', 'c')] {
+            assert_eq!(cache.insert(new, Arc::clone(&image)).evicted_entries, 1);
+            assert!(!cache.contains_key(&evicted));
+            assert!(cache.contains_key(&new));
+        }
+    }
+
+    #[test]
+    fn randomized_cache_operations_match_ordered_reference() {
+        struct Entry {
+            key: u32,
+            image: Arc<RgbaImageBuffer>,
+            pins: usize,
+        }
+
+        let limits = CacheLimits {
+            max_entries: 5,
+            max_bytes: 44,
+        };
+        let mut cache = PinnedPixelCache::new(limits);
+        let mut reference: Vec<Entry> = Vec::new();
+        let mut seed = 0xa1c3_92e5_u32;
+        for step in 0..200 {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let key = (seed >> 8) % 9;
+            let operation = seed % 30;
+            let pos = reference.iter().position(|entry| entry.key == key);
+            let mut eviction = None;
+            match operation {
+                0..=13 => {
+                    let pin = operation >= 10;
+                    let image = dummy_buffer(1, 1 + (seed >> 16) % 15);
+                    let pins = pos.map_or(0, |idx| reference[idx].pins);
+                    let pinned = reference.iter().filter(|entry| entry.pins > 0);
+                    let pinned_bytes: usize =
+                        pinned.clone().map(|entry| entry.image.byte_len()).sum();
+                    if pin
+                        || pins > 0
+                        || (pinned.count() < limits.max_entries
+                            && pinned_bytes + image.byte_len() <= limits.max_bytes)
+                    {
+                        if let Some(idx) = pos {
+                            reference.remove(idx);
+                        }
+                        reference.push(Entry {
+                            key,
+                            image: Arc::clone(&image),
+                            pins: pins + usize::from(pin),
+                        });
+                    }
+                    eviction = Some(cache.insert_internal(key, image, pin));
+                }
+                14..=20 => {
+                    let image = cache.get(&key);
+                    assert_eq!(image.is_some(), pos.is_some(), "step {step}");
+                    if let Some(idx) = pos {
+                        let entry = reference.remove(idx);
+                        assert!(Arc::ptr_eq(&entry.image, &image.unwrap()), "step {step}");
+                        reference.push(entry);
+                    }
+                }
+                21..=23 => {
+                    assert_eq!(cache.acquire_pin(&key), pos.is_some(), "step {step}");
+                    if let Some(idx) = pos {
+                        let mut entry = reference.remove(idx);
+                        entry.pins += 1;
+                        reference.push(entry);
+                    }
+                }
+                24..=27 => {
+                    let released = pos.is_some_and(|idx| reference[idx].pins > 0);
+                    assert_eq!(cache.release_pin(&key), released, "step {step}");
+                    if let Some(idx) = pos {
+                        reference[idx].pins = reference[idx].pins.saturating_sub(1);
+                    }
+                }
+                28 => {
+                    let mut expected = EvictionReport::default();
+                    reference.retain(|entry| {
+                        if entry.pins > 0 {
+                            return true;
+                        }
+                        expected.evicted_entries += 1;
+                        expected.evicted_bytes += entry.image.byte_len();
+                        false
+                    });
+                    assert_eq!(cache.clear_unpinned(), expected, "step {step}");
+                }
+                _ => {
+                    reference.clear();
+                    cache.clear();
+                }
+            }
+
+            let mut expected = EvictionReport::default();
+            while reference.len() > limits.max_entries
+                || reference
+                    .iter()
+                    .map(|entry| entry.image.byte_len())
+                    .sum::<usize>()
+                    > limits.max_bytes
+            {
+                let Some(idx) = reference.iter().position(|entry| entry.pins == 0) else {
+                    break;
+                };
+                expected.evicted_entries += 1;
+                expected.evicted_bytes += reference.remove(idx).image.byte_len();
+            }
+            if let Some(report) = eviction {
+                assert_eq!(report, expected, "step {step}");
+            }
+
+            assert_eq!(cache.len(), reference.len(), "step {step}");
+            assert_eq!(cache.is_empty(), reference.is_empty(), "step {step}");
+            assert_eq!(
+                cache.total_bytes(),
+                reference
+                    .iter()
+                    .map(|entry| entry.image.byte_len())
+                    .sum::<usize>(),
+                "step {step}"
+            );
+            let pinned = reference.iter().filter(|entry| entry.pins > 0);
+            assert_eq!(cache.pinned_count(), pinned.clone().count(), "step {step}");
+            assert_eq!(
+                cache.pinned_bytes(),
+                pinned.map(|entry| entry.image.byte_len()).sum::<usize>(),
+                "step {step}"
+            );
+            for key in 0..9 {
+                let entry = reference.iter().find(|entry| entry.key == key);
+                assert_eq!(
+                    cache.contains_key(&key),
+                    entry.is_some(),
+                    "step {step}, key {key}"
+                );
+                assert_eq!(
+                    cache.pin_count(&key),
+                    entry.map_or(0, |entry| entry.pins),
+                    "step {step}, key {key}"
+                );
+            }
+            let mut unpinned = reference.iter().filter(|entry| entry.pins == 0);
+            assert_eq!(
+                cache.unpinned_heap.len(),
+                unpinned.clone().count(),
+                "step {step}"
+            );
+            for (pos, &idx) in cache.unpinned_heap.iter().enumerate() {
+                let slot = cache.slots[idx].as_ref().unwrap();
+                assert_eq!(slot.heap_pos, Some(pos), "step {step}");
+                assert_eq!(slot.pin_count, 0, "step {step}");
+                if pos > 0 {
+                    assert!(
+                        cache.heap_tick((pos - 1) / 2) < slot.last_touch,
+                        "step {step}"
+                    );
+                }
+            }
+            assert_eq!(
+                cache
+                    .unpinned_heap
+                    .first()
+                    .map(|&idx| cache.slots[idx].as_ref().unwrap().key),
+                unpinned.next().map(|entry| entry.key),
+                "step {step}",
+            );
+            assert_eq!(
+                cache.slots.len(),
+                cache.free.len() + cache.len(),
+                "step {step}"
+            );
+            assert!(
+                cache.free.iter().all(|&idx| cache.slots[idx].is_none()),
+                "step {step}"
+            );
+        }
     }
 
     #[test]
