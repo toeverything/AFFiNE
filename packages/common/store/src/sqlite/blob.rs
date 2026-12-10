@@ -1,10 +1,53 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use chrono::NaiveDateTime;
-use sqlx::Row;
+use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
 
 use super::{
     BlobRecord, ListedBlob, PendingBlobUpload, SetBlob, SqliteDocStorage, millis_to_naive_utc,
+    storage::{KEY_LOOKUP_CHUNK, push_key_list},
 };
 use crate::error::{StoreError, StoreResult};
+
+/// Rows in one multi-row blob upsert (4 bound values each, below the 999 limit).
+const BLOB_UPSERT_CHUNK: usize = 200;
+
+/// Upsert `blobs` in input order and clear their soft-delete timestamps.
+///
+/// Each chunk moves its owned fields into the query arguments, so it copies no payload.
+async fn upsert_blobs_on_conn(
+    conn: &mut SqliteConnection,
+    mut blobs: Vec<SetBlob>,
+) -> StoreResult<()> {
+    while !blobs.is_empty() {
+        let take = blobs.len().min(BLOB_UPSERT_CHUNK);
+        let mut qb = QueryBuilder::<Sqlite>::new("INSERT INTO blobs (key, data, mime, size) ");
+        qb.push_values(blobs.drain(..take), |mut b, SetBlob { key, data, mime }| {
+            let size = data.len() as i64;
+            b.push_bind(key)
+                .push_bind(data)
+                .push_bind(mime)
+                .push_bind(size);
+        });
+        qb.push(
+            " ON CONFLICT(key) DO UPDATE SET \
+               data = excluded.data, mime = excluded.mime, size = excluded.size, \
+               deleted_at = NULL",
+        );
+        qb.build().execute(&mut *conn).await?;
+    }
+    Ok(())
+}
+
+fn row_to_blob_record(r: &sqlx::sqlite::SqliteRow) -> StoreResult<BlobRecord> {
+    Ok(BlobRecord {
+        key: r.try_get("key")?,
+        data: r.try_get("data")?,
+        mime: r.try_get("mime")?,
+        size: r.try_get("size")?,
+        created_at: r.try_get("created_at")?,
+    })
+}
 
 impl SqliteDocStorage {
     /// Return whether a non-deleted blob exists for `key` without reading the `data` payload.
@@ -29,16 +72,48 @@ impl SqliteDocStorage {
         .fetch_optional(&self.pool)
         .await?;
 
-        row.map(|r| {
-            Ok(BlobRecord {
-                key: r.try_get("key")?,
-                data: r.try_get("data")?,
-                mime: r.try_get("mime")?,
-                size: r.try_get("size")?,
-                created_at: r.try_get("created_at")?,
-            })
-        })
-        .transpose()
+        row.as_ref().map(row_to_blob_record).transpose()
+    }
+
+    /// Read many non-deleted blobs in one deferred transaction, keyed by blob key.
+    ///
+    /// Missing and soft-deleted keys are not in the map. The call is safe on read-only
+    /// connections.
+    pub async fn get_blobs_batch(
+        &self,
+        keys: &[String],
+    ) -> StoreResult<BTreeMap<String, BlobRecord>> {
+        let mut blobs = BTreeMap::new();
+        match keys {
+            [] => return Ok(blobs),
+            [single] => {
+                if let Some(blob) = self.get_blob(single).await? {
+                    blobs.insert(blob.key.clone(), blob);
+                }
+                return Ok(blobs);
+            }
+            _ => {}
+        }
+        let unique: Vec<&str> = keys
+            .iter()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut tx = self.pool.begin().await?;
+        for chunk in unique.chunks(KEY_LOOKUP_CHUNK) {
+            let mut qb = QueryBuilder::<Sqlite>::new(
+                "SELECT key, data, size, mime, created_at FROM blobs \
+                 WHERE deleted_at IS NULL AND key",
+            );
+            push_key_list(&mut qb, chunk);
+            for row in qb.build().fetch_all(&mut *tx).await? {
+                let blob = row_to_blob_record(&row)?;
+                blobs.insert(blob.key.clone(), blob);
+            }
+        }
+        tx.commit().await?;
+        Ok(blobs)
     }
 
     /// Insert or replace a blob and clear any previous soft-delete timestamp.
@@ -120,6 +195,86 @@ impl SqliteDocStorage {
             }
         }
 
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Insert or replace many blobs in one `BEGIN IMMEDIATE` transaction.
+    ///
+    /// The result is equal to one [`Self::set_blob`] call for each item in input order. The owned
+    /// fields move into the query arguments, so the call copies no payload.
+    pub async fn set_blobs_batch(&self, mut blobs: Vec<SetBlob>) -> StoreResult<()> {
+        if blobs.len() <= 1 {
+            return match blobs.pop() {
+                Some(blob) => self.set_blob(blob).await,
+                None => Ok(()),
+            };
+        }
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        upsert_blobs_on_conn(&mut tx, blobs).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Insert or replace many blobs and update `peer_blob_sync` in one `BEGIN IMMEDIATE`
+    /// transaction.
+    ///
+    /// The result is equal to one [`Self::set_blob_for_peer`] call for each item in input order.
+    /// A key that is active and uploaded to `peer` before the call keeps its `uploaded_at`. All
+    /// other keys get `uploaded_at = NULL`. If any step fails, the transaction rolls back.
+    pub async fn set_blobs_for_peer_batch(
+        &self,
+        peer: &str,
+        mut blobs: Vec<SetBlob>,
+    ) -> StoreResult<()> {
+        if blobs.len() <= 1 {
+            return match blobs.pop() {
+                Some(blob) => self.set_blob_for_peer(peer, blob).await,
+                None => Ok(()),
+            };
+        }
+        if peer.trim().is_empty() {
+            return self.set_blobs_batch(blobs).await;
+        }
+        let mut seen = BTreeSet::new();
+        let keys: Vec<String> = blobs
+            .iter()
+            .filter(|blob| seen.insert(blob.key.as_str()))
+            .map(|blob| blob.key.clone())
+            .collect();
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut preserve = BTreeSet::new();
+        let lookup: Vec<&str> = keys.iter().map(String::as_str).collect();
+        for chunk in lookup.chunks(KEY_LOOKUP_CHUNK) {
+            let mut qb = QueryBuilder::<Sqlite>::new(
+                "SELECT b.key FROM blobs b \
+                 JOIN peer_blob_sync s ON s.peer = ",
+            );
+            qb.push_bind(peer);
+            qb.push(
+                " AND s.blob_id = b.key \
+                 WHERE b.deleted_at IS NULL AND s.uploaded_at IS NOT NULL AND b.key",
+            );
+            push_key_list(&mut qb, chunk);
+            for row in qb.build().fetch_all(&mut *tx).await? {
+                preserve.insert(row.try_get::<String, _>("key")?);
+            }
+        }
+        upsert_blobs_on_conn(&mut tx, blobs).await?;
+        let reset: Vec<&str> = lookup
+            .into_iter()
+            .filter(|key| !preserve.contains(*key))
+            .collect();
+        for chunk in reset.chunks(KEY_LOOKUP_CHUNK) {
+            let mut qb = QueryBuilder::<Sqlite>::new(
+                "INSERT INTO peer_blob_sync (peer, blob_id, uploaded_at) ",
+            );
+            qb.push_values(chunk, |mut b, key| {
+                b.push_bind(peer).push_bind(*key).push("NULL");
+            });
+            qb.push(" ON CONFLICT(peer, blob_id) DO UPDATE SET uploaded_at = NULL");
+            qb.build().execute(&mut *tx).await?;
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -409,5 +564,159 @@ mod tests {
             pending.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(),
             ["k-revive"]
         );
+    }
+
+    async fn dump_blob_tables(storage: &SqliteDocStorage) -> Vec<String> {
+        let mut dump: Vec<String> = sqlx::query_scalar(
+            "SELECT quote(key) || '|' || quote(data) || '|' || quote(mime) || '|' || \
+               quote(size) || '|' || quote(deleted_at) || '|' || \
+               CASE WHEN created_at < '2001' THEN quote(created_at) ELSE 'default' END \
+             FROM blobs ORDER BY rowid",
+        )
+        .fetch_all(&storage.pool)
+        .await
+        .unwrap();
+        dump.extend(
+            sqlx::query_scalar::<_, String>(
+                "SELECT quote(peer) || '|' || quote(blob_id) || '|' || quote(uploaded_at) \
+                 FROM peer_blob_sync ORDER BY rowid",
+            )
+            .fetch_all(&storage.pool)
+            .await
+            .unwrap(),
+        );
+        dump
+    }
+
+    fn blob(key: &str, payload: u8) -> SetBlob {
+        SetBlob {
+            key: key.to_string(),
+            data: vec![payload; 1 + payload as usize % 5],
+            mime: format!("mime/{payload}"),
+        }
+    }
+
+    /// Seed active, pending, unsynced and soft-deleted blobs with fixed `created_at` values.
+    async fn seed_blob_states(storage: &SqliteDocStorage, peer: &str) {
+        for (key, payload) in [
+            ("uploaded", 1),
+            ("pending", 2),
+            ("unsynced", 3),
+            ("deleted", 4),
+        ] {
+            storage.set_blob(blob(key, payload)).await.unwrap();
+        }
+        let uploaded = Some(millis_to_naive_utc(5_000));
+        for (sync_peer, key, at) in [
+            (peer, "uploaded", uploaded),
+            (peer, "pending", None),
+            (peer, "deleted", uploaded),
+            ("other", "pending", uploaded),
+        ] {
+            storage
+                .set_blob_uploaded_at(sync_peer, key, at)
+                .await
+                .unwrap();
+        }
+        storage.delete_blob("deleted", false, 6_000).await.unwrap();
+        sqlx::query("UPDATE blobs SET created_at = '2000-01-01 00:00:00'")
+            .execute(&storage.pool)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn set_blobs_batches_match_one_call_per_item_for_all_blob_states() {
+        let mut full: Vec<SetBlob> = [
+            ("fresh", 10),
+            ("uploaded", 11),
+            ("pending", 12),
+            ("unsynced", 13),
+            ("deleted", 14),
+            ("fresh", 15),
+            ("uploaded", 16),
+            ("deleted", 17),
+            ("pending", 18),
+        ]
+        .into_iter()
+        .map(|(key, payload)| blob(key, payload))
+        .collect();
+        full.extend((0..501).map(|i| blob(&format!("bulk-{i:03}"), i as u8)));
+        full.extend([
+            blob("bulk-000", 200),
+            blob("uploaded", 201),
+            blob("bulk-450", 202),
+        ]);
+        let batches = [Vec::new(), full[..1].to_vec(), full[1..2].to_vec(), full];
+        for peer in [None, Some("cloud"), Some(" cloud "), Some("  "), Some("")] {
+            for batch in &batches {
+                let mut dumps = Vec::new();
+                for batched in [false, true] {
+                    let storage = SqliteDocStorage::new(":memory:");
+                    storage.connect().await.unwrap();
+                    seed_blob_states(&storage, peer.unwrap_or("cloud")).await;
+                    let blobs = batch.clone();
+                    match (peer, batched) {
+                        (None, true) => storage.set_blobs_batch(blobs).await.unwrap(),
+                        (Some(peer), true) => {
+                            storage.set_blobs_for_peer_batch(peer, blobs).await.unwrap()
+                        }
+                        (None, false) => {
+                            for blob in blobs {
+                                storage.set_blob(blob).await.unwrap();
+                            }
+                        }
+                        (Some(peer), false) => {
+                            for blob in blobs {
+                                storage.set_blob_for_peer(peer, blob).await.unwrap();
+                            }
+                        }
+                    }
+                    dumps.push(dump_blob_tables(&storage).await);
+                    storage.close().await;
+                }
+                assert_eq!(dumps[0], dumps[1], "{peer:?} with {} blobs", batch.len());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn get_blobs_batch_matches_one_call_per_item_on_read_only_handles() {
+        let nonce = blocksuite_playground_doc::try_random_client_id().unwrap();
+        let dir = std::env::temp_dir().join(format!("affine-store-blobs-batch-{nonce:x}"));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("storage.db");
+        let writer = SqliteDocStorage::open_single_file(&path).await.unwrap();
+        let mut blobs: Vec<SetBlob> = (0..501)
+            .map(|i| blob(&format!("bulk-{i:03}"), i as u8))
+            .collect();
+        blobs.push(blob("deleted", 1));
+        writer.set_blobs_batch(blobs).await.unwrap();
+        writer.delete_blob("deleted", false, 1_000).await.unwrap();
+        writer.close().await;
+
+        let mut keys: Vec<String> = ["bulk-007", "missing", "deleted", "bulk-007"]
+            .map(String::from)
+            .to_vec();
+        keys.extend((0..501).rev().map(|i| format!("bulk-{i:03}")));
+        let readers = [
+            SqliteDocStorage::open_read_only(path.to_string_lossy().into_owned()),
+            SqliteDocStorage::open_backup_immutable(path.to_string_lossy().into_owned()).unwrap(),
+        ];
+        for reader in &readers {
+            for keys in [&keys[..0], &keys[..1], &keys[1..2], &keys[..4], &keys[..]] {
+                let mut expected = BTreeMap::new();
+                for key in keys {
+                    if let Some(blob) = reader.get_blob(key).await.unwrap() {
+                        expected.insert(key.clone(), blob);
+                    }
+                }
+                let batch = reader.get_blobs_batch(keys).await.unwrap();
+                assert_eq!(batch, expected, "{} keys", keys.len());
+            }
+            assert_eq!(reader.get_blobs_batch(&keys).await.unwrap().len(), 501);
+            reader.close().await;
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

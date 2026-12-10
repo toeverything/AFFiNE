@@ -1,15 +1,26 @@
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use sqlx::{
-    Pool, Row,
+    Pool, QueryBuilder, Row,
     migrate::MigrateDatabase,
     sqlite::{
         Sqlite, SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous,
     },
 };
 
-use super::migrations::{get_migrator, try_repair_migration_3_checksum};
-use crate::error::StoreResult;
+use super::{
+    DocRecord, DocUpdate, merge_updates,
+    migrations::{get_migrator, try_repair_migration_3_checksum},
+};
+use crate::error::{StoreError, StoreResult};
+
+/// Rows in one multi-row snapshot upsert (3 bound values each, below the 999 limit).
+const SNAPSHOT_UPSERT_CHUNK: usize = 300;
+/// Keys in one `IN (...)` list (below the 999 bound-value limit).
+pub(super) const KEY_LOOKUP_CHUNK: usize = 450;
 
 /// Independent SQLite connection holding an active `BEGIN IMMEDIATE` write lock on a file-backed
 /// workspace database (used for deterministic write-contention and cancellation verification).
@@ -322,6 +333,140 @@ impl SqliteDocStorage {
         sqlx::query("BEGIN IMMEDIATE;").execute(&mut conn).await?;
         Ok(SqliteImmediateWriteLock { conn: Some(conn) })
     }
+}
+
+impl SqliteDocStorage {
+    /// Upsert many document snapshots in one `BEGIN IMMEDIATE` transaction.
+    ///
+    /// Each row keeps the [`Self::set_doc_snapshot`] rule and the input order. Thus a repeated
+    /// `doc_id` gives the same result as one call for each item. Returns the number of rows that
+    /// one call for each item reports as written.
+    pub async fn set_doc_snapshots_batch(&self, snapshots: &[DocRecord]) -> StoreResult<usize> {
+        match snapshots {
+            [] => return Ok(0),
+            [single] => return Ok(usize::from(self.set_doc_snapshot(single).await?)),
+            _ => {}
+        }
+        let mut written = 0;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        for chunk in snapshots.chunks(SNAPSHOT_UPSERT_CHUNK) {
+            let mut qb =
+                QueryBuilder::<Sqlite>::new("INSERT INTO snapshots (doc_id, data, updated_at) ");
+            qb.push_values(chunk, |mut b, record| {
+                b.push_bind(record.doc_id.as_str())
+                    .push_bind(record.bin.as_slice())
+                    .push_bind(record.timestamp);
+            });
+            qb.push(
+                " ON CONFLICT(doc_id) DO UPDATE SET \
+                   data = excluded.data, updated_at = excluded.updated_at \
+                 WHERE snapshots.updated_at <= excluded.updated_at",
+            );
+            let result = qb.build().execute(&mut *tx).await?;
+            written += result.rows_affected() as usize;
+        }
+        tx.commit().await?;
+        Ok(written)
+    }
+
+    /// Read and merge `snapshots` + `updates` for many documents without writing back.
+    ///
+    /// Each entry is equal to the [`Self::get_doc_readonly`] result for its `doc_id`. Missing
+    /// documents are not in the map. The reads use one deferred transaction, so the call is safe
+    /// on read-only connections.
+    pub async fn get_docs_readonly_batch(
+        &self,
+        doc_ids: &[String],
+    ) -> StoreResult<BTreeMap<String, DocRecord>> {
+        let mut docs = BTreeMap::new();
+        match doc_ids {
+            [] => return Ok(docs),
+            [single] => {
+                if let Some(record) = self.get_doc_readonly(single).await? {
+                    docs.insert(record.doc_id.clone(), record);
+                }
+                return Ok(docs);
+            }
+            _ => {}
+        }
+        let unique: Vec<&str> = doc_ids
+            .iter()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut snapshots = BTreeMap::new();
+        let mut updates: BTreeMap<String, Vec<DocUpdate>> = BTreeMap::new();
+        let mut tx = self.pool.begin().await?;
+        for chunk in unique.chunks(KEY_LOOKUP_CHUNK) {
+            let mut qb = QueryBuilder::<Sqlite>::new(
+                "SELECT doc_id, data AS bin, updated_at AS timestamp FROM snapshots WHERE doc_id",
+            );
+            push_key_list(&mut qb, chunk);
+            for row in qb.build().fetch_all(&mut *tx).await? {
+                let record = DocRecord {
+                    doc_id: row.try_get("doc_id")?,
+                    bin: row.try_get("bin")?,
+                    timestamp: row.try_get("timestamp")?,
+                };
+                snapshots.insert(record.doc_id.clone(), record);
+            }
+            let mut qb = QueryBuilder::<Sqlite>::new(
+                "SELECT doc_id, created_at AS timestamp, data AS bin FROM updates WHERE doc_id",
+            );
+            push_key_list(&mut qb, chunk);
+            qb.push(" ORDER BY doc_id ASC, created_at ASC, rowid ASC");
+            for row in qb.build().fetch_all(&mut *tx).await? {
+                let update = DocUpdate {
+                    doc_id: row.try_get("doc_id")?,
+                    timestamp: row.try_get("timestamp")?,
+                    bin: row.try_get("bin")?,
+                };
+                match updates.get_mut(&update.doc_id) {
+                    Some(list) => list.push(update),
+                    None => {
+                        updates.insert(update.doc_id.clone(), vec![update]);
+                    }
+                }
+            }
+        }
+        tx.commit().await?;
+        for (doc_id, list) in updates {
+            let snapshot = snapshots.remove(&doc_id);
+            let timestamp = list
+                .last()
+                .map(|u| u.timestamp)
+                .max(snapshot.as_ref().map(|r| r.timestamp))
+                .ok_or(StoreError::ConcurrentModification)?;
+            let parts: Vec<&[u8]> = snapshot
+                .as_ref()
+                .map(|r| r.bin.as_slice())
+                .into_iter()
+                .chain(list.iter().map(|u| u.bin.as_slice()))
+                .collect();
+            let bin = merge_updates(&parts)?;
+            docs.insert(
+                doc_id.clone(),
+                DocRecord {
+                    doc_id,
+                    bin,
+                    timestamp,
+                },
+            );
+        }
+        docs.append(&mut snapshots);
+        Ok(docs)
+    }
+}
+
+/// Append ` IN (...)` with one bound value for each key.
+pub(super) fn push_key_list(qb: &mut QueryBuilder<Sqlite>, keys: &[&str]) {
+    qb.push(" IN (");
+    let mut list = qb.separated(", ");
+    for key in keys {
+        list.push_bind(*key);
+    }
+    qb.push(")");
 }
 
 #[cfg(test)]
@@ -921,5 +1066,240 @@ mod tests {
             let _ = std::fs::remove_file(format!("{}-wal", path.display()));
             let _ = std::fs::remove_file(format!("{}-shm", path.display()));
         }
+    }
+
+    async fn dump_snapshots(storage: &SqliteDocStorage) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT quote(doc_id) || '|' || quote(data) || '|' || quote(updated_at) || '|' || \
+               CASE WHEN created_at < '2001' THEN quote(created_at) ELSE 'default' END \
+             FROM snapshots ORDER BY doc_id",
+        )
+        .fetch_all(&storage.pool)
+        .await
+        .unwrap()
+    }
+
+    fn snapshot(doc_id: &str, payload: u8, ms: i64) -> DocRecord {
+        DocRecord {
+            doc_id: doc_id.to_string(),
+            bin: vec![payload, payload ^ 0x5a],
+            timestamp: millis_to_naive_utc(ms),
+        }
+    }
+
+    #[tokio::test]
+    async fn set_doc_snapshots_batch_matches_one_call_per_item() {
+        let mut across_chunks: Vec<DocRecord> = (0..501)
+            .map(|i| snapshot(&format!("doc-{i:03}"), i as u8, 1_000 + i))
+            .collect();
+        across_chunks.push(snapshot("doc-000", 7, 500));
+        across_chunks.push(snapshot("doc-450", 8, 5_000));
+        let cases: Vec<(&str, Vec<DocRecord>, Vec<DocRecord>, usize)> = vec![
+            ("empty", vec![], vec![], 0),
+            ("single", vec![], vec![snapshot("a", 1, 10)], 1),
+            (
+                "newer then older",
+                vec![],
+                vec![snapshot("a", 1, 20), snapshot("a", 2, 10)],
+                1,
+            ),
+            (
+                "older then newer",
+                vec![],
+                vec![snapshot("a", 1, 10), snapshot("a", 2, 20)],
+                2,
+            ),
+            (
+                "equal time",
+                vec![],
+                vec![snapshot("a", 1, 10), snapshot("a", 2, 10)],
+                2,
+            ),
+            (
+                "stored row is newer",
+                vec![snapshot("a", 9, 30)],
+                vec![
+                    snapshot("a", 1, 20),
+                    snapshot("a", 2, 25),
+                    snapshot("b", 3, 5),
+                ],
+                1,
+            ),
+            (
+                "stored row is older",
+                vec![snapshot("a", 9, 15), snapshot("c", 4, 40)],
+                vec![
+                    snapshot("a", 1, 10),
+                    snapshot("a", 2, 20),
+                    snapshot("c", 5, 40),
+                ],
+                2,
+            ),
+            (
+                "across chunks",
+                vec![snapshot("doc-001", 9, 9_000)],
+                across_chunks,
+                501,
+            ),
+        ];
+        for (name, seed, batch, expected) in cases {
+            let mut dumps = Vec::new();
+            let mut counts = Vec::new();
+            for batched in [false, true] {
+                let storage = SqliteDocStorage::new(":memory:");
+                storage.connect().await.unwrap();
+                for record in &seed {
+                    assert!(storage.set_doc_snapshot(record).await.unwrap());
+                }
+                sqlx::query("UPDATE snapshots SET created_at = '2000-01-01 00:00:00'")
+                    .execute(&storage.pool)
+                    .await
+                    .unwrap();
+                let count = if batched {
+                    storage.set_doc_snapshots_batch(&batch).await.unwrap()
+                } else {
+                    let mut count = 0;
+                    for record in &batch {
+                        count += usize::from(storage.set_doc_snapshot(record).await.unwrap());
+                    }
+                    count
+                };
+                for table in ["updates", "clocks", "peer_clocks"] {
+                    let rows: i64 =
+                        sqlx::query_scalar(AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+                            .fetch_one(&storage.pool)
+                            .await
+                            .unwrap();
+                    assert_eq!(rows, 0, "{name}: {table}");
+                }
+                counts.push(count);
+                dumps.push(dump_snapshots(&storage).await);
+                storage.close().await;
+            }
+            assert_eq!(counts, [expected, expected], "{name}");
+            assert_eq!(dumps[0], dumps[1], "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn get_docs_readonly_batch_matches_one_call_per_item_on_read_only_handles() {
+        use y_octo::DocOptions;
+
+        fn text_update(client: u64, text: &str) -> Vec<u8> {
+            let doc = DocOptions::from_identity(client, "doc".into()).build();
+            let mut content = doc.get_or_create_text("content").unwrap();
+            content.insert(0, text).unwrap();
+            doc.encode_update_v1().unwrap()
+        }
+
+        let nonce = blocksuite_playground_doc::try_random_client_id().unwrap();
+        let dir = std::env::temp_dir().join(format!("affine-store-docs-batch-{nonce:x}"));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("storage.db");
+        let writer = SqliteDocStorage::open_single_file(&path).await.unwrap();
+        // A raw snapshot that is not a valid update stays unread by the merge step.
+        writer
+            .set_doc_snapshot(&snapshot("snapshot-only", 3, 1_000))
+            .await
+            .unwrap();
+        writer
+            .set_doc_snapshot(&DocRecord {
+                doc_id: "snapshot-and-updates".into(),
+                bin: text_update(1, "base"),
+                timestamp: millis_to_naive_utc(2_000),
+            })
+            .await
+            .unwrap();
+        for (doc_id, client, ms) in [
+            ("snapshot-and-updates", 2, 1_500),
+            ("snapshot-and-updates", 3, 2_500),
+            ("updates-only", 4, 3_000),
+            ("updates-only", 5, 3_000),
+        ] {
+            writer
+                .push_update(doc_id, text_update(client, doc_id), ms)
+                .await
+                .unwrap();
+        }
+        writer
+            .push_update("empty-update", [0u8, 0], 4_000)
+            .await
+            .unwrap();
+        for i in 0..501 {
+            let doc_id = format!("bulk-{i:03}");
+            writer
+                .set_doc_snapshot(&DocRecord {
+                    doc_id: doc_id.clone(),
+                    bin: text_update(10 + i, "bulk"),
+                    timestamp: millis_to_naive_utc(10_000 + i as i64),
+                })
+                .await
+                .unwrap();
+            if i % 100 == 0 {
+                writer
+                    .push_update(&doc_id, text_update(1_000 + i, "more"), 20_000)
+                    .await
+                    .unwrap();
+            }
+        }
+        writer.close().await;
+
+        let mut ids: Vec<String> = [
+            "snapshot-only",
+            "snapshot-and-updates",
+            "updates-only",
+            "empty-update",
+            "missing",
+            "updates-only",
+        ]
+        .map(String::from)
+        .to_vec();
+        ids.extend((0..501).map(|i| format!("bulk-{i:03}")));
+        ids.push("bulk-000".into());
+        let readers = [
+            SqliteDocStorage::open_read_only(path.to_string_lossy().into_owned()),
+            SqliteDocStorage::open_backup_immutable(path.to_string_lossy().into_owned()).unwrap(),
+        ];
+        for reader in &readers {
+            for ids in [&ids[..0], &ids[..1], &ids[4..5], &ids[..6], &ids[..]] {
+                let mut expected = BTreeMap::new();
+                for doc_id in ids {
+                    if let Some(record) = reader.get_doc_readonly(doc_id).await.unwrap() {
+                        expected.insert(doc_id.clone(), record);
+                    }
+                }
+                let batch = reader.get_docs_readonly_batch(ids).await.unwrap();
+                assert_eq!(batch, expected, "{} ids", ids.len());
+            }
+            let all = reader.get_docs_readonly_batch(&ids).await.unwrap();
+            assert_eq!(all.len(), 505);
+            assert_eq!(all["snapshot-only"], snapshot("snapshot-only", 3, 1_000));
+            assert_eq!(all["empty-update"].bin, vec![0, 0]);
+            reader.close().await;
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn get_docs_readonly_batch_rejects_invalid_merge_like_one_call() {
+        let storage = SqliteDocStorage::new(":memory:");
+        storage.connect().await.unwrap();
+        storage
+            .set_doc_snapshot(&snapshot("bad", 3, 1_000))
+            .await
+            .unwrap();
+        storage.push_update("bad", [0u8, 0], 2_000).await.unwrap();
+        let single = storage.get_doc_readonly("bad").await;
+        let batch = storage
+            .get_docs_readonly_batch(&["bad".into(), "other".into()])
+            .await;
+        assert!(
+            matches!(single, Err(StoreError::InvalidBinary(_))),
+            "{single:?}"
+        );
+        assert!(
+            matches!(batch, Err(StoreError::InvalidBinary(_))),
+            "{batch:?}"
+        );
     }
 }
