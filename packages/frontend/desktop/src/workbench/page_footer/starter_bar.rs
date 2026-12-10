@@ -58,7 +58,7 @@ pub(super) fn snapshot_starter_bar(
                     tpl.title.clone().into()
                 };
                 let fallback_svg =
-                    DocFallbackIcon::from_doc(tpl, Some(&shell.state.today_date)).icon_svg();
+                    DocFallbackIcon::from_doc(tpl, &shell.state.today_date).icon_svg();
                 StarterTemplateSnapshot {
                     id: tpl.id.clone(),
                     label,

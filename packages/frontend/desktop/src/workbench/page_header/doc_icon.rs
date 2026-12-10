@@ -44,9 +44,9 @@ impl DocFallbackIcon {
         }
     }
 
-    pub(crate) fn from_doc(doc: &DesktopDocMeta, today: Option<&str>) -> Self {
+    pub(crate) fn from_doc(doc: &DesktopDocMeta, today: &str) -> Self {
         match doc.journal_date.as_deref() {
-            Some(date) => Self::journal(date, today),
+            Some(date) => Self::journal(date, Some(today)),
             None if doc.default_mode == DocMode::Edgeless => Self::Edgeless,
             None => Self::Page,
         }

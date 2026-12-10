@@ -94,6 +94,59 @@ fn creates_supported_property_types_and_disables_added_tags() {
 }
 
 #[test]
+fn property_menus_close_when_scrolled_out_and_reopen_only_on_click() {
+    let app = open_properties();
+    app.shell(|view, _, cx| {
+        for index in 0..30 {
+            assert!(
+                view.state
+                    .store
+                    .create_workspace_custom_property(&format!("Property {index}"), "text")
+                    .is_some()
+            );
+        }
+        cx.notify();
+    });
+    app.window.request_frame();
+
+    const SCROLL_PANE: &str = "desktop.settings.scroll";
+    let scroll_pane = app.bounds(SCROLL_PANE);
+    let scroll = |dy, menu| {
+        let position = point(scroll_pane.left() + px(5.0), scroll_pane.center().y);
+        if has(&app, menu) {
+            assert!(!app.bounds(menu).contains(&position));
+        }
+        app.window
+            .dispatch_input(ui::PlatformInput::Scroll(ui::ScrollEvent {
+                position,
+                delta: ui::ScrollDelta::Pixels(point(px(0.0), px(dy))),
+                modifiers: ui::Modifiers::default(),
+                touch_phase: ui::TouchPhase::Moved,
+                source: ui::ScrollSource::Pointer,
+            }));
+        app.run_until_parked();
+    };
+    for (trigger, menu) in [(ADD, CREATE_MENU), (TAGS_MORE, EDIT_MENU)] {
+        app.click(trigger);
+        assert!(has(&app, menu), "{trigger} should open its menu");
+        scroll(-1800.0, menu);
+        assert!(
+            !has(&app, trigger) || app.bounds(trigger).bottom() <= scroll_pane.top(),
+            "{trigger} should be above the viewport"
+        );
+        assert!(
+            !has(&app, menu),
+            "{menu} should close when the trigger scrolls out"
+        );
+        scroll(1800.0, menu);
+        assert!(!has(&app, menu), "{menu} should stay closed");
+        app.click(trigger);
+        assert!(has(&app, menu), "{trigger} should reopen its menu");
+        assert!(app.press_key("escape"));
+    }
+}
+
+#[test]
 fn renames_from_the_row_menu_and_discards_the_focused_input_on_escape() {
     let app = open_properties();
     let id = create_property(&app, "text", "Text");

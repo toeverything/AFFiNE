@@ -9,8 +9,9 @@ use ui::{
 
 use crate::{
     DesktopPalette, DesktopRoute, palette_for,
-    quick_search::{QUICK_SEARCH_HEIGHT, QuickCommandId, QuickSearchItem},
+    quick_search::{QUICK_SEARCH_HEIGHT, QuickCommandId, QuickSearchItem, ShellCommand},
     theme_shadow,
+    views_extra::Destination,
     widgets::{
         ClickPreedit, input_canvas, single_line_ime,
         single_line_input::{EditKeyOutcome, LineStyle, SingleLineCore, SingleLineHost},
@@ -26,7 +27,20 @@ impl DesktopShellView {
 
     /// Open Quick Search with the keyboard focus in its search field.
     pub fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let account_settings_available = self.cloud.active_scope.as_ref().is_some_and(|scope| {
+            use affine_client::auth::AccountAccess;
+            match self.cloud.access(scope) {
+                AccountAccess::Active => self
+                    .cloud
+                    .accounts
+                    .get(scope)
+                    .is_some_and(|account| account.profile.is_some()),
+                AccountAccess::VaultLocked => true,
+                _ => false,
+            }
+        });
         self.state.open_quick_search();
+        self.state.quick_search.account_settings_available = account_settings_available;
         self.sync_search_input();
         self.update_shell_focus(Some(self.quick_search_focus.clone()), window, cx);
         cx.notify();
@@ -91,6 +105,52 @@ impl DesktopShellView {
             }
         };
         self.finish_search(navigated, window, cx);
+    }
+
+    fn run_shell_search_command(
+        &mut self,
+        command: ShellCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match command {
+            ShellCommand::AllDocs | ShellCommand::Collections | ShellCommand::Tags => {
+                let destination = match command {
+                    ShellCommand::Collections => Destination::Collections,
+                    ShellCommand::Tags => Destination::Tags,
+                    _ => Destination::Docs,
+                };
+                self.state.navigate_active_pane(DesktopRoute::AllDocs);
+                let pane = self.state.split.active();
+                self.state.quick_search.explorer_overview_request.set(Some((
+                    pane.id,
+                    pane.active_tab().id,
+                    destination,
+                )));
+                self.finish_search(true, window, cx);
+            }
+            ShellCommand::Trash => {
+                self.state.navigate_active_pane(DesktopRoute::Trash);
+                self.finish_search(true, window, cx);
+            }
+            ShellCommand::Workspaces => {
+                self.finish_search(false, window, cx);
+                self.cloud.notifications.close();
+                let sidebar = &mut self.state.sidebar;
+                sidebar.dismiss_popups();
+                sidebar.open = true;
+                sidebar.workspace_menu_open = true;
+                cx.notify();
+            }
+            ShellCommand::Settings | ShellCommand::AccountSettings => {
+                self.finish_search(true, window, cx);
+                if command == ShellCommand::AccountSettings {
+                    self.open_account_settings(window, cx);
+                } else {
+                    self.open_settings(window, cx);
+                }
+            }
+        }
     }
 
     fn finish_search(&mut self, close_drawer: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -310,6 +370,9 @@ impl DesktopShellView {
                 }
             }
             QuickSearchItem::Command(command) => self.submit_search_command(command, window, cx),
+            QuickSearchItem::ShellCommand(command) => {
+                self.run_shell_search_command(command, window, cx)
+            }
             group => {
                 self.state.open_search_group(group, false);
                 if self.docked_sidebar_open.is_some() {
@@ -1022,6 +1085,111 @@ mod tests {
     }
 
     #[test]
+    fn enter_from_quick_search_opens_navigation_targets_and_dialogs() {
+        use affine_client::auth::AccountAccess;
+        use affine_client::remote::AccountProfile;
+        use affine_store::{AccountScope, CanonicalOrigin};
+
+        let app = TestShell::new(1280, 800);
+        app.shell(|shell, _, _| {
+            let scope = AccountScope {
+                origin: CanonicalOrigin::parse("https://example.com").unwrap(),
+                user_id: "lin".into(),
+            };
+            shell.cloud.active_scope = Some(scope.clone());
+            shell
+                .cloud
+                .access
+                .insert(scope.clone(), AccountAccess::Active);
+            shell.cloud.accounts.entry(scope).or_default().profile = Some(AccountProfile {
+                id: "lin".into(),
+                name: Some("Lin".into()),
+                email: Some("lin@example.com".into()),
+                avatar_url: None,
+            });
+        });
+
+        for (command, query, target) in [
+            (
+                ShellCommand::Collections,
+                "Collections",
+                "desktop.explorer.overview.more.col-rust-core",
+            ),
+            (
+                ShellCommand::Tags,
+                "Tags",
+                "desktop.explorer.overview.more.architecture",
+            ),
+            (
+                ShellCommand::AllDocs,
+                "Go to all docs",
+                "desktop.explorer.display",
+            ),
+            (ShellCommand::Trash, "Go to trash", "desktop.trash.view"),
+            (
+                ShellCommand::Workspaces,
+                "Workspaces",
+                "desktop.sidebar.workspace_menu",
+            ),
+            (
+                ShellCommand::Settings,
+                "Go to Settings",
+                "desktop.settings.appearance.language",
+            ),
+            (
+                ShellCommand::AccountSettings,
+                "Account Settings",
+                "desktop.settings.account.title",
+            ),
+        ] {
+            app.click("desktop.sidebar.quick_search");
+            app.input(|input| input.replace_text_in_range(None, query));
+            app.shell(|shell, _, _| {
+                let state = &mut shell.state;
+                let items = state
+                    .quick_search
+                    .items_with_split(&state.store, &state.split);
+                state.quick_search.selected_index = items
+                    .iter()
+                    .position(|item| *item == QuickSearchItem::ShellCommand(command))
+                    .unwrap_or_else(|| panic!("missing search command {command:?}"));
+            });
+            app.key("enter");
+            app.shell(|shell, window, _| {
+                let frame = window.frame_snapshot();
+                assert!(!shell.state.quick_search.open, "{command:?}");
+                assert!(
+                    frame.elements.contains_key(target),
+                    "{command:?}: {target}; route={:?}; pending={:?}; visible={:?}",
+                    shell.state.split.active().active_route(),
+                    shell.state.quick_search.explorer_overview_request.get(),
+                    frame
+                        .elements
+                        .keys()
+                        .filter(|id| id.starts_with("desktop.explorer"))
+                        .collect::<Vec<_>>(),
+                );
+                match command {
+                    ShellCommand::AllDocs => {
+                        assert_eq!(
+                            shell.state.split.active().active_route(),
+                            &DesktopRoute::AllDocs
+                        );
+                    }
+                    ShellCommand::Trash => {
+                        assert_eq!(
+                            shell.state.split.active().active_route(),
+                            &DesktopRoute::Trash
+                        );
+                    }
+                    _ => {}
+                }
+            });
+            app.key("escape");
+        }
+    }
+
+    #[test]
     fn quick_search_arrow_keys_reveal_each_result_in_a_short_desktop_window() {
         let app = TestShell::new(800, 300);
         app.click("desktop.sidebar.quick_search");
@@ -1034,12 +1202,14 @@ mod tests {
                 .enumerate()
                 .map(|(index, item)| match item {
                     QuickSearchItem::Doc { doc_id, .. } => format!("desktop.qs.doc.{doc_id}"),
-                    QuickSearchItem::Command(_) => format!("desktop.qs.cmd.{index}"),
+                    QuickSearchItem::Command(_) | QuickSearchItem::ShellCommand(_) => {
+                        format!("desktop.qs.cmd.{index}")
+                    }
                     other => panic!("unexpected result for an empty query: {other:?}"),
                 })
                 .collect::<Vec<_>>()
         });
-        assert_eq!(row_ids.len(), 12);
+        assert_eq!(row_ids.len(), 18);
         for (index, id) in row_ids
             .iter()
             .enumerate()
@@ -1194,8 +1364,6 @@ mod tests {
                     doc_id: issue_id.clone(),
                     title: "Issue #123".into(),
                     summary: issue_summary.clone(),
-                    is_edgeless: false,
-                    is_journal: false,
                     recent: false,
                 })
             );

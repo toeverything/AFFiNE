@@ -95,7 +95,7 @@ pub(super) fn trash_row(
                 .flex_shrink(0.0)
                 .child(doc_icon_or_svg(
                     custom_icon.as_ref(),
-                    doc_icon(doc),
+                    doc_icon(doc, &shell.state.today_date),
                     18.0,
                     16.0,
                     palette.text_secondary,

@@ -14,7 +14,7 @@ use crate::{
     doc_store::DesktopDocStore,
     draft_store::{ComposerDraftStore, DesktopDraftBackend, MemoryDraftBackend},
     peek_view::PeekViewState,
-    quick_search::{QuickCommandId, QuickSearchItem, QuickSearchState},
+    quick_search::{QuickCommandId, QuickSearchState},
     sidebar::SidebarState,
     split_view::{DesktopRoute, DocViewMode, SplitLayout},
 };
@@ -721,36 +721,6 @@ impl DesktopAppState {
         }
     }
 
-    /// Execute the currently selected `QuickSearch` item (`open_in_split` corresponds to `Cmd+Enter`).
-    pub fn confirm_quick_search(&mut self, open_in_split: bool) -> bool {
-        if !self.quick_search.open {
-            return false;
-        }
-        let items = self.quick_search.items(&self.store);
-        let Some(item) = items.get(self.quick_search.selected_index).cloned() else {
-            return false;
-        };
-        if let QuickSearchItem::Command(cmd) = item {
-            if cmd != QuickCommandId::FilterDocsByTag {
-                self.quick_search.close();
-            }
-            self.execute_quick_command(cmd);
-            return true;
-        }
-        self.quick_search.close();
-        match item {
-            QuickSearchItem::Doc { doc_id, .. } => {
-                if open_in_split {
-                    self.open_doc_in_split(&doc_id);
-                } else {
-                    self.open_doc_in_active_pane(&doc_id);
-                }
-            }
-            group => self.open_search_group(group, open_in_split),
-        }
-        true
-    }
-
     pub(crate) fn route_title(&self, route: &DesktopRoute) -> String {
         let locale = self.locale();
         match route {
@@ -798,7 +768,7 @@ fn initial_route(store: &DesktopDocStore) -> DesktopRoute {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::PeekAction;
+    use crate::{PeekAction, quick_search::QuickSearchItem};
 
     #[tokio::test]
     async fn duplicate_queues_the_workspace_root_and_survives_local_reopen() {
@@ -935,27 +905,8 @@ mod tests {
     }
 
     #[test]
-    fn quick_search_and_peek_view_state_machines() {
+    fn peek_view_opens_its_document_in_the_current_pane() {
         let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-11-28");
-        state.open_quick_search();
-        assert!(state.quick_search.open);
-        state.quick_search.set_query("Offline Sync");
-        let items = state.quick_search.items(&state.store);
-        assert!(matches!(
-            items.first(),
-            Some(QuickSearchItem::Doc { doc_id, .. }) if doc_id == "doc-sync"
-        ));
-
-        // Cmd+Enter opens matched document in right split pane.
-        assert!(state.confirm_quick_search(true));
-        assert!(!state.quick_search.open);
-        assert_eq!(state.split.panes.len(), 2);
-        assert_eq!(
-            state.split.panes[1].active_route().doc_id(),
-            Some("doc-sync")
-        );
-
-        // PeekView opens target doc and promotes to current pane cleanly.
         state.open_peek_view("doc-board");
         assert!(state.peek_view.is_open());
         assert_eq!(state.peek_view.doc_id.as_deref(), Some("doc-board"));

@@ -4,7 +4,6 @@
 use std::{cell::Cell, collections::BTreeMap, ops::Range, rc::Rc};
 
 use affine_i18n::Key;
-use affine_store::directory::DocMode;
 use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
 use ui::{
     AnyElement, App, ClickEvent, Div, ElementId, Entity, FontWeight, InteractiveElement,
@@ -15,7 +14,7 @@ use ui_tokens::ThemeMode;
 
 use super::{DAY_MS, conflict::conflict_menu, iso_date, parse_day, tz::LocalZone};
 use crate::{
-    DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG, JOURNAL_ICON_SVG,
+    DOC_ICON_SVG, DesktopFlexExt, DesktopPalette,
     doc_store::DesktopDocStore,
     split_view::DesktopRoute,
     theme_color, theme_tokens_for,
@@ -24,7 +23,7 @@ use crate::{
         docs_explorer::{TrashPrompt, open_in_new_tab, render_trash_prompt},
         normalize_timestamp,
     },
-    workbench::DesktopShellView,
+    workbench::{DesktopShellView, page_header::doc_icon::DocFallbackIcon},
 };
 
 /// `MAX_CONFLICT_COUNT` of the web panel: more journals of one date fold under a toggle.
@@ -593,11 +592,9 @@ fn doc_item(
     app: &App,
 ) -> ui::Stateful<Div> {
     let state = &shell.read(app).state;
-    let icon = match state.store.get_doc(id).map(|entry| &entry.meta) {
-        Some(meta) if meta.journal_date.is_some() => JOURNAL_ICON_SVG,
-        Some(meta) if meta.default_mode == DocMode::Edgeless => EDGELESS_ICON_SVG,
-        _ => DOC_ICON_SVG,
-    };
+    let icon = state.store.get_doc(id).map_or(DOC_ICON_SVG, |entry| {
+        DocFallbackIcon::from_doc(&entry.meta, &state.today_date).icon_svg()
+    });
     let title = state.route_title(&DesktopRoute::Doc(id.to_owned()));
     let open = {
         let shell = shell.clone();

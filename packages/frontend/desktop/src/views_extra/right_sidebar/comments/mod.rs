@@ -595,7 +595,42 @@ mod tests {
 
     #[cfg(not(target_family = "wasm"))]
     #[test]
-    fn a_comment_menu_stays_closed_after_its_trigger_scrolls_out_and_back() {
+    fn comment_without_quote_aligns_its_timestamp_to_the_entry_end() {
+        use super::super::comments_tests::{Desktop, DiscussionPorts, THREAD, comment_entry};
+
+        let desktop = Desktop::open_with(
+            ui_tokens::ThemeMode::Light,
+            DiscussionPorts {
+                threads: Some(vec![Comment {
+                    entry: comment_entry(
+                        THREAD,
+                        "lin",
+                        "Lin",
+                        "A note for the next release.",
+                        None,
+                    ),
+                    resolved: false,
+                    replies: Vec::new(),
+                }]),
+                ..Default::default()
+            },
+            Box::new(DiscussionPorts::default()),
+        );
+        desktop.update(|_, window, _| {
+            let frame = window.frame_snapshot();
+            let entry = frame.elements["desktop.comments.entry.thread"].bounds;
+            let time = frame.elements["desktop.comments.time.thread"].bounds;
+            assert_eq!(
+                entry.x + entry.width,
+                time.x + time.width,
+                "no-quote comment"
+            );
+        });
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn comment_menu_dismisses_on_scroll_and_escape_and_supports_keyboard_actions() {
         use super::super::comments_tests::{Desktop, DiscussionPorts, THREAD, TIME, comment_entry};
         use super::{CommentDraftTarget, Composer};
 
@@ -626,16 +661,6 @@ mod tests {
         );
         let panel = "desktop.comments.action_menu.thread";
         let trigger = "desktop.comments.actions.thread";
-        desktop.update(|_, window, _| {
-            let frame = window.frame_snapshot();
-            let entry = frame.elements["desktop.comments.entry.thread"].bounds;
-            let time = frame.elements["desktop.comments.time.thread"].bounds;
-            assert_eq!(
-                entry.x + entry.width,
-                time.x + time.width,
-                "no-quote comment"
-            );
-        });
         let thread_visible = || {
             desktop.update(|_, window, _| {
                 window

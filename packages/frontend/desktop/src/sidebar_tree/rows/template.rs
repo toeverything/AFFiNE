@@ -78,7 +78,7 @@ pub(crate) fn render_template_menu(
     popup: &TemplatePopup,
     store: &DesktopDocStore,
     (theme, palette): (ThemeMode, DesktopPalette),
-    language: &str,
+    (language, today): (&str, &str),
     readonly: bool,
     cx: &Context<DesktopShellView>,
 ) -> AnchoredOverlay {
@@ -125,7 +125,7 @@ pub(crate) fn render_template_menu(
                 ui::snap_id!("desktop.sidebar.template.{id}"),
                 title,
                 palette,
-                Some(template_doc_icon(store, template, palette)),
+                Some(template_doc_icon(store, template, today, palette)),
             )
             .on_click(cx.listener(move |view, _, window, cx| {
                 if close(view, &source, cx)

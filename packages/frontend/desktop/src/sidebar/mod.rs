@@ -423,7 +423,7 @@ pub(crate) fn render_sidebar(
             sidebar,
             store,
             (readonly, ask),
-            (locale, language),
+            (locale, language, today_date),
             palette,
             cx,
         ))
@@ -497,7 +497,7 @@ pub(crate) fn render_sidebar(
                 popup,
                 store,
                 (theme, palette),
-                language,
+                (language, today_date),
                 readonly,
                 cx,
             )),

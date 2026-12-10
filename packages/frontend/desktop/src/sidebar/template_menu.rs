@@ -9,7 +9,10 @@ use crate::{
     DesktopFlexExt, DesktopPalette,
     doc_store::{DesktopDocMeta, DesktopDocStore},
     motion::anchored_overlay::TriggerBounds,
-    workbench::{DesktopShellView, page_header::doc_icon::doc_icon_or_palette},
+    workbench::{
+        DesktopShellView,
+        page_header::doc_icon::{DocFallbackIcon, doc_icon_or_palette},
+    },
 };
 
 #[derive(Clone, Debug)]
@@ -21,15 +24,10 @@ pub(crate) struct TemplatePopup {
 pub(crate) fn template_doc_icon(
     store: &DesktopDocStore,
     doc: &DesktopDocMeta,
+    today: &str,
     palette: DesktopPalette,
 ) -> AnyElement {
-    let fallback = if doc.journal_date.is_some() {
-        crate::JOURNAL_ICON_SVG
-    } else if doc.default_mode == DocMode::Edgeless {
-        crate::EDGELESS_ICON_SVG
-    } else {
-        crate::DOC_ICON_SVG
-    };
+    let fallback = DocFallbackIcon::from_doc(doc, today).icon_svg();
     doc_icon_or_palette(
         store.doc_icon(&doc.id).as_ref(),
         fallback,
@@ -50,7 +48,8 @@ pub(crate) fn template_row(
         .id(id)
         .snapshot(snapshot, None)
         .snapshot_text(title.clone())
-        .h(px(28.0))
+        .min_h(px(28.0))
+        .py(px(4.0))
         .flex_shrink(0.0)
         .px(px(8.0))
         .flex()
@@ -69,7 +68,7 @@ pub(crate) fn template_row(
                 .text_color(palette.text_secondary)
                 .into_any_element()
         }))
-        .child(div().min_w_0().truncate().child(title))
+        .child(div().min_w_0().child(title))
 }
 
 pub(crate) fn create_template(shell: &mut DesktopShellView, cx: &mut Context<DesktopShellView>) {

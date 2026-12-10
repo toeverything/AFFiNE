@@ -25,8 +25,8 @@ use crate::{
     workbench::DesktopShellView,
 };
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum Destination {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Destination {
     #[default]
     Docs,
     Collections,

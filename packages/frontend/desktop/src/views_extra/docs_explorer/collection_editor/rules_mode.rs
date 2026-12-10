@@ -391,16 +391,9 @@ fn preview(
             || div().h(px(ROW_HEIGHT)).into_any_element(),
             |entry| {
                 let custom_icon = store.doc_icon(id);
-                doc_row(
-                    &entry.meta,
-                    custom_icon.as_ref(),
-                    None,
-                    Key::ShellWorkbenchUntitled.t(ecx.locale),
-                    palette,
-                    ecx.theme,
-                )
-                .mx(px(12.0))
-                .into_any_element()
+                doc_row(&entry.meta, custom_icon.as_ref(), None, ecx)
+                    .mx(px(12.0))
+                    .into_any_element()
             },
         )
     };

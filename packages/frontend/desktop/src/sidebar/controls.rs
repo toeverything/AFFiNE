@@ -129,7 +129,7 @@ pub(super) fn quick_actions(
     sidebar: &SidebarState,
     store: &DesktopDocStore,
     (readonly, ask): (bool, bool),
-    (locale, language): (Locale, &str),
+    (locale, language, today): (Locale, &str, &str),
     palette: DesktopPalette,
     cx: &Context<DesktopShellView>,
 ) -> impl IntoElement + use<> {
@@ -195,7 +195,14 @@ pub(super) fn quick_actions(
                 "desktop.sidebar.new_doc_dropdown",
                 bounds,
                 164.0,
-                new_doc_menu(store, language, templates, palette, trigger_bounds, cx),
+                new_doc_menu(
+                    store,
+                    (language, today),
+                    templates,
+                    palette,
+                    trigger_bounds,
+                    cx,
+                ),
             ))
     });
     div()
@@ -230,7 +237,7 @@ pub(super) fn quick_actions(
 
 fn new_doc_menu(
     store: &DesktopDocStore,
-    language: &str,
+    (language, today): (&str, &str),
     templates: bool,
     palette: DesktopPalette,
     trigger_bounds: Option<PopupTriggerBounds>,
@@ -270,7 +277,7 @@ fn new_doc_menu(
                 ui::snap_id!("desktop.sidebar.new_doc_template.{doc_id}"),
                 title,
                 menu_palette,
-                Some(template_doc_icon(store, doc, palette)),
+                Some(template_doc_icon(store, doc, today, palette)),
             )
             .on_click(cx.listener(move |shell, _, window, cx| {
                 shell.state.sidebar.dismiss_popups();

@@ -1717,7 +1717,7 @@ mod explorer_interactions {
     }
 
     #[test]
-    fn journal_icon_takes_precedence_over_document_mode() {
+    fn journal_icon_uses_the_date_and_takes_precedence_over_document_mode() {
         use affine_store::directory::DocMode;
 
         let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-05");
@@ -1733,9 +1733,22 @@ mod explorer_interactions {
         ] {
             doc.default_mode = mode;
             doc.journal_date = None;
-            assert_eq!(super::super::rows::doc_icon(&doc), icon);
-            doc.journal_date = Some("2026-12-05".into());
-            assert_eq!(super::super::rows::doc_icon(&doc), crate::JOURNAL_ICON_SVG);
+            let today = &state.today_date;
+            assert_eq!(
+                crate::views_extra::docs_explorer::rows::doc_icon(&doc, today),
+                icon
+            );
+            for (date, glyph) in [
+                ("2026-12-04", ui_tokens::icons::YESTERDAY),
+                ("2026-12-05", ui_tokens::icons::TODAY),
+                ("2026-12-06", ui_tokens::icons::TOMORROW),
+            ] {
+                doc.journal_date = Some(date.into());
+                assert_eq!(
+                    crate::views_extra::docs_explorer::rows::doc_icon(&doc, today),
+                    glyph.svg.as_bytes(),
+                );
+            }
         }
     }
 

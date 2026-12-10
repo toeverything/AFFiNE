@@ -91,8 +91,7 @@ impl Properties {
         } else {
             doc.title.clone().into()
         };
-        let icon_svg =
-            DocFallbackIcon::from_doc(doc, Some(&shell.read(app).state.today_date)).icon_svg();
+        let icon_svg = DocFallbackIcon::from_doc(doc, &shell.read(app).state.today_date).icon_svg();
         let in_dialog = matches!(self.location, PropertiesLocation::PageInformation(_));
         let row = div()
             .id(ElementId::NamedInteger(

@@ -213,7 +213,7 @@ impl RowPresentation<'_, '_> {
         let Some(doc) = self.store.get_doc(path.doc_id()).map(|doc| &doc.meta) else {
             return div().into_any_element();
         };
-        let icon = DocFallbackIcon::from_doc(doc, Some(self.today_date)).icon_svg();
+        let icon = DocFallbackIcon::from_doc(doc, self.today_date).icon_svg();
         let expandable = can_expand(self.sidebar, &path);
         let expanded = expandable && self.sidebar.expanded_docs.contains(&path);
         let doc_icon = NodeIcon::Doc(self.store.doc_icon(&doc.id), icon);

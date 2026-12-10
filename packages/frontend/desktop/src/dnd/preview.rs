@@ -1,7 +1,6 @@
 //! The floating drag preview with the drop indicator of an editor, and the split view drop
 //! indicator. Neither takes pointer input.
 
-use affine_store::directory::DocMode;
 use playground::overlays::{ExternalDocDrop, ExternalDropPlace};
 use ui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
@@ -12,8 +11,8 @@ use ui_tokens::ThemeMode;
 use super::{DndState, DragEntity, DragSource, DropZone, dispatch::DropEffect};
 use crate::{
     COLLECTION_ICON_SVG, DOC_ICON_SVG, DesktopAppState, DesktopFlexExt, DesktopPalette,
-    EDGELESS_ICON_SVG, FOLDER_ICON_SVG, JOURNAL_ICON_SVG, TAG_ICON_SVG, palette_for,
-    split_view::SplitEdge, theme_shadow,
+    FOLDER_ICON_SVG, TAG_ICON_SVG, palette_for, split_view::SplitEdge, theme_shadow,
+    workbench::page_header::doc_icon::DocFallbackIcon,
 };
 
 /// The preview sits below and to the right of the pointer.
@@ -280,11 +279,9 @@ impl Render for DragPreview {
 /// The icon of document `id`, as the sidebar rows show it: a journal, an Edgeless document,
 /// or a page.
 fn doc_icon(state: &DesktopAppState, id: &str) -> &'static [u8] {
-    match state.store.get_doc(id).map(|entry| &entry.meta) {
-        Some(meta) if meta.journal_date.is_some() => JOURNAL_ICON_SVG,
-        Some(meta) if meta.default_mode == DocMode::Edgeless => EDGELESS_ICON_SVG,
-        _ => DOC_ICON_SVG,
-    }
+    state.store.get_doc(id).map_or(DOC_ICON_SVG, |entry| {
+        DocFallbackIcon::from_doc(&entry.meta, &state.today_date).icon_svg()
+    })
 }
 
 /// The drop indicator of a split view: a bar on the pane edge where the new view opens. A seam

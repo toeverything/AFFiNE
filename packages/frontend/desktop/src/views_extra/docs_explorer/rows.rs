@@ -98,8 +98,8 @@ pub(super) fn doc_card(
     )
 }
 
-pub(in crate::views_extra) fn doc_icon(doc: &DesktopDocMeta) -> &'static [u8] {
-    DocFallbackIcon::from_doc(doc, None).icon_svg()
+pub(in crate::views_extra) fn doc_icon(doc: &DesktopDocMeta, today: &str) -> &'static [u8] {
+    DocFallbackIcon::from_doc(doc, today).icon_svg()
 }
 
 pub(super) fn doc_title(doc: &DesktopDocMeta, untitled: &'static str) -> SharedString {
@@ -134,7 +134,7 @@ fn doc_item(
     let identity = doc_identity(id);
     let group = "desktop-explorer-row";
     let state = &controls.shell.read(app).state;
-    let icon = DocFallbackIcon::from_doc(doc, Some(&state.today_date)).icon_svg();
+    let icon = doc_icon(doc, &state.today_date);
     let custom_icon = state.store.doc_icon(id);
     let base = div()
         .id(("DesktopExplorerRow", identity))

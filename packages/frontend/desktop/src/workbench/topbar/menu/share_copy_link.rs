@@ -1,13 +1,11 @@
 //! Unified `Copy link | v` split button and mode/selection dropdown inside the `Share` popover.
 
-use std::{cell::Cell, rc::Rc};
-
 use affine_i18n::Key;
 #[cfg(not(target_arch = "wasm32"))]
 use ui::ClipboardItem;
 use ui::{
-    AnyElement, Bounds, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Pixels, StatefulInteractiveElement, Styled, canvas, div, prelude::FluentBuilder as _, px, svg,
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px, svg,
 };
 use ui_tokens::icons;
 
@@ -15,6 +13,8 @@ use crate::{
     DesktopFlexExt, DesktopPalette, DesktopShellView, peek_view::PeekSelection,
     split_view::DocViewMode,
 };
+
+pub(super) use crate::motion::anchored_overlay::trigger_probe as bounds_probe;
 
 use super::{
     DocTarget, OverlayKind, ShareOverlayBounds, button,
@@ -24,12 +24,6 @@ use super::{
 
 pub(super) const SHARE_DROPDOWN_WIDTH: f32 = 336.0;
 pub(super) const SHARE_DROPDOWN_HEIGHT: f32 = 104.0;
-
-pub(super) fn bounds_probe(bounds: Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
-    canvas(move |area, _, _| bounds.set(Some(area)), |_, (), _, _| {})
-        .absolute()
-        .inset_0()
-}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_split_button(

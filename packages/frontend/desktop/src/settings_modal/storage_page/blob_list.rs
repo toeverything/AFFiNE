@@ -1,6 +1,6 @@
 //! The unused blob list of the workspace storage settings.
 
-use std::rc::Rc;
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
 use affine_i18n::Key;
 use ui::{
@@ -8,7 +8,7 @@ use ui::{
     SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use ui_i18n::Locale;
-use ui_tokens::icons;
+use ui_tokens::{file_icons::file_icon_svg, icons};
 
 use super::{
     blobs::{BlobOwner, UnusedBlob, UnusedBlobs, delete_selected, reload},
@@ -37,6 +37,35 @@ const DELETE: &str = "desktop.settings.storage.unused_blobs.delete";
 const CONFIRM: &str = "desktop.settings.storage.unused_blobs.confirm";
 const CONFIRM_DELETE: &str = "desktop.settings.storage.unused_blobs.confirm_delete";
 const CANCEL_DELETE: &str = "desktop.settings.storage.unused_blobs.cancel_delete";
+
+fn file_preview(kind: &str, palette: DesktopPalette, app: &App) -> ui::AnyElement {
+    use ui::IntoElement as _;
+
+    thread_local! {
+        static IMAGES: RefCell<HashMap<&'static str, Option<Arc<ui::RenderImage>>>> =
+            RefCell::new(HashMap::new());
+    }
+    let source = file_icon_svg(kind);
+    let image = IMAGES.with_borrow_mut(|images| {
+        images
+            .entry(source)
+            .or_insert_with(|| {
+                app.svg_renderer()
+                    .render_single_frame(source.as_bytes(), 2.0)
+                    .ok()
+            })
+            .clone()
+    });
+    if let Some(image) = image {
+        ui::img(image).size(px(40.0)).into_any_element()
+    } else {
+        ui::svg()
+            .data(icons::ATTACHMENT.svg.as_bytes())
+            .size(px(40.0))
+            .text_color(palette.text_secondary)
+            .into_any_element()
+    }
+}
 
 struct BlobPrompt {
     buttons: ConfirmFocus,
@@ -336,13 +365,6 @@ impl SettingsModal {
             } else {
                 format!("{kind} · {}", format_bytes(blob.size as usize))
             };
-            let preview = if blob.mime.starts_with("image/") {
-                icons::IMAGE
-            } else if blob.mime.starts_with("text/") {
-                icons::FILE
-            } else {
-                icons::ATTACHMENT
-            };
             row = row.child(
                 row_button(
                     id,
@@ -386,12 +408,7 @@ impl SettingsModal {
                         .justify_center()
                         .rounded(px(6.0))
                         .bg(palette.bg_canvas)
-                        .child(
-                            ui::svg()
-                                .data(preview.svg.as_bytes())
-                                .size(px(24.0))
-                                .text_color(palette.text_secondary),
-                        )
+                        .child(file_preview(kind, palette, app))
                         .child(
                             ui::svg()
                                 .data(
@@ -600,5 +617,31 @@ impl SettingsModal {
             &dismiss,
         );
         Some((overlay, dismiss))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ui_tokens::file_icons::{FILE_ICON_JPEG, FILE_ICON_NONE, FILE_ICON_PDF, FILE_ICON_TXT};
+
+    use super::{UnusedBlob, file_icon_svg};
+
+    #[test]
+    fn blob_mime_types_map_to_the_file_icons_used_by_blob_management() {
+        for (mime, expected) in [
+            ("image/jpeg", FILE_ICON_JPEG),
+            ("application/pdf", FILE_ICON_PDF),
+            ("text/markdown", FILE_ICON_TXT),
+            ("application/octet-stream", FILE_ICON_NONE),
+            ("application/x-unknown", FILE_ICON_NONE),
+            ("", FILE_ICON_NONE),
+        ] {
+            let blob = UnusedBlob {
+                key: "blob".into(),
+                mime: mime.into(),
+                size: 1,
+            };
+            assert_eq!(file_icon_svg(blob.kind()), expected, "{mime}");
+        }
     }
 }

@@ -18,16 +18,16 @@ use ui::{
 use ui_tokens::{FONT_SANS, ThemeMode};
 
 use crate::{
-    COLLECTION_ICON_SVG, DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG,
+    COLLECTION_ICON_SVG, DOC_ICON_SVG, DesktopAppState, DesktopFlexExt, DesktopPalette,
     JOURNAL_ICON_SVG, PLUS_ICON_SVG, SETTINGS_ICON_SVG, SIDEBAR_TOGGLE_SVG, TAG_ICON_SVG,
     doc_store::DesktopDocStore,
     rgba_to_hsla,
-    workbench::{DesktopShellView, search_input_handler},
+    workbench::{DesktopShellView, page_header::doc_icon::DocFallbackIcon, search_input_handler},
 };
 
 use super::{
     INPUT_HEIGHT, LIST_PAD, QuickCommandId, QuickSearchItem, QuickSearchState, RESULT_ROW,
-    SECTION_HEADER, list_height, modal_top,
+    SECTION_HEADER, ShellCommand, list_height, modal_top,
 };
 
 /// Render the desktop command palette.
@@ -130,13 +130,11 @@ impl RenderOnce for QuickSearchModal {
                     doc_id,
                     title,
                     summary,
-                    is_edgeless,
-                    is_journal,
                     ..
                 } => (
                     hashed_id("quick-search-document", doc_id),
                     ui::snap_id!("desktop.qs.doc.{doc_id}"),
-                    Leading::Svg(doc_mode_icon(*is_edgeless, *is_journal)),
+                    Leading::Svg(search_doc_icon(state, doc_id)),
                     if title.is_empty() {
                         Key::ShellWorkbenchUntitled.t(locale)
                     } else {
@@ -158,13 +156,12 @@ impl RenderOnce for QuickSearchModal {
                 QuickSearchItem::Block {
                     hit,
                     title,
-                    is_edgeless,
-                    is_journal,
                     updated_at_ms,
+                    ..
                 } => (
                     hashed_id("quick-search-block", (&hit.doc_id, &hit.block_id)),
                     ui::snap_id!("desktop.qs.block.{}.{}", hit.doc_id, hit.block_id),
-                    Leading::Svg(doc_mode_icon(*is_edgeless, *is_journal)),
+                    Leading::Svg(search_doc_icon(state, &hit.doc_id)),
                     if title.is_empty() {
                         Key::ShellWorkbenchUntitled.t(locale)
                     } else {
@@ -194,6 +191,23 @@ impl RenderOnce for QuickSearchModal {
                     String::new(),
                     RowTrailing::Empty,
                 ),
+                QuickSearchItem::ShellCommand(command) => {
+                    let (icon, trailing) = match command {
+                        ShellCommand::Settings => (
+                            ui_tokens::icons::ARROW_RIGHT_BIG,
+                            RowTrailing::Keycaps("$mod+,", is_mac),
+                        ),
+                        _ => (ui_tokens::icons::ARROW_RIGHT_BIG, RowTrailing::Empty),
+                    };
+                    (
+                        ElementId::from(("quick-search-command", index)),
+                        ui::snap_id!("desktop.qs.cmd.{index}"),
+                        Leading::Svg(icon.svg.as_bytes()),
+                        command.label(locale).into(),
+                        String::new(),
+                        trailing,
+                    )
+                }
                 QuickSearchItem::Command(cmd) => {
                     let create_mode =
                         matches!(cmd, QuickCommandId::NewPage | QuickCommandId::NewEdgeless);
@@ -593,14 +607,10 @@ impl RowTrailing {
     }
 }
 
-fn doc_mode_icon(is_edgeless: bool, is_journal: bool) -> &'static [u8] {
-    if is_journal {
-        JOURNAL_ICON_SVG
-    } else if is_edgeless {
-        EDGELESS_ICON_SVG
-    } else {
-        DOC_ICON_SVG
-    }
+fn search_doc_icon(state: &DesktopAppState, id: &str) -> &'static [u8] {
+    state.store.get_doc(id).map_or(DOC_ICON_SVG, |entry| {
+        DocFallbackIcon::from_doc(&entry.meta, &state.today_date).icon_svg()
+    })
 }
 
 fn keybinding_fragment(fragment: &str, is_mac: bool) -> String {
@@ -740,7 +750,7 @@ mod tests {
     };
     use ui_tokens::ThemeMode;
 
-    use crate::{DesktopAppState, DesktopRoute, register_desktop_fonts};
+    use crate::{DesktopRoute, EDGELESS_ICON_SVG, register_desktop_fonts};
 
     use super::*;
 
@@ -1749,9 +1759,18 @@ mod tests {
                         );
                     }
                     store.reindex_all();
-                    assert_eq!(resolve_tag_dot_color("t-red", store, ThemeMode::Light), red_expected);
-                    assert_eq!(resolve_tag_dot_color("t-hex", store, ThemeMode::Light), 0x12ab34);
-                    assert_eq!(resolve_tag_dot_color("t-fallback", store, ThemeMode::Light), 0x1e96eb);
+                    assert_eq!(
+                        resolve_tag_dot_color("t-red", store, ThemeMode::Light),
+                        red_expected
+                    );
+                    assert_eq!(
+                        resolve_tag_dot_color("t-hex", store, ThemeMode::Light),
+                        0x12ab34
+                    );
+                    assert_eq!(
+                        resolve_tag_dot_color("t-fallback", store, ThemeMode::Light),
+                        0x1e96eb
+                    );
 
                     let j_id = store.create_doc(
                         "2026-12-05",
@@ -1762,11 +1781,14 @@ mod tests {
                     let mut search = QuickSearchState::default();
                     search.set_query("2026-12-05");
                     let items = search.items(store);
-                    let doc_item = items
-                        .iter()
-                        .find(|item| matches!(item, QuickSearchItem::Doc { doc_id, .. } if doc_id == &j_id))
-                        .expect("journal doc result");
-                    assert!(matches!(doc_item, QuickSearchItem::Doc { is_journal: true, .. }));
+                    assert!(items.iter().any(|item| matches!(
+                        item,
+                        QuickSearchItem::Doc { doc_id, .. } if doc_id == &j_id
+                    )));
+                    assert_eq!(
+                        search_doc_icon(&shell.state, &j_id),
+                        ui_tokens::icons::TOMORROW.svg.as_bytes()
+                    );
                 })
                 .expect("desktop view");
         });
@@ -2111,7 +2133,11 @@ mod tests {
 
                         for (doc, block, icon) in [
                             (&edgeless_id, "blk-e", EDGELESS_ICON_SVG),
-                            (&journal_id, "blk-j", JOURNAL_ICON_SVG),
+                            (
+                                &journal_id,
+                                "blk-j",
+                                ui_tokens::icons::TOMORROW.svg.as_bytes(),
+                            ),
                         ] {
                             let row_id = format!("desktop.qs.block.{doc}.{block}");
                             let row = assert_icon(&row_id, icon);

@@ -77,22 +77,15 @@ pub(super) fn render(
                 let checked = selected.contains(id);
                 let (ecx, id) = (ecx.clone(), id.clone());
                 let custom_icon = store.doc_icon(&entry.meta.id);
-                doc_row(
-                    &entry.meta,
-                    custom_icon.as_ref(),
-                    Some(checked),
-                    Key::ShellWorkbenchUntitled.t(ecx.locale),
-                    palette,
-                    ecx.theme,
-                )
-                .snapshot(
-                    ui::snap_id!("desktop.collection_editor.doc.{id}"),
-                    Some("desktop.collection_editor"),
-                )
-                .snapshot_focused(checked)
-                .cursor_pointer()
-                .on_click(move |_, _, app| ecx.edit(app, |editor| editor.toggle_doc(&id)))
-                .into_any_element()
+                doc_row(&entry.meta, custom_icon.as_ref(), Some(checked), &ecx)
+                    .snapshot(
+                        ui::snap_id!("desktop.collection_editor.doc.{id}"),
+                        Some("desktop.collection_editor"),
+                    )
+                    .snapshot_focused(checked)
+                    .cursor_pointer()
+                    .on_click(move |_, _, app| ecx.edit(app, |editor| editor.toggle_doc(&id)))
+                    .into_any_element()
             },
         )
         .into_any_element()

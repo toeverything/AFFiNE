@@ -391,7 +391,7 @@ fn collect_backlink_items(
             rows.push(FooterLinkItem {
                 id: meta.id.clone(),
                 title: meta.title.clone(),
-                kind: DocFallbackIcon::from_doc(meta, Some(&shell.state.today_date)),
+                kind: DocFallbackIcon::from_doc(meta, &shell.state.today_date),
                 excerpts,
             });
         }
@@ -404,7 +404,7 @@ fn collect_backlink_items(
             rows.push(FooterLinkItem {
                 id: entry.meta.id.clone(),
                 title: entry.meta.title.clone(),
-                kind: DocFallbackIcon::from_doc(&entry.meta, Some(&shell.state.today_date)),
+                kind: DocFallbackIcon::from_doc(&entry.meta, &shell.state.today_date),
                 excerpts: vec![BacklinkExcerpt {
                     block_id: db_row.database_id.clone(),
                     preview: db_row.database_name.clone(),
@@ -428,7 +428,7 @@ fn collect_outgoing_items(shell: &DesktopShellView, refs: &[String]) -> Vec<Foot
             rows.push(FooterLinkItem {
                 id: entry.meta.id.clone(),
                 title: entry.meta.title.clone(),
-                kind: DocFallbackIcon::from_doc(&entry.meta, Some(&shell.state.today_date)),
+                kind: DocFallbackIcon::from_doc(&entry.meta, &shell.state.today_date),
                 excerpts: Vec::new(),
             });
         }

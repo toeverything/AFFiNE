@@ -195,6 +195,7 @@ struct EditorCx {
     palette: DesktopPalette,
     theme: ThemeMode,
     locale: Locale,
+    today_date: String,
 }
 
 impl EditorCx {
@@ -308,6 +309,7 @@ impl DesktopShellView {
             palette,
             theme,
             locale,
+            today_date: self.state.today_date.clone(),
         };
         let viewport = window.viewport_size();
         let width = (f32::from(viewport.width) - 64.0).clamp(0.0, MAX_WIDTH);
@@ -514,12 +516,12 @@ fn doc_row(
     doc: &crate::doc_store::DesktopDocMeta,
     custom_icon: Option<&crate::doc_store::ExplorerIconData>,
     checked: Option<bool>,
-    untitled: &'static str,
-    palette: DesktopPalette,
-    theme: ui_tokens::ThemeMode,
+    ecx: &EditorCx,
 ) -> ui::Stateful<ui::Div> {
-    let icon = super::rows::doc_icon(doc);
-    let title = super::rows::doc_title(doc, untitled);
+    let palette = ecx.palette;
+    let theme = ecx.theme;
+    let icon = super::rows::doc_icon(doc, &ecx.today_date);
+    let title = super::rows::doc_title(doc, Key::ShellWorkbenchUntitled.t(ecx.locale));
     let icon_el = crate::workbench::page_header::doc_icon::doc_icon_or_svg(
         custom_icon,
         icon,

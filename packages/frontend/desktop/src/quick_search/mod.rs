@@ -101,6 +101,43 @@ impl QuickCommandId {
     }
 }
 
+/// Commands that change the workbench or open a window-level surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellCommand {
+    AllDocs,
+    Collections,
+    Tags,
+    Workspaces,
+    Settings,
+    AccountSettings,
+    Trash,
+}
+
+impl ShellCommand {
+    const ALL: [Self; 7] = [
+        Self::AllDocs,
+        Self::Collections,
+        Self::Tags,
+        Self::Workspaces,
+        Self::Settings,
+        Self::AccountSettings,
+        Self::Trash,
+    ];
+
+    fn label(self, locale: Locale) -> &'static str {
+        match self {
+            Self::AllDocs => Key::ShellWorkbenchCmdGotoAll,
+            Self::Collections => Key::ShellWorkbenchCollections,
+            Self::Tags => Key::ShellWorkbenchTags,
+            Self::Workspaces => Key::MobileShellSwitchWorkspace,
+            Self::Settings => Key::ShellWorkbenchCmdOpenSettings,
+            Self::AccountSettings => Key::DesktopMenuAccountSettings,
+            Self::Trash => Key::ShellWorkbenchCmdGotoTrash,
+        }
+        .t(locale)
+    }
+}
+
 /// One selectable entry in the QuickSearch results list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QuickSearchItem {
@@ -108,15 +145,11 @@ pub enum QuickSearchItem {
         doc_id: String,
         title: String,
         summary: String,
-        is_edgeless: bool,
-        is_journal: bool,
         recent: bool,
     },
     Block {
         hit: BlockSearchHit,
         title: String,
-        is_edgeless: bool,
-        is_journal: bool,
         updated_at_ms: i64,
     },
     Collection {
@@ -130,6 +163,7 @@ pub enum QuickSearchItem {
         doc_count: usize,
     },
     Command(QuickCommandId),
+    ShellCommand(ShellCommand),
 }
 
 impl QuickSearchItem {
@@ -142,7 +176,7 @@ impl QuickSearchItem {
             Self::Command(QuickCommandId::NewPage | QuickCommandId::NewEdgeless) if has_query => {
                 "Creation"
             }
-            Self::Command(_) => "Actions",
+            Self::Command(_) | Self::ShellCommand(_) => "Actions",
         }
     }
 
@@ -162,6 +196,7 @@ impl QuickSearchItem {
             ) => a == b,
             (Self::Tag { tag_name: a, .. }, Self::Tag { tag_name: b, .. }) => a == b,
             (Self::Command(a), Self::Command(b)) => a == b,
+            (Self::ShellCommand(a), Self::ShellCommand(b)) => a == b,
             _ => false,
         }
     }
@@ -176,7 +211,7 @@ impl QuickSearchItem {
             Self::Command(QuickCommandId::NewPage | QuickCommandId::NewEdgeless) if has_query => {
                 Key::DesktopMenuQsCreationGroup.t(locale)
             }
-            Self::Command(_) => Key::ShellWorkbenchQsGroupActions.t(locale),
+            Self::Command(_) | Self::ShellCommand(_) => Key::ShellWorkbenchQsGroupActions.t(locale),
         }
     }
 }
@@ -267,6 +302,8 @@ pub struct QuickSearchState {
     /// Resolved workbench locale for command matching and display.
     pub(crate) locale: Locale,
     sidebar_open: Cell<bool>,
+    pub(crate) account_settings_available: bool,
+    pub(crate) explorer_overview_request: Cell<Option<(u64, u64, crate::views_extra::Destination)>>,
     block_query: BlockQuery,
     block_source: Option<BlockSearchSource>,
     results_cache: query::QuickSearchCacheSlot,
@@ -285,6 +322,8 @@ impl Default for QuickSearchState {
             color_mode: ThemePreference::default(),
             locale: Locale::default(),
             sidebar_open: Cell::new(true),
+            account_settings_available: false,
+            explorer_overview_request: Cell::default(),
             block_query: BlockQuery::default(),
             block_source: None,
             results_cache: query::QuickSearchCacheSlot::default(),
@@ -659,7 +698,9 @@ mod tests {
         assert!(search.items(&store).iter().all(|item| {
             matches!(
                 item,
-                QuickSearchItem::Doc { .. } | QuickSearchItem::Command(_)
+                QuickSearchItem::Doc { .. }
+                    | QuickSearchItem::Command(_)
+                    | QuickSearchItem::ShellCommand(_)
             )
         }));
 
@@ -711,8 +752,6 @@ mod tests {
                 doc_id: issue_id,
                 title: "Issue #123".into(),
                 summary: issue_summary,
-                is_edgeless: false,
-                is_journal: false,
                 recent: false,
             })
         );
@@ -981,8 +1020,6 @@ mod tests {
                 snippet: Vec::new(),
             },
             title: "Document".into(),
-            is_edgeless: false,
-            is_journal: false,
             updated_at_ms: 0,
         };
         for lang in [

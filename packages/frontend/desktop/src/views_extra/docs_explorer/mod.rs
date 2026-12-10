@@ -38,7 +38,8 @@ use ui_tokens::FONT_SANS;
 
 use cache::ExplorerOrderCache;
 pub(super) use confirm::{TrashPrompt, render_trash_prompt};
-use controls::{Controls, ControlsInner, Destination, DocAction, ExplorerState, Menu, Popup};
+pub(crate) use controls::Destination;
+use controls::{Controls, ControlsInner, DocAction, ExplorerState, Menu, Popup};
 use display_menu::{DisplayMenuState, render_display_menu};
 use header::{
     DocsExplorerTopbarHeader, collection_actions, collection_header, collection_is_unconfigured,
@@ -141,6 +142,19 @@ impl Controls {
             app,
             |_, _| Destination::Docs,
         );
+        let request = &shell.read(app).state.quick_search.explorer_overview_request;
+        if let Some((pane, tab, destination)) = request.get()
+            && location.route == DesktopRoute::AllDocs
+            && (location.pane, location.tab) == (pane, tab)
+        {
+            request.set(None);
+            overview.update(app, |overview, _| *overview = destination);
+            state.update(app, |state, _| {
+                state.leave_selection();
+                state.popup = None;
+                state.navigation_list.reset();
+            });
+        }
         let focus = window
             .use_keyed_state(location.key("desktop.explorer.focus"), app, |_, cx| {
                 cx.focus_handle()

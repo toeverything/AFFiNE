@@ -81,6 +81,7 @@ pub(super) fn thread(
                 .border_l_1()
                 .border_color(palette.accent)
                 .pl(px(8.0))
+                .pr(px(if writable { 56.0 } else { 24.0 }))
                 .text_size(px(12.0))
                 .text_color(palette.text_secondary)
                 .cursor_pointer()

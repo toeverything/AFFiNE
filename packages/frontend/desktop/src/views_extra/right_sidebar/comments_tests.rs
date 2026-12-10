@@ -631,6 +631,43 @@ fn cloud_comments_and_notifications_use_scoped_port_rows_and_actions() {
 }
 
 #[test]
+fn clicking_comment_actions_over_the_quote_does_not_reveal_it() {
+    for action in ["actions", "resolve"] {
+        let gate = Gate::default();
+        let desktop = Desktop::open_with(
+            ThemeMode::Light,
+            DiscussionPorts {
+                hold: Some(gate.clone()),
+                ..Default::default()
+            },
+            Box::new(DiscussionPorts::default()),
+        );
+        let quote = "desktop.comments.anchor.thread";
+        let control = format!("desktop.comments.{action}.thread");
+        desktop.hover(quote);
+        desktop.update(|_, window, _| {
+            let frame = window.frame_snapshot();
+            let quote = frame.elements[quote].bounds;
+            let control = frame.elements[control.as_str()].bounds;
+            let x = control.x + control.width / 2.0;
+            let y = control.y + control.height / 2.0;
+            assert!(x >= quote.x && x < quote.x + quote.width);
+            assert!(y >= quote.y && y < quote.y + quote.height);
+        });
+        desktop.click(&control);
+        assert!(desktop.update(|shell, _, _| shell.cloud.comments.focused.is_none()));
+        if action == "actions" {
+            assert!(desktop.has("desktop.comments.action_menu.thread"));
+        } else {
+            assert!(desktop.update(|shell, _, _| shell.cloud.comments.busy));
+            gate.open();
+            desktop.frame();
+            assert!(!desktop.has("desktop.comments.thread.thread"));
+        }
+    }
+}
+
+#[test]
 fn reply_permission_error_keeps_the_scoped_draft_and_existing_thread() {
     let desktop = Desktop::open(ThemeMode::Light);
     let draft = CommentDraftTarget::Reply(THREAD.into());

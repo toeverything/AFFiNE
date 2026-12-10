@@ -240,15 +240,11 @@ impl RenderOnce for Actions {
         });
         let show_buttons = open || trigger_focus.contains_focused(window, app);
         let group = action_group(&self.id, self.parent.as_deref());
-        buttons = buttons
-            .child(trigger)
-            .rounded(px(4.0))
-            .bg(palette.bg_canvas)
-            .when(!show_buttons, |buttons| {
-                buttons
-                    .invisible()
-                    .group_hover(group, |style| style.visible())
-            });
+        buttons = buttons.child(trigger).when(!show_buttons, |buttons| {
+            buttons
+                .invisible()
+                .group_hover(group, |style| style.visible())
+        });
         let toolbar = div().flex_shrink(0.0).child(
             div()
                 .id(("desktop.comments.toolbar", key))

@@ -7,7 +7,6 @@ use std::{
 };
 
 use affine_client::{Scope, SearchHit};
-use affine_store::directory::DocMode;
 
 use crate::{
     Locale, ThemePreference,
@@ -17,7 +16,7 @@ use crate::{
 
 use super::{
     BlockQuery, QuickCommandId, QuickSearchItem, QuickSearchItems, QuickSearchState, RECENT_COUNT,
-    RESULT_ROW, SECTION_HEADER,
+    RESULT_ROW, SECTION_HEADER, ShellCommand,
 };
 
 /// Single-entry cache slot ignored by `PartialEq` and cleared on `Clone`.
@@ -56,6 +55,7 @@ struct CacheScalarKey {
     color_mode: ThemePreference,
     locale: Locale,
     sidebar_open: bool,
+    account_settings_available: bool,
     block_generation: u64,
     block_results_rev: u64,
     recent_len: usize,
@@ -217,6 +217,7 @@ impl QuickSearchState {
             color_mode: self.color_mode,
             locale: self.locale,
             sidebar_open,
+            account_settings_available: self.account_settings_available,
             block_generation: self.block_query.generation,
             block_results_rev: self.block_query.results_rev,
             recent_len: recent.len().min(RECENT_COUNT),
@@ -332,8 +333,6 @@ fn build_items_with_recent(
                 doc_id: entry.meta.id.clone(),
                 title: entry.meta.title.clone(),
                 summary,
-                is_edgeless: entry.meta.default_mode == DocMode::Edgeless,
-                is_journal: entry.meta.journal_date.is_some(),
                 recent,
             })
         })
@@ -366,6 +365,15 @@ fn build_items_with_recent(
                 .contains(&q)
         {
             out.push(QuickSearchItem::Command(cmd));
+        }
+    }
+    for cmd in ShellCommand::ALL {
+        if (cmd != ShellCommand::AccountSettings || qs.account_settings_available)
+            && (q.is_empty()
+                || cmd.label(Locale::En).to_lowercase().contains(&q)
+                || cmd.label(qs.locale).to_lowercase().contains(&q))
+        {
+            out.push(QuickSearchItem::ShellCommand(cmd));
         }
     }
     if !query.is_empty() && !readonly {
@@ -414,8 +422,6 @@ fn merge_block_hits(
                 out.push(QuickSearchItem::Block {
                     hit: hit.clone(),
                     title: entry.meta.title.clone(),
-                    is_edgeless: entry.meta.default_mode == DocMode::Edgeless,
-                    is_journal: entry.meta.journal_date.is_some(),
                     updated_at_ms: entry.meta.updated_at_ms,
                 });
                 doc_slots.insert(id, None);
@@ -427,8 +433,6 @@ fn merge_block_hits(
                     *item = QuickSearchItem::Block {
                         hit: hit.clone(),
                         title: entry.meta.title.clone(),
-                        is_edgeless: entry.meta.default_mode == DocMode::Edgeless,
-                        is_journal: entry.meta.journal_date.is_some(),
                         updated_at_ms: entry.meta.updated_at_ms,
                     };
                 }
@@ -509,6 +513,36 @@ fn row_ends(items: &[QuickSearchItem], has_query: bool) -> Vec<f32> {
 
 #[cfg(test)]
 mod tests {
+    use affine_store::directory::DocMode;
+    #[test]
+    fn shell_commands_match_the_display_language_and_english_and_check_availability() {
+        let store = DesktopDocStore::seed_showcase("2026-12-02");
+        let mut search = QuickSearchState {
+            locale: Locale::parse("zh-Hans"),
+            account_settings_available: true,
+            ..Default::default()
+        };
+        for command in ShellCommand::ALL {
+            for locale in [Locale::En, search.locale] {
+                search.set_query(command.label(locale).to_uppercase());
+                assert!(
+                    search
+                        .items(&store)
+                        .contains(&QuickSearchItem::ShellCommand(command))
+                );
+            }
+        }
+        search.set_query("");
+        search.account_settings_available = false;
+        assert!(
+            !search
+                .items(&store)
+                .contains(&QuickSearchItem::ShellCommand(
+                    ShellCommand::AccountSettings
+                ))
+        );
+    }
+
     use std::rc::Rc;
 
     use affine_client::search::BlockSearchHit;
@@ -835,7 +869,7 @@ mod tests {
     }
 
     #[test]
-    fn block_hits_forward_doc_mode_and_updated_at_and_split_actions_from_creation() {
+    fn block_hits_keep_document_timestamps_and_creation_stays_in_its_own_section() {
         let mut store = DesktopDocStore::seed_showcase("2026-12-09");
         let edgeless_doc =
             store.create_doc("Canvas Spec", DocMode::Edgeless, None, 1_764_500_000_000);
@@ -877,8 +911,6 @@ mod tests {
             item,
             QuickSearchItem::Block {
                 hit,
-                is_edgeless: true,
-                is_journal: false,
                 updated_at_ms: 1_764_500_000_000,
                 ..
             } if hit.doc_id == edgeless_doc
@@ -887,8 +919,6 @@ mod tests {
             item,
             QuickSearchItem::Block {
                 hit,
-                is_edgeless: false,
-                is_journal: true,
                 updated_at_ms: 1_764_600_000_000,
                 ..
             } if hit.doc_id == journal_doc

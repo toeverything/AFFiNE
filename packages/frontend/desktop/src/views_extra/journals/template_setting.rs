@@ -215,7 +215,12 @@ pub(super) fn render_journal_template_setting(
                         .text_size(px(13.0))
                         .text_color(palette.text_primary)
                         .hover(move |s| s.bg(palette.hover_color))
-                        .child(template_doc_icon(store, tpl, palette))
+                        .child(template_doc_icon(
+                            store,
+                            tpl,
+                            &view.state.today_date,
+                            palette,
+                        ))
                         .child(div().min_w_0().flex_1().truncate().child(title))
                         .children(selected.then(|| {
                             svg()

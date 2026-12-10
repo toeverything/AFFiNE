@@ -10,10 +10,12 @@ use affine_i18n::Key;
 use affine_store::workspace_db::DocCustomPropertyInfoRow;
 use ui::{
     App, Div, Entity, FocusHandle, FontWeight, InteractiveElement, KeyDownEvent, MouseButton,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, px,
+    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use ui_i18n::Locale;
 use ui_tokens::icons::{self, IconDef};
+
+pub(super) use crate::motion::anchored_overlay::trigger_probe;
 
 use super::{
     MODAL_ID, SettingsModal,
@@ -61,8 +63,6 @@ pub(super) struct PropertiesPageState {
     pub(super) menu: Option<PropertyMenu>,
     /// The menu item that the arrow keys marked.
     pub(super) highlight: Option<usize>,
-    /// Where the open menu anchors: its trigger writes the bounds while it paints.
-    pub(super) trigger: TriggerBounds,
     /// The control that opened the menu, focused again when the menu closes.
     pub(super) opener: Option<FocusHandle>,
     /// The name field of the edit menu and the name that it showed when the menu opened.
@@ -80,7 +80,6 @@ impl PropertiesPageState {
         window.use_keyed_state("desktop.settings.properties.state", app, |_, cx| Self {
             menu: None,
             highlight: None,
-            trigger: Rc::new(Cell::new(None)),
             opener: None,
             name_field: None,
             delete: None,
@@ -105,7 +104,6 @@ impl PropertiesPageState {
             self.highlight = None;
             self.opener = None;
             self.name_field = None;
-            self.trigger.set(None);
         }
         if stale_delete {
             self.delete = None;
@@ -216,6 +214,16 @@ pub(super) fn close_menu(
     window: &mut Window,
     app: &mut App,
 ) {
+    if let Some(opener) = commit_and_close_menu(page, shell, app) {
+        window.focus(&opener, app);
+    }
+}
+
+fn commit_and_close_menu(
+    page: &Entity<PropertiesPageState>,
+    shell: &ui::WeakEntity<DesktopShellView>,
+    app: &mut App,
+) -> Option<FocusHandle> {
     let (menu, field, opener) = page.update(app, |state, cx| {
         cx.notify();
         state.highlight = None;
@@ -250,9 +258,7 @@ pub(super) fn close_menu(
             });
         }
     }
-    if let Some(opener) = opener {
-        window.focus(&opener, app);
-    }
+    opener
 }
 
 pub(super) fn cancel_menu(
@@ -297,7 +303,6 @@ pub(super) fn toggle_menu(
         state.menu = Some(menu);
         state.highlight = highlight;
         state.opener = Some(opener);
-        state.trigger.set(None);
         cx.notify();
     });
 }
@@ -385,13 +390,6 @@ pub(super) fn run_entry(
     (entry.action)(window, app);
 }
 
-/// A canvas that records the bounds of the trigger of the open menu.
-pub(super) fn trigger_probe(bounds: TriggerBounds) -> impl ui::IntoElement {
-    canvas(move |area, _, _| bounds.set(Some(area)), |_, (), _, _| {})
-        .absolute()
-        .inset_0()
-}
-
 impl SettingsModal {
     pub(super) fn workspace_properties_sections(
         &self,
@@ -470,6 +468,39 @@ impl SettingsModal {
         sections
     }
 
+    pub(super) fn property_menu_overlay(
+        &self,
+        trigger: TriggerBounds,
+        placement: OverlayPlacement,
+        panel: Stateful<Div>,
+        page: &Entity<PropertiesPageState>,
+        menu: PropertyMenu,
+    ) -> AnchoredOverlay {
+        let shell = self.shell.downgrade();
+        let (dismiss_page, dismiss_shell) = (page.clone(), shell.clone());
+        let page = page.clone();
+        let fallback_focus = self.focus.clone();
+        AnchoredOverlay::for_trigger(trigger, placement, panel)
+            .priority(10)
+            .on_dismiss(move |window, app| {
+                close_menu(&dismiss_page, &dismiss_shell, window, app);
+            })
+            .on_missing_trigger(move |window, app| {
+                let (page, shell, menu, fallback_focus) = (
+                    page.clone(),
+                    shell.clone(),
+                    menu.clone(),
+                    fallback_focus.clone(),
+                );
+                window.defer(app, move |window, app| {
+                    if page.read(app).menu.as_ref() == Some(&menu) {
+                        commit_and_close_menu(&page, &shell, app);
+                        window.focus(&fallback_focus, app);
+                    }
+                });
+            })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn render_add_property(
         &self,
@@ -534,11 +565,12 @@ impl SettingsModal {
             menu_entries.clone(),
             menu.clone(),
         );
-        let (key_page, key_shell, key_stop, key_entries) = (
+        let (key_page, key_shell, key_stop, key_entries, key_menu) = (
             page.clone(),
             shell.clone(),
             stop.clone(),
             menu_entries.clone(),
+            menu.clone(),
         );
         let mut button = button
             .snapshot_focused(focused)
@@ -567,7 +599,7 @@ impl SettingsModal {
                 if menu_key(
                     &key_page,
                     &key_shell,
-                    &menu,
+                    &key_menu,
                     &key_stop,
                     &key_entries,
                     event,
@@ -581,7 +613,7 @@ impl SettingsModal {
             .child(stop.probe());
         let mut wrapper = div().relative();
         if is_open {
-            let trigger = page.read(app).trigger.clone();
+            let trigger = Rc::new(Cell::new(None));
             button = button.child(trigger_probe(trigger.clone()));
             let highlight = page.read(app).highlight;
             let mut panel = menu_panel(CREATE_MENU_ID, mode, palette)
@@ -600,14 +632,13 @@ impl SettingsModal {
                     palette,
                 ));
             }
-            let (dismiss_page, dismiss_shell) = (page.clone(), shell.clone());
-            wrapper = wrapper.child(
-                AnchoredOverlay::for_trigger(trigger, OverlayPlacement::Start, panel)
-                    .priority(10)
-                    .on_dismiss(move |window, app| {
-                        close_menu(&dismiss_page, &dismiss_shell, window, app);
-                    }),
-            );
+            wrapper = wrapper.child(self.property_menu_overlay(
+                trigger,
+                OverlayPlacement::Start,
+                panel,
+                page,
+                menu,
+            ));
         }
         wrapper.child(button)
     }

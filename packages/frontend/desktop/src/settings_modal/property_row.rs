@@ -1,7 +1,7 @@
 //! One row of the workspace property manager, its edit menu, its delete confirmation, and the
 //! `0.27.5` `Menu` parts that the `Properties` page draws its menus with.
 
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 use affine_i18n::Key;
 use ui::{
@@ -17,8 +17,7 @@ use super::{
     controls::{FocusStops, focus_stop_named},
     properties_page::{
         DeleteProperty, PropertiesPageState, PropertyEntry, PropertyMenu, PropertyMenuKind,
-        can_write_properties, cancel_menu, close_menu, kind_icon, menu_key, toggle_menu,
-        trigger_probe,
+        can_write_properties, cancel_menu, kind_icon, menu_key, toggle_menu, trigger_probe,
     },
     text_input::keyed_input,
 };
@@ -27,7 +26,7 @@ use crate::{
     confirm_modal::{
         ConfirmAction, ConfirmIds, ConfirmKey, ConfirmModal, confirm_key, float_confirm,
     },
-    motion::anchored_overlay::{AnchoredOverlay, OverlayPlacement},
+    motion::anchored_overlay::OverlayPlacement,
     workbench::DesktopShellView,
 };
 
@@ -201,7 +200,7 @@ impl SettingsModal {
                     .child(visibility),
             );
         if is_open {
-            let trigger = page.read(app).trigger.clone();
+            let trigger = Rc::new(Cell::new(None));
             more = more.child(trigger_probe(trigger.clone()));
             let panel = self.render_edit_menu(
                 entry,
@@ -216,14 +215,13 @@ impl SettingsModal {
                 window,
                 app,
             );
-            let (dismiss_page, dismiss_shell) = (page.clone(), shell.clone());
-            row = row.child(
-                AnchoredOverlay::for_trigger(trigger, OverlayPlacement::End, panel)
-                    .priority(10)
-                    .on_dismiss(move |window, app| {
-                        close_menu(&dismiss_page, &dismiss_shell, window, app);
-                    }),
-            );
+            row = row.child(self.property_menu_overlay(
+                trigger,
+                OverlayPlacement::End,
+                panel,
+                page,
+                menu,
+            ));
         } else {
             row = row.on_click(move |_, window, app| click(window, app));
         }
