@@ -170,4 +170,14 @@ describe('index page', () => {
     expect(createFirstAppData).not.toHaveBeenCalled();
     expect(openPage).toHaveBeenCalledTimes(1);
   });
+
+  test('creates a first workspace when the loaded list is empty', () => {
+    state.features = ['local_workspace'];
+    state.list = [];
+    state.listIsLoading = false;
+    render(<Component />);
+
+    expect(createFirstAppData).toHaveBeenCalled();
+    expect(openPage).not.toHaveBeenCalled();
+  });
 });
