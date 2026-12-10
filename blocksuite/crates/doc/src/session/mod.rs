@@ -91,6 +91,13 @@ pub struct PageMeta {
 
 pub(super) type PageCommit = Option<SessionCommit<SelectionSnapshot>>;
 
+struct ValidationShadow {
+    page: PageDocSession,
+    pending_deltas: Vec<Vec<u8>>,
+    pending_bytes: usize,
+    approx_doc_bytes: usize,
+}
+
 pub(super) fn block_target(id: &str) -> TypeTarget {
     TypeTarget::Path(TypePath::root("blocks").key(id))
 }
@@ -253,6 +260,7 @@ pub struct PageDocSession {
     in_compound_graph_scope: Cell<bool>,
     tx_child_graph: RefCell<Option<TxChildGraph>>,
     last_text_deletion: Option<(String, u64)>,
+    validation_shadow: RefCell<Option<Box<ValidationShadow>>>,
 }
 
 impl PageDocSession {
@@ -268,9 +276,25 @@ impl PageDocSession {
         } else {
             SessionUndoConfig::Disabled
         };
-        let mut session = DocSession::with_config(options, SessionConfig { undo });
-        let blocks_id = session.ensure_root("blocks", YTypeKind::Map)?;
-        let blocks_target = TypeTarget::from(blocks_id);
+        Self::from_session(
+            DocSession::with_config(options, SessionConfig { undo }),
+            enable_undo,
+        )
+    }
+
+    fn from_validation_update_v1(&self, bytes: &[u8]) -> DocResult<Self> {
+        let options =
+            DocOptions::from_identity(self.client_id(), self.guid().to_owned()).auto_gc(false);
+        let undo = SessionUndoConfig::Disabled;
+        let session = DocSession::from_update_v1(bytes, options, SessionConfig { undo })?;
+        Self::from_session(session, false)
+    }
+
+    fn from_session(
+        mut session: DocSession<SelectionSnapshot>,
+        enable_undo: bool,
+    ) -> DocResult<Self> {
+        let blocks_target = TypeTarget::from(session.ensure_root("blocks", YTypeKind::Map)?);
         let undo_stack_id = if enable_undo {
             session.create_undo_stack(
                 std::slice::from_ref(&blocks_target),
@@ -278,7 +302,6 @@ impl PageDocSession {
                 &[SessionTxOrigin::Tracked],
             )?
         } else {
-            // The read-only page never leaves read_history_snapshot_v1.
             UndoStackId(u32::MAX)
         };
         Ok(Self {
@@ -297,6 +320,7 @@ impl PageDocSession {
             in_compound_graph_scope: Cell::new(false),
             tx_child_graph: RefCell::new(None),
             last_text_deletion: None,
+            validation_shadow: RefCell::new(None),
         })
     }
 
@@ -345,13 +369,31 @@ impl PageDocSession {
     }
 
     pub(super) fn record_commit(&mut self, commit: PageCommit) -> PageCommit {
-        if commit.is_some() {
+        if let Some(change) = &commit {
+            if change.origin_kind == SessionOriginKind::LocalTransact {
+                Self::queue_validation_delta(self.validation_shadow.get_mut(), &change.update);
+            } else {
+                *self.validation_shadow.get_mut() = None;
+            }
             self.local_commits
                 .set(self.local_commits.get().wrapping_add(1));
             self.last_text_deletion = None;
             self.record_revision(commit.as_slice());
         }
         commit
+    }
+
+    fn queue_validation_delta(shadow: &mut Option<Box<ValidationShadow>>, bytes: &[u8]) {
+        if let Some(existing) = shadow {
+            if existing.pending_deltas.len() >= 32
+                || bytes.len() > 64 * 1024 - existing.pending_bytes
+            {
+                *shadow = None;
+            } else {
+                existing.pending_deltas.push(bytes.to_vec());
+                existing.pending_bytes += bytes.len();
+            }
+        }
     }
 
     pub fn guid(&self) -> &str {
@@ -391,6 +433,7 @@ impl PageDocSession {
     }
 
     pub fn inner_mut(&mut self) -> &mut DocSession<SelectionSnapshot> {
+        *self.validation_shadow.get_mut() = None;
         self.last_text_deletion = None;
         self.clear_tx_child_graph();
         if self.session.tx_depth() == 0 {
@@ -407,6 +450,7 @@ impl PageDocSession {
                 "session_mut_in_tx requires an active transaction".into(),
             ));
         }
+        *self.validation_shadow.get_mut() = None;
         self.last_text_deletion = None;
         self.clear_tx_child_graph();
         Ok(&mut self.session)
@@ -421,6 +465,7 @@ impl PageDocSession {
         }
         let next_id = crate::try_random_client_id()?;
         self.session.set_client(next_id);
+        *self.validation_shadow.get_mut() = None;
         Ok(true)
     }
 
@@ -444,6 +489,7 @@ impl PageDocSession {
     /// Apply a remote V1 update and collect any secondary `FormattingCleanup`
     /// commits so the caller can broadcast them back to the room.
     pub fn apply_remote_update_v1(&mut self, bytes: &[u8]) -> DocResult<RemoteApplyResult> {
+        let mut shadow = self.validation_shadow.get_mut().take();
         self.clear_tx_child_graph();
         let raw_was_dirty = self.registration_order.borrow().raw_mutation;
         self.sync_raw_registration();
@@ -500,13 +546,18 @@ impl PageDocSession {
                 }
             }
         }
-        let outbound_updates = commits
+        let outbound_updates: Vec<_> = commits
             .iter()
             .filter(|c| {
                 c.origin_kind == SessionOriginKind::FormattingCleanup && !c.update.is_empty()
             })
             .map(|c| c.update.clone())
             .collect();
+        if outbound_updates.is_empty() {
+            // The input can include pending changes that do not yet appear in a commit.
+            Self::queue_validation_delta(&mut shadow, bytes);
+            *self.validation_shadow.get_mut() = shadow;
+        }
         Ok(RemoteApplyResult {
             commits,
             outbound_updates,
@@ -554,4 +605,76 @@ pub(super) fn surface_refresh_candidates(
         }
     }
     Some(candidates)
+}
+
+#[cfg(test)]
+mod validation_tests {
+    use super::{DocResult, PageDocSession};
+    use crate::schema::BlockSpec;
+    use std::cell::Cell;
+
+    pub(super) fn page() -> DocResult<PageDocSession> {
+        let mut page = PageDocSession::new("validation", 1)?;
+        page.add_block("root", BlockSpec::Page { title: "A".into() }, None, None, 1)?;
+        Ok(page)
+    }
+
+    pub(super) fn insert(page: &mut PageDocSession, at: usize, text: &str, time: u64) -> DocResult {
+        page.splice_editable_text("root", &[(at..at, text)], time)
+            .map(drop)
+    }
+
+    #[test]
+    fn validation_replays_out_of_order_remote_updates() -> DocResult {
+        let run = |cold| -> DocResult<_> {
+            let mut live = page()?;
+            let mut peer = PageDocSession::new(live.guid(), 2)?;
+            peer.apply_remote_update_v1(&live.encode_update_v1()?)?;
+            let first = peer.insert_text("root", "prop:title", 1, "B", 2)?.unwrap();
+            let second = peer.insert_text("root", "prop:title", 2, "C", 3)?.unwrap();
+            let mut updates = Vec::new();
+            for (time, title, remote) in [
+                (4, "A", None),
+                (5, "A", Some(second)),
+                (6, "ABC", Some(first)),
+            ] {
+                if let Some(remote) = remote {
+                    let applied = live.apply_remote_update_v1(&remote.update)?;
+                    assert_eq!(applied.commits.is_empty(), time == 5);
+                }
+                if cold {
+                    *live.validation_shadow.get_mut() = None;
+                }
+                let id = time.to_string();
+                let add_divider = |p: &mut PageDocSession| {
+                    p.add_block(&id, BlockSpec::Divider, None, None, time)
+                        .map(drop)
+                };
+                let commit = live.structural_edit_checked(time, add_divider, |p, _| {
+                    assert_eq!(p.read_page_snapshot()?.title(), title);
+                    Ok(())
+                })?;
+                assert!(live.validation_shadow.get_mut().is_some());
+                updates.push(commit.unwrap().update);
+            }
+            let snapshot = live.read_page_snapshot()?;
+            Ok((updates, live.encode_update_v1()?, snapshot))
+        };
+        assert_eq!(run(false)?, run(true)?);
+        Ok(())
+    }
+
+    #[test]
+    fn different_live_update_drops_shadow() -> DocResult {
+        let mut page = page()?;
+        let called = &Cell::new(false);
+        page.structural_edit(2, |p| {
+            let text = if !called.replace(true) { "V" } else { "L" };
+            insert(p, 1, text, 2)
+        })?;
+        assert!(page.validation_shadow.get_mut().is_none());
+        page.structural_edit(3, |p| insert(p, 2, "C", 3))?;
+        assert_eq!(page.read_page_title()?.as_deref(), Some("ALC"));
+        Ok(())
+    }
 }

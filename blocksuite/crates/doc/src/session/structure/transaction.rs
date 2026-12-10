@@ -1,7 +1,11 @@
-use y_octo::{SessionCommit, SessionTxOrigin, TextAttributes, TypePath, TypeTarget};
+use y_octo::{
+    SessionCommit, SessionOriginKind, SessionTxOrigin, TextAttributes, TypePath, TypeTarget,
+};
 
 use super::{DocResult, PageCommit, PageDocSession, SelectionSnapshot};
-use crate::DocError;
+use crate::{DocError, session::ValidationShadow};
+
+const MAX_VALIDATION_DOC_BYTES: usize = 2 * 1024 * 1024;
 
 type ValidationCheck<'a> =
     dyn FnMut(&PageDocSession, &SessionCommit<SelectionSnapshot>) -> DocResult + 'a;
@@ -171,6 +175,12 @@ impl PageDocSession {
         )
     }
 
+    fn mark_validation_raw_dirty(&mut self) {
+        self.invalidate_after_inner_mut();
+        self.registration_order.get_mut().raw_mutation = true;
+        self.surface_element_order.get_mut().clear();
+    }
+
     #[inline(never)]
     fn apply_compound_edit(
         &mut self,
@@ -201,23 +211,41 @@ impl PageDocSession {
             result?;
             return Ok(None);
         }
-        {
-            let mut validation = Self::new(self.guid(), self.client_id())?;
-            validation.apply_remote_update_v1(&self.encode_update_v1()?)?;
-            // The private replica continues the source clock and never publishes its writes.
-            validation.session.set_client(self.client_id());
-            validation.session.begin_tx(origin.clone())?;
-            validation.in_untracked_tx.set(untracked);
-            let guard = TxChildGraphGuard::enter(&mut validation, true);
-            let valid = apply(guard.page, true);
-            drop(guard);
-            validation.in_untracked_tx.set(false);
-            valid?;
-            if let Some(check) = check
-                && let Some(commit) = validation.session.commit_tx()?
-            {
-                check(&validation, &commit)?;
+        let taken_shadow = self.validation_shadow.borrow_mut().take();
+        let mut shadow = match taken_shadow.and_then(ValidationShadow::replay) {
+            Some(shadow) => shadow,
+            None => {
+                let bytes = self.encode_update_v1()?;
+                Box::new(ValidationShadow {
+                    page: self.from_validation_update_v1(&bytes)?,
+                    pending_deltas: Vec::new(),
+                    pending_bytes: 0,
+                    approx_doc_bytes: bytes.len(),
+                })
             }
+        };
+        let validation = &mut shadow.page;
+        validation.mark_validation_raw_dirty();
+        // Replay can require a reset even when the client ID did not change.
+        validation.session.set_client(self.client_id());
+        validation
+            .order_key_counter
+            .set(self.order_key_counter.get());
+        validation.last_text_deletion = None;
+        if !untracked {
+            validation.advance_time(now_ms);
+        }
+        validation.session.begin_tx(origin.clone())?;
+        validation.in_untracked_tx.set(untracked);
+        let guard = TxChildGraphGuard::enter(validation, true);
+        let valid = apply(guard.page, true);
+        drop(guard);
+        validation.in_untracked_tx.set(false);
+        valid?;
+        let val_commit = validation.session.commit_tx()?;
+        validation.mark_validation_raw_dirty();
+        if let (Some(check), Some(commit)) = (check, &val_commit) {
+            check(validation, commit)?;
         }
         if !untracked {
             if start_capture {
@@ -238,6 +266,7 @@ impl PageDocSession {
             Ok(())
         };
         if result.is_err() || commit.is_err() || stop_result.is_err() {
+            *self.validation_shadow.get_mut() = None;
             if self.session.tx_depth() == 0 {
                 self.registration_order.get_mut().raw_mutation = true;
             }
@@ -246,12 +275,43 @@ impl PageDocSession {
         stop_result?;
         result?;
         let commit = commit?;
-        if untracked {
+        let commit = if untracked {
             self.record_revision(commit.as_slice());
-            Ok(commit)
+            commit
         } else {
-            Ok(self.record_commit(commit))
+            self.record_commit(commit)
+        };
+        let val_update = val_commit.as_ref().map(|c| c.update.as_slice());
+        shadow.approx_doc_bytes = shadow
+            .approx_doc_bytes
+            .saturating_add(val_update.map_or(0, <[u8]>::len));
+        if shadow.approx_doc_bytes <= MAX_VALIDATION_DOC_BYTES
+            && val_update == commit.as_ref().map(|c| c.update.as_slice())
+            && validation.tx_depth() == 0
+            && self.tx_depth() == 0
+            && validation.client_id() == self.client_id()
+            && validation.order_key_counter.get() == self.order_key_counter.get()
+        {
+            *self.validation_shadow.get_mut() = Some(shadow);
         }
+        Ok(commit)
+    }
+}
+
+impl ValidationShadow {
+    fn replay(mut self: Box<Self>) -> Option<Box<Self>> {
+        for delta in self.pending_deltas.drain(..) {
+            let commits = self.page.session.apply_update_v1(&delta).ok()?;
+            if commits
+                .iter()
+                .any(|c| c.origin_kind == SessionOriginKind::FormattingCleanup)
+            {
+                return None;
+            }
+        }
+        self.approx_doc_bytes = self.approx_doc_bytes.saturating_add(self.pending_bytes);
+        self.pending_bytes = 0;
+        Some(self)
     }
 }
 
@@ -276,5 +336,101 @@ impl Drop for TxChildGraphGuard<'_> {
     fn drop(&mut self) {
         self.page.in_compound_graph_scope.set(self.outer);
         self.page.clear_tx_child_graph();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    use super::{DocError, DocResult};
+    use crate::{
+        schema::{BlockSpec, DatabaseSpec},
+        session::validation_tests::{insert, page},
+    };
+
+    #[test]
+    fn validation_replays_text_edits_and_rebuilds_after_undo_and_redo() -> DocResult {
+        let mut page = page()?;
+        page.structural_edit(2, |p| insert(p, 1, "B", 2))?;
+        assert!(page.validation_shadow.get_mut().is_some());
+        page.splice_editable_text("root", &[(2..2, "C")], 3)?;
+        page.structural_edit(4, |p| insert(p, 3, "D", 4))?;
+        assert_eq!(page.read_page_title()?.as_deref(), Some("ABCD"));
+        assert!(page.undo()?.is_some());
+        assert!(page.validation_shadow.get_mut().is_none());
+        page.untracked_edit(|p| {
+            p.add_block("divider", BlockSpec::Divider, None, None, 0)
+                .map(drop)
+        })?;
+        assert!(page.validation_shadow.get_mut().is_some());
+        assert!(page.redo()?.is_some());
+        assert!(page.validation_shadow.get_mut().is_none());
+        page.structural_edit(5, |p| insert(p, 4, "E", 5))?;
+        assert_eq!(page.read_page_title()?.as_deref(), Some("ABCDE"));
+        Ok(())
+    }
+
+    #[test]
+    fn checked_edit_reads_fresh_database_and_title_after_warm_snapshot() -> DocResult {
+        let mut page = page()?;
+        page.structural_edit_checked(
+            2,
+            |p| insert(p, 1, "B", 2),
+            |p, _| {
+                let snapshot = p.read_page_snapshot()?;
+                assert_eq!(snapshot.title(), "AB");
+                assert!(snapshot.block("db").is_none());
+                Ok(())
+            },
+        )?;
+        assert!(page.validation_shadow.get_mut().is_some());
+        let before = page.encode_update_v1()?;
+        let result = page.structural_edit_checked(
+            3,
+            |p| {
+                let db = BlockSpec::Database(DatabaseSpec::default());
+                p.add_block("db", db, None, None, 3)?;
+                insert(p, 2, "C", 3)?;
+                Ok(())
+            },
+            |p, _| {
+                let snapshot = p.read_page_snapshot()?;
+                assert_eq!(snapshot.title(), "ABC");
+                assert_eq!(
+                    snapshot.block("db").map(|b| b.flavour.as_str()),
+                    Some("affine:database")
+                );
+                Err(DocError::InvalidState("Database is read-only.".into()))
+            },
+        );
+        assert!(result.is_err());
+        assert!(page.validation_shadow.get_mut().is_none());
+        assert_eq!(page.encode_update_v1()?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn validation_failure_drops_shadow_and_keeps_live_document() -> DocResult {
+        for panics in [false, true] {
+            let mut page = page()?;
+            page.structural_edit(2, |p| insert(p, 1, "B", 2))?;
+            let before = page.encode_update_v1()?;
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                page.structural_edit(3, |p| {
+                    insert(p, 2, "X", 3)?;
+                    assert!(!panics, "Test unwind");
+                    Err(DocError::InvalidState("Reject edit.".into()))
+                })
+            }));
+            assert!(matches!(result, Err(_) | Ok(Err(_))));
+            assert_eq!(result.is_err(), panics);
+            assert_eq!(page.tx_depth(), 0);
+            assert_eq!(page.encode_update_v1()?, before);
+            assert!(page.validation_shadow.get_mut().is_none());
+            page.structural_edit(4, |p| insert(p, 2, "C", 4))?;
+            assert_eq!(page.read_page_title()?.as_deref(), Some("ABC"));
+        }
+        Ok(())
     }
 }
