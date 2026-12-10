@@ -7,9 +7,7 @@ use std::{
 
 use affine_store::{
     directory::{DocMode, WorkspaceDirectory},
-    workspace_db::{
-        DocPropertiesRow, FavoriteKind, FavoriteRef, FolderRow, WorkspaceDb, WorkspaceDbTableName,
-    },
+    workspace_db::{FavoriteKind, FolderRow, UserdataTableName, WorkspaceDb, WorkspaceDbTableName},
 };
 use anyhow::{Context as _, Result};
 use blocksuite_playground_doc::{read::PageSnapshot, session::PageDocSession};
@@ -116,18 +114,162 @@ pub(crate) fn read_folder_rows(db: &WorkspaceDb) -> Result<Vec<FolderRow>> {
     table_rows::<FolderRow>(db, WorkspaceDbTableName::Folders)
 }
 
+#[derive(Default)]
+struct DocPropertyFlags {
+    primary_mode: Option<String>,
+    page_width: Option<String>,
+    journal: Option<String>,
+}
+
+#[derive(Default)]
+struct RawDocPropsSlot {
+    row_id: Option<String>,
+    primary_mode: Option<String>,
+    page_width: Option<String>,
+    journal: Option<String>,
+    corrupt: bool,
+}
+
+fn flush_doc_props_slot(
+    by_id: &mut BTreeMap<String, (String, DocPropertyFlags)>,
+    cur_pk: &str,
+    slot: &mut RawDocPropsSlot,
+) {
+    let corrupt = slot.corrupt;
+    let row_id = slot.row_id.take();
+    let primary_mode = slot.primary_mode.take();
+    let page_width = slot.page_width.take();
+    let journal = slot.journal.take();
+    slot.corrupt = false;
+    if corrupt {
+        return;
+    }
+    let Some(id) = row_id else {
+        return;
+    };
+    let flags = DocPropertyFlags {
+        primary_mode,
+        page_width,
+        journal,
+    };
+    match by_id.entry(id) {
+        std::collections::btree_map::Entry::Vacant(entry) => {
+            entry.insert((cur_pk.to_owned(), flags));
+        }
+        std::collections::btree_map::Entry::Occupied(mut entry) => {
+            if cur_pk >= entry.get().0.as_str() {
+                entry.insert((cur_pk.to_owned(), flags));
+            }
+        }
+    }
+}
+
+fn scan_doc_property_flags(db: &WorkspaceDb) -> BTreeMap<String, (String, DocPropertyFlags)> {
+    let Some(table) = db.db_table(WorkspaceDbTableName::DocProperties) else {
+        return BTreeMap::new();
+    };
+    let mut by_id: BTreeMap<String, (String, DocPropertyFlags)> = BTreeMap::new();
+    let mut cur_pk_buf = String::new();
+    let mut has_cur = false;
+    let mut slot = RawDocPropsSlot::default();
+    table.for_each_row_field(|row_pk, field, read_text| {
+        if !has_cur || row_pk != cur_pk_buf.as_str() {
+            if has_cur {
+                flush_doc_props_slot(&mut by_id, &cur_pk_buf, &mut slot);
+            }
+            cur_pk_buf.clear();
+            cur_pk_buf.push_str(row_pk);
+            has_cur = true;
+        }
+        match field {
+            "id" => match read_text() {
+                Some(id) => slot.row_id = Some(id),
+                None => slot.corrupt = true,
+            },
+            "primaryMode" => {
+                if let Some(value) = read_text() {
+                    slot.primary_mode = Some(value);
+                }
+            }
+            "pageWidth" => {
+                if let Some(value) = read_text() {
+                    slot.page_width = Some(value);
+                }
+            }
+            "journal" => {
+                if let Some(value) = read_text() {
+                    slot.journal = Some(value);
+                }
+            }
+            _ => {}
+        }
+    });
+    if has_cur {
+        flush_doc_props_slot(&mut by_id, &cur_pk_buf, &mut slot);
+    }
+    by_id
+}
+
+fn doc_favorite_ids(db: &WorkspaceDb) -> HashSet<String> {
+    let Some(table) = db.userdata_table(UserdataTableName::Favorite) else {
+        return db
+            .favorites()
+            .into_iter()
+            .filter_map(|r| (r.target.kind == FavoriteKind::Doc).then_some(r.target.id))
+            .collect();
+    };
+    let mut fav_ids = HashSet::new();
+    let mut cur_pk_buf = String::new();
+    let mut has_cur = false;
+    let mut cur_doc_id: Option<String> = None;
+    let mut cur_has_index = false;
+    table.for_each_row_field(|row_pk, field, read_text| {
+        if !has_cur || row_pk != cur_pk_buf.as_str() {
+            if has_cur {
+                if cur_has_index && let Some(id) = cur_doc_id.take() {
+                    fav_ids.insert(id);
+                }
+                cur_doc_id = None;
+                cur_has_index = false;
+            }
+            cur_pk_buf.clear();
+            cur_pk_buf.push_str(row_pk);
+            has_cur = true;
+        }
+        match field {
+            "key" => {
+                if let Some(id) = read_text()
+                    .and_then(|key| key.strip_prefix("doc:").map(str::to_owned))
+                    .filter(|id| !id.is_empty())
+                {
+                    cur_doc_id = Some(id);
+                }
+            }
+            "index" => {
+                if read_text().is_some() {
+                    cur_has_index = true;
+                }
+            }
+            _ => {}
+        }
+    });
+    if has_cur
+        && cur_has_index
+        && let Some(id) = cur_doc_id
+    {
+        fav_ids.insert(id);
+    }
+    fav_ids
+}
+
 /// Update document property metadata fields in place from `db$docProperties`.
 pub(crate) fn project_doc_properties_into(
     db: &WorkspaceDb,
     docs: &mut BTreeMap<String, LiveDocEntry>,
 ) -> Result<()> {
-    let props_by_id: BTreeMap<String, DocPropertiesRow> =
-        table_rows::<DocPropertiesRow>(db, WorkspaceDbTableName::DocProperties)?
-            .into_iter()
-            .map(|p| (p.id.clone(), p))
-            .collect();
+    let props_by_id = scan_doc_property_flags(db);
     for (id, entry) in docs.iter_mut() {
-        let props = props_by_id.get(id);
+        let props = props_by_id.get(id).map(|(_, flags)| flags);
         entry.meta.default_mode = DocMode::from_wire(props.and_then(|p| p.primary_mode.as_deref()));
         entry.meta.page_width = PageWidth::from_wire(props.and_then(|p| p.page_width.as_deref()));
         entry.meta.journal_date = props
@@ -139,9 +281,9 @@ pub(crate) fn project_doc_properties_into(
 
 /// Update document favorite flags in place from `db.favorites()`.
 pub(crate) fn project_favorites_into(db: &WorkspaceDb, docs: &mut BTreeMap<String, LiveDocEntry>) {
-    let favorites: HashSet<FavoriteRef> = db.favorites().into_iter().map(|r| r.target).collect();
+    let favorites = doc_favorite_ids(db);
     for (id, entry) in docs.iter_mut() {
-        entry.meta.is_favorite = favorites.contains(&FavoriteRef::new(FavoriteKind::Doc, id));
+        entry.meta.is_favorite = favorites.contains(id.as_str());
     }
 }
 
@@ -149,12 +291,8 @@ pub(crate) fn project_favorites_into(db: &WorkspaceDb, docs: &mut BTreeMap<Strin
 /// replicas.
 pub(crate) fn read_workspace_metadata(db: &WorkspaceDb) -> Result<WorkspaceMetadataProjection> {
     let folder_rows = read_folder_rows(db)?;
-    let props_by_id: BTreeMap<String, DocPropertiesRow> =
-        table_rows::<DocPropertiesRow>(db, WorkspaceDbTableName::DocProperties)?
-            .into_iter()
-            .map(|p| (p.id.clone(), p))
-            .collect();
-    let favorites: HashSet<FavoriteRef> = db.favorites().into_iter().map(|r| r.target).collect();
+    let props_by_id = scan_doc_property_flags(db);
+    let favorites = doc_favorite_ids(db);
     let root_pages = db.root().list_pages().with_context(|| {
         format!(
             "failed to list pages from workspace root `{}`",
@@ -164,7 +302,7 @@ pub(crate) fn read_workspace_metadata(db: &WorkspaceDb) -> Result<WorkspaceMetad
 
     let mut docs = BTreeMap::new();
     for page in root_pages {
-        let props = props_by_id.get(&page.id);
+        let props = props_by_id.get(&page.id).map(|(_, flags)| flags);
         let meta = DesktopDocMeta {
             id: page.id.clone(),
             title: if page.title.trim().is_empty() {
@@ -176,7 +314,7 @@ pub(crate) fn read_workspace_metadata(db: &WorkspaceDb) -> Result<WorkspaceMetad
             default_mode: DocMode::from_wire(props.and_then(|p| p.primary_mode.as_deref())),
             page_width: PageWidth::from_wire(props.and_then(|p| p.page_width.as_deref())),
             tags: page.tags.clone(),
-            is_favorite: favorites.contains(&FavoriteRef::new(FavoriteKind::Doc, &page.id)),
+            is_favorite: favorites.contains(page.id.as_str()),
             trashed: page.trashed,
             journal_date: props
                 .and_then(|p| p.journal.clone())
@@ -310,4 +448,259 @@ pub(crate) fn take_deferred_session_doc_revision(
         return None;
     }
     entry.docs.remove(doc_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use affine_store::workspace_db::{
+        DocPropertiesRow, FavoritePosition, FavoriteRef, PageIdSource,
+    };
+    use y_octo::{Any, DocOptions};
+
+    use super::*;
+
+    fn raw_table_update(rows: &[(&str, &[(&str, Any)])]) -> Vec<u8> {
+        let doc = DocOptions::from_identity(99, "raw-table".into()).build();
+        for (row_pk, fields) in rows {
+            let mut map = doc.get_or_create_map(*row_pk).unwrap();
+            for (field, val) in *fields {
+                map.insert((*field).into(), val.clone()).unwrap();
+            }
+        }
+        doc.encode_state_as_update_v1(&Default::default()).unwrap()
+    }
+
+    #[test]
+    fn scan_doc_property_flags_skips_corrupt_id_and_preserves_row_id_key() {
+        let mut db = WorkspaceDb::new("ws-props", "u-props", 1);
+        let update = raw_table_update(&[
+            // Corrupt: missing "id"
+            (
+                "missing-id",
+                &[
+                    ("primaryMode", Any::String("edgeless".into())),
+                    ("journal", Any::String("2026-12-09".into())),
+                ],
+            ),
+            // Corrupt: non-string "id"
+            (
+                "int-id",
+                &[
+                    ("id", Any::Integer(42)),
+                    ("primaryMode", Any::String("edgeless".into())),
+                ],
+            ),
+            // Valid row where row_pk != row.id
+            (
+                "pk-alpha",
+                &[
+                    ("id", Any::String("doc-actual".into())),
+                    ("primaryMode", Any::String("edgeless".into())),
+                    ("pageWidth", Any::String("fullWidth".into())),
+                    ("journal", Any::String("2026-12-09".into())),
+                ],
+            ),
+            // Duplicate row.id across two row_pks: lexicographically larger row_pk wins
+            (
+                "pk-dup-1",
+                &[
+                    ("id", Any::String("doc-dup".into())),
+                    ("primaryMode", Any::String("page".into())),
+                ],
+            ),
+            (
+                "pk-dup-2",
+                &[
+                    ("id", Any::String("doc-dup".into())),
+                    ("primaryMode", Any::String("edgeless".into())),
+                ],
+            ),
+        ]);
+        db.load_db_table(WorkspaceDbTableName::DocProperties, &update)
+            .unwrap();
+
+        let scanned = scan_doc_property_flags(&db);
+        let reference: BTreeMap<String, DocPropertiesRow> =
+            table_rows::<DocPropertiesRow>(&db, WorkspaceDbTableName::DocProperties)
+                .unwrap()
+                .into_iter()
+                .map(|p| (p.id.clone(), p))
+                .collect();
+
+        assert_eq!(scanned.len(), reference.len());
+        assert!(!scanned.contains_key("missing-id"));
+        assert!(!scanned.contains_key("int-id"));
+        assert!(!scanned.contains_key("pk-alpha"));
+        for (id, ref_row) in &reference {
+            let (_, flags) = scanned.get(id).expect("matching id");
+            assert_eq!(flags.primary_mode, ref_row.primary_mode);
+            assert_eq!(flags.page_width, ref_row.page_width);
+            assert_eq!(flags.journal, ref_row.journal);
+        }
+    }
+
+    #[test]
+    fn doc_favorite_ids_handles_legacy_fallback_and_corrupt_favorite_rows() {
+        // Case 1: no Favorite table -> legacy_favorites fallback from DocProperties.favorite == true
+        let mut legacy_db = WorkspaceDb::new("ws-leg", "u-leg", 1);
+        legacy_db
+            .upsert_db_row(
+                WorkspaceDbTableName::DocProperties,
+                &serde_json::json!({
+                    "id": "doc-leg-fav",
+                    "favorite": true,
+                }),
+            )
+            .unwrap();
+        legacy_db
+            .upsert_db_row(
+                WorkspaceDbTableName::DocProperties,
+                &serde_json::json!({
+                    "id": "doc-leg-no",
+                    "favorite": false,
+                }),
+            )
+            .unwrap();
+        assert!(!legacy_db.has_favorite_table());
+        let leg_ids = doc_favorite_ids(&legacy_db);
+        assert_eq!(leg_ids, HashSet::from(["doc-leg-fav".to_owned()]));
+
+        // Case 2: Favorite table present -> requires both valid doc:<id> key and string index
+        let mut fav_db = WorkspaceDb::new("ws-fav", "u-fav", 1);
+        fav_db
+            .place_favorite(
+                &FavoriteRef::new(FavoriteKind::Doc, "doc-ok"),
+                FavoritePosition::Last,
+            )
+            .unwrap();
+        let corrupt_update = raw_table_update(&[
+            // Missing index
+            (
+                "doc:doc-no-idx",
+                &[("key", Any::String("doc:doc-no-idx".into()))],
+            ),
+            // Non-string index
+            (
+                "doc:doc-int-idx",
+                &[
+                    ("key", Any::String("doc:doc-int-idx".into())),
+                    ("index", Any::Integer(7)),
+                ],
+            ),
+            // Empty doc id
+            (
+                "doc:",
+                &[
+                    ("key", Any::String("doc:".into())),
+                    ("index", Any::String("a1".into())),
+                ],
+            ),
+            // Non-doc favorite
+            (
+                "folder:f1",
+                &[
+                    ("key", Any::String("folder:f1".into())),
+                    ("index", Any::String("a2".into())),
+                ],
+            ),
+        ]);
+        fav_db.merge_remote_favorites(&corrupt_update).unwrap();
+        assert!(fav_db.has_favorite_table());
+
+        let actual = doc_favorite_ids(&fav_db);
+        let expected: HashSet<String> = fav_db
+            .favorites()
+            .into_iter()
+            .filter_map(|r| (r.target.kind == FavoriteKind::Doc).then_some(r.target.id))
+            .collect();
+        assert_eq!(actual, expected);
+        assert_eq!(actual, HashSet::from(["doc-ok".to_owned()]));
+    }
+
+    #[test]
+    fn read_workspace_metadata_1k_docs_10_custom_props_200_favorites_matches_reference() {
+        let mut db = WorkspaceDb::new("ws-1k", "u-1k", 1);
+        db.initialize_meta().unwrap();
+        for i in 0..1000 {
+            let doc_id = format!("doc-{i:04}");
+            db.create_page(
+                PageIdSource::Explicit(&doc_id),
+                &format!("Title {i}"),
+                1_700_000_000_000 + i as i64,
+            )
+            .unwrap();
+
+            let mut row = serde_json::Map::new();
+            row.insert("id".to_owned(), serde_json::Value::String(doc_id.clone()));
+            if i % 2 == 0 {
+                row.insert(
+                    "primaryMode".to_owned(),
+                    serde_json::Value::String("edgeless".to_owned()),
+                );
+            }
+            if i % 3 == 0 {
+                row.insert(
+                    "pageWidth".to_owned(),
+                    serde_json::Value::String("fullWidth".to_owned()),
+                );
+            }
+            if i % 7 == 0 {
+                row.insert(
+                    "journal".to_owned(),
+                    serde_json::Value::String("2026-12-09".to_owned()),
+                );
+            }
+            for p in 0..10 {
+                row.insert(
+                    format!("custom:p{p}"),
+                    serde_json::Value::String(format!("v-{i}-{p}")),
+                );
+            }
+            db.upsert_db_row(
+                WorkspaceDbTableName::DocProperties,
+                &serde_json::Value::Object(row),
+            )
+            .unwrap();
+
+            if i < 200 {
+                db.place_favorite(
+                    &FavoriteRef::new(FavoriteKind::Doc, &doc_id),
+                    FavoritePosition::Last,
+                )
+                .unwrap();
+            }
+        }
+
+        let actual = read_workspace_metadata(&db).unwrap();
+        let ref_props: BTreeMap<String, DocPropertiesRow> =
+            table_rows::<DocPropertiesRow>(&db, WorkspaceDbTableName::DocProperties)
+                .unwrap()
+                .into_iter()
+                .map(|p| (p.id.clone(), p))
+                .collect();
+        let ref_favs: HashSet<FavoriteRef> = db.favorites().into_iter().map(|r| r.target).collect();
+
+        assert_eq!(actual.docs.len(), 1000);
+        for (id, meta) in &actual.docs {
+            let props = ref_props.get(id);
+            assert_eq!(
+                meta.default_mode,
+                DocMode::from_wire(props.and_then(|p| p.primary_mode.as_deref()))
+            );
+            assert_eq!(
+                meta.page_width,
+                PageWidth::from_wire(props.and_then(|p| p.page_width.as_deref()))
+            );
+            assert_eq!(
+                meta.journal_date,
+                props
+                    .and_then(|p| p.journal.clone())
+                    .filter(|s| !s.is_empty())
+            );
+            assert_eq!(
+                meta.is_favorite,
+                ref_favs.contains(&FavoriteRef::new(FavoriteKind::Doc, id))
+            );
+        }
+    }
 }

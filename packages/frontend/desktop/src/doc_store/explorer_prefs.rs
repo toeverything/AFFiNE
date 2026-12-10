@@ -9,7 +9,6 @@ use affine_store::workspace_db::{
     WorkspaceDbTableName,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::{DesktopDocStore, stored_ms};
 use crate::split_view::DesktopRoute;
@@ -512,29 +511,52 @@ fn read_property_snapshot(db: &WorkspaceDb, visible_ids: &[String]) -> ExplorerP
                         .any(|(id, _, _)| *id == def.id)
             })
             .collect();
-    let mut custom_values = BTreeMap::new();
+    let mut custom_values: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     if !custom_defs.is_empty()
+        && !visible_ids.is_empty()
         && let Some(table) = db.db_table(WorkspaceDbTableName::DocProperties)
     {
-        for doc_id in visible_ids {
-            let Some(raw) = table.get_raw_row(doc_id) else {
-                continue;
-            };
-            let mut per_doc = BTreeMap::new();
-            for def in &custom_defs {
-                let field = format!("custom:{}", def.id);
-                if let Some(value) = raw
-                    .get(&field)
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    per_doc.insert(def.id.clone(), value.to_owned());
+        let visible_set: HashSet<&str> = visible_ids.iter().map(String::as_str).collect();
+        let custom_def_ids: HashSet<&str> = custom_defs.iter().map(|def| def.id.as_str()).collect();
+        let mut cur_pk_buf = String::new();
+        let mut has_cur = false;
+        let mut keep_row = false;
+        let mut per_doc: BTreeMap<String, String> = BTreeMap::new();
+        table.for_each_row_field(|row_pk, field, read_text| {
+            if !has_cur || row_pk != cur_pk_buf.as_str() {
+                if has_cur && !per_doc.is_empty() {
+                    custom_values.insert(cur_pk_buf.clone(), std::mem::take(&mut per_doc));
                 }
+                cur_pk_buf.clear();
+                cur_pk_buf.push_str(row_pk);
+                has_cur = true;
+                keep_row = visible_set.contains(row_pk);
             }
-            if !per_doc.is_empty() {
-                custom_values.insert(doc_id.clone(), per_doc);
+            if !keep_row {
+                return;
             }
+            let Some(prop_id) = field.strip_prefix("custom:") else {
+                return;
+            };
+            if !custom_def_ids.contains(prop_id) {
+                return;
+            }
+            let Some(raw) = read_text() else {
+                return;
+            };
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            let value = if trimmed.len() == raw.len() {
+                raw
+            } else {
+                trimmed.to_owned()
+            };
+            per_doc.insert(prop_id.to_owned(), value);
+        });
+        if has_cur && !per_doc.is_empty() {
+            custom_values.insert(cur_pk_buf, per_doc);
         }
     }
     let created_at_ms = db
@@ -886,5 +908,111 @@ mod tests {
         assert_eq!(loads, 1);
         assert_eq!(saves, 0);
         assert_eq!(*storage.writes.borrow(), writes_before);
+    }
+
+    fn reference_custom_values(
+        db: &WorkspaceDb,
+        custom_defs: &[DocCustomPropertyInfoRow],
+        visible_ids: &[String],
+    ) -> BTreeMap<String, BTreeMap<String, String>> {
+        let mut custom_values = BTreeMap::new();
+        if !custom_defs.is_empty()
+            && let Some(table) = db.db_table(WorkspaceDbTableName::DocProperties)
+        {
+            for doc_id in visible_ids {
+                let Some(raw) = table.get_raw_row(doc_id) else {
+                    continue;
+                };
+                let mut per_doc = BTreeMap::new();
+                for def in custom_defs {
+                    let field = format!("custom:{}", def.id);
+                    if let Some(value) = raw
+                        .get(&field)
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        per_doc.insert(def.id.clone(), value.to_owned());
+                    }
+                }
+                if !per_doc.is_empty() {
+                    custom_values.insert(doc_id.clone(), per_doc);
+                }
+            }
+        }
+        custom_values
+    }
+
+    #[test]
+    fn read_property_snapshot_trims_empty_filters_invisible_and_matches_reference_1k() {
+        let mut db = affine_store::workspace_db::WorkspaceDb::new("ws-snap", "u-snap", 1);
+        let prop_ids: Vec<String> = (0..10).map(|i| format!("prop-{i}")).collect();
+        for (i, prop_id) in prop_ids.iter().enumerate() {
+            db.upsert_db_row(
+                WorkspaceDbTableName::DocCustomPropertyInfo,
+                &DocCustomPropertyInfoRow {
+                    id: prop_id.clone(),
+                    name: Some(format!("Prop {i}")),
+                    property_type: "text".to_owned(),
+                    show: None,
+                    index: Some(format!("a{i}")),
+                    icon: None,
+                    additional_data: None,
+                    is_deleted: None,
+                },
+            )
+            .unwrap();
+        }
+
+        let mut visible_ids = Vec::with_capacity(800);
+        for doc_idx in 0..1000 {
+            let doc_id = format!("doc-{doc_idx:04}");
+            let mut row = serde_json::Map::new();
+            row.insert("id".to_owned(), serde_json::Value::String(doc_id.clone()));
+            for (p_idx, prop_id) in prop_ids.iter().enumerate() {
+                let key = format!("custom:{prop_id}");
+                let val = match (doc_idx + p_idx) % 5 {
+                    0 => serde_json::Value::String(String::new()),
+                    1 => serde_json::Value::String("   \t\n ".to_owned()),
+                    2 => serde_json::Value::String(format!("  val-{doc_idx}-{p_idx}  ")),
+                    3 => serde_json::Value::Bool(true),
+                    _ => serde_json::Value::String(format!("plain-{doc_idx}-{p_idx}")),
+                };
+                row.insert(key, val);
+            }
+            db.upsert_db_row(
+                WorkspaceDbTableName::DocProperties,
+                &serde_json::Value::Object(row),
+            )
+            .unwrap();
+            if doc_idx < 800 {
+                visible_ids.push(doc_id);
+            }
+        }
+        // Extra doc with only whitespace/empty values must not create an outer entry.
+        db.upsert_db_row(
+            WorkspaceDbTableName::DocProperties,
+            &serde_json::json!({
+                "id": "doc-empty-only",
+                "custom:prop-0": "   ",
+                "custom:prop-1": ""
+            }),
+        )
+        .unwrap();
+        visible_ids.push("doc-empty-only".to_owned());
+
+        let snapshot = read_property_snapshot(&db, &visible_ids);
+        let expected = reference_custom_values(&db, &snapshot.custom_defs, &visible_ids);
+        assert_eq!(snapshot.custom_values, expected);
+        assert!(!snapshot.custom_values.contains_key("doc-empty-only"));
+        assert!(!snapshot.custom_values.contains_key("doc-0800"));
+        assert_eq!(
+            snapshot
+                .custom_values
+                .get("doc-0002")
+                .and_then(|m| m.get("prop-0"))
+                .map(String::as_str),
+            Some("val-2-0")
+        );
     }
 }
