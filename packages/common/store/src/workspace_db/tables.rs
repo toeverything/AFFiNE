@@ -712,26 +712,59 @@ impl YjsTableDoc {
     /// Visit each field of a live row with its primary key, field name, and text reader.
     /// The reader copies the value only when the visitor calls it.
     /// The visitor runs in a read transaction and must use the reader to access this row.
-    pub fn for_each_row_field(
+    pub fn for_each_row_field(&self, visit: impl FnMut(&str, &str, &dyn Fn() -> Option<String>)) {
+        self.for_each_selected_row_field(&self.doc.keys(), visit);
+    }
+
+    /// Do [`Self::for_each_row_field`] only for the live rows in `row_keys`, in that order.
+    pub fn for_each_selected_row_field<S: AsRef<str>>(
         &self,
+        row_keys: &[S],
         mut visit: impl FnMut(&str, &str, &dyn Fn() -> Option<String>),
     ) {
-        let mut keys = self.doc.keys();
-        self.visit_rows_for_items(
-            &mut keys,
-            |key| key.as_str(),
-            |key, row| {
-                if is_row_deleted(row) {
-                    return;
+        self.visit_selected_rows(row_keys, |key, row| {
+            for field in row.keys() {
+                visit(key, field, &|| match row.get(field) {
+                    Some(Value::Any(Any::String(text))) => Some(text),
+                    _ => None,
+                });
+            }
+        });
+    }
+
+    /// Do [`Self::get_row_bool`] for `row_keys` in one read transaction, only for booleans.
+    pub fn for_each_selected_row_bool<S: AsRef<str>>(
+        &self,
+        row_keys: &[S],
+        field: &str,
+        mut visit: impl FnMut(&str, bool),
+    ) {
+        if field == DELETED_FLAG_KEY {
+            return;
+        }
+        self.visit_selected_rows(row_keys, |key, row| match row.get(field) {
+            Some(Value::Any(Any::True)) => visit(key, true),
+            Some(Value::Any(Any::False)) => visit(key, false),
+            _ => {}
+        });
+    }
+
+    fn visit_selected_rows<S: AsRef<str>>(
+        &self,
+        row_keys: &[S],
+        mut visit: impl FnMut(&str, &MapRead<'_>),
+    ) {
+        let maps = self.resolve_row_maps(row_keys.len(), |idx| row_keys[idx].as_ref());
+        let _ = self.doc.transact(|tx| {
+            for (key, map) in row_keys.iter().zip(&maps) {
+                if let Some(map) = map
+                    && let Ok(row) = tx.map(map)
+                    && !is_row_deleted(&row)
+                {
+                    visit(key.as_ref(), &row);
                 }
-                for field in row.keys() {
-                    visit(key, field, &|| match row.get(field) {
-                        Some(Value::Any(Any::String(text))) => Some(text),
-                        _ => None,
-                    });
-                }
-            },
-        );
+            }
+        });
     }
 
     /// Return `true` if `primary_key` exists in the underlying YDoc with `$$DELETED = true`.
@@ -779,6 +812,67 @@ mod tests {
             .unwrap();
         table.soft_delete("doc").unwrap();
         assert_eq!(table.get_row_bool("doc", "isTemplate"), None);
+    }
+
+    #[test]
+    fn selected_row_scans_visit_live_selected_rows_in_order() {
+        let name = WorkspaceDbTableName::DocProperties;
+        let mut table = YjsTableDoc::new(
+            name.local_doc_id(),
+            name.primary_key_field(),
+            name.known_fields(),
+            1,
+        );
+        for row in [
+            json!({"id": "a", "isTemplate": true, "note": "x", "n": 1}),
+            json!({"id": "b", "isTemplate": false, "note": "y"}),
+            json!({"id": "c", "isTemplate": "true"}),
+            json!({"id": "gone", "isTemplate": true, "note": "z"}),
+        ] {
+            table.upsert_row(&row).unwrap();
+        }
+        table.soft_delete("gone").unwrap();
+
+        let mut all = Vec::new();
+        table.for_each_row_field(|key, field, read| {
+            all.push((key.to_owned(), field.to_owned(), read()))
+        });
+        all.sort();
+        let keys = ["c", "missing", "gone", "a", "b"];
+        let mut selected = Vec::new();
+        table.for_each_selected_row_field(&keys, |key, field, read| {
+            selected.push((key.to_owned(), field.to_owned(), read()));
+        });
+        // The rows come in the order of `keys`. The fields of a row come in no fixed order.
+        let order: Vec<_> = selected.iter().map(|(key, ..)| key.as_str()).collect();
+        assert!(
+            order.is_sorted_by_key(|key| keys.iter().position(|k| k == key)),
+            "{order:?}"
+        );
+        selected.sort();
+        assert_eq!(selected, all);
+        assert!(selected.contains(&("a".into(), "note".into(), Some("x".into()))));
+        assert!(selected.contains(&("a".into(), "n".into(), None)));
+
+        for (field, expected) in [
+            ("isTemplate", vec![("a", true), ("b", false)]),
+            ("note", vec![]),
+            (DELETED_FLAG_KEY, vec![]),
+        ] {
+            let mut read = Vec::new();
+            table.for_each_selected_row_bool(&keys, field, |key, value| {
+                read.push((key.to_owned(), value))
+            });
+            read.sort();
+            let expected: Vec<_> = expected
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value))
+                .collect();
+            assert_eq!(read, expected, "{field}");
+            for (key, value) in &read {
+                assert_eq!(table.get_row_bool(key, field), Some(*value));
+            }
+        }
     }
 
     #[test]

@@ -1,6 +1,7 @@
 mod favorites;
 pub mod root_doc;
 mod root_doc_page_tags;
+mod root_doc_pages;
 pub mod share_destinations;
 mod table_serde;
 pub mod tables;

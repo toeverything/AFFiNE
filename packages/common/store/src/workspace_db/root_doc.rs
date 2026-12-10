@@ -1,10 +1,10 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use sha2::{Digest, Sha256};
 use y_octo::{
     Any, DocOptions, DocSession, SessionConfig, SessionReadValue, SessionTxOrigin,
-    SessionUndoConfig, SessionValue, TypeIdentity, TypePath, TypeTarget, YTypeKind,
+    SessionUndoConfig, SessionValue, TypePath, TypeTarget, YTypeKind,
 };
 
 use crate::error::{StoreError, StoreResult};
@@ -88,21 +88,15 @@ pub fn rotate_doc_session_client_if_required<Tag: Clone + Send + Sync + 'static>
     Ok(())
 }
 
-#[derive(Clone, Debug)]
-struct PageIndex {
-    revision: u64,
-    array_len: u64,
-    first_target_by_id: HashMap<String, TypeIdentity>,
-}
-
 /// Authoritative coordinator for the AFFiNE workspace root YDoc (`meta.pages` + `spaces[pageId]`).
 pub struct WorkspaceRootDoc {
     space_id: String,
     pub(super) root: DocSession<()>,
     baseline_sv: Vec<u8>,
     local_writeback: bool,
-    revision: u64,
-    page_index: Mutex<Option<PageIndex>>,
+    pub(super) revision: u64,
+    pub(super) page_index: Mutex<Option<super::root_doc_pages::PageIndex>>,
+    pub(super) pages_cache: Mutex<Option<super::root_doc_pages::CachedPages>>,
 }
 
 impl WorkspaceRootDoc {
@@ -126,6 +120,7 @@ impl WorkspaceRootDoc {
             local_writeback: false,
             revision: 0,
             page_index: Mutex::new(None),
+            pages_cache: Mutex::new(None),
         }
     }
 
@@ -350,33 +345,18 @@ impl WorkspaceRootDoc {
             Ok(())
         })?;
         if has_page {
-            self.advance_page_index_rev(prev_rev);
-        } else if let Ok(slot) = self.page_index.get_mut() {
-            *slot = slot
-                .take()
-                .filter(|i| i.revision == prev_rev)
-                .and_then(|mut idx| {
-                    let n = idx.array_len;
-                    match (
-                        self.root.read_array_at(&pages_target, n),
-                        self.root.read_array_at(&pages_target, n + 1),
-                    ) {
-                        (Ok(Some(SessionReadValue::Map(m))), Ok(None))
-                            if matches!(
-                                self.root.get_map_value(&TypeTarget::Identity(m.clone()), "id"),
-                                Ok(Some(SessionReadValue::Any(Any::String(ref id)))) if id == &effective_page_id
-                            ) =>
-                        {
-                            idx.first_target_by_id
-                                .entry(effective_page_id.clone())
-                                .or_insert(m);
-                            idx.array_len = n + 1;
-                            idx.revision = self.revision;
-                            Some(idx)
-                        }
-                        _ => None,
-                    }
-                });
+            self.sync_page_edit(prev_rev, &effective_page_id, |_| {});
+        } else {
+            let page = PageMetaEntry {
+                id: effective_page_id.clone(),
+                title: title.to_string(),
+                create_date_ms: (create_date_ms as f64) as i64,
+                updated_date_ms: None,
+                tags: Vec::new(),
+                trashed: false,
+                trash_date_ms: None,
+            };
+            self.sync_appended_page(prev_rev, page);
         }
 
         Ok(CreatePageOutcome {
@@ -413,7 +393,9 @@ impl WorkspaceRootDoc {
             let prev_rev = self.revision;
             self.local_writeback = true;
             self.revision = self.revision.wrapping_add(1);
-            self.advance_page_index_rev(prev_rev);
+            self.sync_page_edit(prev_rev, page_id, |page| {
+                new_title.clone_into(&mut page.title)
+            });
         }
 
         Ok(commit.map(|c| c.update))
@@ -485,7 +467,10 @@ impl WorkspaceRootDoc {
             .map_err(|err| StoreError::YOcto(err.to_string()))?;
             Ok(())
         })?;
-        self.advance_page_index_rev(prev_rev);
+        self.sync_page_edit(prev_rev, page_id, |page| {
+            page.trashed = true;
+            page.trash_date_ms = Some((trash_date_ms as f64) as i64);
+        });
         Ok(update)
     }
 
@@ -513,7 +498,10 @@ impl WorkspaceRootDoc {
                 .map_err(|err| StoreError::YOcto(err.to_string()))?;
             Ok(())
         })?;
-        self.advance_page_index_rev(prev_rev);
+        self.sync_page_edit(prev_rev, page_id, |page| {
+            page.trashed = false;
+            page.trash_date_ms = None;
+        });
         Ok(update)
     }
 
@@ -559,9 +547,7 @@ impl WorkspaceRootDoc {
 
     /// Apply a remote update to the root document and report newly discovered subdoc GUIDs.
     pub fn apply_remote_update(&mut self, bytes: &[u8]) -> StoreResult<RemoteRootApply> {
-        if let Ok(slot) = self.page_index.get_mut() {
-            *slot = None;
-        }
+        self.clear_page_caches();
         let before: BTreeSet<String> = self.subdoc_guids()?.into_values().collect();
         let commits = self
             .root
@@ -588,93 +574,6 @@ impl WorkspaceRootDoc {
 
         Ok(RemoteRootApply {
             newly_discovered_subdocs: discovered.into_iter().collect(),
-        })
-    }
-
-    /// List all page metadata entries in `meta.pages` without mutating the document.
-    ///
-    /// Replicas that add the same page or the same tag at the same time merge to two entries of
-    /// it. A page is a set of tags, and `meta.pages` is a set of pages by `id`: the first entry of
-    /// each page and of each tag counts, the others are skipped, as [`Self::set_page_tags`] and
-    /// the other edits of a page use the first entry of its `id`.
-    pub fn list_pages(&self) -> StoreResult<Vec<PageMetaEntry>> {
-        let pages_target = TypeTarget::Path(TypePath::root("meta").key("pages"));
-        let Ok(items) = self.root.read_array(&pages_target) else {
-            return Ok(Vec::new());
-        };
-
-        let mut result = Vec::with_capacity(items.len());
-        let mut listed = HashSet::with_capacity(items.len());
-        for item in items {
-            let SessionReadValue::Map(map_id) = item else {
-                continue;
-            };
-            let entry = self.read_page_map(&TypeTarget::Identity(map_id))?;
-            if !entry.id.is_empty() && listed.insert(entry.id.clone()) {
-                result.push(entry);
-            }
-        }
-
-        Ok(result)
-    }
-
-    /// Read a single page metadata entry by `page_id`.
-    pub fn get_page(&self, page_id: &str) -> StoreResult<Option<PageMetaEntry>> {
-        if page_id.is_empty() {
-            return Ok(None);
-        }
-        let Some(target) = self.find_page_map_target(page_id)? else {
-            return Ok(None);
-        };
-        Ok(Some(self.read_page_map(&target)?))
-    }
-
-    fn read_page_map(&self, target: &TypeTarget) -> StoreResult<PageMetaEntry> {
-        let entries = self
-            .root
-            .read_map(target)
-            .map_err(|err| StoreError::YOcto(err.to_string()))?;
-        let mut id = String::new();
-        let mut title = String::new();
-        let mut create_date_ms = 0i64;
-        let mut updated_date_ms = None;
-        let mut tags = Vec::new();
-        let mut trashed = false;
-        let mut trash_date_ms = None;
-
-        for (key, value) in entries {
-            match key.as_str() {
-                "id" => {
-                    if let SessionReadValue::Any(Any::String(s)) = value {
-                        id = s;
-                    }
-                }
-                "title" => {
-                    if let SessionReadValue::Any(Any::String(s)) = value {
-                        title = s;
-                    }
-                }
-                "createDate" => {
-                    if let Some(n) = any_to_i64(&value) {
-                        create_date_ms = n;
-                    }
-                }
-                "updatedDate" => updated_date_ms = any_to_i64(&value),
-                "trash" => trashed = matches!(value, SessionReadValue::Any(Any::True)),
-                "trashDate" => trash_date_ms = any_to_i64(&value),
-                "tags" => tags = self.read_page_tags(value)?,
-                _ => {}
-            }
-        }
-
-        Ok(PageMetaEntry {
-            id,
-            title,
-            create_date_ms,
-            updated_date_ms,
-            tags,
-            trashed,
-            trash_date_ms,
         })
     }
 
@@ -716,68 +615,6 @@ impl WorkspaceRootDoc {
         body_result?;
         let commit = commit_result?;
         Ok(commit.map(|c| c.update))
-    }
-
-    pub(super) fn find_page_map_target(&self, page_id: &str) -> StoreResult<Option<TypeTarget>> {
-        if page_id.is_empty() {
-            return Ok(None);
-        }
-        let mut guard = self
-            .page_index
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard
-            .as_ref()
-            .is_none_or(|idx| idx.revision != self.revision)
-        {
-            *guard = Some(self.build_page_index()?);
-        }
-        Ok(guard
-            .as_ref()
-            .and_then(|idx| idx.first_target_by_id.get(page_id))
-            .cloned()
-            .map(TypeTarget::Identity))
-    }
-
-    fn build_page_index(&self) -> StoreResult<PageIndex> {
-        let pages_target = TypeTarget::Path(TypePath::root("meta").key("pages"));
-        let items = self.root.read_array(&pages_target).unwrap_or_default();
-        let array_len = items.len() as u64;
-        let mut first_target_by_id = HashMap::with_capacity(items.len());
-        for item in items {
-            if let SessionReadValue::Map(map_id) = item
-                && let Some(SessionReadValue::Any(Any::String(id))) = self
-                    .root
-                    .get_map_value(&TypeTarget::Identity(map_id.clone()), "id")
-                    .map_err(|err| StoreError::YOcto(err.to_string()))?
-                && !id.is_empty()
-            {
-                first_target_by_id.entry(id).or_insert(map_id);
-            }
-        }
-        Ok(PageIndex {
-            revision: self.revision,
-            array_len,
-            first_target_by_id,
-        })
-    }
-
-    fn advance_page_index_rev(&mut self, prev_rev: u64) {
-        if let Ok(Some(idx)) = self.page_index.get_mut()
-            && idx.revision == prev_rev
-        {
-            idx.revision = self.revision;
-        }
-    }
-}
-
-fn any_to_i64(value: &SessionReadValue) -> Option<i64> {
-    match value {
-        SessionReadValue::Any(Any::Integer(n)) => Some(i64::from(*n)),
-        SessionReadValue::Any(Any::BigInt64(n)) => Some(*n),
-        SessionReadValue::Any(Any::Float64(f)) => Some(f.0 as i64),
-        SessionReadValue::Any(Any::Float32(f)) => Some(f.0 as i64),
-        _ => None,
     }
 }
 

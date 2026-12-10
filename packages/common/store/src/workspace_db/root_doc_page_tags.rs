@@ -18,10 +18,28 @@ impl WorkspaceRootDoc {
         let Some(target) = self.find_page_map_target(page_id)? else {
             return Err(StoreError::DocNotFound(page_id.to_string()));
         };
+        let prev_rev = self.revision();
+        let update = self.write_page_tags(&target, tags)?;
+        // Read the merged array back so the cached tags keep the order of `list_pages`. If the
+        // read fails, the cache stays behind and the next list scans `meta.pages` again.
+        if update.is_some()
+            && let Ok(Some(value)) = self.root.get_map_value(&target, "tags")
+            && let Ok(tags) = self.read_page_tags(value)
+        {
+            self.sync_page_edit(prev_rev, page_id, |page| page.tags = tags);
+        }
+        Ok(update)
+    }
+
+    fn write_page_tags(
+        &mut self,
+        target: &TypeTarget,
+        tags: &[String],
+    ) -> StoreResult<Option<Vec<u8>>> {
         let wanted: BTreeSet<&str> = tags.iter().map(String::as_str).collect();
         let current = self
             .root
-            .get_map_value(&target, "tags")
+            .get_map_value(target, "tags")
             .map_err(|err| StoreError::YOcto(err.to_string()))?;
         let Some(SessionReadValue::Array(array_id)) = current else {
             let mut seen = BTreeSet::new();
@@ -31,7 +49,7 @@ impl WorkspaceRootDoc {
                 .map(|tag| SessionValue::Any(Any::String(tag.clone())))
                 .collect();
             return self.with_tx(|root| {
-                root.map_set(&target, "tags".to_string(), SessionValue::Array(tags))
+                root.map_set(target, "tags".to_string(), SessionValue::Array(tags))
                     .map(drop)
                     .map_err(|err| StoreError::YOcto(err.to_string()))
             });
