@@ -5,159 +5,188 @@ use blocksuite_editor::{
     database::{format_database_date, format_database_number, format_database_progress},
 };
 use blocksuite_playground_doc::read::{
-    DatabaseCellValue, DatabaseColumn, DatabaseData, DatabaseSelectOption, RichText, TableData,
+    DatabaseCellValue, DatabaseColumn, DatabaseData, DatabaseRow, DatabaseSelectOption, RichText,
+    TableData,
 };
 use y_octo::{Any, TextAttributes, TextDeltaOp, TextInsert};
 
 use super::{Document, markdown_escape};
 
+const MARKS: [(&str, &str, &str); 4] = [
+    ("bold", "strong", "**"),
+    ("italic", "em", "*"),
+    ("strike", "s", "~~"),
+    ("underline", "u", ""),
+];
+
 impl<'a> Document<'a> {
-    pub(super) fn simple_rows(self, data: &TableData) -> Vec<Vec<String>> {
-        data.rows
-            .iter()
-            .map(|row| {
-                data.columns
-                    .iter()
-                    .map(|col| {
-                        data.cell(&row.row_id, &col.column_id)
-                            .map_or_else(String::new, |cell| self.inline(&cell.text))
-                    })
-                    .collect()
-            })
-            .collect()
+    pub(super) fn write_simple_table(self, data: &TableData, out: &mut String) {
+        if data.rows.is_empty() || data.columns.is_empty() {
+            return;
+        }
+        let has_body_rows = data.rows.len() > 1;
+        let col_count = data.columns.len();
+        let mut cell_buf = String::new();
+        if self.html {
+            out.push_str("<table>\n");
+        }
+        for (index, row) in data.rows.iter().enumerate() {
+            let header = index == 0;
+            out.push_str(if !self.html {
+                "|"
+            } else if header {
+                "<thead><tr>"
+            } else {
+                "<tr>"
+            });
+            for col in &data.columns {
+                write_table_cell(self.html, header, out, &mut cell_buf, |dst| {
+                    if let Some(cell) = data.cell(&row.row_id, &col.column_id) {
+                        self.write_inline(&cell.text, dst);
+                    }
+                });
+            }
+            write_table_row_end(self.html, header, col_count, has_body_rows, out);
+        }
+        write_table_end(self.html, has_body_rows, out);
     }
 
-    pub(super) fn database_rows(self, data: &DatabaseData) -> Vec<Vec<String>> {
+    pub(super) fn write_database_table(self, data: &DatabaseData, out: &mut String) {
         let has_title = data
             .columns
             .iter()
             .any(|column| column.column_type == "title");
-        let select_options: Vec<Vec<DatabaseSelectOption>> = data
-            .columns
-            .iter()
-            .map(DatabaseColumn::select_options)
-            .collect();
-        let mut rows = vec![
-            (!has_title)
-                .then(|| self.text("Title"))
-                .into_iter()
-                .chain(data.columns.iter().map(|column| self.text(&column.name)))
-                .collect(),
-        ];
-        rows.extend(data.rows.iter().map(|row| {
-            (!has_title)
-                .then(|| self.inline(&row.title))
-                .into_iter()
-                .chain(
-                    data.columns
-                        .iter()
-                        .zip(&select_options)
-                        .map(|(column, options)| {
-                            if column.column_type == "title" {
-                                return self.inline(&row.title);
-                            }
-                            let cell = data.cell(&row.row_id, &column.id);
-                            match cell {
-                                Some(cell)
-                                    if matches!(
-                                        column.column_type.as_str(),
-                                        "date" | "number" | "progress"
-                                    ) =>
-                                {
-                                    self.text(&database_number(column, cell))
-                                }
-                                Some(DatabaseCellValue::RichText(text)) => self.inline(text),
-                                Some(DatabaseCellValue::Text(text))
-                                    if column.column_type == "select" =>
-                                {
-                                    self.text(
-                                        options
-                                            .iter()
-                                            .find(|option| option.id == *text)
-                                            .map_or(text.as_str(), |option| option.value.as_str()),
-                                    )
-                                }
-                                Some(DatabaseCellValue::Text(text)) => self.text(text),
-                                Some(DatabaseCellValue::MultiSelect(ids)) => self.text(
-                                    &ids.iter()
-                                        .map(|id| {
-                                            options
-                                                .iter()
-                                                .find(|option| option.id == *id)
-                                                .map_or(id.as_str(), |option| option.value.as_str())
-                                        })
-                                        .collect::<Vec<_>>()
-                                        .join(", "),
-                                ),
-                                Some(DatabaseCellValue::Number(n)) => n.to_string(),
-                                Some(DatabaseCellValue::Integer(n)) => n.to_string(),
-                                Some(DatabaseCellValue::Bool(value)) => value.to_string(),
-                                Some(DatabaseCellValue::Json(value)) => {
-                                    self.text(&value.to_string())
-                                }
-                                _ => String::new(),
-                            }
-                        }),
-                )
-                .collect()
-        }));
-        rows
-    }
-
-    pub(super) fn table(self, rows: Vec<Vec<String>>, out: &mut String) {
-        let Some(header) = rows.first().filter(|row| !row.is_empty()) else {
+        let col_count = usize::from(!has_title) + data.columns.len();
+        if col_count == 0 {
             return;
-        };
+        }
+        let mut cell_buf = String::new();
         if self.html {
             out.push_str("<table>\n");
         }
-        for (index, row) in rows.iter().enumerate() {
-            if self.html {
-                let tag = if index == 0 { "th" } else { "td" };
-                out.push_str(if index == 0 { "<thead><tr>" } else { "<tr>" });
-                for cell in row {
-                    let _ = write!(out, "<{tag}>{cell}</{tag}>");
+        out.push_str(if self.html { "<thead><tr>" } else { "|" });
+        if !has_title {
+            write_table_cell(self.html, true, out, &mut cell_buf, |dst| {
+                self.write_text("Title", dst);
+            });
+        }
+        for column in &data.columns {
+            write_table_cell(self.html, true, out, &mut cell_buf, |dst| {
+                self.write_text(&column.name, dst);
+            });
+        }
+        if data.rows.is_empty() {
+            write_table_row_end(self.html, true, col_count, false, out);
+            write_table_end(self.html, false, out);
+            return;
+        }
+        write_table_row_end(self.html, true, col_count, true, out);
+
+        let select_options: Vec<Vec<DatabaseSelectOption>> = data
+            .columns
+            .iter()
+            .map(|column| {
+                let mut opts = column.select_options();
+                if opts.len() > 1 {
+                    opts.sort_by(|a, b| a.id.cmp(&b.id));
+                    opts.dedup_by(|a, b| a.id == b.id);
                 }
-                out.push_str(match index {
-                    0 if rows.len() > 1 => "</tr></thead><tbody>\n",
-                    0 => "</tr></thead>\n",
-                    _ => "</tr>\n",
-                });
-            } else {
-                out.push('|');
-                for cell in row {
-                    out.push(' ');
-                    let mut escaped = false;
-                    for ch in cell.chars() {
-                        match ch {
-                            '\n' => out.push_str("<br>"),
-                            '|' if !escaped => out.push_str("\\|"),
-                            _ => out.push(ch),
-                        }
-                        escaped = ch == '\\' && !escaped;
-                    }
-                    out.push_str(" |");
+                opts
+            })
+            .collect();
+        let mut col_slots: Vec<(&str, usize)> = data
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(idx, col)| (col.id.as_str(), idx))
+            .collect();
+        col_slots.sort_unstable_by_key(|&(id, _)| id);
+        let mut row_vals: Vec<Option<&DatabaseCellValue>> = vec![None; data.columns.len()];
+
+        for row in &data.rows {
+            row_vals.fill(None);
+            let mut cursor = 0;
+            for (cell_col_id, val) in data.row_cells(&row.row_id) {
+                while cursor < col_slots.len() && col_slots[cursor].0 < cell_col_id {
+                    cursor += 1;
                 }
-                out.push('\n');
-                if index == 0 {
-                    let _ = writeln!(out, "|{}", " --- |".repeat(header.len()));
+                while cursor < col_slots.len() && col_slots[cursor].0 == cell_col_id {
+                    row_vals[col_slots[cursor].1] = Some(val);
+                    cursor += 1;
+                }
+                if cursor >= col_slots.len() {
+                    break;
                 }
             }
+
+            out.push_str(if self.html { "<tr>" } else { "|" });
+            if !has_title {
+                write_table_cell(self.html, false, out, &mut cell_buf, |dst| {
+                    self.write_inline(&row.title, dst);
+                });
+            }
+            for ((column, options), cell) in data
+                .columns
+                .iter()
+                .zip(&select_options)
+                .zip(row_vals.iter().copied())
+            {
+                write_table_cell(self.html, false, out, &mut cell_buf, |dst| {
+                    self.write_database_cell(row, column, options, cell, dst);
+                });
+            }
+            write_table_row_end(self.html, false, col_count, true, out);
         }
-        out.push_str(if !self.html {
-            "\n"
-        } else if rows.len() > 1 {
-            "</tbody></table>\n"
-        } else {
-            "</table>\n"
-        });
+        write_table_end(self.html, true, out);
     }
 
-    pub(super) fn inline(self, text: &RichText) -> String {
-        if text.delta.is_empty() {
-            return self.text(&text.plain);
+    fn write_database_cell(
+        self,
+        row: &DatabaseRow,
+        column: &DatabaseColumn,
+        options: &[DatabaseSelectOption],
+        cell: Option<&DatabaseCellValue>,
+        dst: &mut String,
+    ) {
+        if column.column_type == "title" {
+            self.write_inline(&row.title, dst);
+            return;
         }
-        let mut out = String::new();
+        match cell {
+            Some(cell) if matches!(column.column_type.as_str(), "date" | "number" | "progress") => {
+                let formatted = database_number(column, cell);
+                self.write_text(formatted.trim_matches(['\u{2066}', '\u{2069}']), dst);
+            }
+            Some(DatabaseCellValue::RichText(text)) => self.write_inline(text, dst),
+            Some(DatabaseCellValue::Text(text)) if column.column_type == "select" => {
+                self.write_text(lookup_option(options, text), dst);
+            }
+            Some(DatabaseCellValue::Text(text)) => self.write_text(text, dst),
+            Some(DatabaseCellValue::MultiSelect(ids)) => {
+                for (index, id) in ids.iter().enumerate() {
+                    if index > 0 {
+                        dst.push_str(", ");
+                    }
+                    self.write_text(lookup_option(options, id), dst);
+                }
+            }
+            Some(DatabaseCellValue::Number(n)) => {
+                let _ = write!(dst, "{n}");
+            }
+            Some(DatabaseCellValue::Integer(n)) => {
+                let _ = write!(dst, "{n}");
+            }
+            Some(DatabaseCellValue::Bool(v)) => dst.push_str(if *v { "true" } else { "false" }),
+            Some(DatabaseCellValue::Json(value)) => self.write_text(&value.to_string(), dst),
+            _ => {}
+        }
+    }
+
+    pub(super) fn write_inline(self, text: &RichText, out: &mut String) {
+        if text.delta.is_empty() {
+            self.write_text(&text.plain, out);
+            return;
+        }
         for op in &text.delta {
             let TextDeltaOp::Insert {
                 insert: TextInsert::Text(raw),
@@ -167,95 +196,115 @@ impl<'a> Document<'a> {
                 continue;
             };
             let Some(attrs) = format else {
-                out.push_str(&self.text(raw));
+                self.write_text(raw, out);
                 continue;
             };
-            let reference = self.reference(attrs);
-            let content = reference.as_ref().map_or(raw.as_str(), |(title, _)| title);
-            let marks = [
-                ("bold", "strong", "**"),
-                ("italic", "em", "*"),
-                ("strike", "s", "~~"),
-                ("underline", "u", ""),
-            ];
-            let (leading, content, trailing) = if !self.html
-                && attrs.get("code") != Some(&Any::True)
-                && !content.trim().is_empty()
-                && marks
-                    .iter()
-                    .any(|(mark, ..)| attrs.get(*mark) == Some(&Any::True))
-            {
-                let without_leading = content.trim_start();
-                let core = without_leading.trim_end();
-                (
-                    &content[..content.len() - without_leading.len()],
-                    core,
-                    &without_leading[core.len()..],
-                )
-            } else {
-                ("", content, "")
-            };
-            let mut rendered = self.text(content);
-            let url = reference
-                .as_ref()
-                .map(|(_, url)| url.as_str())
-                .or_else(|| string(attrs.get("link")));
-            if attrs.get("code") == Some(&Any::True) {
-                if self.html {
-                    rendered = format!("<code>{rendered}</code>");
-                } else {
-                    let delim = fence(content, 1);
-                    let pad = if content.starts_with('`')
-                        || content.ends_with('`')
-                        || content.starts_with(' ')
-                        || content.ends_with(' ')
-                    {
-                        " "
-                    } else {
-                        ""
-                    };
-                    rendered = format!("{delim}{pad}{content}{pad}{delim}");
-                }
-            }
-            for (mark, tag, md) in marks {
-                if !content.trim().is_empty() && attrs.get(mark) == Some(&Any::True) {
-                    rendered = if self.html || md.is_empty() {
-                        format!("<{tag}>{rendered}</{tag}>")
-                    } else {
-                        format!("{md}{rendered}{md}")
-                    };
-                }
-            }
-            if let Some(tex) = string(attrs.get("latex")) {
-                rendered = if self.html {
-                    format!("<code>{}</code>", escape(tex))
-                } else {
-                    format!("${tex}$")
-                };
-            }
-            if let Some(url) = url {
-                rendered = self.link(&rendered, url);
-            }
-            out.push_str(leading);
-            out.push_str(&rendered);
-            out.push_str(trailing);
+            self.write_formatted_span(raw, attrs, out);
         }
-        out
     }
 
-    pub(super) fn text(self, value: &str) -> String {
-        if self.html {
-            escape(value)
+    fn write_formatted_span(self, raw: &str, attrs: &TextAttributes, out: &mut String) {
+        let reference = self.reference(attrs);
+        let content = reference.as_ref().map_or(raw, |(title, _)| title.as_str());
+        let has_code = attrs.get("code") == Some(&Any::True);
+        let mut mark_mask = 0u8;
+        if !content.trim().is_empty() {
+            for (i, (key, ..)) in MARKS.iter().enumerate() {
+                if attrs.get(*key) == Some(&Any::True) {
+                    mark_mask |= 1 << i;
+                }
+            }
+        }
+        let (leading, content, trailing) = if !self.html && !has_code && mark_mask != 0 {
+            let without_leading = content.trim_start();
+            let core = without_leading.trim_end();
+            (
+                &content[..content.len() - without_leading.len()],
+                core,
+                &without_leading[core.len()..],
+            )
         } else {
-            markdown_escape::text(value)
+            ("", content, "")
+        };
+        let url = reference
+            .as_ref()
+            .map(|(_, url)| url.as_str())
+            .or_else(|| string(attrs.get("link")));
+        let latex = string(attrs.get("latex"));
+
+        out.push_str(leading);
+        let write_body = |dst: &mut String| {
+            if let Some(tex) = latex {
+                if self.html {
+                    dst.push_str("<code>");
+                    write_html_escaped(dst, tex);
+                    dst.push_str("</code>");
+                } else {
+                    dst.push('$');
+                    dst.push_str(tex);
+                    dst.push('$');
+                }
+                return;
+            }
+            write_marks(dst, self.html, mark_mask, false);
+            if has_code && self.html {
+                dst.push_str("<code>");
+                write_html_escaped(dst, content);
+                dst.push_str("</code>");
+            } else if has_code {
+                let pad = if content.starts_with(['`', ' ']) || content.ends_with(['`', ' ']) {
+                    " "
+                } else {
+                    ""
+                };
+                write_fence(dst, content, 1);
+                dst.push_str(pad);
+                dst.push_str(content);
+                dst.push_str(pad);
+                write_fence(dst, content, 1);
+            } else {
+                self.write_text(content, dst);
+            }
+            write_marks(dst, self.html, mark_mask, true);
+        };
+        if let Some(url) = url {
+            self.write_link_with(url, out, write_body);
+        } else {
+            write_body(out);
+        }
+        out.push_str(trailing);
+    }
+
+    pub(super) fn write_text(self, value: &str, out: &mut String) {
+        if self.html {
+            write_html_escaped(out, value);
+        } else {
+            markdown_escape::write_text(out, value);
         }
     }
 
-    pub(super) fn link(self, label: &str, url: &str) -> String {
+    pub(super) fn write_link_with(
+        self,
+        url: &str,
+        out: &mut String,
+        write_label: impl FnOnce(&mut String),
+    ) {
         match sanitize_url(url) {
-            Some(url) if self.html => format!("<a href=\"{}\">{label}</a>", escape(&url)),
-            Some(url) => format!("[{label}]({})", markdown_url(&url)),
-            None => label.to_owned(),
+            Some(url) if self.html => {
+                out.push_str("<a href=\"");
+                write_html_escaped(out, &url);
+                out.push_str("\">");
+                write_label(out);
+                out.push_str("</a>");
+            }
+            Some(url) => {
+                out.push('[');
+                write_label(out);
+                out.push_str("](");
+                write_markdown_url(out, &url);
+                out.push(')');
+            }
+            None => write_label(out),
         }
     }
 
@@ -293,6 +342,116 @@ impl<'a> Document<'a> {
     }
 }
 
+fn lookup_option<'a>(options: &'a [DatabaseSelectOption], id: &'a str) -> &'a str {
+    options
+        .binary_search_by(|option| option.id.as_str().cmp(id))
+        .map_or(id, |idx| options[idx].value.as_str())
+}
+
+fn write_marks(dst: &mut String, html: bool, mark_mask: u8, close: bool) {
+    if mark_mask == 0 {
+        return;
+    }
+    let indices: [usize; 4] = if close { [0, 1, 2, 3] } else { [3, 2, 1, 0] };
+    for idx in indices {
+        if mark_mask & (1 << idx) != 0 {
+            let (_, tag, md) = MARKS[idx];
+            if html || md.is_empty() {
+                dst.push_str(if close { "</" } else { "<" });
+                dst.push_str(tag);
+                dst.push('>');
+            } else {
+                dst.push_str(md);
+            }
+        }
+    }
+}
+
+fn write_table_cell(
+    html: bool,
+    header: bool,
+    out: &mut String,
+    cell_buf: &mut String,
+    write_cell: impl FnOnce(&mut String),
+) {
+    if html {
+        let (open, close) = if header {
+            ("<th>", "</th>")
+        } else {
+            ("<td>", "</td>")
+        };
+        out.push_str(open);
+        write_cell(out);
+        out.push_str(close);
+    } else {
+        out.push(' ');
+        cell_buf.clear();
+        write_cell(cell_buf);
+        write_markdown_table_cell(out, cell_buf);
+        out.push_str(" |");
+    }
+}
+
+fn write_table_row_end(
+    html: bool,
+    header: bool,
+    col_count: usize,
+    has_body_rows: bool,
+    out: &mut String,
+) {
+    if html {
+        out.push_str(match (header, has_body_rows) {
+            (true, true) => "</tr></thead><tbody>\n",
+            (true, false) => "</tr></thead>\n",
+            (false, _) => "</tr>\n",
+        });
+    } else if header {
+        out.push_str("\n|");
+        for _ in 0..col_count {
+            out.push_str(" --- |");
+        }
+        out.push('\n');
+    } else {
+        out.push('\n');
+    }
+}
+
+fn write_table_end(html: bool, has_body_rows: bool, out: &mut String) {
+    out.push_str(if !html {
+        "\n"
+    } else if has_body_rows {
+        "</tbody></table>\n"
+    } else {
+        "</table>\n"
+    });
+}
+
+fn write_markdown_table_cell(out: &mut String, cell: &str) {
+    let mut last = 0;
+    let mut escaped = false;
+    for (index, &byte) in cell.as_bytes().iter().enumerate() {
+        match byte {
+            b'\n' => {
+                out.push_str(&cell[last..index]);
+                out.push_str("<br>");
+                last = index + 1;
+                escaped = false;
+            }
+            b'|' => {
+                if !escaped {
+                    out.push_str(&cell[last..index]);
+                    out.push_str("\\|");
+                    last = index + 1;
+                }
+                escaped = false;
+            }
+            b'\\' => escaped = !escaped,
+            _ => escaped = false,
+        }
+    }
+    out.push_str(&cell[last..]);
+}
+
 fn string(value: Option<&Any>) -> Option<&str> {
     match value? {
         Any::String(value) => Some(value),
@@ -300,7 +459,7 @@ fn string(value: Option<&Any>) -> Option<&str> {
     }
 }
 
-pub(super) fn fence(text: &str, min: usize) -> String {
+pub(super) fn write_fence(out: &mut String, text: &str, min: usize) {
     let mut longest = 0;
     let mut run = 0;
     for ch in text.chars() {
@@ -311,21 +470,23 @@ pub(super) fn fence(text: &str, min: usize) -> String {
             run = 0;
         }
     }
-    "`".repeat(min.max(longest + 1))
+    for _ in 0..min.max(longest + 1) {
+        out.push('`');
+    }
 }
 
-fn markdown_url(url: &str) -> String {
-    let mut escaped = String::new();
-    for ch in url.chars() {
+fn write_markdown_url(out: &mut String, url: &str) {
+    let mut last = 0;
+    for (index, ch) in url.char_indices() {
         if ch.is_whitespace() || matches!(ch, '(' | ')' | '<' | '>') {
+            out.push_str(&url[last..index]);
             for byte in ch.encode_utf8(&mut [0; 4]).bytes() {
-                let _ = write!(escaped, "%{byte:02X}");
+                let _ = write!(out, "%{byte:02X}");
             }
-        } else {
-            escaped.push(ch);
+            last = index + ch.len_utf8();
         }
     }
-    escaped
+    out.push_str(&url[last..]);
 }
 
 fn database_number(column: &DatabaseColumn, cell: &DatabaseCellValue) -> String {
@@ -341,16 +502,29 @@ fn database_number(column: &DatabaseColumn, cell: &DatabaseCellValue) -> String 
         }),
         _ => None,
     };
-    formatted
-        .unwrap_or_default()
-        .trim_matches(['\u{2066}', '\u{2069}'])
-        .to_owned()
+    formatted.unwrap_or_default()
+}
+
+pub(super) fn write_html_escaped(out: &mut String, text: &str) {
+    let mut last = 0;
+    for (index, &byte) in text.as_bytes().iter().enumerate() {
+        let replacement = match byte {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' => "&quot;",
+            b'\'' => "&#39;",
+            _ => continue,
+        };
+        out.push_str(&text[last..index]);
+        out.push_str(replacement);
+        last = index + 1;
+    }
+    out.push_str(&text[last..]);
 }
 
 pub(super) fn escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
+    let mut out = String::with_capacity(text.len());
+    write_html_escaped(&mut out, text);
+    out
 }
