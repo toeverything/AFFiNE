@@ -42,6 +42,17 @@ pub const fn direction(locale: Locale) -> Direction {
     }
 }
 
+/// Title of the section of a database row that links to a document: the database name, or
+/// `unnamed`, and `Properties`, as `0.27.5` `DatabaseBacklinkRow` writes it.
+pub fn database_backlink_title(locale: Locale, database_name: &str) -> String {
+    let name = if database_name.trim().is_empty() {
+        Key::DocHistoryUnnamed.t(locale)
+    } else {
+        database_name
+    };
+    format!("{name} {}", Key::DesktopMenuProperties.t(locale))
+}
+
 /// Year and month of the ISO date `date`, as `Intl.DateTimeFormat` writes them with
 /// `{ year: 'numeric', month: 'short' }` (`i18nTime` with `accuracy: 'month'`).
 pub fn journal_month_title(locale: Locale, date: &str) -> String {

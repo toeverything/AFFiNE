@@ -538,10 +538,12 @@ pub(super) fn render_active_sheet(
                 state,
                 viewport_h,
                 accepts_input,
+                text_focus,
                 palette,
                 dir,
                 locale,
                 a11y_bounds,
+                window,
                 cx,
             ));
         }

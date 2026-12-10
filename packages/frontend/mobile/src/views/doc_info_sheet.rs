@@ -4,8 +4,8 @@ use affine_client::{BacklinkCompleteness, BreadcrumbAction, BreadcrumbCrumb, Con
 use affine_i18n::Key;
 use ui::prelude::FluentBuilder;
 use ui::{
-    Context, Direction, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
-    Styled, div, px, svg,
+    Context, Direction, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
 use ui_i18n::Locale;
 use ui_kit::{LogicalStyled, VirtualList, VirtualWindow};
@@ -251,10 +251,12 @@ pub(super) fn render_doc_info_content(
     state: &MobileAppState,
     viewport_h: f32,
     accepts_input: bool,
+    text_focus: (&FocusHandle, bool),
     palette: MobilePalette,
     dir: Direction,
     locale: Locale,
     a11y_bounds: &A11yBoundsMap,
+    window: &Window,
     cx: &mut Context<MobileShellView>,
 ) -> ui::AnyElement {
     const ROW_H: f32 = MobileAppState::BACKLINK_ROW_HEIGHT;
@@ -263,7 +265,7 @@ pub(super) fn render_doc_info_content(
     let visible = |top: f32| top >= scroll - 0.5 && top + ROW_H <= scroll + viewport + 0.5;
     let ws_id = state.active_workspace_id().to_string();
     let doc_id = state.page_doc_id().unwrap_or_default().to_string();
-    let writable = state.can_write_doc(&ws_id, &doc_id);
+    let writable = state.can_edit_doc_properties(&ws_id, &doc_id);
     let doc_tags = state
         .doc_by_id(&doc_id)
         .map(|doc| doc.tags.as_slice())
@@ -285,7 +287,7 @@ pub(super) fn render_doc_info_content(
             let label = doc_info_crumb_label(state, crumb);
             let mut row = info_row(
                 id,
-                (icons::FOLDER, &label, String::new()),
+                (doc_info_crumb_icon(state, crumb), &label, String::new()),
                 false,
                 palette,
                 dir,
@@ -368,13 +370,26 @@ pub(super) fn render_doc_info_content(
         (writable, accepts_input),
         &visible,
         &mut top,
+        text_focus,
+        palette,
+        dir,
+        locale,
+        a11y_bounds,
+        window,
+        cx,
+    );
+    content = content.children(properties);
+    content = content.children(super::doc_info_databases::render_database_backlinks(
+        state,
+        accepts_input,
+        &visible,
+        &mut top,
         palette,
         dir,
         locale,
         a11y_bounds,
         cx,
-    );
-    content = content.children(properties);
+    ));
 
     // `Backlinks` and `Outgoing links`, shown only when non-empty (matching `0.27.5` `DocInfoSheet`).
     let targets = state.outgoing_link_targets(&doc_id);
@@ -555,6 +570,18 @@ pub(crate) fn doc_info_outgoing_id(index: usize) -> String {
     format!("mobile.sheet.doc_info.outgoing.{index}")
 }
 
+/// Icon of a crumb of `Current Trail`: a folder, or the icon of the document for the crumb of the
+/// open document (`HomeDocIcon`, so a journal shows its day).
+pub(crate) fn doc_info_crumb_icon(state: &MobileAppState, crumb: &BreadcrumbCrumb) -> IconDef {
+    let doc = state
+        .page_doc_id()
+        .filter(|_| crumb.is_current && !crumb.is_switcher)
+        .and_then(|doc_id| state.doc_by_id(doc_id));
+    doc.map_or(icons::FOLDER, |doc| {
+        crate::home_model::HomeDocIcon::from_doc(doc, &state.today_date).icon_def()
+    })
+}
+
 pub(crate) fn doc_info_crumb_label(state: &MobileAppState, crumb: &BreadcrumbCrumb) -> String {
     if crumb.is_switcher
         && let Some(info) = &state.page_session.doc_info
@@ -579,8 +606,47 @@ pub(crate) fn doc_info_tag_id(tag_id: &str) -> String {
 mod tests {
     use ui_tokens::ThemeMode;
 
-    use super::{DocMode, doc_info_times, icons, reference_icon};
-    use crate::{Locale, showcase::seed_showcase_state};
+    use super::{DocMode, doc_info_crumb_icon, doc_info_times, icons, reference_icon};
+    use crate::{Locale, MobileSheet, showcase::seed_showcase_state};
+
+    #[test]
+    fn current_trail_shows_folders_and_the_icon_of_the_open_document() {
+        // `(primary mode, journal date, icon of the open document)`.
+        for (mode, date, expected) in [
+            (DocMode::Page, None, icons::PAGE),
+            (DocMode::Edgeless, None, icons::EDGELESS),
+            (DocMode::Page, Some("2026-11-24"), icons::YESTERDAY),
+            (DocMode::Edgeless, Some("2026-11-25"), icons::TODAY),
+        ] {
+            let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
+            let doc = state.active_workspace_mut().doc_mut("doc-arch").unwrap();
+            doc.primary_mode = mode;
+            doc.journal_date = date.map(str::to_owned);
+            state.open_document("doc-arch", 0.0);
+            state.open_sheet(MobileSheet::DocInfo, 0.0);
+            let crumbs = &state
+                .page_session
+                .doc_info
+                .as_ref()
+                .unwrap()
+                .breadcrumb
+                .crumbs;
+            assert!(crumbs.len() >= 2, "{crumbs:?}");
+            assert_eq!(crumbs.iter().filter(|crumb| crumb.is_current).count(), 1);
+            for crumb in crumbs {
+                let icon = if crumb.is_current {
+                    expected
+                } else {
+                    icons::FOLDER
+                };
+                assert_eq!(
+                    doc_info_crumb_icon(&state, crumb),
+                    icon,
+                    "{mode:?} {date:?} {crumb:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn doc_info_dates_and_document_references_select_the_official_icons() {

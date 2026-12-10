@@ -466,6 +466,60 @@ impl MobileShellView {
             .set_doc_property_scoped(ws_id, doc_id, property_id, value)
     }
 
+    /// Write the value that the field of the edited property of `Doc Info` holds, and end the
+    /// edit.
+    pub fn commit_doc_property_field(&mut self, now_ms: f64) -> bool {
+        let Some((ws_id, doc_id, property_id, value)) = self.state.take_doc_property_field() else {
+            return false;
+        };
+        self.set_doc_property_action(&ws_id, &doc_id, &property_id, &value, now_ms)
+    }
+
+    /// Write `date` (`YYYY-MM-DD`) to the `date` property whose calendar `Doc Info` shows, and
+    /// close the calendar.
+    pub fn pick_doc_property_date(&mut self, date: &str, now_ms: f64) -> bool {
+        let Some((doc_id, property_id)) = self.state.take_doc_property_date() else {
+            return false;
+        };
+        let ws_id = self.state.active_workspace_id().to_string();
+        self.set_doc_property_action(&ws_id, &doc_id, &property_id, date, now_ms)
+    }
+
+    /// Single authoritative UI entry point for `+ Add property`: create a workspace property of
+    /// `kind`, named after its type, before the other properties.
+    pub fn create_doc_property_action(
+        &mut self,
+        kind: affine_client::domain::PropertyKind,
+        now_ms: f64,
+    ) -> bool {
+        if !self.state.can_create_workspace_property() {
+            return false;
+        }
+        let ws_id = self.state.active_workspace_id().to_string();
+        let name = crate::views::property_kind_name(kind, self.state.locale());
+        if let Some(shared) = &self.workspace_bridge {
+            let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
+            let now_ms = now_ms.max(1.0) as i64;
+            return bridge
+                .create_doc_property(&mut self.state, &ws_id, kind, name, now_ms)
+                .unwrap_or_default();
+        }
+        // A workspace without a store picks an ID and a free name as the store does.
+        let Ok(seed) = blocksuite_playground_doc::try_random_client_id() else {
+            return false;
+        };
+        let names: Vec<&str> = self
+            .state
+            .active_workspace()
+            .doc_properties
+            .iter()
+            .map(|property| property.name.as_str())
+            .collect();
+        let name = crate::state::unique_property_name(name, &names);
+        self.state
+            .insert_doc_property_scoped(&ws_id, &format!("{seed:x}"), kind, &name)
+    }
+
     /// Single authoritative UI entry point for removing a document's journal date.
     pub fn remove_journal_date_action(&mut self, ws_id: &str, doc_id: &str, now_ms: f64) -> bool {
         if !self.state.can_write_doc(ws_id, doc_id) {

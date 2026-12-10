@@ -350,7 +350,10 @@ impl MobileShellView {
                 ui_tokens::ThemeMode::Light => playground::PlaygroundTheme::Light,
                 ui_tokens::ThemeMode::Dark => playground::PlaygroundTheme::Dark,
             };
-            editor.update(cx, |pv, cx| pv.set_theme(theme, cx));
+            editor.update(cx, |pv, cx| {
+                pv.set_theme(theme, cx);
+                pv.set_locale(locale, cx);
+            });
         }
         let insets = self
             .insets_override

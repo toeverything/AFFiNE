@@ -219,6 +219,7 @@ enum ActiveTextField {
     Search,
     InviteEmail,
     Comment,
+    DocProperty,
     Cloud(SignInField),
 }
 
@@ -237,6 +238,7 @@ impl MobileAppState {
             MobileSheet::AddServer => ActiveTextField::Cloud(SignInField::ServerUrl),
             MobileSheet::Members => ActiveTextField::InviteEmail,
             MobileSheet::Comments if self.comment_field_shown() => ActiveTextField::Comment,
+            MobileSheet::DocInfo if self.doc_property_field_shown() => ActiveTextField::DocProperty,
             MobileSheet::None if self.route == MobileRoute::Search => ActiveTextField::Search,
             _ => return None,
         })
@@ -247,6 +249,7 @@ impl MobileAppState {
             ActiveTextField::Search => &self.search_preedit,
             ActiveTextField::InviteEmail => &self.collab.invite_email.preedit,
             ActiveTextField::Comment => &self.discussion.comment_field.preedit,
+            ActiveTextField::DocProperty => &self.page_session.property_field.preedit,
             ActiveTextField::Cloud(SignInField::Email) => &self.cloud.email_field.preedit,
             ActiveTextField::Cloud(SignInField::Password) => &self.cloud.password_field.preedit,
             ActiveTextField::Cloud(SignInField::Code) => &self.cloud.code_field.preedit,
@@ -270,6 +273,7 @@ impl MobileAppState {
             }
             ActiveTextField::InviteEmail => &mut self.collab.invite_email,
             ActiveTextField::Comment => &mut self.discussion.comment_field,
+            ActiveTextField::DocProperty => return Some(self.doc_property_field()),
             ActiveTextField::Cloud(SignInField::Email) => &mut self.cloud.email_field,
             ActiveTextField::Cloud(SignInField::Password) => &mut self.cloud.password_field,
             ActiveTextField::Cloud(SignInField::Code) => &mut self.cloud.code_field,

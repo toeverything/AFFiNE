@@ -587,6 +587,7 @@ pub(super) fn insert_sheet_a11y_nodes(
             top: viewport_height - safe_bottom - pad - height,
             height,
             scroll_y: state.sheet_scroll_y,
+            rtl: is_rtl,
         };
         insert_scroll_rows(rows, &frame, nodes, &mut sheet_children);
     }

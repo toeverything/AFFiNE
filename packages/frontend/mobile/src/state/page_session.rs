@@ -9,7 +9,9 @@ use playground::PlaygroundView;
 use ui_i18n::Locale;
 use ui_tokens::IconDef;
 
-use super::{MobileAppState, MobileDocRecord, MobileRoute, MobileSheet, MobileTab};
+use super::{
+    MobileAppState, MobileDocRecord, MobileRoute, MobileSheet, MobileTab, doc_info::DocInfoContext,
+};
 
 /// One row of the `Table of contents` sheet.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -155,17 +157,10 @@ pub struct PageSession {
     /// Whether the keyboard toolbar or one of its panels of the page editor shows, which owns
     /// the bottom edge in place of the tab bar.
     pub(crate) keyboard_toolbar_visible: bool,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct DocInfoContext {
-    pub(crate) doc_id: String,
-    pub(crate) breadcrumb: affine_client::BreadcrumbDerivation,
-    pub(crate) backlinks: affine_client::BacklinksResult,
-    /// `Backlinks` and `Outgoing links` start expanded, as `PropertyCollapsibleSection` does.
-    pub(crate) backlinks_collapsed: bool,
-    pub(crate) outgoing_collapsed: bool,
-    pub(crate) properties_expanded: bool,
+    /// The field of the `text` or `number` value that `Doc Info` edits.
+    pub(crate) property_field: super::TextFieldState,
+    /// Where the value in `property_field` belongs.
+    pub(crate) property_field_target: Option<super::doc_info::PropertyFieldTarget>,
 }
 
 impl PageSession {

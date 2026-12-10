@@ -1,6 +1,7 @@
 //! Offscreen evidence of the page chrome (`mobile-harness page-chrome-gallery --out <dir>`):
 //! the header before and after the page scrolls past its title (with `Share` and the
-//! `Read-only` eye), `Doc Info` with its properties and expanded outgoing links,
+//! `Read-only` eye), `Doc Info` with its properties, `+ Add property`, the field and the
+//! calendar of a value, the database rows that link to the page, and expanded outgoing links,
 //! `Today's activity` of a journal, the immersive chrome of a landscape Edgeless page, and
 //! the keyboard toolbar that holds the bottom edge without the tab bar (its `+` panel open, and
 //! the toolbar after `Dismiss` took the keyboard down), in light and dark. `Doc Info` shows its
@@ -145,9 +146,36 @@ fn doc_info(view: &mut MobileShellView, _: &mut Context<MobileShellView>) -> Res
         link.target_doc_id = "doc-journal".into();
         doc.outgoing_edges.push(link);
     }
+    // A `Roadmap` database in `doc-sync` has a row that links to `doc-arch`.
+    affine_mobile::seed_showcase_database_backlink(state, "doc-sync", "doc-arch")?;
     state.open_document("doc-arch", 0.0);
     state.open_sheet(MobileSheet::DocInfo, 0.0);
     state.settle_animations(500.0);
+    Ok(())
+}
+
+/// `Doc Info` with the type list of `+ Add property` and the calendar of `Due` open.
+fn doc_info_add_and_date(
+    view: &mut MobileShellView,
+    cx: &mut Context<MobileShellView>,
+) -> Result<()> {
+    doc_info(view, cx)?;
+    ensure!(view.state.toggle_doc_info_add_property(), "add property");
+    ensure!(view.state.toggle_doc_property_edit("p-due"), "edit Due");
+    Ok(())
+}
+
+/// `Doc Info` with `Status` in its field and the database row expanded.
+fn doc_info_field_and_database(
+    view: &mut MobileShellView,
+    cx: &mut Context<MobileShellView>,
+) -> Result<()> {
+    doc_info(view, cx)?;
+    ensure!(
+        view.state.toggle_doc_property_edit("p-status"),
+        "edit Status"
+    );
+    ensure!(view.state.toggle_doc_info_database_row(0), "expand the row");
     Ok(())
 }
 
@@ -212,7 +240,7 @@ type Shot = (
     Option<ViewSetup>,
 );
 
-const SHOTS: [Shot; 9] = [
+const SHOTS: [Shot; 13] = [
     ("page-header-top", 390, 844, "2026-12-06", header_top, None),
     (
         "page-header-scrolled",
@@ -236,6 +264,38 @@ const SHOTS: [Shot; 9] = [
         844,
         "2026-12-06",
         doc_info,
+        Some(scroll_sheet),
+    ),
+    (
+        "doc-info-add-property-date",
+        390,
+        844,
+        "2026-12-06",
+        doc_info_add_and_date,
+        None,
+    ),
+    (
+        "doc-info-add-property-date-end",
+        390,
+        844,
+        "2026-12-06",
+        doc_info_add_and_date,
+        Some(scroll_sheet),
+    ),
+    (
+        "doc-info-text-field-database",
+        390,
+        844,
+        "2026-12-06",
+        doc_info_field_and_database,
+        None,
+    ),
+    (
+        "doc-info-text-field-database-end",
+        390,
+        844,
+        "2026-12-06",
+        doc_info_field_and_database,
         Some(scroll_sheet),
     ),
     (

@@ -1,22 +1,26 @@
 //! The `Workspace properties` section of `Doc Info`: one row for each workspace property of a
-//! shown type, the hidden ones behind `N more properties`, and a checkbox that a writer can tap.
+//! shown type, `+ Add property`, and the hidden ones behind `N more properties`. A writer taps a
+//! checkbox, and edits a `text` or `number` value in its row and a `date` value in a calendar.
 
 use affine_client::domain::PropertyKind;
 use affine_i18n::Key;
 use ui::prelude::FluentBuilder;
 use ui::{
-    Context, Direction, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, px,
-    svg,
+    Context, Direction, FocusHandle, IntoElement, ParentElement, StatefulInteractiveElement,
+    Styled, Window, px, svg,
 };
 use ui_i18n::Locale;
 use ui_tokens::{IconDef, icons};
 
 use crate::locale_format;
-use crate::state::{MobileAppState, MobileDocProperty};
+use crate::state::{MobileAppState, MobileDocProperty, PropertyEdit};
 
 use super::{
     A11yBoundsMap, MobilePalette, MobileShellView,
     doc_card::tag_pill,
+    doc_info_editors::{
+        property_kind_name, render_add_property, render_date_picker, render_property_field_row,
+    },
     doc_info_sheet::{doc_info_tag_id, group_box, heading, info_row, info_row_frame},
     row_dir,
 };
@@ -45,16 +49,11 @@ pub(crate) fn property_icon(kind: PropertyKind) -> IconDef {
 
 /// Name of `property`, or the name of its type when it has none.
 pub(crate) fn property_name(property: &MobileDocProperty, locale: Locale) -> String {
-    if !property.name.trim().is_empty() {
-        return property.name.clone();
+    if property.name.trim().is_empty() {
+        property_kind_name(property.kind, locale).to_string()
+    } else {
+        property.name.clone()
     }
-    match property.kind {
-        PropertyKind::Number => Key::MobileShellPropertyNumber.t(locale),
-        PropertyKind::Checkbox => Key::MobileShellPropertyCheckbox.t(locale),
-        PropertyKind::Date => Key::MobileShellPropertyDate.t(locale),
-        PropertyKind::Text | PropertyKind::Other => Key::MobileShellPropertyText.t(locale),
-    }
-    .to_string()
 }
 
 /// Shown value of a property that is no checkbox.
@@ -77,10 +76,12 @@ pub(super) fn render_doc_properties(
     (writable, accepts_input): (bool, bool),
     visible: &dyn Fn(f32) -> bool,
     top: &mut f32,
+    text_focus: (&FocusHandle, bool),
     palette: MobilePalette,
     dir: Direction,
     locale: Locale,
     a11y_bounds: &A11yBoundsMap,
+    window: &Window,
     cx: &mut Context<MobileShellView>,
 ) -> [ui::AnyElement; 2] {
     const ROW_H: f32 = MobileAppState::BACKLINK_ROW_HEIGHT;
@@ -138,8 +139,37 @@ pub(super) fn render_doc_properties(
         *top += ROW_H;
     }
 
+    let editing = state
+        .page_session
+        .doc_info
+        .as_ref()
+        .and_then(|info| info.editing.as_ref())
+        .filter(|_| writable);
     for (property, value) in rows {
         let id = format!("{DOC_INFO_PROPERTY_PREFIX}{}", property.id);
+        let name = property_name(property, locale);
+        let edit = editing.filter(|edit| edit.property_id() == property.id);
+        if let Some(PropertyEdit::Field(_)) = edit {
+            let mut row = render_property_field_row(
+                state,
+                (id, property_icon(property.kind), &name),
+                visible(*top),
+                text_focus,
+                palette,
+                dir,
+                locale,
+                a11y_bounds,
+                window,
+                cx,
+            );
+            if has_any_row {
+                row = row.border_t(px(BORDER)).border_color(palette.border);
+            }
+            group = group.child(row);
+            has_any_row = true;
+            *top += ROW_H;
+            continue;
+        }
         let checkbox = property.kind == PropertyKind::Checkbox;
         let shown_value = if checkbox {
             String::new()
@@ -148,11 +178,7 @@ pub(super) fn render_doc_properties(
         };
         let mut row = info_row(
             id,
-            (
-                property_icon(property.kind),
-                &property_name(property, locale),
-                shown_value,
-            ),
+            (property_icon(property.kind), &name, shown_value),
             false,
             palette,
             dir,
@@ -181,14 +207,17 @@ pub(super) fn render_doc_properties(
         if has_any_row {
             row = row.border_t(px(BORDER)).border_color(palette.border);
         }
-        if checkbox && writable && accepts_input {
+        if writable && accepts_input && property.kind != PropertyKind::Other {
             let property_id = property.id.clone();
             let doc_id = doc_id.to_string();
             row = row.on_click(cx.listener(move |this, _, _, cx| {
                 let t = this.now_ms(cx);
+                this.commit_doc_property_field(t);
                 let ws_id = this.state.active_workspace_id().to_string();
                 if let Some(value) = this.state.toggled_doc_property(&doc_id, &property_id) {
                     this.set_doc_property_action(&ws_id, &doc_id, &property_id, &value, t);
+                } else {
+                    this.state.toggle_doc_property_edit(&property_id);
                 }
                 cx.notify();
             }));
@@ -196,7 +225,31 @@ pub(super) fn render_doc_properties(
         group = group.child(row);
         has_any_row = true;
         *top += ROW_H;
+        if let Some(PropertyEdit::Date { month, .. }) = edit {
+            group = group.children(render_date_picker(
+                state,
+                (month, value),
+                accepts_input,
+                visible,
+                top,
+                palette,
+                dir,
+                a11y_bounds,
+                cx,
+            ));
+        }
     }
+    group = group.children(render_add_property(
+        state,
+        (accepts_input, has_any_row),
+        visible,
+        top,
+        palette,
+        dir,
+        locale,
+        a11y_bounds,
+        cx,
+    ));
     if hidden > 0 {
         let label = locale_format::property_toggle_label(state.locale(), hidden, shown);
         let mut row = info_row(
@@ -215,32 +268,18 @@ pub(super) fn render_doc_properties(
             dir,
             visible(*top),
             Some(a11y_bounds),
-        );
-        if has_any_row {
-            row = row.border_t(px(BORDER)).border_color(palette.border);
-        }
+        )
+        .border_t(px(BORDER))
+        .border_color(palette.border);
         if accepts_input {
             row = row.on_click(cx.listener(|this, _, _, cx| {
+                let t = this.now_ms(cx);
+                this.commit_doc_property_field(t);
                 this.state.toggle_doc_info_properties();
                 cx.notify();
             }));
         }
         group = group.child(row);
-        has_any_row = true;
-        *top += ROW_H;
-    }
-    if !has_any_row {
-        group = group.child(
-            div()
-                .w_full()
-                .h(px(ROW_H))
-                .flex()
-                .items_center()
-                .px(px(14.0))
-                .text_size(px(13.0))
-                .text_color(palette.text_secondary)
-                .child(Key::MobileShellEmptyListLabel.t(locale)),
-        );
         *top += ROW_H;
     }
     *top += BORDER;

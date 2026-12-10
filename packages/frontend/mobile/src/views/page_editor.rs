@@ -222,7 +222,7 @@ pub struct NativeSelectionUi {
 
 /// Create the embedded `Entity<PlaygroundView>` configured for the mobile shell.
 pub(super) fn create_mobile_playground(
-    theme: ThemeMode,
+    (theme, locale): (ThemeMode, ui_i18n::Locale),
     viewport_w: f32,
     mode: PlaygroundMode,
     gates: EditorGates,
@@ -241,6 +241,7 @@ pub(super) fn create_mobile_playground(
         ThemeMode::Dark => PlaygroundTheme::Dark,
     };
     options.mode = mode;
+    options.locale = locale;
     options.hide_chrome = true;
     options.page_readonly = gates.page;
     options.edgeless_readonly = gates.edgeless;
@@ -478,7 +479,7 @@ impl EmbeddedPageEditor {
             existing
         } else {
             let created = create_mobile_playground(
-                resolved_theme,
+                (resolved_theme, locale),
                 content_w,
                 mode,
                 gates,
@@ -573,6 +574,7 @@ impl EmbeddedPageEditor {
         let editor_font_style = state.settings.editor_font_style;
         let (doc_rev, next_sv) = entity.update(cx, |pv, cx| {
             pv.set_theme(pg_theme, cx);
+            pv.set_locale(locale, cx);
             pv.set_mode_immediate(mode, cx);
             if pv.editor_font_style() != editor_font_style {
                 pv.set_editor_font_style(editor_font_style, cx);
@@ -924,12 +926,15 @@ mod tests {
         }
     }
 
-    #[test]
-    fn settings_font_style_syncs_playground_editor_typography() {
-        use playground::EditorFontStyle::{Mono, Sans, Serif};
-
-        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
-        state.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
+    /// The shell of `state` in a 390 x 844 headless window, after its first frame.
+    fn mount(
+        state: crate::MobileAppState,
+    ) -> (
+        Rc<HeadlessPlatform>,
+        ui::ApplicationHandle,
+        WindowHandle<MobileShellView>,
+        ui::HeadlessWindow,
+    ) {
         let platform = HeadlessPlatform::new(390, 844, 1.0);
         let handle: Rc<RefCell<Option<WindowHandle<MobileShellView>>>> =
             Rc::new(RefCell::new(None));
@@ -955,6 +960,46 @@ mod tests {
             .next()
             .expect("headless window");
         headless.request_frame();
+        (platform, app, window, headless)
+    }
+
+    #[test]
+    fn shell_locale_sets_the_locale_of_the_page_editor() {
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
+        state.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
+        let (platform, app, window, headless) = mount(state);
+        for locale in [Locale::En, Locale::ZhHans, Locale::Ar, Locale::En] {
+            app.update(|cx| {
+                window.update(cx, |v, _, cx| {
+                    v.state.settings.locale = locale;
+                    cx.notify();
+                })
+            })
+            .expect("set the shell locale");
+            platform.run_until_parked();
+            headless.request_frame();
+            let actual = app
+                .update(|cx| {
+                    window.update(cx, |v, _, cx| {
+                        v.page_editor
+                            .entity()
+                            .expect("mounted editor")
+                            .read(cx)
+                            .locale()
+                    })
+                })
+                .expect("read the editor locale");
+            assert_eq!(actual, locale);
+        }
+    }
+
+    #[test]
+    fn settings_font_style_syncs_playground_editor_typography() {
+        use playground::EditorFontStyle::{Mono, Sans, Serif};
+
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
+        state.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
+        let (platform, app, window, headless) = mount(state);
 
         for expected in [Sans, Serif, Mono, Sans] {
             headless.request_frame();

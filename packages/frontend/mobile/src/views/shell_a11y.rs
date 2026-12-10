@@ -134,6 +134,7 @@ impl MobileShellView {
                 || self.perform_page_chrome_a11y_action(node_id, cx)
                 || self.perform_collab_a11y_action(node_id, cx)
                 || self.perform_context_a11y_action(node_id, cx)
+                || self.perform_doc_info_a11y_action(node_id, cx)
                 || self.perform_async_cloud_a11y_action(node_id, cx))
         {
             cx.notify();

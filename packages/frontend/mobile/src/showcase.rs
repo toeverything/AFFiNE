@@ -477,3 +477,149 @@ pub fn seed_showcase_state(locale: Locale, theme: ThemeMode, today_date: &str) -
     state.search_selection = end..end;
     state
 }
+
+/// Store a page for `source` with a `Roadmap` database whose row `row-linked` links to `target`
+/// and holds a value in each column of a shown type, followed by a plain row, so `Doc Info` of
+/// `target` lists the linked row. The page keeps the title of `source`.
+pub fn seed_showcase_database_backlink(
+    state: &mut MobileAppState,
+    source: &str,
+    target: &str,
+) -> blocksuite_playground_doc::DocResult<()> {
+    use std::collections::BTreeMap;
+
+    use blocksuite_playground_doc::{
+        schema::{
+            BlockSpec, DatabaseCellSpec, DatabaseColumnSpec, DatabaseSpec, DatabaseViewSpec,
+            ParagraphType,
+        },
+        session::PageDocSession,
+    };
+    use serde_json::json;
+
+    let column = |id: &str, kind: &str, name: &str, data| DatabaseColumnSpec {
+        id: id.into(),
+        column_type: kind.into(),
+        name: name.into(),
+        data,
+    };
+    let options = |items: &[(&str, &str, &str)]| {
+        let items: Vec<_> = items
+            .iter()
+            .map(|(id, value, color)| json!({"id": id, "value": value, "color": color}))
+            .collect();
+        json!({ "options": items })
+    };
+    let columns = vec![
+        column("col-title", "title", "Title", json!({})),
+        column(
+            "col-status",
+            "select",
+            "Status",
+            options(&[
+                ("opt-todo", "Todo", "var(--affine-tag-blue)"),
+                ("opt-done", "Done", "var(--affine-tag-green)"),
+            ]),
+        ),
+        column(
+            "col-tags",
+            "multi-select",
+            "Tags",
+            options(&[
+                ("opt-rust", "Rust", "var(--affine-tag-purple)"),
+                ("opt-ui", "UI", "var(--affine-tag-orange)"),
+            ]),
+        ),
+        column("col-estimate", "number", "Estimate", json!({})),
+        column("col-done", "checkbox", "Done", json!({})),
+        column("col-due", "date", "Due", json!({})),
+        column("col-notes", "rich-text", "Notes", json!({})),
+        column("col-url", "link", "URL", json!({})),
+        column("col-progress", "progress", "Progress", json!({})),
+    ];
+    let cells = BTreeMap::from([(
+        "row-linked".to_string(),
+        BTreeMap::from([
+            (
+                "col-status".into(),
+                DatabaseCellSpec::Text("opt-todo".into()),
+            ),
+            (
+                "col-tags".into(),
+                DatabaseCellSpec::MultiSelect(vec!["opt-rust".into(), "opt-ui".into()]),
+            ),
+            ("col-estimate".into(), DatabaseCellSpec::Number(3.0)),
+            ("col-done".into(), DatabaseCellSpec::Bool(true)),
+            // 2026-12-04 00:00 UTC.
+            (
+                "col-due".into(),
+                DatabaseCellSpec::Number(1_796_342_400_000.0),
+            ),
+            (
+                "col-notes".into(),
+                DatabaseCellSpec::RichText("Ship the panel".into()),
+            ),
+            (
+                "col-url".into(),
+                DatabaseCellSpec::Text("https://affine.pro".into()),
+            ),
+            ("col-progress".into(), DatabaseCellSpec::Integer(40)),
+        ]),
+    )]);
+    let title = state
+        .doc_by_id(source)
+        .map(|doc| doc.title.clone())
+        .unwrap_or_default();
+    let mut page = PageDocSession::new(source, 11)?;
+    page.add_block("root", BlockSpec::Page { title }, None, None, 1)?;
+    page.add_block(
+        "note",
+        BlockSpec::Note { xywh: None },
+        Some("root"),
+        None,
+        1,
+    )?;
+    let database = DatabaseSpec {
+        title: "Roadmap".into(),
+        columns,
+        views: vec![DatabaseViewSpec {
+            id: "view-table".into(),
+            name: "Table".into(),
+            mode: "table".into(),
+            raw: json!({ "columns": [] }),
+        }],
+        cells,
+    };
+    let rows = [
+        (
+            "row-linked",
+            BlockSpec::EmbedLinkedDoc {
+                page_id: target.into(),
+                style: "horizontal".into(),
+                caption: String::new(),
+            },
+        ),
+        (
+            "row-plain",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "Plain row".into(),
+            },
+        ),
+    ];
+    page.add_block(
+        "db-roadmap",
+        BlockSpec::Database(database),
+        Some("note"),
+        None,
+        1,
+    )?;
+    for (id, spec) in rows {
+        page.add_block(id, spec, Some("db-roadmap"), None, 1)?;
+    }
+    let update = page.encode_update_v1()?;
+    state
+        .active_workspace_mut()
+        .set_doc_crdt_update(source, update);
+    Ok(())
+}

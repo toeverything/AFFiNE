@@ -4,6 +4,7 @@ use affine_client::{BreadcrumbAction, ContextState, LocationChoice};
 use affine_i18n::Key;
 
 use crate::state::{DocAction, ExperimentalFlag, MobileAppState, MobileSheet, VIEW_MODE_SWITCH};
+use crate::views::{doc_info_databases as databases, doc_info_editors as editors};
 
 pub(super) fn perform_sheet_a11y_action(
     state: &mut MobileAppState,
@@ -257,7 +258,23 @@ pub(super) fn perform_sheet_a11y_action(
                 "mobile.sheet.doc_info.properties_toggle" => {
                     return state.toggle_doc_info_properties();
                 }
+                editors::DOC_INFO_ADD_PROPERTY => return state.toggle_doc_info_add_property(),
+                editors::DOC_INFO_DATE_PREV => return state.shift_doc_property_month(-1),
+                editors::DOC_INFO_DATE_NEXT => return state.shift_doc_property_month(1),
                 _ => {}
+            }
+            let rows = state
+                .page_session
+                .doc_info
+                .as_ref()
+                .map_or(0, |info| info.database_rows.len());
+            for index in 0..rows {
+                if node_id == databases::doc_info_database_id(index) {
+                    return state.toggle_doc_info_database_row(index);
+                }
+                if node_id == databases::doc_info_database_doc_id(index) {
+                    return state.activate_doc_info_database_doc(index, now_ms);
+                }
             }
             if let Some(index) = node_id
                 .strip_prefix("mobile.sheet.doc_info.outgoing.")
@@ -272,11 +289,13 @@ pub(super) fn perform_sheet_a11y_action(
             if let Some(property_id) =
                 node_id.strip_prefix(crate::views::doc_info_properties::DOC_INFO_PROPERTY_PREFIX)
             {
-                return state
-                    .toggled_doc_property(&doc_id, property_id)
-                    .is_some_and(|value| {
+                // A checkbox toggles, and another value opens its editor.
+                return match state.toggled_doc_property(&doc_id, property_id) {
+                    Some(value) => {
                         state.set_doc_property_scoped(&ws_id, &doc_id, property_id, &value)
-                    });
+                    }
+                    None => state.toggle_doc_property_edit(property_id),
+                };
             }
             let Some(tags) = node_id
                 .strip_prefix("mobile.sheet.doc_info.tag.")

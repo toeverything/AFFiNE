@@ -13,9 +13,19 @@ use affine_i18n::Key;
 
 use crate::locale_format;
 use crate::{
-    state::MobileAppState,
+    state::{ADDABLE_PROPERTY_KINDS, MobileAppState, PropertyEdit},
     views::{
-        DOC_INFO_BACKLINKS_ID, OUTGOING_LINKS_ID, doc_info_crumb_label, doc_info_outgoing_id,
+        DOC_INFO_BACKLINKS_ID, OUTGOING_LINKS_ID, doc_info_crumb_label,
+        doc_info_databases::{
+            CellShown, database_cell_shown, database_column_name, doc_info_database_cell_id,
+            doc_info_database_doc_id, doc_info_database_id,
+        },
+        doc_info_editors::{
+            DOC_INFO_ADD_PROPERTY, DOC_INFO_DATE_MONTH, DOC_INFO_DATE_NEXT, DOC_INFO_DATE_PREV,
+            DOC_INFO_PROPERTY_DONE, DOC_INFO_PROPERTY_FIELD, WEEKDAY_H, doc_info_add_kind_id,
+            doc_info_day_id, property_kind_name,
+        },
+        doc_info_outgoing_id,
         doc_info_properties::{
             BORDER, DOC_INFO_PROPERTIES_TOGGLE, DOC_INFO_PROPERTY_PREFIX, GAP, HEADING_H,
             property_name, property_value,
@@ -36,6 +46,23 @@ struct ScrollRow {
     state: AccessibilityState,
     top: f32,
     height: f32,
+    inline: Inline,
+}
+
+/// The part of the width of a row that a node takes, from the start edge of the locale.
+#[derive(Clone, Copy)]
+enum Inline {
+    Full,
+    /// `span` of `of` equal columns from column `start`.
+    Columns {
+        start: usize,
+        span: usize,
+        of: usize,
+    },
+    /// All but `end` pixels at the end edge.
+    Before(f32),
+    /// The last `end` pixels at the end edge.
+    End(f32),
 }
 
 /// Rows of a scrolled sheet at their content offsets. `top` is the layout cursor, and at the
@@ -73,6 +100,20 @@ impl ScrollRows {
         state: AccessibilityState,
         height: f32,
     ) {
+        self.push_inline(id, role, name, state, (height, Inline::Full));
+        self.top += height;
+    }
+
+    /// A node at the layout cursor that leaves the cursor in place, so the next node shares its
+    /// line.
+    fn push_inline(
+        &mut self,
+        id: String,
+        role: AccessibilityRole,
+        name: String,
+        state: AccessibilityState,
+        (height, inline): (f32, Inline),
+    ) {
         let top = self.top;
         self.rows.push(ScrollRow {
             id,
@@ -81,8 +122,8 @@ impl ScrollRows {
             state,
             top,
             height,
+            inline,
         });
-        self.top += height;
     }
 
     fn button(&mut self, id: String, name: String, selected: bool, disabled: bool) {
@@ -129,6 +170,7 @@ pub(super) struct ScrollFrame {
     pub(super) top: f32,
     pub(super) height: f32,
     pub(super) scroll_y: f32,
+    pub(super) rtl: bool,
 }
 
 /// Insert `rows` as nodes clipped to the viewport, as the clipped bounds probes measure them.
@@ -142,6 +184,21 @@ pub(super) fn insert_scroll_rows(
         let start = row.top - frame.scroll_y;
         let clipped_start = start.clamp(0.0, frame.height);
         let clipped_end = (start + row.height).clamp(0.0, frame.height);
+        // `(offset from the start edge, width)` of the node.
+        let (offset, width) = match row.inline {
+            Inline::Full => (0.0, frame.width),
+            Inline::Columns { start, span, of } => {
+                let column = frame.width / of.max(1) as f32;
+                (column * start as f32, column * span as f32)
+            }
+            Inline::Before(end) => (0.0, (frame.width - end).max(0.0)),
+            Inline::End(end) => ((frame.width - end).max(0.0), end.min(frame.width)),
+        };
+        let x = if frame.rtl {
+            frame.x + frame.width - offset - width
+        } else {
+            frame.x + offset
+        };
         nodes.insert(
             row.id.clone(),
             AccessibilityNode {
@@ -152,9 +209,9 @@ pub(super) fn insert_scroll_rows(
                 state: row.state,
                 focused: false,
                 bounds: AccessibilityBounds {
-                    x: frame.x,
+                    x,
                     y: frame.top + clipped_start,
-                    width: frame.width,
+                    width,
                     height: clipped_end - clipped_start,
                 },
                 children: Vec::new(),
@@ -164,11 +221,58 @@ pub(super) fn insert_scroll_rows(
     }
 }
 
+/// Rows of the calendar of an edited `date` value, as `render_date_picker` lays them out.
+fn date_picker_rows(rows: &mut ScrollRows, state: &MobileAppState, month: &str, value: &str) {
+    let locale = state.locale();
+    let button = |start| AccessibilityState {
+        selected: start,
+        ..AccessibilityState::default()
+    };
+    let column = |start, span| (ROW_H, Inline::Columns { start, span, of: 7 });
+    let title = locale_format::journal_month_title(locale, month);
+    let (prev, next) = (
+        Key::MobileShellPrevMonth.t(locale),
+        Key::MobileShellNextMonth.t(locale),
+    );
+    let role = AccessibilityRole::Button;
+    rows.push_inline(
+        DOC_INFO_DATE_PREV.into(),
+        role,
+        prev.into(),
+        button(false),
+        column(0, 1),
+    );
+    let region = AccessibilityRole::Region;
+    rows.push_inline(
+        DOC_INFO_DATE_MONTH.into(),
+        region,
+        title,
+        button(false),
+        column(1, 5),
+    );
+    rows.push_inline(
+        DOC_INFO_DATE_NEXT.into(),
+        role,
+        next.into(),
+        button(false),
+        column(6, 1),
+    );
+    rows.skip(ROW_H + WEEKDAY_H);
+    for week in crate::views::month_weeks(month) {
+        for (start, (_, _, date)) in week.into_iter().enumerate() {
+            let name = locale_format::journal_day_title(locale, &date);
+            let state = button(date == value);
+            rows.push_inline(doc_info_day_id(&date), role, name, state, column(start, 1));
+        }
+        rows.skip(ROW_H);
+    }
+}
+
 /// Rows of `Doc Info`, as `render_doc_info_content` lays them out.
 pub(super) fn doc_info_rows(state: &MobileAppState, viewport_h: f32) -> ScrollRows {
     let locale = state.locale();
     let doc_id = state.page_doc_id().unwrap_or_default();
-    let writable = state.can_write_doc(state.active_workspace_id(), doc_id);
+    let writable = state.can_edit_doc_properties(state.active_workspace_id(), doc_id);
     let info = state.page_session.doc_info.as_ref();
     let mut rows = ScrollRows::default();
     if let Some(info) = info {
@@ -212,13 +316,52 @@ pub(super) fn doc_info_rows(state: &MobileAppState, viewport_h: f32) -> ScrollRo
         let checked = doc_tags.contains(tag_id);
         rows.switch(doc_info_tag_id(tag_id), name.clone(), checked, !writable);
     }
+    let editing = info
+        .and_then(|info| info.editing.as_ref())
+        .filter(|_| writable);
     for (property, value) in &properties {
         let id = format!("{DOC_INFO_PROPERTY_PREFIX}{}", property.id);
         let name = property_name(property, locale);
-        if property.kind == PropertyKind::Checkbox {
-            rows.switch(id, name, *value == "true", !writable);
-        } else {
-            rows.region(id, format!("{name}: {}", property_value(value, locale)));
+        let edit = editing.filter(|edit| edit.property_id() == property.id);
+        match (property.kind, edit) {
+            (_, Some(PropertyEdit::Field(_))) => {
+                let text = &state.page_session.property_field.text;
+                let role = AccessibilityRole::TextField;
+                let line = (ROW_H, Inline::Before(ROW_H));
+                let a11y = AccessibilityState::default();
+                let field = DOC_INFO_PROPERTY_FIELD.to_owned();
+                rows.push_inline(field, role, format!("{name}: {text}"), a11y, line);
+                let done = Key::ShellLabelsDone.t(locale).to_owned();
+                let (role, line) = (AccessibilityRole::Button, (ROW_H, Inline::End(ROW_H)));
+                let a11y = AccessibilityState::default();
+                rows.push_inline(DOC_INFO_PROPERTY_DONE.into(), role, done, a11y, line);
+                rows.skip(ROW_H);
+            }
+            (PropertyKind::Checkbox, _) => rows.switch(id, name, *value == "true", !writable),
+            (_, _) => {
+                let label = format!("{name}: {}", property_value(value, locale));
+                if writable && property.kind != PropertyKind::Other {
+                    rows.button(id, label, edit.is_some(), false);
+                } else {
+                    rows.region(id, label);
+                }
+            }
+        }
+        if let Some(PropertyEdit::Date { month, .. }) = edit {
+            date_picker_rows(&mut rows, state, month, value);
+        }
+    }
+    let can_add = state.can_create_workspace_property();
+    rows.button(
+        DOC_INFO_ADD_PROPERTY.into(),
+        Key::DocPageHeaderAddProperty.t(locale).into(),
+        false,
+        !can_add,
+    );
+    if can_add && info.is_some_and(|info| info.add_property_open) {
+        for kind in ADDABLE_PROPERTY_KINDS {
+            let name = property_kind_name(kind, locale).to_owned();
+            rows.button(doc_info_add_kind_id(kind), name, false, false);
         }
     }
     if hidden > 0 {
@@ -226,10 +369,44 @@ pub(super) fn doc_info_rows(state: &MobileAppState, viewport_h: f32) -> ScrollRo
         let label = locale_format::property_toggle_label(state.locale(), hidden, shown);
         rows.button(DOC_INFO_PROPERTIES_TOGGLE.to_string(), label, false, false);
     }
-    if tags.is_empty() && properties.is_empty() && hidden == 0 {
-        rows.skip(ROW_H);
-    }
     rows.skip(BORDER);
+
+    for (index, row) in info
+        .map_or(&[][..], |info| &info.database_rows)
+        .iter()
+        .enumerate()
+    {
+        let open = info.is_some_and(|info| info.database_open.contains(&row.key()));
+        rows.skip(GAP + BORDER);
+        let title = locale_format::database_backlink_title(locale, &row.database_name);
+        rows.button(doc_info_database_id(index), title, open, false);
+        let doc = state
+            .doc_by_id(&row.doc_id)
+            .map_or_else(|| row.doc_id.clone(), |doc| doc.display_title(locale));
+        rows.button(doc_info_database_doc_id(index), doc, false, false);
+        if open {
+            for (column, value) in &row.cells {
+                let shown = match database_cell_shown(column, value, state.utc_offset_minutes) {
+                    CellShown::Text(text) => text,
+                    CellShown::Checkbox(checked) => {
+                        let id = doc_info_database_cell_id(index, &column.id);
+                        let name = database_column_name(column, locale);
+                        rows.switch(id, name, checked, true);
+                        continue;
+                    }
+                    CellShown::Options(options) => {
+                        let names: Vec<_> = options.into_iter().map(|(name, _)| name).collect();
+                        names.join(", ")
+                    }
+                    CellShown::Empty => Key::MobileShellPropertyEmpty.t(locale).to_owned(),
+                };
+                let name = database_column_name(column, locale);
+                let id = doc_info_database_cell_id(index, &column.id);
+                rows.region(id, format!("{name}: {shown}"));
+            }
+        }
+        rows.skip(BORDER);
+    }
 
     let targets = state.outgoing_link_targets(doc_id);
     let has_backlinks = info.is_some_and(|info| !info.backlinks.items.is_empty());
@@ -342,6 +519,36 @@ mod tests {
     };
 
     const VIEWPORT: f32 = 400.0;
+
+    #[test]
+    fn values_of_a_trashed_document_publish_as_read_only_rows() {
+        use affine_client::{AccessibilityRole, domain::PropertyKind};
+
+        use crate::state::MobileDocProperty;
+
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
+        let property = |id: &str, kind| MobileDocProperty {
+            id: id.into(),
+            name: id.into(),
+            kind,
+            show: "always-show".into(),
+            values: Default::default(),
+        };
+        state.active_workspace_mut().doc_properties = vec![
+            property("status", PropertyKind::Text),
+            property("done", PropertyKind::Checkbox),
+        ];
+        assert!(state.doc_by_id("doc-trash").unwrap().trashed);
+        state.open_document("doc-trash", 0.0);
+        state.open_sheet(MobileSheet::DocInfo, 0.0);
+        assert!(!state.toggle_doc_property_edit("status"));
+        let rows = doc_info_rows(&state, 844.0);
+        let row = |id: &str| rows.rows.iter().find(|row| row.id == id).unwrap();
+        let status = row("mobile.sheet.doc_info.property.status");
+        assert_eq!(status.role, AccessibilityRole::Region);
+        let done = row("mobile.sheet.doc_info.property.done");
+        assert!(done.state.disabled);
+    }
 
     fn top_of(rows: &ScrollRows, id: &str) -> f32 {
         rows.rows

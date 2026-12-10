@@ -1,10 +1,12 @@
 //! Authoritative document, journal, favorite, and folder lifecycle mutations on
 //! [`MobileWorkspaceBridge`].
 
-use affine_client::{ClientError, ClientResult, EditorDocSummary, Origin};
+use affine_client::{
+    ClientError, ClientResult, EditorDocSummary, Origin, WorkspaceSession, domain::PropertyKind,
+};
 use affine_store::workspace_db::{FavoriteKind, FavoritePosition, FavoriteRef};
 
-use crate::state::{DocMode, MobileAppState};
+use crate::state::{DocMode, MobileAppState, property_kind_wire};
 
 use super::MobileWorkspaceBridge;
 
@@ -300,6 +302,39 @@ impl MobileWorkspaceBridge {
             return Ok(false);
         }
         Ok(state.set_doc_property_scoped(ws_id, doc_id, property_id, value))
+    }
+
+    /// Persist a new workspace property of `kind` named `name` (a free name in the sequence of
+    /// `name`) before the other properties in `db$docCustomPropertyInfo`, and mirror it into
+    /// `MobileAppState`.
+    pub fn create_doc_property(
+        &mut self,
+        state: &mut MobileAppState,
+        ws_id: &str,
+        kind: PropertyKind,
+        name: &str,
+        now_ms: i64,
+    ) -> ClientResult<bool> {
+        if ws_id != self.session.space_id() || !state.can_create_workspace_property() {
+            return Ok(false);
+        }
+        let Some(wire) = property_kind_wire(kind) else {
+            return Ok(false);
+        };
+        let Some(id) = self
+            .session
+            .create_workspace_property_before(name, wire, now_ms)?
+        else {
+            return Ok(false);
+        };
+        let stored = WorkspaceSession::custom_property_definitions(
+            self.session.directory().lock_directory().db(),
+        )
+        .into_iter()
+        .find(|row| row.id == id)
+        .and_then(|row| row.name)
+        .unwrap_or_else(|| name.to_owned());
+        Ok(state.insert_doc_property_scoped(ws_id, &id, kind, &stored))
     }
 
     /// Persist a primary mode in `db$docProperties` and mirror into `MobileAppState`.

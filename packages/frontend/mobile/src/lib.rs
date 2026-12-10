@@ -51,7 +51,7 @@ pub use a11y::{
     perform_a11y_action, perform_a11y_action_with_viewport, validate_accessibility_tree,
 };
 pub use public_reader::{PublicDocViewer, PublicReaderPhase};
-pub use showcase::seed_showcase_state;
+pub use showcase::{seed_showcase_database_backlink, seed_showcase_state};
 pub use state::{
     BackOutcome, ExperimentalFlag, MobileAppState, MobileBackCoordinator, MobileCollection,
     MobileDocBlock, MobileDocRecord, MobileRoute, MobileSheet, MobileTab, SettingRowInteraction,

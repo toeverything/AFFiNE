@@ -10,6 +10,7 @@ mod cloud_ops;
 mod collab;
 mod derived;
 mod discussion;
+mod doc_info;
 mod home;
 mod page_chrome;
 mod page_session;
@@ -64,6 +65,9 @@ pub(crate) use derived::cached;
 pub use discussion::{
     COMMENT_PAGE_SIZE, CommentComposer, CommentFilter, CommentRef, CommentsPanel, DiscussionState,
     NOTIFICATION_PAGE_SIZE, NotificationEmptyStatus, NotificationInbox, NotificationJump,
+};
+pub(crate) use doc_info::{
+    ADDABLE_PROPERTY_KINDS, PropertyEdit, property_kind_wire, unique_property_name,
 };
 use home::HomeState;
 pub(crate) use home::{NEW_PAGE_ID, TAB_BAR_HEIGHT};
@@ -584,18 +588,9 @@ impl MobileAppState {
             self.contrib_sheet_bound_doc_id = None;
         }
         self.page_session.doc_info = if sheet == MobileSheet::DocInfo {
-            self.page_doc_id().map(str::to_owned).map(|doc_id| {
-                let breadcrumb = self.derive_breadcrumb();
-                let backlinks = self.backlinks_for(&doc_id);
-                page_session::DocInfoContext {
-                    doc_id,
-                    breadcrumb,
-                    backlinks,
-                    backlinks_collapsed: false,
-                    outgoing_collapsed: false,
-                    properties_expanded: false,
-                }
-            })
+            self.page_doc_id()
+                .map(str::to_owned)
+                .map(|doc_id| self.doc_info_context(doc_id))
         } else {
             None
         };

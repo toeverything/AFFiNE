@@ -441,7 +441,7 @@ impl MobileShellView {
         result: Result<LoadedDoc, RemoteError>,
         cx: &mut Context<Self>,
     ) {
-        let theme = self.state.resolved_theme();
+        let (theme, locale) = (self.state.resolved_theme(), self.state.locale());
         let Some(viewer) = self
             .public_view
             .as_mut()
@@ -468,6 +468,7 @@ impl MobileShellView {
         };
         let mode = loaded.bundle.mode;
         let mut options = PlaygroundOptions::for_form_factor(FormFactor::Phone);
+        options.locale = locale;
         options.theme = match theme {
             ThemeMode::Light => PlaygroundTheme::Light,
             ThemeMode::Dark => PlaygroundTheme::Dark,

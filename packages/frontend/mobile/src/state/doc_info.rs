@@ -1,0 +1,804 @@
+//! What `Doc Info` reads when it opens, its property editors, and the rows of `affine:database`
+//! blocks that link to the document (`0.27.5` `DocDatabaseBacklinkInfo`).
+
+use std::collections::BTreeSet;
+
+use affine_client::{BacklinksResult, BreadcrumbDerivation, Origin, domain::PropertyKind};
+use blocksuite_playground_doc::{
+    read::{BlockContent, BlockNode, DatabaseCellValue, DatabaseColumn},
+    session::PageDocSession,
+};
+
+use super::{
+    CLOUD_FIELD_TEXT_SIZE, MobileAppState, MobileDocProperty, TextFieldMut,
+    workspace::next_revision,
+};
+
+/// Column types that the database rows show, as `0.27.5` `DatabaseRendererTypes` lists them.
+pub(crate) const DATABASE_BACKLINK_CELL_TYPES: [&str; 8] = [
+    "rich-text",
+    "checkbox",
+    "date",
+    "number",
+    "link",
+    "progress",
+    "select",
+    "multi-select",
+];
+
+/// Search limit of `0.27.5` `DocsSearchService::watchDatabasesTo`.
+const MAX_DATABASE_BACKLINK_CANDIDATES: usize = 100;
+
+/// The property types that `+ Add property` creates and the sheet shows, in the order of the
+/// `0.27.5` type list.
+pub(crate) const ADDABLE_PROPERTY_KINDS: [PropertyKind; 4] = [
+    PropertyKind::Text,
+    PropertyKind::Number,
+    PropertyKind::Checkbox,
+    PropertyKind::Date,
+];
+
+/// The `type` that the workspace property table stores for `kind`.
+pub(crate) fn property_kind_wire(kind: PropertyKind) -> Option<&'static str> {
+    match kind {
+        PropertyKind::Text => Some("text"),
+        PropertyKind::Number => Some("number"),
+        PropertyKind::Checkbox => Some("checkbox"),
+        PropertyKind::Date => Some("date"),
+        PropertyKind::Other => None,
+    }
+}
+
+/// `name`, or the next free name in its sequence (`Text 2`, or `Text 3` after `Text 2`), as
+/// `0.27.5` `generateUniqueNameInSequence` picks it.
+pub(crate) fn unique_property_name(name: &str, taken: &[&str]) -> String {
+    let mut candidate = name.to_owned();
+    while taken.contains(&candidate.as_str()) {
+        let stem = candidate.trim_end_matches(|c: char| c.is_ascii_digit());
+        candidate = match candidate[stem.len()..].parse::<u64>() {
+            Ok(number) => format!("{stem}{}", number.saturating_add(1)),
+            Err(_) => format!("{candidate} 2"),
+        };
+    }
+    candidate
+}
+
+/// The `text` or `number` value in the field of `Doc Info`: where it belongs and the text that
+/// the field started with.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PropertyFieldTarget {
+    pub(crate) ws_id: String,
+    pub(crate) doc_id: String,
+    pub(crate) property_id: String,
+    pub(crate) initial: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct DocInfoContext {
+    pub(crate) doc_id: String,
+    pub(crate) breadcrumb: BreadcrumbDerivation,
+    pub(crate) backlinks: BacklinksResult,
+    /// `Backlinks` and `Outgoing links` start expanded, as `PropertyCollapsibleSection` does.
+    pub(crate) backlinks_collapsed: bool,
+    pub(crate) outgoing_collapsed: bool,
+    pub(crate) properties_expanded: bool,
+    /// Database rows of other documents that link to the document.
+    pub(crate) database_rows: Vec<DatabaseBacklinkRow>,
+    /// Keys of the expanded database rows. Rows start collapsed, as in `0.27.5`.
+    pub(crate) database_open: BTreeSet<String>,
+    /// Whether the type list of `+ Add property` shows.
+    pub(crate) add_property_open: bool,
+    pub(crate) editing: Option<PropertyEdit>,
+}
+
+/// The property value that `Doc Info` edits.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum PropertyEdit {
+    /// A `text` or `number` value in the field of its row.
+    Field(String),
+    /// A `date` value in the calendar below its row, which shows the month of `month`.
+    Date { property_id: String, month: String },
+}
+
+impl PropertyEdit {
+    pub(crate) fn property_id(&self) -> &str {
+        match self {
+            Self::Field(id)
+            | Self::Date {
+                property_id: id, ..
+            } => id,
+        }
+    }
+}
+
+/// One row of an `affine:database` block that links to the document of `Doc Info`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DatabaseBacklinkRow {
+    pub(crate) doc_id: String,
+    pub(crate) database_id: String,
+    pub(crate) database_name: String,
+    pub(crate) row_id: String,
+    /// The shown columns and the values of the row in them, sorted by column name.
+    pub(crate) cells: Vec<(DatabaseColumn, DatabaseCellValue)>,
+}
+
+impl DatabaseBacklinkRow {
+    /// `<doc_id>/<database_id>/<row_id>`, unique among the rows of one document.
+    pub(crate) fn key(&self) -> String {
+        format!("{}/{}/{}", self.doc_id, self.database_id, self.row_id)
+    }
+}
+
+/// Sort key of a name: case-insensitive first, then the name itself.
+fn name_key(name: &str) -> (String, &str) {
+    (name.to_lowercase(), name)
+}
+
+/// Whether `row` itself references `target`, with or without a `?` or `#` part after the
+/// document ID: its text holds a `LinkedPage` reference, or it is a linked or synced document.
+fn row_references(row: &BlockNode, target: &str) -> bool {
+    let matches_target = |id: &str| id.trim().split(['?', '#']).next() == Some(target);
+    match &row.content {
+        BlockContent::EmbedLinkedDoc { page_id, .. }
+        | BlockContent::EmbedSyncedDoc { page_id, .. } => matches_target(page_id),
+        _ => row
+            .props
+            .get("prop:text")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|ops| {
+                ops.iter().any(|op| {
+                    op.pointer("/attributes/reference/pageId")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(matches_target)
+                })
+            }),
+    }
+}
+
+impl MobileAppState {
+    /// What `Doc Info` of `doc_id` reads when it opens.
+    pub(crate) fn doc_info_context(&mut self, doc_id: String) -> DocInfoContext {
+        let breadcrumb = self.derive_breadcrumb();
+        let backlinks = self.backlinks_for(&doc_id);
+        let database_rows = self.database_backlinks(&doc_id);
+        DocInfoContext {
+            doc_id,
+            breadcrumb,
+            backlinks,
+            backlinks_collapsed: false,
+            outgoing_collapsed: false,
+            properties_expanded: false,
+            database_rows,
+            database_open: BTreeSet::new(),
+            add_property_open: false,
+            editing: None,
+        }
+    }
+
+    /// Rows of `affine:database` blocks in the other untrashed documents whose state the shell
+    /// holds that link to `target`, sorted by database name. As `0.27.5` does, the search stops after
+    /// 100 linked rows, and a row shows only when its database has a column of a shown type.
+    pub(crate) fn database_backlinks(&self, target: &str) -> Vec<DatabaseBacklinkRow> {
+        let ws = self.active_workspace();
+        let needle = target.as_bytes();
+        let mut rows = Vec::new();
+        let mut candidates = 0;
+        'docs: for (doc_id, update) in ws.doc_crdt_updates() {
+            // A reference stores the document ID as UTF-8, so other documents need no decode.
+            if needle.is_empty()
+                || ws.doc(doc_id).is_none_or(|doc| doc.trashed)
+                || !update.windows(needle.len()).any(|bytes| bytes == needle)
+            {
+                continue;
+            }
+            let Some(snapshot) =
+                PageDocSession::new(doc_id.as_str(), 1)
+                    .ok()
+                    .and_then(|mut page| {
+                        page.apply_remote_update_v1(update).ok()?;
+                        page.read_page_snapshot().ok()
+                    })
+            else {
+                continue;
+            };
+            let blocks = snapshot.root.iter().chain(&snapshot.detached);
+            for database in blocks.flat_map(BlockNode::walk) {
+                let BlockContent::Database(data) = &database.content else {
+                    continue;
+                };
+                for row in database.children.iter() {
+                    if !row_references(row, target) {
+                        continue;
+                    }
+                    candidates += 1;
+                    // A row of the document itself counts toward the limit but does not show,
+                    // as `0.27.5` `DocsSearchService::watchDatabasesTo` drops it.
+                    if doc_id == target {
+                        if candidates == MAX_DATABASE_BACKLINK_CANDIDATES {
+                            break 'docs;
+                        }
+                        continue;
+                    }
+                    let mut cells: Vec<_> = data
+                        .columns
+                        .iter()
+                        .filter(|column| {
+                            DATABASE_BACKLINK_CELL_TYPES.contains(&column.column_type.as_str())
+                        })
+                        .map(|column| {
+                            let value = data.cell(&row.id, &column.id).cloned();
+                            (column.clone(), value.unwrap_or(DatabaseCellValue::Null))
+                        })
+                        .collect();
+                    if !cells.is_empty() {
+                        cells.sort_by(|(a, _), (b, _)| name_key(&a.name).cmp(&name_key(&b.name)));
+                        rows.push(DatabaseBacklinkRow {
+                            doc_id: doc_id.clone(),
+                            database_id: database.id.clone(),
+                            database_name: data.title.plain.clone(),
+                            row_id: row.id.clone(),
+                            cells,
+                        });
+                    }
+                    if candidates == MAX_DATABASE_BACKLINK_CANDIDATES {
+                        break 'docs;
+                    }
+                }
+            }
+        }
+        rows.sort_by(|a, b| name_key(&a.database_name).cmp(&name_key(&b.database_name)));
+        rows
+    }
+
+    /// Expand or collapse database row `index` of `Doc Info`.
+    pub fn toggle_doc_info_database_row(&mut self, index: usize) -> bool {
+        let Some(info) = self.page_session.doc_info.as_mut() else {
+            return false;
+        };
+        let Some(key) = info.database_rows.get(index).map(DatabaseBacklinkRow::key) else {
+            return false;
+        };
+        if !info.database_open.remove(&key) {
+            info.database_open.insert(key);
+        }
+        true
+    }
+
+    /// Open the document of database row `index` at its database, as the `0.27.5` page
+    /// reference with `blockIds` does.
+    pub(crate) fn activate_doc_info_database_doc(&mut self, index: usize, now_ms: f64) -> bool {
+        let Some(info) = self.page_session.doc_info.as_ref() else {
+            return false;
+        };
+        let Some(row) = info.database_rows.get(index) else {
+            return false;
+        };
+        let (doc_id, database_id) = (row.doc_id.clone(), row.database_id.clone());
+        let origin = Origin::Backlink {
+            source_doc_id: info.doc_id.clone(),
+            block_id: Some(database_id.clone()),
+        };
+        self.close_sheet(now_ms);
+        self.open_doc_block(&doc_id, &database_id, origin);
+        true
+    }
+
+    /// Whether the active workspace takes a new workspace property: a workspace that is not
+    /// read-only and holds no write fence, as the desktop shell decides. The role check of
+    /// `0.27.5` `Workspace_Properties_Update` needs the workspace capabilities of the server.
+    pub(crate) fn can_create_workspace_property(&self) -> bool {
+        !self.active_workspace_read_only()
+    }
+
+    /// Whether the values of the properties of `doc_id` take an edit: a writable document that
+    /// is not in the trash.
+    pub(crate) fn can_edit_doc_properties(&self, ws_id: &str, doc_id: &str) -> bool {
+        self.can_write_doc(ws_id, doc_id) && self.doc_by_id(doc_id).is_some_and(|doc| !doc.trashed)
+    }
+
+    /// Show or hide the type list of `+ Add property`.
+    pub fn toggle_doc_info_add_property(&mut self) -> bool {
+        if !self.can_create_workspace_property() {
+            return false;
+        }
+        let Some(info) = self.page_session.doc_info.as_mut() else {
+            return false;
+        };
+        info.add_property_open = !info.add_property_open;
+        true
+    }
+
+    /// Add workspace property `id` of `kind` named `name` before the other properties, as the
+    /// store wrote it, and close the type list.
+    pub(crate) fn insert_doc_property_scoped(
+        &mut self,
+        ws_id: &str,
+        id: &str,
+        kind: PropertyKind,
+        name: &str,
+    ) -> bool {
+        if self.active_workspace_id() != ws_id || !self.can_create_workspace_property() {
+            return false;
+        }
+        if let Some(info) = self.page_session.doc_info.as_mut() {
+            info.add_property_open = false;
+        }
+        let ws = self.active_workspace_mut();
+        if ws.doc_properties.iter().any(|property| property.id == id) {
+            return false;
+        }
+        let property = MobileDocProperty {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            kind,
+            show: "always-show".to_owned(),
+            values: Default::default(),
+        };
+        ws.doc_properties.insert(0, property);
+        ws.navigation_revision = next_revision();
+        true
+    }
+
+    /// Start to edit the value of property `property_id` of the open document, or stop when
+    /// it is the edited one. A `text` or `number` value edits in the field of its row, and a
+    /// `date` value in a calendar that starts at its month, or at the month of today.
+    pub fn toggle_doc_property_edit(&mut self, property_id: &str) -> bool {
+        let Some(doc_id) = self.page_doc_id().map(str::to_owned) else {
+            return false;
+        };
+        let ws_id = self.active_workspace_id().to_owned();
+        if !self.can_edit_doc_properties(&ws_id, &doc_id) {
+            return false;
+        }
+        let Some(property) = self
+            .active_workspace()
+            .doc_properties
+            .iter()
+            .find(|property| property.id == property_id)
+        else {
+            return false;
+        };
+        let value = property.values.get(&doc_id).cloned().unwrap_or_default();
+        let edit = match property.kind {
+            PropertyKind::Text | PropertyKind::Number => PropertyEdit::Field(property_id.into()),
+            PropertyKind::Date => PropertyEdit::Date {
+                property_id: property_id.into(),
+                month: if value.is_empty() {
+                    self.today_date.clone()
+                } else {
+                    value.clone()
+                },
+            },
+            PropertyKind::Checkbox | PropertyKind::Other => return false,
+        };
+        let Some(info) = self.page_session.doc_info.as_mut() else {
+            return false;
+        };
+        if info.editing.as_ref().map(PropertyEdit::property_id) == Some(property_id) {
+            info.editing = None;
+        } else {
+            if matches!(edit, PropertyEdit::Field(_)) {
+                self.page_session.property_field.set(value.clone());
+                self.page_session.property_field_target = Some(PropertyFieldTarget {
+                    ws_id,
+                    doc_id,
+                    property_id: property_id.to_owned(),
+                    initial: value,
+                });
+            }
+            info.editing = Some(edit);
+        }
+        true
+    }
+
+    /// Move the calendar of the edited `date` value by `step` months.
+    pub(crate) fn shift_doc_property_month(&mut self, step: i64) -> bool {
+        let Some(PropertyEdit::Date { month, .. }) = self
+            .page_session
+            .doc_info
+            .as_mut()
+            .and_then(|info| info.editing.as_mut())
+        else {
+            return false;
+        };
+        *month = crate::views::shift_iso_month(month, step);
+        true
+    }
+
+    /// End the edit of a `text` or `number` value and return its workspace, document,
+    /// property, and value, when the field holds a valid value that the user changed and that
+    /// differs from the stored one. A field that the user left as it started writes nothing, so
+    /// a value that changed meanwhile stays. The text is trimmed as `0.27.5` trims it on
+    /// close, and a number reads as one. The field keeps where it belongs, so a sheet that
+    /// another sheet replaced still writes it, and a switch to another workspace drops it.
+    pub(crate) fn take_doc_property_field(&mut self) -> Option<(String, String, String, String)> {
+        let target = self.page_session.property_field_target.take()?;
+        if let Some(info) = self.page_session.doc_info.as_mut() {
+            let field = PropertyEdit::Field(target.property_id.clone());
+            info.editing.take_if(|edit| *edit == field);
+        }
+        let text = std::mem::take(&mut self.page_session.property_field.text);
+        self.page_session.property_field.clear();
+        if text == target.initial || self.active_workspace_id() != target.ws_id {
+            return None;
+        }
+        let value = text.trim().to_owned();
+        let property = self
+            .active_workspace()
+            .doc_properties
+            .iter()
+            .find(|property| property.id == target.property_id)?;
+        let valid = match property.kind {
+            PropertyKind::Number => {
+                value.is_empty() || value.parse::<f64>().is_ok_and(f64::is_finite)
+            }
+            _ => true,
+        };
+        let stored = property
+            .values
+            .get(&target.doc_id)
+            .map_or("", String::as_str);
+        let PropertyFieldTarget {
+            ws_id,
+            doc_id,
+            property_id,
+            ..
+        } = target;
+        (valid && stored != value).then_some((ws_id, doc_id, property_id, value))
+    }
+
+    /// End the edit of a `text` or `number` value and write nothing.
+    pub(crate) fn cancel_doc_property_field(&mut self) -> bool {
+        let Some(target) = self.page_session.property_field_target.take() else {
+            return false;
+        };
+        if let Some(info) = self.page_session.doc_info.as_mut() {
+            let field = PropertyEdit::Field(target.property_id);
+            info.editing.take_if(|edit| *edit == field);
+        }
+        self.page_session.property_field.clear();
+        true
+    }
+
+    /// End the edit of a `date` value of the open `Doc Info` and return the document and the
+    /// property.
+    pub(crate) fn take_doc_property_date(&mut self) -> Option<(String, String)> {
+        let info = self.page_session.doc_info.as_mut()?;
+        let Some(PropertyEdit::Date { property_id, .. }) = info
+            .editing
+            .take_if(|edit| matches!(edit, PropertyEdit::Date { .. }))
+        else {
+            return None;
+        };
+        Some((info.doc_id.clone(), property_id))
+    }
+
+    /// Whether the field of a property value of `Doc Info` shows and takes text: its row is in
+    /// the list, and the open document is still writable.
+    pub(crate) fn doc_property_field_shown(&self) -> bool {
+        let Some(PropertyFieldTarget {
+            ws_id,
+            doc_id,
+            property_id,
+            ..
+        }) = &self.page_session.property_field_target
+        else {
+            return false;
+        };
+        let field = PropertyEdit::Field(property_id.clone());
+        self.page_session
+            .doc_info
+            .as_ref()
+            .is_some_and(|info| info.doc_id == *doc_id && info.editing.as_ref() == Some(&field))
+            && self.can_edit_doc_properties(ws_id, doc_id)
+            && self
+                .doc_info_properties(doc_id)
+                .0
+                .iter()
+                .any(|(property, _)| property.id == *property_id)
+    }
+
+    pub(crate) fn doc_property_field(&mut self) -> TextFieldMut<'_> {
+        self.page_session
+            .property_field
+            .as_mut(CLOUD_FIELD_TEXT_SIZE)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use affine_client::domain::PropertyKind;
+    use blocksuite_playground_doc::read::DatabaseCellValue;
+    use ui_tokens::ThemeMode;
+
+    use super::{PropertyEdit, unique_property_name};
+    use crate::{
+        Locale, MobileRoute, MobileSheet,
+        showcase::{seed_showcase_database_backlink, seed_showcase_state},
+        state::{MobileAppState, MobileDocProperty},
+    };
+
+    fn doc_info(state: &mut MobileAppState, doc_id: &str) {
+        state.open_document(doc_id, 0.0);
+        state.open_sheet(MobileSheet::DocInfo, 0.0);
+    }
+
+    #[test]
+    fn database_backlinks_list_linked_rows_of_untrashed_documents_with_sorted_cells() {
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
+        seed_showcase_database_backlink(&mut state, "doc-sync", "doc-arch").unwrap();
+        let rows = state.database_backlinks("doc-arch");
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let row = &rows[0];
+        let place = (
+            row.doc_id.as_str(),
+            row.database_id.as_str(),
+            row.row_id.as_str(),
+        );
+        assert_eq!(place, ("doc-sync", "db-roadmap", "row-linked"));
+        assert_eq!(row.database_name, "Roadmap");
+        let cells: Vec<(&str, &DatabaseCellValue)> = row
+            .cells
+            .iter()
+            .map(|(column, value)| (column.name.as_str(), value))
+            .collect();
+        let names: Vec<&str> = cells.iter().map(|(name, _)| *name).collect();
+        // The title column is no shown type, and the names sort without case.
+        assert_eq!(
+            names,
+            [
+                "Done", "Due", "Estimate", "Notes", "Progress", "Status", "Tags", "URL"
+            ]
+        );
+        assert_eq!(cells[2].1.as_f64(), Some(3.0));
+
+        // `(document of the database, its target, trashed, rows of doc-arch)`.
+        for (source, target, trashed, expected) in [
+            ("doc-sync", "doc-journal", false, 0),
+            ("doc-sync", "doc-arch", true, 0),
+            // A row of the document itself counts toward the limit but does not show.
+            ("doc-arch", "doc-arch", false, 0),
+        ] {
+            let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
+            seed_showcase_database_backlink(&mut state, source, target).unwrap();
+            state
+                .active_workspace_mut()
+                .doc_mut(source)
+                .unwrap()
+                .trashed = trashed;
+            let rows = state.database_backlinks("doc-arch");
+            assert_eq!(
+                rows.len(),
+                expected,
+                "{source} -> {target}, trashed {trashed}"
+            );
+        }
+    }
+
+    #[test]
+    fn database_rows_of_doc_info_expand_and_open_their_database() {
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
+        seed_showcase_database_backlink(&mut state, "doc-sync", "doc-arch").unwrap();
+        doc_info(&mut state, "doc-arch");
+        let info = state.page_session.doc_info.as_ref().unwrap();
+        assert_eq!(info.database_rows.len(), 1);
+        assert!(info.database_open.is_empty(), "rows start collapsed");
+        assert!(!state.toggle_doc_info_database_row(1));
+        for open in [true, false] {
+            assert!(state.toggle_doc_info_database_row(0));
+            let info = state.page_session.doc_info.as_ref().unwrap();
+            assert_eq!(
+                info.database_open
+                    .contains("doc-sync/db-roadmap/row-linked"),
+                open
+            );
+        }
+        assert!(state.activate_doc_info_database_doc(0, 10.0));
+        assert_eq!(state.route, MobileRoute::Page("doc-sync".into()));
+        assert_eq!(
+            state.page_session.pending_reveal_block(),
+            Some("db-roadmap")
+        );
+    }
+
+    #[test]
+    fn added_properties_take_a_free_name_and_go_before_the_others() {
+        assert_eq!(unique_property_name("Text", &[]), "Text");
+        for (taken, expected) in [
+            (&["Text"][..], "Text 2"),
+            (&["Text", "Text 2"][..], "Text 3"),
+            (&["Text 9"][..], "Text"),
+            (&["Phase 9", "Phase 10"][..], "Phase 11"),
+        ] {
+            let name = taken.first().map_or("Text", |first| {
+                if first.starts_with("Phase") {
+                    "Phase 9"
+                } else {
+                    "Text"
+                }
+            });
+            assert_eq!(unique_property_name(name, taken), expected, "{taken:?}");
+        }
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
+        doc_info(&mut state, "doc-arch");
+        assert!(state.toggle_doc_info_add_property());
+        let ws_id = state.active_workspace_id().to_string();
+        for (id, kind, name) in [
+            ("p1", PropertyKind::Text, "Text"),
+            ("p2", PropertyKind::Date, "Date"),
+        ] {
+            assert!(state.insert_doc_property_scoped(&ws_id, id, kind, name));
+        }
+        assert!(!state.insert_doc_property_scoped(&ws_id, "p1", PropertyKind::Text, "Text"));
+        let shown: Vec<_> = state
+            .active_workspace()
+            .doc_properties
+            .iter()
+            .map(|property| (property.id.as_str(), property.show.as_str()))
+            .collect();
+        assert_eq!(shown, [("p2", "always-show"), ("p1", "always-show")]);
+        let info = state.page_session.doc_info.as_ref().unwrap();
+        assert!(
+            !info.add_property_open,
+            "a new property closes the type list"
+        );
+
+        // A read-only workspace takes no new property.
+        state.active_workspace_mut().catalog_read_only = true;
+        assert!(!state.toggle_doc_info_add_property());
+        assert!(!state.insert_doc_property_scoped(&ws_id, "p3", PropertyKind::Text, "Text"));
+    }
+
+    #[test]
+    fn text_number_and_date_edits_return_only_valid_changed_values() {
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
+        let property = |id: &str, kind, value: Option<&str>| MobileDocProperty {
+            id: id.into(),
+            name: id.into(),
+            kind,
+            show: "always-show".into(),
+            values: value
+                .map(|v| [("doc-arch".to_string(), v.to_string())].into())
+                .unwrap_or_default(),
+        };
+        state.active_workspace_mut().doc_properties = vec![
+            property("status", PropertyKind::Text, Some("Draft")),
+            property("points", PropertyKind::Number, None),
+            property("due", PropertyKind::Date, Some("2026-12-20")),
+            property("done", PropertyKind::Checkbox, None),
+        ];
+        doc_info(&mut state, "doc-arch");
+        // `(property, typed text, value to write)`.
+        for (id, typed, written) in [
+            ("status", "  Final  ", Some("Final")),
+            ("status", "Final", None),
+            ("points", "abc", None),
+            ("points", "12.5", Some("12.5")),
+            ("points", "", Some("")),
+        ] {
+            assert!(state.toggle_doc_property_edit(id));
+            assert_eq!(
+                state.page_session.property_field.text,
+                state
+                    .active_workspace()
+                    .doc_properties
+                    .iter()
+                    .find(|p| p.id == id)
+                    .unwrap()
+                    .values
+                    .get("doc-arch")
+                    .cloned()
+                    .unwrap_or_default()
+            );
+            assert!(state.doc_property_field_shown());
+            state.page_session.property_field.set(typed);
+            let taken = state.take_doc_property_field();
+            let expected = written.map(|value| {
+                let ws = "ws-mobile-rust".to_string();
+                (
+                    ws,
+                    "doc-arch".to_string(),
+                    id.to_string(),
+                    value.to_string(),
+                )
+            });
+            assert_eq!(taken, expected, "{id} {typed:?}");
+            assert!(!state.doc_property_field_shown());
+            if let Some((_, _, _, value)) = &taken {
+                assert!(state.set_doc_property_scoped("ws-mobile-rust", "doc-arch", id, value));
+            }
+        }
+        assert!(
+            !state.toggle_doc_property_edit("done"),
+            "a checkbox toggles in place"
+        );
+
+        // A date edits in a calendar at its month, which steps by months.
+        assert!(state.toggle_doc_property_edit("due"));
+        let month = |state: &MobileAppState| {
+            state
+                .page_session
+                .doc_info
+                .as_ref()
+                .unwrap()
+                .editing
+                .clone()
+        };
+        let expected = |month: &str| {
+            Some(PropertyEdit::Date {
+                property_id: "due".into(),
+                month: month.into(),
+            })
+        };
+        assert_eq!(month(&state), expected("2026-12-20"));
+        assert!(state.shift_doc_property_month(1));
+        assert_eq!(month(&state), expected("2027-01-01"));
+        assert_eq!(
+            state.take_doc_property_date(),
+            Some(("doc-arch".into(), "due".into()))
+        );
+        assert_eq!(month(&state), None);
+        // A tap on the row of the open calendar closes it.
+        assert!(state.toggle_doc_property_edit("due"));
+        assert!(state.toggle_doc_property_edit("due"));
+        assert_eq!(month(&state), None);
+
+        // A field whose row the collapsed list hides takes no text, and still writes on commit.
+        state.active_workspace_mut().doc_properties[0].show = "always-hide".into();
+        assert!(state.toggle_doc_property_edit("status"));
+        assert!(!state.doc_property_field_shown());
+        state.page_session.property_field.set("Hidden");
+        assert!(state.toggle_doc_info_properties());
+        assert!(state.doc_property_field_shown());
+        let taken = state.take_doc_property_field();
+        assert_eq!(
+            taken.map(|(_, _, id, value)| (id, value)),
+            Some(("status".into(), "Hidden".into()))
+        );
+    }
+
+    #[test]
+    fn untouched_or_cancelled_fields_write_nothing_and_trashed_documents_take_no_edit() {
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
+        state.active_workspace_mut().doc_properties = vec![MobileDocProperty {
+            id: "status".into(),
+            name: "Status".into(),
+            kind: PropertyKind::Text,
+            show: "always-show".into(),
+            values: [("doc-arch".to_string(), "  Draft  ".to_string())].into(),
+        }];
+        doc_info(&mut state, "doc-arch");
+        let stored = |state: &MobileAppState| {
+            state.active_workspace().doc_properties[0].values["doc-arch"].clone()
+        };
+        // A value with spaces that the field opened with and closed untouched stays.
+        assert!(state.toggle_doc_property_edit("status"));
+        assert_eq!(state.page_session.property_field.text, "  Draft  ");
+        assert_eq!(state.take_doc_property_field(), None);
+        assert_eq!(stored(&state), "  Draft  ");
+        // A value that changed elsewhere while the field was open and untouched stays.
+        assert!(state.toggle_doc_property_edit("status"));
+        assert!(state.set_doc_property_scoped("ws-mobile-rust", "doc-arch", "status", "B"));
+        assert_eq!(state.take_doc_property_field(), None);
+        assert_eq!(stored(&state), "B");
+        // `Escape` drops a typed value.
+        assert!(state.toggle_doc_property_edit("status"));
+        state.page_session.property_field.set("Typed");
+        assert!(state.cancel_doc_property_field());
+        assert!(!state.doc_property_field_shown());
+        assert_eq!(state.take_doc_property_field(), None);
+        assert_eq!(stored(&state), "B");
+
+        // A document in the trash shows its values without an editor.
+        let trashed = "doc-arch";
+        state
+            .active_workspace_mut()
+            .doc_mut(trashed)
+            .unwrap()
+            .trashed = true;
+        let ws_id = state.active_workspace_id().to_owned();
+        assert!(state.can_write_doc(&ws_id, trashed));
+        assert!(!state.can_edit_doc_properties(&ws_id, trashed));
+        assert!(!state.toggle_doc_property_edit("status"));
+    }
+}

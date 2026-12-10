@@ -320,10 +320,10 @@ fn page_chrome_nodes_publish_valid_trees_and_every_button_activates() {
                 "mobile.sheet.backlink.0",
                 "mobile.sheet.backlink.1",
                 "mobile.sheet.doc_info.outgoing_links",
-                "mobile.sheet.doc_info.outgoing.0",
                 "mobile.sheet.doc_info.property.done",
                 "mobile.sheet.doc_info.property.status",
                 "mobile.sheet.doc_info.properties_toggle",
+                "mobile.sheet.doc_info.add_property",
             ],
         ),
         (
@@ -621,4 +621,210 @@ fn immersive_edgeless_chrome_follows_canvas_taps_and_hides_after_three_seconds()
         })
         .expect("open the document again");
     assert_eq!(chrome(&shell), (false, false));
+}
+
+#[test]
+fn doc_info_adds_properties_edits_values_and_opens_database_rows() {
+    use affine_mobile::seed_showcase_database_backlink;
+    use ui::EntityInputHandler;
+
+    let mut state = doc_info_with_links_and_properties();
+    seed_showcase_database_backlink(&mut state, "doc-sync", "doc-arch").expect("database");
+    // The sheet reads the database rows when it opens.
+    state.open_sheet(MobileSheet::DocInfo, 0.0);
+    state.settle_animations(500.0);
+    let shell = Shell::launch(390, 844, state);
+    let value = |id: &str| {
+        shell.read(|v| {
+            v.state
+                .active_workspace()
+                .doc_properties
+                .iter()
+                .find(|property| property.id == id || property.name == id)
+                .and_then(|property| property.values.get("doc-arch").cloned())
+        })
+    };
+    let type_text = |text: &str| {
+        shell
+            .app
+            .update(|cx| {
+                shell.window.update(cx, |view, window, cx| {
+                    let len = view.text_length_utf16(window, cx).unwrap_or(0);
+                    view.replace_text_in_range(Some(0..len), text, window, cx);
+                })
+            })
+            .expect("type");
+        shell.headless.request_frame();
+    };
+
+    let reopen = || {
+        shell
+            .app
+            .update(|cx| {
+                shell.window.update(cx, |view, _, cx| {
+                    view.state.open_sheet(MobileSheet::DocInfo, 1_200.0);
+                    view.state.settle_animations(1_700.0);
+                    cx.notify();
+                })
+            })
+            .expect("open Doc Info");
+        shell.headless.request_frame();
+    };
+
+    // `+ Add property` lists the four types and adds one before the others.
+    let tree = shell.tree();
+    assert_eq!(
+        tree.nodes["mobile.sheet.doc_info.add_property"].name,
+        "Add property"
+    );
+    shell.click("mobile.sheet.doc_info.add_property");
+    for kind in ["text", "number", "checkbox", "date"] {
+        let id = format!("mobile.sheet.doc_info.add_property.{kind}");
+        assert!(shell.tree().nodes.contains_key(&id), "{id}");
+    }
+    assert!(shell.activate("mobile.sheet.doc_info.add_property.date"));
+    let first = shell.read(|v| {
+        let property = &v.state.active_workspace().doc_properties[0];
+        (property.name.clone(), property.kind, property.id.clone())
+    });
+    assert_eq!((first.0.as_str(), first.1), ("Date", PropertyKind::Date));
+    assert!(
+        !shell
+            .tree()
+            .nodes
+            .contains_key("mobile.sheet.doc_info.add_property.date")
+    );
+
+    // A `text` value edits in its row, and `Done` writes the trimmed text.
+    shell.click("mobile.sheet.doc_info.property.status");
+    let tree = shell.tree();
+    let field = &tree.nodes["mobile.sheet.doc_info.property_field"];
+    assert_eq!(
+        (field.role, field.name.as_str()),
+        (AccessibilityRole::TextField, "status: Draft")
+    );
+    assert!(shell.activate("mobile.sheet.doc_info.property_field"));
+    type_text("  Final  ");
+    shell.click("mobile.sheet.doc_info.property_done_btn");
+    assert_eq!(value("status").as_deref(), Some("Final"));
+
+    // `Enter` writes the field, a pasted line break becomes a space, and `Escape` drops it.
+    let key = |name: &'static str| {
+        shell
+            .headless
+            .dispatch_input(ui::PlatformInput::KeyDown(ui::KeyDownEvent {
+                keystroke: ui::Keystroke::parse(name).expect("keystroke"),
+                is_held: false,
+                prefer_character_input: false,
+            }));
+        shell.platform.run_until_parked();
+        shell.headless.request_frame();
+    };
+    assert!(shell.activate("mobile.sheet.doc_info.property.status"));
+    type_text("Line one\r\nLine two");
+    key("enter");
+    assert_eq!(value("status").as_deref(), Some("Line one Line two"));
+    assert!(
+        !shell
+            .tree()
+            .nodes
+            .contains_key("mobile.sheet.doc_info.property_field")
+    );
+    // The return key of a soft keyboard types a line break, which writes the field.
+    assert!(shell.activate("mobile.sheet.doc_info.property.status"));
+    type_text("Soft return");
+    shell
+        .app
+        .update(|cx| {
+            shell.window.update(cx, |view, window, cx| {
+                view.replace_text_in_range(None, "\n", window, cx);
+            })
+        })
+        .expect("return");
+    assert_eq!(value("status").as_deref(), Some("Soft return"));
+    assert!(shell.activate("mobile.sheet.doc_info.property.status"));
+    type_text("Dropped");
+    key("escape");
+    assert_eq!(value("status").as_deref(), Some("Soft return"));
+    assert_eq!(shell.read(|v| v.state.active_sheet), MobileSheet::DocInfo);
+
+    // A sheet that replaces `Doc Info` still writes the field.
+    assert!(shell.activate("mobile.sheet.doc_info.property.status"));
+    type_text("Moved");
+    assert!(shell.activate("mobile.sheet.doc_info.location_trail"));
+    assert_eq!(value("status").as_deref(), Some("Moved"));
+    reopen();
+
+    // A `number` value writes only a number, and a closed sheet writes the field.
+    assert!(shell.activate("mobile.sheet.doc_info.properties_toggle"));
+    assert!(shell.activate("mobile.sheet.doc_info.property.points"));
+    type_text("abc");
+    assert!(shell.activate("mobile.sheet.doc_info.property_done_btn"));
+    assert_eq!(value("points"), None);
+    assert!(shell.activate("mobile.sheet.doc_info.property.points"));
+    type_text("12");
+    shell
+        .app
+        .update(|cx| {
+            shell.window.update(cx, |view, _, cx| {
+                view.state.close_sheet(600.0);
+                cx.notify();
+            })
+        })
+        .expect("close the sheet");
+    shell.headless.request_frame();
+    assert_eq!(value("points").as_deref(), Some("12"));
+
+    // A `date` value takes a day of its calendar.
+    reopen();
+    let date_row = format!("mobile.sheet.doc_info.property.{}", first.2);
+    assert!(shell.activate(&date_row));
+    let tree = shell.tree();
+    assert_eq!(
+        tree.nodes["mobile.sheet.doc_info.date.month"].name,
+        "Dec 2026"
+    );
+    assert!(shell.activate("mobile.sheet.doc_info.date.next_btn"));
+    assert_eq!(
+        shell.tree().nodes["mobile.sheet.doc_info.date.month"].name,
+        "Jan 2027"
+    );
+    assert!(shell.activate("mobile.sheet.doc_info.date.day.2027-01-15"));
+    assert_eq!(value(&first.2).as_deref(), Some("2027-01-15"));
+    assert!(
+        !shell
+            .tree()
+            .nodes
+            .contains_key("mobile.sheet.doc_info.date.month")
+    );
+
+    // A database row that links to the page shows its cells and opens its document.
+    let tree = shell.tree();
+    assert_eq!(
+        tree.nodes["mobile.sheet.doc_info.database.0"].name,
+        "Roadmap Properties"
+    );
+    assert!(
+        !tree
+            .nodes
+            .contains_key("mobile.sheet.doc_info.database.0.cell.col-estimate")
+    );
+    assert!(shell.activate("mobile.sheet.doc_info.database.0"));
+    let tree = shell.tree();
+    for (column, name) in [
+        ("col-estimate", "Estimate: 3"),
+        ("col-due", "Due: 2026-12-04"),
+        ("col-tags", "Tags: Rust, UI"),
+        ("col-progress", "Progress: 40%"),
+        ("col-notes", "Notes: Ship the panel"),
+    ] {
+        let id = format!("mobile.sheet.doc_info.database.0.cell.{column}");
+        assert_eq!(tree.nodes[&id].name, name);
+    }
+    assert!(validate_accessibility_tree(&tree).is_empty());
+    assert!(shell.activate("mobile.sheet.doc_info.database.0.doc"));
+    assert_eq!(
+        shell.read(|v| v.state.route.clone()),
+        MobileRoute::Page("doc-sync".into())
+    );
 }

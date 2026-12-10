@@ -6,6 +6,7 @@ mod editor_interaction;
 #[cfg(not(target_family = "wasm"))]
 mod remote_delete;
 mod sqlite_bridge;
+mod sqlite_doc_properties;
 mod sqlite_doc_tags;
 mod sqlite_lifecycle;
 #[cfg(not(target_family = "wasm"))]

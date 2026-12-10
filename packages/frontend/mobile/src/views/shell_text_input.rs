@@ -9,6 +9,18 @@ use ui::{
 use super::{MobileShellView, field_text};
 use crate::locale_format;
 
+impl MobileShellView {
+    /// `text` with each line break as a space while the one-line field of a property value
+    /// takes it, as a pasted text would otherwise break the line.
+    fn single_line_text<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+        if self.state.doc_property_field_shown() && text.contains(['\r', '\n']) {
+            text.replace("\r\n", " ").replace(['\r', '\n'], " ").into()
+        } else {
+            text.into()
+        }
+    }
+}
+
 impl EntityInputHandler for MobileShellView {
     fn text_for_range(
         &mut self,
@@ -77,8 +89,15 @@ impl EntityInputHandler for MobileShellView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The return key of a soft keyboard types a line break: it writes a property value.
+        if self.state.doc_property_field_shown() && matches!(text, "\n" | "\r" | "\r\n") {
+            let now_ms = self.now_ms(cx);
+            self.commit_doc_property_field(now_ms);
+            return cx.notify();
+        }
+        let text = self.single_line_text(text);
         if let Some(mut field) = self.state.active_text_field() {
-            field.replace(range, text);
+            field.replace(range, &text);
             cx.notify();
         }
     }
@@ -91,8 +110,9 @@ impl EntityInputHandler for MobileShellView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let new_text = self.single_line_text(new_text);
         if let Some(mut field) = self.state.active_text_field() {
-            field.replace_and_mark(range, new_text, new_selected_range);
+            field.replace_and_mark(range, &new_text, new_selected_range);
             cx.notify();
         }
     }

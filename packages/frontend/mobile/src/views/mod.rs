@@ -8,6 +8,8 @@ mod cloud_sheets;
 mod collab_widgets;
 mod comments_sheet;
 mod doc_card;
+pub(crate) mod doc_info_databases;
+pub(crate) mod doc_info_editors;
 pub(crate) mod doc_info_properties;
 mod doc_info_sheet;
 mod experimental_sheet;
@@ -51,6 +53,7 @@ mod toc_sheet;
 mod workspace_avatar;
 mod workspace_selector;
 
+pub(crate) use doc_info_editors::property_kind_name;
 pub(crate) use doc_info_sheet::{
     DOC_INFO_BACKLINKS_ID, OUTGOING_LINKS_ID, doc_info_crumb_label, doc_info_outgoing_id,
     doc_info_tag_id, doc_info_times,
@@ -297,6 +300,23 @@ impl MobileShellView {
         {
             return cx.notify();
         }
+        // The field of a property value takes one line: `Enter` writes it, `Escape` drops it.
+        if self.state.doc_property_field_shown() && self.state.active_marked_text_range().is_none()
+        {
+            let handled = match event.keystroke.key.as_str() {
+                "enter" if !event.keystroke.modifiers.modified() => {
+                    let now_ms = self.now_ms(cx);
+                    self.commit_doc_property_field(now_ms);
+                    true
+                }
+                "escape" => self.state.cancel_doc_property_field(),
+                _ => false,
+            };
+            if handled {
+                cx.stop_propagation();
+                return cx.notify();
+            }
+        }
         let rtl = self.state.locale().is_rtl();
         let Some(mut field) = self.state.active_text_field() else {
             return;
@@ -361,6 +381,10 @@ impl Render for MobileShellView {
         self.update_explorer_swipe(window, now_ms);
         self.update_journal_swipe(window);
         self.sheet_gesture.update(&mut self.state, window, now_ms);
+        // A closed `Doc Info` writes the value that its field holds, as a blurred field does.
+        if self.state.active_sheet != MobileSheet::DocInfo {
+            self.commit_doc_property_field(now_ms);
+        }
         self.state.settle_animations(now_ms);
         self.page_editor.drain_events(&mut self.state, now_ms);
         self.sync_discussion(cx);
