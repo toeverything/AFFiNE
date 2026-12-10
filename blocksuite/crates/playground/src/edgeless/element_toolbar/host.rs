@@ -3,7 +3,9 @@ use ui::{AnyElement, Context, Pixels, Size, Window};
 use crate::{
     PlaygroundView,
     block_flow::{FlowRect, FormFactor},
-    edgeless::{EdgelessDocOpenMode, EdgelessElementAction, EdgelessElementToolbarHost},
+    edgeless::{
+        EdgelessDocOpenMode, EdgelessElementAction, EdgelessElementToolbarHost, ElementSubMenu,
+    },
     theme::Palette,
 };
 
@@ -103,6 +105,13 @@ impl PlaygroundView {
         }
         let snapshot = self.snapshot.as_ref()?;
         let more_doc_actions = self.edgeless_more_doc_actions(snapshot, window);
+        let can_reload_attachment = self.edgeless.authoring.open_sub_menu
+            == Some(ElementSubMenu::More)
+            && self
+                .edgeless
+                .authoring
+                .single_selected()
+                .is_some_and(|item| self.can_reload_attachment(&item.id));
         super::build_edgeless_element_toolbar(
             snapshot,
             &self.edgeless.authoring,
@@ -113,6 +122,8 @@ impl PlaygroundView {
             palette,
             self.theme,
             |source_id| self.can_download_blob(source_id),
+            self.can_pick_attachments(),
+            can_reload_attachment,
             more_doc_actions,
             &self.host_actions.actions.edgeless_selection,
             self.locale,

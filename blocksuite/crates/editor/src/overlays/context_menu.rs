@@ -44,6 +44,16 @@ pub enum ContextMenuAction {
     CopyLink(String),
 }
 
+impl ContextMenuAction {
+    fn icon_name(&self) -> Option<&'static str> {
+        match self {
+            Self::Copy | Self::CopyLink(_) => Some(ui_tokens::icons::COPY.name),
+            Self::OpenLink(_) => Some(ui_tokens::icons::OPEN_IN_NEW.name),
+            Self::Cut | Self::Paste => None,
+        }
+    }
+}
+
 /// Open desktop right-click context menu state.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContextMenuState {
@@ -217,7 +227,6 @@ pub(super) fn render_context_menu<V: OverlayHost>(
                     snap_id: ui::SnapshotId,
                     label: &'static str,
                     shortcut: Option<&'static str>,
-                    icon_name: Option<&'static str>,
                     enabled: bool,
                     action: ContextMenuAction,
                     cx: &mut Context<V>| {
@@ -232,6 +241,7 @@ pub(super) fn render_context_menu<V: OverlayHost>(
         } else {
             palette.placeholder
         };
+        let icon_name = action.icon_name();
         let mut row = div()
             .id(id)
             .w_full()
@@ -317,7 +327,6 @@ pub(super) fn render_context_menu<V: OverlayHost>(
             ui::snap_id!("overlay.context_menu.copy"),
             Key::EditorCommonCopy.t(locale),
             Some("Ctrl/Cmd+C"),
-            Some("CopyIcon"),
             menu.can_copy,
             ContextMenuAction::Copy,
             cx,
@@ -328,7 +337,6 @@ pub(super) fn render_context_menu<V: OverlayHost>(
             ui::snap_id!("overlay.context_menu.cut"),
             Key::EditorContextMenuCut.t(locale),
             Some("Ctrl/Cmd+X"),
-            None,
             menu.can_cut,
             ContextMenuAction::Cut,
             cx,
@@ -339,7 +347,6 @@ pub(super) fn render_context_menu<V: OverlayHost>(
             ui::snap_id!("overlay.context_menu.paste"),
             Key::EditorContextMenuPaste.t(locale),
             Some("Ctrl/Cmd+V"),
-            None,
             menu.can_paste,
             ContextMenuAction::Paste,
             cx,
@@ -354,7 +361,6 @@ pub(super) fn render_context_menu<V: OverlayHost>(
                 ui::snap_id!("overlay.context_menu.open_link"),
                 Key::EditorContextMenuOpenLink.t(locale),
                 None,
-                Some("LinkIcon"),
                 true,
                 ContextMenuAction::OpenLink(url.clone()),
                 cx,
@@ -365,7 +371,6 @@ pub(super) fn render_context_menu<V: OverlayHost>(
                 ui::snap_id!("overlay.context_menu.copy_link"),
                 Key::EditorContextMenuCopyLink.t(locale),
                 None,
-                Some("CopyIcon"),
                 true,
                 ContextMenuAction::CopyLink(url.clone()),
                 cx,
@@ -597,6 +602,19 @@ impl super::Overlays {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_menu_link_actions_use_their_own_icons() {
+        let url = "https://example.com".to_string();
+        assert_eq!(
+            ContextMenuAction::OpenLink(url.clone()).icon_name(),
+            Some("OpenInNewIcon"),
+        );
+        assert_eq!(
+            ContextMenuAction::CopyLink(url).icon_name(),
+            Some("CopyIcon")
+        );
+    }
 
     #[test]
     fn context_menu_clamps_and_flips_near_edges() {

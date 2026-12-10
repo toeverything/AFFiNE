@@ -121,9 +121,11 @@ pub(super) fn summarize_surface_block(
 
 /// Append dedicated media/embed controls to the Edgeless element toolbar, recording trigger rects
 /// for the view and style dropdowns.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
     row: &mut ToolbarRow,
     sb: &SurfaceBlockToolbarSummary,
+    can_pick_attachments: bool,
     open_sub: Option<ElementSubMenu>,
     show_tooltips: bool,
     palette: &Palette,
@@ -241,8 +243,25 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
         );
     }
 
-    row.push(
-        BTN_SIZE,
+    let attachment = sb.kind == SurfaceBlockKind::Attachment;
+    if attachment && can_pick_attachments {
+        row.push(
+            BTN_SIZE,
+            icon_action_btn(
+                "el-tb-media-replace",
+                ui::snap_id!("chrome.edgeless_element_toolbar.media_replace"),
+                Key::EditorAttachmentToolbarReplace.t(locale),
+                icons::REPLACE.name,
+                false,
+                show_tooltips,
+                palette,
+                EdgelessElementAction::MediaReplace,
+                cx,
+            ),
+        );
+    }
+
+    let caption = |cx: &mut Context<V>| {
         icon_action_btn(
             "el-tb-media-caption",
             ui::snap_id!("chrome.edgeless_element_toolbar.media_caption"),
@@ -253,9 +272,11 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
             palette,
             EdgelessElementAction::MediaCaption,
             cx,
-        ),
-    );
-
+        )
+    };
+    if !attachment {
+        row.push(BTN_SIZE, caption(cx));
+    }
     if sb.can_download {
         row.push(
             BTN_SIZE,
@@ -271,6 +292,9 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
                 cx,
             ),
         );
+    }
+    if attachment {
+        row.push(BTN_SIZE, caption(cx));
     }
 }
 

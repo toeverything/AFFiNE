@@ -232,6 +232,12 @@ impl PlaygroundView {
             EdgelessElementAction::MediaReload => {
                 self.apply_edgeless_media_reload(node, &block_id, cx);
             }
+            EdgelessElementAction::MediaReplace => {
+                if matches!(&node.content, BlockContent::Attachment { .. }) {
+                    self.dismiss_edgeless_element_popovers();
+                    self.trigger_attachment_replace_picker(block_id, cx);
+                }
+            }
             EdgelessElementAction::MediaDownload => {
                 self.edgeless.authoring.open_sub_menu = None;
                 self.download_media_block(&block_id, cx);
@@ -392,10 +398,13 @@ impl PlaygroundView {
         cx: &mut Context<Self>,
     ) {
         self.edgeless.authoring.open_sub_menu = None;
+        if matches!(&node.content, BlockContent::Attachment { .. }) {
+            self.reload_attachment(block_id, cx);
+            cx.notify();
+            return;
+        }
         let source_id = match &node.content {
-            BlockContent::Image { source_id, .. } | BlockContent::Attachment { source_id, .. }
-                if !source_id.is_empty() =>
-            {
+            BlockContent::Image { source_id, .. } if !source_id.is_empty() => {
                 Some(source_id.clone())
             }
             _ => None,
@@ -403,20 +412,10 @@ impl PlaygroundView {
         if let Some(sid) = source_id {
             self.images.remove(&sid);
             self.blob_fetches.remove(&sid);
-            if let Some(prev) = self.pdf_previews.remove(block_id) {
-                self.images.retire_render_image(prev.image);
-            }
-            self.pdf_preview_keys.remove(block_id);
-            self.failed_pdf_blobs.retain(|(s, _, _)| s != &sid);
             if let Some(bytes) = self.state.blobs.get(&sid) {
-                if matches!(node.content, BlockContent::Image { .. }) {
-                    let slot = crate::block_flow::decode_image(bytes)
-                        .map_or(ImageSlot::Unavailable, ImageSlot::Ready);
-                    self.images.insert(sid, slot);
-                } else {
-                    let pdf_attachments = self.active_pdf_attachments();
-                    self.refresh_pdf_previews(&pdf_attachments);
-                }
+                let slot = crate::block_flow::decode_image(bytes)
+                    .map_or(ImageSlot::Unavailable, ImageSlot::Ready);
+                self.images.insert(sid, slot);
             } else if let Some(room) = &self.room {
                 self.blob_fetches.insert(
                     sid.clone(),

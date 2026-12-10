@@ -412,14 +412,12 @@ impl Palette {
     }
 }
 
-type IconLayer = (&'static str, &'static str, Option<u32>);
-
 /// An icon ready to paint through the monochrome or layered duotone SVG renderer.
 #[derive(Clone)]
 pub struct IconPaint {
     key: SharedString,
     svg: SharedString,
-    layers: Option<&'static [IconLayer]>,
+    layers: Option<&'static [ui_tokens::IconLayer]>,
     turn: f32,
 }
 

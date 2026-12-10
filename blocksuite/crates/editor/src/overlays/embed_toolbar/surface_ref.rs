@@ -10,6 +10,7 @@ use ui::{AnyElement, Context, FontWeight, MouseButton, div, prelude::*, px};
 use crate::{
     block_flow::{FlowKind, FlowRect, FormFactor},
     i18n::Key,
+    surface::surface_ref_icon,
     theme::{Palette, TYPOGRAPHY},
 };
 
@@ -28,16 +29,20 @@ fn surface_ref_title(snapshot: &PageSnapshot, reference: &str) -> Option<(&'stat
     for node in root.walk() {
         match &node.content {
             BlockContent::Frame { title, .. } if node.id == reference => {
-                return Some(("FrameIcon", title.plain.trim().to_string()));
+                return Some((
+                    surface_ref_icon("affine:frame").name,
+                    title.plain.trim().to_string(),
+                ));
             }
             BlockContent::Surface { elements, .. } => {
                 let Some(target) = elements.iter().find(|e| e.id == reference) else {
                     continue;
                 };
                 return Some(match &target.kind {
-                    SurfaceElementKind::Group { title, .. } => {
-                        ("GroupingIcon", title.plain.trim().to_string())
-                    }
+                    SurfaceElementKind::Group { title, .. } => (
+                        surface_ref_icon("group").name,
+                        title.plain.trim().to_string(),
+                    ),
                     SurfaceElementKind::Mindmap(mindmap) => {
                         let root_text = mindmap
                             .nodes
@@ -51,9 +56,9 @@ fn surface_ref_title(snapshot: &PageSnapshot, reference: &str) -> Option<(&'stat
                                 _ => None,
                             })
                             .unwrap_or_default();
-                        ("MindmapIcon", root_text)
+                        (surface_ref_icon("mindmap").name, root_text)
                     }
-                    _ => ("EdgelessIcon", String::new()),
+                    _ => (surface_ref_icon("").name, String::new()),
                 });
             }
             _ => {}
@@ -475,5 +480,98 @@ impl Overlays {
             ));
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use blocksuite_playground_doc::read::{
+        BlockNode, MindmapLayoutType, MindmapStyle, RichText, SurfaceElement, SurfaceMindmap,
+    };
+
+    use super::*;
+
+    #[test]
+    fn surface_ref_toolbar_title_icon_follows_the_live_target() {
+        let element = |id: &str, kind| SurfaceElement {
+            id: id.to_string(),
+            index: "a0".into(),
+            hidden: false,
+            locked_by_self: false,
+            seed: 1,
+            rotate: 0.0,
+            props: BTreeMap::new(),
+            kind,
+        };
+        let node = |id: &str, flavour: &str, content, children| BlockNode {
+            id: id.into(),
+            flavour: flavour.into(),
+            version: Some(1),
+            content,
+            props: BTreeMap::new(),
+            children,
+        };
+        let elements = vec![
+            element(
+                "group",
+                SurfaceElementKind::Group {
+                    title: RichText::default(),
+                    children: Vec::new(),
+                },
+            ),
+            element(
+                "mindmap",
+                SurfaceElementKind::Mindmap(SurfaceMindmap {
+                    layout_type: MindmapLayoutType::Right,
+                    style: MindmapStyle::One,
+                    nodes: BTreeMap::new(),
+                }),
+            ),
+            element(
+                "other",
+                SurfaceElementKind::Unknown {
+                    element_type: "other".into(),
+                },
+            ),
+        ];
+        let frame = node(
+            "frame",
+            "affine:frame",
+            BlockContent::Frame {
+                title: RichText::default(),
+                xywh: "[0,0,100,100]".into(),
+            },
+            vec![],
+        );
+        let surface = node(
+            "surface",
+            "affine:surface",
+            BlockContent::Surface {
+                element_count: elements.len(),
+                elements,
+            },
+            vec![frame],
+        );
+        let snapshot = PageSnapshot {
+            doc_id: "page".into(),
+            root: Some(surface),
+            detached: vec![],
+            surface_ref_registration: Default::default(),
+        };
+
+        for (id, icon) in [
+            ("frame", Some("FrameIcon")),
+            ("group", Some("GroupIcon")),
+            ("mindmap", Some("MindmapIcon")),
+            ("other", Some("EdgelessIcon")),
+            ("missing", None),
+        ] {
+            assert_eq!(
+                surface_ref_title(&snapshot, id).map(|(actual, _)| actual),
+                icon
+            );
+        }
     }
 }

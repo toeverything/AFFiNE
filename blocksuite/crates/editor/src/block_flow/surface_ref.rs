@@ -10,6 +10,7 @@ use blocksuite_playground_doc::read::{BlockContent, BlockNode, PageSnapshot, Sur
 use crate::{
     directory::WorkspaceDocDirectory,
     i18n::{Key, Locale},
+    surface::surface_ref_icon,
     theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
 
@@ -489,7 +490,7 @@ impl FlowPass<'_> {
         &mut self,
         surface_ref_block_id: &str,
         reference: &str,
-        _ref_flavour: &str,
+        ref_flavour: &str,
         caption: &str,
         width: f32,
     ) -> BlockBody {
@@ -694,6 +695,7 @@ impl FlowPass<'_> {
             });
             drew_canvas_items = true;
         }
+        let icon = IconPaint::from_def(surface_ref_icon(ref_flavour));
         if !drew_canvas_items {
             let icon_size = 24.0;
             prims.push(Prim::Icon {
@@ -703,7 +705,7 @@ impl FlowPass<'_> {
                     icon_size,
                     icon_size,
                 ),
-                icon: IconPaint::named("EdgelessIcon"),
+                icon: icon.clone(),
                 color: self.palette.icon,
             });
         }
@@ -721,7 +723,7 @@ impl FlowPass<'_> {
             .to_string();
         prims.push(Prim::Icon {
             rect: FlowRect::new(pad, footer_y + 2.0, 16.0, 16.0),
-            icon: IconPaint::named("EdgelessIcon"),
+            icon,
             color: self.palette.icon,
         });
         prims.push(Prim::Text {

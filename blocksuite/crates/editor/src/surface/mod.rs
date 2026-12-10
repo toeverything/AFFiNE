@@ -25,6 +25,18 @@ pub use paint::{paint_surface, surface_element};
 pub use rtl::is_gfx_text_rtl;
 use ui::{Bounds, Pixels, Point, point, px, size};
 
+/// Icon for the whiteboard target of a surface reference.
+pub(crate) fn surface_ref_icon(flavour: &str) -> &'static ui_tokens::IconDef {
+    use ui_tokens::icons;
+
+    match flavour {
+        "affine:frame" => &icons::FRAME,
+        "group" => &icons::GROUP,
+        "mindmap" => &icons::MINDMAP,
+        _ => &icons::EDGELESS,
+    }
+}
+
 /// Resolves layout bounds for all visible surface elements, including mindmap-positioned
 /// child nodes and routed connector polylines (so bound endpoint `[u, v]` port ratios are
 /// never mistaken for world-space coordinates near the origin).

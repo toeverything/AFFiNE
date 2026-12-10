@@ -702,6 +702,7 @@ impl PlaygroundView {
             | EdgelessElementAction::MediaSetCardStyle(_)
             | EdgelessElementAction::MediaOpenLink
             | EdgelessElementAction::MediaCopyLink
+            | EdgelessElementAction::MediaReplace
             | EdgelessElementAction::MediaDownload
             | EdgelessElementAction::MediaRotateCw
             | EdgelessElementAction::MediaSetScale(_)

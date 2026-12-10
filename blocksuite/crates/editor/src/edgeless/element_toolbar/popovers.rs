@@ -223,6 +223,7 @@ pub(super) fn build_sub_menu_pill<V: EdgelessElementToolbarHost>(
     menu: ElementSubMenu,
     summary: &ElementToolbarSummary,
     more_doc_actions: super::EdgelessMoreDocActions,
+    can_reload_attachment: bool,
     trigger_rect: FlowRect,
     viewport_width: f32,
     viewport_height: f32,
@@ -250,6 +251,7 @@ pub(super) fn build_sub_menu_pill<V: EdgelessElementToolbarHost>(
         ElementSubMenu::More => Some(build_more_menu(
             summary,
             more_doc_actions,
+            can_reload_attachment,
             trigger_rect,
             viewport_width,
             viewport_height,

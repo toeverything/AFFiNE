@@ -904,6 +904,63 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn surface_ref_placeholder_and_footer_use_the_reference_flavour() {
+        let platform = HeadlessPlatform::new(800, 600, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|cx| {
+            register_bundled_fonts(cx).unwrap();
+        });
+        app.update(|cx| {
+            let handle = cx
+                .open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+                .unwrap();
+            handle
+                .update(cx, |_, window, _| {
+                    let mut page = large_page();
+                    let note = &mut page.root.as_mut().unwrap().children[0];
+                    let cases = [
+                        ("affine:frame", "FrameIcon"),
+                        ("group", "GroupIcon"),
+                        ("mindmap", "MindmapIcon"),
+                        ("unknown", "EdgelessIcon"),
+                    ];
+                    note.children = cases
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (flavour, _))| {
+                            node(
+                                format!("ref-{i}"),
+                                "affine:surface-ref",
+                                BlockContent::SurfaceRef {
+                                    reference: "missing".into(),
+                                    ref_flavour: (*flavour).into(),
+                                    caption: String::new(),
+                                },
+                                vec![],
+                            )
+                        })
+                        .collect();
+
+                    let layout = layout_page(&mut BlockFlow::new(), &page, window, None);
+                    for (i, (_, expected)) in cases.into_iter().enumerate() {
+                        let body = &layout.block(&format!("ref-{i}")).unwrap().body;
+                        let icons: Vec<_> = body
+                            .prims
+                            .iter()
+                            .filter_map(|prim| match prim {
+                                crate::block_flow::Prim::Icon { rect, icon, .. } => {
+                                    Some((rect.w, icon.key()))
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        assert_eq!(icons, [(24.0, expected), (16.0, expected)]);
+                    }
+                })
+                .unwrap();
+        });
+    }
+
+    #[test]
     fn large_page_dirty_edits_reuse_bodies_and_full_layout_prunes_stale_blocks() {
         let platform = HeadlessPlatform::new(800, 600, 1.0);
         let app = Application::with_platform(platform).run_embedded(|cx| {

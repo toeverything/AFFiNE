@@ -610,11 +610,13 @@ impl PlaygroundView {
         page.stop_capturing()?;
         self.editor.last_typing = None;
         self.did_edit(commit, None, window, cx);
-        self.set_block_selection(vec![block_id.to_string()], false, window, cx);
+        if self.mode == crate::PlaygroundMode::Page {
+            self.set_block_selection(vec![block_id.to_string()], false, window, cx);
+        }
         Ok(())
     }
 
-    pub(super) fn can_reload_attachment(&self, block_id: &str) -> bool {
+    pub(crate) fn can_reload_attachment(&self, block_id: &str) -> bool {
         self.page_snapshot()
             .and_then(|page| page.block(block_id))
             .is_some_and(|node| {
@@ -627,7 +629,7 @@ impl PlaygroundView {
     /// Load the blob of attachment `block_id` again (BlockSuite `AttachmentBlockComponent.reload`):
     /// an embedded PDF renders its card again, and other attachments can be fetched from
     /// the room now instead of after its retry backoff.
-    pub(super) fn reload_attachment(&mut self, block_id: &str, cx: &mut Context<Self>) {
+    pub(crate) fn reload_attachment(&mut self, block_id: &str, cx: &mut Context<Self>) {
         let Some(BlockContent::Attachment {
             source_id, embed, ..
         }) = self

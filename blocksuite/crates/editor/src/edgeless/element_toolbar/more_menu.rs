@@ -68,6 +68,7 @@ fn menu_separator(border_col: Hsla) -> ui::Div {
 pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
     summary: &ElementToolbarSummary,
     docs: EdgelessMoreDocActions,
+    can_reload_attachment: bool,
     trigger_rect: FlowRect,
     viewport_width: f32,
     viewport_height: f32,
@@ -277,13 +278,15 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
         destructive: false,
     });
     if let Some(sb) = &summary.surface_block {
-        if matches!(
-            sb.kind,
+        let can_reload = match sb.kind {
+            SurfaceBlockKind::Attachment => can_reload_attachment,
             SurfaceBlockKind::Bookmark
-                | SurfaceBlockKind::EmbedLinkedDoc
-                | SurfaceBlockKind::EmbedSyncedDoc
-                | SurfaceBlockKind::ExternalEmbed
-        ) {
+            | SurfaceBlockKind::EmbedLinkedDoc
+            | SurfaceBlockKind::EmbedSyncedDoc
+            | SurfaceBlockKind::ExternalEmbed => true,
+            SurfaceBlockKind::Image => false,
+        };
+        if can_reload {
             clip_section.push(MoreMenuItem {
                 id: "reload",
                 label: Key::EditorCommonReload.t(locale),

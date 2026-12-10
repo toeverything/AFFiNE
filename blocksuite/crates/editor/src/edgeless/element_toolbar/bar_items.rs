@@ -120,6 +120,7 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
     open_sub: Option<ElementSubMenu>,
     palette: &Palette,
     panel_bg: Hsla,
+    can_pick_attachments: bool,
     locale: Locale,
     cx: &mut Context<V>,
 ) {
@@ -181,7 +182,16 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
     }
 
     if let Some(sb) = &summary.surface_block {
-        append_media_toolbar_items(row, sb, open_sub, show_tooltips, palette, locale, cx);
+        append_media_toolbar_items(
+            row,
+            sb,
+            can_pick_attachments,
+            open_sub,
+            show_tooltips,
+            palette,
+            locale,
+            cx,
+        );
     }
 
     if summary.has_shape_type {

@@ -166,3 +166,186 @@ fn attachment_replace_preserves_caption_and_undo_then_reload_renders_again() {
         }).unwrap();
     });
 }
+
+#[test]
+fn canvas_attachment_toolbar_orders_actions_replaces_files_and_only_offers_reload_when_available() {
+    use crate::edgeless::EdgelessElementAction;
+    use ui::{point, px};
+
+    let _lock = crate::GLOBAL_PREVIEW_PROVIDER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _reset = ResetPdfProvider;
+    let renders = Arc::new(AtomicUsize::new(0));
+    register_pdf_page_provider(Some(Arc::new(SizedMockPdfProvider {
+        page_count: 2,
+        width_pt: 595.0,
+        height_pt: 842.0,
+        count_calls: Arc::new(AtomicUsize::new(0)),
+        render_calls: renders.clone(),
+    })));
+
+    const TOOLBAR: &str = "chrome.edgeless_element_toolbar";
+    const ID: &str = "b-pdf";
+    let mut state = make_pdf_doc(true);
+    let page = state.workspace.ensure_page(HOME_PAGE_ID).unwrap();
+    page.add_block("surface", BlockSpec::Surface, Some("root"), None, 10)
+        .unwrap();
+    page.reparent_block(ID, "note", "surface", 0, 11).unwrap();
+    page.set_block_xywh(ID, [410.0, 260.0, 260.0, 240.0], 12)
+        .unwrap();
+    page.set_block_caption(ID, "Original caption", 13).unwrap();
+    let session = open(
+        1280,
+        800,
+        PlaygroundOptions {
+            mode: PlaygroundMode::Edgeless,
+            ..Default::default()
+        },
+    );
+    let calls = Rc::new(Cell::new(0));
+    let picker: crate::ImagePickerFn = Rc::new({
+        let calls = calls.clone();
+        move || calls.set(calls.get() + 1)
+    });
+    session.view(|v, cx| {
+        v.set_document(state, cx);
+        v.set_edgeless_camera(0.0, 0.0, 1.0, cx);
+        v.set_on_blob_download(Some(Box::new(|_| {})));
+    });
+    session.frame();
+
+    for (readonly, has_picker, expected) in [
+        (true, true, &[][..]),
+        (
+            false,
+            false,
+            &["media_style", "media_download", "media_caption"][..],
+        ),
+        (
+            false,
+            true,
+            &[
+                "media_style",
+                "media_replace",
+                "media_download",
+                "media_caption",
+            ][..],
+        ),
+    ] {
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |view, window, cx| {
+                    view.set_edgeless_readonly(readonly, window, cx);
+                    view.set_attachment_picker(has_picker.then(|| picker.clone()));
+                    view.edgeless_set_selection([ID.into()], cx);
+                    if !has_picker || readonly {
+                        view.apply_edgeless_element_action(EdgelessElementAction::MediaReplace, cx);
+                    }
+                })
+                .unwrap();
+        });
+        let snap = session.frame();
+        let mut items: Vec<_> = [
+            "media_style",
+            "media_replace",
+            "media_download",
+            "media_caption",
+        ]
+        .into_iter()
+        .filter_map(|id| {
+            snap.elements
+                .get(&format!("{TOOLBAR}.{id}"))
+                .map(|e| (e.bounds.x, id))
+        })
+        .collect();
+        items.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(
+            items.into_iter().map(|(_, id)| id).collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(calls.get(), 0);
+    }
+
+    let click = |suffix: &str| {
+        let snap = session.frame();
+        let bounds = snap.elements[&format!("{TOOLBAR}.{suffix}")].bounds;
+        session.headless.simulate_click(point(
+            px(bounds.x + bounds.width * 0.5),
+            px(bounds.y + bounds.height * 0.5),
+        ));
+        session.platform.run_until_parked();
+    };
+    let before_reload = renders.load(Ordering::Relaxed);
+    let commits = session.view(|v, _| v.local_commits());
+    click("more");
+    click("more.reload");
+    assert!(renders.load(Ordering::Relaxed) > before_reload);
+    assert_eq!(session.view(|v, _| v.local_commits()), commits);
+
+    click("media_replace");
+    assert_eq!(calls.get(), 1);
+    session.app.update(|cx| {
+        session
+            .window
+            .update(cx, |view, window, cx| {
+                let pending = view.pending_media_pick.as_ref().unwrap();
+                assert!(pending.replace);
+                assert_eq!(pending.anchor.0, ID);
+                view.insert_picked_attachment_for_request(
+                    Some(pending.request_id),
+                    false,
+                    b"new file",
+                    "new.txt",
+                    "text/plain",
+                    window,
+                    cx,
+                )
+                .unwrap();
+                let node = view.page_snapshot().unwrap().block(ID).unwrap();
+                let BlockContent::Attachment {
+                    name,
+                    source_id,
+                    caption,
+                    embed,
+                    ..
+                } = &node.content
+                else {
+                    panic!("expected an attachment");
+                };
+                assert_eq!(name, "new.txt");
+                assert_eq!(caption, "Original caption");
+                assert!(!embed);
+                assert_eq!(
+                    view.state.blobs.get(source_id).unwrap().as_slice(),
+                    b"new file"
+                );
+                assert_eq!(view.local_commits(), commits + 1);
+                assert_eq!(view.edgeless.authoring.single_selected().unwrap().id, ID);
+            })
+            .unwrap();
+    });
+
+    click("more");
+    let menu = session.frame();
+    assert!(menu.elements.contains_key(&format!("{TOOLBAR}.more.copy")));
+    assert!(
+        !menu
+            .elements
+            .contains_key(&format!("{TOOLBAR}.more.reload"))
+    );
+
+    session.app.update(|cx| {
+        session
+            .window
+            .update(cx, |view, window, cx| {
+                view.history(false, window, cx).unwrap();
+                assert!(
+                    matches!(&view.page_snapshot().unwrap().block(ID).unwrap().content,
+                BlockContent::Attachment { source_id, embed: true, .. } if source_id == "blob-pdf")
+                );
+            })
+            .unwrap();
+    });
+}
