@@ -414,6 +414,25 @@ jobs:
             "--remap-path-prefix=$sysroot/lib/rustlib/src/rust/library=/std" \
             "-Ctarget-feature=+simd128")"
 
+          repo_root=$(cd ../.. && pwd)
+          cargo_home=${CARGO_HOME:-$HOME/.cargo}
+          # Rust uses the last matching prefix. Put the desktop source rule after the frontend rule.
+          remap_flags=(
+            "--remap-path-prefix=$repo_root/packages/frontend=/f"
+            "--remap-path-prefix=$repo_root/packages/frontend/desktop/src=/d"
+            "--remap-path-prefix=$repo_root/packages/ui=/u"
+            "--remap-path-prefix=$repo_root/blocksuite/crates=/b"
+            "--remap-path-prefix=$cargo_home/git/checkouts=/g"
+          )
+          for registry_dir in "$cargo_home"/registry/src/index.crates.io-*; do
+            if [ ! -d "$registry_dir" ]; then
+              # Cargo creates this directory on the first build with a cold crates.io cache.
+              registry_dir="$cargo_home/registry/src/index.crates.io-1949cf8c6b5b557f"
+            fi
+            remap_flags+=("--remap-path-prefix=$registry_dir=/r")
+          done
+          WASM_RUSTFLAGS="$WASM_RUSTFLAGS$(printf '\037%s' "${remap_flags[@]}")"
+
           optimize_bundle() {
             local name="$1" pkg="$2" input="${3:-$1}"
             local -a wasm_features=(
@@ -525,7 +544,83 @@ jobs:
               "${wasm_features[@]}" "$pkg/${name}_bg.wasm" -o "$pkg/${name}_bg.opt.wasm"
           }
 
-          CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo rustc --locked --profile wasm-release-size -p affine-web-desktop-host --lib --crate-type cdylib --target wasm32-unknown-unknown
+          desktop_map="${RUNNER_TEMP:-/tmp}/desktop-wasm.map"
+          trap 'rm -f -- "$desktop_map"' EXIT
+          CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo rustc --locked --profile wasm-release-size -p affine-web-desktop-host --lib --crate-type cdylib --target wasm32-unknown-unknown -- "-Clink-arg=--Map=$desktop_map"
+          python3 - "$desktop_map" <<'PY' || true
+          import re
+          import sys
+          from collections import Counter
+          from pathlib import Path
+          from time import perf_counter
+
+          start = perf_counter()
+          symbols, crates = Counter(), Counter()
+          output_bytes = 0
+          linker_bytes = unknown_bytes = 0
+          row = re.compile(r"\s*(?:[\da-f]+|-)\s+(?:[\da-f]+|-)\s+([\da-f]+)( +)(\S.*)")
+          archive = re.compile(r"(?:^|/)lib([^/]+)-[\da-f]+\.rlib\(")
+          # In a Rust v0 symbol, a nested path can start at a crate root.
+          crate_root = re.compile(r"_R(?:N[A-Za-z])*Cs[A-Za-z0-9]*_([1-9][0-9]*)_?")
+          rust_identifier = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
+          data_section = re.compile(r"\.(?:rodata|data)(?:\.|$)")
+
+          try:
+              with Path(sys.argv[1]).open(encoding="utf-8") as linker_map:
+                  in_data = False
+                  for line in linker_map:
+                      match = row.fullmatch(line.rstrip("\n"))
+                      if not match:
+                          continue
+                      size, indent, name = match.groups()
+                      size = int(size, 16)
+                      if len(indent) == 1:
+                          in_data = bool(data_section.match(name))
+                          if in_data:
+                              output_bytes += size
+                      elif in_data and len(indent) == 9 and size:
+                          obj, separator, section = name.rpartition(":(")
+                          if not separator:
+                              continue
+                          section = section.removesuffix(")")
+                          symbol = data_section.sub("", section) or section
+                          crate = archive.search(obj)
+                          root = crate_root.match(symbol)
+                          crate_name = symbol[root.end():root.end() + int(root[1])] if root else ""
+                          if crate:
+                              owner = crate[1]
+                              crates[owner] += size
+                          elif rust_identifier.fullmatch(crate_name):
+                              owner = crate_name
+                              crates[owner] += size
+                          elif obj == "<internal>":
+                              owner = "(linker-generated)"
+                              linker_bytes += size
+                          else:
+                              owner = "(crate unavailable after LTO)"
+                              unknown_bytes += size
+                          # Count the input section once. Symbol aliases can repeat its address.
+                          symbols[owner, symbol] += size
+          except (OSError, UnicodeError) as error:
+              print(f"::warning::Desktop Wasm linker map unavailable ({error})")
+              sys.exit(0)
+
+          if symbols:
+              print(f"Desktop Wasm map input bytes {symbols.total():,} / {output_bytes:,} output bytes")
+              print("Desktop Wasm top 30 data symbols (linker map)")
+              for (owner, name), size in symbols.most_common(30):
+                  print(f"{size:10,d}  {owner}  {name}")
+              print("Desktop Wasm top 20 data by crate (linker map)")
+              for owner, size in crates.most_common(20):
+                  print(f"{size:10,d}  {owner}")
+              print(f"{crates.total():10,d}  inputs with a crate name across {len(crates)} crates")
+              print(f"{unknown_bytes:10,d}  inputs without a crate name after LTO")
+              print(f"{linker_bytes:10,d}  linker-generated inputs")
+              print(f"Desktop Wasm map scan seconds {perf_counter() - start:.3f}")
+          else:
+              print("::warning::Desktop Wasm linker map has no data contributions")
+          PY
+          rm -f -- "$desktop_map"
           optimize_bundle affine_desktop "$desktop_pkg" affine_web_desktop_host
           # Web Desktop bundles the en texts; the host loads the other languages from these pools.
           node ../ui/i18n/scripts/generate-i18n.mjs --check \
@@ -534,6 +629,137 @@ jobs:
             --pools-out "$desktop_pkg/i18n"
           desktop_raw="$desktop_pkg/affine_desktop_bg.wasm"
           desktop_opt="$desktop_pkg/affine_desktop_bg.opt.wasm"
+          python3 - "$desktop_opt" <<'PY' || true
+          import re
+          import sys
+          from collections import Counter
+          from math import log2
+          from pathlib import Path
+          from time import perf_counter
+
+          start = perf_counter()
+          wasm = Path(sys.argv[1]).read_bytes()
+          if not wasm.startswith(b"\x00asm\x01\x00\x00\x00"):
+              raise ValueError("Invalid Wasm header")
+
+
+          def leb(pos, signed=False):
+              value = shift = 0
+              while True:
+                  byte = wasm[pos]
+                  pos += 1
+                  value |= (byte & 127) << shift
+                  shift += 7
+                  if byte < 128:
+                      if signed and byte & 64:
+                          value -= 1 << shift
+                      return value, pos
+
+
+          def data_segments():
+              pos = 8
+              while pos < len(wasm):
+                  kind = wasm[pos]
+                  size, pos = leb(pos + 1)
+                  end = pos + size
+                  if end > len(wasm):
+                      raise ValueError("Wasm section extends past the file")
+                  if kind == 11:
+                      break
+                  pos = end
+              else:
+                  raise ValueError("Wasm has no data section")
+
+              count, pos = leb(pos)
+              for index in range(count):
+                  mode, pos = leb(pos)
+                  if mode not in (0, 1, 2):
+                      raise ValueError(f"Unknown data segment mode {mode}")
+                  memory, address = 0, None
+                  if mode == 2:
+                      memory, pos = leb(pos)
+                  if mode != 1:
+                      opcode = wasm[pos]
+                      value, pos = leb(pos + 1, signed=opcode == 0x41)
+                      if opcode not in (0x41, 0x23) or wasm[pos] != 0x0B:
+                          raise ValueError("Unsupported data segment offset")
+                      if opcode == 0x41:
+                          address = value & 0xFFFFFFFF
+                      pos += 1
+                  length, pos = leb(pos)
+                  if pos + length > end:
+                      raise ValueError("Data segment extends past its section")
+                  yield index, memory, address, pos, wasm[pos:pos + length]
+                  pos += length
+              if pos != end:
+                  raise ValueError("Data segments do not fill their section")
+
+
+          signatures = (
+              ("source paths", re.compile(rb"/(?:d|f|u|b|r|g|src|cargo|std|rustc)/[^\x00\s]{1,300}\.rs\b")),
+              ("SVG and XML", re.compile(rb"<(?:svg|path)\b|viewBox=|xmlns=")),
+              ("WGSL and GLSL", re.compile(rb"@vertex\b|@fragment\b|@group\(|\bgl_Position\b|#version ")),
+              ("JSON and GraphQL", re.compile(rb'\{"[^"\x00]+":|\b(?:query|mutation)\s+\w+\s*[({]')),
+          )
+          padding = re.compile(rb"\x00{16,}")
+          non_ascii = re.compile(rb"[^ -~]")
+
+
+          def classify(data):
+              # A single marker can occur inside a large island that contains other data.
+              count, name = max(
+                  (sum(1 for _ in pattern.finditer(data)), name) for name, pattern in signatures
+              )
+              if count and count * 2048 >= len(data):
+                  return name
+              decoded = data.decode("utf-8", errors="replace")
+              printable = sum(
+                  (char.isprintable() and char != "\ufffd") or char in "\t\r\n" for char in decoded
+              )
+              if printable < 0.85 * len(decoded):
+                  return "binary tables"
+              if len(data) >= 80 or not data.isascii():
+                  return "UTF-8 text pools"
+              return "other ASCII"
+
+
+          islands = []
+          buckets = Counter({name: 0 for name, _ in signatures})
+          buckets.update({"UTF-8 text pools": 0, "binary tables": 0, "other ASCII": 0})
+          total = segment_count = 0
+          for index, memory, address, file_offset, payload in data_segments():
+              total += len(payload)
+              segment_count += 1
+              # Keep each island inside one data segment.
+              ends = [(gap.start(), gap.end()) for gap in padding.finditer(payload)]
+              ends.append((len(payload), len(payload)))
+              begin = 0
+              for end, next_begin in ends:
+                  data = payload[begin:end]
+                  if data:
+                      category = classify(data)
+                      preview = non_ascii.sub(b".", data[:60]).decode("ascii")
+                      offset = f"mem[{memory}]+0x{address + begin:x}" if address is not None else f"segment[{index}]+0x{begin:x}"
+                      islands.append((len(data), file_offset + begin, offset, category, preview))
+                      buckets[category] += len(data)
+                  begin = next_begin
+
+          print(f"Desktop Wasm Section 11 data ({segment_count:,} segments, {len(islands):,} islands, {total:,} bytes)")
+          print("Desktop Wasm data bytes by island category (estimated)")
+          if not total:
+              raise ValueError("Wasm has no data payload")
+          buckets["zero padding"] = total - buckets.total()
+          for category, size in buckets.most_common():
+              print(f"{size:10,d}  {size / total:6.2%}  {category}")
+          print("Desktop Wasm top 30 opt data islands")
+          for size, file_offset, offset, category, preview in sorted(islands, key=lambda row: (-row[0], row[1]))[:30]:
+              frequencies = Counter(wasm[file_offset:file_offset + size])
+              entropy = -sum(count / size * log2(count / size) for count in frequencies.values())
+              zero_ratio = frequencies[0] / size
+              print(f"{size:10,d}  file+0x{file_offset:08x}  {offset}  {category}  "
+                    f"{entropy:.2f} bits/byte  {zero_ratio:6.2%} zeros  {preview!r}")
+          print(f"Desktop Wasm island scan seconds {perf_counter() - start:.3f}")
+          PY
           echo "Desktop Wasm raw bytes $(wc -c < "$desktop_raw")"
           echo "Desktop Wasm optimized bytes $(wc -c < "$desktop_opt")"
           echo "Desktop Wasm gzip-9 bytes $(gzip -9 -c "$desktop_opt" | wc -c)"
