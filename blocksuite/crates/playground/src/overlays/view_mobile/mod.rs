@@ -5,6 +5,7 @@ mod database;
 mod record_sheet;
 pub(super) use super::{InlineTargetEnd, block_is_empty_after_strip};
 pub(crate) use actions::sha256_base64url;
+use blocksuite_editor::i18n::Key;
 pub use record_sheet::DatabaseRecordSheetState;
 #[cfg(test)]
 mod tests;
@@ -744,7 +745,7 @@ impl PlaygroundView {
             cx.notify();
             true
         } else {
-            self.show_timed_context_toast("Linked document not found in this workspace.", cx);
+            self.show_timed_context_toast(Key::EditorLinkedDocNotFound.t(self.locale), cx);
             cx.notify();
             false
         }

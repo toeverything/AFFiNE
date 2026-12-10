@@ -4,6 +4,7 @@ use blocksuite_playground_doc::read::DatabaseColumn;
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineStyle},
+    i18n::Key,
     theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
 
@@ -66,7 +67,7 @@ pub(super) fn render_kanban_view<'a>(
             dashed: false,
         });
         prims.push(ctx.single_line_clipped(
-            "No groupable property available for Kanban view",
+            Key::EditorDatabaseKanbanNoGroupableProperty.t(ctx.locale),
             InlineStyle::new(
                 FONT_SANS,
                 TYPOGRAPHY.font_sm_px,
@@ -175,7 +176,7 @@ pub(super) fn render_kanban_view<'a>(
         let pill_style = InlineStyle::new(FONT_SANS, TYPOGRAPHY.font_xs_px + 1.0, 500.0, pill_ink);
         let max_pill_w = (LANE_WIDTH - 92.0).max(24.0);
         let (_, pill_layout) = ctx.truncate_text(
-            &bucket.label,
+            &bucket.label.text(ctx.locale),
             pill_style,
             (max_pill_w - 14.0).max(1.0),
             22.0,
@@ -311,7 +312,7 @@ pub(super) fn render_kanban_view<'a>(
                     add_rect.x + 24.0
                 };
                 prims.push(ctx.single_line_clipped(
-                    "Add",
+                    Key::EditorCommonAdd.t(ctx.locale),
                     InlineStyle::new(
                         FONT_SANS,
                         TYPOGRAPHY.font_xs_px + 1.0,

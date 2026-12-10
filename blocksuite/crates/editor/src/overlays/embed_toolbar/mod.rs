@@ -15,6 +15,7 @@ use ui::{AnyElement, ClickEvent, Context, FontWeight, MouseButton, div, prelude:
 
 use crate::{
     block_flow::FlowRect,
+    i18n::Key,
     theme::{Palette, TYPOGRAPHY},
 };
 
@@ -131,7 +132,7 @@ impl Overlays {
                         .get("prop:title")
                         .and_then(|v| v.as_str())
                         .filter(|s| !s.is_empty())
-                        .unwrap_or("Untitled")
+                        .unwrap_or(Key::EditorCommonUntitled.t(scene.locale))
                         .to_string()
                 };
                 (
@@ -163,15 +164,17 @@ impl Overlays {
         };
         // AFFiNE linkable card actions: `Copy link` and `Edit` on linked docs and on card
         // embeds, `Copy link` alone on synced docs, `Copy original link` on an iframe.
+        let copy_link = Key::EditorCommonCopyLink.t(scene.locale);
+        let copy_original = Key::EditorCommonCopyOriginalLink.t(scene.locale);
         let (copy_link_label, has_edit) = match &node.content {
-            BlockContent::EmbedLinkedDoc { .. } => (Some("Copy link"), true),
-            BlockContent::EmbedSyncedDoc { .. } => (Some("Copy link"), false),
+            BlockContent::EmbedLinkedDoc { .. } => (Some(copy_link), true),
+            BlockContent::EmbedSyncedDoc { .. } => (Some(copy_link), false),
             BlockContent::ExternalEmbed { kind, url, .. } => match kind {
                 ExternalEmbedKind::Youtube
                 | ExternalEmbedKind::Figma
                 | ExternalEmbedKind::Github
-                | ExternalEmbedKind::Loom => (Some("Copy link"), true),
-                ExternalEmbedKind::Iframe if !url.is_empty() => (Some("Copy original link"), false),
+                | ExternalEmbedKind::Loom => (Some(copy_link), true),
+                ExternalEmbedKind::Iframe if !url.is_empty() => (Some(copy_original), false),
                 _ => (None, false),
             },
             _ => (None, false),
@@ -242,10 +245,11 @@ impl Overlays {
         );
 
         let view_label = if kind_tag == "linked" {
-            "Card view"
+            Key::EditorCommonCardView
         } else {
-            "Embed view"
-        };
+            Key::EditorCommonEmbedView
+        }
+        .t(scene.locale);
         let preview_w = if preview_label.is_empty() {
             0.0
         } else {
@@ -380,6 +384,7 @@ impl Overlays {
                     ui::snap_id!("overlay.embed_toolbar.open_menu_trigger"),
                     "overlay.embed_toolbar",
                     OpenTarget::Doc,
+                    scene.locale,
                     embed_same_doc,
                     open_menu_open,
                     true,
@@ -399,6 +404,7 @@ impl Overlays {
                     ui::snap_id!("overlay.embed_toolbar.open"),
                     "overlay.embed_toolbar",
                     OpenTarget::Doc,
+                    scene.locale,
                     embed_same_doc,
                     true,
                     btn,
@@ -463,7 +469,7 @@ impl Overlays {
                 (
                     "embed-tb-edit",
                     ui::snap_id!("overlay.embed_toolbar.edit"),
-                    "Edit Description",
+                    Key::EditorCommonEditDescription.t(scene.locale),
                     chrome_icon(ChromeIcon::Edit, TOOLBAR_CHROME_ICON, palette.icon),
                     EmbedToolbarAction::Edit,
                 )
@@ -549,7 +555,7 @@ impl Overlays {
                     "embed-tb-style",
                     ui::snap_id!("overlay.embed_toolbar.style"),
                     "overlay.embed_toolbar",
-                    "Card style",
+                    Key::EditorCommonCardStyle.t(scene.locale),
                     FlowRect::new(cursor_x, btn_y, btn, btn),
                     style_open,
                     true,
@@ -579,7 +585,7 @@ impl Overlays {
             "embed-tb-caption",
             ui::snap_id!("overlay.embed_toolbar.caption"),
             "overlay.embed_toolbar",
-            "Caption",
+            Key::EditorCommonCaption.t(scene.locale),
             FlowRect::new(cursor_x, btn_y, btn, btn),
             has_caption,
             true,
@@ -606,7 +612,7 @@ impl Overlays {
                 "embed-tb-more",
                 ui::snap_id!("overlay.embed_toolbar.more"),
                 "overlay.embed_toolbar",
-                "More",
+                Key::EditorCommonMore.t(scene.locale),
                 FlowRect::new(cursor_x, btn_y, btn, btn),
                 more_open,
                 true,
@@ -674,13 +680,27 @@ impl Overlays {
                 _ => true,
             };
             let rows: Vec<(&str, &str, bool, EmbedToolbarAction)> = [
-                ("inline", "Inline view", EmbedToolbarAction::ConvertToInline),
-                ("card", "Card view", EmbedToolbarAction::ConvertToCard),
-                ("embed", "Embed view", EmbedToolbarAction::ConvertToEmbed),
+                (
+                    "inline",
+                    Key::EditorCommonInlineView,
+                    EmbedToolbarAction::ConvertToInline,
+                ),
+                (
+                    "card",
+                    Key::EditorCommonCardView,
+                    EmbedToolbarAction::ConvertToCard,
+                ),
+                (
+                    "embed",
+                    Key::EditorCommonEmbedView,
+                    EmbedToolbarAction::ConvertToEmbed,
+                ),
             ]
             .into_iter()
             .filter(|(_, _, action)| *action == current || convertible)
-            .map(|(suffix, label, action)| (suffix, label, action == current, action))
+            .map(|(suffix, label, action)| {
+                (suffix, label.t(scene.locale), action == current, action)
+            })
             .collect();
             let mut panel = measured_toolbar_dropdown_body(
                 "embed-view-menu",
@@ -742,6 +762,7 @@ impl Overlays {
                     ui::snap_id!("overlay.embed_toolbar.style.list"),
                 ],
                 current_style,
+                scene.locale,
                 |style| OverlayEvent::EmbedToolbarAction {
                     block_id: block_id_owned.clone(),
                     action: EmbedToolbarAction::SetStyle(style),

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use blocksuite_editor::i18n;
 use blocksuite_playground_doc::{DocError, DocResult, read::BlockNode, session::split_delta};
 use y_octo::TextDeltaOp;
 
@@ -107,11 +108,8 @@ impl PlaygroundView {
             cx,
         );
         if skipped > 0 {
-            let item = if skipped == 1 { "file" } else { "files" };
-            self.show_timed_context_toast(
-                &format!("Copied. Skipped {skipped} {item} due to clipboard size limits."),
-                cx,
-            );
+            let message = i18n::editor_clipboard_copied_skipped(self.locale, skipped as u64);
+            self.show_timed_context_toast(&message, cx);
         }
         skipped
     }
@@ -235,11 +233,8 @@ impl PlaygroundView {
         };
         let total_skipped = skipped + extra_skipped;
         if total_skipped > 0 {
-            let item = if total_skipped == 1 { "file" } else { "files" };
-            self.show_timed_context_toast(
-                &format!("Pasted. Skipped {total_skipped} {item} due to clipboard size limits."),
-                cx,
-            );
+            let message = i18n::editor_clipboard_pasted_skipped(self.locale, total_skipped as u64);
+            self.show_timed_context_toast(&message, cx);
         }
     }
 

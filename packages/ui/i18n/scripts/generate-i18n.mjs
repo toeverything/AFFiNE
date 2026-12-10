@@ -3,7 +3,7 @@
 //
 // Usage:
 //   node packages/ui/i18n/scripts/generate-i18n.mjs --dir <locales> --out <catalog.rs> \
-//     --namespace <a,b,...> [--allow-ai] [--check]
+//     --namespace <a,b,...> [--allow-ai] [--source-only] [--check]
 //
 // Each `<locale>.json` file is a flat object of `"<key>": "<text>"`. The script stops with a
 // list of errors when a file breaks one of these rules:
@@ -17,6 +17,9 @@
 //   V6  Without `--allow-ai`, no key uses the `ai` domain and no text names an assistant.
 //   V7  A text holds no control character other than a line feed, and no leading or trailing
 //       white space that its `en` text does not have.
+//
+// `--source-only` makes a catalog of `en` texts only: the directory holds `en.json` and no
+// other locale file, V3 does not apply, and every other locale takes the `en` text.
 //
 // `--check` compares the output with the file on disk and does not write it. With
 // `--pools-out`, it still writes the pool files, so a build can check the catalog and stage
@@ -72,11 +75,16 @@ export function placeholders(text) {
 const sameSet = (a, b) => a.length === b.length && a.every(name => b.includes(name));
 
 /** Read and check the locale files. Return `{ locales, errors }`. */
-export function readCatalog(dir, { namespaces, allowAi = false }) {
+export function readCatalog(dir, { namespaces, allowAi = false, sourceOnly = false }) {
   const errors = [];
   const locales = {};
   for (const code of LOCALES) {
     const file = path.join(dir, `${code}.json`);
+    if (sourceOnly && code !== 'en') {
+      if (fs.existsSync(file)) errors.push(`${code}.json: a source-only catalog has en.json only`);
+      locales[code] = {};
+      continue;
+    }
     if (!fs.existsSync(file)) {
       errors.push(`${code}.json: file is missing`);
       locales[code] = {};
@@ -154,7 +162,7 @@ export function readCatalog(dir, { namespaces, allowAi = false }) {
         errors.push(`${code}.json: ${key}: the text has white space at its start or end (V7)`);
       }
     }
-    if (TIER1.includes(code)) {
+    if (TIER1.includes(code) && !sourceOnly) {
       for (const key of Object.keys(en)) {
         if (key in texts) continue;
         if (NO_SINGULAR.has(code) && pluralParts(key)?.category === 'one') continue;
@@ -162,7 +170,7 @@ export function readCatalog(dir, { namespaces, allowAi = false }) {
       }
     }
   }
-  return { locales, errors, pluralBases };
+  return { locales, errors, pluralBases, sourceOnly };
 }
 
 const pascal = key => key.split(/[._]/).map(s => s[0].toUpperCase() + s.slice(1)).join('');
@@ -232,7 +240,7 @@ export function encodePool(id, { bits, texts }) {
 const docText = text => text.replaceAll('\n', ' ').replaceAll('`', "'");
 
 /** Make the Rust source of a catalog. */
-export function renderCatalog({ locales, pluralBases }, source) {
+export function renderCatalog({ locales, pluralBases, sourceOnly = false }, source) {
   const en = locales.en;
   const { slots, pools, id } = layoutCatalog({ locales, pluralBases });
   const index = new Map(slots.map((key, i) => [key, i]));
@@ -286,6 +294,15 @@ export function renderCatalog({ locales, pluralBases }, source) {
     lines.push('}', '');
   }
   const constName = code => code.toUpperCase().replaceAll('-', '_');
+  if (sourceOnly) {
+    const bytes = Math.ceil(slots.length / 8);
+    lines.push(`static CATALOG: Catalog = Catalog::new(${slots.length}, ${`0x${id.toString(16).padStart(16, '0')}`}, [`);
+    for (const code of LOCALES) lines.push(code === 'en' ? '    Pool::new(TEXT_EN, &PRESENT_EN),' : '    Pool::new("", &[0; ' + bytes + ']),');
+    lines.push(']);');
+    renderPool(lines, 'EN', pools.en, slots.length, []);
+    lines.push('');
+    return lines.join('\n').replace('use ui_i18n::{Catalog, Locale, PluralSlots, Pool, PoolError, check_locale_order, fill};', 'use ui_i18n::{Catalog, Locale, PluralSlots, Pool, check_locale_order, fill};');
+  }
   lines.push(
     '/// ID of the key list. A pool file must carry the same ID to load.',
     `pub const CATALOG_ID: u64 = 0x${id.toString(16).padStart(16, '0')};`,
@@ -308,39 +325,43 @@ export function renderCatalog({ locales, pluralBases }, source) {
   for (const code of LOCALES) lines.push(code === 'en' ? '    Pool::new(TEXT_EN, &PRESENT_EN),' : '    Pool::remote(),');
   lines.push(']);');
   for (const code of LOCALES) {
-    const { bits, texts } = pools[code];
     const native = code === 'en' ? [] : ['#[cfg(not(target_arch = "wasm32"))]'];
-    lines.push('', `// ${code}: ${texts.length} of ${slots.length} texts.`, ...native);
-    if (texts.length === 0) lines.push(`const TEXT_${constName(code)}: &str = "";`);
-    else {
-      lines.push(`const TEXT_${constName(code)}: &str = concat!(`);
-      for (const text of texts) lines.push(`    ${rustString(text).slice(0, -1)}\\0",`);
-      lines.push(');');
-    }
-    lines.push(...native, `const PRESENT_${constName(code)}: [u8; ${bits.length}] = [`);
-    for (let i = 0; i < bits.length; i += 16) {
-      lines.push(`    ${Array.from(bits.slice(i, i + 16), b => `0x${b.toString(16).padStart(2, '0')}`).join(', ')},`);
-    }
-    lines.push('];');
+    renderPool(lines, constName(code), pools[code], slots.length, native, code);
   }
   lines.push('');
   return lines.join('\n');
 }
 
+function renderPool(lines, name, { bits, texts }, slotCount, native, code = 'en') {
+  lines.push('', `// ${code}: ${texts.length} of ${slotCount} texts.`, ...native);
+  if (texts.length === 0) lines.push(`const TEXT_${name}: &str = "";`);
+  else {
+    lines.push(`const TEXT_${name}: &str = concat!(`);
+    for (const text of texts) lines.push(`    ${rustString(text).slice(0, -1)}\\0",`);
+    lines.push(');');
+  }
+  lines.push(...native, `const PRESENT_${name}: [u8; ${bits.length}] = [`);
+  for (let i = 0; i < bits.length; i += 16) {
+    lines.push(`    ${Array.from(bits.slice(i, i + 16), b => `0x${b.toString(16).padStart(2, '0')}`).join(', ')},`);
+  }
+  lines.push('];');
+}
+
 function parseArgs(argv) {
-  const options = { namespaces: [], allowAi: false, check: false };
+  const options = { namespaces: [], allowAi: false, sourceOnly: false, check: false };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--dir') options.dir = argv[++i];
     else if (arg === '--out') options.out = argv[++i];
     else if (arg === '--namespace') options.namespaces.push(...argv[++i].split(','));
     else if (arg === '--allow-ai') options.allowAi = true;
+    else if (arg === '--source-only') options.sourceOnly = true;
     else if (arg === '--check') options.check = true;
     else if (arg === '--pools-out') options.poolsOut = argv[++i];
     else throw new Error(`unknown argument ${arg}`);
   }
   if (!options.dir || !options.out || options.namespaces.length === 0) {
-    throw new Error('usage: generate-i18n.mjs --dir <locales> --out <catalog.rs> --namespace <a,b> [--allow-ai] [--check] [--pools-out <dir>]');
+    throw new Error('usage: generate-i18n.mjs --dir <locales> --out <catalog.rs> --namespace <a,b> [--allow-ai] [--source-only] [--check] [--pools-out <dir>]');
   }
   return options;
 }
@@ -364,6 +385,10 @@ export function main(argv) {
   } else {
     fs.writeFileSync(options.out, output);
     console.log(`wrote ${options.out}`);
+  }
+  if (options.poolsOut && options.sourceOnly) {
+    console.error('error: a source-only catalog has no pool files');
+    return 1;
   }
   if (options.poolsOut) {
     const { pools, id } = layoutCatalog(catalog);

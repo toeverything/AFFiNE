@@ -426,6 +426,7 @@ impl PlaygroundView {
             f32::from(viewport.height),
             palette,
             self.theme,
+            self.locale,
             cx,
         ))
     }

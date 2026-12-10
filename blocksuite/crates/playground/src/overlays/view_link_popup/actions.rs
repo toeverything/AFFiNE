@@ -2,6 +2,7 @@
 //! `Open`, `Edit`, `EditAlias`, `Copy`, `ConvertToCard`, `ConvertToEmbed`, and `Unlink`,
 //! matching BlockSuite `0.27.5` `link/configs/toolbar.ts` and `reference/configs/toolbar.ts`.
 
+use blocksuite_editor::i18n::Key;
 use blocksuite_playground_doc::schema::BlockSpec;
 use ui::{ClipboardItem, Context, Window};
 use y_octo::{Any, SessionValue, TextAttributes, TextDeltaOp};
@@ -269,12 +270,12 @@ impl PlaygroundView {
             }
             (LinkPopupAction::Copy, LinkPopupTarget::Link { url, .. }) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(url));
-                self.show_timed_context_toast("Link copied", cx);
+                self.show_timed_context_toast(Key::EditorCommonLinkCopied.t(self.locale), cx);
                 cx.notify();
             }
             (LinkPopupAction::Copy, LinkPopupTarget::Reference { page_id, .. }) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(format!("affine://doc/{page_id}")));
-                self.show_timed_context_toast("Link copied", cx);
+                self.show_timed_context_toast(Key::EditorCommonLinkCopied.t(self.locale), cx);
                 cx.notify();
             }
             (

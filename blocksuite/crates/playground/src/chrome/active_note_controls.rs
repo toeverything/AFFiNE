@@ -3,6 +3,7 @@
 
 use blocksuite_editor::{
     block_flow::{FlowBlock, FlowKind, FlowLayout, FlowRect, PAGE_SURFACE_ID},
+    i18n::Key,
     overlays::{
         ADD_BLOCK_BUTTON_GAP, ADD_BLOCK_BUTTON_SIZE, CONTROL_HIT_SIZE, DRAG_HANDLE_SIZE,
         DROP_INDICATOR_THICKNESS, ImageResizeSide, OverlayEvent, OverlayScreenTransform,
@@ -193,7 +194,14 @@ impl PlaygroundView {
                     format_args!("{}.toolbar.copy", block.snapshot_id()),
                     Some(PAGE_SURFACE_ID),
                 )
-                .snapshot_text(if copied { "Copied" } else { "Copy" });
+                .snapshot_text(
+                    if copied {
+                        Key::EditorCommonCopied
+                    } else {
+                        Key::EditorCommonCopy
+                    }
+                    .t(self.locale),
+                );
         }
 
         let cap_btn = div()
@@ -243,7 +251,7 @@ impl PlaygroundView {
                     format_args!("{}.toolbar.more", block.snapshot_id()),
                     Some(PAGE_SURFACE_ID),
                 )
-                .snapshot_text("More");
+                .snapshot_text(Key::EditorCommonMore.t(self.locale));
         }
         let topbar_h = self.topbar_height();
         let pane_origin = (vp_origin.0, vp_origin.1 - topbar_h);

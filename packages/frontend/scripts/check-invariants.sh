@@ -984,8 +984,12 @@ node "$REPO_ROOT/packages/ui/i18n/scripts/generate-i18n.mjs" --check \
   --dir "$REPO_ROOT/packages/common/i18n/locales" \
   --out "$REPO_ROOT/packages/common/i18n/catalog.rs" \
   --namespace common,shell,doc,settings,cloud,collab,desktop,mobile
+node "$REPO_ROOT/packages/ui/i18n/scripts/generate-i18n.mjs" --check --source-only \
+  --dir "$REPO_ROOT/blocksuite/crates/editor/locales" \
+  --out "$REPO_ROOT/blocksuite/crates/editor/catalog.rs" \
+  --namespace editor
 
-echo "==> Checking desktop hardcoded English UI literals ratchet"
+echo "==> Checking hardcoded English UI literals ratchet"
 node --test "$SCRIPT_DIR/check-i18n-literals.test.mjs"
 node "$SCRIPT_DIR/check-i18n-literals.mjs"
 

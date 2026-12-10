@@ -7,6 +7,7 @@ use ui_tokens::icons;
 
 use crate::{
     block_flow::{FlowRect, InlineLayout, InlineStyle},
+    i18n,
     theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
 
@@ -33,22 +34,24 @@ fn toolbar_buttons(
     use DatabaseAuthoringHitKind as Hit;
     let calendar = view.mode == DatabaseViewMode::Calendar;
     let query = ctx.ui_state.search_query.trim();
+    let locale = ctx.locale;
     [
         (
             Panel::Filter,
-            (filter_count > 0).then(|| format!("Filter ({filter_count})")),
+            (filter_count > 0)
+                .then(|| i18n::editor_database_toolbar_filter_count(locale, &filter_count)),
             filter_count > 0,
             Hit::ToolbarToggleFilter,
         ),
         (
             Panel::Sort,
-            (sort_count > 0).then(|| format!("Sort ({sort_count})")),
+            (sort_count > 0).then(|| i18n::editor_database_toolbar_sort_count(locale, &sort_count)),
             sort_count > 0,
             Hit::ToolbarToggleSort,
         ),
         (
             Panel::Search,
-            (!query.is_empty()).then(|| format!("Search: {query}")),
+            (!query.is_empty()).then(|| i18n::editor_database_toolbar_search_query(locale, &query)),
             !query.is_empty(),
             Hit::View(DatabaseViewAction::ToggleSearch),
         ),
@@ -88,8 +91,12 @@ pub(in crate::database) fn render_inline_toolbar_triggers(
     if ctx.mobile_readonly {
         return (0.0, None);
     }
-    let filter_chips =
-        parse_filter_chips(view.filter.as_ref(), &ctx.data.columns, ctx.offset_at_ms);
+    let filter_chips = parse_filter_chips(
+        view.filter.as_ref(),
+        &ctx.data.columns,
+        ctx.offset_at_ms,
+        ctx.locale,
+    );
     let sort_rules = parse_sort_rules(view.sort.as_ref());
     let auth = &ctx.ui_state.authoring;
     let active_panel = if auth.view_menu.as_ref().is_some_and(|menu| menu.settings)
@@ -232,8 +239,12 @@ pub(in crate::database) fn render_active_rule_chips(
     if ctx.mobile_readonly {
         return start_y;
     }
-    let filter_chips =
-        parse_filter_chips(view.filter.as_ref(), &ctx.data.columns, ctx.offset_at_ms);
+    let filter_chips = parse_filter_chips(
+        view.filter.as_ref(),
+        &ctx.data.columns,
+        ctx.offset_at_ms,
+        ctx.locale,
+    );
     let sort_rules = parse_sort_rules(view.sort.as_ref());
     if filter_chips.is_empty() && sort_rules.is_empty() {
         return start_y;
@@ -305,7 +316,7 @@ pub(in crate::database) fn render_active_rule_chips(
     }
 
     for (idx, rule) in sort_rules.iter().enumerate() {
-        let col_name = column_name_for(&ctx.data.columns, &rule.column_id);
+        let col_name = column_name_for(&ctx.data.columns, &rule.column_id, ctx.locale);
         let icon = if rule.desc {
             &icons::SORT_DOWN
         } else {
@@ -390,8 +401,12 @@ pub(in crate::database) fn render_view_toolbar(
         return (start_y, None);
     }
 
-    let filter_chips =
-        parse_filter_chips(view.filter.as_ref(), &ctx.data.columns, ctx.offset_at_ms);
+    let filter_chips = parse_filter_chips(
+        view.filter.as_ref(),
+        &ctx.data.columns,
+        ctx.offset_at_ms,
+        ctx.locale,
+    );
     let sort_rules = parse_sort_rules(view.sort.as_ref());
     let auth = &ctx.ui_state.authoring;
     let active_panel = if auth.view_menu.as_ref().is_some_and(|menu| menu.settings)

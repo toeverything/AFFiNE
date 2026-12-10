@@ -7,7 +7,7 @@ use ui::{
     SharedString, div, prelude::*, px,
 };
 
-use crate::theme::Palette;
+use crate::{i18n::Key, theme::Palette};
 
 use super::{
     BlockCopyRow, BlockToolbarSubmenu, ChromeIcon, MeasuredOverlayRect, MenuActionVariant,
@@ -546,7 +546,7 @@ impl Overlays {
         if can_download {
             row = row.child(make_chip(
                 "download",
-                "Download",
+                Key::EditorCommonDownload.t(scene.locale),
                 cursor_x,
                 chip,
                 false,
@@ -562,7 +562,7 @@ impl Overlays {
         if !readonly {
             row = row.child(make_chip(
                 "caption",
-                "Caption",
+                Key::EditorCommonCaption.t(scene.locale),
                 cursor_x,
                 chip,
                 false,
@@ -575,10 +575,23 @@ impl Overlays {
             ));
             cursor_x += chip + chip_gap;
             for (id_suffix, label, align) in [
-                ("align_left", "Align Left", BlockAlign::Left),
-                ("align_center", "Align Center", BlockAlign::Center),
-                ("align_right", "Align Right", BlockAlign::Right),
+                (
+                    "align_left",
+                    Key::EditorImageToolbarAlignLeft,
+                    BlockAlign::Left,
+                ),
+                (
+                    "align_center",
+                    Key::EditorImageToolbarAlignCenter,
+                    BlockAlign::Center,
+                ),
+                (
+                    "align_right",
+                    Key::EditorImageToolbarAlignRight,
+                    BlockAlign::Right,
+                ),
             ] {
+                let label = label.t(scene.locale);
                 let active = current_align == align;
                 row = row.child(make_chip(
                     id_suffix,
@@ -604,7 +617,7 @@ impl Overlays {
             bar_clip,
             make_chip(
                 "more",
-                "More",
+                Key::EditorCommonMore.t(scene.locale),
                 cursor_x,
                 chip,
                 more_open,
@@ -649,7 +662,7 @@ impl Overlays {
                 palette,
             );
             for row in rows {
-                let (suffix, label, icon_name) = row.label();
+                let (suffix, label, icon_name) = row.label(scene.locale);
                 let action = match row {
                     BlockCopyRow::Copy => ImageToolbarAction::Copy,
                     BlockCopyRow::CopyAsMarkdown => ImageToolbarAction::CopyAsMarkdown,
@@ -679,7 +692,7 @@ impl Overlays {
                     "img-more-card-view",
                     ui::snap_id!("overlay.image_toolbar.card_view"),
                     "overlay.image_toolbar.more_menu",
-                    "Turn into card view",
+                    Key::EditorImageToolbarTurnIntoCardView.t(scene.locale),
                     chrome_icon(ChromeIcon::Bookmark, TOOLBAR_MENU_ICON, palette.icon),
                     false,
                     MenuActionVariant::Normal,
@@ -698,7 +711,7 @@ impl Overlays {
                     "img-more-delete",
                     ui::snap_id!("overlay.image_toolbar.delete"),
                     "overlay.image_toolbar.more_menu",
-                    "Delete",
+                    Key::EditorCommonDelete.t(scene.locale),
                     icon("DeleteIcon", TOOLBAR_MENU_ICON, palette.icon).into_any_element(),
                     false,
                     MenuActionVariant::Destructive,

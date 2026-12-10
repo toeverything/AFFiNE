@@ -14,6 +14,7 @@ use ui::{
 
 use crate::{
     block_flow::{FlowRect, FormFactor},
+    i18n::{Key, Locale},
     inline_input::{utf16_len, utf16_to_byte},
     theme::{FONT_SANS, Palette, TYPOGRAPHY},
 };
@@ -46,6 +47,7 @@ pub(super) struct PickerPanel<V: OverlayHost> {
     glyph_color: Option<String>,
     scope: (u64, u64),
     palette: Palette,
+    locale: Locale,
     columns: usize,
     tile: f32,
     field_height: f32,
@@ -137,6 +139,7 @@ impl<V: OverlayHost> PickerPanel<V> {
             glyph_color,
             scope,
             palette,
+            locale: scene.locale,
             columns,
             tile,
             field_height,
@@ -353,10 +356,11 @@ impl<V: OverlayHost> PickerPanel<V> {
                 caret_height: SEARCH_CARET_HEIGHT,
                 caret_top: (input_height - SEARCH_CARET_HEIGHT) * 0.5,
                 placeholder: if show_icons {
-                    "Search icons"
+                    Key::EditorCalloutIconPickerSearchIcons
                 } else {
-                    "Search emoji"
-                },
+                    Key::EditorCalloutIconPickerSearchEmoji
+                }
+                .t(self.locale),
                 focused,
             },
             SEARCH_FONT,

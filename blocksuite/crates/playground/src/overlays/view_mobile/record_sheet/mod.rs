@@ -11,6 +11,7 @@
 //!   each written as one undo step.
 
 use crate::database_authoring::RecordParagraph;
+use blocksuite_editor::i18n::{Key, Locale};
 use std::rc::Rc;
 
 use blocksuite_playground_doc::read::{
@@ -73,6 +74,7 @@ fn format_field_entry(
     theme: crate::PlaygroundTheme,
     offset_at: &dyn Fn(i64) -> i32,
     page_titles: &std::collections::BTreeMap<String, String>,
+    locale: Locale,
 ) -> FieldEntry {
     let val = data.cells.get(&(row.row_id.clone(), col.id.clone()));
     let mut pills = Vec::new();
@@ -130,7 +132,7 @@ fn format_field_entry(
         ("date", value) => value
             .and_then(DatabaseCellValue::as_i64)
             .map(|ts| format_database_date(ts, offset_at(ts)))
-            .unwrap_or_else(|| "Empty".to_string()),
+            .unwrap_or_else(|| Key::EditorDatabaseCellEmpty.t(locale).to_string()),
         ("created-time" | "last-edited-time", Some(v)) => v
             .as_i64()
             .map(|ts| format_database_created_time(ts, offset_at(ts)))
@@ -142,7 +144,13 @@ fn format_field_entry(
         }
         (_, Some(v)) => match v {
             DatabaseCellValue::Null => "-".to_string(),
-            DatabaseCellValue::Bool(b) => if *b { "Yes" } else { "No" }.to_string(),
+            DatabaseCellValue::Bool(b) => if *b {
+                Key::EditorCommonYes
+            } else {
+                Key::EditorCommonNo
+            }
+            .t(locale)
+            .to_string(),
             DatabaseCellValue::Integer(n) => n.to_string(),
             DatabaseCellValue::Number(n) => format!("{n}"),
             DatabaseCellValue::RichText(rt) => {
@@ -419,18 +427,24 @@ impl PlaygroundView {
             .or_else(|| db.views.first());
         let (visible_cols, hidden_cols) = partition_view_columns(active_view, db);
         let offset_at = self.utc_offset_resolver();
-        let visible_fields: Vec<FieldEntry> = visible_cols
-            .iter()
-            .map(|c| format_field_entry(c, row, db, self.theme, &offset_at, &self.page_titles))
-            .collect();
+        let locale = self.locale;
+        let entry = |c: &DatabaseColumn| {
+            format_field_entry(
+                c,
+                row,
+                db,
+                self.theme,
+                &offset_at,
+                &self.page_titles,
+                locale,
+            )
+        };
+        let visible_fields: Vec<FieldEntry> = visible_cols.into_iter().map(entry).collect();
         // A collapsed hidden section shows only its toggle: its rows are neither formatted nor
         // laid out.
         let hidden_count = hidden_cols.len();
         let hidden_fields: Vec<FieldEntry> = if sheet.hidden_expanded {
-            hidden_cols
-                .iter()
-                .map(|c| format_field_entry(c, row, db, self.theme, &offset_at, &self.page_titles))
-                .collect()
+            hidden_cols.into_iter().map(entry).collect()
         } else {
             Vec::new()
         };
@@ -482,7 +496,7 @@ impl PlaygroundView {
                         f.pills.first().map(|(lbl, _, _)| lbl.clone())
                     }
                 })
-                .unwrap_or_else(|| "Untitled".to_string())
+                .unwrap_or_else(|| Key::EditorCommonUntitled.t(self.locale).to_string())
         };
         let title_inner_w = (sheet_w - 32.0 - 28.0).max(40.0);
         let title_style = InlineStyle::new(FONT_SANS, 16.0, 600.0, palette.text_primary);

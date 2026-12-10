@@ -66,6 +66,7 @@ pub struct KeyboardToolbarCapabilities {
 pub(super) struct DocTargetsCache {
     doc_id: String,
     snapshot_rev: u64,
+    locale: crate::i18n::Locale,
     tiles: Rc<[DocTargetTile]>,
 }
 
@@ -515,13 +516,14 @@ impl Overlays {
         let can_pick_images = self.keyboard_toolbar.capabilities.can_pick_images;
         let content_h = match panel {
             KeyboardToolbarPanel::More => {
-                let targets = self.keyboard_doc_targets(scene.snapshot);
+                let targets = self.keyboard_doc_targets(scene.snapshot, scene.locale);
                 panel_layout::content_height(
                     more_tool_groups(
                         &targets,
                         can_pick_images,
                         self.keyboard_toolbar.capabilities.can_pick_attachments,
                         self.database_readonly,
+                        scene.locale,
                     )
                     .map(|(_, tiles)| tiles.count()),
                 )
@@ -540,20 +542,26 @@ impl Overlays {
         true
     }
 
-    /// `Document Group&Frame` items of `snapshot`, read again only when the document or the
-    /// host snapshot revision changes.
-    pub(super) fn keyboard_doc_targets(&mut self, snapshot: &PageSnapshot) -> Rc<[DocTargetTile]> {
+    /// `Document Group&Frame` items of `snapshot`, read again only when the document, the
+    /// host snapshot revision, or the locale changes.
+    pub(super) fn keyboard_doc_targets(
+        &mut self,
+        snapshot: &PageSnapshot,
+        locale: crate::i18n::Locale,
+    ) -> Rc<[DocTargetTile]> {
         let snapshot_rev = self.keyboard_toolbar.capabilities.snapshot_rev;
         if let Some(cache) = &self.keyboard_toolbar.doc_targets
             && cache.snapshot_rev == snapshot_rev
             && cache.doc_id == snapshot.doc_id
+            && cache.locale == locale
         {
             return cache.tiles.clone();
         }
-        let tiles = document_group_frame_tiles(snapshot);
+        let tiles = document_group_frame_tiles(snapshot, locale);
         self.keyboard_toolbar.doc_targets = Some(DocTargetsCache {
             doc_id: snapshot.doc_id.clone(),
             snapshot_rev,
+            locale,
             tiles: tiles.clone(),
         });
         tiles
@@ -592,7 +600,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::overlays::slash_item_by_id;
+    use crate::{i18n::Locale, overlays::slash_item_by_id};
 
     #[test]
     fn config_matches_0275_top_level_and_8_panel_groups_order() {
@@ -621,7 +629,10 @@ mod tests {
             ]
         );
 
-        let group_names: Vec<&str> = MORE_TOOL_PANEL_GROUPS.iter().map(|g| g.name).collect();
+        let group_names: Vec<&str> = MORE_TOOL_PANEL_GROUPS
+            .iter()
+            .map(|g| g.name.t(Locale::En))
+            .collect();
         assert_eq!(
             group_names,
             vec![
@@ -646,7 +657,7 @@ mod tests {
         // The native schema supports both database views.
         let db = MORE_TOOL_PANEL_GROUPS
             .iter()
-            .find(|g| g.name == "Database")
+            .find(|g| g.id == "database")
             .expect("Database group declared");
         assert_eq!(db.items.len(), 2);
         assert!(db.items.iter().all(ToolbarActionSpec::is_visible));
@@ -749,7 +760,7 @@ mod tests {
                 ["Frame: Two", "Frame: One", "Group: Alpha"],
             ),
         ] {
-            let tiles = document_group_frame_tiles(&page_with("doc", &frames, &groups));
+            let tiles = document_group_frame_tiles(&page_with("doc", &frames, &groups), Locale::En);
             assert_eq!(names(&tiles), expected);
             let first = &frames[0].0;
             assert_eq!(tiles[0].row_id, format!("frame_{first}"));
@@ -813,8 +824,8 @@ mod tests {
                 snapshot_rev: page.revision(),
                 ..Default::default()
             });
-            let more = overlays.keyboard_doc_targets(&snapshot);
-            let slash = crate::overlays::slash_surface_refs(&snapshot)
+            let more = overlays.keyboard_doc_targets(&snapshot, Locale::En);
+            let slash = crate::overlays::slash_surface_refs(&snapshot, Locale::En)
                 .into_iter()
                 .map(|row| row.title)
                 .collect::<Vec<_>>();
@@ -877,8 +888,9 @@ mod tests {
 
     #[test]
     fn more_panel_groups_borrow_targets_and_hide_unavailable_insertions() {
-        let tiles = document_group_frame_tiles(&page_with("doc", &[], &[("demo", "Demo")]));
-        let visible = more_tool_groups(&tiles, true, true, false)
+        let tiles =
+            document_group_frame_tiles(&page_with("doc", &[], &[("demo", "Demo")]), Locale::En);
+        let visible = more_tool_groups(&tiles, true, true, false, Locale::En)
             .map(|(group, tiles)| (group.id, tiles.map(|t| t.id).collect::<Vec<_>>()))
             .collect::<Vec<_>>();
         let group = |id| &visible.iter().find(|(group, _)| *group == id).unwrap().1;
@@ -887,7 +899,7 @@ mod tests {
         assert_eq!(group("doc_group_frame"), &["group_demo"]);
         assert!(group("content_media").contains(&"attachment"));
 
-        let restricted = more_tool_groups(&[], false, false, true).collect::<Vec<_>>();
+        let restricted = more_tool_groups(&[], false, false, true, Locale::En).collect::<Vec<_>>();
         assert!(
             !restricted
                 .iter()
@@ -942,16 +954,19 @@ mod tests {
             })
         };
         set_rev(&mut overlays, 1);
-        let first = overlays.keyboard_doc_targets(&page);
+        let first = overlays.keyboard_doc_targets(&page, Locale::En);
         assert_eq!(first.len(), 128);
         // Scroll frames and paint passes of one revision share one read of the page.
         for _ in 0..4 {
-            assert!(Rc::ptr_eq(&first, &overlays.keyboard_doc_targets(&page)));
+            assert!(Rc::ptr_eq(
+                &first,
+                &overlays.keyboard_doc_targets(&page, Locale::En)
+            ));
         }
         set_rev(&mut overlays, 2);
-        let after_rename = overlays.keyboard_doc_targets(&renamed);
+        let after_rename = overlays.keyboard_doc_targets(&renamed, Locale::En);
         assert_eq!(after_rename[0].name.as_ref(), "Frame: Renamed");
-        let switched = overlays.keyboard_doc_targets(&other_doc);
+        let switched = overlays.keyboard_doc_targets(&other_doc, Locale::En);
         assert_eq!(names(&switched), ["Frame: Frame 0"]);
     }
 

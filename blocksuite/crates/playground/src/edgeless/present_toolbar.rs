@@ -1,4 +1,5 @@
 use blocksuite_editor::{
+    i18n::{self, Key},
     overlays::toolbar_tooltip_colors,
     scroll::{ScrollAxis, wheel_delta},
     theme::IconPaint,
@@ -25,6 +26,7 @@ impl PlaygroundView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let state = &self.edgeless_presentation;
+        let locale = self.locale;
         let viewport_width = f32::from(viewport.width);
         if state.hide_toolbar {
             return div()
@@ -35,10 +37,16 @@ impl PlaygroundView {
                 .rounded(px(8.0))
                 .bg(palette.panel)
                 .child(
-                    action("show", "Show toolbar", palette, cx, |this, cx| {
-                        this.edgeless_presentation.hide_toolbar = false;
-                        cx.notify();
-                    })
+                    action(
+                        "show",
+                        Key::EditorEdgelessPresentShowToolbar.t(locale),
+                        palette,
+                        cx,
+                        |this, cx| {
+                            this.edgeless_presentation.hide_toolbar = false;
+                            cx.notify();
+                        },
+                    )
                     .child(icon(PRESENTATION_ICON, palette.icon)),
                 )
                 .into_any_element();
@@ -54,15 +62,16 @@ impl PlaygroundView {
             2.0
         };
         let title = (!dense).then(|| {
-            state
-                .current()
-                .map_or_else(|| "no frame".to_string(), |frame| frame.title.clone())
+            state.current().map_or_else(
+                || Key::EditorEdgelessPresentNoFrame.t(locale).to_string(),
+                |frame| frame.title.clone(),
+            )
         });
         let current = usize::from(!state.frames.is_empty()) + state.index;
         let count = format!("{current} / {}", state.frames.len());
         let progress = action(
             "current",
-            "Center current frame",
+            Key::EditorEdgelessPresentCenterCurrentFrame.t(locale),
             palette,
             cx,
             |this, cx| {
@@ -85,9 +94,15 @@ impl PlaygroundView {
         );
 
         let (fullscreen_label, fullscreen_icon) = if self.is_presentation_fullscreen() {
-            ("Exit Full Screen", &icons::EXPAND_CLOSE)
+            (
+                Key::EditorEdgelessPresentExitFullScreen.t(locale),
+                &icons::EXPAND_CLOSE,
+            )
         } else {
-            ("Enter Full Screen", &icons::EXPAND_FULL)
+            (
+                Key::EditorEdgelessPresentEnterFullScreen.t(locale),
+                &icons::EXPAND_FULL,
+            )
         };
         let warning = self
             .theme
@@ -109,16 +124,28 @@ impl PlaygroundView {
             .text_size(px(14.0))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
-                action("previous", "Previous", palette, cx, |this, cx| {
-                    this.step_presentation(false, cx);
-                })
+                action(
+                    "previous",
+                    Key::EditorEdgelessPresentPrevious.t(locale),
+                    palette,
+                    cx,
+                    |this, cx| {
+                        this.step_presentation(false, cx);
+                    },
+                )
                 .child(icon_def(&icons::START_POINT_ARROW, palette.icon)),
             )
             .child(progress)
             .child(
-                action("next", "Next", palette, cx, |this, cx| {
-                    this.step_presentation(true, cx);
-                })
+                action(
+                    "next",
+                    Key::EditorEdgelessPresentNext.t(locale),
+                    palette,
+                    cx,
+                    |this, cx| {
+                        this.step_presentation(true, cx);
+                    },
+                )
                 .child(icon_def(&icons::END_POINT_ARROW, palette.icon)),
             )
             .when(!compact, |strip| strip.child(divider(palette)))
@@ -130,23 +157,35 @@ impl PlaygroundView {
             )
             .when(!dense, |strip| {
                 strip.child(
-                    action("order", "Frame Order", palette, cx, |this, cx| {
-                        this.toggle_presentation_menu(Menu::Frames, cx);
-                    })
+                    action(
+                        "order",
+                        Key::EditorEdgelessPresentFrameOrder.t(locale),
+                        palette,
+                        cx,
+                        |this, cx| {
+                            this.toggle_presentation_menu(Menu::Frames, cx);
+                        },
+                    )
                     .child(icon_def(&icons::LAYER, palette.icon)),
                 )
             })
             .child(
-                action("settings", "Playback Settings", palette, cx, |this, cx| {
-                    this.toggle_presentation_menu(Menu::Settings, cx);
-                })
+                action(
+                    "settings",
+                    Key::EditorEdgelessPresentPlaybackSettings.t(locale),
+                    palette,
+                    cx,
+                    |this, cx| {
+                        this.toggle_presentation_menu(Menu::Settings, cx);
+                    },
+                )
                 .child(icon_def(&icons::SETTINGS, palette.icon)),
             )
             .child(divider(palette))
             .child(
                 action(
                     "stop",
-                    "Stop",
+                    Key::EditorEdgelessPresentStop.t(locale),
                     &Palette {
                         hover: warning.opacity(0.9),
                         ..*palette
@@ -167,8 +206,8 @@ impl PlaygroundView {
             let left = (viewport_width * 0.5 + if dense { 42.0 } else { 89.0 } - width * 0.5)
                 .clamp(8.0, (viewport_width - width - 8.0).max(8.0));
             let (name, title) = match kind {
-                Menu::Frames => ("order_menu", "Frame Order"),
-                Menu::Settings => ("settings_menu", "Playback Settings"),
+                Menu::Frames => ("order_menu", Key::EditorEdgelessPresentFrameOrder),
+                Menu::Settings => ("settings_menu", Key::EditorEdgelessPresentPlaybackSettings),
             };
             let content = div()
                 .absolute()
@@ -195,14 +234,14 @@ impl PlaygroundView {
                         .items_center()
                         .text_size(px(12.0))
                         .text_color(palette.text_secondary)
-                        .child(title),
+                        .child(title.t(locale)),
                 );
             match kind {
                 Menu::Frames => content.child(self.presentation_frame_rows(height, palette, cx)),
                 Menu::Settings => content
                     .child(setting(
                         "black",
-                        "Black background",
+                        Key::EditorEdgelessPresentBlackBackground.t(locale),
                         state.black_background,
                         palette,
                         cx,
@@ -214,7 +253,7 @@ impl PlaygroundView {
                     ))
                     .child(setting(
                         "size",
-                        "Fill screen",
+                        Key::EditorEdgelessPresentFillScreen.t(locale),
                         state.mode == NavigatorMode::Fill,
                         palette,
                         cx,
@@ -222,17 +261,23 @@ impl PlaygroundView {
                     ))
                     .when(dense, |content| {
                         content.child(
-                            action("order", "Frame Order", palette, cx, |this, cx| {
-                                this.toggle_presentation_menu(Menu::Frames, cx);
-                            })
+                            action(
+                                "order",
+                                Key::EditorEdgelessPresentFrameOrder.t(locale),
+                                palette,
+                                cx,
+                                |this, cx| {
+                                    this.toggle_presentation_menu(Menu::Frames, cx);
+                                },
+                            )
                             .w_full()
                             .h(px(32.0))
-                            .child("Frame Order"),
+                            .child(Key::EditorEdgelessPresentFrameOrder.t(locale)),
                         )
                     })
                     .child(setting(
                         "hide",
-                        "Hide toolbar",
+                        Key::EditorEdgelessPresentHideToolbar.t(locale),
                         state.hide_toolbar,
                         palette,
                         cx,
@@ -274,10 +319,11 @@ impl PlaygroundView {
         let max_scroll = content_height - height;
         let scroll_y = state.frame_scroll_y.clamp(0.0, max_scroll);
         let hover = palette.hover;
+        let locale = self.locale;
         let rows = state.frames.iter().enumerate().map(|(index, frame)| {
             let id = frame.id.clone();
             let label = if frame.title.is_empty() {
-                format!("Frame {}", index + 1)
+                i18n::editor_edgeless_present_frame_number(locale, &(index + 1))
             } else {
                 frame.title.clone()
             };

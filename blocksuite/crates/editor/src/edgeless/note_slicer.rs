@@ -6,7 +6,11 @@ use ui::{
     prelude::*, px, size,
 };
 
-use crate::{block_flow::FlowLayout, theme::Palette};
+use crate::{
+    block_flow::FlowLayout,
+    i18n::{Key, Locale},
+    theme::Palette,
+};
 
 use super::{
     EDGELESS_VIEWPORT_ID, EdgelessCamera, EdgelessElementAction, EdgelessElementToolbarHost,
@@ -123,6 +127,7 @@ pub fn build_note_slicer_overlay<V: EdgelessElementToolbarHost>(
     viewport_width: f32,
     viewport_height: f32,
     palette: &Palette,
+    locale: Locale,
     cx: &mut ui::Context<V>,
 ) -> Option<AnyElement> {
     let boundary = compute_note_slice_boundary(snapshot, note_item, layout, split_index)?;
@@ -237,7 +242,7 @@ pub fn build_note_slicer_overlay<V: EdgelessElementToolbarHost>(
             }),
         )
         .snapshot("edgeless.note_slicer", Some(EDGELESS_VIEWPORT_ID))
-        .snapshot_text("Split")
+        .snapshot_text(Key::EditorNoteSlicerSplit.t(locale))
         .child(scissors_icon);
     if !shadows.is_empty() {
         pill_btn = pill_btn.shadow(shadows.into());

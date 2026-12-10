@@ -10,6 +10,7 @@ use crate::{
         defaults::{ConnectorProps, ShapeProps},
         element_toolbar::{DEFAULT_PALETTES, PaletteSwatch, color_value_matches_swatch},
     },
+    i18n::{Key, Locale},
     theme::PlaygroundTheme,
 };
 
@@ -123,6 +124,7 @@ pub(super) fn connector_mode_icon(mode: ConnectorMode) -> &'static str {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn connector_panel<V: EdgelessToolbarHost>(
     props: &ConnectorProps,
     viewport_width: f32,
@@ -130,6 +132,7 @@ pub(super) fn connector_panel<V: EdgelessToolbarHost>(
     palette: &Palette,
     theme: PlaygroundTheme,
     shadows: Vec<ui::BoxShadow>,
+    locale: Locale,
     cx: &mut Context<V>,
 ) -> AnyElement {
     let parent = "chrome.edgeless_toolbar.connector_panel";
@@ -145,14 +148,26 @@ pub(super) fn connector_panel<V: EdgelessToolbarHost>(
     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
     .shadow(shadows.into());
     for (id, label, mode) in [
-        ("curve", "Curve", ConnectorMode::Curve),
-        ("elbow", "Elbowed", ConnectorMode::Orthogonal),
-        ("straight", "Straight", ConnectorMode::Straight),
+        (
+            "curve",
+            Key::EditorEdgelessConnectorCurve,
+            ConnectorMode::Curve,
+        ),
+        (
+            "elbow",
+            Key::EditorEdgelessConnectorElbowed,
+            ConnectorMode::Orthogonal,
+        ),
+        (
+            "straight",
+            Key::EditorEdgelessConnectorStraight,
+            ConnectorMode::Straight,
+        ),
     ] {
         let active = props.mode == mode;
         let color = if active { palette.brand } else { palette.icon };
         row = row.child(
-            button(id, label, BTN_SIZE, active, true, palette)
+            button(id, label.t(locale), BTN_SIZE, active, true, palette)
                 .snapshot(
                     ui::snap_id!("chrome.edgeless_toolbar.connector_mode.{id}"),
                     Some(parent),
@@ -175,7 +190,7 @@ pub(super) fn connector_panel<V: EdgelessToolbarHost>(
         row = row.child(
             button(
                 ("connector-width", i),
-                "Line width",
+                Key::EditorEdgelessToolbarLineWidth.t(locale),
                 24.0,
                 active,
                 true,

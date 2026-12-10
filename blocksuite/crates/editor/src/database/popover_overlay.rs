@@ -2,13 +2,14 @@
 //! and `ToolbarPanel`), placed via [`crate::overlays::place_popover`] so opening any popover
 //! never shifts document flow or changes `affine:database` block height.
 
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 use blocksuite_playground_doc::read::DatabaseData;
 use ui::{Direction, Pixels, Point, Window};
 
 use crate::{
     block_flow::{FlowRect, FormFactor, InlineStyle},
+    i18n::{Key, Locale},
     overlays::{Placement, place_popover},
     theme::{FONT_SANS, IconPaint, PlaygroundTheme, TYPOGRAPHY},
 };
@@ -92,6 +93,7 @@ pub fn layout_database_popover_overlay(
     topbar_h: f32,
     theme: PlaygroundTheme,
     direction: Direction,
+    locale: Locale,
     form_factor: FormFactor,
     mobile_readonly: bool,
     now_ms: i64,
@@ -141,6 +143,7 @@ pub fn layout_database_popover_overlay(
         theme,
         palette,
         direction,
+        locale,
         form_factor,
         width: block_width.max(1.0),
         mobile_readonly,
@@ -428,7 +431,7 @@ fn render_move_to(
             ctx,
             rect,
             rect.y + ROW_MENU_PAD,
-            "Move To",
+            Key::EditorDatabaseRowMenuMoveTo.t(ctx.locale),
             Some(IconPaint::from_def(&ui_tokens::icons::ARROW_LEFT_SMALL)),
             DatabaseAuthoringHitKind::RowMenuBackFromMoveTo,
             false,
@@ -443,15 +446,15 @@ fn render_move_to(
         .enumerate()
     {
         let label = if group.key == super::group::UNGROUPS_KEY {
-            "Ungroup"
+            Cow::Borrowed(Key::EditorDatabaseRowMenuUngroup.t(ctx.locale))
         } else {
-            &group.label
+            group.label.text(ctx.locale)
         };
         push_menu_item(
             ctx,
             rect,
             rect.y + ROW_MENU_PAD + ROW_MENU_ITEM_H * (idx + back_rows) as f32,
-            label,
+            &label,
             None,
             DatabaseAuthoringHitKind::RowMenuMoveToGroup {
                 row_id: menu.row_id.clone(),
@@ -488,7 +491,7 @@ fn render_more_views_popover_at(
             continue;
         };
         let is_active = view.id == active_view.id;
-        let label = tab_label_for(view);
+        let label = tab_label_for(view, ctx.locale);
         let item_rect = FlowRect::new(
             menu_rect.x + 4.0,
             menu_rect.y + 4.0 + row_idx as f32 * item_h,

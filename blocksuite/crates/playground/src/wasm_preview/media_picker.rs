@@ -2,6 +2,7 @@
 
 use std::{cell::RefCell, collections::HashMap};
 
+use blocksuite_editor::i18n::Key;
 use ui::WeakEntity;
 use wasm_bindgen::prelude::*;
 
@@ -180,11 +181,11 @@ pub fn report_oversized_picked_media(request_id: f64, is_attachment: bool) {
                 entity.update(cx, |view, cx| {
                     if view.is_media_pick_request_valid(req_id) {
                         let msg = if is_attachment {
-                            "Attachment exceeds 64 MB limit"
+                            Key::EditorMediaPickerAttachmentTooLarge
                         } else {
-                            "Image exceeds 32 MB limit"
+                            Key::EditorMediaPickerImageTooLarge
                         };
-                        view.show_timed_context_toast(msg, cx);
+                        view.show_timed_context_toast(msg.t(view.locale), cx);
                     }
                 });
             }

@@ -10,6 +10,7 @@ use ui::{
 use crate::{
     block_flow::FlowRect,
     edgeless::toolbar::edgeless_toolbar_top,
+    i18n::{Key, Locale},
     overlays::{Placement, place_popover},
     theme::{IconPaint, Palette, PlaygroundTheme, TYPOGRAPHY},
 };
@@ -72,6 +73,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
     viewport_height: f32,
     palette: &Palette,
     theme: PlaygroundTheme,
+    locale: Locale,
     cx: &mut Context<V>,
 ) -> (AnyElement, FlowRect) {
     let (panel_bg, border_col, shadows) = toolbar_chrome_tokens(palette, theme);
@@ -90,7 +92,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
     if summary.can_frame_section {
         selection_section.push(MoreMenuItem {
             id: "frame_section",
-            label: "Frame section",
+            label: Key::EditorElementToolbarMoreFrameSection.t(locale),
             icon: "FrameIcon",
             shortcut: None,
             action: EdgelessElementAction::WrapInFrame,
@@ -100,7 +102,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
     if summary.can_group_section {
         selection_section.push(MoreMenuItem {
             id: "group_section",
-            label: "Group section",
+            label: Key::EditorElementToolbarMoreGroupSection.t(locale),
             icon: ui_tokens::icons::GROUP.name,
             shortcut: None,
             action: EdgelessElementAction::GroupSection,
@@ -110,7 +112,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
     if summary.has_group_actions || summary.has_frame_actions {
         selection_section.push(MoreMenuItem {
             id: "ungroup",
-            label: "Ungroup",
+            label: Key::EditorElementToolbarUngroup.t(locale),
             icon: ui_tokens::icons::UNGROUP.name,
             shortcut: None,
             action: EdgelessElementAction::Ungroup,
@@ -119,7 +121,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
     }
     selection_section.push(MoreMenuItem {
         id: "lock",
-        label: "Lock",
+        label: Key::EditorElementToolbarLock.t(locale),
         icon: "LockIcon",
         shortcut: None,
         action: EdgelessElementAction::ToggleLock,
@@ -130,7 +132,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
     if summary.has_frame_actions {
         sections.push(vec![MoreMenuItem {
             id: "insert_page",
-            label: "Insert into Page",
+            label: Key::EditorElementToolbarInsertIntoPage.t(locale),
             icon: ui_tokens::icons::INSERT_INTO_PAGE.name,
             shortcut: None,
             action: EdgelessElementAction::InsertFrameIntoPage,
@@ -139,7 +141,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
     } else if summary.has_group_actions {
         sections.push(vec![MoreMenuItem {
             id: "insert_group_page",
-            label: "Insert into Page",
+            label: Key::EditorElementToolbarInsertIntoPage.t(locale),
             icon: ui_tokens::icons::INSERT_INTO_PAGE.name,
             shortcut: None,
             action: EdgelessElementAction::InsertGroupIntoPage,
@@ -150,7 +152,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
     sections.push(vec![
         MoreMenuItem {
             id: "bring_to_front",
-            label: "Bring to front",
+            label: Key::EditorElementToolbarMoreBringToFront.t(locale),
             icon: "ArrowUpBigTopIcon",
             shortcut: None,
             action: EdgelessElementAction::BringToFront,
@@ -158,7 +160,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
         },
         MoreMenuItem {
             id: "bring_forward",
-            label: "Bring forward",
+            label: Key::EditorElementToolbarMoreBringForward.t(locale),
             icon: "ArrowUpBigIcon",
             shortcut: None,
             action: EdgelessElementAction::BringForward,
@@ -166,7 +168,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
         },
         MoreMenuItem {
             id: "send_backward",
-            label: "Send backward",
+            label: Key::EditorElementToolbarMoreSendBackward.t(locale),
             icon: "ArrowDownBigIcon",
             shortcut: None,
             action: EdgelessElementAction::SendBackward,
@@ -174,7 +176,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
         },
         MoreMenuItem {
             id: "send_to_back",
-            label: "Send to back",
+            label: Key::EditorElementToolbarMoreSendToBack.t(locale),
             icon: "ArrowDownBigBottomIcon",
             shortcut: None,
             action: EdgelessElementAction::SendToBack,
@@ -190,28 +192,28 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
                 (
                     true,
                     "open_this_doc",
-                    "Open this doc",
+                    Key::EditorElementToolbarMoreOpenThisDoc.t(locale),
                     "ExpandFullIcon",
                     ActiveView,
                 ),
                 (
                     docs.split_view,
                     "open_split_view",
-                    "Open in split view",
+                    Key::EditorElementToolbarMoreOpenInSplitView.t(locale),
                     "SplitViewIcon",
                     SplitView,
                 ),
                 (
                     docs.new_tab,
                     "open_new_tab",
-                    "Open in new tab",
+                    Key::EditorElementToolbarMoreOpenInNewTab.t(locale),
                     "OpenInNewIcon",
                     NewTab,
                 ),
                 (
                     docs.center_peek,
                     "open_center_peek",
-                    "Open in center peek",
+                    Key::EditorElementToolbarMoreOpenInCenterPeek.t(locale),
                     "CenterPeekIcon",
                     CenterPeek,
                 ),
@@ -233,7 +235,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
     let mut clip_section = vec![
         MoreMenuItem {
             id: "copy",
-            label: "Copy",
+            label: Key::EditorCommonCopy.t(locale),
             icon: "CopyIcon",
             shortcut: Some(if is_mac { "⌘C" } else { "Ctrl+C" }),
             action: EdgelessElementAction::Copy,
@@ -241,7 +243,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
         },
         MoreMenuItem {
             id: "duplicate",
-            label: "Duplicate",
+            label: Key::EditorCommonDuplicate.t(locale),
             icon: "DuplicateIcon",
             shortcut: Some(if is_mac { "⌘D" } else { "Ctrl+D" }),
             action: EdgelessElementAction::Duplicate,
@@ -250,7 +252,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
     ];
     clip_section.push(MoreMenuItem {
         id: "copy_element_link",
-        label: "Copy link to element",
+        label: Key::EditorElementToolbarMoreCopyLinkToElement.t(locale),
         icon: "LinkIcon",
         shortcut: None,
         action: EdgelessElementAction::CopyElementLink,
@@ -259,7 +261,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
     if summary.can_copy_markdown {
         clip_section.push(MoreMenuItem {
             id: "copy_as_markdown",
-            label: "Copy as Markdown",
+            label: Key::EditorCommonCopyAsMarkdown.t(locale),
             icon: ui_tokens::icons::EXPORT_TO_MARKDOWN.name,
             shortcut: None,
             action: EdgelessElementAction::CopyAsMarkdown,
@@ -268,7 +270,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
     }
     clip_section.push(MoreMenuItem {
         id: "copy_as_image",
-        label: "Copy as image",
+        label: Key::EditorElementToolbarMoreCopyAsImage.t(locale),
         icon: "ImageIcon",
         shortcut: None,
         action: EdgelessElementAction::CopyAsImage,
@@ -284,7 +286,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
         ) {
             clip_section.push(MoreMenuItem {
                 id: "reload",
-                label: "Reload",
+                label: Key::EditorCommonReload.t(locale),
                 icon: ui_tokens::icons::RESET.name,
                 shortcut: None,
                 action: EdgelessElementAction::MediaReload,
@@ -293,7 +295,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
         }
         clip_section.push(MoreMenuItem {
             id: "info",
-            label: "Info",
+            label: Key::EditorElementToolbarMoreInfo.t(locale),
             icon: "InformationIcon",
             shortcut: None,
             action: EdgelessElementAction::MediaInfo,
@@ -306,13 +308,13 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
         (
             docs.turn_into_linked_doc,
             "turn_into_linked_doc",
-            "Turn into linked doc",
+            Key::EditorElementToolbarMoreTurnIntoLinkedDoc.t(locale),
             EdgelessElementAction::TurnIntoLinkedDoc,
         ),
         (
             docs.create_linked_doc,
             "create_linked_doc",
-            "Create linked doc",
+            Key::EditorElementToolbarMoreCreateLinkedDoc.t(locale),
             EdgelessElementAction::CreateLinkedDoc,
         ),
     ]
@@ -333,7 +335,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
 
     sections.push(vec![MoreMenuItem {
         id: "delete",
-        label: "Delete",
+        label: Key::EditorCommonDelete.t(locale),
         icon: "DeleteIcon",
         shortcut: Some(if is_mac { "⌫" } else { "Del" }),
         action: EdgelessElementAction::Delete,

@@ -1,7 +1,10 @@
 //! Layout and paint builders for `affine:attachment` (`Card view` and `Embed view` PDF preview),
 //! matching BlockSuite `0.27.5` `PDFViewerEmbedded` (`pdf-viewer-embedded.tsx`).
 
-use crate::theme::{FONT_SANS, IconPaint, TYPOGRAPHY};
+use crate::{
+    i18n::Key,
+    theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
+};
 
 use super::{
     BlockBody, CARD_BLOCK_MARGIN, FlowKind, FlowPass, FlowRect, InlineAlign, InlineStyle, Prim,
@@ -45,7 +48,7 @@ impl FlowPass<'_> {
         let pdf_invalid = pdf_preview.is_some_and(|p| p.page_count == 0);
 
         let title = if name.is_empty() {
-            "Untitled attachment"
+            Key::EditorAttachmentUntitled.t(self.input.locale)
         } else {
             name
         };
@@ -284,7 +287,7 @@ impl FlowPass<'_> {
                     x: skel_x,
                     y: skel_y + (skel_h - 20.0) / 2.0,
                     layout: self.plain_inline(
-                        "Loading PDF...",
+                        Key::EditorAttachmentLoadingPdf.t(self.input.locale),
                         loading_style,
                         skel_w,
                         20.0,
@@ -575,6 +578,7 @@ mod tests {
                         equation_draft: None,
                         env_rev: page_index as u64 + 1,
                         direction: Direction::Ltr,
+                        locale: ui_i18n::Locale::En,
                         form_factor: FormFactor::Desktop,
                         default_code_line_numbers: None,
                         utc_offset_minutes: 0,

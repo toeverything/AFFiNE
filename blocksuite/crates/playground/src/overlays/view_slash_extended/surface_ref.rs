@@ -289,7 +289,7 @@ impl PlaygroundView {
         let ref_block_id = self.fresh_block_id();
         let existing = match at.command {
             SlashCommand::SurfaceRef(_) => {
-                let Some(target) = slash_surface_refs(snapshot)
+                let Some(target) = slash_surface_refs(snapshot, self.locale)
                     .into_iter()
                     .find(|target| target.command() == at.command)
                 else {

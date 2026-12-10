@@ -12,6 +12,7 @@ use ui::{
 
 use crate::{
     block_flow::FlowRect,
+    i18n::{Key, Locale},
     theme::{Palette, TYPOGRAPHY},
 };
 
@@ -175,6 +176,7 @@ pub(super) fn render_context_menu<V: OverlayHost>(
     viewport: FlowRect,
     focus_handle: Option<&FocusHandle>,
     palette: &Palette,
+    locale: Locale,
     now_ms: f64,
     cx: &mut Context<V>,
 ) -> Option<AnyElement> {
@@ -313,7 +315,7 @@ pub(super) fn render_context_menu<V: OverlayHost>(
             0,
             "ctx-copy",
             ui::snap_id!("overlay.context_menu.copy"),
-            "Copy",
+            Key::EditorCommonCopy.t(locale),
             Some("Ctrl/Cmd+C"),
             Some("CopyIcon"),
             menu.can_copy,
@@ -324,7 +326,7 @@ pub(super) fn render_context_menu<V: OverlayHost>(
             1,
             "ctx-cut",
             ui::snap_id!("overlay.context_menu.cut"),
-            "Cut",
+            Key::EditorContextMenuCut.t(locale),
             Some("Ctrl/Cmd+X"),
             None,
             menu.can_cut,
@@ -335,7 +337,7 @@ pub(super) fn render_context_menu<V: OverlayHost>(
             2,
             "ctx-paste",
             ui::snap_id!("overlay.context_menu.paste"),
-            "Paste",
+            Key::EditorContextMenuPaste.t(locale),
             Some("Ctrl/Cmd+V"),
             None,
             menu.can_paste,
@@ -350,7 +352,7 @@ pub(super) fn render_context_menu<V: OverlayHost>(
                 3,
                 "ctx-open-link",
                 ui::snap_id!("overlay.context_menu.open_link"),
-                "Open Link",
+                Key::EditorContextMenuOpenLink.t(locale),
                 None,
                 Some("LinkIcon"),
                 true,
@@ -361,7 +363,7 @@ pub(super) fn render_context_menu<V: OverlayHost>(
                 4,
                 "ctx-copy-link",
                 ui::snap_id!("overlay.context_menu.copy_link"),
-                "Copy Link",
+                Key::EditorContextMenuCopyLink.t(locale),
                 None,
                 Some("CopyIcon"),
                 true,
@@ -540,11 +542,13 @@ impl super::Overlays {
     }
 
     /// Render the desktop context menu and clipboard toast.
+    #[allow(clippy::too_many_arguments)]
     pub fn context_overlays<V: OverlayHost>(
         &mut self,
         window_size: (f32, f32),
         menu_focus: Option<&FocusHandle>,
         palette: &Palette,
+        locale: Locale,
         now_ms: f64,
         window: &mut ui::Window,
         cx: &mut Context<V>,
@@ -573,7 +577,7 @@ impl super::Overlays {
         let mut elements = Vec::new();
         if let Some(menu) = self.context_menu.as_mut() {
             elements.extend(render_context_menu(
-                menu, viewport, menu_focus, palette, now_ms, cx,
+                menu, viewport, menu_focus, palette, locale, now_ms, cx,
             ));
         }
         let kb_clearance = self.keyboard_toolbar_reserved_height(window_size.1);

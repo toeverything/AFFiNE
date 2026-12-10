@@ -6,6 +6,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
+use blocksuite_editor::i18n::Key;
 use blocksuite_playground_doc::{read::RichText, session::split_delta};
 use ui::{
     AnyElement, Context, DispatchPhase, HitboxBehavior, HitboxId, MouseButton, MouseDownEvent,
@@ -394,7 +395,7 @@ impl PlaygroundView {
     pub(crate) fn resolve_ref_title(&self, page_id: &str, fallback: &str) -> String {
         self.reference_page_title(page_id).unwrap_or_else(|| {
             if fallback.is_empty() {
-                "Untitled"
+                Key::EditorCommonUntitled.t(self.locale)
             } else {
                 fallback
             }

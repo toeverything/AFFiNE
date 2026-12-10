@@ -1,6 +1,6 @@
 use ui::{App, ClickEvent, Entity, IntoElement, Window, div, prelude::*, px};
 
-use super::{GAP, LinkBar, OverlayHost, PICKER_ID, PickerPanel, PickerState, TYPOGRAPHY};
+use super::{GAP, Key, LinkBar, OverlayHost, PICKER_ID, PickerPanel, PickerState, TYPOGRAPHY};
 
 impl<V: OverlayHost> PickerPanel<V> {
     pub(super) fn header(
@@ -11,11 +11,16 @@ impl<V: OverlayHost> PickerPanel<V> {
     ) -> impl IntoElement {
         let palette = self.palette;
         let hover = palette.hover;
-        let tabs = [(false, "Emoji"), (true, "Icons")].map(|(icons, label)| {
+        let tabs = [
+            (false, "Emoji", Key::EditorCalloutIconPickerEmoji),
+            (true, "Icons", Key::EditorCalloutIconPickerIcons),
+        ]
+        .map(|(icons, id, label)| {
+            let label = label.t(self.locale);
             let state = state.clone();
             let selected = icons == show_icons;
             div()
-                .id(label)
+                .id(id)
                 .h(px(self.field_height))
                 .px(px(8.0))
                 .flex()
@@ -41,7 +46,7 @@ impl<V: OverlayHost> PickerPanel<V> {
                     });
                 })
                 .snapshot(
-                    format_args!("overlay.callout_icon_picker.tab.{label}"),
+                    format_args!("overlay.callout_icon_picker.tab.{id}"),
                     Some(PICKER_ID),
                 )
                 .snapshot_focused(selected)
@@ -62,8 +67,8 @@ impl<V: OverlayHost> PickerPanel<V> {
                 .text_color(palette.text_secondary)
                 .on_click(on_remove)
                 .snapshot("overlay.callout_icon_picker.remove", Some(PICKER_ID))
-                .snapshot_text("Remove")
-                .child("Remove")
+                .snapshot_text(Key::EditorCommonRemove.t(self.locale))
+                .child(Key::EditorCommonRemove.t(self.locale))
         };
         div()
             .flex()

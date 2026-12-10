@@ -1,4 +1,4 @@
-//! Editor font, code block line number, Edgeless scroll/defaults, and image antialiasing
+//! Editor language, font, code block line number, Edgeless scroll/defaults, and image antialiasing
 //! sync across mounted views.
 
 use blocksuite_editor::edgeless::EdgelessDefaults;
@@ -19,6 +19,7 @@ pub(super) struct HostEditorSettings {
     pub(super) hide_code_line_numbers: bool,
     pub(super) edgeless_defaults: EdgelessDefaults,
     pub(super) edgeless_scroll_zoom: bool,
+    pub(super) locale: ui_i18n::Locale,
 }
 
 impl HostEditorSettings {
@@ -27,6 +28,7 @@ impl HostEditorSettings {
         view: &mut PlaygroundView,
         cx: &mut Context<PlaygroundView>,
     ) {
+        view.set_locale(self.locale, cx);
         view.set_editor_font_style(self.editor_font.style, cx);
         view.set_editor_font_size(f32::from(self.editor_font.size()), cx);
         view.set_default_code_line_numbers(!self.hide_code_line_numbers, cx);
@@ -58,10 +60,27 @@ impl DesktopEditorHost {
         state: &DesktopAppState,
         cx: &mut Context<DesktopShellView>,
     ) {
+        self.sync_editor_locale(state.locale(), cx);
         self.sync_editor_font(state.editor_font, cx);
         self.sync_code_line_numbers(state.editor_settings.code_block_line_numbers, cx);
         self.sync_edgeless_defaults(&state.editor_settings.edgeless_defaults, cx);
         self.sync_edgeless_scroll_zoom(state.editor_settings.edgeless_scroll_zoom, cx);
+    }
+
+    pub(crate) fn sync_editor_locale(
+        &mut self,
+        locale: ui_i18n::Locale,
+        cx: &mut Context<DesktopShellView>,
+    ) {
+        if self.host_settings.locale == locale {
+            return;
+        }
+        self.host_settings.locale = locale;
+        for mounted in self.pane_editors.values().chain(self.peek_editor.iter()) {
+            mounted
+                .entity
+                .update(cx, |view, cx| view.set_locale(locale, cx));
+        }
     }
 
     pub(crate) fn sync_edgeless_scroll_zoom(

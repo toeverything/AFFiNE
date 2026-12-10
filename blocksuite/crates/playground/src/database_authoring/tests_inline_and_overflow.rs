@@ -197,6 +197,7 @@ pub(super) fn rendered_view_prims(
         width,
         v.theme,
         ui::Direction::Ltr,
+        ui_i18n::Locale::En,
         v.form_factor,
         v.flow.database_state.mobile_readonly,
         v.flow.database_state.clock_ms,

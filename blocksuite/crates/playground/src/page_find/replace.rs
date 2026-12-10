@@ -1,3 +1,4 @@
+use blocksuite_editor::i18n::{self, Locale};
 use blocksuite_playground_doc::{DocResult, session::TextReplacementSpans};
 use ui::{App, AppContext, Context, Entity, Window};
 
@@ -12,19 +13,14 @@ pub(super) struct ReplaceReport {
 }
 
 impl ReplaceReport {
-    pub(super) fn label(&self) -> String {
+    pub(super) fn label(&self, locale: Locale) -> String {
         if self.skipped == 0 {
-            format!("Replaced {}", self.replaced)
+            i18n::editor_find_bar_replace_report(locale, &self.replaced)
         } else {
-            format!(
-                "Replaced {}, skipped {} formatted or unsupported {}",
-                self.replaced,
-                self.skipped,
-                if self.skipped == 1 {
-                    "match"
-                } else {
-                    "matches"
-                }
+            i18n::editor_find_bar_replace_report_skipped(
+                locale,
+                self.skipped as u64,
+                &self.replaced,
             )
         }
     }

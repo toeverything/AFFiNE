@@ -14,6 +14,7 @@ use crate::{
         CODE_PADDING, CodePreviewKind, FlowBlock, FlowRect, FormFactor, PAGE_SURFACE_ID,
         PageViewport,
     },
+    i18n::Key,
     theme::Palette,
 };
 
@@ -435,8 +436,18 @@ impl Overlays {
                 .flex()
                 .items_center()
                 .gap(px(2.0))
-                .child(make_seg("Code", "preview_code", !in_preview, cx))
-                .child(make_seg("Preview", "preview", in_preview, cx));
+                .child(make_seg(
+                    Key::EditorCodeToolbarCode.t(scene.locale),
+                    "preview_code",
+                    !in_preview,
+                    cx,
+                ))
+                .child(make_seg(
+                    Key::EditorCommonPreview.t(scene.locale),
+                    "preview",
+                    in_preview,
+                    cx,
+                ));
             left_group = left_group.child(seg);
         }
 
@@ -516,7 +527,14 @@ impl Overlays {
                     Some(PAGE_SURFACE_ID),
                 )
                 .snapshot_focused(copied)
-                .snapshot_text(if copied { "Copied" } else { "Copy" });
+                .snapshot_text(
+                    if copied {
+                        Key::EditorCommonCopied
+                    } else {
+                        Key::EditorCommonCopy
+                    }
+                    .t(scene.locale),
+                );
         }
         right_group = right_group.child(copy_btn);
 
@@ -563,7 +581,7 @@ impl Overlays {
             right_group = right_group.child(make_icon_btn(
                 "collapse",
                 fold_icon,
-                fold_label,
+                fold_label.t(scene.locale),
                 code_collapsed,
                 OverlayEvent::ToggleCodeCollapsed(block.block_id.clone()),
                 cx,
@@ -573,7 +591,7 @@ impl Overlays {
             right_group = right_group.child(make_icon_btn(
                 "caption_btn",
                 "CaptionIcon",
-                "Caption",
+                Key::EditorCommonCaption.t(scene.locale),
                 false,
                 OverlayEvent::EditCaption {
                     block_id: block.block_id.clone(),
@@ -589,7 +607,7 @@ impl Overlays {
         right_group = right_group.child(make_icon_btn(
             "more",
             "MoreVerticalIcon",
-            "More",
+            Key::EditorCommonMore.t(scene.locale),
             more_open,
             OverlayEvent::ToggleCodeMoreMenu(block.block_id.clone()),
             cx,
@@ -614,11 +632,17 @@ impl Overlays {
     }
 }
 
-pub(super) fn fold_button_spec(collapsed: bool) -> (&'static str, &'static str) {
+pub(super) fn fold_button_spec(collapsed: bool) -> (&'static str, Key) {
     if collapsed {
-        (ui_tokens::icons::TOGGLE_RIGHT.name, "Expand code")
+        (
+            ui_tokens::icons::TOGGLE_RIGHT.name,
+            Key::EditorCodeToolbarExpand,
+        )
     } else {
-        (ui_tokens::icons::COLLAPSE.name, "Collapse code")
+        (
+            ui_tokens::icons::COLLAPSE.name,
+            Key::EditorCodeToolbarCollapse,
+        )
     }
 }
 
@@ -630,11 +654,17 @@ mod tests {
     fn fold_button_spec_matches_blocksuite_code_toolbar_icons_and_labels() {
         assert_eq!(
             fold_button_spec(false),
-            (ui_tokens::icons::COLLAPSE.name, "Collapse code")
+            (
+                ui_tokens::icons::COLLAPSE.name,
+                Key::EditorCodeToolbarCollapse
+            )
         );
         assert_eq!(
             fold_button_spec(true),
-            (ui_tokens::icons::TOGGLE_RIGHT.name, "Expand code")
+            (
+                ui_tokens::icons::TOGGLE_RIGHT.name,
+                Key::EditorCodeToolbarExpand
+            )
         );
     }
 }

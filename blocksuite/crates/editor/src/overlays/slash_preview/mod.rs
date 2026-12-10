@@ -11,6 +11,7 @@ use ui::{AnyElement, canvas, div, prelude::*, px};
 
 use crate::{
     block_flow::FlowRect,
+    i18n::{Key, Locale},
     theme::{Palette, TYPOGRAPHY},
 };
 
@@ -49,61 +50,69 @@ const fn tooltip_height(figure_height: f32) -> f32 {
     PAD_TOP + figure_height + GAP + CAPTION_LINE + PAD_BOTTOM
 }
 
-/// The tooltip caption and figure of `entry`, or `None` for items that have no BlockSuite
-/// tooltip (toggle list, alignment, calendar view, and the `Other Headings` submenu).
-fn tooltip(entry: &SlashEntry) -> Option<(&'static str, &'static Figure)> {
+/// The tooltip caption in `locale` and the figure of `entry`, or `None` for items that have no
+/// BlockSuite tooltip (toggle list, alignment, calendar view, and the `Other Headings` submenu).
+fn tooltip(entry: &SlashEntry, locale: Locale) -> Option<(&'static str, &'static Figure)> {
     let item = match entry {
         SlashEntry::Item(item) => item,
         SlashEntry::Submenu { .. } | SlashEntry::Host(_) => return None,
-        SlashEntry::SurfaceRef(_) => return Some(("Edgeless", &media::EDGELESS)),
+        SlashEntry::SurfaceRef(_) => {
+            return Some((Key::EditorSlashPreviewEdgeless.t(locale), &media::EDGELESS));
+        }
     };
-    Some(match item.id {
-        "text" => ("Text", &texts::TEXT),
-        "h1" => ("Heading #1", &texts::HEADING_1),
-        "h2" => ("Heading #2", &texts::HEADING_2),
-        "h3" => ("Heading #3", &texts::HEADING_3),
-        "h4" => ("Heading #4", &texts::HEADING_4),
-        "h5" => ("Heading #5", &texts::HEADING_5),
-        "h6" => ("Heading #6", &texts::HEADING_6),
-        "code" => ("Code Block", &texts::CODE_BLOCK),
-        "quote" => ("Quote", &texts::QUOTE),
-        "divider" => ("Divider", &texts::DIVIDER),
-        "inline_equation" => ("Inline equation", &texts::INLINE_EQUATION),
-        "callout" => ("Callout", &texts::CALLOUT),
-        "bulleted" => ("Bulleted List", &texts::BULLETED_LIST),
-        "numbered" => ("Numbered List", &texts::NUMBERED_LIST),
-        "todo" => ("To-do List", &texts::TODO),
-        "style_bold" => ("Bold Text", &texts::BOLD_TEXT),
-        "style_italic" => ("Italic", &texts::ITALIC_TEXT),
-        "style_underline" => ("Underline", &texts::UNDERLINE_TEXT),
-        "style_strike" => ("Strikethrough", &texts::STRIKETHROUGH),
-        "new_doc" => ("New Doc", &texts::NEW_DOC),
-        "linked_doc" => ("Link Doc", &texts::LINK_DOC),
-        "table" => ("Table", &media::TABLE),
-        "image" => ("Photo", &media::PHOTO),
-        "link" => ("Link", &texts::LINK),
-        "attachment" => ("Attachment", &media::ATTACHMENT),
-        "pdf" => ("PDF", &media::PDF),
-        "embed_iframe" => ("Embed", &media::EMBED_IFRAME),
-        "embed_youtube" => ("YouTube Video", &media::YOUTUBE_VIDEO),
-        "embed_github" => ("GitHub Repo", &media::GITHUB_REPO),
-        "embed_figma" => ("Figma", &media::FIGMA),
-        "embed_loom" => ("loom", &media::LOOM),
-        "equation" => ("Equation", &texts::EQUATION),
-        "edgeless_frame" => ("Frame", &media::FRAME),
-        "edgeless_mindmap" => ("Edgeless", &media::MIND_MAP),
-        "date_today" => ("Today", &texts::TODAY),
-        "date_tomorrow" => ("Tomorrow", &texts::TOMORROW),
-        "date_yesterday" => ("Yesterday", &texts::YESTERDAY),
-        "date_now" => ("Now", &texts::NOW),
-        "database" => ("Table View", &media::TABLE_VIEW),
-        "database_kanban" => ("Kanban View", &media::KANBAN_VIEW),
-        "action_move_up" => ("Move Up", &texts::MOVE_UP),
-        "action_move_down" => ("Move Down", &texts::MOVE_DOWN),
-        "action_copy" | "action_duplicate" => ("Copy / Duplicate", &texts::COPY),
-        "action_delete" => ("Delete", &texts::DELETE),
+    let (caption, figure): (Key, &'static Figure) = match item.id {
+        "pdf" => return Some(("PDF", &media::PDF)),
+        "embed_figma" => return Some(("Figma", &media::FIGMA)),
+        "embed_loom" => return Some(("loom", &media::LOOM)),
+        "text" => (Key::EditorSlashPreviewText, &texts::TEXT),
+        "h1" => (Key::EditorSlashPreviewHeading1, &texts::HEADING_1),
+        "h2" => (Key::EditorSlashPreviewHeading2, &texts::HEADING_2),
+        "h3" => (Key::EditorSlashPreviewHeading3, &texts::HEADING_3),
+        "h4" => (Key::EditorSlashPreviewHeading4, &texts::HEADING_4),
+        "h5" => (Key::EditorSlashPreviewHeading5, &texts::HEADING_5),
+        "h6" => (Key::EditorSlashPreviewHeading6, &texts::HEADING_6),
+        "code" => (Key::EditorSlashPreviewCodeBlock, &texts::CODE_BLOCK),
+        "quote" => (Key::EditorSlashPreviewQuote, &texts::QUOTE),
+        "divider" => (Key::EditorSlashPreviewDivider, &texts::DIVIDER),
+        "inline_equation" => (
+            Key::EditorSlashPreviewInlineEquation,
+            &texts::INLINE_EQUATION,
+        ),
+        "callout" => (Key::EditorSlashPreviewCallout, &texts::CALLOUT),
+        "bulleted" => (Key::EditorSlashPreviewBulletedList, &texts::BULLETED_LIST),
+        "numbered" => (Key::EditorSlashPreviewNumberedList, &texts::NUMBERED_LIST),
+        "todo" => (Key::EditorSlashPreviewToDoList, &texts::TODO),
+        "style_bold" => (Key::EditorSlashPreviewBoldText, &texts::BOLD_TEXT),
+        "style_italic" => (Key::EditorCommonItalic, &texts::ITALIC_TEXT),
+        "style_underline" => (Key::EditorCommonUnderline, &texts::UNDERLINE_TEXT),
+        "style_strike" => (Key::EditorCommonStrikethrough, &texts::STRIKETHROUGH),
+        "new_doc" => (Key::EditorSlashPreviewNewDoc, &texts::NEW_DOC),
+        "linked_doc" => (Key::EditorSlashPreviewLinkDoc, &texts::LINK_DOC),
+        "table" => (Key::EditorSlashPreviewTable, &media::TABLE),
+        "image" => (Key::EditorSlashPreviewPhoto, &media::PHOTO),
+        "link" => (Key::EditorCommonLink, &texts::LINK),
+        "attachment" => (Key::EditorSlashPreviewAttachment, &media::ATTACHMENT),
+        "embed_iframe" => (Key::EditorSlashPreviewEmbed, &media::EMBED_IFRAME),
+        "embed_youtube" => (Key::EditorSlashPreviewYoutubeVideo, &media::YOUTUBE_VIDEO),
+        "embed_github" => (Key::EditorSlashPreviewGithubRepo, &media::GITHUB_REPO),
+        "equation" => (Key::EditorSlashPreviewEquation, &texts::EQUATION),
+        "edgeless_frame" => (Key::EditorSlashPreviewFrame, &media::FRAME),
+        "edgeless_mindmap" => (Key::EditorSlashPreviewEdgeless, &media::MIND_MAP),
+        "date_today" => (Key::EditorCommonToday, &texts::TODAY),
+        "date_tomorrow" => (Key::EditorCommonTomorrow, &texts::TOMORROW),
+        "date_yesterday" => (Key::EditorCommonYesterday, &texts::YESTERDAY),
+        "date_now" => (Key::EditorSlashPreviewNow, &texts::NOW),
+        "database" => (Key::EditorSlashPreviewTableView, &media::TABLE_VIEW),
+        "database_kanban" => (Key::EditorSlashPreviewKanbanView, &media::KANBAN_VIEW),
+        "action_move_up" => (Key::EditorSlashPreviewMoveUp, &texts::MOVE_UP),
+        "action_move_down" => (Key::EditorSlashPreviewMoveDown, &texts::MOVE_DOWN),
+        "action_copy" | "action_duplicate" => {
+            (Key::EditorSlashPreviewCopyOrDuplicate, &texts::COPY)
+        }
+        "action_delete" => (Key::EditorCommonDelete, &texts::DELETE),
         _ => return None,
-    })
+    };
+    Some((caption.t(locale), figure))
 }
 
 /// Place the tooltip of `entry` beside its screen-space `row`: centered on the row, `OFFSET`
@@ -114,10 +123,11 @@ pub(super) fn render_slash_preview_card(
     entry: &SlashEntry,
     row: FlowRect,
     viewport: FlowRect,
+    locale: Locale,
     palette: &Palette,
     progress: f32,
 ) -> Option<(AnyElement, FlowRect)> {
-    let (caption, figure) = tooltip(entry)?;
+    let (caption, figure) = tooltip(entry, locale)?;
     let height = tooltip_height(figure.height);
     let end_x = row.right() + OFFSET;
     let start_x = row.x - OFFSET - TOOLTIP_W;
@@ -217,12 +227,13 @@ mod tests {
             (item("align_center"), None, 0.0),
             (item("database_calendar"), None, 0.0),
         ] {
-            let found = tooltip(&entry).map(|(caption, figure)| (caption, figure.height));
+            let found =
+                tooltip(&entry, Locale::En).map(|(caption, figure)| (caption, figure.height));
             assert_eq!(found, caption.map(|c| (c, height)), "{}", entry.id());
         }
         let figures: Vec<&Figure> = SLASH_ITEMS
             .iter()
-            .filter_map(|item| tooltip(&SlashEntry::Item(item)))
+            .filter_map(|item| tooltip(&SlashEntry::Item(item), Locale::En))
             .map(|(_, figure)| figure)
             .collect();
         assert_eq!(figures.len(), SLASH_ITEMS.len() - 4);
@@ -245,8 +256,15 @@ mod tests {
         ] {
             let menu_rect = FlowRect::new(menu_x, 200.0, crate::overlays::SLASH_MENU_WIDTH, 44.0);
             let viewport = FlowRect::new(0.0, 0.0, viewport_w, 800.0);
-            let placed = render_slash_preview_card(&frame_ref, menu_rect, viewport, &palette, 1.0)
-                .map(|(_, rect)| rect);
+            let placed = render_slash_preview_card(
+                &frame_ref,
+                menu_rect,
+                viewport,
+                Locale::En,
+                &palette,
+                1.0,
+            )
+            .map(|(_, rect)| rect);
             assert_eq!(
                 placed.map(|r| (r.x, r.y, r.w, r.h)),
                 expected.map(|x: f32| (x, 153.0, TOOLTIP_W, 139.0)),

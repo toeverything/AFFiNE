@@ -1,5 +1,6 @@
 use std::{ops::Range, time::Duration};
 
+use blocksuite_editor::i18n::Key;
 use ui::{ClipboardItem, Context, KeyDownEvent, MouseDownEvent, Window};
 
 use crate::{
@@ -308,7 +309,7 @@ impl PlaygroundView {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
         if let Some(generation) = effects.copied_timer {
-            self.show_timed_context_toast("Copied to clipboard", cx);
+            self.show_timed_context_toast(Key::EditorCommonCopiedToClipboard.t(self.locale), cx);
             self.copied_timer = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(COPIED_MS))

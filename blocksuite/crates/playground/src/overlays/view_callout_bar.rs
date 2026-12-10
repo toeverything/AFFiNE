@@ -2,6 +2,7 @@
 //! (2-step LaTeX selection), and Edgeless Note LaTeX click interception.
 
 use blocksuite_editor::clipboard::sanitize::sanitize_url;
+use blocksuite_editor::i18n::Key;
 use blocksuite_playground_doc::{
     read::BlockContent,
     schema::{BlockSpec, ParagraphType},
@@ -204,7 +205,7 @@ impl PlaygroundView {
             BookmarkToolbarAction::CopyLink | BookmarkToolbarAction::Copy => {
                 if !url.is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(url));
-                    self.show_timed_context_toast("Link copied", cx);
+                    self.show_timed_context_toast(Key::EditorCommonLinkCopied.t(self.locale), cx);
                     cx.notify();
                 }
             }

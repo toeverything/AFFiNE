@@ -1,6 +1,8 @@
 //! Label and width of the `Open` trigger shared by the `@reference` capsule and the embed
 //! toolbars.
 
+use crate::i18n::{Key, Locale};
+
 /// Single direct `Open` button width (`embed_toolbar` on non-desktop/touch hosts).
 const OPEN_SINGLE_BUTTON_WIDTH: f32 = 62.0;
 /// Single direct `Open in edgeless` button width (`affine:surface-ref` toolbar).
@@ -19,18 +21,20 @@ pub(crate) enum OpenTarget {
 }
 
 impl OpenTarget {
-    pub(super) const fn button_label(self) -> &'static str {
+    pub(super) fn button_label(self, locale: Locale) -> &'static str {
         match self {
-            Self::Doc => "Open",
-            Self::Edgeless => "Open in edgeless",
+            Self::Doc => Key::EditorCommonOpen,
+            Self::Edgeless => Key::EditorOpenDocMenuOpenInEdgeless,
         }
+        .t(locale)
     }
 
-    pub(super) const fn menu_label(self) -> &'static str {
+    pub(super) fn menu_label(self, locale: Locale) -> &'static str {
         match self {
-            Self::Doc => "Open this doc",
-            Self::Edgeless => "Open in edgeless",
+            Self::Doc => Key::EditorOpenDocMenuOpenThisDoc,
+            Self::Edgeless => Key::EditorOpenDocMenuOpenInEdgeless,
         }
+        .t(locale)
     }
 
     /// Width of the single direct `Open` button.

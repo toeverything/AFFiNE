@@ -405,6 +405,7 @@ impl PlaygroundView {
                     let field_id = cx.entity_id();
                     LabelLinkField::new(
                         self.theme,
+                        self.locale,
                         expected_url.clone(),
                         cx.focus_handle(),
                         move |submit, window, cx| {

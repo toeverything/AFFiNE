@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use blocksuite_editor::i18n::Key;
 use blocksuite_playground_doc::read::BlockContent;
 use ui::{ClipboardItem, ClipboardReadError, Context, Task, Window, point, px};
 
@@ -203,7 +204,9 @@ impl PlaygroundView {
     }
 
     fn show_paste_fallback_toast(&mut self, cx: &mut Context<Self>) {
-        let generation = self.overlays.show_context_toast("Use Ctrl/Cmd+V to paste");
+        let generation = self
+            .overlays
+            .show_context_toast(Key::EditorContextMenuPasteFallback.t(self.locale));
         self.context_toast_timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(CONTEXT_TOAST_MS))

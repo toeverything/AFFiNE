@@ -14,6 +14,7 @@ use ui::{
 
 use crate::{
     block_flow::FlowRect,
+    i18n::Key,
     theme::{Palette, TYPOGRAPHY},
 };
 
@@ -58,6 +59,7 @@ impl Overlays {
         }
         let anchor = scene.world_to_screen(&anchor_world);
         let viewport = scene.popover_viewport();
+        let locale = scene.locale;
 
         menu.context = slash_context_for_scene(
             scene,
@@ -166,6 +168,7 @@ impl Overlays {
                 .items_center();
             match row {
                 SlashRow::Header(group) => {
+                    let group_title = slash_group_title(group, locale);
                     let mut header = base
                         .text_size(px(TYPOGRAPHY.font_xs_px))
                         .font_weight(FontWeight::MEDIUM)
@@ -179,15 +182,17 @@ impl Overlays {
                                 ),
                                 Some("overlay.slash_menu"),
                             )
-                            .snapshot_text(group);
+                            .snapshot_text(group_title);
                     }
-                    list = list.child(header.child(group));
+                    list = list.child(header.child(group_title));
                 }
                 SlashRow::Item(index) => {
                     let entry = &entries[index];
                     let title: SharedString = match entry {
-                        SlashEntry::Item(item) => SharedString::new_static(item.title),
-                        SlashEntry::Submenu { title, .. } => SharedString::new_static(title),
+                        SlashEntry::Item(item) => SharedString::new_static(item.title.t(locale)),
+                        SlashEntry::Submenu { title, .. } => {
+                            SharedString::new_static(title.t(locale))
+                        }
                         SlashEntry::SurfaceRef(target) => SharedString::from(target.title.clone()),
                         SlashEntry::Host(action) => SharedString::new_static(action.label),
                     };
@@ -386,7 +391,7 @@ impl Overlays {
         if show_query {
             let (text, color) = if menu.query.is_empty() {
                 (
-                    SharedString::new_static("Type to filter"),
+                    SharedString::new_static(Key::EditorSlashMenuQueryPlaceholder.t(locale)),
                     palette.placeholder,
                 )
             } else {
@@ -457,7 +462,7 @@ impl Overlays {
                         Some("overlay.slash_menu.submenu"),
                     )
                     .snapshot_focused(active)
-                    .snapshot_text(item.title);
+                    .snapshot_text(item.title.t(locale));
                 if interactive {
                     row = row
                         .cursor_pointer()
@@ -499,7 +504,7 @@ impl Overlays {
                                     .text_size(px(TYPOGRAPHY.font_sm_px))
                                     .line_height(px(18.0))
                                     .text_color(palette.text_primary)
-                                    .child(item.title),
+                                    .child(item.title.t(locale)),
                             )
                             .child(
                                 div()
@@ -508,7 +513,7 @@ impl Overlays {
                                     .text_size(px(TYPOGRAPHY.font_xs_px))
                                     .line_height(px(15.0))
                                     .text_color(palette.text_secondary)
-                                    .child(item.description),
+                                    .child(item.description.t(locale)),
                             ),
                     ),
                 );
@@ -523,6 +528,7 @@ impl Overlays {
                 entry,
                 FlowRect::new(placed.rect.x, selected_y, placed.rect.w, SLASH_ITEM_HEIGHT),
                 viewport,
+                locale,
                 palette,
                 progress,
             )

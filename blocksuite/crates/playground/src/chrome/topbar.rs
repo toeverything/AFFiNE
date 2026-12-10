@@ -1,3 +1,4 @@
+use blocksuite_editor::i18n::Key;
 use ui::{
     AnyElement, BorderStyle, Bounds, Corners, Edges, FontWeight, SharedString, TextRun, Window,
     canvas, div, point, prelude::*, px, size,
@@ -30,6 +31,7 @@ impl PlaygroundView {
         let indicator_x = raw_indicator_x.round() as f32;
         let is_page = self.mode == PlaygroundMode::Page;
         let is_edgeless = self.mode == PlaygroundMode::Edgeless;
+        let locale = self.locale;
 
         let indicator = div()
             .absolute()
@@ -77,8 +79,8 @@ impl PlaygroundView {
             }))
             .snapshot("chrome.mode_switcher.page", Some("chrome.mode_switcher"))
             .snapshot_focused(is_page)
-            .snapshot_text("Page")
-            .child("Page");
+            .snapshot_text(Key::EditorModeSwitcherPage.t(locale))
+            .child(Key::EditorModeSwitcherPage.t(locale));
 
         let edgeless_button = segment("mode-edgeless", PILL_EDGELESS_X, is_edgeless)
             .on_click(cx.listener(|this, _, window, cx| {
@@ -91,8 +93,8 @@ impl PlaygroundView {
                 Some("chrome.mode_switcher"),
             )
             .snapshot_focused(is_edgeless)
-            .snapshot_text("Edgeless")
-            .child("Edgeless");
+            .snapshot_text(Key::EditorModeSwitcherEdgeless.t(locale))
+            .child(Key::EditorModeSwitcherEdgeless.t(locale));
 
         div()
             .absolute()
@@ -134,10 +136,13 @@ impl PlaygroundView {
                 this.set_theme(next, cx);
             }))
             .snapshot("chrome.theme_toggle", Some("chrome.topbar"))
-            .snapshot_text(match self.theme {
-                PlaygroundTheme::Light => "Light",
-                PlaygroundTheme::Dark => "Dark",
-            })
+            .snapshot_text(
+                match self.theme {
+                    PlaygroundTheme::Light => Key::EditorThemeToggleLight,
+                    PlaygroundTheme::Dark => Key::EditorThemeToggleDark,
+                }
+                .t(self.locale),
+            )
             .child(
                 // Contrast glyph: a ring whose left half is filled.
                 canvas(

@@ -3,6 +3,7 @@
 
 use crate::{
     block_flow::{FlowRect, InlineStyle},
+    i18n::Key,
     theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
 
@@ -91,22 +92,22 @@ pub(in crate::database) fn render_row_menu_at(
     let is_kanban = menu.origin_bucket_key.is_some();
     let row_id = || menu.row_id.clone();
     let expand = if is_kanban {
-        "Expand Card"
+        Key::EditorDatabaseRowMenuExpandCard
     } else {
-        "Expand Row"
+        Key::EditorDatabaseRowMenuExpandRow
     };
     let delete = if is_kanban {
-        "Delete Card"
+        Key::EditorDatabaseRowMenuDeleteCard
     } else {
-        "Delete Row"
+        Key::EditorDatabaseRowMenuDeleteRow
     };
     let before = (
-        "Insert Before",
+        Key::EditorDatabaseRowMenuInsertBefore,
         &icons::INSERT_ABOVE,
         Hit::RowMenuInsertAbove { row_id: row_id() },
     );
     let after = (
-        "Insert After",
+        Key::EditorDatabaseRowMenuInsertAfter,
         &icons::INSERT_BELOW,
         Hit::RowMenuInsertBelow { row_id: row_id() },
     );
@@ -123,7 +124,11 @@ pub(in crate::database) fn render_row_menu_at(
     let items = if is_kanban {
         [
             expand,
-            ("Move To", &icons::ARROW_RIGHT_BIG, Hit::RowMenuOpenMoveTo),
+            (
+                Key::EditorDatabaseRowMenuMoveTo,
+                &icons::ARROW_RIGHT_BIG,
+                Hit::RowMenuOpenMoveTo,
+            ),
             before,
             after,
             delete,
@@ -134,7 +139,7 @@ pub(in crate::database) fn render_row_menu_at(
             before,
             after,
             (
-                "Duplicate",
+                Key::EditorCommonDuplicate,
                 &icons::DUPLICATE,
                 Hit::RowMenuDuplicate { row_id: row_id() },
             ),
@@ -162,7 +167,7 @@ pub(in crate::database) fn render_row_menu_at(
             ctx,
             menu_rect,
             y,
-            label,
+            label.t(ctx.locale),
             Some(IconPaint::from_def(icon)),
             kind,
             idx == 4,
@@ -199,7 +204,7 @@ pub(in crate::database) fn render_lane_menu_at(
             ctx,
             menu_rect,
             y,
-            "Insert Card",
+            Key::EditorDatabaseLaneMenuInsertCard.t(ctx.locale),
             Some(IconPaint::from_def(&ui_tokens::icons::PLUS)),
             DatabaseAuthoringHitKind::KanbanLaneMenuAddCard {
                 column_id: menu.column_id.clone(),
@@ -230,7 +235,10 @@ pub(in crate::database) fn render_lane_menu_at(
         .flat_map(|b| b.rows)
         .map(|r| r.row_id)
         .collect();
-    for (label, delete) in [("Ungroup", false), ("Delete Cards", true)] {
+    for (label, delete) in [
+        (Key::EditorDatabaseRowMenuUngroup, false),
+        (Key::EditorDatabaseLaneMenuDeleteCards, true),
+    ] {
         if !delete && menu.bucket_key == UNGROUPS_KEY {
             continue;
         }
@@ -238,7 +246,7 @@ pub(in crate::database) fn render_lane_menu_at(
             ctx,
             menu_rect,
             y,
-            label,
+            label.t(ctx.locale),
             Some(IconPaint::from_def(if delete {
                 &ui_tokens::icons::DELETE
             } else {

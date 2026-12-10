@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use blocksuite_editor::i18n::Key;
 use blocksuite_playground_doc::schema::{
     DatabaseCellSpec, DatabaseColumnSpec, DatabaseSpec, DatabaseViewSpec,
 };
@@ -309,9 +310,8 @@ impl PlaygroundView {
             return;
         }
         self.database_readonly_toast_shown = true;
-        let generation = self
-            .overlays
-            .show_context_toast("Read-only on mobile. Tap a record to view.");
+        let message = Key::EditorDatabaseMobileReadonlyToast.t(self.locale);
+        let generation = self.overlays.show_context_toast(message);
         self.context_toast_timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(super::CONTEXT_TOAST_MS))

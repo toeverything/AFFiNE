@@ -8,6 +8,7 @@ use ui::{
 };
 
 use crate::{
+    i18n::{Key, Locale},
     overlays::{
         HostAction, TOOLBAR_CHROME_BTN, TOOLBAR_CHROME_BTN_RADIUS, TOOLBAR_CHROME_GAP,
         TOOLBAR_CHROME_HEIGHT, TOOLBAR_CHROME_ICON, TOOLBAR_CHROME_PX, TOOLBAR_CHROME_RADIUS,
@@ -504,14 +505,16 @@ pub(super) fn stroke_style_btn<V: EdgelessElementToolbarHost>(
     next_style: StrokeStyle,
     show_tooltips: bool,
     palette: &Palette,
+    locale: Locale,
     cx: &mut Context<V>,
 ) -> ui::Stateful<ui::Div> {
     let icon_color = palette.icon;
     let style_label = match style {
-        StrokeStyle::Solid => "Border: Solid",
-        StrokeStyle::Dash => "Border: Dash",
-        StrokeStyle::None => "Border: None",
-    };
+        StrokeStyle::Solid => Key::EditorElementToolbarBorderSolid,
+        StrokeStyle::Dash => Key::EditorElementToolbarBorderDash,
+        StrokeStyle::None => Key::EditorElementToolbarBorderNone,
+    }
+    .t(locale);
     custom_icon_btn(
         "el-tb-stroke-style",
         ui::snap_id!("chrome.edgeless_element_toolbar.stroke_style"),
@@ -570,14 +573,16 @@ pub(super) fn align_action_btn<V: EdgelessElementToolbarHost>(
     active: bool,
     show_tooltips: bool,
     palette: &Palette,
+    locale: Locale,
     cx: &mut Context<V>,
 ) -> ui::Stateful<ui::Div> {
     let icon_color = if active { palette.brand } else { palette.icon };
     let label = match align {
-        TextAlign::Left => "Text align: Left",
-        TextAlign::Center => "Text align: Center",
-        TextAlign::Right => "Text align: Right",
-    };
+        TextAlign::Left => Key::EditorElementToolbarTextAlignLeft,
+        TextAlign::Center => Key::EditorElementToolbarTextAlignCenter,
+        TextAlign::Right => Key::EditorElementToolbarTextAlignRight,
+    }
+    .t(locale);
     custom_icon_btn(
         "el-tb-text-align",
         ui::snap_id!("chrome.edgeless_element_toolbar.text_align"),
@@ -597,8 +602,10 @@ pub(super) fn text_color_btn<V: EdgelessElementToolbarHost>(
     text_color: Hsla,
     show_tooltips: bool,
     palette: &Palette,
+    locale: Locale,
     cx: &mut Context<V>,
 ) -> ui::Stateful<ui::Div> {
+    let label = Key::EditorElementToolbarTextColor.t(locale);
     let hover_bg = palette.hover;
     let (id, snapshot_id) = if slot == ElementColorSlot::Stroke {
         ("el-tb-stroke", "chrome.edgeless_element_toolbar.stroke")
@@ -629,7 +636,7 @@ pub(super) fn text_color_btn<V: EdgelessElementToolbarHost>(
             );
         }))
         .snapshot(snapshot_id, Some("chrome.edgeless_element_toolbar"))
-        .snapshot_text("Text color")
+        .snapshot_text(label)
         .when(active, |btn| btn.bg(hover_bg))
         .child(
             div()
@@ -648,7 +655,5 @@ pub(super) fn text_color_btn<V: EdgelessElementToolbarHost>(
                         .border_color(text_color),
                 ),
         );
-    btn.when(show_tooltips, |btn| {
-        attach_tooltip(btn, "Text color", palette)
-    })
+    btn.when(show_tooltips, |btn| attach_tooltip(btn, label, palette))
 }

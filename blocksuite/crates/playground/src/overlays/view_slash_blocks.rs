@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use blocksuite_editor::i18n::Key;
 use blocksuite_playground_doc::{
     DocError, DocResult,
     read::{BlockContent, BlockNode},
@@ -109,6 +110,7 @@ impl PlaygroundView {
             .open_typed_slash(block_id, slash_offset as usize, now_ms);
         self.overlays.set_slash_context(SlashContext {
             calendar_now: Some(self.local_calendar_now(cx)),
+            locale: self.locale,
             ..SlashContext::default()
         });
         self.sync_slash_trigger(cx);
@@ -375,7 +377,10 @@ impl PlaygroundView {
                 if let Some(slice) = self.slice_for_block_ids(&ids)
                     && self.write_clipboard_slice(&slice, cx) == 0
                 {
-                    self.show_timed_context_toast("Copied to clipboard", cx);
+                    self.show_timed_context_toast(
+                        Key::EditorCommonCopiedToClipboard.t(self.locale),
+                        cx,
+                    );
                 }
                 cx.notify();
             }

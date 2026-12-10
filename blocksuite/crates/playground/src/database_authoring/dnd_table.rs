@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use blocksuite_editor::{
     block_flow::FlowRect,
     database::{self, DatabaseAuthoringHitKind, DatabaseHitKind},
+    i18n::Key,
 };
 use blocksuite_playground_doc::session::DatabaseRowGroupUpdate;
 use ui::{Context, Window};
@@ -232,7 +233,7 @@ impl PlaygroundView {
                 })
             })
             .filter(|t| !t.trim().is_empty())
-            .unwrap_or_else(|| "Untitled row".to_string());
+            .unwrap_or_else(|| Key::EditorDatabaseUntitledRow.t(self.locale).to_string());
         self.database_drag = Some(DatabaseDragState::TableRowReorder {
             block_id: block_id.to_string(),
             row_id,

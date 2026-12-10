@@ -6,6 +6,7 @@ use ui::{AnyElement, Context, FontWeight, ScrollEvent, div, prelude::*, px};
 
 use crate::{
     block_flow::FlowRect,
+    i18n::{Key, Locale},
     theme::{Palette, TYPOGRAPHY},
 };
 
@@ -54,7 +55,7 @@ pub(super) fn render_turn_into_dropdown<V: OverlayHost>(
             format!("fmt-turn-{}", item.id),
             ui::snap_id!("overlay.format_toolbar.turn_into.{}", item.id),
             "overlay.format_toolbar.turn_into_menu",
-            item.title,
+            item.title.t(scene.locale),
             icon(item.icon, TOOLBAR_MENU_ICON, palette.icon).into_any_element(),
             selected,
             MenuActionVariant::Normal,
@@ -72,6 +73,7 @@ pub(super) fn render_turn_into_dropdown<V: OverlayHost>(
 pub(super) fn render_align_dropdown<V: OverlayHost>(
     toolbar_rect: FlowRect,
     viewport: FlowRect,
+    locale: Locale,
     current_align: Option<BlockAlign>,
     progress: f32,
     interactive: bool,
@@ -79,24 +81,13 @@ pub(super) fn render_align_dropdown<V: OverlayHost>(
     cx: &mut Context<V>,
 ) -> Option<(FlowRect, AnyElement)> {
     let items = [
-        (
-            "align_left",
-            "Align Left",
-            BlockAlign::Left,
-            FormatAction::AlignLeft,
-        ),
+        ("align_left", BlockAlign::Left, FormatAction::AlignLeft),
         (
             "align_center",
-            "Align Center",
             BlockAlign::Center,
             FormatAction::AlignCenter,
         ),
-        (
-            "align_right",
-            "Align Right",
-            BlockAlign::Right,
-            FormatAction::AlignRight,
-        ),
+        ("align_right", BlockAlign::Right, FormatAction::AlignRight),
     ];
     let width = TOOLBAR_MENU_MIN_W.min((viewport.w - 2.0 * POPOVER_EDGE_MARGIN).max(140.0));
     let height = (2.0 * (TOOLBAR_MENU_PADDING + TOOLBAR_CHROME_BORDER)
@@ -119,13 +110,13 @@ pub(super) fn render_align_dropdown<V: OverlayHost>(
         "overlay.format_toolbar",
         palette,
     );
-    for (id, label, align, action) in items {
+    for (id, align, action) in items {
         let selected = current_align == Some(align);
         let row = toolbar_menu_row(
             format!("fmt-{id}"),
             ui::snap_id!("overlay.format_toolbar.{id}"),
             "overlay.format_toolbar.align_menu",
-            label,
+            action.label(locale),
             text_align_icon(align, palette.icon).into_any_element(),
             selected,
             MenuActionVariant::Normal,
@@ -145,6 +136,7 @@ pub(super) fn render_align_dropdown<V: OverlayHost>(
 pub(super) fn render_highlight_dropdown<V: OverlayHost>(
     button: FlowRect,
     viewport: FlowRect,
+    locale: Locale,
     marks: &MarkState,
     scroll: &mut f32,
     progress: f32,
@@ -193,8 +185,8 @@ pub(super) fn render_highlight_dropdown<V: OverlayHost>(
     let mut content = div().flex_none().flex().flex_col().mt(px(-*scroll));
     let border = chrome_border_color(palette);
     for (section_idx, (section_id, heading, is_bg)) in [
-        ("color", "Color", false),
-        ("background", "Background", true),
+        ("color", Key::EditorCommonColor, false),
+        ("background", Key::EditorCommonBackground, true),
     ]
     .into_iter()
     .enumerate()
@@ -212,7 +204,7 @@ pub(super) fn render_highlight_dropdown<V: OverlayHost>(
                 .text_size(px(TYPOGRAPHY.font_xs_px))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(palette.text_secondary)
-                .child(heading),
+                .child(heading.t(locale)),
         );
         for color in HighlightColor::ALL {
             let selected = if is_bg {
@@ -234,9 +226,9 @@ pub(super) fn render_highlight_dropdown<V: OverlayHost>(
                 None
             };
             let label = match (color, is_bg) {
-                (HighlightColor::Default, false) => "Default color",
-                (HighlightColor::Default, true) => "Default background",
-                _ => color.label(),
+                (HighlightColor::Default, false) => Key::EditorCommonDefaultColor.t(locale),
+                (HighlightColor::Default, true) => Key::EditorCommonDefaultBackground.t(locale),
+                _ => color.label().t(locale),
             };
             let ev = if is_bg {
                 OverlayEvent::FormatBgColor(color)
@@ -300,6 +292,7 @@ pub(super) const FORMAT_MORE_MENU_WIDTH: f32 = 192.0;
 pub(super) fn render_more_dropdown<V: OverlayHost>(
     anchor: FlowRect,
     viewport: FlowRect,
+    locale: Locale,
     can_copy_block_link: bool,
     compact_selection: Option<&SelectionFormat>,
     scroll: &mut f32,
@@ -369,7 +362,7 @@ pub(super) fn render_more_dropdown<V: OverlayHost>(
             format!("fmt-more-{}", action.id()),
             ui::snap_id!("overlay.format_toolbar.more.{}", action.id()),
             "overlay.format_toolbar.more_menu",
-            action.label(),
+            action.label(locale),
             glyph,
             false,
             MenuActionVariant::Normal,
@@ -380,22 +373,27 @@ pub(super) fn render_more_dropdown<V: OverlayHost>(
         ));
     }
     for (id, label, icon_name, action) in [
-        ("copy", "Copy", "CopyIcon", FormatMoreAction::Copy),
+        (
+            "copy",
+            Key::EditorCommonCopy,
+            "CopyIcon",
+            FormatMoreAction::Copy,
+        ),
         (
             "copy_markdown",
-            "Copy as Markdown",
+            Key::EditorCommonCopyAsMarkdown,
             ui_tokens::icons::EXPORT_TO_MARKDOWN.name,
             FormatMoreAction::CopyMarkdown,
         ),
         (
             "copy_link",
-            "Copy link to block",
+            Key::EditorCommonCopyLinkToBlock,
             "LinkIcon",
             FormatMoreAction::CopyLink,
         ),
         (
             "duplicate",
-            "Duplicate",
+            Key::EditorCommonDuplicate,
             "DuplicateIcon",
             FormatMoreAction::Duplicate,
         ),
@@ -407,7 +405,7 @@ pub(super) fn render_more_dropdown<V: OverlayHost>(
             format!("fmt-more-{id}"),
             ui::snap_id!("overlay.format_toolbar.more.{id}"),
             "overlay.format_toolbar.more_menu",
-            label,
+            label.t(locale),
             icon(icon_name, TOOLBAR_MENU_ICON, palette.icon).into_any_element(),
             false,
             MenuActionVariant::Normal,
@@ -422,7 +420,7 @@ pub(super) fn render_more_dropdown<V: OverlayHost>(
         "fmt-more-delete",
         ui::snap_id!("overlay.format_toolbar.more.delete"),
         "overlay.format_toolbar.more_menu",
-        "Delete",
+        Key::EditorCommonDelete.t(locale),
         icon("DeleteIcon", TOOLBAR_MENU_ICON, palette.icon).into_any_element(),
         false,
         MenuActionVariant::Destructive,

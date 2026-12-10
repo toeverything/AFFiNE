@@ -8,6 +8,7 @@ use ui::{
 
 use crate::{
     block_flow::{CodePreviewKind, FlowRect, FormFactor, resolve_code_line_number_default},
+    i18n::Key,
     theme::{Palette, TYPOGRAPHY},
 };
 
@@ -198,7 +199,12 @@ impl Overlays {
         // 2. [Code | Preview] toggle (only for supported preview languages)
         if preview_kind.is_some() {
             let preview_w = 64.0_f32;
-            let preview_label = if in_preview { "Code" } else { "Preview" };
+            let preview_label = if in_preview {
+                Key::EditorCodeToolbarCode
+            } else {
+                Key::EditorCommonPreview
+            }
+            .t(scene.locale);
             let preview_ev = OverlayEvent::ToggleCodePreview(block_id.to_string());
             let click_handler = target.on_click(cx, preview_ev);
             let text_col = if in_preview {
@@ -247,7 +253,12 @@ impl Overlays {
         items.push(make_icon_item(
             "copy",
             copied,
-            if copied { "Copied" } else { "Copy" },
+            if copied {
+                Key::EditorCommonCopied
+            } else {
+                Key::EditorCommonCopy
+            }
+            .t(scene.locale),
             OverlayEvent::CopyCode(block_id.to_string()),
             copy_glyph,
             cx,
@@ -258,7 +269,7 @@ impl Overlays {
             items.push(make_icon_item(
                 "caption_btn",
                 false,
-                "Caption",
+                Key::EditorCommonCaption.t(scene.locale),
                 OverlayEvent::EditCaption {
                     block_id: block_id.to_string(),
                 },
@@ -278,7 +289,7 @@ impl Overlays {
             items.push(make_icon_item(
                 "wrap",
                 code_wrap,
-                "Wrap",
+                Key::EditorCodeToolbarWrap.t(scene.locale),
                 OverlayEvent::ToggleCodeWrap(block_id.to_string()),
                 icon(wrap_icon, 16.0, wrap_color).into_any_element(),
                 cx,
@@ -291,7 +302,7 @@ impl Overlays {
             items.push(make_icon_item(
                 "line_number",
                 code_line_number,
-                "Line number",
+                Key::EditorCodeToolbarLineNumber.t(scene.locale),
                 OverlayEvent::ToggleCodeLineNumber(block_id.to_string()),
                 icon(ui_tokens::icons::NUMBERED_LIST.name, 16.0, ln_color).into_any_element(),
                 cx,
@@ -305,7 +316,7 @@ impl Overlays {
             items.push(make_icon_item(
                 "collapse",
                 code_collapsed,
-                fold_label,
+                fold_label.t(scene.locale),
                 OverlayEvent::ToggleCodeCollapsed(block_id.to_string()),
                 icon(fold_icon, 16.0, fold_color).into_any_element(),
                 cx,
@@ -371,7 +382,7 @@ impl Overlays {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(target.on_click(cx, del_ev))
                 .snapshot(format_args!("{snap_prefix}.delete"), Some("root.canvas"))
-                .snapshot_text("Delete")
+                .snapshot_text(Key::EditorCommonDelete.t(scene.locale))
                 .child(icon("DeleteIcon", 16.0, danger));
             root = root
                 .child(
@@ -412,7 +423,7 @@ impl Overlays {
         let (_, more) = make_icon_item(
             "more",
             more_open,
-            "More",
+            Key::EditorCommonMore.t(scene.locale),
             OverlayEvent::ToggleCodeMoreMenu(block_id.to_owned()),
             icon("MoreVerticalIcon", 16.0, palette.icon).into_any_element(),
             cx,

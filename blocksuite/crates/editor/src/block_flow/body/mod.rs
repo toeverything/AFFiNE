@@ -400,6 +400,9 @@ pub struct FlowInput<'a> {
     pub env_rev: u64,
     /// Explicit layout direction supplied by the host shell.
     pub direction: ui::Direction,
+    /// Language of the editor texts, supplied by the host shell. A change must also change
+    /// `env_rev`, so that cached bodies take the new texts.
+    pub locale: ui_i18n::Locale,
     /// Explicit device form factor supplied by the host shell.
     pub form_factor: FormFactor,
     /// Optional host override for code block line numbers when a block has no explicit

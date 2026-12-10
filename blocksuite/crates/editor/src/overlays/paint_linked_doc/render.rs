@@ -6,6 +6,7 @@ use ui::{
 use crate::{
     block_flow::FlowRect,
     directory::EditorDocMode,
+    i18n::{self, Key},
     scroll::wheel_delta,
     theme::{Palette, TYPOGRAPHY},
 };
@@ -135,6 +136,7 @@ pub(super) fn render_linked_doc<V: OverlayHost>(
     menu.rect = None;
     let anchor = scene.world_to_screen(&anchor_world);
     let viewport = scene.popover_viewport();
+    let locale = scene.locale;
 
     let rows = menu.rows();
     let row_count = rows.len();
@@ -247,7 +249,8 @@ pub(super) fn render_linked_doc<V: OverlayHost>(
         }
         let fully_visible = top >= 0.0 && top + row_h <= list_height;
         match vrow {
-            VisualRow::Header(title) => {
+            VisualRow::Header(group_id, title) => {
+                let title = title.t(locale);
                 let mut hdr = div()
                     .absolute()
                     .left(px(0.0))
@@ -263,10 +266,7 @@ pub(super) fn render_linked_doc<V: OverlayHost>(
                 if fully_visible {
                     hdr = hdr
                         .snapshot(
-                            format_args!(
-                                "overlay.linked_doc_menu.group.{}",
-                                title.to_lowercase().replace(' ', "_")
-                            ),
+                            format_args!("overlay.linked_doc_menu.group.{group_id}"),
                             Some("overlay.linked_doc_menu"),
                         )
                         .snapshot_text(title);
@@ -323,7 +323,7 @@ pub(super) fn render_linked_doc<V: OverlayHost>(
                             EditorDocMode::Edgeless => "EdgelessIcon",
                         };
                         let raw_label = if matched.doc.title.is_empty() {
-                            "Untitled".to_string()
+                            Key::EditorCommonUntitled.t(locale).to_string()
                         } else {
                             matched.doc.title.clone()
                         };
@@ -403,7 +403,7 @@ pub(super) fn render_linked_doc<V: OverlayHost>(
                                     Some("overlay.linked_doc_menu"),
                                 )
                                 .snapshot_focused(is_selected)
-                                .snapshot_text("More");
+                                .snapshot_text(Key::EditorCommonMore.t(locale));
                         }
                         list = list.child(
                             row.child(icon("MoreHorizontalIcon", 16.0, palette.text_secondary))
@@ -411,14 +411,19 @@ pub(super) fn render_linked_doc<V: OverlayHost>(
                                     div()
                                         .w(px(title_width))
                                         .text_color(palette.text_secondary)
-                                        .child("More"),
+                                        .child(Key::EditorCommonMore.t(locale)),
                                 ),
                         );
                     }
                     LinkedDocRowKind::Journal(item) => {
                         let journal_index = journal_vis_idx;
                         journal_vis_idx += 1;
-                        let text = format!("{} ({})", item.label, item.date_title);
+                        let label = item.label.t(locale);
+                        let text = i18n::editor_linked_doc_menu_journal_row(
+                            locale,
+                            &label,
+                            &item.date_title,
+                        );
                         if fully_visible {
                             row = row
                                 .snapshot(
@@ -444,7 +449,7 @@ pub(super) fn render_linked_doc<V: OverlayHost>(
                                                 .text_size(px(TYPOGRAPHY.font_sm_px))
                                                 .line_height(px(18.0))
                                                 .text_color(palette.text_primary)
-                                                .child(item.label),
+                                                .child(label),
                                         )
                                         .child(
                                             div()
@@ -460,10 +465,10 @@ pub(super) fn render_linked_doc<V: OverlayHost>(
                     }
                     LinkedDocRowKind::CreatePage => {
                         let create_label = if trimmed_query.is_empty() {
-                            "Create new page".to_string()
+                            Key::EditorLinkedDocMenuCreateNewPage.t(locale).to_string()
                         } else {
                             let (q, _) = truncate_with_ellipsis(&trimmed_query, 16);
-                            format!("Create \"{q}\"")
+                            i18n::editor_linked_doc_menu_create_named(locale, &q)
                         };
                         if fully_visible {
                             row = row
@@ -491,10 +496,10 @@ pub(super) fn render_linked_doc<V: OverlayHost>(
                     }
                     LinkedDocRowKind::CreateEdgeless => {
                         let create_label = if trimmed_query.is_empty() {
-                            "New edgeless doc".to_string()
+                            Key::EditorLinkedDocMenuNewEdgelessDoc.t(locale).to_string()
                         } else {
                             let (q, _) = truncate_with_ellipsis(&trimmed_query, 12);
-                            format!("New \"{q}\" edgeless")
+                            i18n::editor_linked_doc_menu_new_named_edgeless(locale, &q)
                         };
                         if fully_visible {
                             row = row

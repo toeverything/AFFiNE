@@ -128,7 +128,7 @@ pub use slash::{
     SlashCommand, SlashContext, SlashEmbedKind, SlashEntry, SlashItem, SlashMenu, SlashRow,
     SlashSurfaceRef, filter_slash_items, filter_slash_items_for, filter_slash_items_in_context,
     filter_slash_items_with_caps, format_slash_date, slash_entries_for, slash_entries_in_context,
-    slash_entries_with_caps, slash_item_by_id, slash_item_const, slash_rows,
+    slash_entries_with_caps, slash_group_title, slash_item_by_id, slash_item_const, slash_rows,
     slash_rows_for_entries, slash_rows_for_query, slash_submenu_items, slash_surface_refs,
 };
 pub use table_cell::{
@@ -326,6 +326,8 @@ pub struct OverlayScene<'a> {
     pub scroll_y: f32,
     /// Explicit layout direction supplied by the host shell.
     pub direction: ui::Direction,
+    /// Language of the editor texts, supplied by the host shell.
+    pub locale: ui_i18n::Locale,
     /// Explicit device form factor supplied by the host shell.
     pub form_factor: crate::block_flow::FormFactor,
     /// Optional host override for code block line numbers when a block has no explicit
@@ -702,18 +704,27 @@ pub(crate) enum BlockCopyRow {
 }
 
 impl BlockCopyRow {
-    /// The snapshot suffix, the label, and the icon of the row.
-    pub(crate) fn label(self) -> (&'static str, &'static str, &'static str) {
-        match self {
-            Self::Copy => ("copy", "Copy", "CopyIcon"),
+    /// The snapshot suffix, the label in `locale`, and the icon of the row.
+    pub(crate) fn label(
+        self,
+        locale: ui_i18n::Locale,
+    ) -> (&'static str, &'static str, &'static str) {
+        use crate::i18n::Key;
+        let (suffix, label, icon) = match self {
+            Self::Copy => ("copy", Key::EditorCommonCopy, "CopyIcon"),
             Self::CopyAsMarkdown => (
                 "copy_markdown",
-                "Copy as Markdown",
+                Key::EditorCommonCopyAsMarkdown,
                 ui_tokens::icons::EXPORT_TO_MARKDOWN.name,
             ),
-            Self::CopyLinkToBlock => ("copy_link_to_block", "Copy link to block", "LinkIcon"),
-            Self::Duplicate => ("duplicate", "Duplicate", "DuplicateIcon"),
-        }
+            Self::CopyLinkToBlock => (
+                "copy_link_to_block",
+                Key::EditorCommonCopyLinkToBlock,
+                "LinkIcon",
+            ),
+            Self::Duplicate => ("duplicate", Key::EditorCommonDuplicate, "DuplicateIcon"),
+        };
+        (suffix, label.t(locale), icon)
     }
 }
 
@@ -829,6 +840,7 @@ mod pane_dismissal_tests {
                 bottom_toolbar_inset: 0.0,
                 scroll_y: 0.0,
                 direction: Direction::Ltr,
+                locale: ui_i18n::Locale::En,
                 form_factor: FormFactor::Desktop,
                 default_code_line_numbers: None,
                 is_touch: false,

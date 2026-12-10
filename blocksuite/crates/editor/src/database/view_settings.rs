@@ -11,6 +11,7 @@ use ui_tokens::icons;
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineStyle},
+    i18n::{self, Key},
     theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
 
@@ -85,7 +86,7 @@ pub(super) fn render_title(ctx: &DbRenderCtx<'_>, bounds: FlowRect, prims: &mut 
     prims.push(label(
         ctx,
         FlowRect::new(bounds.x + 12.0, bounds.y + 3.0, bounds.w - 24.0, ROW),
-        "View settings",
+        Key::EditorDatabaseViewSettingsTitle.t(ctx.locale),
         ctx.palette.text_primary,
         InlineAlign::Left,
     ));
@@ -101,15 +102,19 @@ pub(super) fn render_rows(
     let options = [
         (
             DatabaseViewMode::Table,
-            "Table",
+            Key::EditorDatabaseViewModeTable,
             &icons::DATABASE_TABLE_VIEW,
         ),
         (
             DatabaseViewMode::Kanban,
-            "Kanban",
+            Key::EditorDatabaseViewModeKanban,
             &icons::DATABASE_KANBAN_VIEW,
         ),
-        (DatabaseViewMode::Calendar, "Calendar", &icons::TODAY),
+        (
+            DatabaseViewMode::Calendar,
+            Key::EditorDatabaseViewModeCalendar,
+            &icons::TODAY,
+        ),
     ];
     let inner = bounds.w - 12.0;
     let touch = ctx.form_factor.is_touch_form_factor();
@@ -130,7 +135,7 @@ pub(super) fn render_rows(
     prims.push(label(
         ctx,
         FlowRect::new(bounds.x + 34.0, layout_top + 2.0, inner - 28.0, 20.0),
-        "Layout",
+        Key::EditorDatabaseViewSettingsLayout.t(ctx.locale),
         ctx.palette.text_secondary,
         InlineAlign::Left,
     ));
@@ -171,7 +176,7 @@ pub(super) fn render_rows(
         prims.push(label(
             ctx,
             FlowRect::new(rect.x, rect.y + 30.0, rect.w, 22.0),
-            title,
+            title.t(ctx.locale),
             ink,
             InlineAlign::Center,
         ));
@@ -204,28 +209,33 @@ pub(super) fn render_rows(
                 .find(|col| col.id == group.column_id)
         })
         .map_or("", |col| col.name.as_str());
-    let active = |count| {
+    let active = |count: usize| {
         if count == 0 {
             String::new()
         } else {
-            format!("{count} active")
+            i18n::editor_database_view_settings_active_count(ctx.locale, &count)
         }
     };
     let mut rows = vec![
         (
-            "Properties",
+            Key::EditorDatabaseProperties,
             &icons::INFORMATION,
-            format!("{shown} shown"),
+            i18n::editor_database_view_settings_shown_count(ctx.locale, &shown),
             Hit::ToolbarProperties,
         ),
         (
-            "Filter",
+            Key::EditorCommonFilter,
             &icons::FILTER,
             active(filters),
             Hit::ToolbarToggleFilter,
         ),
     ];
-    rows.push(("Sort", &icons::SORT, active(sorts), Hit::ToolbarToggleSort));
+    rows.push((
+        Key::EditorCommonSort,
+        &icons::SORT,
+        active(sorts),
+        Hit::ToolbarToggleSort,
+    ));
     if ctx.view.mode == DatabaseViewMode::Calendar {
         let (start, end) = super::calendar_edit::resolve_calendar_date_columns(ctx.view, ctx.data);
         let column_name = |id, fallback| {
@@ -237,35 +247,35 @@ pub(super) fn render_rows(
         };
         rows.extend([
             (
-                "Calendar by",
+                Key::EditorDatabaseCalendarBy,
                 &icons::TODAY,
                 column_name(start, ""),
                 Hit::View(DatabaseViewAction::OpenCalendarDate { end: false }),
             ),
             (
-                "End date",
+                Key::EditorDatabaseEndDate,
                 &icons::DATE_TIME,
-                column_name(end, "None"),
+                column_name(end, Key::EditorDatabaseNone.t(ctx.locale)),
                 Hit::View(DatabaseViewAction::OpenCalendarDate { end: true }),
             ),
         ]);
     } else {
         rows.push((
-            "Group",
+            Key::EditorDatabaseViewSettingsGroup,
             &icons::GROUPING,
             group_name.into(),
             Hit::ToolbarToggleGroupBy,
         ));
     }
     rows.push((
-        "Duplicate view",
+        Key::EditorDatabaseViewSettingsDuplicateView,
         &icons::DUPLICATE,
         String::new(),
         Hit::ViewMenu(ViewMenuAction::Duplicate),
     ));
     if ctx.data.views.len() > 1 {
         rows.push((
-            "Delete view",
+            Key::EditorDatabaseViewSettingsDeleteView,
             &icons::DELETE,
             String::new(),
             Hit::ViewMenu(ViewMenuAction::Delete),
@@ -316,7 +326,7 @@ pub(super) fn render_rows(
         prims.push(label(
             ctx,
             FlowRect::new(rect.x + 28.0, rect.y, inner - 32.0, ROW),
-            title,
+            title.t(ctx.locale),
             ink,
             InlineAlign::Left,
         ));
@@ -516,8 +526,8 @@ mod tests {
 
     #[test]
     fn view_settings_and_view_menu_measure_include_desktop_input_and_calendar_dividers() {
-        let table_view = default_table_view();
-        let mut cal_view = default_table_view();
+        let table_view = default_table_view(crate::i18n::Locale::En);
+        let mut cal_view = default_table_view(crate::i18n::Locale::En);
         cal_view.id = "cal-1".into();
         cal_view.mode = DatabaseViewMode::Calendar;
 

@@ -664,6 +664,8 @@ pub struct EdgelessRenderInput<'a> {
     pub viewport_width: f32,
     pub viewport_height: f32,
     pub direction: ui::Direction,
+    /// Language of the editor texts. A change must also change `env_rev`.
+    pub locale: ui_i18n::Locale,
     pub form_factor: crate::block_flow::FormFactor,
     pub utc_offset_minutes: i32,
     pub utc_offset_at: Option<&'a dyn Fn(i64) -> i32>,

@@ -1,6 +1,7 @@
 //! Centered dialog for creating a bookmark or embed card.
 
 use super::*;
+use crate::i18n::{Key, Locale};
 
 /// `embed-card-modal/styles.ts`: a `305px` card with `12px` padding and row gap.
 const MODAL_WIDTH: f32 = 305.0;
@@ -10,38 +11,28 @@ const MODAL_TITLE_H: f32 = 26.0;
 const MODAL_DESCRIPTION_LINE_H: f32 = 24.0;
 /// `12px` text on a `20px` line, `4px` vertical padding, and a `1px` border.
 const MODAL_CONTROL_H: f32 = 30.0;
-const MODAL_PLACEHOLDER: &str = "Input in https://...";
 
 /// Title and description of the `EmbedCardCreateModal` that a Slash or toolbar link entry
 /// opens (`bookmark/configs/slash-menu.ts` and each `embed-*-block/configs/slash-menu.ts`).
 pub(super) fn embed_card_modal_text(
     kind: &BookmarkPromptKind,
+    locale: Locale,
 ) -> Option<(&'static str, &'static str)> {
-    Some(match kind {
-        BookmarkPromptKind::BookmarkUrl { .. } => {
-            ("Links", "The added link will be displayed as a card view.")
-        }
+    let (title, description) = match kind {
+        BookmarkPromptKind::BookmarkUrl { .. } => (
+            Key::EditorBookmarkPromptLinks.t(locale),
+            Key::EditorBookmarkPromptLinksDescription,
+        ),
         BookmarkPromptKind::EmbedUrl { kind, .. } => match kind {
-            SlashEmbedKind::Youtube => (
-                "YouTube",
-                "The added YouTube video link will be displayed as an embed view.",
-            ),
-            SlashEmbedKind::Figma => (
-                "Figma",
-                "The added Figma link will be displayed as an embed view.",
-            ),
-            SlashEmbedKind::Loom => (
-                "Loom",
-                "The added Loom video link will be displayed as an embed view.",
-            ),
-            SlashEmbedKind::Github => (
-                "GitHub",
-                "The added GitHub issue or pull request link will be displayed as a card view.",
-            ),
+            SlashEmbedKind::Youtube => ("YouTube", Key::EditorBookmarkPromptYoutubeDescription),
+            SlashEmbedKind::Figma => ("Figma", Key::EditorBookmarkPromptFigmaDescription),
+            SlashEmbedKind::Loom => ("Loom", Key::EditorBookmarkPromptLoomDescription),
+            SlashEmbedKind::Github => ("GitHub", Key::EditorBookmarkPromptGithubDescription),
             SlashEmbedKind::Iframe => return None,
         },
         _ => return None,
-    })
+    };
+    Some((title, description.t(locale)))
 }
 
 impl Overlays {
@@ -59,7 +50,7 @@ impl Overlays {
         use crate::block_flow::{InlineAlign, InlineBaseline, InlineStyle, layout_inline};
 
         let prompt = self.bookmark.as_mut()?;
-        let (title, description) = embed_card_modal_text(&prompt.kind)?;
+        let (title, description) = embed_card_modal_text(&prompt.kind, scene.locale)?;
         prompt.rect = None;
         let progress = prompt.presence.progress(now_ms);
         if prompt.presence.closing && progress <= 0.0 {
@@ -131,7 +122,7 @@ impl Overlays {
                 inner_height,
                 caret_height,
                 caret_top: ((inner_height - caret_height) * 0.5).round(),
-                placeholder: MODAL_PLACEHOLDER,
+                placeholder: Key::EditorBookmarkPromptModalPlaceholder.t(scene.locale),
                 focused: true,
             },
             &Palette {
@@ -178,8 +169,8 @@ impl Overlays {
                 Some("overlay.bookmark_prompt"),
             )
             .snapshot_focused(valid)
-            .snapshot_text("Confirm")
-            .child("Confirm");
+            .snapshot_text(Key::EditorCommonConfirm.t(scene.locale))
+            .child(Key::EditorCommonConfirm.t(scene.locale));
         confirm = if valid {
             confirm
                 .bg(palette.brand)

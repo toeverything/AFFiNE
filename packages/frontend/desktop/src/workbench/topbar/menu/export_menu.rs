@@ -589,10 +589,7 @@ fn run(
             Ok(text) => cx.write_to_clipboard(ui::ClipboardItem::new_string(text)),
             Err(error) => show_error(failed_title, error.into(), window, cx),
         },
-        #[cfg(not(target_arch = "wasm32"))]
         Ok(file) => deliver(format, file, failed_title, window, cx),
-        #[cfg(target_arch = "wasm32")]
-        Ok(file) => deliver(format, file, None, window, cx),
         Err(error) => show_error(failed_title, error, window, cx),
     }
 }

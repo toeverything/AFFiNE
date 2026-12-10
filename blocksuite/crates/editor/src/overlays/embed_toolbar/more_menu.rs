@@ -2,7 +2,7 @@
 
 use ui::{AnyElement, Context, prelude::*};
 
-use crate::{block_flow::FlowRect, theme::Palette};
+use crate::{block_flow::FlowRect, i18n::Key, theme::Palette};
 
 use super::EmbedToolbarAction;
 use super::{
@@ -43,7 +43,7 @@ impl Overlays {
             palette,
         );
         for row in rows {
-            let (suffix, label, icon_name) = row.label();
+            let (suffix, label, icon_name) = row.label(scene.locale);
             let action = match row {
                 BlockCopyRow::Copy => EmbedToolbarAction::Copy,
                 BlockCopyRow::CopyAsMarkdown => EmbedToolbarAction::CopyAsMarkdown,
@@ -72,7 +72,7 @@ impl Overlays {
             "embed-more-delete",
             ui::snap_id!("overlay.embed_toolbar.more.delete"),
             "overlay.embed_toolbar.more_menu",
-            "Delete",
+            Key::EditorCommonDelete.t(scene.locale),
             icon("DeleteIcon", TOOLBAR_MENU_ICON, palette.icon).into_any_element(),
             false,
             MenuActionVariant::Destructive,

@@ -25,6 +25,7 @@ use blocksuite_preview::{
 };
 use ui::{Hsla, RenderImage};
 
+use crate::i18n::{self, Key};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::theme::{bundled_font_bytes, bundled_script_font_bytes};
 
@@ -455,14 +456,16 @@ impl super::FlowPass<'_> {
         let pad_y = 10.0;
         let inner = (width - 2.0 * pad_x).max(1.0);
         let empty = latex.trim().is_empty();
+        let locale = self.input.locale;
         if empty {
+            let placeholder = Key::EditorEquationPlaceholder.t(locale);
             let style = InlineStyle::new(
                 FONT_SANS,
                 TYPOGRAPHY.font_xs_px,
                 500.0,
                 self.palette.text_secondary,
             );
-            let layout = self.plain_inline("Equation", style, inner, 20.0, InlineAlign::Center);
+            let layout = self.plain_inline(placeholder, style, inner, 20.0, InlineAlign::Center);
             let height = (layout.height() + 2.0 * pad_y).max(40.0);
             let text_y = ((height - layout.height()) / 2.0).floor().max(pad_y);
             return BlockBody {
@@ -471,7 +474,7 @@ impl super::FlowPass<'_> {
                 height,
                 margin_top: CARD_BLOCK_MARGIN,
                 margin_bottom: CARD_BLOCK_MARGIN,
-                plain: "Equation".to_string(),
+                plain: placeholder.to_string(),
                 prims: vec![Prim::Text {
                     x: pad_x,
                     y: text_y,
@@ -529,8 +532,8 @@ impl super::FlowPass<'_> {
                     .or_else(|| self.input.theme.css_var("--affine-error-color"))
                     .unwrap_or_else(|| ui::rgb(0xeb4335).into());
                 let style = InlineStyle::new(FONT_SANS, TYPOGRAPHY.font_xs_px, 500.0, err_color);
-                let layout =
-                    self.plain_inline("Error equation", style, inner, 20.0, InlineAlign::Center);
+                let error = Key::EditorEquationError.t(locale);
+                let layout = self.plain_inline(error, style, inner, 20.0, InlineAlign::Center);
                 let height = (layout.height() + 2.0 * pad_y).max(40.0);
                 let text_y = ((height - layout.height()) / 2.0).floor().max(pad_y);
                 BlockBody {
@@ -539,7 +542,7 @@ impl super::FlowPass<'_> {
                     height,
                     margin_top: CARD_BLOCK_MARGIN,
                     margin_bottom: CARD_BLOCK_MARGIN,
-                    plain: "Error equation".to_string(),
+                    plain: error.to_string(),
                     prims: vec![Prim::Text {
                         x: pad_x,
                         y: text_y,
@@ -616,7 +619,7 @@ impl super::FlowPass<'_> {
             400.0,
             self.palette.text_secondary,
         );
-        let label = format!("Unsupported block: {flavour}");
+        let label = i18n::editor_block_unsupported(self.input.locale, &flavour);
         let title = self.plain_inline(&label, title_style, inner, 22.0, InlineAlign::Left);
         let id_text = truncate_to_width(self.window, block_id, &id_style, inner)
             .text
@@ -630,7 +633,7 @@ impl super::FlowPass<'_> {
             height,
             margin_top: CARD_BLOCK_MARGIN,
             margin_bottom: CARD_BLOCK_MARGIN,
-            plain: format!("[Unsupported block: {flavour}]"),
+            plain: format!("[{label}]"),
             prims: vec![
                 Prim::Quad {
                     rect: FlowRect::new(0.0, 0.0, width, height),

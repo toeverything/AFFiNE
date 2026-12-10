@@ -1,5 +1,6 @@
 //! Rendering for the iOS 27 `"Record"` bottom detail sheet from a single [`PreparedRecordSheet`].
 
+use blocksuite_editor::i18n::{self, Key};
 use ui::{
     AnyElement, ClickEvent, Context, FontWeight, MouseButton, SharedString, Window, div,
     prelude::*, px,
@@ -23,6 +24,7 @@ impl PlaygroundView {
         let p = self.prepare_record_sheet(palette, window)?;
         let (win_w, win_h) = self.window_size;
         let value_w = p.value_w;
+        let locale = self.locale;
 
         let in_body_viewport = |top_in_body: f32, h: f32| -> bool {
             let y = top_in_body - p.scroll_y;
@@ -360,7 +362,7 @@ impl PlaygroundView {
             cursor_y += 10.0;
             let toggle_h = if p.is_phone { 44.0 } else { 36.0 };
             let toggle_vis = in_body_viewport(cursor_y, toggle_h);
-            let toggle_label = format!("Hidden fields ({})", p.hidden_count);
+            let toggle_label = i18n::editor_record_sheet_hidden_fields(locale, &p.hidden_count);
             let chevron_icon = crate::theme::IconPaint::named(if p.hidden_expanded {
                 "ToggleDownIcon"
             } else {
@@ -448,7 +450,7 @@ impl PlaygroundView {
                         "overlay.database_record_sheet.add_property",
                         Some("overlay.database_record_sheet"),
                     )
-                    .child("+ Add Property");
+                    .child(Key::EditorRecordSheetAddProperty.t(locale));
             }
             body_content = body_content.child(add);
             for (index, (id, text, height)) in p.notes.iter().enumerate() {
@@ -471,7 +473,7 @@ impl PlaygroundView {
                     if text.is_empty() {
                         note = note
                             .text_color(palette.text_secondary)
-                            .child("Write a note…");
+                            .child(Key::EditorRecordSheetNotePlaceholder.t(locale));
                     } else {
                         note = note.text_color(palette.text_primary).child(text.clone());
                     }
@@ -522,7 +524,7 @@ impl PlaygroundView {
                 "overlay.database_record_sheet.close",
                 Some("overlay.database_record_sheet"),
             )
-            .snapshot_text("Close")
+            .snapshot_text(Key::EditorCommonClose.t(locale))
             .child("\u{00D7}");
 
         let mut header = div()
@@ -542,8 +544,8 @@ impl PlaygroundView {
                         "overlay.database_record_sheet.header",
                         Some("overlay.database_record_sheet"),
                     )
-                    .snapshot_text("Record")
-                    .child("Record"),
+                    .snapshot_text(Key::EditorRecordSheetTitle.t(locale))
+                    .child(Key::EditorRecordSheetTitle.t(locale)),
             )
             .child(
                 div()

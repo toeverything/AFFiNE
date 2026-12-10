@@ -1,5 +1,6 @@
 use std::{borrow::Cow, ops::Range};
 
+use blocksuite_editor::i18n::{Key, Locale};
 use blocksuite_playground_doc::{
     DocError, DocResult,
     read::{BlockNode, RichText},
@@ -19,18 +20,20 @@ pub const CARET_BLINK_HALF_PERIOD_MS: f64 = 500.0;
 
 fn empty_block_placeholder(
     kind: blocksuite_playground_doc::schema::ParagraphType,
+    locale: Locale,
 ) -> Option<&'static str> {
     use blocksuite_playground_doc::schema::ParagraphType;
-    match kind {
-        ParagraphType::Text => Some("Type '/' for commands"),
-        ParagraphType::H1 => Some("Heading 1"),
-        ParagraphType::H2 => Some("Heading 2"),
-        ParagraphType::H3 => Some("Heading 3"),
-        ParagraphType::H4 => Some("Heading 4"),
-        ParagraphType::H5 => Some("Heading 5"),
-        ParagraphType::H6 => Some("Heading 6"),
-        ParagraphType::Quote => None,
-    }
+    let key = match kind {
+        ParagraphType::Text => Key::EditorBlockPlaceholderText,
+        ParagraphType::H1 => Key::EditorBlockPlaceholderHeading1,
+        ParagraphType::H2 => Key::EditorBlockPlaceholderHeading2,
+        ParagraphType::H3 => Key::EditorBlockPlaceholderHeading3,
+        ParagraphType::H4 => Key::EditorBlockPlaceholderHeading4,
+        ParagraphType::H5 => Key::EditorBlockPlaceholderHeading5,
+        ParagraphType::H6 => Key::EditorBlockPlaceholderHeading6,
+        ParagraphType::Quote => return None,
+    };
+    Some(key.t(locale))
 }
 
 impl PlaygroundView {
@@ -433,7 +436,7 @@ impl PlaygroundView {
             && block.body.plain.is_empty()
             && let Some(text) = &block.body.text
             && let block_flow::FlowKind::Paragraph(kind) = block.body.kind
-            && let Some(hint) = empty_block_placeholder(kind)
+            && let Some(hint) = empty_block_placeholder(kind, self.locale)
         {
             let rect = FlowRect::new(
                 block.x + text.x,

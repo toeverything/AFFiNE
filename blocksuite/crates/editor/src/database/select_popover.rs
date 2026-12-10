@@ -5,6 +5,7 @@ use blocksuite_playground_doc::read::{DatabaseCellValue, DatabaseData};
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineStyle},
+    i18n::Key,
     scroll::snap_device_pixel,
     theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
@@ -187,11 +188,11 @@ pub(super) fn render_select_popover_at(
         }
         for (i, (label, kind)) in [
             (
-                "Save name",
+                Key::EditorDatabaseSelectSaveName,
                 DatabaseAuthoringHitKind::SelectSaveOption { color: None },
             ),
             (
-                "Delete option",
+                Key::EditorDatabaseSelectDeleteOption,
                 DatabaseAuthoringHitKind::SelectDeleteOption {
                     column_id: editor.column_id.clone(),
                     option_id: option_id.clone(),
@@ -208,7 +209,7 @@ pub(super) fn render_select_popover_at(
                 28.0,
             );
             prims.push(ctx.single_line_clipped(
-                label,
+                label.t(ctx.locale),
                 InlineStyle::new(FONT_SANS, 13.0, 500.0, ctx.palette.text_primary),
                 rect.x + 6.0,
                 rect.y,
@@ -226,7 +227,7 @@ pub(super) fn render_select_popover_at(
     }
     if editor.select_filter.is_empty() {
         prims.push(ctx.single_line_clipped(
-            "Search or create option…",
+            Key::EditorDatabaseSelectSearchPlaceholder.t(ctx.locale),
             InlineStyle::new(
                 FONT_SANS,
                 TYPOGRAPHY.font_xs_px + 1.0,
@@ -326,7 +327,7 @@ pub(super) fn render_select_popover_at(
             (list_bottom - ry.max(list_top)).clamp(0.0, row_h),
         );
         prims.push(ctx.single_line_clipped(
-            "No options yet",
+            Key::EditorDatabaseSelectNoOptions.t(ctx.locale),
             InlineStyle::new(
                 FONT_SANS,
                 TYPOGRAPHY.font_xs_px,
@@ -466,7 +467,7 @@ pub(super) fn render_select_popover_at(
         let color = next_tag_color(options.len());
         let (bg, ink) = resolve_tag_color(color, ctx.theme);
         prims.push(ctx.single_line_clipped(
-            "Create",
+            Key::EditorCommonCreate.t(ctx.locale),
             InlineStyle::new(
                 FONT_SANS,
                 TYPOGRAPHY.font_xs_px,
@@ -614,7 +615,7 @@ mod tests {
                 column_type: "select".into(),
                 data: json!({ "options": options }),
             }],
-            views: vec![default_table_view()],
+            views: vec![default_table_view(crate::i18n::Locale::En)],
             cells: BTreeMap::new(),
             rows: Vec::new(),
         };
@@ -654,6 +655,7 @@ mod tests {
                         theme,
                         palette: theme.palette(),
                         direction: Direction::Ltr,
+                        locale: crate::i18n::Locale::En,
                         form_factor: FormFactor::Desktop,
                         width: 600.0,
                         mobile_readonly: false,

@@ -6,6 +6,7 @@ use ui::{ClickEvent, Context, FontWeight, div, prelude::*, px};
 
 use crate::{
     block_flow::FlowRect,
+    i18n::{Key, Locale},
     overlays::{OverlayEvent, OverlayHost, Overlays, paint_page::emit},
     theme::Palette,
 };
@@ -47,6 +48,7 @@ impl Overlays {
         rect: FlowRect,
         targets: &[DocTargetTile],
         palette: &Palette,
+        locale: Locale,
         cx: &mut Context<V>,
     ) -> ui::Stateful<ui::Div> {
         let safe_bottom = self.keyboard_toolbar.safe_bottom;
@@ -73,23 +75,30 @@ impl Overlays {
                     can_pick_images,
                     self.keyboard_toolbar.capabilities.can_pick_attachments,
                     self.database_readonly,
+                    locale,
                 ) {
-                    paint_group(&mut list, group.id, group.name, tiles, palette, cx);
+                    let title = group.name.t(locale);
+                    paint_group(&mut list, group.id, title, tiles, palette, cx);
                 }
             }
             KeyboardToolbarPanel::TurnInto => {
                 let tiles = TURN_INTO_PANEL_ITEMS
                     .iter()
                     .filter(|i| i.is_visible_for(can_pick_images))
-                    .map(ToolPanelTile::from);
-                paint_group(&mut list, "turn_into", "Turn into", tiles, palette, cx);
+                    .map(|item| ToolPanelTile::of(item, locale));
+                let title = Key::EditorKeyboardToolbarTurnInto.t(locale);
+                paint_group(&mut list, "turn_into", title, tiles, palette, cx);
             }
             KeyboardToolbarPanel::Highlight => {
                 let groups: [(_, _, fn(HighlightColor) -> KeyboardToolbarAction); 2] = [
-                    ("color", "Color", KeyboardToolbarAction::SetTextColor),
+                    (
+                        "color",
+                        Key::EditorKeyboardToolbarHighlightColor,
+                        KeyboardToolbarAction::SetTextColor,
+                    ),
                     (
                         "background",
-                        "Background",
+                        Key::EditorKeyboardToolbarHighlightBackground,
                         KeyboardToolbarAction::SetBgColor,
                     ),
                 ];
@@ -101,11 +110,11 @@ impl Overlays {
                     };
                     let tiles = HighlightColor::ALL.into_iter().map(|color| ToolPanelTile {
                         id: color.id(),
-                        name: color.label().into(),
+                        name: color.label().t(locale).into(),
                         icon,
                         action: action(color),
                     });
-                    paint_group(&mut list, group_id, title, tiles, palette, cx);
+                    paint_group(&mut list, group_id, title.t(locale), tiles, palette, cx);
                 }
             }
         }

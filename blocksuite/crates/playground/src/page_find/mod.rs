@@ -363,7 +363,7 @@ impl PlaygroundView {
                 status: find
                     .report
                     .as_ref()
-                    .map_or_else(String::new, |report| report.label()),
+                    .map_or_else(String::new, |report| report.label(self.locale)),
                 count: if canvas {
                     find.canvas.matches.count()
                 } else {
@@ -374,6 +374,7 @@ impl PlaygroundView {
                 width: (viewport_width - right - 8.0).clamp(0.0, 400.0),
                 right,
                 top: self.find_top(),
+                locale: self.locale,
             },
             palette,
             move |action, window, cx| dispatch(&action, window, cx),

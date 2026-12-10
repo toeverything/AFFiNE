@@ -957,11 +957,23 @@ mod cases {
             ),
         ];
         for &(kind, src, theme) in cases {
-            let _ = crate::block_flow::query_code_preview_provider(kind, src, theme, 2.0);
+            let _ = crate::block_flow::query_code_preview_provider(
+                kind,
+                src,
+                theme,
+                2.0,
+                ui_i18n::Locale::En,
+            );
         }
         crate::block_flow::flush_native_code_previews();
         for &(kind, src, theme) in cases {
-            let res = crate::block_flow::query_code_preview_provider(kind, src, theme, 2.0);
+            let res = crate::block_flow::query_code_preview_provider(
+                kind,
+                src,
+                theme,
+                2.0,
+                ui_i18n::Locale::En,
+            );
             match res {
                 Some(crate::block_flow::CodePreviewResult::Ready(slot)) => {
                     assert!(
@@ -1575,6 +1587,7 @@ mod cases {
             mmd_src,
             PlaygroundTheme::Light,
             1.0,
+            ui_i18n::Locale::En,
         );
         assert!(matches!(
             ready,
@@ -2024,7 +2037,8 @@ mod cases {
                 CodePreviewKind::Mermaid,
                 "   \n\t ",
                 PlaygroundTheme::Light,
-                2.0
+                2.0,
+                ui_i18n::Locale::En
             ),
             Some(CodePreviewResult::Error(_))
         ));
@@ -2042,6 +2056,7 @@ mod cases {
             &tall_mmd,
             PlaygroundTheme::Light,
             3.0,
+            ui_i18n::Locale::En,
         );
         flush_native_code_previews();
         match query_code_preview_provider(
@@ -2049,6 +2064,7 @@ mod cases {
             &tall_mmd,
             PlaygroundTheme::Light,
             3.0,
+            ui_i18n::Locale::En,
         ) {
             Some(CodePreviewResult::Ready(slot)) => {
                 assert!(

@@ -1,4 +1,5 @@
 use crate::theme::icons::{self, IconDef};
+use blocksuite_editor::i18n::Key;
 use ui::{
     AnyElement, ClickEvent, Context, FontWeight, MouseButton, SnapshotId, canvas, div, prelude::*,
     px,
@@ -209,6 +210,7 @@ impl PlaygroundView {
             return None;
         }
         let block = state.block_id.clone();
+        let download = Key::EditorCommonDownload.t(self.locale);
         let target = if geom.touch_ui { 44.0 } else { 28.0 };
         let hover = palette.hover;
         Some(
@@ -261,9 +263,9 @@ impl PlaygroundView {
                                     this.download_media_block(&block, cx);
                                 }))
                                 .snapshot("overlay.pdf_viewer.more.download", Some(MORE))
-                                .snapshot_text("Download")
+                                .snapshot_text(download)
                                 .child(glyph(&icons::DOWNLOAD, palette))
-                                .child("Download"),
+                                .child(download),
                         ),
                 )
                 .into_any_element(),

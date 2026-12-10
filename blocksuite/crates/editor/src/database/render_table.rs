@@ -4,6 +4,7 @@ use blocksuite_playground_doc::read::DatabaseRow;
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineStyle},
+    i18n::Key,
     theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
 
@@ -146,8 +147,9 @@ pub(super) fn render_table_view<'a>(
         } else {
             ctx.palette.text_secondary
         };
+        let title = Key::EditorDatabaseColumnTitle.t(ctx.locale);
         prims.push(ctx.single_line_clipped(
-            &col.name,
+            col.name.as_deref().unwrap_or(title),
             InlineStyle::new(FONT_SANS, TYPOGRAPHY.font_xs_px + 1.0, 500.0, ink),
             text_x,
             cell_rect.y,
@@ -295,7 +297,7 @@ pub(super) fn render_table_view<'a>(
             border_col,
         ));
         prims.push(ctx.single_line_clipped(
-            "No records",
+            Key::EditorDatabaseTableNoRecords.t(ctx.locale),
             InlineStyle::new(
                 FONT_SANS,
                 TYPOGRAPHY.font_xs_px + 1.0,
@@ -344,7 +346,7 @@ pub(super) fn render_table_view<'a>(
             InlineAlign::Left
         };
         prims.push(ctx.single_line_clipped(
-            "+ New record",
+            Key::EditorDatabaseTableNewRecord.t(ctx.locale),
             InlineStyle::new(
                 FONT_SANS,
                 TYPOGRAPHY.font_xs_px + 1.0,
@@ -512,7 +514,7 @@ fn render_table_row<'a>(
                 let mut rich_hit = None;
                 if let Some(err) = &ed.error {
                     prims.push(ctx.single_line_clipped(
-                        err.as_str(),
+                        err.t(ctx.locale),
                         InlineStyle::new(FONT_SANS, TYPOGRAPHY.font_sm_px, 400.0, border_color),
                         inner_x,
                         cell_rect.y,
@@ -895,6 +897,7 @@ mod tests {
                         860.0,
                         PlaygroundTheme::Light,
                         Direction::Ltr,
+                        crate::i18n::Locale::En,
                         FormFactor::Desktop,
                         false,
                         0,
@@ -1020,6 +1023,7 @@ mod tests {
                             theme,
                             palette: theme.palette(),
                             direction,
+                            locale: crate::i18n::Locale::En,
                             form_factor: FormFactor::Desktop,
                             width: 600.0,
                             mobile_readonly: false,

@@ -5,6 +5,7 @@ use ui_tokens::icons;
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineStyle, civil_from_days},
+    i18n::Key,
     theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
 
@@ -22,7 +23,16 @@ const DAY_NUMBER_HEIGHT: f32 = 24.0;
 const EVENT_CHIP_HEIGHT: f32 = 22.0;
 const EVENT_CHIP_GAP: f32 = 3.0;
 const MIN_WEEK_HEIGHT: f32 = 80.0;
-const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+/// Short weekday names, Sunday first.
+const WEEKDAYS: [Key; 7] = [
+    Key::EditorDateWeekdayShortSun,
+    Key::EditorDateWeekdayShortMon,
+    Key::EditorDateWeekdayShortTue,
+    Key::EditorDateWeekdayShortWed,
+    Key::EditorDateWeekdayShortThu,
+    Key::EditorDateWeekdayShortFri,
+    Key::EditorDateWeekdayShortSat,
+];
 
 pub(crate) use super::calendar_edit::format_calendar_month_title;
 use super::calendar_edit::push_calendar_event_chip;
@@ -56,7 +66,7 @@ pub(super) fn render_calendar_view(
             dashed: false,
         });
         prims.push(ctx.single_line_clipped(
-            "Select a Date property to display records on the calendar.",
+            Key::EditorDatabaseCalendarNoDateProperty.t(ctx.locale),
             InlineStyle::new(
                 FONT_SANS,
                 TYPOGRAPHY.font_sm_px,
@@ -136,7 +146,7 @@ pub(super) fn render_calendar_view(
         nav_buttons.push((step_w, DatabaseHitKind::CalendarPrevMonth));
         nav_buttons.push((step_w, DatabaseHitKind::CalendarNextMonth));
     }
-    let month_label = isolate_ltr(&format_calendar_month_title(year, month));
+    let month_label = isolate_ltr(&format_calendar_month_title(year, month, ctx.locale));
     let month_w = (actual_grid_w - 140.0).clamp(140.0, 220.0);
     let (month_x, month_align) = if ctx.direction.is_rtl() {
         (
@@ -204,7 +214,7 @@ pub(super) fn render_calendar_view(
                 ctx.palette.brand,
             );
             prims.push(ctx.single_line_clipped(
-                "Today",
+                Key::EditorDatabaseCalendarToday.t(ctx.locale),
                 btn_style,
                 rect.x,
                 rect.y,
@@ -239,7 +249,7 @@ pub(super) fn render_calendar_view(
             WEEKDAY_HEADER_HEIGHT,
         );
         prims.push(ctx.single_line_clipped(
-            name,
+            name.t(ctx.locale),
             InlineStyle::new(
                 FONT_SANS,
                 TYPOGRAPHY.font_xs_px,
@@ -416,7 +426,7 @@ pub(super) fn render_calendar_view(
                 dashed: false,
             });
             prims.push(ctx.single_line_clipped(
-                "No events on this day",
+                Key::EditorDatabaseCalendarNoEvents.t(ctx.locale),
                 InlineStyle::new(
                     FONT_SANS,
                     TYPOGRAPHY.font_xs_px + 1.0,
@@ -704,7 +714,7 @@ pub(super) fn render_calendar_view(
             .all(|day| day.entries.is_empty())
     {
         prims.push(ctx.single_line_clipped(
-            "Nothing here yet",
+            Key::EditorDatabaseCalendarEmptyTitle.t(ctx.locale),
             InlineStyle::new(
                 FONT_SANS,
                 TYPOGRAPHY.font_sm_px,
@@ -718,7 +728,7 @@ pub(super) fn render_calendar_view(
             InlineAlign::Center,
         ));
         prims.push(ctx.single_line_clipped(
-            "Add a row to any date, it'll appear here on the calendar.",
+            Key::EditorDatabaseCalendarEmptyDescription.t(ctx.locale),
             InlineStyle::new(
                 FONT_SANS,
                 TYPOGRAPHY.font_xs_px + 1.0,

@@ -3,7 +3,7 @@ use std::rc::Rc;
 use ui::{App, Div, Window, div, prelude::*, px};
 
 use super::{
-    FONT_SANS, FlowRect, GAP, OverlayEvent, OverlayHost, PICKER_ID, PickerItem, PickerPanel,
+    FONT_SANS, FlowRect, GAP, Key, OverlayEvent, OverlayHost, PICKER_ID, PickerItem, PickerPanel,
     PickerState, SEARCH_FONT, icon, place,
 };
 
@@ -72,7 +72,7 @@ impl<V: OverlayHost> PickerPanel<V> {
                 .items_center()
                 .text_size(px(SEARCH_FONT))
                 .text_color(palette.text_secondary)
-                .child("Recent"),
+                .child(Key::EditorCalloutIconPickerRecent.t(self.locale)),
             );
         }
         if icons_header > 0.0 {
@@ -87,7 +87,7 @@ impl<V: OverlayHost> PickerPanel<V> {
                 .items_center()
                 .text_size(px(SEARCH_FONT))
                 .text_color(palette.text_secondary)
-                .child("Icons"),
+                .child(Key::EditorCalloutIconPickerIcons.t(self.locale)),
             );
         }
         let items = recent
@@ -163,10 +163,11 @@ impl<V: OverlayHost> PickerPanel<V> {
         }
         if count == 0 {
             let empty = if show_icons {
-                "No icons found"
+                Key::EditorCalloutIconPickerNoIcons
             } else {
-                "No emoji found"
-            };
+                Key::EditorCalloutIconPickerNoEmoji
+            }
+            .t(self.locale);
             grid = grid.child(
                 place(FlowRect::new(
                     0.0,

@@ -17,6 +17,7 @@ pub(super) use super::{
     ZOOM_BTN_HEIGHT, ZOOM_BTN_RADIUS, brush_panel,
 };
 pub(super) use crate::block_flow::FlowRect;
+use crate::i18n::Locale;
 pub(super) use crate::overlays::{
     EaseOut, HoverController, OVERLAY_MOTION_MS, Placement, Presence, TOOLTIP_OFFSET, place_popover,
 };
@@ -269,6 +270,7 @@ pub fn build_edgeless_toolbar<V: EdgelessToolbarHost>(
     touch_mode: bool,
     palette: &Palette,
     theme: PlaygroundTheme,
+    locale: Locale,
     cx: &mut Context<V>,
 ) -> AnyElement {
     let motion = chrome_motion_for_view(cx);
@@ -490,6 +492,7 @@ pub fn build_edgeless_toolbar<V: EdgelessToolbarHost>(
                 palette,
                 theme,
                 shadows.clone(),
+                locale,
                 cx,
             )
         });
@@ -501,6 +504,7 @@ pub fn build_edgeless_toolbar<V: EdgelessToolbarHost>(
             target_bottom,
             palette,
             shadows.clone(),
+            locale,
             cx,
         )),
         _ => None,
@@ -601,6 +605,7 @@ pub fn build_edgeless_toolbar<V: EdgelessToolbarHost>(
             palette,
             theme,
             shadows,
+            locale,
             cx,
         )
     });
@@ -618,6 +623,7 @@ pub fn build_edgeless_toolbar<V: EdgelessToolbarHost>(
         theme,
         viewport_width,
         fallback_anchor,
+        locale,
     );
 
     div()
@@ -718,6 +724,7 @@ mod tests {
                     false,
                     &palette,
                     self.theme,
+                    Locale::En,
                     cx,
                 ))
                 .child(build_zoom_controls(
@@ -730,6 +737,7 @@ mod tests {
                     0.0,
                     &palette,
                     self.theme,
+                    Locale::En,
                     |_, _, _, _| {},
                     |_, _, _, _| {},
                     |_, _, _, _| {},

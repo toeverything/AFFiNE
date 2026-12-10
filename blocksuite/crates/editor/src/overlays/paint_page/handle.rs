@@ -9,6 +9,7 @@ use ui::{
 
 use crate::{
     block_flow::{FlowRect, PAGE_SURFACE_ID, PageViewport},
+    i18n::{self, Key},
     theme::Palette,
 };
 
@@ -394,7 +395,7 @@ impl Overlays {
             let trimmed = raw_text.trim();
             let first_line = trimmed.lines().next().unwrap_or("").trim();
             let summary = if first_line.is_empty() {
-                "Block".to_string()
+                Key::EditorBlockDragBlock.t(scene.locale).to_string()
             } else {
                 first_line.to_string()
             };
@@ -439,7 +440,7 @@ impl Overlays {
                         .bg(palette.brand)
                         .text_size(px(10.0))
                         .text_color(palette.on_accent)
-                        .child(format!("{count} blocks")),
+                        .child(i18n::editor_block_drag_count(scene.locale, &count)),
                 );
             }
             elements.push(ghost.into_any_element());
@@ -605,6 +606,7 @@ mod tests {
                     equation_draft: None,
                     env_rev: 0,
                     direction,
+                    locale: ui_i18n::Locale::En,
                     form_factor: FormFactor::Desktop,
                     default_code_line_numbers: None,
                     utc_offset_minutes: 0,
@@ -625,6 +627,7 @@ mod tests {
                     bottom_toolbar_inset: 0.0,
                     scroll_y: 0.0,
                     direction,
+                    locale: ui_i18n::Locale::En,
                     form_factor: FormFactor::Desktop,
                     default_code_line_numbers: None,
                     is_touch: false,

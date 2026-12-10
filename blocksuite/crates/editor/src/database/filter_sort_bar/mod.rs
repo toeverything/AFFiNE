@@ -9,6 +9,7 @@ use blocksuite_playground_doc::read::DatabaseView;
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineStyle},
+    i18n::Key,
     theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
 
@@ -80,8 +81,12 @@ pub(super) fn measure_toolbar_panel_size(
                 } else {
                     0.0
                 };
-            let existing =
-                parse_filter_chips(view.filter.as_ref(), &ctx.data.columns, ctx.offset_at_ms);
+            let existing = parse_filter_chips(
+                view.filter.as_ref(),
+                &ctx.data.columns,
+                ctx.offset_at_ms,
+                ctx.locale,
+            );
             let rows_h = existing.len().min(5) as f32 * 24.0;
             (310.0, 96.0 + extra_chips_h + rows_h)
         }
@@ -140,10 +145,12 @@ fn render_filter_panel_at(
         .find(|c| c.id == draft.column_id)
         .or_else(|| ctx.data.columns.first());
     let col_id = col.map_or("title", |c| c.id.as_str());
-    let col_name = col.map_or("Title", |c| c.name.as_str());
+    let col_name = col.map_or(Key::EditorDatabaseColumnTitle.t(ctx.locale), |c| {
+        c.name.as_str()
+    });
     let col_type = col.map_or("title", |c| c.column_type.as_str());
     let op_func = normalize_operator_for_column_type(col_type, &draft.function, &draft.value);
-    let op_label = filter_op_label(&op_func);
+    let op_label = filter_op_label(&op_func, ctx.locale);
     let needs_arg = !filter_op_takes_no_arg(&op_func);
     let is_select = matches!(col_type, "select" | "multi-select");
 
@@ -162,7 +169,7 @@ fn render_filter_panel_at(
         10.0
     };
     prims.push(ctx.single_line_clipped(
-        "Add filter rule",
+        Key::EditorDatabaseFilterAddRule.t(ctx.locale),
         InlineStyle::new(
             FONT_SANS,
             TYPOGRAPHY.font_xs_px,
@@ -322,14 +329,14 @@ fn render_filter_panel_at(
         });
         if draft.value.is_empty() {
             let placeholder = if col_type == "date" {
-                "YYYY-MM-DD..."
+                Key::EditorDatabaseFilterDatePlaceholder
             } else if is_select {
-                "Pick option..."
+                Key::EditorDatabaseFilterOptionPlaceholder
             } else {
-                "Enter value..."
+                Key::EditorDatabaseFilterValuePlaceholder
             };
             prims.push(ctx.single_line_clipped(
-                placeholder,
+                placeholder.t(ctx.locale),
                 InlineStyle::new(
                     FONT_SANS,
                     TYPOGRAPHY.font_xs_px,
@@ -355,7 +362,7 @@ fn render_filter_panel_at(
         dashed: false,
     });
     prims.push(ctx.single_line_clipped(
-        "Apply",
+        Key::EditorCommonApply.t(ctx.locale),
         InlineStyle::new(
             FONT_SANS,
             TYPOGRAPHY.font_xs_px,
@@ -376,7 +383,12 @@ fn render_filter_panel_at(
     py += 32.0;
 
     // Existing filter rows inside panel.
-    let existing = parse_filter_chips(view.filter.as_ref(), &ctx.data.columns, ctx.offset_at_ms);
+    let existing = parse_filter_chips(
+        view.filter.as_ref(),
+        &ctx.data.columns,
+        ctx.offset_at_ms,
+        ctx.locale,
+    );
     let _ = col_id;
     for chip in existing.iter().take(5) {
         let row_rect = FlowRect::new(panel_rect.x + 10.0, py, panel_rect.w - 20.0, 22.0);

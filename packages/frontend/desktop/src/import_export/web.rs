@@ -62,7 +62,7 @@ fn read_files(files: Array) -> Result<Vec<SourceFile>> {
 pub(crate) fn deliver(
     format: ExportFormat,
     file: ExportFile,
-    _region: Option<(ui::Point<ui::Pixels>, ui::Size<ui::Pixels>)>,
+    failed_title: &'static str,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -75,7 +75,7 @@ pub(crate) fn deliver(
                 .spawn(cx, async move |cx| {
                     if let Err(error) = exported.await {
                         let _ = cx.update(|window, cx| {
-                            show_error("Export failed", anyhow!(message(error)), window, cx)
+                            show_error(failed_title, anyhow!(message(error)), window, cx)
                         });
                     }
                 })
@@ -85,7 +85,7 @@ pub(crate) fn deliver(
         _ => download_document(&file.name, file.mime, &file.bytes),
     };
     if let Err(error) = result {
-        show_error("Export failed", anyhow!(message(error)), window, cx);
+        show_error(failed_title, anyhow!(message(error)), window, cx);
     }
 }
 

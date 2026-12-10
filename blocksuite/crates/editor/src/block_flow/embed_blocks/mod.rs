@@ -13,6 +13,7 @@ use blocksuite_playground_doc::read::{BlockContent, BlockNode, PageSnapshot};
 
 use crate::{
     directory::{DocLinkIcon, EditorDocId},
+    i18n::{self, Key, Locale},
     theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
 
@@ -42,7 +43,11 @@ pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
 /// Formats a Unix millisecond timestamp into `"Updated YYYY-MM-DD HH:MM"` in the host's local
 /// timezone offset (`utc_offset_minutes` east of UTC), matching `0.27.5` `embed-linked-doc-block.ts`
 /// with zero host wall-clock calls.
-fn format_updated_local_datetime(ms: i64, utc_offset_minutes: i32) -> Option<String> {
+fn format_updated_local_datetime(
+    ms: i64,
+    utc_offset_minutes: i32,
+    locale: Locale,
+) -> Option<String> {
     if ms <= 0 {
         return None;
     }
@@ -52,7 +57,8 @@ fn format_updated_local_datetime(ms: i64, utc_offset_minutes: i32) -> Option<Str
     let (year, m, d) = civil_from_days(days);
     let hh = rem_ms / 3_600_000;
     let mm = (rem_ms % 3_600_000) / 60_000;
-    Some(format!("Updated {year:04}-{m:02}-{d:02} {hh:02}:{mm:02}"))
+    let date = format!("{year:04}-{m:02}-{d:02} {hh:02}:{mm:02}");
+    Some(i18n::editor_embed_linked_doc_updated(locale, &date))
 }
 
 fn extract_snapshot_snippet(snapshot: &PageSnapshot) -> String {
@@ -122,7 +128,7 @@ impl FlowPass<'_> {
         let resolved_title = alias("prop:title")
             .or(title_from_preview)
             .or(title_from_map)
-            .unwrap_or("Untitled");
+            .unwrap_or(Key::EditorCommonUntitled.t(self.input.locale));
         let params = node.props.get("prop:params");
         let param = |key| params.and_then(|p| p.get(key));
         let links_to_node = param("mode")
@@ -162,6 +168,7 @@ impl FlowPass<'_> {
             format_updated_local_datetime(
                 p.updated_at_ms,
                 self.input.utc_offset_for(p.updated_at_ms),
+                self.input.locale,
             )
         });
 
@@ -356,7 +363,7 @@ impl FlowPass<'_> {
                     .map(String::as_str)
                     .filter(|s| !s.trim().is_empty())
             })
-            .unwrap_or("Untitled");
+            .unwrap_or(Key::EditorCommonUntitled.t(self.input.locale));
 
         // Match `0.27.5` `embed-synced-doc-block/styles.ts` Page mode:
         // transparent background, no permanent border or 3px blue bar, header hidden at rest
@@ -412,6 +419,7 @@ impl FlowPass<'_> {
                     equation_draft: None,
                     env_rev: self.input.env_rev,
                     direction: self.direction,
+                    locale: self.input.locale,
                     form_factor: self.input.form_factor,
                     default_code_line_numbers: self.input.default_code_line_numbers,
                     utc_offset_minutes: self.input.utc_offset_minutes,
@@ -442,9 +450,9 @@ impl FlowPass<'_> {
         if !rendered_any {
             if is_cycle || depth_exceeded {
                 let notice = if is_cycle {
-                    "Circular synced document reference"
+                    Key::EditorSyncedDocCircularReference.t(self.input.locale)
                 } else {
-                    "Nested synced document depth limit reached"
+                    Key::EditorSyncedDocDepthLimit.t(self.input.locale)
                 };
                 let box_h = 44.0;
                 prims.push(Prim::Quad {
@@ -478,7 +486,7 @@ impl FlowPass<'_> {
                     .as_ref()
                     .map(|p| p.snippet.trim())
                     .filter(|s| !s.is_empty())
-                    .or(loaded_empty_doc.then_some("Empty document"))
+                    .or(loaded_empty_doc.then_some(Key::EditorSyncedDocEmpty.t(self.input.locale)))
                     .unwrap_or(resolved_title);
                 let empty_style = InlineStyle::new(
                     FONT_SANS,
@@ -552,23 +560,23 @@ mod tests {
 
     #[test]
     fn format_updated_local_datetime_handles_positive_negative_and_epoch_boundaries() {
-        assert_eq!(format_updated_local_datetime(0, 0), None);
-        assert_eq!(format_updated_local_datetime(-100, 480), None);
+        assert_eq!(format_updated_local_datetime(0, 0, Locale::En), None);
+        assert_eq!(format_updated_local_datetime(-100, 480, Locale::En), None);
         // 2026-11-26 14:30:00 UTC == 1_795_703_400_000 ms
         assert_eq!(
-            format_updated_local_datetime(1_795_703_400_000, 0).as_deref(),
+            format_updated_local_datetime(1_795_703_400_000, 0, Locale::En).as_deref(),
             Some("Updated 2026-11-26 14:30")
         );
         assert_eq!(
-            format_updated_local_datetime(1_795_703_400_000, 480).as_deref(),
+            format_updated_local_datetime(1_795_703_400_000, 480, Locale::En).as_deref(),
             Some("Updated 2026-11-26 22:30")
         );
         assert_eq!(
-            format_updated_local_datetime(1_795_703_400_000, 600).as_deref(),
+            format_updated_local_datetime(1_795_703_400_000, 600, Locale::En).as_deref(),
             Some("Updated 2026-11-27 00:30")
         );
         assert_eq!(
-            format_updated_local_datetime(1_795_703_400_000, -300).as_deref(),
+            format_updated_local_datetime(1_795_703_400_000, -300, Locale::En).as_deref(),
             Some("Updated 2026-11-26 09:30")
         );
     }
@@ -661,6 +669,7 @@ mod tests {
                         equation_draft: None,
                         env_rev: 1,
                         direction: ui::Direction::Ltr,
+                        locale: ui_i18n::Locale::En,
                         form_factor: crate::capabilities::FormFactor::Desktop,
                         default_code_line_numbers: None,
                         utc_offset_minutes: 0,

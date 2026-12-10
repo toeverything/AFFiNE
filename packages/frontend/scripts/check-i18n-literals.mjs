@@ -2,8 +2,9 @@
 // @ts-check
 
 /**
- * Ratchet guard for hardcoded multi-word English prose in explicit Desktop UI
- * text sinks under `packages/frontend/desktop/src/**`.
+ * Ratchet guard for hardcoded multi-word English prose in explicit UI text sinks
+ * under the production sources of the desktop shell, the editor, and the
+ * playground (`SCAN_ROOTS`).
  *
  * Modes:
  *   node packages/frontend/scripts/check-i18n-literals.mjs            check against ratchet
@@ -21,6 +22,13 @@ export const DEFAULT_RATCHET_PATH = join(
   DEFAULT_REPO_ROOT,
   'scripts/ci/i18n-ratchet.json'
 );
+
+/** Source roots that the ratchet scans. A root that does not exist is skipped. */
+export const SCAN_ROOTS = Object.freeze([
+  'packages/frontend/desktop/src',
+  'blocksuite/crates/editor/src',
+  'blocksuite/crates/playground/src',
+]);
 
 const EXCLUDED_PATH_RE = /(?:^|\/)(?:tests|bin)\//;
 const EXCLUDED_FILE_RE = /(?:_tests?|^tests)\.rs$/;
@@ -650,18 +658,32 @@ function extractTopLevelStrings(source, openParenIdx) {
 }
 
 /**
- * Collects `.rs` files under `packages/frontend/desktop/src`, filtering out
- * excluded directories, test suffixes, `showcase.rs`, and `#[cfg(test)] mod`
+ * Collects `.rs` files under every root of `SCAN_ROOTS`, filtering out excluded
+ * directories, test suffixes, a root-level `showcase.rs`, and `#[cfg(test)] mod`
  * child modules.
  *
  * @param {string} repoRoot
  * @returns {Array<{ absPath: string, relPath: string, content: string }>}
  */
-function collectDesktopProductionFiles(repoRoot) {
-  const desktopSrc = join(repoRoot, 'packages/frontend/desktop/src');
-  if (!existsSync(desktopSrc)) {
-    throw new Error(`Desktop source directory not found: ${desktopSrc}`);
+function collectProductionFiles(repoRoot) {
+  const roots = SCAN_ROOTS.filter(root => existsSync(join(repoRoot, root)));
+  if (roots.length === 0) {
+    throw new Error(
+      `No source root found under ${repoRoot}: ${SCAN_ROOTS.join(', ')}`
+    );
   }
+  return roots.flatMap(root => collectRootProductionFiles(repoRoot, root));
+}
+
+/**
+ * Collects the production `.rs` files of one source root.
+ *
+ * @param {string} repoRoot
+ * @param {string} root
+ * @returns {Array<{ absPath: string, relPath: string, content: string }>}
+ */
+function collectRootProductionFiles(repoRoot, root) {
+  const rootDir = join(repoRoot, root);
 
   /** @type {string[]} */
   const allRs = [];
@@ -673,23 +695,23 @@ function collectDesktopProductionFiles(repoRoot) {
       else if (entry.isFile() && entry.name.endsWith('.rs')) allRs.push(full);
     }
   }
-  walk(desktopSrc);
+  walk(rootDir);
   allRs.sort();
 
   /** @type {Array<{ absPath: string, relPath: string }>} */
   const candidates = [];
   for (const absPath of allRs) {
-    const relFromDesktop = relative(desktopSrc, absPath).split(sep).join('/');
+    const relFromRoot = relative(rootDir, absPath).split(sep).join('/');
     if (
-      EXCLUDED_PATH_RE.test(relFromDesktop) ||
-      EXCLUDED_FILE_RE.test(relFromDesktop) ||
-      relFromDesktop === 'showcase.rs'
+      EXCLUDED_PATH_RE.test(relFromRoot) ||
+      EXCLUDED_FILE_RE.test(relFromRoot) ||
+      relFromRoot === 'showcase.rs'
     ) {
       continue;
     }
     candidates.push({
       absPath,
-      relPath: `packages/frontend/desktop/src/${relFromDesktop}`,
+      relPath: `${root}/${relFromRoot}`,
     });
   }
 
@@ -872,7 +894,7 @@ export function scanRustSourceForI18nLiterals(source, relPath) {
 }
 
 /**
- * Scans all production Rust files under `packages/frontend/desktop/src` and
+ * Scans all production Rust files under `SCAN_ROOTS` and
  * returns per-file hit lists and counts.
  *
  * @param {string} [repoRoot]
@@ -880,7 +902,7 @@ export function scanRustSourceForI18nLiterals(source, relPath) {
  */
 export function scanI18nLiterals(repoRoot = DEFAULT_REPO_ROOT) {
   const started = performance.now();
-  const sources = collectDesktopProductionFiles(repoRoot);
+  const sources = collectProductionFiles(repoRoot);
   /** @type {Record<string, number>} */
   const files = {};
   /** @type {Record<string, Array<{ line: number, text: string, snippet: string }>>} */
@@ -1101,7 +1123,7 @@ function main(argv) {
       );
     } else {
       console.log(
-        `Desktop i18n literal ratchet already tight (${result.total} tracked across ${result.scannedFiles} files in ${elapsed} ms).`
+        `i18n literal ratchet already tight (${result.total} tracked across ${result.scannedFiles} files in ${elapsed} ms).`
       );
     }
     return;
@@ -1114,7 +1136,7 @@ function main(argv) {
   }
 
   console.log(
-    `Desktop i18n literal ratchet passed (${result.total} tracked across ${result.scannedFiles} files in ${elapsed} ms).`
+    `i18n literal ratchet passed (${result.total} tracked across ${result.scannedFiles} files in ${elapsed} ms).`
   );
 }
 

@@ -4,6 +4,7 @@ use blocksuite_playground_doc::read::{DatabaseCellValue, DatabaseData};
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineStyle},
+    i18n::Key,
     theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
 
@@ -18,7 +19,7 @@ fn column_menu_rows(
     menu: &ColumnMenuState,
 ) -> (
     bool,
-    Vec<(&'static str, &'static str, DatabaseAuthoringHitKind, bool)>,
+    Vec<(&'static str, Key, DatabaseAuthoringHitKind, bool)>,
 ) {
     let col = data.columns.iter().find(|c| c.id == menu.column_id);
     let is_title = col.is_some_and(|c| c.column_type == "title") || menu.column_id == "title";
@@ -26,7 +27,7 @@ fn column_menu_rows(
     if !is_title {
         rows.push((
             "ToggleTypeSubmenu",
-            "Type",
+            Key::EditorDatabaseColumnMenuKind,
             DatabaseAuthoringHitKind::ColumnMenuToggleTypeSubmenu,
             false,
         ));
@@ -34,21 +35,21 @@ fn column_menu_rows(
     if col.is_some_and(|col| col.column_type == "number") {
         rows.push((
             "NumberFormat",
-            "Number Format",
+            Key::EditorDatabaseColumnMenuNumberFormat,
             DatabaseAuthoringHitKind::ColumnAction(ColumnAction::ToggleNumberFormat),
             false,
         ));
     }
     for (tag, label, action) in [
-        ("Filter", "Filter", ColumnAction::Filter),
+        ("Filter", Key::EditorCommonFilter, ColumnAction::Filter),
         (
             "SortAsc",
-            "Sort Ascending",
+            Key::EditorDatabaseColumnMenuSortAscending,
             ColumnAction::Sort { descending: false },
         ),
         (
             "SortDesc",
-            "Sort Descending",
+            Key::EditorDatabaseColumnMenuSortDescending,
             ColumnAction::Sort { descending: true },
         ),
     ] {
@@ -62,7 +63,7 @@ fn column_menu_rows(
     if !is_title {
         rows.push((
             "InsertLeft",
-            "Insert Left Column",
+            Key::EditorDatabaseColumnMenuInsertLeft,
             DatabaseAuthoringHitKind::ColumnMenuInsertLeft {
                 column_id: menu.column_id.clone(),
             },
@@ -71,7 +72,7 @@ fn column_menu_rows(
     }
     rows.push((
         "InsertRight",
-        "Insert Right Column",
+        Key::EditorDatabaseColumnMenuInsertRight,
         DatabaseAuthoringHitKind::ColumnMenuInsertRight {
             column_id: menu.column_id.clone(),
         },
@@ -80,7 +81,7 @@ fn column_menu_rows(
     if !is_title {
         rows.push((
             "MoveLeft",
-            "Move left",
+            Key::EditorDatabaseColumnMenuMoveLeft,
             DatabaseAuthoringHitKind::ColumnMenuMoveLeft {
                 column_id: menu.column_id.clone(),
             },
@@ -88,7 +89,7 @@ fn column_menu_rows(
         ));
         rows.push((
             "MoveRight",
-            "Move right",
+            Key::EditorDatabaseColumnMenuMoveRight,
             DatabaseAuthoringHitKind::ColumnMenuMoveRight {
                 column_id: menu.column_id.clone(),
             },
@@ -96,7 +97,7 @@ fn column_menu_rows(
         ));
         rows.push((
             "Hide",
-            "Hide in view",
+            Key::EditorDatabaseColumnMenuHide,
             DatabaseAuthoringHitKind::ColumnMenuHide {
                 column_id: menu.column_id.clone(),
             },
@@ -104,13 +105,13 @@ fn column_menu_rows(
         ));
         rows.push((
             "Duplicate",
-            "Duplicate",
+            Key::EditorCommonDuplicate,
             DatabaseAuthoringHitKind::ColumnAction(ColumnAction::Duplicate),
             false,
         ));
         rows.push((
             "Delete",
-            "Delete",
+            Key::EditorCommonDelete,
             DatabaseAuthoringHitKind::ColumnMenuDelete {
                 column_id: menu.column_id.clone(),
             },
@@ -186,7 +187,7 @@ pub(in crate::database) fn render_column_menu_at(
     });
     if menu.rename_draft.is_empty() {
         prims.push(ctx.single_line_clipped(
-            "Column name",
+            Key::EditorDatabaseColumnMenuNamePlaceholder.t(ctx.locale),
             InlineStyle::new(
                 FONT_SANS,
                 TYPOGRAPHY.font_xs_px + 1.0,
@@ -283,7 +284,7 @@ pub(in crate::database) fn render_column_menu_at(
             (row_rect.w - 30.0).max(1.0)
         };
         prims.push(ctx.single_line_clipped(
-            label,
+            label.t(ctx.locale),
             InlineStyle::new(FONT_SANS, TYPOGRAPHY.font_xs_px + 1.0, 400.0, ink),
             row_rect.x + 26.0,
             row_rect.y,
@@ -305,7 +306,7 @@ pub(in crate::database) fn render_column_menu_at(
         }
         if tag == "ToggleTypeSubmenu" {
             prims.push(ctx.single_line_clipped(
-                column_type_label(current_type),
+                column_type_label(current_type).t(ctx.locale),
                 InlineStyle::new(
                     FONT_SANS,
                     TYPOGRAPHY.font_xs_px,
@@ -430,7 +431,7 @@ pub(in crate::database) fn render_column_menu_at(
                 });
             }
             prims.push(ctx.single_line_clipped(
-                label,
+                label.t(ctx.locale),
                 InlineStyle::new(
                     FONT_SANS,
                     TYPOGRAPHY.font_xs_px + 1.0,

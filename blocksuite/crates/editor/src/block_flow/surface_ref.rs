@@ -9,6 +9,7 @@ use blocksuite_playground_doc::read::{BlockContent, BlockNode, PageSnapshot, Sur
 
 use crate::{
     directory::WorkspaceDocDirectory,
+    i18n::{Key, Locale},
     theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
 
@@ -30,6 +31,22 @@ pub(super) fn parse_xywh_rect(raw: &str) -> Option<(f32, f32, f32, f32)> {
         parts.next()??,
         parts.next()??,
     ))
+}
+
+/// Title of a referenced surface element: its own text, or the label of its kind.
+#[derive(Hash)]
+enum TargetTitle {
+    Named(String),
+    Label(Key),
+}
+
+impl TargetTitle {
+    fn text(&self, locale: Locale) -> &str {
+        match self {
+            Self::Named(title) => title,
+            Self::Label(key) => key.t(locale),
+        }
+    }
 }
 
 fn find_frame_node<'a>(root: &'a BlockNode, reference: &str) -> Option<&'a BlockNode> {
@@ -64,7 +81,7 @@ fn find_surface_target_indices(
     owner_entry: &SurfaceRefOwnerEntry,
     bounds_entry: &SurfaceRefBoundsEntry,
     reference: &str,
-) -> Option<(usize, String, (f32, f32, f32, f32), Vec<usize>)> {
+) -> Option<(usize, TargetTitle, (f32, f32, f32, f32), Vec<usize>)> {
     use blocksuite_playground_doc::read::SurfaceElementKind;
     for (surf_idx, (surf_meta, resolved)) in owner_entry
         .surfaces
@@ -84,11 +101,11 @@ fn find_surface_target_indices(
         let inc = descendant_ids(elements, &target.id);
         let title = match &target.kind {
             SurfaceElementKind::Group { title, .. } if !title.plain.trim().is_empty() => {
-                title.plain.trim().to_string()
+                TargetTitle::Named(title.plain.trim().to_string())
             }
-            SurfaceElementKind::Group { .. } => "Canvas Group".to_string(),
-            SurfaceElementKind::Mindmap(_) => "Canvas Mindmap".to_string(),
-            _ => "Canvas Element".to_string(),
+            SurfaceElementKind::Group { .. } => TargetTitle::Label(Key::EditorSurfaceRefGroup),
+            SurfaceElementKind::Mindmap(_) => TargetTitle::Label(Key::EditorSurfaceRefMindmap),
+            _ => TargetTitle::Label(Key::EditorSurfaceRefElement),
         };
         let mut min_x = f64::INFINITY;
         let mut min_y = f64::INFINITY;
@@ -517,9 +534,13 @@ impl FlowPass<'_> {
             _ => None,
         });
         let clean_title = frame_title
-            .or_else(|| surface_target.as_ref().map(|(_, t, _, _)| t.as_str()))
+            .or_else(|| {
+                surface_target
+                    .as_ref()
+                    .map(|(_, t, _, _)| t.text(input.locale))
+            })
             .or_else(|| (!caption.trim().is_empty()).then_some(caption.trim()))
-            .unwrap_or("Canvas Frame");
+            .unwrap_or(Key::EditorSurfaceRefFrame.t(input.locale));
 
         let pad = 12.0;
         let thumb_h = 120.0;

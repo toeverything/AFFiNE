@@ -88,6 +88,7 @@ fn prepare(state: &mut EdgelessCanvasState, doc: &PageSnapshot, rev: u64, window
         viewport_width: 1280.,
         viewport_height: 800.,
         direction: ui::Direction::Ltr,
+        locale: ui_i18n::Locale::En,
         form_factor: FormFactor::Desktop,
         utc_offset_minutes: 0,
         utc_offset_at: None,

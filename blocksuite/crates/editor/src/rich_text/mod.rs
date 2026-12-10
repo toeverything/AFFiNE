@@ -8,6 +8,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::directory::{DocLinkIcon, EditorDocDisplay};
+use crate::i18n::{Key, Locale};
 pub use crate::theme::ThemeMode;
 use crate::theme::{IconPaint, PlaygroundTheme, tokens as raw_tokens};
 use ui::{Bounds, FontWeight, Hsla, Pixels, SharedString, TextAlign};
@@ -204,18 +205,29 @@ pub struct RichParagraph {
     pub(super) display: Option<String>,
     pub(super) spans: Vec<RichSpan>,
     pub(super) index: Arc<TextBiIndex>,
+    /// Language of the chip texts that layout adds (`Equation`, `Error equation`).
+    pub(super) locale: Locale,
 }
 
 impl RichParagraph {
+    /// Uses the `en` chip labels, as the canvas label geometry, search, and export do: their
+    /// results must not change with the language of the viewer. A view uses
+    /// [`Self::from_delta_in`].
     pub fn from_delta(delta: Vec<TextDeltaOp>) -> anyhow::Result<Self> {
-        Self::from_delta_with_reference_resolver(delta, |_| ReferenceResolution::Unknown)
+        Self::from_delta_in(delta, Locale::En)
+    }
+
+    /// Chip labels (`Untitled`, `Equation`) come from the editor catalog in `locale`.
+    pub fn from_delta_in(delta: Vec<TextDeltaOp>, locale: Locale) -> anyhow::Result<Self> {
+        Self::from_delta_with_reference_resolver(delta, locale, |_| ReferenceResolution::Unknown)
     }
 
     pub fn from_delta_with_resolver(
         delta: Vec<TextDeltaOp>,
+        locale: Locale,
         resolve_doc_title: impl Fn(&str) -> Option<String>,
     ) -> anyhow::Result<Self> {
-        Self::from_delta_with_reference_resolver(delta, |id| {
+        Self::from_delta_with_reference_resolver(delta, locale, |id| {
             resolve_doc_title(id).map_or(ReferenceResolution::Unknown, |title| {
                 ReferenceResolution::Found(title, EditorDocDisplay::default())
             })
@@ -224,6 +236,7 @@ impl RichParagraph {
 
     pub fn from_delta_with_reference_resolver(
         delta: Vec<TextDeltaOp>,
+        locale: Locale,
         resolve_reference: impl Fn(&str) -> ReferenceResolution,
     ) -> anyhow::Result<Self> {
         let mut source = String::new();
@@ -283,12 +296,13 @@ impl RichParagraph {
                         ReferenceResolution::Found(t, display) => (t, false, display),
                         ReferenceResolution::Unknown => (String::new(), false, Default::default()),
                         ReferenceResolution::Deleted => {
-                            ("Deleted page".into(), true, Default::default())
+                            let deleted = Key::EditorReferenceDeletedPage.t(locale);
+                            (deleted.into(), true, Default::default())
                         }
                     };
                     let title = alias
                         .or(Some(title.as_str()).filter(|t| !t.is_empty()))
-                        .unwrap_or("Untitled");
+                        .unwrap_or(Key::EditorCommonUntitled.t(locale));
                     let label = format!("{PAGE_PREFIX}{}", title.replace(['\r', '\n'], " "));
                     let icon =
                         DocLinkIcon::resolve(alias.is_some(), reference.links_to_node(), display);
@@ -300,7 +314,7 @@ impl RichParagraph {
                 TextInsert::Text(s) if marks.latex.is_some() && s.bytes().all(|b| b == b' ') => {
                     let tex = marks.latex.as_deref().unwrap_or("");
                     let label = if tex.is_empty() {
-                        "Equation".to_string()
+                        Key::EditorEquationPlaceholder.t(locale).to_string()
                     } else {
                         tex.replace(['\r', '\n'], " ")
                     };
@@ -322,6 +336,7 @@ impl RichParagraph {
             display,
             spans,
             index,
+            locale,
         })
     }
 
@@ -571,6 +586,7 @@ pub fn sample_paragraph() -> anyhow::Result<RichParagraph> {
             marked(" ", "reference", reference),
             plain("."),
         ],
+        Locale::En,
         |id| (id == "release").then(|| "Release guide".to_owned()),
     )
 }
@@ -716,7 +732,7 @@ mod tests {
             (None, None, "Untitled"),
         ] {
             let delta = reference(stored);
-            let p = RichParagraph::from_delta_with_resolver(delta.clone(), |id| {
+            let p = RichParagraph::from_delta_with_resolver(delta.clone(), Locale::En, |id| {
                 assert_eq!(id, "doc:abc");
                 resolved.map(str::to_owned)
             })
@@ -763,17 +779,18 @@ mod tests {
                 format: Some([("reference".into(), deleted_ref)].into()),
             },
         ];
-        let p = RichParagraph::from_delta_with_reference_resolver(delta, |id| match id {
-            "doc:board" => ReferenceResolution::Found(
-                "Architecture Board".into(),
-                EditorDocDisplay {
-                    mode: crate::EditorDocMode::Edgeless,
-                    journal: None,
-                },
-            ),
-            _ => ReferenceResolution::Deleted,
-        })
-        .unwrap();
+        let p =
+            RichParagraph::from_delta_with_reference_resolver(delta, Locale::En, |id| match id {
+                "doc:board" => ReferenceResolution::Found(
+                    "Architecture Board".into(),
+                    EditorDocDisplay {
+                        mode: crate::EditorDocMode::Edgeless,
+                        journal: None,
+                    },
+                ),
+                _ => ReferenceResolution::Deleted,
+            })
+            .unwrap();
         assert!(!p.spans()[0].deleted_reference);
         assert!(p.spans()[1].deleted_reference);
         assert!(p.display_text().contains("Architecture Board"));

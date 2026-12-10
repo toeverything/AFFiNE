@@ -3,6 +3,7 @@
 //! (equation, table, callout, image, bookmark), inline math, and deterministic
 //! scheduler-clock date formatting.
 
+use blocksuite_editor::i18n::Key;
 use blocksuite_playground_doc::{
     DocError, DocResult,
     read::{BlockContent, BlockNode},
@@ -677,7 +678,7 @@ impl PlaygroundView {
             return Ok(());
         }
         if bytes.len() > Self::MAX_PICKED_IMAGE_BYTES {
-            self.show_timed_context_toast("Image exceeds 32 MB limit", cx);
+            self.show_timed_context_toast(Key::EditorMediaPickerImageTooLarge.t(self.locale), cx);
             return Ok(());
         }
         let Some((render_img, px_w, px_h)) = crate::block_flow::decode_image_with_dimensions(bytes)

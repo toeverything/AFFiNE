@@ -18,6 +18,7 @@ use serde_json::json;
 
 use crate::{
     block_flow::{InlineLayout, InlineStyle},
+    i18n::Key,
     theme::{FONT_SANS, PlaygroundTheme, TYPOGRAPHY},
 };
 
@@ -46,7 +47,8 @@ fn default_width_for_type(col_type: &str) -> f32 {
 /// One visible Table column resolved from `view.columns` and schema fallback.
 pub(super) struct ResolvedTableCol<'a> {
     pub id: String,
-    pub name: String,
+    /// `None`: a title column without a name, shown as `Title`.
+    pub name: Option<String>,
     pub col_type: String,
     pub width: f32,
     pub schema: Option<&'a DatabaseColumn>,
@@ -100,8 +102,7 @@ pub(super) fn resolve_visible_columns<'a>(
                 id: title_col_id.to_string(),
                 name: title_schema
                     .map(|c| c.name.clone())
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or_else(|| "Title".to_string()),
+                    .filter(|n| !n.is_empty()),
                 col_type,
                 width: title_w.round(),
                 schema: title_schema,
@@ -127,7 +128,7 @@ pub(super) fn resolve_visible_columns<'a>(
         );
         result.push(ResolvedTableCol {
             id: schema.id.clone(),
-            name: schema.name.clone(),
+            name: Some(schema.name.clone()),
             col_type: schema.column_type.clone(),
             width: w.round(),
             schema: Some(schema),
@@ -140,7 +141,7 @@ pub(super) fn resolve_visible_columns<'a>(
         seen.push(schema.id.clone());
         result.push(ResolvedTableCol {
             id: schema.id.clone(),
-            name: schema.name.clone(),
+            name: Some(schema.name.clone()),
             col_type: schema.column_type.clone(),
             width: default_width_for_type(&schema.column_type),
             schema: Some(schema),
@@ -182,16 +183,16 @@ pub(super) fn stored_column_order<'a>(
 }
 
 /// Canonical `0.27.5` column types selectable from the column type switcher.
-pub const COLUMN_TYPES: [(&str, &str); 9] = [
-    ("title", "Title"),
-    ("rich-text", "Text"),
-    ("select", "Select"),
-    ("multi-select", "Multi-select"),
-    ("number", "Number"),
-    ("checkbox", "Checkbox"),
-    ("date", "Date"),
-    ("progress", "Progress"),
-    ("link", "URL"),
+pub const COLUMN_TYPES: [(&str, Key); 9] = [
+    ("title", Key::EditorDatabaseColumnTypeTitle),
+    ("rich-text", Key::EditorDatabaseColumnTypeText),
+    ("select", Key::EditorDatabaseColumnTypeSelect),
+    ("multi-select", Key::EditorDatabaseColumnTypeMultiSelect),
+    ("number", Key::EditorDatabaseColumnTypeNumber),
+    ("checkbox", Key::EditorDatabaseColumnTypeCheckbox),
+    ("date", Key::EditorDatabaseColumnTypeDate),
+    ("progress", Key::EditorDatabaseColumnTypeProgress),
+    ("link", Key::EditorDatabaseColumnTypeUrl),
 ];
 
 /// Default tag color palette for newly created `select` / `multi-select` options.
@@ -208,11 +209,11 @@ pub const TAG_COLOR_PALETTE: [&str; 9] = [
 ];
 
 /// Human-readable display label for a BlockSuite column type wire id.
-pub fn column_type_label(col_type: &str) -> &'static str {
+pub fn column_type_label(col_type: &str) -> Key {
     COLUMN_TYPES
         .iter()
         .find(|(id, _)| *id == col_type)
-        .map_or("Text", |(_, label)| *label)
+        .map_or(Key::EditorDatabaseColumnTypeText, |(_, label)| *label)
 }
 
 /// Build a fresh `DatabaseColumnSpec` with `0.27.5`-compatible default `data`.
@@ -541,6 +542,7 @@ mod tests {
                     theme,
                     palette: theme.palette(),
                     direction: Direction::Ltr,
+                    locale: crate::i18n::Locale::En,
                     form_factor: FormFactor::Desktop,
                     width: 600.0,
                     mobile_readonly: false,

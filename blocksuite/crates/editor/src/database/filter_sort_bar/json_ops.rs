@@ -5,6 +5,8 @@
 use blocksuite_playground_doc::read::{DatabaseColumn, DatabaseGroupBy};
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
 
+use crate::i18n::{self, Key, Locale};
+
 use super::{format_database_date, parse_date_input_ms};
 
 /// One flat filter rule specification (used by tests and draft creation).
@@ -31,51 +33,39 @@ pub struct SortRuleItem {
     pub desc: bool,
 }
 
-/// Per-column-type `0.27.5` wire filter operators (`(function_name, display_label)`),
-/// aligned 1:1 with `blocksuite/affine/data-view/src/core/filter/filter-fn/*.ts`.
-pub fn operators_for_column_type(col_type: &str) -> &'static [(&'static str, &'static str)] {
+/// Per-column-type `0.27.5` wire filter operators (function names), aligned 1:1 with
+/// `blocksuite/affine/data-view/src/core/filter/filter-fn/*.ts`. [`filter_op_label`] gives the
+/// label of each.
+pub fn operators_for_column_type(col_type: &str) -> &'static [&'static str] {
     match col_type {
         "number" | "progress" => &[
-            ("equal", "="),
-            ("notEqual", "≠"),
-            ("greatThan", ">"),
-            ("lessThan", "<"),
-            ("isEmpty", "is empty"),
-            ("isNotEmpty", "is not empty"),
+            "equal",
+            "notEqual",
+            "greatThan",
+            "lessThan",
+            "isEmpty",
+            "isNotEmpty",
         ],
-        "checkbox" => &[
-            ("isChecked", "is checked"),
-            ("isUnchecked", "is not checked"),
-        ],
-        "date" => &[
-            ("before", "before"),
-            ("after", "after"),
-            ("isEmpty", "is empty"),
-            ("isNotEmpty", "is not empty"),
-        ],
-        "select" => &[
-            ("isOneOf", "is one of"),
-            ("isNotOneOf", "is not one of"),
-            ("isEmpty", "is empty"),
-            ("isNotEmpty", "is not empty"),
-        ],
+        "checkbox" => &["isChecked", "isUnchecked"],
+        "date" => &["before", "after", "isEmpty", "isNotEmpty"],
+        "select" => &["isOneOf", "isNotOneOf", "isEmpty", "isNotEmpty"],
         "multi-select" => &[
-            ("containsOneOf", "contains one of"),
-            ("doesNotContainOneOf", "does not contain one of"),
-            ("containsAll", "contains all"),
-            ("doesNotContainAll", "does not contain all"),
-            ("isEmpty", "is empty"),
-            ("isNotEmpty", "is not empty"),
+            "containsOneOf",
+            "doesNotContainOneOf",
+            "containsAll",
+            "doesNotContainAll",
+            "isEmpty",
+            "isNotEmpty",
         ],
         _ => &[
-            ("is", "is"),
-            ("isNot", "is not"),
-            ("contains", "contains"),
-            ("doesNoContains", "does not contain"),
-            ("startsWith", "starts with"),
-            ("endsWith", "ends with"),
-            ("isEmpty", "is empty"),
-            ("isNotEmpty", "is not empty"),
+            "is",
+            "isNot",
+            "contains",
+            "doesNoContains",
+            "startsWith",
+            "endsWith",
+            "isEmpty",
+            "isNotEmpty",
         ],
     }
 }
@@ -84,7 +74,8 @@ pub fn operators_for_column_type(col_type: &str) -> &'static [(&'static str, &'s
 pub fn default_operator_for_column_type(col_type: &str) -> &'static str {
     operators_for_column_type(col_type)
         .first()
-        .map_or("is", |(id, _)| *id)
+        .copied()
+        .unwrap_or("is")
 }
 
 /// Whether `func` takes no value argument (`args: []`).
@@ -95,40 +86,41 @@ pub fn filter_op_takes_no_arg(func: &str) -> bool {
     )
 }
 
-pub fn filter_op_label(func: &str) -> &'static str {
-    match func {
-        "is" => "is",
-        "isNot" => "is not",
-        "equal" => "=",
-        "notEqual" => "≠",
-        "contains" => "contains",
-        "doesNotContain" | "doesNoContains" => "does not contain",
-        "startsWith" => "starts with",
-        "endsWith" => "ends with",
-        "greatThan" | "greaterThan" => ">",
-        "lessThan" => "<",
-        "greatThanOrEqual" | "greaterThanOrEqual" => "≥",
-        "lessThanOrEqual" => "≤",
-        "before" => "before",
-        "after" => "after",
-        "isOneOf" => "is one of",
-        "isNotOneOf" => "is not one of",
-        "containsOneOf" => "contains one of",
-        "doesNotContainOneOf" => "does not contain",
-        "containsAll" => "contains all",
-        "doesNotContainAll" => "does not contain all",
-        "isChecked" | "true" => "is checked",
-        "isNotChecked" | "isUnchecked" | "false" => "is not checked",
-        "isEmpty" => "is empty",
-        "isNotEmpty" => "is not empty",
-        _ => "is",
-    }
+pub fn filter_op_label(func: &str, locale: Locale) -> &'static str {
+    let key = match func {
+        "equal" => return "=",
+        "notEqual" => return "≠",
+        "greatThan" | "greaterThan" => return ">",
+        "lessThan" => return "<",
+        "greatThanOrEqual" | "greaterThanOrEqual" => return "≥",
+        "lessThanOrEqual" => return "≤",
+        "isNot" => Key::EditorDatabaseFilterOpIsNot,
+        "contains" => Key::EditorDatabaseFilterOpContains,
+        "doesNotContain" | "doesNoContains" | "doesNotContainOneOf" => {
+            Key::EditorDatabaseFilterOpDoesNotContain
+        }
+        "startsWith" => Key::EditorDatabaseFilterOpStartsWith,
+        "endsWith" => Key::EditorDatabaseFilterOpEndsWith,
+        "before" => Key::EditorDatabaseFilterOpBefore,
+        "after" => Key::EditorDatabaseFilterOpAfter,
+        "isOneOf" => Key::EditorDatabaseFilterOpIsOneOf,
+        "isNotOneOf" => Key::EditorDatabaseFilterOpIsNotOneOf,
+        "containsOneOf" => Key::EditorDatabaseFilterOpContainsOneOf,
+        "containsAll" => Key::EditorDatabaseFilterOpContainsAll,
+        "doesNotContainAll" => Key::EditorDatabaseFilterOpDoesNotContainAll,
+        "isChecked" | "true" => Key::EditorDatabaseFilterOpIsChecked,
+        "isNotChecked" | "isUnchecked" | "false" => Key::EditorDatabaseFilterOpIsNotChecked,
+        "isEmpty" => Key::EditorDatabaseFilterOpIsEmpty,
+        "isNotEmpty" => Key::EditorDatabaseFilterOpIsNotEmpty,
+        _ => Key::EditorDatabaseFilterOpIs,
+    };
+    key.t(locale)
 }
 
 /// Normalize a draft operator to the canonical Web `0.27.5` wire function name for `col_type`.
 pub fn normalize_operator_for_column_type(col_type: &str, func: &str, raw_value: &str) -> String {
     let valid = operators_for_column_type(col_type);
-    if valid.iter().any(|(id, _)| *id == func) {
+    if valid.contains(&func) {
         return func.to_string();
     }
     match col_type {
@@ -220,6 +212,7 @@ pub(super) fn parse_filter_chips(
     filter: Option<&JsonValue>,
     columns: &[DatabaseColumn],
     offset_at_ms: &dyn Fn(i64) -> i32,
+    locale: Locale,
 ) -> Vec<FilterChipItem> {
     let Some(conditions) = filter
         .and_then(|f| f.get("conditions"))
@@ -259,7 +252,7 @@ pub(super) fn parse_filter_chips(
                 .get("function")
                 .and_then(JsonValue::as_str)
                 .unwrap_or("is");
-            let op_lbl = filter_op_label(func);
+            let op_lbl = filter_op_label(func, locale);
             let arg_text = cond
                 .get("args")
                 .and_then(JsonValue::as_array)
@@ -268,11 +261,11 @@ pub(super) fn parse_filter_chips(
                 .map(|v| format_condition_arg(v, col, offset_at_ms))
                 .unwrap_or_default();
             let label = if filter_op_takes_no_arg(func) {
-                format!("{col_name} {op_lbl}")
+                i18n::editor_database_filter_chip(locale, &col_name, &op_lbl)
             } else if arg_text.is_empty() {
-                format!("{col_name} {op_lbl} <empty>")
+                i18n::editor_database_filter_chip_empty(locale, &col_name, &op_lbl)
             } else {
-                format!("{col_name} {op_lbl} {arg_text}")
+                i18n::editor_database_filter_chip_value(locale, &col_name, &op_lbl, &arg_text)
             };
             FilterChipItem {
                 condition_index: idx,
@@ -649,7 +642,7 @@ mod tests {
                 name: "Probe".into(),
                 data: json!({}),
             }];
-            for (op_id, _) in operators_for_column_type(col_type) {
+            for op_id in operators_for_column_type(col_type) {
                 let cond = rule_to_condition_json(
                     &FilterRuleItem {
                         column_id: "c-probe".into(),

@@ -9,6 +9,7 @@ use ui::{
 
 use crate::{
     block_flow::FlowRect,
+    i18n::{Key, Locale},
     overlays::{
         BookmarkCardStyle, Placement, TOOLBAR_CHROME_BORDER, TOOLBAR_MENU_PADDING,
         hostname_preview, place_popover,
@@ -126,6 +127,7 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
     open_sub: Option<ElementSubMenu>,
     show_tooltips: bool,
     palette: &Palette,
+    locale: Locale,
     cx: &mut Context<V>,
 ) {
     use ui_tokens::icons;
@@ -165,7 +167,7 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
                 icon_action_btn(
                     "el-tb-media-open",
                     ui::snap_id!("chrome.edgeless_element_toolbar.media_open"),
-                    "Open",
+                    Key::EditorCommonOpen.t(locale),
                     icons::EXPAND_FULL.name,
                     false,
                     show_tooltips,
@@ -181,7 +183,7 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
             icon_action_btn(
                 "el-tb-media-copy-link",
                 ui::snap_id!("chrome.edgeless_element_toolbar.media_copy_link"),
-                "Copy link",
+                Key::EditorCommonCopyLink.t(locale),
                 icons::COPY.name,
                 false,
                 show_tooltips,
@@ -194,9 +196,9 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
 
     if sb.can_toggle_view {
         let view_label = if sb.is_embed_view {
-            "Embed view"
+            Key::EditorCommonEmbedView.t(locale)
         } else {
-            "Card view"
+            Key::EditorCommonCardView.t(locale)
         };
         row.submenu(
             ElementSubMenu::MediaView,
@@ -228,7 +230,7 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
             icon_action_btn(
                 "el-tb-media-style",
                 ui::snap_id!("chrome.edgeless_element_toolbar.media_style"),
-                "Card style",
+                Key::EditorCommonCardStyle.t(locale),
                 icons::PALETTE.name,
                 open_sub == Some(ElementSubMenu::MediaStyle),
                 show_tooltips,
@@ -244,7 +246,7 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
         icon_action_btn(
             "el-tb-media-caption",
             ui::snap_id!("chrome.edgeless_element_toolbar.media_caption"),
-            "Caption",
+            Key::EditorCommonCaption.t(locale),
             icons::CAPTION.name,
             !sb.caption.is_empty(),
             show_tooltips,
@@ -260,7 +262,7 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
             icon_action_btn(
                 "el-tb-media-download",
                 ui::snap_id!("chrome.edgeless_element_toolbar.media_download"),
-                "Download",
+                Key::EditorCommonDownload.t(locale),
                 icons::DOWNLOAD.name,
                 false,
                 show_tooltips,
@@ -281,6 +283,7 @@ pub(super) fn build_media_menu<V: EdgelessElementToolbarHost>(
     viewport_height: f32,
     palette: &Palette,
     theme: PlaygroundTheme,
+    locale: Locale,
     cx: &mut Context<V>,
 ) -> (AnyElement, FlowRect) {
     if menu == ElementSubMenu::MediaStyle {
@@ -290,23 +293,27 @@ pub(super) fn build_media_menu<V: EdgelessElementToolbarHost>(
             (viewport_width, viewport_height),
             palette,
             theme,
+            locale,
             cx,
         );
     }
     let (panel_bg, border_col, shadows) = toolbar_chrome_tokens(palette, theme);
-    let rows: Vec<_> = [("card", "Card view", false), ("embed", "Embed view", true)]
-        .into_iter()
-        .filter(|&(_, _, embed)| !embed || sb.can_toggle_view)
-        .map(|(key, label, embed)| {
-            let active = embed == sb.is_embed_view;
-            let action = if active {
-                EdgelessElementAction::ToggleSubMenu(ElementSubMenu::MediaView)
-            } else {
-                EdgelessElementAction::MediaToggleView
-            };
-            (key, label, active, action)
-        })
-        .collect();
+    let rows: Vec<_> = [
+        ("card", Key::EditorCommonCardView.t(locale), false),
+        ("embed", Key::EditorCommonEmbedView.t(locale), true),
+    ]
+    .into_iter()
+    .filter(|&(_, _, embed)| !embed || sb.can_toggle_view)
+    .map(|(key, label, embed)| {
+        let active = embed == sb.is_embed_view;
+        let action = if active {
+            EdgelessElementAction::ToggleSubMenu(ElementSubMenu::MediaView)
+        } else {
+            EdgelessElementAction::MediaToggleView
+        };
+        (key, label, active, action)
+    })
+    .collect();
     const ROW_H: f32 = 28.0;
     const GAP: f32 = 2.0;
     const PAD: f32 = 4.0;
@@ -388,6 +395,7 @@ fn build_card_style_menu<V: EdgelessElementToolbarHost>(
     viewport: (f32, f32),
     palette: &Palette,
     theme: PlaygroundTheme,
+    locale: Locale,
     cx: &mut Context<V>,
 ) -> (AnyElement, FlowRect) {
     use BookmarkCardStyle::{Cube, List};
@@ -433,9 +441,15 @@ fn build_card_style_menu<V: EdgelessElementToolbarHost>(
 
     for &style in styles {
         let (key, label) = match (attachment, style) {
-            (true, List) => ("horizontalThin", "Horizontal style"),
-            (true, Cube) => ("cubeThick", "Vertical style"),
-            _ => (style.wire_value(), style.thumbnail_label()),
+            (true, List) => (
+                "horizontalThin",
+                Key::EditorElementToolbarCardStyleHorizontal.t(locale),
+            ),
+            (true, Cube) => (
+                "cubeThick",
+                Key::EditorElementToolbarCardStyleVertical.t(locale),
+            ),
+            _ => (style.wire_value(), style.thumbnail_label().t(locale)),
         };
         let selected = sb.card_style == key
             || (attachment

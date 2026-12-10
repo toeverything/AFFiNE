@@ -16,6 +16,7 @@ use crate::{
     edgeless::toolbar::mindmap_menu::{
         MINDMAP_PREVIEW_SIZE, MINDMAP_STYLES, mindmap_style_preview,
     },
+    i18n::{Key, Locale},
     overlays::{PlacedPopover, Placement, place_popover, text_align_icon},
     theme::{IconPaint, Palette, PlaygroundTheme, TYPOGRAPHY},
 };
@@ -227,6 +228,7 @@ pub(super) fn build_sub_menu_pill<V: EdgelessElementToolbarHost>(
     viewport_height: f32,
     palette: &Palette,
     theme: PlaygroundTheme,
+    locale: Locale,
     window: &mut ui::Window,
     cx: &mut Context<V>,
 ) -> Option<(AnyElement, FlowRect)> {
@@ -240,6 +242,7 @@ pub(super) fn build_sub_menu_pill<V: EdgelessElementToolbarHost>(
                     FlowRect::new(0.0, 0.0, viewport_width, viewport_height),
                     palette,
                     theme,
+                    locale,
                     cx,
                 )
             })
@@ -252,6 +255,7 @@ pub(super) fn build_sub_menu_pill<V: EdgelessElementToolbarHost>(
             viewport_height,
             palette,
             theme,
+            locale,
             cx,
         )),
         ElementSubMenu::NoteStyle | ElementSubMenu::NoteShadow if summary.has_note_shadow => {
@@ -262,6 +266,7 @@ pub(super) fn build_sub_menu_pill<V: EdgelessElementToolbarHost>(
                 viewport_height,
                 palette,
                 theme,
+                locale,
                 window,
                 cx,
             ))
@@ -298,6 +303,7 @@ pub(super) fn build_sub_menu_pill<V: EdgelessElementToolbarHost>(
                     viewport_height,
                     palette,
                     theme,
+                    locale,
                     cx,
                 )
             })
@@ -327,6 +333,7 @@ pub(super) fn build_sub_menu_pill<V: EdgelessElementToolbarHost>(
             viewport_height,
             palette,
             theme,
+            locale,
             cx,
         )),
         ElementSubMenu::MindmapStyle => {
@@ -336,7 +343,7 @@ pub(super) fn build_sub_menu_pill<V: EdgelessElementToolbarHost>(
                 .map(|(style, _, id, label)| {
                     (
                         id,
-                        label,
+                        label.t(locale),
                         StripIcon::Mindmap(style),
                         active == style,
                         EdgelessElementAction::SetMindmapStyle(style),
@@ -358,35 +365,35 @@ pub(super) fn build_sub_menu_pill<V: EdgelessElementToolbarHost>(
             let items = vec![
                 (
                     "rect",
-                    "Rectangle",
+                    Key::EditorElementToolbarShapeRectangle.t(locale),
                     StripIcon::Glyph("SquareIcon"),
                     summary.shape_preset == ShapePreset::Rect,
                     EdgelessElementAction::SetShapeType(ShapePreset::Rect),
                 ),
                 (
                     "ellipse",
-                    "Ellipse",
+                    Key::EditorElementToolbarShapeEllipse.t(locale),
                     StripIcon::Glyph(ui_tokens::icons::ELLIPSE.name),
                     summary.shape_preset == ShapePreset::Ellipse,
                     EdgelessElementAction::SetShapeType(ShapePreset::Ellipse),
                 ),
                 (
                     "diamond",
-                    "Diamond",
+                    Key::EditorElementToolbarShapeDiamond.t(locale),
                     StripIcon::Glyph("DiamondIcon"),
                     summary.shape_preset == ShapePreset::Diamond,
                     EdgelessElementAction::SetShapeType(ShapePreset::Diamond),
                 ),
                 (
                     "triangle",
-                    "Triangle",
+                    Key::EditorElementToolbarShapeTriangle.t(locale),
                     StripIcon::Glyph("TriangleIcon"),
                     summary.shape_preset == ShapePreset::Triangle,
                     EdgelessElementAction::SetShapeType(ShapePreset::Triangle),
                 ),
                 (
                     "rounded_rect",
-                    "Rounded rectangle",
+                    Key::EditorElementToolbarShapeRoundedRectangle.t(locale),
                     StripIcon::Glyph("RoundedRectangleIcon"),
                     summary.shape_preset == ShapePreset::RoundedRect,
                     EdgelessElementAction::SetShapeType(ShapePreset::RoundedRect),
@@ -407,14 +414,14 @@ pub(super) fn build_sub_menu_pill<V: EdgelessElementToolbarHost>(
             let items = vec![
                 (
                     "general",
-                    "General",
+                    Key::EditorElementToolbarRoughGeneral.t(locale),
                     StripIcon::Glyph(rough_style_icon(false)),
                     !summary.scribbled,
                     EdgelessElementAction::SetRoughStyle(false),
                 ),
                 (
                     "scribbled",
-                    "Scribbled",
+                    Key::EditorElementToolbarRoughScribbled.t(locale),
                     StripIcon::Glyph(rough_style_icon(true)),
                     summary.scribbled,
                     EdgelessElementAction::SetRoughStyle(true),
@@ -446,16 +453,36 @@ pub(super) fn build_sub_menu_pill<V: EdgelessElementToolbarHost>(
                 EdgelessElementAction::SetConnectorRearEndpoint
             };
             let mut items = [
-                ("none", "None", EndpointStyle::None),
-                ("arrow", "Arrow", EndpointStyle::Arrow),
-                ("triangle", "Triangle", EndpointStyle::Triangle),
-                ("circle", "Circle", EndpointStyle::Circle),
-                ("diamond", "Diamond", EndpointStyle::Diamond),
+                (
+                    "none",
+                    Key::EditorElementToolbarEndpointNone,
+                    EndpointStyle::None,
+                ),
+                (
+                    "arrow",
+                    Key::EditorElementToolbarEndpointArrow,
+                    EndpointStyle::Arrow,
+                ),
+                (
+                    "triangle",
+                    Key::EditorElementToolbarEndpointTriangle,
+                    EndpointStyle::Triangle,
+                ),
+                (
+                    "circle",
+                    Key::EditorElementToolbarEndpointCircle,
+                    EndpointStyle::Circle,
+                ),
+                (
+                    "diamond",
+                    Key::EditorElementToolbarEndpointDiamond,
+                    EndpointStyle::Diamond,
+                ),
             ]
             .map(|(id, label, style)| {
                 (
                     id,
-                    label,
+                    label.t(locale),
                     StripIcon::Glyph(connector_endpoint_icon(style, start)),
                     selected == style,
                     action(style),
@@ -479,21 +506,21 @@ pub(super) fn build_sub_menu_pill<V: EdgelessElementToolbarHost>(
             let items = vec![
                 (
                     "curve",
-                    "Curve",
+                    Key::EditorEdgelessConnectorCurve.t(locale),
                     StripIcon::Glyph("ConnectorCIcon"),
                     summary.connector_mode == ConnectorMode::Curve,
                     EdgelessElementAction::SetConnectorMode(ConnectorMode::Curve),
                 ),
                 (
                     "elbowed",
-                    "Elbowed",
+                    Key::EditorEdgelessConnectorElbowed.t(locale),
                     StripIcon::Glyph("ConnectorEIcon"),
                     summary.connector_mode == ConnectorMode::Orthogonal,
                     EdgelessElementAction::SetConnectorMode(ConnectorMode::Orthogonal),
                 ),
                 (
                     "straight",
-                    "Straight",
+                    Key::EditorEdgelessConnectorStraight.t(locale),
                     StripIcon::Glyph("ConnectorLIcon"),
                     summary.connector_mode == ConnectorMode::Straight,
                     EdgelessElementAction::SetConnectorMode(ConnectorMode::Straight),
@@ -543,10 +570,23 @@ pub(super) fn build_sub_menu_pill<V: EdgelessElementToolbarHost>(
                 Some(EDGELESS_VIEWPORT_ID),
             );
             for (id, label, align) in [
-                ("left", "Align left", TextAlign::Left),
-                ("center", "Align center", TextAlign::Center),
-                ("right", "Align right", TextAlign::Right),
+                (
+                    "left",
+                    Key::EditorElementToolbarTextAlignMenuLeft,
+                    TextAlign::Left,
+                ),
+                (
+                    "center",
+                    Key::EditorElementToolbarTextAlignMenuCenter,
+                    TextAlign::Center,
+                ),
+                (
+                    "right",
+                    Key::EditorElementToolbarTextAlignMenuRight,
+                    TextAlign::Right,
+                ),
             ] {
+                let label = label.t(locale);
                 let active = summary.text_align == align;
                 let col = if active { palette.brand } else { palette.icon };
                 let btn = div()
@@ -590,6 +630,7 @@ pub(super) fn build_sub_menu_pill<V: EdgelessElementToolbarHost>(
             viewport_height,
             palette,
             theme,
+            locale,
             cx,
         ),
     }
@@ -604,6 +645,7 @@ fn build_text_chip_submenu<V: EdgelessElementToolbarHost>(
     viewport_height: f32,
     palette: &Palette,
     theme: PlaygroundTheme,
+    locale: Locale,
     cx: &mut Context<V>,
 ) -> Option<(AnyElement, FlowRect)> {
     let (panel_bg, border_col, shadows) = toolbar_chrome_tokens(palette, theme);
@@ -615,19 +657,19 @@ fn build_text_chip_submenu<V: EdgelessElementToolbarHost>(
             vec![
                 (
                     "left",
-                    "Left",
+                    Key::EditorElementToolbarMindmapLayoutLeft.t(locale),
                     cur == MindmapLayoutType::Left,
                     EdgelessElementAction::SetMindmapLayout(MindmapLayoutType::Left),
                 ),
                 (
                     "balance",
-                    "Radial",
+                    Key::EditorElementToolbarMindmapLayoutRadial.t(locale),
                     cur == MindmapLayoutType::Balance,
                     EdgelessElementAction::SetMindmapLayout(MindmapLayoutType::Balance),
                 ),
                 (
                     "right",
-                    "Right",
+                    Key::EditorElementToolbarMindmapLayoutRight.t(locale),
                     cur == MindmapLayoutType::Right,
                     EdgelessElementAction::SetMindmapLayout(MindmapLayoutType::Right),
                 ),

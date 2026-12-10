@@ -85,6 +85,8 @@ pub(super) struct DbRenderCtx<'a> {
     pub theme: PlaygroundTheme,
     pub palette: Palette,
     pub direction: ui::Direction,
+    /// Language of the database texts.
+    pub locale: crate::i18n::Locale,
     pub form_factor: crate::block_flow::FormFactor,
     pub width: f32,
     pub mobile_readonly: bool,
@@ -500,6 +502,7 @@ mod tests {
                     theme,
                     palette: theme.palette(),
                     direction: Direction::Ltr,
+                    locale: crate::i18n::Locale::En,
                     form_factor: FormFactor::Desktop,
                     width: 600.0,
                     mobile_readonly: false,
@@ -575,7 +578,7 @@ mod tests {
             title: RichText::default(),
             columns: Vec::new(),
             rows: Vec::new(),
-            views: vec![default_table_view()],
+            views: vec![default_table_view(crate::i18n::Locale::En)],
             cells: BTreeMap::new(),
         };
         let ui_state = DatabaseUiState::default();
@@ -600,6 +603,7 @@ mod tests {
                     theme,
                     palette: theme.palette(),
                     direction: Direction::Ltr,
+                    locale: crate::i18n::Locale::En,
                     form_factor: crate::block_flow::FormFactor::Desktop,
                     width: 600.0,
                     mobile_readonly: false,

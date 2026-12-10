@@ -4,6 +4,7 @@ use ui::{
 
 use crate::{
     block_flow::FlowRect,
+    i18n::Key,
     theme::{Palette, TYPOGRAPHY},
 };
 
@@ -65,7 +66,7 @@ impl Overlays {
             .as_ref()
             .zip(live_anchor)
             .map(|(p, anchor_world)| {
-                let label_text = p.target.display_label_cow().into_owned();
+                let label_text = p.target.display_label_cow(scene.locale).into_owned();
                 let desired_label_w = Self::link_popup_label_width(&label_text);
                 let (placed_rect, label_w, content_width) = Self::link_popup_layout(
                     show_open_split,
@@ -195,6 +196,7 @@ impl Overlays {
                 ui::snap_id!("overlay.link_popup.open_menu"),
                 "overlay.link_popup",
                 OpenTarget::Doc,
+                scene.locale,
                 ref_same_doc,
                 open_menu_open,
                 interactive,
@@ -247,7 +249,7 @@ impl Overlays {
                 "link-popup-copy",
                 ui::snap_id!("overlay.link_popup.copy"),
                 "overlay.link_popup",
-                "Copy link",
+                Key::EditorCommonCopyLink.t(scene.locale),
                 FlowRect::new(cursor_x, btn_y, btn, btn),
                 false,
                 interactive,
@@ -261,7 +263,7 @@ impl Overlays {
                 "link-popup-copy",
                 ui::snap_id!("overlay.link_popup.copy"),
                 "overlay.link_popup",
-                "Copy link",
+                Key::EditorCommonCopyLink.t(scene.locale),
                 FlowRect::new(cursor_x, btn_y, btn, btn),
                 false,
                 interactive,
@@ -276,7 +278,7 @@ impl Overlays {
                     "link-popup-alias",
                     ui::snap_id!("overlay.link_popup.alias"),
                     "overlay.link_popup",
-                    "Edit Alias",
+                    Key::EditorLinkPopupEditAlias.t(scene.locale),
                     FlowRect::new(cursor_x, btn_y, btn, btn),
                     false,
                     interactive,
@@ -290,7 +292,7 @@ impl Overlays {
                     "link-popup-edit",
                     ui::snap_id!("overlay.link_popup.edit"),
                     "overlay.link_popup",
-                    "Edit Description",
+                    Key::EditorLinkPopupEditDescription.t(scene.locale),
                     FlowRect::new(cursor_x, btn_y, btn, btn),
                     false,
                     interactive,
@@ -330,8 +332,8 @@ impl Overlays {
                         Some("overlay.link_popup"),
                     )
                     .snapshot_focused(view_open)
-                    .snapshot_text("Inline view")
-                    .child("Inline view")
+                    .snapshot_text(Key::EditorCommonInlineView.t(scene.locale))
+                    .child(Key::EditorCommonInlineView.t(scene.locale))
                     .child(chrome_icon(ChromeIcon::ChevronDown, 12.0, view_ink));
                 if interactive {
                     let ev = if open_menu_open {
@@ -357,7 +359,7 @@ impl Overlays {
                 "link-popup-more",
                 ui::snap_id!("overlay.link_popup.more"),
                 "overlay.link_popup",
-                "More",
+                Key::EditorCommonMore.t(scene.locale),
                 FlowRect::new(cursor_x, btn_y, btn, btn),
                 more_open,
                 interactive,
@@ -382,10 +384,15 @@ impl Overlays {
             submenu_panel = Some(panel);
         } else if interactive && !scene.page_readonly && view_open {
             let mut rows: Vec<(&str, &str, bool, Option<LinkPopupAction>)> = vec![
-                ("inline", "Inline view", true, None),
+                (
+                    "inline",
+                    Key::EditorCommonInlineView.t(scene.locale),
+                    true,
+                    None,
+                ),
                 (
                     "card",
-                    "Card view",
+                    Key::EditorCommonCardView.t(scene.locale),
                     false,
                     Some(LinkPopupAction::ConvertToCard),
                 ),
@@ -393,7 +400,7 @@ impl Overlays {
             if can_embed {
                 rows.push((
                     "embed",
-                    "Embed view",
+                    Key::EditorCommonEmbedView.t(scene.locale),
                     false,
                     Some(LinkPopupAction::ConvertToEmbed),
                 ));
@@ -448,7 +455,12 @@ impl Overlays {
                 POPOVER_EDGE_MARGIN,
             );
             popup.submenu_rect = Some(menu_placed.rect);
-            let unlink_label = if is_ref { "Delete" } else { "Remove link" };
+            let unlink_label = if is_ref {
+                Key::EditorCommonDelete
+            } else {
+                Key::EditorCommonRemoveLink
+            }
+            .t(scene.locale);
             let panel = toolbar_dropdown_panel(
                 "link-popup-more-menu",
                 menu_placed.rect,
@@ -606,6 +618,7 @@ mod tests {
                 bottom_toolbar_inset: 0.0,
                 scroll_y: 0.0,
                 direction: Direction::Ltr,
+                locale: ui_i18n::Locale::En,
                 form_factor: FormFactor::Desktop,
                 default_code_line_numbers: None,
                 is_touch: false,

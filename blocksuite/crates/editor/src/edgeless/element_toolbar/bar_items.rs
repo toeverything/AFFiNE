@@ -3,7 +3,10 @@
 use blocksuite_playground_doc::read::{ConnectorMode, MindmapLayoutType, StrokeStyle};
 use ui::{BorderStyle, Bounds, Context, Corners, Edges, Hsla, canvas, point, prelude::*, px, size};
 
-use crate::theme::{IconPaint, Palette};
+use crate::{
+    i18n::{self, Key, Locale},
+    theme::{IconPaint, Palette},
+};
 
 use super::{
     EdgelessElementAction, EdgelessElementToolbarHost, ElementColorSlot, ElementSubMenu,
@@ -50,6 +53,7 @@ fn append_frame_or_group_actions<V: EdgelessElementToolbarHost>(
     frame: bool,
     show_tooltips: bool,
     palette: &Palette,
+    locale: Locale,
     cx: &mut Context<V>,
 ) {
     let (insert_id, insert_action) = if frame {
@@ -68,7 +72,7 @@ fn append_frame_or_group_actions<V: EdgelessElementToolbarHost>(
         text_action_btn(
             insert_id,
             ui::snap_id!("chrome.edgeless_element_toolbar.insert_page"),
-            "Insert into Page",
+            Key::EditorElementToolbarInsertIntoPage.t(locale),
             114.0,
             false,
             false,
@@ -83,7 +87,7 @@ fn append_frame_or_group_actions<V: EdgelessElementToolbarHost>(
         icon_action_btn(
             "el-tb-rename",
             ui::snap_id!("chrome.edgeless_element_toolbar.rename"),
-            "Rename",
+            Key::EditorCommonRename.t(locale),
             ui_tokens::icons::EDIT.name,
             false,
             show_tooltips,
@@ -97,7 +101,7 @@ fn append_frame_or_group_actions<V: EdgelessElementToolbarHost>(
         icon_action_btn(
             "el-tb-ungroup",
             ui::snap_id!("chrome.edgeless_element_toolbar.ungroup"),
-            "Ungroup",
+            Key::EditorElementToolbarUngroup.t(locale),
             ui_tokens::icons::UNGROUP.name,
             false,
             show_tooltips,
@@ -116,11 +120,13 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
     open_sub: Option<ElementSubMenu>,
     palette: &Palette,
     panel_bg: Hsla,
+    locale: Locale,
     cx: &mut Context<V>,
 ) {
     let show_tooltips = open_sub.is_none() && open_color_picker.is_none();
     if summary.has_frame_actions || summary.has_group_actions {
-        append_frame_or_group_actions(row, summary.has_frame_actions, show_tooltips, palette, cx);
+        let frame = summary.has_frame_actions;
+        append_frame_or_group_actions(row, frame, show_tooltips, palette, locale, cx);
     }
 
     if let Some(mm) = &summary.mindmap {
@@ -130,7 +136,7 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
             icon_action_btn(
                 "el-tb-mm-style",
                 ui::snap_id!("chrome.edgeless_element_toolbar.mindmap_style"),
-                "Style",
+                Key::EditorElementToolbarStyle.t(locale),
                 ui_tokens::icons::STYLE.name,
                 open_sub == Some(ElementSubMenu::MindmapStyle),
                 show_tooltips,
@@ -157,7 +163,7 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
                 custom_icon_btn(
                     "el-tb-mm-layout",
                     ui::snap_id!("chrome.edgeless_element_toolbar.mindmap_layout"),
-                    "Layout",
+                    Key::EditorElementToolbarLayout.t(locale),
                     BTN_SIZE,
                     show_tooltips,
                     palette,
@@ -175,7 +181,7 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
     }
 
     if let Some(sb) = &summary.surface_block {
-        append_media_toolbar_items(row, sb, open_sub, show_tooltips, palette, cx);
+        append_media_toolbar_items(row, sb, open_sub, show_tooltips, palette, locale, cx);
     }
 
     if summary.has_shape_type {
@@ -185,7 +191,7 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
             icon_action_btn(
                 "el-tb-shape-type",
                 ui::snap_id!("chrome.edgeless_element_toolbar.shape_type"),
-                "Switch shape",
+                Key::EditorElementToolbarSwitchShape.t(locale),
                 shape_preset_icon(summary.shape_preset),
                 open_sub == Some(ElementSubMenu::ShapeType),
                 show_tooltips,
@@ -207,7 +213,7 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
             swatch_btn(
                 "el-tb-fill",
                 ui::snap_id!("chrome.edgeless_element_toolbar.fill"),
-                "Fill color",
+                Key::EditorElementToolbarFillColor.t(locale),
                 active,
                 show_tooltips,
                 palette,
@@ -232,7 +238,7 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
         let button = swatch_btn(
             "el-tb-stroke",
             ui::snap_id!("chrome.edgeless_element_toolbar.stroke"),
-            "Border color",
+            Key::EditorElementToolbarBorderColor.t(locale),
             active,
             show_tooltips,
             palette,
@@ -267,6 +273,7 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
                 next_stroke_style(summary.stroke_style),
                 show_tooltips,
                 palette,
+                locale,
                 cx,
             ),
         );
@@ -302,7 +309,7 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
             icon_action_btn(
                 "el-tb-rough",
                 ui::snap_id!("chrome.edgeless_element_toolbar.rough_style"),
-                "Style",
+                Key::EditorElementToolbarStyle.t(locale),
                 rough_style_icon(summary.scribbled),
                 open_sub == Some(ElementSubMenu::RoughStyle),
                 show_tooltips,
@@ -320,7 +327,7 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
             icon_action_btn(
                 "el-tb-conn-start",
                 ui::snap_id!("chrome.edgeless_element_toolbar.connector_caps"),
-                "Start point style",
+                Key::EditorElementToolbarStartPointStyle.t(locale),
                 connector_endpoint_icon(summary.front_endpoint, true),
                 open_sub == Some(ElementSubMenu::ConnectorCaps),
                 show_tooltips,
@@ -334,7 +341,7 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
             icon_action_btn(
                 "el-tb-conn-flip",
                 ui::snap_id!("chrome.edgeless_element_toolbar.connector_flip"),
-                "Flip direction",
+                Key::EditorElementToolbarFlipDirection.t(locale),
                 ui_tokens::icons::FLIP_DIRECTION.name,
                 false,
                 show_tooltips,
@@ -349,7 +356,7 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
             icon_action_btn(
                 "el-tb-conn-end",
                 ui::snap_id!("chrome.edgeless_element_toolbar.connector_end"),
-                "End point style",
+                Key::EditorElementToolbarEndPointStyle.t(locale),
                 connector_endpoint_icon(summary.rear_endpoint, false),
                 open_sub == Some(ElementSubMenu::ConnectorEnd),
                 show_tooltips,
@@ -364,7 +371,7 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
             icon_action_btn(
                 "el-tb-conn-mode",
                 ui::snap_id!("chrome.edgeless_element_toolbar.connector_mode"),
-                "Connector shape",
+                Key::EditorElementToolbarConnectorShape.t(locale),
                 connector_mode_icon(summary.connector_mode),
                 open_sub == Some(ElementSubMenu::ConnectorMode),
                 show_tooltips,
@@ -381,7 +388,7 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
             icon_action_btn(
                 "el-tb-add-text",
                 ui::snap_id!("chrome.edgeless_element_toolbar.add_text"),
-                "Add text",
+                Key::EditorElementToolbarAddText.t(locale),
                 "AddTextIcon",
                 false,
                 show_tooltips,
@@ -426,15 +433,17 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
                 color,
                 show_tooltips,
                 palette,
+                locale,
                 cx,
             ),
         );
     }
     if let Some(style) = &summary.typography {
+        let weight = super::typography::weight_text(style.weight, locale);
         let label = if style.italic {
-            format!("{} Italic", style.weight)
+            i18n::editor_element_toolbar_font_weight_italic(locale, &weight)
         } else {
-            style.weight.into()
+            weight.into()
         };
         let width = (24.0 + label.chars().count() as f32 * 6.8).ceil().max(64.0);
         row.submenu(
@@ -485,6 +494,7 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
                 open_sub == Some(ElementSubMenu::TextAlign),
                 show_tooltips,
                 palette,
+                locale,
                 cx,
             ),
         );
@@ -501,7 +511,7 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
             icon_action_btn(
                 "el-tb-note-style",
                 ui::snap_id!("chrome.edgeless_element_toolbar.note_style"),
-                "Style",
+                Key::EditorElementToolbarStyle.t(locale),
                 ui_tokens::icons::PALETTE.name,
                 style_open,
                 show_tooltips,
@@ -531,9 +541,9 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
 
     if summary.has_note_display {
         let label = if summary.note_in_page {
-            "Displayed in Page"
+            Key::EditorElementToolbarDisplayedInPage.t(locale)
         } else {
-            "Display in Page"
+            Key::EditorElementToolbarDisplayInPage.t(locale)
         };
         row.push(
             133.0,
@@ -553,16 +563,22 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
     }
     if summary.has_note_shadow && !summary.note_is_page_root {
         let (label, icon) = if summary.note_auto_height {
-            ("Customized height", ui_tokens::icons::CUSTOMIZED_HEIGHT)
+            (
+                Key::EditorElementToolbarCustomizedHeight,
+                ui_tokens::icons::CUSTOMIZED_HEIGHT,
+            )
         } else {
-            ("Auto height", ui_tokens::icons::AUTO_HEIGHT)
+            (
+                Key::EditorElementToolbarAutoHeight,
+                ui_tokens::icons::AUTO_HEIGHT,
+            )
         };
         row.push(
             BTN_SIZE,
             icon_action_btn(
                 "el-tb-note-auto-height",
                 ui::snap_id!("chrome.edgeless_element_toolbar.note_style.auto_height"),
-                label,
+                label.t(locale),
                 icon.name,
                 false,
                 show_tooltips,

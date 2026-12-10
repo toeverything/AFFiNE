@@ -165,7 +165,8 @@ mod tests {
         ] {
             let item = items_in_page.iter().find(|i| i.id == id).unwrap();
             assert_eq!(
-                item.description, expected_desc,
+                item.description.t(blocksuite_editor::i18n::Locale::En),
+                expected_desc,
                 "description mismatch for {id}"
             );
         }

@@ -2,6 +2,7 @@
 
 use std::{cell::Cell, rc::Rc};
 
+use blocksuite_editor::i18n::{Key, Locale};
 use ui::{AnyElement, FontWeight, MouseButton, div, prelude::*, px};
 
 use crate::{
@@ -23,57 +24,57 @@ const AXIS_MENU_GAP: f32 = 4.0;
 const AXIS_MENU_MIN_SCROLL_H: f32 =
     TOOLBAR_MENU_ROW_H + 2.0 * (TOOLBAR_MENU_PADDING + TOOLBAR_CHROME_BORDER);
 
-const SWATCHES: [(&str, &str, &str, &str); 9] = [
+const SWATCHES: [(Key, &str, &str, &str); 9] = [
     (
-        "Default",
+        Key::EditorTableAxisMenuColorDefault,
         "default",
         "tbl-bg-Default",
         "var(--affine-v2-table-headerBackground-default)",
     ),
     (
-        "Blue",
+        Key::EditorTableAxisMenuColorBlue,
         "blue",
         "tbl-bg-Blue",
         "var(--affine-v2-table-headerBackground-blue)",
     ),
     (
-        "Green",
+        Key::EditorTableAxisMenuColorGreen,
         "green",
         "tbl-bg-Green",
         "var(--affine-v2-table-headerBackground-green)",
     ),
     (
-        "Grey",
+        Key::EditorTableAxisMenuColorGrey,
         "grey",
         "tbl-bg-Grey",
         "var(--affine-v2-table-headerBackground-grey)",
     ),
     (
-        "Orange",
+        Key::EditorTableAxisMenuColorOrange,
         "orange",
         "tbl-bg-Orange",
         "var(--affine-v2-table-headerBackground-orange)",
     ),
     (
-        "Purple",
+        Key::EditorTableAxisMenuColorPurple,
         "purple",
         "tbl-bg-Purple",
         "var(--affine-v2-table-headerBackground-purple)",
     ),
     (
-        "Red",
+        Key::EditorTableAxisMenuColorRed,
         "red",
         "tbl-bg-Red",
         "var(--affine-v2-table-headerBackground-red)",
     ),
     (
-        "Teal",
+        Key::EditorTableAxisMenuColorTeal,
         "teal",
         "tbl-bg-Teal",
         "var(--affine-v2-table-headerBackground-teal)",
     ),
     (
-        "Yellow",
+        Key::EditorTableAxisMenuColorYellow,
         "yellow",
         "tbl-bg-Yellow",
         "var(--affine-v2-table-headerBackground-yellow)",
@@ -139,6 +140,7 @@ impl PlaygroundView {
         cx: &mut ui::Context<Self>,
     ) -> AnyElement {
         let is_row = axis == TableAxisMenu::Row;
+        let locale = self.locale;
         let menu = div()
             .id("table-axis-menu")
             .absolute()
@@ -178,53 +180,75 @@ impl PlaygroundView {
                     .text_size(px(TYPOGRAPHY.font_xs_px))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(palette.text_secondary)
-                    .child("Background color"),
+                    .child(Key::EditorTableAxisMenuBackgroundColor.t(locale)),
             )
-            .child(table_axis_swatches(is_row, palette, cx))
+            .child(table_axis_swatches(is_row, palette, locale, cx))
             .child(menu_horizontal_separator(palette));
         // `table-cell.ts` `openRowOptions` / `openColumnOptions`: insert and move, then
         // duplicate, clear, and delete, each group split by a separator. An icon keeps the icon
         // color, and only `Delete` turns red under the pointer (`.delete-item:hover`).
         let pick = |row: &'static str, column: &'static str| if is_row { row } else { column };
+        let pick_key = |row: Key, column: Key| if is_row { row } else { column };
         let turn = |row: f32, column: f32| if is_row { row } else { column };
-        let actions: [(&str, &str, f32, &str); 7] = [
+        let actions: [(&str, &str, f32, Key); 7] = [
             (
                 "insert_before",
                 pick("InsertAboveIcon", "InsertLeftIcon"),
                 0.0,
-                pick("Insert Above", "Insert Left"),
+                pick_key(
+                    Key::EditorTableAxisMenuInsertAbove,
+                    Key::EditorTableAxisMenuInsertLeft,
+                ),
             ),
             (
                 "insert_after",
                 pick("InsertBelowIcon", "InsertRightIcon"),
                 0.0,
-                pick("Insert Below", "Insert Right"),
+                pick_key(
+                    Key::EditorTableAxisMenuInsertBelow,
+                    Key::EditorTableAxisMenuInsertRight,
+                ),
             ),
             (
                 "move_earlier",
                 pick("ArrowUpBigIcon", "ArrowRightBigIcon"),
                 turn(0.0, std::f32::consts::PI),
-                pick("Move Up", "Move Left"),
+                pick_key(
+                    Key::EditorTableAxisMenuMoveUp,
+                    Key::EditorTableAxisMenuMoveLeft,
+                ),
             ),
             (
                 "move_later",
                 pick("ArrowDownBigIcon", "ArrowRightBigIcon"),
                 0.0,
-                pick("Move Down", "Move Right"),
+                pick_key(
+                    Key::EditorTableAxisMenuMoveDown,
+                    Key::EditorTableAxisMenuMoveRight,
+                ),
             ),
-            ("duplicate", "DuplicateIcon", 0.0, "Duplicate"),
+            (
+                "duplicate",
+                "DuplicateIcon",
+                0.0,
+                Key::EditorCommonDuplicate,
+            ),
             (
                 "clear",
                 "CloseIcon",
                 0.0,
-                pick("Clear row contents", "Clear column contents"),
+                pick_key(
+                    Key::EditorTableAxisMenuClearRow,
+                    Key::EditorTableAxisMenuClearColumn,
+                ),
             ),
-            ("delete", "DeleteIcon", 0.0, "Delete"),
+            ("delete", "DeleteIcon", 0.0, Key::EditorCommonDelete),
         ];
         let icon_ink = palette.icon;
         let error_bg = chrome_error_bg(palette);
         let error_fg = chrome_error_fg(palette);
         for (op, (snap, icon, turn, label)) in actions.into_iter().enumerate() {
+            let label = label.t(locale);
             if snap == "duplicate" {
                 contents = contents.child(menu_horizontal_separator(palette));
             }
@@ -417,6 +441,7 @@ fn place_table_axis_menu(
 fn table_axis_swatches(
     is_row: bool,
     palette: &Palette,
+    locale: Locale,
     cx: &ui::Context<PlaygroundView>,
 ) -> ui::Div {
     let swatches = SWATCHES.into_iter().filter_map(|(name, slug, id, key)| {
@@ -458,7 +483,7 @@ fn table_axis_swatches(
                         format_args!("overlay.table_toolbar.axis_menu.bg_{slug}"),
                         Some("overlay.table_toolbar.axis_menu"),
                     )
-                    .snapshot_text(name),
+                    .snapshot_text(name.t(locale)),
             )
         },
     )
@@ -470,6 +495,7 @@ mod tests {
         AXIS_MENU_EDGE_MARGIN, AXIS_MENU_GAP, AXIS_MENU_NATURAL_H, AXIS_MENU_WIDTH, FlowRect,
         SWATCHES, TableAxisMenu, place_table_axis_menu,
     };
+    use blocksuite_editor::i18n::Locale;
 
     #[test]
     fn column_axis_menu_takes_the_roomier_side_without_covering_its_pill() {
@@ -511,6 +537,7 @@ mod tests {
             ]
         );
         for (name, slug, id, key) in SWATCHES {
+            let name = name.t(Locale::En);
             assert_eq!(name.to_ascii_lowercase(), slug);
             assert_eq!(id, format!("tbl-bg-{name}"));
             assert_eq!(

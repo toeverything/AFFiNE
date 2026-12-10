@@ -7,6 +7,7 @@ use ui::Window;
 
 use crate::{
     block_flow::{CodeScroll, FlowRect, InlineBaseline, InlineStyle, layout_inline},
+    i18n::Key,
     theme::{FONT_SANS, PlaygroundTheme, TYPOGRAPHY},
 };
 
@@ -14,9 +15,9 @@ pub(super) use super::render_types::DbRenderCtx;
 pub use super::render_types::{DatabaseLayoutOutput, DatabasePrim};
 use super::{
     DatabaseAuthoringHit, DatabaseAuthoringHitKind, DatabaseHitKind, DatabasePopoverAnchor,
-    DatabaseUiState, InlineAxis, MOBILE_DATABASE_READONLY_NOTICE, filter_search_and_sort_view_rows,
-    filter_sort_bar, render_calendar, render_chrome, render_kanban, render_table,
-    render_table_parts, table_selection,
+    DatabaseUiState, InlineAxis, filter_search_and_sort_view_rows, filter_sort_bar,
+    render_calendar, render_chrome, render_kanban, render_table, render_table_parts,
+    table_selection,
 };
 
 /// Lay out an `affine:database` block with its header, view-switcher tabs, optional mobile
@@ -28,6 +29,7 @@ pub fn layout_database_block(
     width: f32,
     theme: PlaygroundTheme,
     direction: ui::Direction,
+    locale: crate::i18n::Locale,
     form_factor: crate::block_flow::FormFactor,
     mobile_readonly: bool,
     now_ms: i64,
@@ -40,13 +42,13 @@ pub fn layout_database_block(
     let mut prims = Vec::new();
     let mut hits = Vec::new();
 
-    let fallback_view = super::view_tabs::default_table_view();
+    let fallback_view = super::view_tabs::default_table_view(locale);
     let active_view =
         super::view_tabs::active_render_view(data, ui_state.active_view_id.as_deref())
             .unwrap_or(&fallback_view);
 
     let title_rect = FlowRect::new(0.0, 8.0, width, 28.0);
-    let title_text = super::title::display_text(&data.title.plain);
+    let title_text = super::title::display_text(&data.title.plain, locale);
     let title_align = super::title::text_align(direction);
     let title_editing = ui_state.authoring.title_editing && !mobile_readonly;
     if !title_editing {
@@ -83,6 +85,7 @@ pub fn layout_database_block(
         theme,
         palette,
         direction,
+        locale,
         form_factor,
         width,
         mobile_readonly,
@@ -247,7 +250,7 @@ pub fn layout_database_block(
             palette.text_primary,
         );
         let notice_layout = Rc::new(layout_inline(
-            MOBILE_DATABASE_READONLY_NOTICE,
+            Key::EditorDatabaseMobileReadonlyNotice.t(locale),
             &notice_style,
             (banner_rect.w - 16.0).max(1.0),
             16.0,
@@ -527,10 +530,14 @@ pub fn layout_database_block(
         plain_parts.push(format!("{cal_y:04}-{cal_m:02}"));
     }
     if mobile_readonly && ui_state.mobile_readonly_notice {
-        plain_parts.push(MOBILE_DATABASE_READONLY_NOTICE.to_string());
+        plain_parts.push(
+            Key::EditorDatabaseMobileReadonlyNotice
+                .t(locale)
+                .to_string(),
+        );
     }
     for row in &ordered_rows {
-        let resolved_title = super::resolve_rich_text_plain(&row.title, page_titles);
+        let resolved_title = super::resolve_rich_text_display(&row.title, page_titles, locale);
         if !resolved_title.trim().is_empty() {
             plain_parts.push(resolved_title);
         }

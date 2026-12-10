@@ -10,7 +10,7 @@ use ui::{
     AnyElement, ClickEvent, Context, MouseButton, MouseMoveEvent, Window, div, prelude::*, px,
 };
 
-use crate::{block_flow::FlowRect, theme::Palette};
+use crate::{block_flow::FlowRect, i18n::Key, theme::Palette};
 
 use super::*;
 use dropdowns::{
@@ -71,6 +71,7 @@ impl Overlays {
         }
         let anchor = scene.world_to_screen(&toolbar.selection.anchor_world);
         let viewport = scene.popover_viewport();
+        let locale = scene.locale;
         let marks = toolbar.selection.marks.clone();
         let align = toolbar.selection.align;
         let current_turn_into_id = toolbar.selection.current_turn_into_id;
@@ -270,7 +271,7 @@ impl Overlays {
              -> AnyElement {
                 let ink = if active { palette.brand } else { palette.icon };
                 let tip = ToolbarTooltip {
-                    label: action.label(),
+                    label: action.label(locale),
                     anchor_screen: FlowRect::new(x, btn_y, menu_btn_w, btn),
                 };
                 let mut el = div()
@@ -290,7 +291,7 @@ impl Overlays {
                         Some("overlay.format_toolbar"),
                     )
                     .snapshot_focused(active)
-                    .snapshot_text(action.label())
+                    .snapshot_text(action.label(locale))
                     .child(leading)
                     .child(chrome_icon(
                         ChromeIcon::ChevronDown,
@@ -415,7 +416,7 @@ impl Overlays {
                         action.id(),
                         ui::snap_id!("overlay.format_toolbar.{}", action.id()),
                         "overlay.format_toolbar",
-                        action.label(),
+                        action.label(locale),
                         FlowRect::new(bx, btn_y, btn, btn),
                         active,
                         interactive,
@@ -463,7 +464,7 @@ impl Overlays {
                         FormatAction::CreateTable.id(),
                         ui::snap_id!("overlay.format_toolbar.create_table"),
                         "overlay.format_toolbar",
-                        FormatAction::CreateTable.label(),
+                        FormatAction::CreateTable.label(locale),
                         FlowRect::new(cursor_x, btn_y, btn, btn),
                         false,
                         interactive,
@@ -478,7 +479,7 @@ impl Overlays {
                     FormatAction::CreateLinkedDoc.id(),
                     ui::snap_id!("overlay.format_toolbar.create_linked_doc"),
                     "overlay.format_toolbar",
-                    FormatAction::CreateLinkedDoc.label(),
+                    FormatAction::CreateLinkedDoc.label(locale),
                     FlowRect::new(cursor_x, btn_y, btn, btn),
                     false,
                     interactive,
@@ -496,7 +497,7 @@ impl Overlays {
                     "comment",
                     ui::snap_id!("overlay.format_toolbar.comment"),
                     "overlay.format_toolbar",
-                    "Comment",
+                    Key::EditorFormatToolbarComment.t(locale),
                     FlowRect::new(cursor_x, btn_y, btn, btn),
                     false,
                     interactive,
@@ -522,7 +523,7 @@ impl Overlays {
                         FormatAction::More.id(),
                         ui::snap_id!("overlay.format_toolbar.more"),
                         "overlay.format_toolbar",
-                        FormatAction::More.label(),
+                        FormatAction::More.label(locale),
                         FlowRect::new(cursor_x, btn_y, btn, btn),
                         more_active,
                         interactive,
@@ -558,6 +559,7 @@ impl Overlays {
                 TOOLBAR_CHROME_BTN_RADIUS,
                 interactive,
                 active_field == LinkEditField::Text,
+                locale,
                 palette,
                 window,
                 cx,
@@ -573,6 +575,7 @@ impl Overlays {
                 interactive,
                 active_field == LinkEditField::Url,
                 has_existing_link,
+                locale,
                 palette,
                 window,
                 cx,
@@ -612,6 +615,7 @@ impl Overlays {
                         scene.direction,
                     ),
                     viewport,
+                    locale,
                     align,
                     progress,
                     interactive,
@@ -627,6 +631,7 @@ impl Overlays {
                         scene.direction,
                     ),
                     viewport,
+                    locale,
                     &marks,
                     &mut self.highlight_menu_scroll,
                     progress,
@@ -644,6 +649,7 @@ impl Overlays {
                         scene.direction,
                     ),
                     viewport,
+                    locale,
                     scene.screen_transform.is_none(),
                     (!show_convert && block_actions).then_some(&toolbar.selection),
                     &mut self.format_more_menu_scroll,

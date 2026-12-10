@@ -15,6 +15,7 @@ use super::{
     HIGHLIGHTER_LINE_WIDTHS, HoverController, OVERLAY_MOTION_MS, Palette, Placement,
     PlaygroundTheme, Presence, TOOLTIP_OFFSET, place_popover,
 };
+use crate::i18n::Locale;
 
 #[derive(Default)]
 struct ChromeMotionRegistry(BTreeMap<EntityId, Entity<EdgelessChromeMotionState>>);
@@ -406,6 +407,7 @@ impl EdgelessChromeMotionState {
         now_ms: f64,
         reduce_motion: bool,
         os: OperatingSystem,
+        locale: Locale,
     ) -> Option<(
         ChromeHoverTarget,
         Cow<'static, str>,
@@ -424,7 +426,8 @@ impl EdgelessChromeMotionState {
         } else {
             &BRUSH_LINE_WIDTHS[..]
         };
-        let (label, shortcut, target_owner) = target.tooltip_spec(self.highlighter, widths, os)?;
+        let (label, shortcut, target_owner) =
+            target.tooltip_spec(self.highlighter, widths, os, locale)?;
         if target_owner != owner {
             return None;
         }
@@ -529,6 +532,7 @@ pub(super) fn chrome_tooltip_element(
     theme: PlaygroundTheme,
     viewport_width: f32,
     fallback_anchor: FlowRect,
+    locale: Locale,
 ) -> AnyElement {
     ChromeTooltipElement {
         motion,
@@ -537,6 +541,7 @@ pub(super) fn chrome_tooltip_element(
         theme,
         viewport_width,
         fallback_anchor,
+        locale,
         inner: None,
     }
     .into_any_element()
@@ -549,6 +554,7 @@ struct ChromeTooltipElement {
     theme: PlaygroundTheme,
     viewport_width: f32,
     fallback_anchor: FlowRect,
+    locale: Locale,
     inner: Option<AnyElement>,
 }
 
@@ -576,8 +582,8 @@ impl Element for ChromeTooltipElement {
         let (active, viewport_bounds, anchor_opt) = {
             let st = self.motion.read(cx);
             let now_ms = st.peek_now_ms(now_instant);
-            let active =
-                st.active_tooltip_for(self.owner, now_ms, reduce_motion, cx.platform_info().os);
+            let os = cx.platform_info().os;
+            let active = st.active_tooltip_for(self.owner, now_ms, reduce_motion, os, self.locale);
             let anchor = active
                 .as_ref()
                 .and_then(|(t, _, _, _)| st.anchors.get(t).copied());
@@ -800,19 +806,37 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            st.active_tooltip_for(TooltipOwner::Toolbar, 200.0, false, OperatingSystem::Mac),
+            st.active_tooltip_for(
+                TooltipOwner::Toolbar,
+                200.0,
+                false,
+                OperatingSystem::Mac,
+                Locale::En
+            ),
             None
         );
         st.tooltip_presence = Some((ChromeHoverTarget::Shape(1), Presence::opening(0.0)));
         assert_eq!(
-            st.active_tooltip_for(TooltipOwner::Toolbar, 200.0, false, OperatingSystem::Mac)
-                .map(|(_, l, s, _)| (l, s)),
+            st.active_tooltip_for(
+                TooltipOwner::Toolbar,
+                200.0,
+                false,
+                OperatingSystem::Mac,
+                Locale::En
+            )
+            .map(|(_, l, s, _)| (l, s)),
             Some((Cow::Borrowed("Ellipse"), None))
         );
         st.tooltip_presence = Some((ChromeHoverTarget::Zoom(0), Presence::opening(0.0)));
         assert_eq!(
-            st.active_tooltip_for(TooltipOwner::Zoom, 200.0, false, OperatingSystem::Mac)
-                .map(|(_, l, s, _)| (l, s)),
+            st.active_tooltip_for(
+                TooltipOwner::Zoom,
+                200.0,
+                false,
+                OperatingSystem::Mac,
+                Locale::En
+            )
+            .map(|(_, l, s, _)| (l, s)),
             Some((Cow::Borrowed("Fit to screen"), Some("⌥ 1")))
         );
     }
@@ -841,7 +865,7 @@ mod tests {
                 };
                 assert_eq!(
                     state
-                        .active_tooltip_for(TooltipOwner::Zoom, 200.0, false, os)
+                        .active_tooltip_for(TooltipOwner::Zoom, 200.0, false, os, Locale::En)
                         .and_then(|(_, _, badge, _)| badge),
                     Some(shortcut)
                 );
@@ -982,7 +1006,8 @@ mod tests {
                                 TooltipOwner::Toolbar,
                                 200.0,
                                 false,
-                                cx.platform_info().os
+                                cx.platform_info().os,
+                                Locale::En,
                             )
                             .map(|(_, label, shortcut, _)| (label, shortcut)),
                         Some((Cow::Borrowed(expected), None))

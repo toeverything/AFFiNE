@@ -7,6 +7,7 @@ use blocksuite_playground_doc::read::{DatabaseCellValue, DatabaseRow, DatabaseVi
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineStyle},
+    i18n::{self, Key},
     rich_text::LaidOutRichParagraph,
     theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
@@ -53,7 +54,7 @@ pub(super) fn render_group_header(
         collapsed,
         color: ctx.palette.icon,
     });
-    let pill_label = format!("{} ({})", bucket.label, bucket.rows.len());
+    let pill_label = format!("{} ({})", bucket.label.text(ctx.locale), bucket.rows.len());
     let (pill_bg, pill_ink) = bucket
         .color
         .as_deref()
@@ -198,7 +199,7 @@ pub(super) fn render_selection_bar(
     }
     let count = selected.len();
     let bar_h = SELECTION_BAR_H - 6.0;
-    let label = format!("{count} selected");
+    let label = i18n::editor_database_table_selected_count(ctx.locale, &count);
     let style = |ink| InlineStyle::new(FONT_SANS, TYPOGRAPHY.font_xs_px + 1.0, 500.0, ink);
     let label_prim = ctx.single_line_clipped(
         &label,
@@ -213,14 +214,14 @@ pub(super) fn render_selection_bar(
     let mut buttons = Vec::new();
     for (text, ink, action) in [
         (
-            "Delete",
+            Key::EditorCommonDelete.t(ctx.locale),
             ctx.theme
                 .css_var("--affine-v2-status-error")
                 .unwrap_or(ctx.palette.brand),
             DatabaseViewAction::DeleteSelectedRows { row_ids: selected },
         ),
         (
-            "Clear",
+            Key::EditorCommonClear.t(ctx.locale),
             ctx.palette.text_secondary,
             DatabaseViewAction::ClearRowSelection,
         ),
@@ -318,7 +319,7 @@ pub(super) fn render_table_cell_value<'a>(
                 ));
             } else {
                 prims.push(ctx.single_line_clipped(
-                    "Untitled",
+                    Key::EditorCommonUntitled.t(ctx.locale),
                     InlineStyle::new(
                         FONT_SANS,
                         TYPOGRAPHY.font_sm_px,

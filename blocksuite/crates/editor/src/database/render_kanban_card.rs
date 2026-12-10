@@ -4,6 +4,7 @@ use blocksuite_playground_doc::read::{DatabaseCellValue, DatabaseColumn, Databas
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineStyle},
+    i18n::Key,
     theme::{FONT_SANS, TYPOGRAPHY},
 };
 
@@ -17,7 +18,7 @@ use super::{
     column_ops::{SelectColumnStyleCache, for_each_select_cell_id},
     format_database_date, format_database_progress, format_number_cell,
     render::{DatabasePrim, DbRenderCtx},
-    resolve_rich_text_plain,
+    resolve_rich_text_display,
 };
 
 const CARD_PAD: f32 = 8.0;
@@ -173,7 +174,7 @@ fn collect_kanban_card_props<'a>(
             _ => {
                 let resolved = match val {
                     blocksuite_playground_doc::read::DatabaseCellValue::RichText(rt) => {
-                        Some(resolve_rich_text_plain(rt, ctx.page_titles))
+                        Some(resolve_rich_text_display(rt, ctx.page_titles, ctx.locale))
                     }
                     _ => val.as_str().map(str::to_string),
                 };
@@ -377,7 +378,7 @@ pub(super) fn render_kanban_card<'a>(
         ));
     } else {
         prims.push(ctx.single_line_clipped(
-            "Untitled",
+            Key::EditorCommonUntitled.t(ctx.locale),
             InlineStyle::new(
                 FONT_SANS,
                 TYPOGRAPHY.font_sm_px,
@@ -611,7 +612,7 @@ pub(super) fn render_kanban_card<'a>(
                             });
                             prims.push(
                                 ctx.single_line_clipped(
-                                    err.as_str(),
+                                    err.t(ctx.locale),
                                     InlineStyle::new(
                                         FONT_SANS,
                                         TYPOGRAPHY.font_xs_px,

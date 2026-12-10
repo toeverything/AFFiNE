@@ -707,6 +707,7 @@ mod tests {
             viewport_width: 1280.0,
             viewport_height: 800.0,
             direction: ui::Direction::Ltr,
+            locale: ui_i18n::Locale::En,
             form_factor: FormFactor::Desktop,
             utc_offset_minutes: 0,
             utc_offset_at: None,

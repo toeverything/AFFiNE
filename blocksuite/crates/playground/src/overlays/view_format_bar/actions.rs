@@ -6,6 +6,7 @@ use super::{
     SessionValue, TextAttributes, TextDeltaOp, TextInsert, Window, marks_in_range, slice_utf16,
     view_link_popup,
 };
+use blocksuite_editor::i18n::Key;
 
 use blocksuite_playground_doc::read::PageSnapshot;
 
@@ -254,7 +255,10 @@ impl PlaygroundView {
                     if let Some(slice) = self.clipboard_slice()
                         && self.write_clipboard_slice(&slice, cx) == 0
                     {
-                        self.show_timed_context_toast("Copied to clipboard", cx);
+                        self.show_timed_context_toast(
+                            Key::EditorCommonCopiedToClipboard.t(self.locale),
+                            cx,
+                        );
                     }
                 }
                 BlockMenuAction::Duplicate => {
@@ -390,7 +394,7 @@ impl PlaygroundView {
             .filter(|text| !text.is_empty())
         {
             cx.write_to_clipboard(ui::ClipboardItem::new_string(markdown));
-            self.show_timed_context_toast("Copied as Markdown", cx);
+            self.show_timed_context_toast(Key::EditorCommonCopiedAsMarkdown.t(self.locale), cx);
         }
     }
 
@@ -410,7 +414,7 @@ impl PlaygroundView {
         }
         let url = self.page_block_url(&snapshot.doc_id, ids);
         cx.write_to_clipboard(ui::ClipboardItem::new_string(url));
-        self.show_timed_context_toast("Copied link to clipboard", cx);
+        self.show_timed_context_toast(Key::EditorCommonCopiedLinkToClipboard.t(self.locale), cx);
     }
 
     pub(in crate::overlays) fn run_equation_or_callout_conversion(

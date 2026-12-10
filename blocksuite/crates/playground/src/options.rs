@@ -48,6 +48,9 @@ pub struct PlaygroundOptions {
     /// When `true`, hides the standalone playground top bar so an enclosing shell
     /// (such as `affine-desktop` or `affine-mobile`) can embed [`PlaygroundView`] inside a pane.
     pub hide_chrome: bool,
+    /// Language of the editor texts. [`PlaygroundView::set_locale`](crate::PlaygroundView::set_locale)
+    /// changes it later.
+    pub locale: ui_i18n::Locale,
 }
 
 impl PlaygroundOptions {

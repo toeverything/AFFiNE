@@ -4,6 +4,7 @@ use ui::{Direction, Window};
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineBaseline, InlineStyle, layout_inline},
+    i18n::{Key, Locale},
     theme::{FONT_SANS, Palette},
 };
 
@@ -11,8 +12,12 @@ use super::DatabasePrim;
 
 pub const DATABASE_TITLE_FONT: (f32, f32) = (20.0, 600.0);
 
-pub(super) fn display_text(text: &str) -> &str {
-    if text.is_empty() { "Untitled" } else { text }
+pub(super) fn display_text(text: &str, locale: Locale) -> &str {
+    if text.is_empty() {
+        Key::EditorCommonUntitled.t(locale)
+    } else {
+        text
+    }
 }
 
 pub(super) fn text_align(direction: Direction) -> InlineAlign {

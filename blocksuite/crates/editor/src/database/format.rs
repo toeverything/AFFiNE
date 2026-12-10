@@ -3,7 +3,11 @@
 
 use ui::Hsla;
 
-use crate::{block_flow::civil_from_days, theme::PlaygroundTheme};
+use crate::{
+    block_flow::civil_from_days,
+    i18n::{Key, Locale},
+    theme::PlaygroundTheme,
+};
 
 /// Unicode bidi isolation mode for formatted inline tokens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -215,10 +219,12 @@ pub fn column_icon_name(col_type: &str) -> &'static str {
     }
 }
 
+/// `labels` are the `(deleted, untitled)` texts of a reference without a title.
 fn resolve_rich_text_inner(
     rt: &blocksuite_playground_doc::read::RichText,
     page_titles: &std::collections::BTreeMap<String, String>,
     display_mode: bool,
+    (deleted_label, untitled): (&str, &str),
 ) -> String {
     if rt.delta.is_empty() {
         return rt.plain.clone();
@@ -244,17 +250,12 @@ fn resolve_rich_text_inner(
                     _ => None,
                 });
             if let Some((pid, alias)) = ref_info {
-                let deleted_label = if display_mode {
-                    "Deleted page"
-                } else {
-                    "Deleted doc"
-                };
                 let title = match (alias, page_titles.get(pid)) {
                     (Some(a), _) => a,
                     (None, Some(s)) if !s.is_empty() => s.as_str(),
-                    (None, Some(_)) => "Untitled",
+                    (None, Some(_)) => untitled,
                     (None, None) if !page_titles.is_empty() => deleted_label,
-                    (None, None) => "Untitled",
+                    (None, None) => untitled,
                 };
                 if display_mode {
                     out.push('@');
@@ -274,11 +275,25 @@ fn resolve_rich_text_inner(
 
 /// Resolve a `RichText` value to display text, expanding `@reference` (`LinkedPage`) embeds
 /// against `page_titles` (`@<Title>`, `@Deleted page`, or `@Untitled`).
+/// The toolbar search matches this text.
 pub fn resolve_rich_text_plain(
     rt: &blocksuite_playground_doc::read::RichText,
     page_titles: &std::collections::BTreeMap<String, String>,
 ) -> String {
-    resolve_rich_text_inner(rt, page_titles, true)
+    resolve_rich_text_inner(rt, page_titles, true, ("Deleted page", "Untitled"))
+}
+
+/// [`resolve_rich_text_plain`] with the reference labels in `locale`, for display.
+pub fn resolve_rich_text_display(
+    rt: &blocksuite_playground_doc::read::RichText,
+    page_titles: &std::collections::BTreeMap<String, String>,
+    locale: Locale,
+) -> String {
+    let labels = (
+        Key::EditorReferenceDeletedPage.t(locale),
+        Key::EditorCommonUntitled.t(locale),
+    );
+    resolve_rich_text_inner(rt, page_titles, true, labels)
 }
 
 /// Resolve a `RichText` value for Filter / Sort / Group evaluation matching BlockSuite `0.27.5`
@@ -288,7 +303,7 @@ pub fn resolve_rich_text_query(
     rt: &blocksuite_playground_doc::read::RichText,
     page_titles: &std::collections::BTreeMap<String, String>,
 ) -> String {
-    resolve_rich_text_inner(rt, page_titles, false)
+    resolve_rich_text_inner(rt, page_titles, false, ("Deleted doc", "Untitled"))
 }
 
 #[cfg(test)]

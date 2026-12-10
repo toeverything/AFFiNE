@@ -7,6 +7,7 @@ mod topbar;
 pub(crate) use active_note::ActiveNoteFlowCache;
 pub(crate) use ime::ImeInsetsState;
 
+use blocksuite_editor::i18n::{self, Key};
 use ui::{AnyElement, FontWeight, MouseButton, Window, canvas, div, point, prelude::*, px, size};
 
 use crate::{
@@ -51,6 +52,7 @@ impl PlaygroundView {
             viewport_width: 0.0,
             viewport_height: 0.0,
             direction: window.layout_direction(),
+            locale: self.locale,
             form_factor: self.form_factor,
             utc_offset_minutes: self.local_calendar_clock().1,
             utc_offset_at: Some(&offset_at),
@@ -316,7 +318,12 @@ impl PlaygroundView {
                         .opacity(0.0)
                         .hover(|style| style.opacity(1.0))
                         .child(div().flex_1())
-                        .child(div().min_w(px(0.0)).truncate().child("Calculate"))
+                        .child(
+                            div()
+                                .min_w(px(0.0))
+                                .truncate()
+                                .child(Key::EditorDatabaseCalculate.t(self.locale)),
+                        )
                         .into_any_element(),
                 );
             }
@@ -330,27 +337,29 @@ impl PlaygroundView {
         palette: &Palette,
         geometry: &block_flow::PageGeometry,
     ) -> impl IntoElement + use<> {
+        let locale = self.locale;
         let (headline, detail) = match &self.room {
             Some(room) => {
+                let name = &room.config.room;
                 let headline = match room.protocol.status() {
-                    RoomStatus::Connecting => format!("Connecting to room {}", room.config.room),
-                    RoomStatus::Syncing { .. } => format!("Syncing room {}", room.config.room),
-                    RoomStatus::Live => format!("Room {} has no page yet", room.config.room),
-                    RoomStatus::Offline(_) => format!("Room {} is offline", room.config.room),
+                    RoomStatus::Connecting => i18n::editor_room_status_connecting(locale, name),
+                    RoomStatus::Syncing { .. } => i18n::editor_room_status_syncing(locale, name),
+                    RoomStatus::Live => i18n::editor_room_status_no_page(locale, name),
+                    RoomStatus::Offline(_) => i18n::editor_room_status_offline(locale, name),
                 };
                 let detail = match (room.protocol.status(), &room.error) {
                     (_, Some(error)) => error.clone(),
                     (RoomStatus::Offline(reason), None) => reason,
                     (RoomStatus::Live, None) => {
-                        "The page appears here as soon as a peer creates it.".to_string()
+                        Key::EditorRoomStatusNoPageDetail.t(locale).to_string()
                     }
                     _ => room.config.ws_url.clone(),
                 };
                 (headline, detail)
             }
             None => (
-                "This document has no page yet".to_string(),
-                "Add an affine:page root block to see it here.".to_string(),
+                Key::EditorRoomStatusNoRoot.t(locale).to_string(),
+                Key::EditorRoomStatusNoRootDetail.t(locale).to_string(),
             ),
         };
         div()
@@ -471,6 +480,7 @@ impl PlaygroundView {
                 viewport_width,
                 viewport_height,
                 direction,
+                locale: self.locale,
                 form_factor: self.form_factor,
                 utc_offset_minutes,
                 utc_offset_at: Some(&offset_at),
@@ -531,6 +541,7 @@ impl PlaygroundView {
             viewport_width,
             viewport_height,
             direction,
+            locale: self.locale,
             form_factor: self.form_factor,
             utc_offset_minutes,
             utc_offset_at: Some(&offset_at),

@@ -1,11 +1,13 @@
 use blocksuite_playground_doc::read::{DatabaseView, DatabaseViewMode};
 
-pub(super) fn tab_label_for(view: &DatabaseView) -> &str {
+use crate::i18n::{Key, Locale};
+
+pub(super) fn tab_label_for(view: &DatabaseView, locale: Locale) -> &str {
     if view.name.is_empty() {
         match view.mode {
-            DatabaseViewMode::Table => "Table View",
-            DatabaseViewMode::Kanban => "Kanban View",
-            DatabaseViewMode::Calendar => "Calendar View",
+            DatabaseViewMode::Table => Key::EditorDatabaseViewTabsTableView.t(locale),
+            DatabaseViewMode::Kanban => Key::EditorDatabaseViewTabsKanbanView.t(locale),
+            DatabaseViewMode::Calendar => Key::EditorDatabaseViewTabsCalendarView.t(locale),
             DatabaseViewMode::Unknown(ref s) => s.as_str(),
         }
     } else {
@@ -227,44 +229,38 @@ fn copy_view(
 fn view_menu_rows(
     data: &DatabaseData,
     menu: &ViewMenuState,
-) -> impl Iterator<
-    Item = (
-        ViewMenuAction,
-        &'static str,
-        &'static ui_tokens::icons::IconDef,
-    ),
-> {
+) -> impl Iterator<Item = (ViewMenuAction, Key, &'static ui_tokens::icons::IconDef)> {
     use ui_tokens::icons;
     let position = data.views.iter().position(|view| view.id == menu.view_id);
     [
         (
             true,
             ViewMenuAction::EditView,
-            "Edit View",
+            Key::EditorDatabaseViewMenuEditView,
             &icons::INFORMATION,
         ),
         (
             position.is_some_and(|i| i > 0),
             ViewMenuAction::MoveLeft,
-            "Move Left",
+            Key::EditorDatabaseViewMenuMoveLeft,
             &icons::MOVE_LEFT,
         ),
         (
             position.is_some_and(|i| i + 1 < data.views.len()),
             ViewMenuAction::MoveRight,
-            "Move Right",
+            Key::EditorDatabaseViewMenuMoveRight,
             &icons::MOVE_RIGHT,
         ),
         (
             true,
             ViewMenuAction::Duplicate,
-            "Duplicate",
+            Key::EditorCommonDuplicate,
             &icons::DUPLICATE,
         ),
         (
             data.views.len() > 1,
             ViewMenuAction::Delete,
-            "Delete",
+            Key::EditorCommonDelete,
             &icons::DELETE,
         ),
     ]
@@ -333,7 +329,7 @@ pub(super) fn render_view_menu(
     let font = TYPOGRAPHY.font_xs_px + 1.0;
     if menu.name_draft.is_empty() {
         prims.push(ctx.single_line_clipped(
-            "View name",
+            Key::EditorDatabaseViewMenuNamePlaceholder.t(ctx.locale),
             InlineStyle::new(FONT_SANS, font, 400.0, ctx.palette.placeholder),
             input.x + 8.0,
             input.y,
@@ -380,7 +376,7 @@ pub(super) fn render_view_menu(
             color: icon_color,
         });
         prims.push(ctx.single_line_clipped(
-            label,
+            label.t(ctx.locale),
             InlineStyle::new(FONT_SANS, font, 400.0, ink),
             rect.x + 26.0,
             rect.y,
@@ -492,10 +488,10 @@ pub(super) fn open_view_settings(
     }
 }
 
-pub(super) fn default_table_view() -> DatabaseView {
+pub(super) fn default_table_view(locale: Locale) -> DatabaseView {
     DatabaseView {
         id: "default-table".to_string(),
-        name: "Table View".to_string(),
+        name: Key::EditorDatabaseViewTabsTableView.t(locale).to_string(),
         mode: DatabaseViewMode::Table,
         columns: Vec::new(),
         filter: None,

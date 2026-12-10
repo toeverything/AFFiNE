@@ -73,6 +73,7 @@ pub(crate) use inline::DatabaseInlineSession;
 use blocksuite_editor::{
     block_flow::FlowRect,
     database::{self, ColumnResizePreview, DatabaseAuthoringHitKind, ProgressScrubPreview},
+    i18n::Key,
 };
 use blocksuite_playground_doc::read::{BlockContent, DatabaseData, PageSnapshot};
 use ui::{Context, Window};
@@ -472,15 +473,16 @@ impl PlaygroundView {
                         _ => None,
                     })
                     .unwrap_or(*day_index);
-                let event_title =
-                    self.database_data(block_id)
-                        .and_then(|db| {
-                            db.rows.iter().find(|r| r.row_id == *row_id).map(|r| {
-                                database::resolve_rich_text_plain(&r.title, &self.page_titles)
-                            })
-                        })
-                        .filter(|title| !title.trim().is_empty())
-                        .unwrap_or_else(|| "Event".to_string());
+                let event_title = self
+                    .database_data(block_id)
+                    .and_then(|db| {
+                        db.rows
+                            .iter()
+                            .find(|r| r.row_id == *row_id)
+                            .map(|r| database::resolve_rich_text_plain(&r.title, &self.page_titles))
+                    })
+                    .filter(|title| !title.trim().is_empty())
+                    .unwrap_or_else(|| Key::EditorDatabaseCalendarEvent.t(self.locale).to_string());
                 self.database_drag = Some(DatabaseDragState::CalendarReschedule {
                     block_id: block_id.to_string(),
                     row_id: row_id.clone(),

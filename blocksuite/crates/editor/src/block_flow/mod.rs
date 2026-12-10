@@ -753,6 +753,7 @@ mod tests {
             equation_draft: None,
             env_rev: 0,
             direction: Direction::Ltr,
+            locale: ui_i18n::Locale::En,
             form_factor: FormFactor::Desktop,
             default_code_line_numbers: None,
             utc_offset_minutes: 0,
@@ -761,6 +762,7 @@ mod tests {
         let rtl_input = FlowInput {
             typography: Default::default(),
             direction: Direction::Rtl,
+            locale: ui_i18n::Locale::En,
             ..ltr_input
         };
 

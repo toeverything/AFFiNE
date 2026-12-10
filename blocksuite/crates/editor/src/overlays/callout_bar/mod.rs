@@ -17,6 +17,7 @@ use y_octo::{Any, SessionValue};
 
 use crate::{
     block_flow::FlowRect,
+    i18n::Key,
     theme::{Palette, TYPOGRAPHY},
 };
 
@@ -46,6 +47,22 @@ pub const CALLOUT_BG_COLORS: [(&str, &str); 9] = [
     ("purple", "--affine-v2-block-callout-background-purple"),
     ("grey", "--affine-v2-block-callout-background-grey"),
 ];
+
+/// The menu label of a background color of `CALLOUT_BG_COLORS`.
+fn background_label(name: &str) -> Key {
+    match name {
+        "default" => Key::EditorCalloutToolbarBackgroundDefault,
+        "red" => Key::EditorCalloutToolbarBackgroundRed,
+        "orange" => Key::EditorCalloutToolbarBackgroundOrange,
+        "yellow" => Key::EditorCalloutToolbarBackgroundYellow,
+        "green" => Key::EditorCalloutToolbarBackgroundGreen,
+        "teal" => Key::EditorCalloutToolbarBackgroundTeal,
+        "blue" => Key::EditorCalloutToolbarBackgroundBlue,
+        "purple" => Key::EditorCalloutToolbarBackgroundPurple,
+        "grey" => Key::EditorCalloutToolbarBackgroundGrey,
+        _ => Key::EditorCalloutToolbarBackgroundTitle,
+    }
+}
 
 /// Actions offered by the Callout toolbar and icon picker.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -243,7 +260,7 @@ impl Overlays {
             action: CalloutAction::ToggleIconPicker,
         };
         let icon_snap_label = if current_icon.is_empty() {
-            "Add icon"
+            Key::EditorCalloutToolbarAddIcon.t(scene.locale)
         } else {
             current_icon.as_str()
         };
@@ -491,7 +508,7 @@ impl Overlays {
                     "callout-tb-color",
                     ui::snap_id!("overlay.callout_toolbar.color"),
                     "overlay.callout_toolbar",
-                    "Background Color",
+                    Key::EditorCalloutToolbarBackgroundColor.t(scene.locale),
                     FlowRect::new(cursor_x, btn_y, menu_btn_w, btn),
                     color_open,
                     true,
@@ -509,7 +526,7 @@ impl Overlays {
                 "callout-tb-icon",
                 ui::snap_id!("overlay.callout_toolbar.icon"),
                 "overlay.callout_toolbar",
-                "Change Icon",
+                Key::EditorCalloutToolbarChangeIcon.t(scene.locale),
                 FlowRect::new(cursor_x, btn_y, menu_btn_w, btn),
                 picker_open,
                 true,
@@ -536,7 +553,7 @@ impl Overlays {
                     "callout-tb-more",
                     ui::snap_id!("overlay.callout_toolbar.more"),
                     "overlay.callout_toolbar",
-                    "More",
+                    Key::EditorCommonMore.t(scene.locale),
                     FlowRect::new(cursor_x, btn_y, btn, btn),
                     more_open,
                     true,
@@ -591,7 +608,7 @@ impl Overlays {
                             .whitespace_nowrap()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(palette.text_secondary)
-                            .child("Background"),
+                            .child(Key::EditorCalloutToolbarBackgroundTitle.t(scene.locale)),
                     );
                     let border = chrome_border_color(palette);
                     for (name, css_var) in CALLOUT_BG_COLORS {
@@ -601,18 +618,12 @@ impl Overlays {
                             raw_bg == name
                         };
                         let fill = palette.theme.css_var(css_var);
-                        let mut chars = name.chars();
-                        let label = match chars.next() {
-                            Some(first) => {
-                                format!("{}{} Background", first.to_uppercase(), chars.as_str())
-                            }
-                            None => "Background".to_string(),
-                        };
+                        let label = background_label(name).t(scene.locale);
                         panel = panel.child(toolbar_menu_row(
                             format!("callout-bg-{name}"),
                             ui::snap_id!("overlay.callout_toolbar.bg.{name}"),
                             "overlay.callout_toolbar.color_menu",
-                            SharedString::from(label),
+                            label,
                             duotone_text_badge(palette.text_primary, fill, border),
                             selected,
                             MenuActionVariant::Normal,
@@ -657,7 +668,7 @@ impl Overlays {
                         "callout-tb-delete",
                         ui::snap_id!("overlay.callout_toolbar.delete"),
                         "overlay.callout_toolbar.more_menu",
-                        "Delete",
+                        Key::EditorCommonDelete.t(scene.locale),
                         icon("DeleteIcon", TOOLBAR_MENU_ICON, palette.icon).into_any_element(),
                         false,
                         MenuActionVariant::Destructive,

@@ -11,13 +11,16 @@ use blocksuite_playground_doc::{
     session::PageDocSession,
 };
 
-use crate::block_flow::{FlowRect, FormFactor, civil_from_days};
+use crate::{
+    block_flow::{FlowRect, FormFactor, civil_from_days},
+    i18n::{self, Key, Locale},
+};
 
 use super::{
     CalendarEntry, DatabaseAuthoringHit, DatabaseAuthoringHitKind, DatabaseUiState,
     local_day_index,
     render::{DatabasePrim, DbRenderCtx},
-    resolve_rich_text_plain,
+    resolve_rich_text_display,
 };
 
 /// Move the transient entry onto its destination before assigning its weekly slots.
@@ -145,12 +148,12 @@ pub(super) fn collect_calendar_entries(
                     .and_then(DatabaseCellValue::as_str)?;
                 map.get(val).map(|&(_, c)| c.to_string())
             });
-            let resolved_title = resolve_rich_text_plain(&row.title, ctx.page_titles);
+            let resolved_title = resolve_rich_text_display(&row.title, ctx.page_titles, ctx.locale);
             Some(CalendarEntry {
                 id: format!("database:{}", row.row_id),
                 row_id: row.row_id.clone(),
                 title: if resolved_title.trim().is_empty() {
-                    "Untitled".to_string()
+                    Key::EditorCommonUntitled.t(ctx.locale).to_string()
                 } else {
                     resolved_title
                 },
@@ -589,30 +592,33 @@ pub fn reschedule_calendar_row_to_day(
     Ok(commit.is_some())
 }
 
-const MONTH_NAMES: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
+/// Full month names, January first.
+const MONTH_NAMES: [Key; 12] = [
+    Key::EditorDateMonthJanuary,
+    Key::EditorDateMonthFebruary,
+    Key::EditorDateMonthMarch,
+    Key::EditorDateMonthApril,
+    Key::EditorDateMonthMay,
+    Key::EditorDateMonthJune,
+    Key::EditorDateMonthJuly,
+    Key::EditorDateMonthAugust,
+    Key::EditorDateMonthSeptember,
+    Key::EditorDateMonthOctober,
+    Key::EditorDateMonthNovember,
+    Key::EditorDateMonthDecember,
 ];
 
 /// Format Calendar toolbar month title matching `calendar/pc/view.ts` (`month: 'long', year: 'numeric'`).
-pub(crate) fn format_calendar_month_title(year: i32, month: u32) -> String {
+pub(crate) fn format_calendar_month_title(year: i32, month: u32, locale: Locale) -> String {
     let idx = month.saturating_sub(1).min(11) as usize;
-    format!("{} {year}", MONTH_NAMES[idx])
+    i18n::editor_database_calendar_month_title(locale, &MONTH_NAMES[idx].t(locale), &year)
 }
 
 #[cfg(test)]
 mod tests {
     use ui::AppContext;
+
+    use crate::i18n::Locale;
 
     use super::{
         day_index_to_local_midnight_ms, format_calendar_month_title, local_day_index,
@@ -857,7 +863,10 @@ mod tests {
             (2026, 9, "September 2026"),
             (2026, 12, "December 2026"),
         ] {
-            assert_eq!(format_calendar_month_title(year, month), expected);
+            assert_eq!(
+                format_calendar_month_title(year, month, Locale::En),
+                expected
+            );
         }
     }
 
@@ -1033,6 +1042,7 @@ mod tests {
                         390.0,
                         PlaygroundTheme::Light,
                         ui::Direction::Ltr,
+                        crate::i18n::Locale::En,
                         FormFactor::Phone,
                         false,
                         mar_day * 86_400_000,
@@ -1075,6 +1085,7 @@ mod tests {
                     390.0,
                     PlaygroundTheme::Light,
                     ui::Direction::Ltr,
+                    crate::i18n::Locale::En,
                     FormFactor::Phone,
                     false,
                     mar_day * 86_400_000,
@@ -1151,6 +1162,7 @@ mod tests {
                     theme: PlaygroundTheme::Light,
                     palette,
                     direction: ui::Direction::Ltr,
+                    locale: crate::i18n::Locale::En,
                     form_factor: FormFactor::Desktop,
                     mobile_readonly: false,
                     now_ms: mar_day * 86_400_000,
@@ -1327,6 +1339,7 @@ mod tests {
                         theme: PlaygroundTheme::Light,
                         palette,
                         direction: ui::Direction::Ltr,
+                        locale: crate::i18n::Locale::En,
                         form_factor: FormFactor::Phone,
                         mobile_readonly: false,
                         now_ms: days_from_civil(2026, 3, 10) * 86_400_000,

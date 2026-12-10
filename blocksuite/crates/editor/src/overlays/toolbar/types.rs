@@ -4,6 +4,7 @@ use blocksuite_playground_doc::read::{RichText, TextAlign as BlockAlign};
 use y_octo::{Any, TextDeltaOp, TextInsert};
 
 use crate::block_flow::FlowRect;
+use crate::i18n::{Key, Locale};
 use crate::inline_input::Utf16ImeBuffer;
 
 /// An action of the formatting toolbar.
@@ -99,25 +100,27 @@ impl FormatAction {
         }
     }
 
-    pub fn label(self) -> &'static str {
+    /// The tooltip and menu label of the action in `locale`.
+    pub fn label(self, locale: Locale) -> &'static str {
         match self {
-            Self::TurnInto => "Turn into",
-            Self::Align => "Align",
-            Self::Bold => "Bold",
-            Self::Italic => "Italic",
-            Self::Underline => "Underline",
-            Self::Strike => "Strikethrough",
-            Self::Code => "Inline Code",
-            Self::InlineEquation => "Inline Equation",
-            Self::Highlight => "Highlight",
-            Self::Link => "Link",
-            Self::CreateTable => "Create Table",
-            Self::AlignLeft => "Align Left",
-            Self::AlignCenter => "Align Center",
-            Self::AlignRight => "Align Right",
-            Self::CreateLinkedDoc => "Create Linked Doc",
-            Self::More => "More",
+            Self::TurnInto => Key::EditorFormatToolbarTurnInto,
+            Self::Align => Key::EditorFormatToolbarAlign,
+            Self::Bold => Key::EditorCommonBold,
+            Self::Italic => Key::EditorCommonItalic,
+            Self::Underline => Key::EditorCommonUnderline,
+            Self::Strike => Key::EditorCommonStrikethrough,
+            Self::Code => Key::EditorFormatToolbarInlineCode,
+            Self::InlineEquation => Key::EditorFormatToolbarInlineEquation,
+            Self::Highlight => Key::EditorCommonHighlight,
+            Self::Link => Key::EditorCommonLink,
+            Self::CreateTable => Key::EditorFormatToolbarCreateTable,
+            Self::AlignLeft => Key::EditorCommonAlignLeft,
+            Self::AlignCenter => Key::EditorCommonAlignCenter,
+            Self::AlignRight => Key::EditorCommonAlignRight,
+            Self::CreateLinkedDoc => Key::EditorFormatToolbarCreateLinkedDoc,
+            Self::More => Key::EditorCommonMore,
         }
+        .t(locale)
     }
 
     pub(in crate::overlays) fn icon(self) -> Option<&'static str> {

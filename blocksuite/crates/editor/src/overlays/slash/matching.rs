@@ -1,5 +1,7 @@
 //! Slash `/` menu filtering, single-pass UTF-16 substring scoring, and row layout.
 
+use crate::i18n::{Key, Locale};
+
 use super::{
     OTHER_HEADINGS_SUBMENU_ID, SLASH_GROUP_GAP, SLASH_HEADER_HEIGHT, SLASH_ITEM_HEIGHT,
     SLASH_ITEMS, SlashCommand, SlashContext, SlashEntry, SlashItem, SlashRow,
@@ -41,6 +43,7 @@ pub fn slash_entries_in_context(
     mut context: SlashContext,
 ) -> Vec<SlashEntry> {
     let needle = slash_needle(query);
+    let locale = context.locale;
     let mut surface_refs = std::mem::take(&mut context.surface_refs);
     if !needle.is_empty() {
         let search_str = query.trim_start();
@@ -48,8 +51,8 @@ pub fn slash_entries_in_context(
         let mut scored = Vec::with_capacity(16);
         for action in &context.host_actions {
             let entry = SlashEntry::Host(*action);
-            if entry.matches(&needle) {
-                let score = scorer.score(entry.title());
+            if entry.matches(&needle, locale) {
+                let score = scorer.score(entry.title(locale));
                 scored.push((entry, score));
             }
         }
@@ -59,8 +62,8 @@ pub fn slash_entries_in_context(
             can_pick_attachments,
             &context,
         ) {
-            if item.matches(&needle) {
-                let score = scorer.score(item.title);
+            if item.matches(&needle, locale) {
+                let score = scorer.score(item.title.t(locale));
                 scored.push((SlashEntry::Item(item), score));
             }
             if item.command == SlashCommand::EdgelessMindMap {
@@ -105,8 +108,8 @@ pub fn slash_entries_in_context(
                 (!std::mem::replace(&mut emitted_other_headings, true)).then_some(
                     SlashEntry::Submenu {
                         id: OTHER_HEADINGS_SUBMENU_ID,
-                        title: "Other Headings",
-                        description: "Heading 4, 5, 6.",
+                        title: Key::EditorSlashMenuOtherHeadings,
+                        description: Key::EditorSlashMenuOtherHeadingsDescription,
                         group: item.group,
                         icon: "Heading4Icon",
                     },
@@ -146,9 +149,10 @@ fn enabled_slash_items<'a>(
 }
 
 impl SlashItem {
-    /// Whether the title or a keyword fuzzily matches `needle` (see [`slash_needle`]).
-    fn matches(&self, needle: &str) -> bool {
-        is_fuzzy_match(self.title, needle)
+    /// Whether the title in `locale` or a keyword fuzzily matches `needle` (see
+    /// [`slash_needle`]).
+    fn matches(&self, needle: &str, locale: Locale) -> bool {
+        is_fuzzy_match(self.title.t(locale), needle)
             || self
                 .keywords
                 .iter()
@@ -157,9 +161,9 @@ impl SlashItem {
 }
 
 impl SlashEntry {
-    fn matches(&self, needle: &str) -> bool {
+    fn matches(&self, needle: &str, locale: Locale) -> bool {
         match self {
-            Self::Item(item) => item.matches(needle),
+            Self::Item(item) => item.matches(needle, locale),
             Self::Submenu { .. } => false,
             Self::SurfaceRef(target) => is_fuzzy_match(&target.title, needle),
             Self::Host(action) => action.matches(needle, is_fuzzy_match),
@@ -317,6 +321,7 @@ pub fn filter_slash_items_in_context(
         .collect();
     }
     let search_str = query.trim_start();
+    let locale = context.locale;
     let mut scorer = SubstringScorer::new(search_str);
     let mut scored: Vec<(&'static SlashItem, f64)> = enabled_slash_items(
         allow_database,
@@ -324,8 +329,8 @@ pub fn filter_slash_items_in_context(
         can_pick_attachments,
         &context,
     )
-    .filter(|item| item.matches(&needle))
-    .map(|item| (item, scorer.score(item.title)))
+    .filter(|item| item.matches(&needle, locale))
+    .map(|item| (item, scorer.score(item.title.t(locale))))
     .collect();
     scored.sort_by(|a, b| b.1.total_cmp(&a.1));
     scored.into_iter().map(|(item, _)| item).collect()
@@ -466,11 +471,12 @@ mod tests {
             }
         }
         if !needle.is_empty() {
-            entries.retain(|entry| entry.matches(&needle));
+            entries.retain(|entry| entry.matches(&needle, Locale::En));
             let search_str = query.trim_start();
             entries.sort_by(|a, b| {
-                reference_substring_match_score(b.title(), search_str)
-                    .total_cmp(&reference_substring_match_score(a.title(), search_str))
+                reference_substring_match_score(b.title(Locale::En), search_str).total_cmp(
+                    &reference_substring_match_score(a.title(Locale::En), search_str),
+                )
             });
             return entries;
         }
@@ -485,8 +491,8 @@ mod tests {
                     (!std::mem::replace(&mut emitted_other_headings, true)).then_some(
                         SlashEntry::Submenu {
                             id: OTHER_HEADINGS_SUBMENU_ID,
-                            title: "Other Headings",
-                            description: "Heading 4, 5, 6.",
+                            title: Key::EditorSlashMenuOtherHeadings,
+                            description: Key::EditorSlashMenuOtherHeadingsDescription,
                             group: item.group,
                             icon: "Heading4Icon",
                         },
@@ -511,13 +517,14 @@ mod tests {
             can_pick_attachments,
             &context,
         )
-        .filter(|item| needle.is_empty() || item.matches(&needle))
+        .filter(|item| needle.is_empty() || item.matches(&needle, Locale::En))
         .collect();
         if !needle.is_empty() {
             let search_str = query.trim_start();
             matched.sort_by(|a, b| {
-                reference_substring_match_score(b.title, search_str)
-                    .total_cmp(&reference_substring_match_score(a.title, search_str))
+                reference_substring_match_score(b.title.t(Locale::En), search_str).total_cmp(
+                    &reference_substring_match_score(a.title.t(Locale::En), search_str),
+                )
             });
         }
         matched
@@ -618,6 +625,7 @@ mod tests {
                     ..HostAction::default()
                 },
             ],
+            locale: Locale::En,
         };
 
         let queries = [

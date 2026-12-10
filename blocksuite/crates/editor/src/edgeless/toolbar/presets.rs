@@ -4,6 +4,8 @@ use std::borrow::Cow;
 
 use ui::OperatingSystem;
 
+use crate::i18n::{Key, Locale};
+
 /// Owner bar for an active hover tooltip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TooltipOwner {
@@ -29,19 +31,27 @@ impl ChromeHoverTarget {
         highlighter: bool,
         brush_widths: &[f64],
         os: OperatingSystem,
+        locale: Locale,
     ) -> Option<(Cow<'static, str>, Option<&'static str>, TooltipOwner)> {
         let apple = matches!(os, OperatingSystem::Mac | OperatingSystem::Ios);
         match self {
             Self::Tool(i) => TOOL_SPECS.get(i).map(|s| {
                 let (label, shortcut) = if s.id == "brush" && highlighter {
-                    ("Highlighter", Some(if apple { "⇧ P" } else { "Shift+P" }))
+                    (
+                        Key::EditorEdgelessToolbarToolHighlighter,
+                        Some(if apple { "⇧ P" } else { "Shift+P" }),
+                    )
                 } else {
                     (s.label, s.shortcut)
                 };
-                (Cow::Borrowed(label), shortcut, TooltipOwner::Toolbar)
+                (
+                    Cow::Borrowed(label.t(locale)),
+                    shortcut,
+                    TooltipOwner::Toolbar,
+                )
             }),
             Self::Pen(highlighter) => Some((
-                Cow::Borrowed(if highlighter { "Highlighter" } else { "Pen" }),
+                Cow::Borrowed(pen_label(highlighter).t(locale)),
                 Some(if !highlighter {
                     "P"
                 } else if apple {
@@ -51,13 +61,21 @@ impl ChromeHoverTarget {
                 }),
                 TooltipOwner::Toolbar,
             )),
-            Self::Shape(i) => SHAPE_SPECS
-                .get(i)
-                .map(|s| (Cow::Borrowed(s.label), s.shortcut, TooltipOwner::Toolbar)),
-            Self::BrushSwatch(i) => BRUSH_TOOL_SWATCH_SPECS.get(i).map(|(_, _, label)| {
-                let prefix = if highlighter { "Highlighter" } else { "Pen" };
+            Self::Shape(i) => SHAPE_SPECS.get(i).map(|s| {
                 (
-                    Cow::Owned(format!("{prefix}: {label}")),
+                    Cow::Borrowed(s.label.t(locale)),
+                    s.shortcut,
+                    TooltipOwner::Toolbar,
+                )
+            }),
+            Self::BrushSwatch(i) => BRUSH_TOOL_SWATCH_SPECS.get(i).map(|(_, _, label)| {
+                let tool = pen_label(highlighter).t(locale);
+                (
+                    Cow::Owned(crate::i18n::editor_edgeless_toolbar_brush_swatch(
+                        locale,
+                        &tool,
+                        &label.t(locale),
+                    )),
                     None,
                     TooltipOwner::Toolbar,
                 )
@@ -71,9 +89,22 @@ impl ChromeHoverTarget {
             }),
             Self::Zoom(i) => ZOOM_SPECS.get(i).map(|s| {
                 let shortcut = if apple { s.apple_shortcut } else { s.shortcut };
-                (Cow::Borrowed(s.label), Some(shortcut), TooltipOwner::Zoom)
+                (
+                    Cow::Borrowed(s.label.t(locale)),
+                    Some(shortcut),
+                    TooltipOwner::Zoom,
+                )
             }),
         }
+    }
+}
+
+/// Tooltip text of the pen button in the active brush mode.
+fn pen_label(highlighter: bool) -> Key {
+    if highlighter {
+        Key::EditorEdgelessToolbarToolHighlighter
+    } else {
+        Key::EditorEdgelessToolbarToolPen
     }
 }
 
@@ -81,7 +112,7 @@ impl ChromeHoverTarget {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ToolButtonSpec {
     pub(super) id: &'static str,
-    pub(super) label: &'static str,
+    pub(super) label: Key,
     pub(super) shortcut: Option<&'static str>,
 }
 
@@ -89,62 +120,62 @@ pub(super) struct ToolButtonSpec {
 pub(super) const TOOL_SPECS: [ToolButtonSpec; super::TOOL_COUNT] = [
     ToolButtonSpec {
         id: "select",
-        label: "Select",
+        label: Key::EditorEdgelessToolbarToolSelect,
         shortcut: Some("V"),
     },
     ToolButtonSpec {
         id: "hand",
-        label: "Hand",
+        label: Key::EditorEdgelessToolbarToolHand,
         shortcut: Some("H"),
     },
     ToolButtonSpec {
         id: "note",
-        label: "Note",
+        label: Key::EditorEdgelessToolbarToolNote,
         shortcut: Some("N"),
     },
     ToolButtonSpec {
         id: "shape",
-        label: "Shape",
+        label: Key::EditorEdgelessToolbarToolShape,
         shortcut: Some("S"),
     },
     ToolButtonSpec {
         id: "connector",
-        label: "Connector",
+        label: Key::EditorEdgelessToolbarToolConnector,
         shortcut: Some("C"),
     },
     ToolButtonSpec {
         id: "brush",
-        label: "Pen",
+        label: Key::EditorEdgelessToolbarToolPen,
         shortcut: Some("P"),
     },
     ToolButtonSpec {
         id: "eraser",
-        label: "Eraser",
+        label: Key::EditorEdgelessToolbarToolEraser,
         shortcut: Some("E"),
     },
     ToolButtonSpec {
         id: "text",
-        label: "Text",
+        label: Key::EditorEdgelessToolbarToolText,
         shortcut: Some("T"),
     },
     ToolButtonSpec {
         id: "frame",
-        label: "Frame",
+        label: Key::EditorEdgelessToolbarToolFrame,
         shortcut: Some("F"),
     },
     ToolButtonSpec {
         id: "mindmap",
-        label: "Others",
+        label: Key::EditorEdgelessToolbarToolOthers,
         shortcut: None,
     },
     ToolButtonSpec {
         id: "link",
-        label: "Link",
+        label: Key::EditorEdgelessToolbarToolLink,
         shortcut: Some("@"),
     },
     ToolButtonSpec {
         id: "present",
-        label: "Present",
+        label: Key::EditorEdgelessToolbarToolPresent,
         shortcut: None,
     },
 ];
@@ -153,7 +184,7 @@ pub(super) const TOOL_SPECS: [ToolButtonSpec; super::TOOL_COUNT] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ShapePresetSpec {
     pub(super) id: &'static str,
-    pub(super) label: &'static str,
+    pub(super) label: Key,
     pub(super) shortcut: Option<&'static str>,
 }
 
@@ -161,82 +192,90 @@ pub(super) struct ShapePresetSpec {
 pub(super) const SHAPE_SPECS: [ShapePresetSpec; 5] = [
     ShapePresetSpec {
         id: "rect",
-        label: "Square",
+        label: Key::EditorEdgelessToolbarShapeSquare,
         shortcut: None,
     },
     ShapePresetSpec {
         id: "ellipse",
-        label: "Ellipse",
+        label: Key::EditorEdgelessToolbarShapeEllipse,
         shortcut: None,
     },
     ShapePresetSpec {
         id: "diamond",
-        label: "Diamond",
+        label: Key::EditorEdgelessToolbarShapeDiamond,
         shortcut: None,
     },
     ShapePresetSpec {
         id: "triangle",
-        label: "Triangle",
+        label: Key::EditorEdgelessToolbarShapeTriangle,
         shortcut: None,
     },
     ShapePresetSpec {
         id: "rounded_rect",
-        label: "Rounded rectangle",
+        label: Key::EditorEdgelessToolbarShapeRoundedRectangle,
         shortcut: None,
     },
 ];
 
 /// Brush and highlighter swatch specs `(id_suffix, css_token, label)`.
-pub(crate) const BRUSH_TOOL_SWATCH_SPECS: [(&str, &str, &str); 10] = [
+pub(crate) const BRUSH_TOOL_SWATCH_SPECS: [(&str, &str, Key); 10] = [
     (
         "red",
         "--affine-v2-edgeless-palette-medium-redMedium",
-        "Red",
+        Key::EditorEdgelessColorRed,
     ),
     (
         "orange",
         "--affine-v2-edgeless-palette-medium-orangeMedium",
-        "Orange",
+        Key::EditorEdgelessColorOrange,
     ),
     (
         "yellow",
         "--affine-v2-edgeless-palette-medium-yellowMedium",
-        "Yellow",
+        Key::EditorEdgelessColorYellow,
     ),
     (
         "green",
         "--affine-v2-edgeless-palette-medium-greenMedium",
-        "Green",
+        Key::EditorEdgelessColorGreen,
     ),
     (
         "blue",
         "--affine-v2-edgeless-palette-medium-blueMedium",
-        "Blue",
+        Key::EditorEdgelessColorBlue,
     ),
     (
         "purple",
         "--affine-v2-edgeless-palette-medium-purpleMedium",
-        "Purple",
+        Key::EditorEdgelessColorPurple,
     ),
     (
         "magenta",
         "--affine-v2-edgeless-palette-medium-magentaMedium",
-        "Magenta",
+        Key::EditorEdgelessColorMagenta,
     ),
     (
         "grey",
         "--affine-v2-edgeless-palette-medium-greyMedium",
-        "Grey",
+        Key::EditorEdgelessColorGrey,
     ),
-    ("black", "--affine-v2-edgeless-palette-black", "Black"),
-    ("white", "--affine-v2-edgeless-palette-white", "White"),
+    (
+        "black",
+        "--affine-v2-edgeless-palette-black",
+        Key::EditorEdgelessColorBlack,
+    ),
+    (
+        "white",
+        "--affine-v2-edgeless-palette-white",
+        Key::EditorEdgelessColorWhite,
+    ),
 ];
 
 /// Metadata describing a zoom toolbar button and its hover tooltip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ZoomButtonSpec {
     pub(super) id: &'static str,
-    pub(super) label: &'static str,
+    pub(super) label: Key,
     pub(super) apple_shortcut: &'static str,
     pub(super) shortcut: &'static str,
 }
@@ -245,25 +284,25 @@ pub(super) struct ZoomButtonSpec {
 pub(super) const ZOOM_SPECS: [ZoomButtonSpec; 4] = [
     ZoomButtonSpec {
         id: "fit",
-        label: "Fit to screen",
+        label: Key::EditorEdgelessZoomFitToScreen,
         apple_shortcut: "⌥ 1",
         shortcut: "Alt+1",
     },
     ZoomButtonSpec {
         id: "out",
-        label: "Zoom out",
+        label: Key::EditorEdgelessZoomZoomOut,
         apple_shortcut: "⌘ -",
         shortcut: "Ctrl+-",
     },
     ZoomButtonSpec {
         id: "reset",
-        label: "Reset zoom",
+        label: Key::EditorEdgelessZoomResetZoom,
         apple_shortcut: "⌥ 0",
         shortcut: "Alt+0",
     },
     ZoomButtonSpec {
         id: "in",
-        label: "Zoom in",
+        label: Key::EditorEdgelessZoomZoomIn,
         apple_shortcut: "⌘ +",
         shortcut: "Ctrl++",
     },
@@ -283,7 +322,7 @@ mod tests {
             (OperatingSystem::Android, "Shift+P"),
         ] {
             assert_eq!(
-                ChromeHoverTarget::Pen(true).tooltip_spec(false, &[], os),
+                ChromeHoverTarget::Pen(true).tooltip_spec(false, &[], os, Locale::En),
                 Some((
                     Cow::Borrowed("Highlighter"),
                     Some(expected),

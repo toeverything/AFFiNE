@@ -4,6 +4,7 @@
 use blocksuite_playground_doc::read::MindmapStyle;
 use ui::{AnyElement, Context, Div, Hsla, MouseButton, div, prelude::*, px, rgb};
 
+use crate::i18n::{Key, Locale};
 use crate::overlays::toolbar_tooltip_colors;
 
 use super::{
@@ -12,11 +13,31 @@ use super::{
 };
 
 /// Styles in the order of `getMindMaps` (`assets.ts`).
-pub(in crate::edgeless) const MINDMAP_STYLES: [(MindmapStyle, &str, &str, &str); 4] = [
-    (MindmapStyle::One, "style_1", "s1", "Style 1"),
-    (MindmapStyle::Four, "style_4", "s4", "Style 4"),
-    (MindmapStyle::Three, "style_3", "s3", "Style 3"),
-    (MindmapStyle::Two, "style_2", "s2", "Style 2"),
+pub(in crate::edgeless) const MINDMAP_STYLES: [(MindmapStyle, &str, &str, Key); 4] = [
+    (
+        MindmapStyle::One,
+        "style_1",
+        "s1",
+        Key::EditorMindmapStyleStyle1,
+    ),
+    (
+        MindmapStyle::Four,
+        "style_4",
+        "s4",
+        Key::EditorMindmapStyleStyle4,
+    ),
+    (
+        MindmapStyle::Three,
+        "style_3",
+        "s3",
+        Key::EditorMindmapStyleStyle3,
+    ),
+    (
+        MindmapStyle::Two,
+        "style_2",
+        "s2",
+        Key::EditorMindmapStyleStyle2,
+    ),
 ];
 
 pub(in crate::edgeless) const MINDMAP_PREVIEW_SIZE: (f32, f32) = (64.0, 48.0);
@@ -156,6 +177,7 @@ pub(super) fn build_mindmap_menu<V: EdgelessToolbarHost>(
     bottom: f32,
     palette: &Palette,
     shadows: Vec<ui::BoxShadow>,
+    locale: Locale,
     cx: &mut Context<V>,
 ) -> AnyElement {
     let count = MINDMAP_STYLES.len() as f32;
@@ -184,6 +206,7 @@ pub(super) fn build_mindmap_menu<V: EdgelessToolbarHost>(
         menu = menu.shadow(shadows.into());
     }
     for (style, id, _, label) in MINDMAP_STYLES {
+        let label = label.t(locale);
         let selected = style == active;
         let mut item = div()
             .id(id)

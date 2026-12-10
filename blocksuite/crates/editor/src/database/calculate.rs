@@ -7,6 +7,7 @@ use blocksuite_playground_doc::read::{DatabaseCellValue, DatabaseData, DatabaseR
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineStyle},
+    i18n::{Key, Locale},
     theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
 
@@ -22,26 +23,86 @@ pub(super) const CALC_ROW_HEIGHT: f32 = 32.0;
 const MENU_ITEM_H: f32 = 30.0;
 
 /// Footer statistics as `(statCalcType, menu label, cell label, numeric columns only)`.
-pub const STAT_CALC_TYPES: &[(&str, &str, &str, bool)] = &[
-    ("none", "None", "", false),
-    ("count-all", "Count All", "All", false),
-    ("count-values", "Count Values", "Values", false),
+pub const STAT_CALC_TYPES: &[(&str, Key, Option<Key>, bool)] = &[
+    ("none", Key::EditorDatabaseCalcNone, None, false),
     (
-        "count-unique-values",
-        "Count Unique Values",
-        "Unique Values",
+        "count-all",
+        Key::EditorDatabaseCalcCountAll,
+        Some(Key::EditorDatabaseCalcFooterAll),
         false,
     ),
-    ("count-empty", "Count Empty", "Empty", false),
-    ("count-not-empty", "Count Not Empty", "Not Empty", false),
-    ("percent-empty", "Percent Empty", "Empty", false),
-    ("percent-not-empty", "Percent Not Empty", "Not Empty", false),
-    ("sum", "Sum", "Sum", true),
-    ("average", "Average", "Average", true),
-    ("median", "Median", "Median", true),
-    ("min", "Min", "Min", true),
-    ("max", "Max", "Max", true),
-    ("range", "Range", "Range", true),
+    (
+        "count-values",
+        Key::EditorDatabaseCalcCountValues,
+        Some(Key::EditorDatabaseCalcFooterValues),
+        false,
+    ),
+    (
+        "count-unique-values",
+        Key::EditorDatabaseCalcCountUniqueValues,
+        Some(Key::EditorDatabaseCalcFooterUniqueValues),
+        false,
+    ),
+    (
+        "count-empty",
+        Key::EditorDatabaseCalcCountEmpty,
+        Some(Key::EditorDatabaseCalcFooterEmpty),
+        false,
+    ),
+    (
+        "count-not-empty",
+        Key::EditorDatabaseCalcCountNotEmpty,
+        Some(Key::EditorDatabaseCalcFooterNotEmpty),
+        false,
+    ),
+    (
+        "percent-empty",
+        Key::EditorDatabaseCalcPercentEmpty,
+        Some(Key::EditorDatabaseCalcFooterEmpty),
+        false,
+    ),
+    (
+        "percent-not-empty",
+        Key::EditorDatabaseCalcPercentNotEmpty,
+        Some(Key::EditorDatabaseCalcFooterNotEmpty),
+        false,
+    ),
+    (
+        "sum",
+        Key::EditorDatabaseCalcSum,
+        Some(Key::EditorDatabaseCalcSum),
+        true,
+    ),
+    (
+        "average",
+        Key::EditorDatabaseCalcAverage,
+        Some(Key::EditorDatabaseCalcAverage),
+        true,
+    ),
+    (
+        "median",
+        Key::EditorDatabaseCalcMedian,
+        Some(Key::EditorDatabaseCalcMedian),
+        true,
+    ),
+    (
+        "min",
+        Key::EditorDatabaseCalcMin,
+        Some(Key::EditorDatabaseCalcMin),
+        true,
+    ),
+    (
+        "max",
+        Key::EditorDatabaseCalcMax,
+        Some(Key::EditorDatabaseCalcMax),
+        true,
+    ),
+    (
+        "range",
+        Key::EditorDatabaseCalcRange,
+        Some(Key::EditorDatabaseCalcRange),
+        true,
+    ),
 ];
 
 fn canonical_stat_calc(calc: &str) -> &str {
@@ -51,13 +112,15 @@ fn canonical_stat_calc(calc: &str) -> &str {
     }
 }
 
-fn stat_labels(calc: &str, col_type: &str) -> Option<(&'static str, &'static str)> {
+fn stat_labels(calc: &str, col_type: &str) -> Option<(Key, Option<Key>)> {
     if col_type == "checkbox" {
+        let unchecked = Some(Key::EditorDatabaseCalcFooterUnchecked);
+        let checked = Some(Key::EditorDatabaseCalcFooterChecked);
         match calc {
-            "count-empty" => return Some(("Count Unchecked", "Unchecked")),
-            "count-not-empty" => return Some(("Count Checked", "Checked")),
-            "percent-empty" => return Some(("Percent Unchecked", "Unchecked")),
-            "percent-not-empty" => return Some(("Percent Checked", "Checked")),
+            "count-empty" => return Some((Key::EditorDatabaseCalcCountUnchecked, unchecked)),
+            "count-not-empty" => return Some((Key::EditorDatabaseCalcCountChecked, checked)),
+            "percent-empty" => return Some((Key::EditorDatabaseCalcPercentUnchecked, unchecked)),
+            "percent-not-empty" => return Some((Key::EditorDatabaseCalcPercentChecked, checked)),
             _ => {}
         }
     }
@@ -68,7 +131,7 @@ fn stat_labels(calc: &str, col_type: &str) -> Option<(&'static str, &'static str
 }
 
 /// Menu label of the statistic `calc`, or `None` for an unknown `statCalcType`.
-pub fn stat_calc_label(calc: &str) -> Option<&'static str> {
+pub fn stat_calc_label(calc: &str) -> Option<Key> {
     stat_labels(calc, "").map(|(menu, _)| menu)
 }
 
@@ -101,6 +164,7 @@ pub fn compute_stat(
     data: &DatabaseData,
     column_id: &str,
     rows: &[DatabaseRow],
+    locale: Locale,
 ) -> Option<String> {
     let calc = canonical_stat_calc(calc);
     match calc {
@@ -225,7 +289,7 @@ pub fn compute_stat(
     };
     let numeric_stat = matches!(calc, "sum" | "average" | "median" | "min" | "max" | "range");
     if numeric_stat && is_numeric_type(col_type) && number_count == 0 {
-        return Some("None".into());
+        return Some(Key::EditorDatabaseCalcNone.t(locale).into());
     }
     match calc {
         "count-values" => Some(count_values.to_string()),
@@ -307,8 +371,10 @@ pub(super) fn render_calc_footer(
             .iter()
             .find(|c| c.id == col.id)
             .map_or("title", |c| c.column_type.as_str());
-        let label = stat_labels(calc, col_type).map_or("", |(_, label)| label);
-        match compute_stat(calc, ctx.data, &col.id, rows) {
+        let label = stat_labels(calc, col_type)
+            .and_then(|(_, label)| label)
+            .map_or("", |label| label.t(ctx.locale));
+        match compute_stat(calc, ctx.data, &col.id, rows, ctx.locale) {
             Some(value) => {
                 let value_style = InlineStyle::new(
                     FONT_SANS,
@@ -345,7 +411,7 @@ pub(super) fn render_calc_footer(
                 }
             }
             None if is_open => prims.push(ctx.single_line_clipped(
-                "Calculate",
+                Key::EditorDatabaseCalculate.t(ctx.locale),
                 InlineStyle::new(
                     FONT_SANS,
                     TYPOGRAPHY.font_xs_px,
@@ -386,7 +452,9 @@ fn menu_items(ctx: &DbRenderCtx<'_>, column_id: &str) -> Vec<(&'static str, &'st
     STAT_CALC_TYPES
         .iter()
         .filter(|(.., numeric)| !numeric || is_numeric_type(col_type))
-        .filter_map(|(id, ..)| stat_labels(id, col_type).map(|(label, _)| (*id, label)))
+        .filter_map(|(id, ..)| {
+            stat_labels(id, col_type).map(|(label, _)| (*id, label.t(ctx.locale)))
+        })
         .collect()
 }
 
@@ -561,7 +629,7 @@ mod tests {
             ("percent-not-empty", "c", Some("25%")),
         ];
         for (calc, col, expected) in cases {
-            let got = compute_stat(calc, &data, col, &rows).map(|s| {
+            let got = compute_stat(calc, &data, col, &rows, Locale::En).map(|s| {
                 s.trim_start_matches('\u{2066}')
                     .trim_end_matches('\u{2069}')
                     .to_string()
@@ -569,7 +637,7 @@ mod tests {
             assert_eq!(got.as_deref(), expected, "{calc} on {col}");
         }
         assert_eq!(
-            compute_stat("percent-empty", &data, "n", &[]).as_deref(),
+            compute_stat("percent-empty", &data, "n", &[], Locale::En).as_deref(),
             Some("0%")
         );
     }
@@ -646,13 +714,13 @@ mod tests {
                 ("range", reference(max - min)),
             ] {
                 assert_eq!(
-                    compute_stat(calc, &data, "n", &rows).as_deref(),
+                    compute_stat(calc, &data, "n", &rows, Locale::En).as_deref(),
                     Some(expected.as_str()),
                     "{calc} on {col_type} {values:?}"
                 );
             }
             assert_eq!(
-                compute_stat("count-all", &data, "missing", &rows),
+                compute_stat("count-all", &data, "missing", &rows, Locale::En),
                 Some(rows.len().to_string())
             );
         }
@@ -660,15 +728,17 @@ mod tests {
 
     #[test]
     fn statistic_labels_use_canonical_wire_keys_and_checkbox_names() {
-        assert_eq!(stat_calc_label("avg"), Some("Average"));
-        assert_eq!(stat_calc_label("average"), Some("Average"));
+        let en = |key: Key| key.t(Locale::En);
+        assert_eq!(stat_calc_label("avg").map(en), Some("Average"));
+        assert_eq!(stat_calc_label("average").map(en), Some("Average"));
         for (id, menu, footer) in [
             ("count-empty", "Count Unchecked", "Unchecked"),
             ("count-not-empty", "Count Checked", "Checked"),
             ("percent-empty", "Percent Unchecked", "Unchecked"),
             ("percent-not-empty", "Percent Checked", "Checked"),
         ] {
-            assert_eq!(stat_labels(id, "checkbox"), Some((menu, footer)));
+            let labels = stat_labels(id, "checkbox").map(|(m, f)| (en(m), f.map(en)));
+            assert_eq!(labels, Some((menu, Some(footer))));
         }
     }
 }

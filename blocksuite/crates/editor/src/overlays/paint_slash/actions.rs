@@ -30,9 +30,10 @@ pub(super) fn slash_context_for_scene(
         in_edgeless_text,
         in_edgeless_canvas,
         flatten_submenus: scene.is_touch || scene.form_factor.is_touch_form_factor(),
-        surface_refs: slash_surface_refs(scene.snapshot),
+        surface_refs: slash_surface_refs(scene.snapshot, scene.locale),
         calendar_now,
         host_actions: host_actions.to_vec(),
+        locale: scene.locale,
     }
 }
 

@@ -115,6 +115,7 @@ impl PlaygroundView {
             |source_id| self.can_download_blob(source_id),
             more_doc_actions,
             &self.host_actions.actions.edgeless_selection,
+            self.locale,
             window,
             cx,
         )

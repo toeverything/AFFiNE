@@ -440,10 +440,10 @@ pub fn handle_authoring_hit(
             let ops = operators_for_column_type(col_type);
             let cur = ops
                 .iter()
-                .position(|(id, _)| *id == auth.filter_draft.function)
+                .position(|id| *id == auth.filter_draft.function)
                 .unwrap_or(0);
             let next = (cur + 1) % ops.len();
-            auth.filter_draft.function = ops[next].0.to_string();
+            auth.filter_draft.function = ops[next].to_string();
             Ok(AuthoringActionResult {
                 handled: true,
                 doc_mutated: false,

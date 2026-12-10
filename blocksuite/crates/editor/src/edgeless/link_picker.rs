@@ -9,6 +9,7 @@ use ui::{
 
 use crate::{
     block_flow::FlowRect,
+    i18n::{self, Key, Locale},
     inline_input::{Utf16ImeBuffer, utf16_to_byte},
     theme::{FONT_SANS, IconPaint, Palette, PlaygroundTheme},
 };
@@ -181,12 +182,16 @@ fn truncate_with_ellipsis(text: &str, max_chars: usize) -> String {
     out
 }
 
-fn picker_row_presentation(row: &LinkPickerRow, trimmed_query: &str) -> (&'static str, String) {
+fn picker_row_presentation(
+    row: &LinkPickerRow,
+    trimmed_query: &str,
+    locale: Locale,
+) -> (&'static str, String) {
     match row {
         LinkPickerRow::Doc { title, .. } => (
             "LinkedPageIcon",
             if title.trim().is_empty() {
-                "Untitled".to_string()
+                Key::EditorCommonUntitled.t(locale).to_string()
             } else {
                 title.clone()
             },
@@ -194,19 +199,23 @@ fn picker_row_presentation(row: &LinkPickerRow, trimmed_query: &str) -> (&'stati
         LinkPickerRow::CreatePage => (
             "PlusIcon",
             if trimmed_query.is_empty() {
-                "Create new page".to_string()
+                Key::EditorEdgelessLinkPickerCreateNewPage
+                    .t(locale)
+                    .to_string()
             } else {
                 let q = truncate_with_ellipsis(trimmed_query, 18);
-                format!("Create \"{q}\"")
+                i18n::editor_edgeless_link_picker_create_named(locale, &q)
             },
         ),
         LinkPickerRow::CreateEdgeless => (
             "EdgelessIcon",
             if trimmed_query.is_empty() {
-                "New edgeless doc".to_string()
+                Key::EditorEdgelessLinkPickerNewEdgelessDoc
+                    .t(locale)
+                    .to_string()
             } else {
                 let q = truncate_with_ellipsis(trimmed_query, 14);
-                format!("New \"{q}\" edgeless")
+                i18n::editor_edgeless_link_picker_new_edgeless_named(locale, &q)
             },
         ),
     }
@@ -220,6 +229,7 @@ pub fn build_link_picker<V: EdgelessLinkPickerHost>(
     viewport_height: f32,
     palette: &Palette,
     theme: PlaygroundTheme,
+    locale: Locale,
     cx: &mut Context<V>,
 ) -> (AnyElement, FlowRect) {
     let (left, width) = panel_span(viewport_width);
@@ -255,7 +265,9 @@ pub fn build_link_picker<V: EdgelessLinkPickerHost>(
                 .child(query[end..].to_string())
                 .into_any_element()
         }
-        None if query.is_empty() => "Search docs".into_any_element(),
+        None if query.is_empty() => Key::EditorEdgelessLinkPickerSearchDocs
+            .t(locale)
+            .into_any_element(),
         None => query.into_any_element(),
     };
     let mut panel = div()
@@ -319,8 +331,8 @@ pub fn build_link_picker<V: EdgelessLinkPickerHost>(
                 .text_size(px(14.0))
                 .text_color(palette.text_secondary)
                 .snapshot("edgeless.link_picker.empty", Some("edgeless.link_picker"))
-                .snapshot_text("No results")
-                .child("No results"),
+                .snapshot_text(Key::EditorEdgelessLinkPickerNoResults.t(locale))
+                .child(Key::EditorEdgelessLinkPickerNoResults.t(locale)),
         );
     }
     let icon_color = palette.icon;
@@ -335,7 +347,7 @@ pub fn build_link_picker<V: EdgelessLinkPickerHost>(
                     .child(div().w_full().h(px(1.0)).bg(palette.border)),
             );
         }
-        let (icon_name, label) = picker_row_presentation(kind, &trimmed_query);
+        let (icon_name, label) = picker_row_presentation(kind, &trimmed_query, locale);
         let elem_id: SharedString = match kind {
             LinkPickerRow::Doc { .. } => format!("edgeless-link-picker-{row}").into(),
             LinkPickerRow::CreatePage => "edgeless-link-picker-create-page".into(),
@@ -456,19 +468,19 @@ mod tests {
             ]
         );
         assert_eq!(
-            picker_row_presentation(&LinkPickerRow::CreatePage, ""),
+            picker_row_presentation(&LinkPickerRow::CreatePage, "", Locale::En),
             ("PlusIcon", "Create new page".to_string())
         );
         assert_eq!(
-            picker_row_presentation(&LinkPickerRow::CreateEdgeless, ""),
+            picker_row_presentation(&LinkPickerRow::CreateEdgeless, "", Locale::En),
             ("EdgelessIcon", "New edgeless doc".to_string())
         );
         assert_eq!(
-            picker_row_presentation(&LinkPickerRow::CreatePage, "新規計画-37"),
+            picker_row_presentation(&LinkPickerRow::CreatePage, "新規計画-37", Locale::En),
             ("PlusIcon", "Create \"新規計画-37\"".to_string())
         );
         assert_eq!(
-            picker_row_presentation(&LinkPickerRow::CreateEdgeless, "新規計画-37"),
+            picker_row_presentation(&LinkPickerRow::CreateEdgeless, "新規計画-37", Locale::En),
             ("EdgelessIcon", "New \"新規計画-37\" edgeless".to_string())
         );
 

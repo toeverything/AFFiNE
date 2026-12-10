@@ -8,6 +8,7 @@ use ui::{
 
 use crate::{
     block_flow::{CODE_PADDING, FlowRect},
+    i18n::Key,
     scroll::{snap_device_pixel, wheel_delta},
     theme::{IconPaint, Palette},
 };
@@ -192,7 +193,7 @@ impl Overlays {
                 inner_height: search_inner_h,
                 caret_height: 16.0,
                 caret_top: ((search_inner_h - 16.0) * 0.5).max(0.0),
-                placeholder: "Search for a language",
+                placeholder: Key::EditorCodeLangPickerSearch.t(scene.locale),
                 focused: interactive,
             },
             PICKER_FONT_PX,
@@ -262,8 +263,8 @@ impl Overlays {
                         "overlay.code_lang_picker.empty",
                         Some("overlay.code_lang_picker"),
                     )
-                    .snapshot_text("No matching language")
-                    .child("No matching language"),
+                    .snapshot_text(Key::EditorCodeLangPickerEmpty.t(scene.locale))
+                    .child(Key::EditorCodeLangPickerEmpty.t(scene.locale)),
             );
         } else {
             for (idx, &(wire_id, label)) in items.iter().enumerate() {

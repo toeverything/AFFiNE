@@ -61,7 +61,8 @@ pub struct ActiveCellEditor {
     pub column_id: String,
     pub col_type: String,
     pub draft: String,
-    pub error: Option<String>,
+    /// Validation message of the draft.
+    pub error: Option<crate::i18n::Key>,
     pub select_filter: String,
     pub calendar_day_index: Option<i64>,
 }

@@ -20,6 +20,7 @@ use std::borrow::Cow;
 
 use crate::{
     block_flow::{FlowLayout, FlowRect, FlowTextLayout},
+    i18n::{Key, Locale},
     rich_text::DecorationKind,
 };
 
@@ -174,12 +175,12 @@ impl LinkPopupTarget {
         }
     }
 
-    pub(super) fn display_label_cow(&self) -> Cow<'_, str> {
+    pub(super) fn display_label_cow(&self, locale: Locale) -> Cow<'_, str> {
         match self {
             Self::Link { url, .. } => Cow::Owned(hostname_preview(url)),
             Self::Reference { title, .. } => {
                 if title.is_empty() {
-                    Cow::Borrowed("Untitled")
+                    Cow::Borrowed(Key::EditorCommonUntitled.t(locale))
                 } else {
                     Cow::Borrowed(title.as_str())
                 }
@@ -187,8 +188,8 @@ impl LinkPopupTarget {
         }
     }
 
-    pub fn display_label(&self) -> String {
-        self.display_label_cow().into_owned()
+    pub fn display_label(&self, locale: Locale) -> String {
+        self.display_label_cow(locale).into_owned()
     }
 }
 
@@ -380,7 +381,7 @@ impl Overlays {
                 popup,
                 anchor_world,
                 scene,
-                Self::link_popup_label_width(&popup.target.display_label_cow()),
+                Self::link_popup_label_width(&popup.target.display_label_cow(scene.locale)),
             )
             .0,
         )
@@ -504,8 +505,8 @@ mod tests {
         ];
 
         for (target, expect_borrowed) in cases {
-            let expected = target.display_label();
-            let cow = target.display_label_cow();
+            let expected = target.display_label(Locale::En);
+            let cow = target.display_label_cow(Locale::En);
             assert_eq!(cow.as_ref(), expected);
             assert_eq!(matches!(cow, Cow::Borrowed(_)), expect_borrowed);
         }

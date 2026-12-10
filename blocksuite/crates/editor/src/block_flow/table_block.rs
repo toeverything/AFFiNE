@@ -92,8 +92,10 @@ impl FlowPass<'_> {
             .unwrap_or_else(|| self.input.typography.unwrap_or_default().style().family());
         let has_workspace_index =
             !self.input.page_titles.is_empty() || self.input.doc_directory.is_some();
-        let paragraph =
-            RichParagraph::from_delta_with_reference_resolver(text.delta.clone(), |page_id| {
+        let paragraph = RichParagraph::from_delta_with_reference_resolver(
+            text.delta.clone(),
+            self.input.locale,
+            |page_id| {
                 let id = crate::directory::EditorDocId::from(page_id);
                 let dir = self.input.doc_directory;
                 let display = || dir.and_then(|d| d.doc_display(&id)).unwrap_or_default();
@@ -106,8 +108,9 @@ impl FlowPass<'_> {
                 } else {
                     crate::rich_text::ReferenceResolution::Unknown
                 }
-            })
-            .ok()?;
+            },
+        )
+        .ok()?;
         let mut style = RichParagraphStyle::from_theme(self.input.theme.mode());
         // Inline code is set 3px below the block's size; its measured box scales
         // with it.
@@ -402,6 +405,7 @@ impl FlowPass<'_> {
             width,
             self.input.theme,
             self.direction,
+            self.input.locale,
             self.input.form_factor,
             self.database_state.mobile_readonly,
             self.database_state.clock_ms,

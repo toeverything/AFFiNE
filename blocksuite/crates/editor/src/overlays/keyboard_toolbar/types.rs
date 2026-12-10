@@ -1,6 +1,7 @@
 //! Action, level, panel, color, and date types for the mobile `KeyboardToolbar`.
 
 use super::SlashCommand;
+use crate::i18n::Key;
 
 /// Highlight palette matching `0.27.5` `highlightToolPanel` (Default + 8 semantic colors).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -43,17 +44,17 @@ impl HighlightColor {
         }
     }
 
-    pub const fn label(self) -> &'static str {
+    pub const fn label(self) -> Key {
         match self {
-            Self::Default => "Default",
-            Self::Red => "Red",
-            Self::Orange => "Orange",
-            Self::Yellow => "Yellow",
-            Self::Green => "Green",
-            Self::Teal => "Teal",
-            Self::Blue => "Blue",
-            Self::Purple => "Purple",
-            Self::Grey => "Grey",
+            Self::Default => Key::EditorKeyboardToolbarColorDefault,
+            Self::Red => Key::EditorKeyboardToolbarColorRed,
+            Self::Orange => Key::EditorKeyboardToolbarColorOrange,
+            Self::Yellow => Key::EditorKeyboardToolbarColorYellow,
+            Self::Green => Key::EditorKeyboardToolbarColorGreen,
+            Self::Teal => Key::EditorKeyboardToolbarColorTeal,
+            Self::Blue => Key::EditorKeyboardToolbarColorBlue,
+            Self::Purple => Key::EditorKeyboardToolbarColorPurple,
+            Self::Grey => Key::EditorKeyboardToolbarColorGrey,
         }
     }
 
@@ -109,12 +110,12 @@ impl KeyboardToolbarDateKind {
         }
     }
 
-    pub const fn label(self) -> &'static str {
+    pub const fn label(self) -> Key {
         match self {
-            Self::Today => "Today",
-            Self::Tomorrow => "Tomorrow",
-            Self::Yesterday => "Yesterday",
-            Self::Now => "Now",
+            Self::Today => Key::EditorKeyboardToolbarDateToday,
+            Self::Tomorrow => Key::EditorKeyboardToolbarDateTomorrow,
+            Self::Yesterday => Key::EditorKeyboardToolbarDateYesterday,
+            Self::Now => Key::EditorKeyboardToolbarDateNow,
         }
     }
 }

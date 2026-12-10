@@ -9,6 +9,7 @@ use ui::{
 
 use crate::{
     block_flow::FlowRect,
+    i18n::{Key, Locale},
     overlays::{Placement, place_popover},
     theme::{Palette, PlaygroundTheme, TYPOGRAPHY},
 };
@@ -30,6 +31,7 @@ pub(super) fn build_color_picker_pill<V: EdgelessElementToolbarHost>(
     viewport_height: f32,
     palette: &Palette,
     theme: PlaygroundTheme,
+    locale: Locale,
     cx: &mut Context<V>,
 ) -> (AnyElement, FlowRect) {
     let (panel_bg, border_col, shadows) = toolbar_chrome_tokens(palette, theme);
@@ -116,10 +118,23 @@ pub(super) fn build_color_picker_pill<V: EdgelessElementToolbarHost>(
             .items_center()
             .gap(px(4.0));
         for (id, label, style) in [
-            ("solid", "Solid", StrokeStyle::Solid),
-            ("dash", "Dash", StrokeStyle::Dash),
-            ("none", "None", StrokeStyle::None),
+            (
+                "solid",
+                Key::EditorElementToolbarBorderStyleSolid,
+                StrokeStyle::Solid,
+            ),
+            (
+                "dash",
+                Key::EditorElementToolbarBorderStyleDash,
+                StrokeStyle::Dash,
+            ),
+            (
+                "none",
+                Key::EditorElementToolbarBorderStyleNone,
+                StrokeStyle::None,
+            ),
         ] {
+            let label = label.t(locale);
             let active = summary.stroke_style == style;
             let text_col = if active {
                 brand_col
@@ -230,9 +245,21 @@ pub(super) fn build_color_picker_pill<V: EdgelessElementToolbarHost>(
     for &slot in slots {
         let (swatches, cols) = palette_for_slot(slot, summary.is_note_fill, summary.is_shape_text);
         let (slot_tag, title, current_val) = match slot {
-            ElementColorSlot::Fill => ("fill", "Fill color", &summary.fill_color_value),
-            ElementColorSlot::Stroke => ("stroke", "Stroke color", &summary.stroke_color_value),
-            ElementColorSlot::Text => ("text", "Text color", &summary.text_color_value),
+            ElementColorSlot::Fill => (
+                "fill",
+                Key::EditorElementToolbarFillColor,
+                &summary.fill_color_value,
+            ),
+            ElementColorSlot::Stroke => (
+                "stroke",
+                Key::EditorElementToolbarStrokeColor,
+                &summary.stroke_color_value,
+            ),
+            ElementColorSlot::Text => (
+                "text",
+                Key::EditorElementToolbarTextColor,
+                &summary.text_color_value,
+            ),
         };
         if paired {
             sub = sub.child(
@@ -240,7 +267,7 @@ pub(super) fn build_color_picker_pill<V: EdgelessElementToolbarHost>(
                     .h(px(16.0))
                     .text_size(px(TYPOGRAPHY.font_xs_px))
                     .text_color(palette.text_secondary)
-                    .child(title),
+                    .child(title.t(locale)),
             );
         }
         let mut grid = div().flex().flex_col().gap(px(gap));
@@ -445,8 +472,8 @@ pub(super) fn build_color_picker_pill<V: EdgelessElementToolbarHost>(
                     "chrome.edgeless_element_toolbar.custom_color_apply",
                     Some("chrome.edgeless_element_toolbar.color_picker"),
                 )
-                .snapshot_text("Apply")
-                .child("Apply"),
+                .snapshot_text(Key::EditorCommonApply.t(locale))
+                .child(Key::EditorCommonApply.t(locale)),
         );
 
     sub = sub.child(custom_row);

@@ -5,6 +5,7 @@
 
 use blocksuite_editor::block_flow::{FlowKind, FlowLayout};
 use blocksuite_editor::clipboard::sanitize::sanitize_url;
+use blocksuite_editor::i18n::Key;
 use blocksuite_playground_doc::{
     read::{BlockContent, BlockNode},
     schema::{BlockSpec, ParagraphType},
@@ -186,7 +187,10 @@ impl PlaygroundView {
                 self.overlays.close_block_submenu();
                 if let Some(url) = self.surface_ref_original_link(reference) {
                     cx.write_to_clipboard(ui::ClipboardItem::new_string(url));
-                    self.show_timed_context_toast("Copied link to clipboard", cx);
+                    self.show_timed_context_toast(
+                        Key::EditorCommonCopiedLinkToClipboard.t(self.locale),
+                        cx,
+                    );
                 }
                 cx.notify();
                 return;
@@ -389,7 +393,10 @@ impl PlaygroundView {
                 };
                 if let Some(url) = url {
                     cx.write_to_clipboard(ui::ClipboardItem::new_string(url));
-                    self.show_timed_context_toast("Copied link to clipboard", cx);
+                    self.show_timed_context_toast(
+                        Key::EditorCommonCopiedLinkToClipboard.t(self.locale),
+                        cx,
+                    );
                 }
             }
             EmbedToolbarAction::ToggleOpenMenu => {

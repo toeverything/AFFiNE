@@ -8,6 +8,7 @@ use y_octo::{Any, TextDeltaOp};
 
 use crate::{
     block_flow::FlowRect,
+    i18n::{Key, Locale},
     overlays::{
         FormatAction, HighlightColor, MarkState, Placement, TOOLBAR_CHROME_BTN,
         TOOLBAR_CHROME_BTN_RADIUS, TOOLBAR_CHROME_HEIGHT, TOOLBAR_CHROME_ICON,
@@ -38,6 +39,7 @@ pub(super) fn build_inline_label_editor_overlay(
     viewport_height: f32,
     palette: &Palette,
     theme: PlaygroundTheme,
+    locale: Locale,
     window: &ui::Window,
 ) -> Option<AnyElement> {
     let in_place = editor.target.rotates_in_place();
@@ -223,7 +225,7 @@ pub(super) fn build_inline_label_editor_overlay(
                 anchor.size.height.into(),
             );
             Some(format_toolbar(
-                editor, toolbar, sel, anchor, viewport, palette,
+                editor, toolbar, sel, anchor, viewport, palette, locale,
             ))
         });
     sync_link_focus(editor, toolbar.is_some(), window);
@@ -256,6 +258,7 @@ fn format_toolbar(
     anchor: FlowRect,
     viewport: FlowRect,
     palette: &Palette,
+    locale: Locale,
 ) -> AnyElement {
     const ID: &str = "edgeless.label_format";
     const GAP: f32 = 4.0;
@@ -348,7 +351,7 @@ fn format_toolbar(
                 .hover(move |style| style.bg(hover))
                 .snapshot(format_args!("{ID}.{}", action.id()), Some(ID))
                 .snapshot_focused(active)
-                .snapshot_text(action.label())
+                .snapshot_text(action.label(locale))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, window, cx| {
                     toolbar.run(action, window, cx);
@@ -383,7 +386,7 @@ fn format_toolbar(
     .child(
         div()
             .text_size(px(TYPOGRAPHY.font_xs_px))
-            .child("Background"),
+            .child(Key::EditorEdgelessLabelFormatBackground.t(locale)),
     );
     for colors in HighlightColor::ALL.chunks(5) {
         let mut swatches = div().flex().gap(px(3.0));
@@ -418,7 +421,7 @@ fn format_toolbar(
                         format_args!("{ID}.highlight_menu.background.{}", color.id()),
                         Some("edgeless.label_format.highlight_menu"),
                     )
-                    .snapshot_text(color.label())
+                    .snapshot_text(color.label().t(locale))
                     .snapshot_focused(active)
                     .on_click(move |_, window, cx| {
                         toolbar.highlight(color, window, cx);

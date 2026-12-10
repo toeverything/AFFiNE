@@ -5,6 +5,7 @@ use ui::{
 
 use crate::{
     block_flow::FlowRect,
+    i18n::Key,
     theme::{Palette, TYPOGRAPHY},
 };
 
@@ -18,7 +19,6 @@ const BOOKMARK_APPLY_WIDTH: f32 = 56.0;
 const BOOKMARK_CANCEL_WIDTH: f32 = 56.0;
 const BOOKMARK_PAD: f32 = 6.0;
 const BOOKMARK_GAP: f32 = 4.0;
-const BOOKMARK_LINK_PLACEHOLDER: &str = "Paste or type a bookmark link";
 fn prompt_http_url(raw: &str) -> Option<String> {
     if raw.trim().starts_with('/') {
         return None;
@@ -356,7 +356,7 @@ impl Overlays {
         if self
             .bookmark
             .as_ref()
-            .is_some_and(|p| embed_card_modal_text(&p.kind).is_some())
+            .is_some_and(|p| embed_card_modal_text(&p.kind, scene.locale).is_some())
         {
             return self.render_embed_card_create_modal(scene, palette, now_ms, window, cx);
         }
@@ -415,7 +415,7 @@ impl Overlays {
             BookmarkPromptKind::BookmarkUrl { .. }
             | BookmarkPromptKind::BookmarkEdit { .. }
             | BookmarkPromptKind::LinkedDocTitle { .. } => (
-                BOOKMARK_LINK_PLACEHOLDER,
+                Key::EditorBookmarkPromptLinkPlaceholder.t(scene.locale),
                 "overlay.bookmark_prompt",
                 "overlay.bookmark_prompt.input",
                 "overlay.bookmark_prompt.apply",
@@ -437,14 +437,14 @@ impl Overlays {
                 "overlay.bookmark_prompt.cancel",
             ),
             BookmarkPromptKind::AttachmentName { .. } => (
-                "File name",
+                Key::EditorBookmarkPromptFileName.t(scene.locale),
                 "overlay.attachment_name_prompt",
                 "overlay.attachment_name_prompt.input",
                 "overlay.attachment_name_prompt.apply",
                 "overlay.attachment_name_prompt.cancel",
             ),
             BookmarkPromptKind::ReferenceAlias { .. } => (
-                "Custom alias (empty resets)",
+                Key::EditorBookmarkPromptCustomAlias.t(scene.locale),
                 "overlay.reference_alias_prompt",
                 "overlay.reference_alias_prompt.input",
                 "overlay.reference_alias_prompt.apply",
@@ -502,8 +502,8 @@ impl Overlays {
             .text_size(px(TYPOGRAPHY.font_xs_px))
             .font_weight(FontWeight::MEDIUM)
             .snapshot(snap_apply, Some(snap_root))
-            .snapshot_text("Apply")
-            .child("Apply");
+            .snapshot_text(Key::EditorCommonApply.t(scene.locale))
+            .child(Key::EditorCommonApply.t(scene.locale));
 
         let hover_bg = palette.hover;
         let mut cancel = div()
@@ -519,8 +519,8 @@ impl Overlays {
             .text_size(px(TYPOGRAPHY.font_xs_px))
             .font_weight(FontWeight::MEDIUM)
             .snapshot(snap_cancel, Some(snap_root))
-            .snapshot_text("Cancel")
-            .child("Cancel");
+            .snapshot_text(Key::EditorCommonCancel.t(scene.locale))
+            .child(Key::EditorCommonCancel.t(scene.locale));
 
         let brand_hover = palette.brand.opacity(0.88);
         if interactive {

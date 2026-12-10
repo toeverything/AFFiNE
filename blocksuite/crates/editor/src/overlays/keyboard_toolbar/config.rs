@@ -9,6 +9,8 @@ use std::rc::Rc;
 use blocksuite_playground_doc::read::PageSnapshot;
 use ui::SharedString;
 
+use crate::i18n::{Key, Locale};
+
 use super::{
     KeyboardToolbarAction, KeyboardToolbarDateKind, KeyboardToolbarPanel, SlashCommand,
     SurfaceRefFrameOrder, registered_surface_refs, slash_item_const, surface_ref_key,
@@ -40,11 +42,27 @@ pub const fn is_flavour_supported(flavour: &str) -> bool {
     )
 }
 
+/// The name of a toolbar item: a catalog text, or a brand name that every language shows as is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolName {
+    Text(Key),
+    Brand(&'static str),
+}
+
+impl ToolName {
+    pub fn text(self, locale: Locale) -> &'static str {
+        match self {
+            Self::Text(key) => key.t(locale),
+            Self::Brand(name) => name,
+        }
+    }
+}
+
 /// One action entry in the toolbar strip or a docked tool panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ToolbarActionSpec {
     pub id: &'static str,
-    pub name: &'static str,
+    pub name: ToolName,
     /// Icon name in `ui-tokens` (empty string falls back to the label).
     pub icon: &'static str,
     pub action: KeyboardToolbarAction,
@@ -82,13 +100,13 @@ pub enum ToolbarItemSpec {
     Action(ToolbarActionSpec),
     SubToolbar {
         id: &'static str,
-        name: &'static str,
+        name: Key,
         icon: &'static str,
         action: KeyboardToolbarAction,
     },
     ToolPanel {
         id: &'static str,
-        name: &'static str,
+        name: Key,
         icon: &'static str,
         panel: KeyboardToolbarPanel,
         action: KeyboardToolbarAction,
@@ -103,10 +121,10 @@ impl ToolbarItemSpec {
         }
     }
 
-    pub const fn name(&self) -> &'static str {
+    pub const fn name(&self) -> ToolName {
         match self {
             Self::Action(spec) => spec.name,
-            Self::SubToolbar { name, .. } | Self::ToolPanel { name, .. } => name,
+            Self::SubToolbar { name, .. } | Self::ToolPanel { name, .. } => ToolName::Text(*name),
         }
     }
 
@@ -143,20 +161,20 @@ impl ToolbarItemSpec {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ToolPanelGroupSpec {
     pub id: &'static str,
-    pub name: &'static str,
+    pub name: Key,
     pub items: &'static [ToolbarActionSpec],
 }
 
 const fn act(
     id: &'static str,
-    name: &'static str,
+    name: Key,
     icon: &'static str,
     action: KeyboardToolbarAction,
     required_flavour: Option<&'static str>,
 ) -> ToolbarActionSpec {
     ToolbarActionSpec {
         id,
-        name,
+        name: ToolName::Text(name),
         icon,
         action,
         required_flavour,
@@ -166,14 +184,14 @@ const fn act(
 
 const fn hidden_act(
     id: &'static str,
-    name: &'static str,
+    name: Key,
     icon: &'static str,
     action: KeyboardToolbarAction,
     required_flavour: Option<&'static str>,
 ) -> ToolbarActionSpec {
     ToolbarActionSpec {
         id,
-        name,
+        name: ToolName::Text(name),
         icon,
         action,
         required_flavour,
@@ -181,19 +199,36 @@ const fn hidden_act(
     }
 }
 
+const fn brand_act(
+    id: &'static str,
+    name: &'static str,
+    icon: &'static str,
+    action: KeyboardToolbarAction,
+    required_flavour: Option<&'static str>,
+) -> ToolbarActionSpec {
+    ToolbarActionSpec {
+        id,
+        name: ToolName::Brand(name),
+        icon,
+        action,
+        required_flavour,
+        always_hidden: false,
+    }
+}
+
 const fn from_slash(
     slash_id: &str,
     mobile_id: &'static str,
-    mobile_name: Option<&'static str>,
+    mobile_name: Option<Key>,
     action_override: Option<KeyboardToolbarAction>,
 ) -> ToolbarActionSpec {
     let item = slash_item_const(slash_id);
     ToolbarActionSpec {
         id: mobile_id,
-        name: match mobile_name {
+        name: ToolName::Text(match mobile_name {
             Some(name) => name,
             None => item.title,
-        },
+        }),
         icon: item.icon,
         action: match action_override {
             Some(action) => action,
@@ -225,7 +260,7 @@ pub const TURN_INTO_PANEL_ITEMS: [ToolbarActionSpec; 14] = [
     from_slash("divider", "divider", None, None),
     act(
         "inline_math",
-        "Inline Eq",
+        Key::EditorKeyboardToolbarInlineEq,
         "TeXIcon",
         KeyboardToolbarAction::InlineMath,
         Some("affine:paragraph"),
@@ -233,7 +268,7 @@ pub const TURN_INTO_PANEL_ITEMS: [ToolbarActionSpec; 14] = [
     from_slash("table", "table", None, Some(KeyboardToolbarAction::Table)),
     act(
         "callout",
-        "Callout",
+        Key::EditorKeyboardToolbarCallout,
         "FontIcon",
         KeyboardToolbarAction::Callout,
         Some("affine:callout"),
@@ -242,37 +277,57 @@ pub const TURN_INTO_PANEL_ITEMS: [ToolbarActionSpec; 14] = [
 
 /// `listToolActionItems` (`config.ts:332-372`), derived directly from `SLASH_ITEMS`.
 pub const LIST_TOOL_ACTION_ITEMS: [ToolbarActionSpec; 3] = [
-    from_slash("bulleted", "bullet", Some("Bulleted"), None),
-    from_slash("numbered", "numbered", Some("Numbered"), None),
-    from_slash("todo", "todo", Some("To-do"), None),
+    from_slash(
+        "bulleted",
+        "bullet",
+        Some(Key::EditorKeyboardToolbarBulleted),
+        None,
+    ),
+    from_slash(
+        "numbered",
+        "numbered",
+        Some(Key::EditorKeyboardToolbarNumbered),
+        None,
+    ),
+    from_slash("todo", "todo", Some(Key::EditorKeyboardToolbarTodo), None),
 ];
 
 const PAGE_TOOL_ITEMS: [ToolbarActionSpec; 2] = [
     ToolbarActionSpec {
         icon: "NewPageIcon",
-        ..from_slash("new_doc", "new_page", Some("New Page"), None)
+        ..from_slash(
+            "new_doc",
+            "new_page",
+            Some(Key::EditorKeyboardToolbarNewPage),
+            None,
+        )
     },
-    from_slash("linked_doc", "linked_page", Some("Linked Page"), None),
+    from_slash(
+        "linked_doc",
+        "linked_page",
+        Some(Key::EditorKeyboardToolbarLinkedPage),
+        None,
+    ),
 ];
 
 const CONTENT_MEDIA_ITEMS: [ToolbarActionSpec; 4] = [
     act(
         "image",
-        "Image",
+        Key::EditorKeyboardToolbarImage,
         "ImageIcon",
         KeyboardToolbarAction::Image,
         Some("affine:image"),
     ),
     act(
         "bookmark",
-        "Link",
+        Key::EditorKeyboardToolbarLink,
         "LinkIcon",
         KeyboardToolbarAction::Bookmark,
         Some("affine:bookmark"),
     ),
     act(
         "attachment",
-        "Attachment",
+        Key::EditorKeyboardToolbarAttachment,
         "AttachmentIcon",
         KeyboardToolbarAction::Attachment,
         Some("affine:attachment"),
@@ -288,33 +343,33 @@ const CONTENT_MEDIA_ITEMS: [ToolbarActionSpec; 4] = [
 const EMBED_TOOL_ITEMS: [ToolbarActionSpec; 6] = [
     act(
         "embed_iframe",
-        "Embed",
+        Key::EditorKeyboardToolbarEmbed,
         "EmbedIcon",
         KeyboardToolbarAction::EmbedIframe,
         Some("affine:embed-iframe"),
     ),
-    act(
+    brand_act(
         "embed_youtube",
         "Youtube",
         "YoutubeDuotoneIcon",
         KeyboardToolbarAction::EmbedYoutube,
         Some("affine:embed-youtube"),
     ),
-    act(
+    brand_act(
         "embed_github",
         "Github",
         "GithubIcon",
         KeyboardToolbarAction::EmbedGithub,
         Some("affine:embed-github"),
     ),
-    act(
+    brand_act(
         "embed_figma",
         "Figma",
         "FigmaDuotoneIcon",
         KeyboardToolbarAction::EmbedFigma,
         Some("affine:embed-figma"),
     ),
-    act(
+    brand_act(
         "embed_loom",
         "Loom",
         "LoomLogoIcon",
@@ -323,7 +378,7 @@ const EMBED_TOOL_ITEMS: [ToolbarActionSpec; 6] = [
     ),
     act(
         "equation_block",
-        "Equation",
+        Key::EditorKeyboardToolbarEquation,
         "TeXIcon",
         KeyboardToolbarAction::EquationBlock,
         Some("affine:latex"),
@@ -335,28 +390,28 @@ const DOC_GROUP_FRAME_ITEMS: [ToolbarActionSpec; 0] = [];
 const DATE_TOOL_ITEMS: [ToolbarActionSpec; 4] = [
     act(
         "date_today",
-        "Today",
+        Key::EditorKeyboardToolbarDateToday,
         "TodayIcon",
         KeyboardToolbarAction::Date(KeyboardToolbarDateKind::Today),
         None,
     ),
     act(
         "date_tomorrow",
-        "Tomorrow",
+        Key::EditorKeyboardToolbarDateTomorrow,
         "TomorrowIcon",
         KeyboardToolbarAction::Date(KeyboardToolbarDateKind::Tomorrow),
         None,
     ),
     act(
         "date_yesterday",
-        "Yesterday",
+        Key::EditorKeyboardToolbarDateYesterday,
         "YesterdayIcon",
         KeyboardToolbarAction::Date(KeyboardToolbarDateKind::Yesterday),
         None,
     ),
     act(
         "date_now",
-        "Now",
+        Key::EditorKeyboardToolbarDateNow,
         "NowIcon",
         KeyboardToolbarAction::Date(KeyboardToolbarDateKind::Now),
         None,
@@ -367,13 +422,13 @@ const DATABASE_TOOL_ITEMS: [ToolbarActionSpec; 2] = [
     from_slash(
         "database",
         "database_table",
-        Some("Table view"),
+        Some(Key::EditorKeyboardToolbarTableView),
         Some(KeyboardToolbarAction::DatabaseTableView),
     ),
     from_slash(
         "database_kanban",
         "database_kanban",
-        Some("Kanban view"),
+        Some(Key::EditorKeyboardToolbarKanbanView),
         Some(KeyboardToolbarAction::DatabaseKanbanView),
     ),
 ];
@@ -382,42 +437,42 @@ const DATABASE_TOOL_ITEMS: [ToolbarActionSpec; 2] = [
 pub const MORE_TOOL_PANEL_GROUPS: [ToolPanelGroupSpec; 8] = [
     ToolPanelGroupSpec {
         id: "basic",
-        name: "Basic",
+        name: Key::EditorKeyboardToolbarGroupBasic,
         items: &TURN_INTO_PANEL_ITEMS,
     },
     ToolPanelGroupSpec {
         id: "list",
-        name: "List",
+        name: Key::EditorKeyboardToolbarGroupList,
         items: &LIST_TOOL_ACTION_ITEMS,
     },
     ToolPanelGroupSpec {
         id: "page",
-        name: "Page",
+        name: Key::EditorKeyboardToolbarGroupPage,
         items: &PAGE_TOOL_ITEMS,
     },
     ToolPanelGroupSpec {
         id: "content_media",
-        name: "Content & Media",
+        name: Key::EditorKeyboardToolbarGroupContentMedia,
         items: &CONTENT_MEDIA_ITEMS,
     },
     ToolPanelGroupSpec {
         id: "embeds",
-        name: "Embeds",
+        name: Key::EditorKeyboardToolbarGroupEmbeds,
         items: &EMBED_TOOL_ITEMS,
     },
     ToolPanelGroupSpec {
         id: "doc_group_frame",
-        name: "Document Group&Frame",
+        name: Key::EditorKeyboardToolbarGroupDocGroupFrame,
         items: &DOC_GROUP_FRAME_ITEMS,
     },
     ToolPanelGroupSpec {
         id: "date",
-        name: "Date",
+        name: Key::EditorKeyboardToolbarGroupDate,
         items: &DATE_TOOL_ITEMS,
     },
     ToolPanelGroupSpec {
         id: "database",
-        name: "Database",
+        name: Key::EditorKeyboardToolbarGroupDatabase,
         items: &DATABASE_TOOL_ITEMS,
     },
 ];
@@ -502,11 +557,12 @@ pub(super) struct ToolPanelTile<'a> {
     pub action: KeyboardToolbarAction,
 }
 
-impl<'a> From<&'a ToolbarActionSpec> for ToolPanelTile<'a> {
-    fn from(spec: &'a ToolbarActionSpec) -> Self {
+impl<'a> ToolPanelTile<'a> {
+    /// The tile of `spec`, named in `locale`.
+    pub fn of(spec: &'a ToolbarActionSpec, locale: Locale) -> Self {
         Self {
             id: spec.id,
-            name: spec.name.into(),
+            name: spec.name.text(locale).into(),
             icon: spec.icon,
             action: spec.action,
         }
@@ -535,11 +591,11 @@ impl<'a> From<&'a DocTargetTile> for ToolPanelTile<'a> {
 }
 
 /// The frames in registration order, then the first surface's groups in registration order.
-pub fn document_group_frame_tiles(snapshot: &PageSnapshot) -> Rc<[DocTargetTile]> {
+pub fn document_group_frame_tiles(snapshot: &PageSnapshot, locale: Locale) -> Rc<[DocTargetTile]> {
     registered_surface_refs(snapshot, SurfaceRefFrameOrder::Registration)
         .map(|target| DocTargetTile {
             row_id: target.row_id(),
-            name: target.name().into(),
+            name: target.name(locale).into(),
             icon: target.icon,
             action: KeyboardToolbarAction::Slash(SlashCommand::SurfaceRef(surface_ref_key(
                 target.id,
@@ -555,6 +611,7 @@ pub(super) fn more_tool_groups<'a>(
     can_pick_images: bool,
     can_pick_attachments: bool,
     database_readonly: bool,
+    locale: Locale,
 ) -> impl Iterator<
     Item = (
         ToolPanelGroupSpec,
@@ -578,7 +635,7 @@ pub(super) fn more_tool_groups<'a>(
                         && (item.action != KeyboardToolbarAction::Attachment
                             || can_pick_attachments)
                 })
-                .map(ToolPanelTile::from)
+                .map(move |item| ToolPanelTile::of(item, locale))
                 .chain(dynamic.iter().map(ToolPanelTile::from));
             (group, tiles)
         })
@@ -589,63 +646,63 @@ pub(super) fn more_tool_groups<'a>(
 pub const TEXT_SUB_TOOLBAR_ITEMS: [ToolbarItemSpec; 9] = [
     ToolbarItemSpec::ToolPanel {
         id: "turn_into",
-        name: "Turn into",
+        name: Key::EditorKeyboardToolbarTurnInto,
         icon: "FontIcon",
         panel: KeyboardToolbarPanel::TurnInto,
         action: KeyboardToolbarAction::ToggleTurnIntoPanel,
     },
     ToolbarItemSpec::Action(act(
         "bold",
-        "Bold",
+        Key::EditorKeyboardToolbarBold,
         "BoldIcon",
         KeyboardToolbarAction::Bold,
         None,
     )),
     ToolbarItemSpec::Action(act(
         "italic",
-        "Italic",
+        Key::EditorKeyboardToolbarItalic,
         "ItalicIcon",
         KeyboardToolbarAction::Italic,
         None,
     )),
     ToolbarItemSpec::Action(act(
         "underline",
-        "Underline",
+        Key::EditorKeyboardToolbarUnderline,
         "UnderLineIcon",
         KeyboardToolbarAction::Underline,
         None,
     )),
     ToolbarItemSpec::Action(act(
         "strike",
-        "Strike",
+        Key::EditorKeyboardToolbarStrike,
         "StrikeThroughIcon",
         KeyboardToolbarAction::Strike,
         None,
     )),
     ToolbarItemSpec::Action(act(
         "inline_code",
-        "Code",
+        Key::EditorKeyboardToolbarCode,
         "CodeIcon",
         KeyboardToolbarAction::InlineCode,
         None,
     )),
     ToolbarItemSpec::Action(act(
         "link",
-        "Link",
+        Key::EditorKeyboardToolbarLink,
         "LinkIcon",
         KeyboardToolbarAction::Link,
         None,
     )),
     ToolbarItemSpec::Action(act(
         "inline_math",
-        "InlineTex",
+        Key::EditorKeyboardToolbarInlineTex,
         "TeXIcon",
         KeyboardToolbarAction::InlineMath,
         None,
     )),
     ToolbarItemSpec::ToolPanel {
         id: "highlight",
-        name: "Highlight",
+        name: Key::EditorKeyboardToolbarHighlight,
         icon: "HighLightDuotoneIcon",
         panel: KeyboardToolbarPanel::Highlight,
         action: KeyboardToolbarAction::ToggleHighlightPanel,
@@ -656,48 +713,48 @@ pub const TEXT_SUB_TOOLBAR_ITEMS: [ToolbarItemSpec; 9] = [
 pub const DEFAULT_KEYBOARD_TOOLBAR_ITEMS: [ToolbarItemSpec; 15] = [
     ToolbarItemSpec::ToolPanel {
         id: "more_panel",
-        name: "More",
+        name: Key::EditorCommonMore,
         icon: "PlusIcon",
         panel: KeyboardToolbarPanel::More,
         action: KeyboardToolbarAction::ToggleMorePanel,
     },
     ToolbarItemSpec::SubToolbar {
         id: "text_style",
-        name: "Aa",
+        name: Key::EditorKeyboardToolbarTextStyle,
         icon: "TextIcon",
         action: KeyboardToolbarAction::OpenTextSubToolbar,
     },
     ToolbarItemSpec::Action(act(
         "image",
-        "Image",
+        Key::EditorKeyboardToolbarImage,
         "ImageIcon",
         KeyboardToolbarAction::Image,
         Some("affine:image"),
     )),
     ToolbarItemSpec::Action(hidden_act(
         "attachment",
-        "Attachment",
+        Key::EditorKeyboardToolbarAttachment,
         "AttachmentIcon",
         KeyboardToolbarAction::Attachment,
         Some("affine:attachment"),
     )),
     ToolbarItemSpec::Action(act(
         "undo",
-        "Undo",
+        Key::EditorKeyboardToolbarUndo,
         "UndoIcon",
         KeyboardToolbarAction::Undo,
         None,
     )),
     ToolbarItemSpec::Action(act(
         "redo",
-        "Redo",
+        Key::EditorKeyboardToolbarRedo,
         "RedoIcon",
         KeyboardToolbarAction::Redo,
         None,
     )),
     ToolbarItemSpec::Action(act(
         "indent",
-        "Indent",
+        Key::EditorKeyboardToolbarIndent,
         "RightTabIcon",
         KeyboardToolbarAction::Indent,
         None,
@@ -708,28 +765,28 @@ pub const DEFAULT_KEYBOARD_TOOLBAR_ITEMS: [ToolbarItemSpec; 15] = [
     ToolbarItemSpec::Action(from_slash("divider", "divider", None, None)),
     ToolbarItemSpec::Action(act(
         "outdent",
-        "Outdent",
+        Key::EditorKeyboardToolbarOutdent,
         "CollapseTabIcon",
         KeyboardToolbarAction::Outdent,
         None,
     )),
     ToolbarItemSpec::Action(act(
         "copy",
-        "Copy",
+        Key::EditorCommonCopy,
         "CopyIcon",
         KeyboardToolbarAction::Copy,
         None,
     )),
     ToolbarItemSpec::Action(act(
         "duplicate",
-        "Duplicate",
+        Key::EditorCommonDuplicate,
         "DuplicateIcon",
         KeyboardToolbarAction::Duplicate,
         None,
     )),
     ToolbarItemSpec::Action(act(
         "delete",
-        "Delete",
+        Key::EditorCommonDelete,
         "DeleteIcon",
         KeyboardToolbarAction::Delete,
         None,

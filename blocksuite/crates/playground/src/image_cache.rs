@@ -7,6 +7,7 @@ use std::{
     sync::Arc,
 };
 
+use blocksuite_editor::i18n::Key;
 use blocksuite_playground_doc::read::BlockContent;
 use ui::{Context, ImageId, RenderImage, Window};
 
@@ -464,11 +465,11 @@ impl PlaygroundView {
         };
         if self.images.deliver_download(blob) {
             let toast = if is_image {
-                "Image downloaded"
+                Key::EditorDownloadToastImage
             } else {
-                "File downloaded"
+                Key::EditorDownloadToastFile
             };
-            self.show_timed_context_toast(toast, cx);
+            self.show_timed_context_toast(toast.t(self.locale), cx);
             cx.notify();
             return true;
         }

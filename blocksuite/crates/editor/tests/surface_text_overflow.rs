@@ -122,6 +122,7 @@ impl Render for Board {
             viewport_width: WIDTH as f32,
             viewport_height: HEIGHT as f32,
             direction: ui::Direction::Ltr,
+            locale: ui_i18n::Locale::En,
             form_factor: FormFactor::Desktop,
             utc_offset_minutes: 0,
             utc_offset_at: None,

@@ -9,6 +9,7 @@ pub(crate) use lifecycle::{
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use blocksuite_editor::i18n::Key;
 use blocksuite_playground_doc::{
     read::{BlockContent, BlockNode, PageSnapshot},
     schema::ParagraphType,
@@ -286,7 +287,7 @@ impl PlaygroundView {
             }))
             .snapshot("chrome.doc_panel_toggle", Some("chrome.topbar"))
             .snapshot_focused(active)
-            .snapshot_text("Outline");
+            .snapshot_text(Key::EditorDocPanelOutline.t(self.locale));
         if compact {
             let bar = |w| div().w(px(w)).h(px(1.5)).rounded(px(1.0)).bg(fg);
             btn = btn.w(px(crate::THEME_TOGGLE_SIZE)).child(
@@ -300,7 +301,9 @@ impl PlaygroundView {
                     .child(bar(12.0)),
             );
         } else {
-            btn = btn.px(px(10.0)).child("Outline");
+            btn = btn
+                .px(px(10.0))
+                .child(Key::EditorDocPanelOutline.t(self.locale));
         }
         btn
     }
@@ -319,7 +322,9 @@ impl PlaygroundView {
         let (left, panel_w) = doc_panel_bounds(viewport_width, direction.is_rtl());
         let hover = palette.hover;
 
-        let tab_btn = |id: &'static str, label: &'static str, target: DocPanelTab| {
+        let locale = self.locale;
+        let tab_btn = |id: &'static str, label: Key, target: DocPanelTab| {
+            let label = label.t(locale);
             let is_active = tab == target;
             let clear = ui::transparent_black();
             let (bg, border, fg) = if is_active {
@@ -374,7 +379,7 @@ impl PlaygroundView {
                             .py(px(12.0))
                             .text_size(px(TYPOGRAPHY.font_xs_px))
                             .text_color(palette.text_secondary)
-                            .child("No headings in this document"),
+                            .child(Key::EditorDocPanelNoHeadings.t(self.locale)),
                     );
                 } else {
                     let row_stride = 32.0;
@@ -454,15 +459,31 @@ impl PlaygroundView {
             }
             DocPanelTab::Info => {
                 let stats = compute_doc_stats(snapshot, &self.page_titles);
-                for (key, val) in [
-                    ("Words", stats.words.to_string()),
-                    ("Characters", stats.chars.to_string()),
-                    ("Blocks", stats.blocks.to_string()),
-                    ("Headings", stats.headings.to_string()),
-                    ("References", stats.linked_docs.len().to_string()),
+                for (id, key, val) in [
+                    ("words", Key::EditorDocPanelWords, stats.words.to_string()),
+                    (
+                        "characters",
+                        Key::EditorDocPanelCharacters,
+                        stats.chars.to_string(),
+                    ),
+                    (
+                        "blocks",
+                        Key::EditorDocPanelBlocks,
+                        stats.blocks.to_string(),
+                    ),
+                    (
+                        "headings",
+                        Key::EditorDocPanelHeadings,
+                        stats.headings.to_string(),
+                    ),
+                    (
+                        "references",
+                        Key::EditorDocPanelReferences,
+                        stats.linked_docs.len().to_string(),
+                    ),
                 ] {
-                    let snap_id =
-                        ui::snap_id!("overlay.doc_panel.stat.{}", key.to_ascii_lowercase());
+                    let snap_id = ui::snap_id!("overlay.doc_panel.stat.{id}");
+                    let key = key.t(self.locale);
                     body = body.child(
                         div()
                             .h(px(28.0))
@@ -489,7 +510,7 @@ impl PlaygroundView {
                             .text_size(px(11.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(palette.text_secondary)
-                            .child("Linked Documents"),
+                            .child(Key::EditorDocPanelLinkedDocuments.t(self.locale)),
                     );
                     for title in stats.linked_docs {
                         body = body.child(
@@ -532,8 +553,16 @@ impl PlaygroundView {
                         .flex()
                         .items_center()
                         .gap(px(4.0))
-                        .child(tab_btn("outline", "Outline", DocPanelTab::Outline))
-                        .child(tab_btn("info", "Doc Info", DocPanelTab::Info))
+                        .child(tab_btn(
+                            "outline",
+                            Key::EditorDocPanelOutline,
+                            DocPanelTab::Outline,
+                        ))
+                        .child(tab_btn(
+                            "info",
+                            Key::EditorDocPanelDocInfo,
+                            DocPanelTab::Info,
+                        ))
                         .child(
                             div()
                                 .id("doc-panel-close")
@@ -555,7 +584,7 @@ impl PlaygroundView {
                                     cx.notify();
                                 }))
                                 .snapshot("overlay.doc_panel.close", Some("overlay.doc_panel"))
-                                .snapshot_text("Close")
+                                .snapshot_text(Key::EditorCommonClose.t(self.locale))
                                 .child("×"),
                         ),
                 )

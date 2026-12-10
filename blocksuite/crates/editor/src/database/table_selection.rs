@@ -648,6 +648,7 @@ mod tests {
                         760.0,
                         PlaygroundTheme::Light,
                         Direction::Ltr,
+                        crate::i18n::Locale::En,
                         FormFactor::Desktop,
                         false,
                         0,

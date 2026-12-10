@@ -92,6 +92,7 @@ impl RenderOnce for Preview {
                                 page_readonly: true,
                                 edgeless_readonly: true,
                                 database_readonly: true,
+                                locale: self.locale,
                                 ..PlaygroundOptions::default()
                             },
                             cx,
@@ -112,10 +113,12 @@ impl RenderOnce for Preview {
             .as_ref()
             .and_then(|(_, editor)| editor.clone());
         if let Some(editor) = &editor
-            && editor.read(app).theme() != playground_theme_for(theme)
+            && (editor.read(app).theme() != playground_theme_for(theme)
+                || editor.read(app).locale() != self.locale)
         {
             editor.update(app, |editor, cx| {
-                editor.set_theme(playground_theme_for(theme), cx)
+                editor.set_theme(playground_theme_for(theme), cx);
+                editor.set_locale(self.locale, cx);
             });
         }
         let switch = div()

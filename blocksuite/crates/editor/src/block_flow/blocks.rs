@@ -5,7 +5,10 @@ use blocksuite_playground_doc::{
     schema::{ListType, ParagraphType},
 };
 
-use crate::theme::{FONT_CODE, FONT_SANS, IconPaint, TYPOGRAPHY};
+use crate::{
+    i18n::Key,
+    theme::{FONT_CODE, FONT_SANS, IconPaint, TYPOGRAPHY},
+};
 
 use super::*;
 
@@ -259,7 +262,8 @@ impl FlowPass<'_> {
         let draft = self.caption_draft.filter(|d| d.block_id == block_id);
         let (text, is_placeholder, color) = match draft {
             Some(draft) if draft.text.is_empty() => {
-                ("Write a caption", true, self.palette.placeholder)
+                let placeholder = Key::EditorCaptionPlaceholder.t(self.input.locale);
+                (placeholder, true, self.palette.placeholder)
             }
             Some(draft) => (draft.text.as_str(), false, self.palette.icon),
             None if !caption.is_empty() => (caption, false, self.palette.icon),
@@ -550,7 +554,7 @@ impl FlowPass<'_> {
                 // no raw `sourceId` hash exposed.
                 w = width;
                 h = 78.0;
-                let msg = "Image loading failed.";
+                let msg = Key::EditorImageLoadingFailed.t(self.input.locale);
                 plain = msg.to_string();
                 prims.push(Prim::Quad {
                     rect: FlowRect::new(0.0, 0.0, w, h),
@@ -604,7 +608,11 @@ impl FlowPass<'_> {
                 w = rw.round().max(1.0);
                 h = rh.round().max(1.0);
                 let x = align_x(w);
-                let wordings: &[&str] = &["Loading image", "Loading"];
+                let locale = self.input.locale;
+                let wordings = [
+                    Key::EditorImageLoading.t(locale),
+                    Key::EditorCommonLoading.t(locale),
+                ];
                 let status = wordings[0];
                 plain = status.to_string();
                 prims.push(Prim::Quad {
@@ -813,6 +821,7 @@ mod tests {
                             equation_draft: None,
                             env_rev: 0,
                             direction: Direction::Ltr,
+                            locale: ui_i18n::Locale::En,
                             form_factor: FormFactor::Desktop,
                             default_code_line_numbers: None,
                             utc_offset_minutes: 0,
@@ -945,6 +954,7 @@ mod tests {
                             equation_draft: None,
                             env_rev: 0,
                             direction: Direction::Ltr,
+                            locale: ui_i18n::Locale::En,
                             form_factor: FormFactor::Desktop,
                             default_code_line_numbers: None,
                             utc_offset_minutes: 0,

@@ -10,7 +10,7 @@ use crate::PlaygroundTheme;
 
 /// `compute_stat` without the `LRI … PDI` isolate around formatted numbers.
 fn stat(calc: &str, db: &DatabaseData, col: &str) -> Option<String> {
-    compute_stat(calc, db, col, &db.rows).map(|s| {
+    compute_stat(calc, db, col, &db.rows, ui_i18n::Locale::En).map(|s| {
         s.trim_matches(|c| c == '\u{2066}' || c == '\u{2069}')
             .to_string()
     })

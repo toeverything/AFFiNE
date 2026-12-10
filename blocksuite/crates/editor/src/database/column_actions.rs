@@ -7,6 +7,8 @@ use blocksuite_playground_doc::{
 use serde_json::{Value, json};
 use y_octo::{Any, SessionReadValue, SessionValue, TypePath, TypeTarget};
 
+use crate::i18n::Key;
+
 use super::{
     ActiveToolbarPanel, AuthoringActionResult, ColumnMenuState, DatabaseFlowState,
     FilterDraftState,
@@ -25,11 +27,15 @@ pub enum NumberFormat {
 }
 
 impl NumberFormat {
-    pub(super) const ALL: [(Self, &str, &str); 4] = [
-        (Self::Number, "Number", "#"),
-        (Self::WithCommas, "With Commas", "#"),
-        (Self::Percent, "Percent", "%"),
-        (Self::Currency, "Currency", "$"),
+    pub(super) const ALL: [(Self, Key, &str); 4] = [
+        (Self::Number, Key::EditorDatabaseNumberFormatNumber, "#"),
+        (
+            Self::WithCommas,
+            Key::EditorDatabaseNumberFormatWithCommas,
+            "#",
+        ),
+        (Self::Percent, Key::EditorDatabaseNumberFormatPercent, "%"),
+        (Self::Currency, Key::EditorDatabaseNumberFormatCurrency, "$"),
     ];
 
     pub(super) fn wire(self) -> &'static str {

@@ -2,6 +2,7 @@
 
 use std::{cell::Cell, rc::Rc};
 
+use blocksuite_editor::i18n::Key;
 use ui::{AnyElement, FontWeight, MouseButton, Window, div, prelude::*, px};
 
 use crate::{
@@ -21,6 +22,7 @@ impl PlaygroundView {
         cx: &mut ui::Context<Self>,
     ) -> AnyElement {
         let hover = palette.hover;
+        let locale = self.locale;
         let slot_h = super::KEYBOARD_TOOLBAR_HEIGHT;
         let bar_w = viewport_width.max(1.0).floor();
         let screen_y = (v.height - self.ime_insets.last_bottom - slot_h)
@@ -61,9 +63,14 @@ impl PlaygroundView {
         let mut row = div().flex().items_center().justify_center().gap(px(4.0));
         if axis.is_some() {
             for (id, label, kind) in [
-                ("row", "Row", TableAxisMenu::Row),
-                ("column", "Column", TableAxisMenu::Column),
+                ("row", Key::EditorTableToolbarRow, TableAxisMenu::Row),
+                (
+                    "column",
+                    Key::EditorTableToolbarColumn,
+                    TableAxisMenu::Column,
+                ),
             ] {
+                let label = label.t(locale);
                 row = row.child(
                     div()
                         .id(id)
@@ -95,25 +102,25 @@ impl PlaygroundView {
                 .child(btn(
                     "tbl-add-row",
                     "add_row",
-                    "+ Row",
+                    Key::EditorTableToolbarAddRow.t(locale),
                     Self::table_insert_row_after,
                 ))
                 .child(btn(
                     "tbl-del-row",
                     "del_row",
-                    "- Row",
+                    Key::EditorTableToolbarDeleteRow.t(locale),
                     Self::table_delete_focused_row,
                 ))
                 .child(btn(
                     "tbl-add-col",
                     "add_col",
-                    "+ Col",
+                    Key::EditorTableToolbarAddColumn.t(locale),
                     Self::table_insert_column_after,
                 ))
                 .child(btn(
                     "tbl-del-col",
                     "del_col",
-                    "- Col",
+                    Key::EditorTableToolbarDeleteColumn.t(locale),
                     Self::table_delete_focused_column,
                 ));
         }
@@ -145,7 +152,7 @@ impl PlaygroundView {
                     cx.notify();
                 }))
                 .snapshot("overlay.table_toolbar.more", Some("overlay.table_toolbar"))
-                .snapshot_text("More")
+                .snapshot_text(Key::EditorCommonMore.t(locale))
                 .child({
                     let ink = palette.text_secondary;
                     ui::canvas(

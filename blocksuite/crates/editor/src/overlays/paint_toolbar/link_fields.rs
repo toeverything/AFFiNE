@@ -4,7 +4,10 @@
 
 use ui::{ClickEvent, Context, FontWeight, MouseButton, SharedString, Window, div, prelude::*, px};
 
-use crate::theme::{Palette, TYPOGRAPHY};
+use crate::{
+    i18n::{Key, Locale},
+    theme::{Palette, TYPOGRAPHY},
+};
 
 use super::{
     LINK_APPLY_WIDTH, LINK_GAP, LINK_REMOVE_WIDTH, LinkBar, LinkEditField, OverlayEvent,
@@ -49,6 +52,7 @@ pub(super) fn render_toolbar_text_row<V: OverlayHost>(
     radius: f32,
     interactive: bool,
     focused: bool,
+    locale: Locale,
     palette: &Palette,
     window: &mut Window,
     cx: &mut Context<V>,
@@ -59,7 +63,7 @@ pub(super) fn render_toolbar_text_row<V: OverlayHost>(
         link_text,
         &shown,
         field_width,
-        "Display text",
+        Key::EditorFormatToolbarDisplayText.t(locale),
         focused,
         palette,
         window,
@@ -117,6 +121,7 @@ pub(super) fn render_toolbar_link_row<V: OverlayHost>(
     interactive: bool,
     focused: bool,
     has_existing_link: bool,
+    locale: Locale,
     palette: &Palette,
     window: &mut Window,
     cx: &mut Context<V>,
@@ -128,7 +133,7 @@ pub(super) fn render_toolbar_link_row<V: OverlayHost>(
         link,
         &shown,
         field_width,
-        "Paste or type a link",
+        Key::EditorFormatToolbarLinkPlaceholder.t(locale),
         focused,
         palette,
         window,
@@ -192,8 +197,8 @@ pub(super) fn render_toolbar_link_row<V: OverlayHost>(
             Some("overlay.format_toolbar"),
         )
         .snapshot_focused(url_valid)
-        .snapshot_text("Apply")
-        .child("Apply");
+        .snapshot_text(Key::EditorCommonApply.t(locale))
+        .child(Key::EditorCommonApply.t(locale));
     if interactive && url_valid {
         apply = apply
             .cursor_pointer()
@@ -215,7 +220,7 @@ pub(super) fn render_toolbar_link_row<V: OverlayHost>(
     if has_existing_link {
         let mut remove_pill = label(LINK_REMOVE_WIDTH)
             .text_color(palette.text_secondary)
-            .child("Remove");
+            .child(Key::EditorCommonRemove.t(locale));
         let mut remove = div()
             .id("link_remove")
             .group("link-remove")
@@ -228,7 +233,7 @@ pub(super) fn render_toolbar_link_row<V: OverlayHost>(
                 "overlay.format_toolbar.link_remove",
                 Some("overlay.format_toolbar"),
             )
-            .snapshot_text("Remove");
+            .snapshot_text(Key::EditorCommonRemove.t(locale));
         if interactive {
             remove_pill = remove_pill.group_hover("link-remove", move |style| style.bg(hover));
             remove = remove

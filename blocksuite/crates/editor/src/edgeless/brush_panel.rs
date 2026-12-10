@@ -8,6 +8,7 @@ use ui::{
 
 use crate::{
     block_flow::hsla_to_css_hex,
+    i18n::{Key, Locale},
     overlays::TOOLBAR_CHROME_BTN_RADIUS,
     theme::{Palette, PlaygroundTheme},
 };
@@ -98,6 +99,7 @@ pub(super) fn build_brush_panel<V: EdgelessToolbarHost>(
     palette: &Palette,
     theme: PlaygroundTheme,
     shadows: Vec<ui::BoxShadow>,
+    locale: Locale,
     cx: &mut Context<V>,
 ) -> AnyElement {
     const SLIDE_OFFSET_PX: f32 = 12.0;
@@ -162,29 +164,35 @@ pub(super) fn build_brush_panel<V: EdgelessToolbarHost>(
     for (id, label, tool, icon, active) in [
         (
             "pen",
-            "Pen",
+            Key::EditorEdgelessToolbarToolPen,
             EdgelessTool::Brush,
             ui_tokens::icons::PEN.name,
             !highlighter,
         ),
         (
             "highlighter",
-            "Highlighter",
+            Key::EditorEdgelessToolbarToolHighlighter,
             EdgelessTool::Highlighter,
             ui_tokens::icons::BRUSH.name,
             highlighter,
         ),
     ] {
-        let mut btn =
-            super::toolbar::creation_panel::button(id, label, SWATCH, active, false, palette)
-                .snapshot(
-                    ui::snap_id!("chrome.edgeless_toolbar.brush_tool.{id}"),
-                    Some("chrome.edgeless_toolbar.brush_panel"),
-                )
-                .child(super::toolbar::creation_panel::icon(
-                    icon,
-                    if active { brand } else { icon_col },
-                ));
+        let mut btn = super::toolbar::creation_panel::button(
+            id,
+            label.t(locale),
+            SWATCH,
+            active,
+            false,
+            palette,
+        )
+        .snapshot(
+            ui::snap_id!("chrome.edgeless_toolbar.brush_tool.{id}"),
+            Some("chrome.edgeless_toolbar.brush_panel"),
+        )
+        .child(super::toolbar::creation_panel::icon(
+            icon,
+            if active { brand } else { icon_col },
+        ));
         if motion.interactive {
             let target = ChromeHoverTarget::Pen(tool == EdgelessTool::Highlighter);
             let m_down = chrome_motion.clone();

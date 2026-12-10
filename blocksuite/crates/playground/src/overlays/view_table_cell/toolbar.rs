@@ -2,6 +2,7 @@
 //! corner drag-to-add, 28 × 16 / 16 × 28 three-dot axis pills that open the axis menu or drag
 //! their row or column, 5 px `ew-resize` column dividers, and axis menu triggers).
 
+use blocksuite_editor::i18n;
 use ui::{
     AnyElement, CursorStyle, FontWeight, MouseButton, MouseDownEvent, SharedString, div,
     prelude::*, px,
@@ -359,8 +360,14 @@ impl PlaygroundView {
             && (drag.preview_rows != 0 || drag.preview_cols != 0)
         {
             let tip = match drag.kind {
-                TableAddDragKind::Row => format!("{:+} row", drag.preview_rows),
-                TableAddDragKind::Column => format!("{:+} col", drag.preview_cols),
+                TableAddDragKind::Row => {
+                    let rows = format!("{:+}", drag.preview_rows);
+                    i18n::editor_table_add_drag_rows(self.locale, &rows)
+                }
+                TableAddDragKind::Column => {
+                    let cols = format!("{:+}", drag.preview_cols);
+                    i18n::editor_table_add_drag_cols(self.locale, &cols)
+                }
                 TableAddDragKind::Both => format!("{}×{}", drag.preview_rows, drag.preview_cols),
             };
             let (tip_bg, tip_fg) = toolbar_tooltip_colors(palette);

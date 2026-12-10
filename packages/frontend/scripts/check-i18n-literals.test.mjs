@@ -401,3 +401,39 @@ test('ratchet enforces regressions, --tighten never raises ceilings, and validat
     rmSync(tempRoot, { recursive: true, force: true });
   }
 });
+
+test('scans the editor and playground roots and skips a missing root', () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'i18n-ratchet-roots-'));
+  try {
+    writeRel(
+      tempRoot,
+      'scripts/ci/i18n-ratchet.json',
+      JSON.stringify({ total: 0, files: {} })
+    );
+    writeRel(
+      tempRoot,
+      'blocksuite/crates/editor/src/lib.rs',
+      'fn a() { let _ = div().child("Editor hardcoded label"); }\n'
+    );
+    writeRel(
+      tempRoot,
+      'blocksuite/crates/playground/src/lib.rs',
+      'fn b() { let _ = div().child(Key::EditorCommonCopy.t(locale)); }\n'
+    );
+    writeRel(
+      tempRoot,
+      'blocksuite/crates/playground/src/showcase.rs',
+      'fn demo() { let _ = div().child("Showcase demo text"); }\n'
+    );
+
+    const res = checkI18nRatchet({ repoRoot: tempRoot });
+    assert.equal(res.ok, false);
+    assert.equal(res.scannedFiles, 2);
+    assert.deepEqual(
+      res.failures.map(failure => [failure.file, failure.count]),
+      [['blocksuite/crates/editor/src/lib.rs', 1]]
+    );
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});

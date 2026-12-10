@@ -11,6 +11,7 @@ pub mod edgeless;
 pub mod editor_session;
 pub mod fuse;
 pub mod highlight;
+pub mod i18n;
 pub mod inline_input;
 pub mod overlays;
 pub mod page_find;

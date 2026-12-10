@@ -8,6 +8,8 @@ use ui::{
 };
 use unicode_bidi::BidiInfo;
 
+use crate::i18n::Key;
+
 use super::{
     DecorationKind, InlineDecoration, PAGE_PREFIX, RichParagraph, RichParagraphStyle, RichSpan,
     TextBiIndex, reference_trailing_inset, span_color,
@@ -634,11 +636,13 @@ impl<'a> ParagraphShaper<'a> {
             };
             let display_shared = if is_latex {
                 if is_latex_error {
-                    SharedString::new_static("Error equation")
+                    SharedString::new_static(Key::EditorEquationError.t(self.paragraph.locale))
                 } else {
                     let raw_tex = first.marks.latex.as_deref().unwrap_or("").trim();
                     if raw_tex.is_empty() {
-                        SharedString::new_static("Equation")
+                        SharedString::new_static(
+                            Key::EditorEquationPlaceholder.t(self.paragraph.locale),
+                        )
                     } else {
                         SharedString::from(text)
                     }

@@ -2,6 +2,7 @@
 
 use std::{ops::Range, rc::Rc};
 
+use blocksuite_editor::i18n::{Key, Locale};
 use ui::{
     App, Bounds, Context, ElementInputHandler, EntityInputHandler, FocusHandle, MouseButton,
     Pixels, Point, Render, UTF16Selection, Window, canvas, div, point, prelude::*, px,
@@ -22,6 +23,7 @@ pub(super) struct LabelLinkField {
     pub(super) focus: FocusHandle,
     input: LinkBar,
     theme: PlaygroundTheme,
+    locale: Locale,
     existing: bool,
     submit: Rc<Submit>,
     bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
@@ -30,6 +32,7 @@ pub(super) struct LabelLinkField {
 impl LabelLinkField {
     pub(super) fn new(
         theme: PlaygroundTheme,
+        locale: Locale,
         url: Option<String>,
         focus: FocusHandle,
         submit: impl Fn(Option<String>, &mut Window, &mut App) + 'static,
@@ -41,6 +44,7 @@ impl LabelLinkField {
             focus,
             input,
             theme,
+            locale,
             existing,
             submit: Rc::new(submit),
             bounds: Default::default(),
@@ -104,6 +108,7 @@ impl Render for LabelLinkField {
         let entity = cx.entity();
         let focus = self.focus.clone();
         let theme = self.theme;
+        let locale = self.locale;
         let palette = theme.palette();
         let valid = !normalize_url(&input.text()).is_empty();
         let submit = Rc::clone(&self.submit);
@@ -143,7 +148,7 @@ impl Render for LabelLinkField {
                         .top(px(4.0))
                         .text_size(px(13.0))
                         .text_color(palette.text_secondary)
-                        .child("Paste or type a link"),
+                        .child(Key::EditorEdgelessLabelLinkPlaceholder.t(locale)),
                 )
             })
             .child(
@@ -192,7 +197,7 @@ impl Render for LabelLinkField {
                 })
                 .child(label)
         };
-        let mut apply = button("apply", "Apply", valid).snapshot(
+        let mut apply = button("apply", Key::EditorCommonApply.t(locale), valid).snapshot(
             "edgeless.label_format.link_apply",
             Some("edgeless.label_format"),
         );
@@ -251,7 +256,7 @@ impl Render for LabelLinkField {
             .child(apply)
             .when(self.existing, |row| {
                 row.child(
-                    button("remove", "Remove", true)
+                    button("remove", Key::EditorCommonRemove.t(locale), true)
                         .snapshot(
                             "edgeless.label_format.link_remove",
                             Some("edgeless.label_format"),

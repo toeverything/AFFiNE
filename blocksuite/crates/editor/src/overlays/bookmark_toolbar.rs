@@ -9,6 +9,7 @@ use ui::{AnyElement, ClickEvent, Context, FontWeight, MouseButton, div, prelude:
 
 use crate::{
     block_flow::FlowRect,
+    i18n::{Key, Locale},
     theme::{Palette, TYPOGRAPHY},
 };
 
@@ -47,12 +48,12 @@ impl BookmarkCardStyle {
         }
     }
 
-    pub const fn label(self) -> &'static str {
+    pub const fn label(self) -> Key {
         match self {
-            Self::Horizontal => "Wide",
-            Self::List => "Compact",
-            Self::Vertical => "Vertical",
-            Self::Cube => "Cube",
+            Self::Horizontal => Key::EditorBookmarkToolbarStyleWide,
+            Self::List => Key::EditorBookmarkToolbarStyleCompact,
+            Self::Vertical => Key::EditorBookmarkToolbarStyleVertical,
+            Self::Cube => Key::EditorBookmarkToolbarStyleCube,
         }
     }
 
@@ -265,14 +266,14 @@ impl Overlays {
             (
                 "bm-tb-copy-link",
                 ui::snap_id!("overlay.bookmark_toolbar.copy_link"),
-                "Copy link",
+                Key::EditorCommonCopyLink.t(scene.locale),
                 icon("CopyIcon", TOOLBAR_CHROME_ICON, palette.icon).into_any_element(),
                 BookmarkToolbarAction::CopyLink,
             ),
             (
                 "bm-tb-edit",
                 ui::snap_id!("overlay.bookmark_toolbar.edit"),
-                "Edit Description",
+                Key::EditorCommonEditDescription.t(scene.locale),
                 chrome_icon(ChromeIcon::Edit, TOOLBAR_CHROME_ICON, palette.icon),
                 BookmarkToolbarAction::EditDescription,
             ),
@@ -332,8 +333,8 @@ impl Overlays {
                     Some("overlay.bookmark_toolbar"),
                 )
                 .snapshot_focused(view_open)
-                .snapshot_text("Card view")
-                .child("Card view")
+                .snapshot_text(Key::EditorCommonCardView.t(scene.locale))
+                .child(Key::EditorCommonCardView.t(scene.locale))
                 .child(chrome_icon(ChromeIcon::ChevronDown, 12.0, view_ink))
                 .into_any_element(),
         );
@@ -347,7 +348,7 @@ impl Overlays {
                 "bm-tb-style",
                 ui::snap_id!("overlay.bookmark_toolbar.style"),
                 "overlay.bookmark_toolbar",
-                "Card style",
+                Key::EditorCommonCardStyle.t(scene.locale),
                 FlowRect::new(cursor_x, btn_y, btn, btn),
                 style_open,
                 true,
@@ -370,7 +371,7 @@ impl Overlays {
             "bm-tb-caption",
             ui::snap_id!("overlay.bookmark_toolbar.caption"),
             "overlay.bookmark_toolbar",
-            "Caption",
+            Key::EditorCommonCaption.t(scene.locale),
             FlowRect::new(cursor_x, btn_y, btn, btn),
             false,
             true,
@@ -397,7 +398,7 @@ impl Overlays {
                 "bm-tb-more",
                 ui::snap_id!("overlay.bookmark_toolbar.more"),
                 "overlay.bookmark_toolbar",
-                "More",
+                Key::EditorCommonMore.t(scene.locale),
                 FlowRect::new(cursor_x, btn_y, btn, btn),
                 more_open,
                 true,
@@ -443,16 +444,21 @@ impl Overlays {
             let mut rows = vec![
                 (
                     "inline",
-                    "Inline view",
+                    Key::EditorCommonInlineView.t(scene.locale),
                     false,
                     Some(BookmarkToolbarAction::ConvertToInline),
                 ),
-                ("card", "Card view", true, None),
+                (
+                    "card",
+                    Key::EditorCommonCardView.t(scene.locale),
+                    true,
+                    None,
+                ),
             ];
             if can_embed {
                 rows.push((
                     "embed",
-                    "Embed view",
+                    Key::EditorCommonEmbedView.t(scene.locale),
                     false,
                     Some(BookmarkToolbarAction::ConvertToEmbed),
                 ));
@@ -523,6 +529,7 @@ impl Overlays {
                     ui::snap_id!("overlay.bookmark_toolbar.style.list"),
                 ],
                 current_style,
+                scene.locale,
                 |style| OverlayEvent::BookmarkToolbarAction {
                     block_id: block_id_owned.clone(),
                     action: BookmarkToolbarAction::SetStyle(style),
@@ -560,7 +567,7 @@ impl Overlays {
                 palette,
             );
             for row in rows {
-                let (suffix, label, icon_name) = row.label();
+                let (suffix, label, icon_name) = row.label(scene.locale);
                 let action = match row {
                     BlockCopyRow::Copy => BookmarkToolbarAction::CopyBlock,
                     BlockCopyRow::CopyAsMarkdown => BookmarkToolbarAction::CopyAsMarkdown,
@@ -589,7 +596,7 @@ impl Overlays {
                 "bm-more-delete",
                 ui::snap_id!("overlay.bookmark_toolbar.delete"),
                 "overlay.bookmark_toolbar.more_menu",
-                "Delete",
+                Key::EditorCommonDelete.t(scene.locale),
                 icon("DeleteIcon", TOOLBAR_MENU_ICON, palette.icon).into_any_element(),
                 false,
                 MenuActionVariant::Destructive,
@@ -624,12 +631,12 @@ pub(super) const CARD_STYLE_MENU_SIZE: (f32, f32) = (
 impl BookmarkCardStyle {
     pub(crate) const THUMBNAIL_SIDE: f32 = CARD_STYLE_SIDE;
 
-    pub(crate) const fn thumbnail_label(self) -> &'static str {
+    pub(crate) const fn thumbnail_label(self) -> Key {
         match self {
-            Self::Horizontal => "Large horizontal style",
-            Self::List => "Small horizontal style",
-            Self::Vertical => "Large vertical style",
-            Self::Cube => "Small vertical style",
+            Self::Horizontal => Key::EditorBookmarkToolbarStyleLargeHorizontal,
+            Self::List => Key::EditorBookmarkToolbarStyleSmallHorizontal,
+            Self::Vertical => Key::EditorBookmarkToolbarStyleLargeVertical,
+            Self::Cube => Key::EditorBookmarkToolbarStyleSmallVertical,
         }
     }
 
@@ -712,6 +719,7 @@ pub(super) fn card_style_options<V: OverlayHost>(
     parent: &'static str,
     snapshots: [ui::SnapshotId; 2],
     current_style: BookmarkCardStyle,
+    locale: Locale,
     action: impl Fn(BookmarkCardStyle) -> OverlayEvent,
     palette: &Palette,
     cx: &mut Context<V>,
@@ -725,7 +733,7 @@ pub(super) fn card_style_options<V: OverlayHost>(
                 .on_click(emit(cx, move |_: &ClickEvent| event.clone()))
                 .snapshot(snapshot, Some(parent))
                 .snapshot_focused(current_style == style)
-                .snapshot_text(style.thumbnail_label()),
+                .snapshot_text(style.thumbnail_label().t(locale)),
         );
     }
     row

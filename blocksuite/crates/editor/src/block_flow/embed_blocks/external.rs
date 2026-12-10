@@ -4,7 +4,10 @@
 use blocksuite_playground_doc::read::ExternalEmbedKind;
 use ui_tokens::icons;
 
-use crate::theme::IconPaint;
+use crate::{
+    i18n::{Key, Locale},
+    theme::IconPaint,
+};
 
 use super::{
     BlockBody, CARD_BLOCK_MARGIN, EmbedCardState, FONT_SANS, FlowKind, FlowPass, FlowRect,
@@ -20,6 +23,15 @@ pub(crate) fn external_embed_brand_icon(
         ExternalEmbedKind::Figma => Some(&icons::FIGMA_DUOTONE),
         ExternalEmbedKind::Loom => Some(&icons::LOOM_LOGO_DUOTONE),
         ExternalEmbedKind::Html | ExternalEmbedKind::Iframe | ExternalEmbedKind::Web => None,
+    }
+}
+
+/// Badge label of an external embed card: brand names stay as they are.
+fn external_embed_label(kind: ExternalEmbedKind, locale: Locale) -> &'static str {
+    match kind {
+        ExternalEmbedKind::Iframe => Key::EditorExternalEmbedEmbed.t(locale),
+        ExternalEmbedKind::Web => Key::EditorExternalEmbedWeb.t(locale),
+        _ => kind.label(),
     }
 }
 
@@ -48,22 +60,24 @@ impl FlowPass<'_> {
             ExternalEmbedKind::Html => ui::rgb(0xf97316).into(),
             ExternalEmbedKind::Iframe | ExternalEmbedKind::Web => self.palette.brand,
         };
+        let locale = self.input.locale;
+        let label = external_embed_label(kind, locale);
         let host = host_name(url);
         let display_title = title
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .or_else(|| (!host.trim().is_empty()).then_some(host))
-            .unwrap_or(kind.label());
+            .unwrap_or(label);
         let subtitle = if kind == ExternalEmbedKind::Html {
             html.map(str::trim)
                 .filter(|s| !s.is_empty())
-                .unwrap_or("Sandboxed HTML embed (isolated origin)")
+                .unwrap_or(Key::EditorExternalEmbedHtmlSubtitle.t(locale))
         } else {
             description
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .or_else(|| (!url.trim().is_empty()).then_some(url))
-                .unwrap_or("External embed")
+                .unwrap_or(Key::EditorExternalEmbedSubtitle.t(locale))
         };
 
         let pad = 14.0;
@@ -89,9 +103,9 @@ impl FlowPass<'_> {
         // Provider badge pill (with brand duotone icon for YouTube / GitHub / Figma / Loom).
         let brand_icon = external_embed_brand_icon(kind);
         let badge_w = if brand_icon.is_some() {
-            (26.0 + kind.label().len() as f32 * 7.2 + 8.0).clamp(72.0, 114.0)
+            (26.0 + label.len() as f32 * 7.2 + 8.0).clamp(72.0, 114.0)
         } else {
-            (kind.label().len() as f32 * 7.5 + 18.0).clamp(56.0, 96.0)
+            (label.len() as f32 * 7.5 + 18.0).clamp(56.0, 96.0)
         };
         prims.push(Prim::Quad {
             rect: FlowRect::new(pad, pad, badge_w, 22.0),
@@ -111,7 +125,7 @@ impl FlowPass<'_> {
                 x: pad + 26.0,
                 y: pad + 3.0,
                 layout: self.plain_inline(
-                    kind.label(),
+                    label,
                     badge_style,
                     (badge_w - 32.0).max(24.0),
                     16.0,
@@ -123,13 +137,7 @@ impl FlowPass<'_> {
             prims.push(Prim::Text {
                 x: pad,
                 y: pad + 3.0,
-                layout: self.plain_inline(
-                    kind.label(),
-                    badge_style,
-                    badge_w,
-                    16.0,
-                    InlineAlign::Center,
-                ),
+                layout: self.plain_inline(label, badge_style, badge_w, 16.0, InlineAlign::Center),
                 clip: None,
             });
         }
@@ -141,12 +149,16 @@ impl FlowPass<'_> {
             trimmed_url.starts_with("https://") || trimmed_url.starts_with("http://");
         let action_label = if kind == ExternalEmbedKind::Html {
             if cfg!(target_arch = "wasm32") {
-                Some(if active_wasm_html { "Close" } else { "Preview" })
+                Some(if active_wasm_html {
+                    Key::EditorCommonClose.t(locale)
+                } else {
+                    Key::EditorCommonPreview.t(locale)
+                })
             } else {
                 None
             }
         } else if has_http_url {
-            Some("Open")
+            Some(Key::EditorCommonOpen.t(locale))
         } else {
             None
         };

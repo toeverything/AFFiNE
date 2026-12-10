@@ -9,6 +9,7 @@ use super::{
 };
 use crate::{
     block_flow::FlowRect,
+    i18n::{Key, Locale},
     theme::{Palette, TYPOGRAPHY},
 };
 
@@ -81,13 +82,14 @@ impl Overlays {
             .unwrap_or_default();
 
         let bar_rect = layout.bar_rect;
-        let bar = self.render_toolbar_strip(bar_rect, &marks, palette, cx);
+        let bar = self.render_toolbar_strip(bar_rect, &marks, palette, scene.locale, cx);
 
         if let (Some(panel_kind), Some(panel_rect)) = (active_panel, layout.panel_rect) {
             let targets = (panel_kind == KeyboardToolbarPanel::More)
-                .then(|| self.keyboard_doc_targets(scene.snapshot))
+                .then(|| self.keyboard_doc_targets(scene.snapshot, scene.locale))
                 .unwrap_or_default();
-            let panel = self.render_tool_panel(panel_kind, panel_rect, &targets, palette, cx);
+            let panel =
+                self.render_tool_panel(panel_kind, panel_rect, &targets, palette, scene.locale, cx);
             let total_height = bar_rect.h + panel_rect.h;
             let container = place(FlowRect::new(0.0, bar_rect.y, bar_rect.w, total_height))
                 .id("keyboard-toolbar-shell")
@@ -146,6 +148,7 @@ impl Overlays {
         rect: FlowRect,
         marks: &MarkState,
         palette: &Palette,
+        locale: Locale,
         cx: &mut Context<V>,
     ) -> ui::Stateful<ui::Div> {
         let pad_x = 4.0;
@@ -195,7 +198,7 @@ impl Overlays {
             });
             let btn_el = self.render_strip_button(
                 item.id(),
-                item.name(),
+                item.name().text(locale),
                 item.icon(),
                 action,
                 disabled,
@@ -245,7 +248,7 @@ impl Overlays {
 
         let dismiss = self.render_strip_button(
             "dismiss",
-            "Dismiss",
+            Key::EditorKeyboardToolbarDismiss.t(locale),
             "KeyboardIcon",
             KeyboardToolbarAction::Dismiss,
             false,
@@ -284,7 +287,7 @@ impl Overlays {
         if in_sub {
             bar = bar.child(self.render_strip_button(
                 "back",
-                "Back",
+                Key::EditorKeyboardToolbarBack.t(locale),
                 "",
                 KeyboardToolbarAction::BackToMainToolbar,
                 false,

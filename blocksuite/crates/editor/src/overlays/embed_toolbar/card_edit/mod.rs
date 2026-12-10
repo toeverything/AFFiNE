@@ -15,6 +15,7 @@ use ui::{
 
 use crate::{
     block_flow::FlowRect,
+    i18n::Key,
     inline_input::{Utf16ImeBuffer, utf16_len, utf16_to_byte},
     theme::{FONT_SANS, Palette, TYPOGRAPHY},
 };
@@ -477,12 +478,14 @@ impl Overlays {
         edit.description.bounds = Some(FlowRect::new(field_x, description_y, field_w, desc_h));
         let (title_ph, description_ph) = if edit.linked_doc {
             (
-                "Add title alias",
-                "Add description alias (empty to inherit document content)",
+                Key::EditorCardEditTitleAlias,
+                Key::EditorCardEditDescriptionAlias,
             )
         } else {
-            ("Write a title", "Write a description...")
+            (Key::EditorCardEditTitle, Key::EditorCardEditDescription)
         };
+        let title_ph = title_ph.t(scene.locale);
+        let description_ph = description_ph.t(scene.locale);
         let can_save = !prompt.input.text().trim().is_empty();
         let can_reset = edit.linked_doc && edit.stored != (None, None);
         let title = card_alias_title_field(
@@ -545,7 +548,7 @@ impl Overlays {
             actions = actions.child(card_alias_button(
                 "card-edit-reset",
                 ui::snap_id!("overlay.embed_toolbar.card_edit_prompt.reset"),
-                "Reset",
+                Key::EditorCommonReset.t(scene.locale),
                 false,
                 interactive && can_reset,
                 OverlayEvent::CardAliasReset,
@@ -556,7 +559,7 @@ impl Overlays {
         actions = actions.child(card_alias_button(
             "card-edit-save",
             ui::snap_id!("overlay.embed_toolbar.card_edit_prompt.save"),
-            "Save",
+            Key::EditorCommonSave.t(scene.locale),
             true,
             interactive && can_save,
             OverlayEvent::BookmarkApply,

@@ -351,6 +351,7 @@ impl PlaygroundView {
             self.window_size,
             Some(&self.context_menu_focus),
             palette,
+            self.locale,
             now_ms,
             window,
             cx,

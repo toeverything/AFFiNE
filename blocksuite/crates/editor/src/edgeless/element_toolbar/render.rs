@@ -11,6 +11,7 @@ use crate::{
         EdgelessCanvasState,
         canvas::{NOTE_ORDER_BADGE_GAP, NOTE_ORDER_BADGE_SIZE},
     },
+    i18n::{Key, Locale},
     overlays::{PlacedPopover, PopoverSide},
     theme::{Palette, PlaygroundTheme, TYPOGRAPHY},
 };
@@ -248,6 +249,7 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
     can_download_blob: impl Fn(&str) -> bool,
     more_doc_actions: EdgelessMoreDocActions,
     host_actions: &[crate::overlays::HostAction],
+    locale: Locale,
     window: &mut Window,
     cx: &mut Context<V>,
 ) -> Option<(AnyElement, Vec<FlowRect>)> {
@@ -377,7 +379,7 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
         .child(text_action_btn(
             "el-tb-unlock",
             ui::snap_id!("chrome.edgeless_element_toolbar.unlock"),
-            "Click to unlock",
+            Key::EditorElementToolbarClickToUnlock.t(locale),
             118.0,
             false,
             false,
@@ -432,7 +434,7 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
             icon_action_btn(
                 "el-tb-release-group",
                 ui::snap_id!("chrome.edgeless_element_toolbar.release_from_group"),
-                "Release from group",
+                Key::EditorElementToolbarReleaseFromGroup.t(locale),
                 icons::RELEASE_FROM_GROUP.name,
                 false,
                 show_tooltips,
@@ -448,7 +450,7 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
             text_action_btn(
                 "el-tb-wrap-frame",
                 ui::snap_id!("chrome.edgeless_element_toolbar.frame"),
-                "Frame",
+                Key::EditorElementToolbarFrame.t(locale),
                 66.0,
                 false,
                 false,
@@ -465,7 +467,7 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
             text_action_btn(
                 "el-tb-group",
                 ui::snap_id!("chrome.edgeless_element_toolbar.group"),
-                "Group",
+                Key::EditorElementToolbarGroup.t(locale),
                 66.0,
                 false,
                 false,
@@ -490,7 +492,7 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
             custom_icon_btn(
                 "el-tb-align",
                 ui::snap_id!("chrome.edgeless_element_toolbar.align"),
-                "Align objects",
+                Key::EditorElementToolbarAlignObjects.t(locale),
                 ALIGN_WIDTH,
                 show_tooltips,
                 palette,
@@ -517,6 +519,7 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
         open_sub,
         palette,
         panel_bg,
+        locale,
         cx,
     );
     if row.items.len() == type_start {
@@ -532,7 +535,7 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
             icon_action_btn(
                 "el-tb-draw-connector",
                 ui::snap_id!("chrome.edgeless_element_toolbar.draw_connector"),
-                "Draw connector",
+                Key::EditorElementToolbarDrawConnector.t(locale),
                 "ConnectorCIcon",
                 false,
                 show_tooltips,
@@ -547,7 +550,7 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
         icon_action_btn(
             "el-tb-lock",
             ui::snap_id!("chrome.edgeless_element_toolbar.lock"),
-            "Lock",
+            Key::EditorElementToolbarLock.t(locale),
             "LockIcon",
             false,
             show_tooltips,
@@ -673,7 +676,7 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
     bar = bar.child(custom_icon_btn(
         "el-tb-more",
         ui::snap_id!("chrome.edgeless_element_toolbar.more"),
-        "More",
+        Key::EditorElementToolbarMore.t(locale),
         BTN_SIZE,
         show_tooltips,
         palette,
@@ -700,6 +703,7 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
             viewport_height,
             palette,
             theme,
+            locale,
             cx,
         );
         hitboxes.push(sub_rect);
@@ -719,6 +723,7 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
             viewport_height,
             palette,
             theme,
+            locale,
             window,
             cx,
         )

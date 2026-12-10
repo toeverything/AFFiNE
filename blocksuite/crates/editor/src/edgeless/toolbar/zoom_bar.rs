@@ -2,6 +2,7 @@
 
 use ui::{AnyElement, MouseButton, Window, canvas, div, prelude::*, px};
 
+use crate::i18n::{Key, Locale};
 use crate::theme::IconPaint;
 use ui_tokens::icons;
 
@@ -54,6 +55,7 @@ pub fn build_zoom_controls<V: 'static>(
     safe_bottom: f32,
     palette: &Palette,
     theme: PlaygroundTheme,
+    locale: Locale,
     on_out: impl Fn(&mut V, &ui::ClickEvent, &mut Window, &mut ui::Context<V>) + 'static,
     on_reset: impl Fn(&mut V, &ui::ClickEvent, &mut Window, &mut ui::Context<V>) + 'static,
     on_in: impl Fn(&mut V, &ui::ClickEvent, &mut Window, &mut ui::Context<V>) + 'static,
@@ -132,7 +134,7 @@ pub fn build_zoom_controls<V: 'static>(
         })
         .on_click(cx.listener(on_fit))
         .snapshot("chrome.edgeless_zoom.fit", Some("chrome.edgeless_zoom"))
-        .snapshot_text("Fit to screen")
+        .snapshot_text(Key::EditorEdgelessZoomFitToScreen.t(locale))
         .child(
             canvas(
                 |_, _, _| (),
@@ -174,7 +176,7 @@ pub fn build_zoom_controls<V: 'static>(
                 1,
                 "edgeless-zoom-out",
                 "out",
-                "Zoom out".into(),
+                Key::EditorEdgelessZoomZoomOut.t(locale).into(),
                 w_step,
                 Some(&icons::MINUS),
             )
@@ -196,7 +198,7 @@ pub fn build_zoom_controls<V: 'static>(
                 3,
                 "edgeless-zoom-in",
                 "in",
-                "Zoom in".into(),
+                Key::EditorEdgelessZoomZoomIn.t(locale).into(),
                 w_step,
                 Some(&icons::PLUS),
             )
@@ -224,6 +226,7 @@ pub fn build_zoom_controls<V: 'static>(
         theme,
         viewport_width,
         fallback_anchor,
+        locale,
     );
 
     div()

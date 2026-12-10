@@ -4,6 +4,7 @@ use ui::{
     AnyElement, Bounds, Hsla, PathBuilder, Pixels, Point, canvas, div, point, prelude::*, px, size,
 };
 
+use crate::i18n::Locale;
 use crate::theme::{Palette, PlaygroundTheme};
 
 use super::{
@@ -26,6 +27,7 @@ pub fn build_edgeless_authoring_overlay(
     viewport_height: f32,
     palette: &Palette,
     theme: PlaygroundTheme,
+    locale: Locale,
     window: &ui::Window,
     is_editing_page_note: bool,
 ) -> Vec<AnyElement> {
@@ -690,6 +692,7 @@ pub fn build_edgeless_authoring_overlay(
             viewport_height,
             palette,
             theme,
+            locale,
             window,
         )
     {

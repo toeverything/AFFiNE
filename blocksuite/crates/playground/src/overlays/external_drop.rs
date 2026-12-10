@@ -9,6 +9,7 @@
 
 use std::{collections::HashMap, rc::Rc};
 
+use blocksuite_editor::i18n::Key;
 use blocksuite_playground_doc::{
     DocError,
     fractional_index::{generate_key_between, validate_order_key},
@@ -461,7 +462,7 @@ impl PlaygroundView {
         let written =
             !blocks.is_empty() && self.write_external_blocks(place, blocks, blobs, window, cx);
         if rejected != 0 {
-            self.show_timed_context_toast("Some dropped files could not be added", cx);
+            self.show_timed_context_toast(Key::EditorExternalDropRejected.t(self.locale), cx);
         }
         written
     }

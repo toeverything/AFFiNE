@@ -9,6 +9,7 @@ use ui::{
 
 use crate::{
     block_flow::FlowRect,
+    i18n::Key,
     theme::{Palette, TYPOGRAPHY},
 };
 
@@ -160,7 +161,7 @@ impl Overlays {
         let mut items: Vec<(f32, Box<dyn FnOnce(bool) -> AnyElement>)> = vec![
             make_touch_text(
                 "open",
-                "Open",
+                Key::EditorCommonOpen.t(scene.locale),
                 Some(ChromeIcon::OpenInNew),
                 66.0,
                 true,
@@ -170,7 +171,7 @@ impl Overlays {
             ),
             make_touch_text(
                 "edit",
-                "Edit",
+                Key::EditorCommonEdit.t(scene.locale),
                 None,
                 46.0,
                 false,
@@ -180,7 +181,7 @@ impl Overlays {
             ),
             make_touch_text(
                 "inline",
-                "Inline",
+                Key::EditorBookmarkToolbarInline.t(scene.locale),
                 None,
                 52.0,
                 false,
@@ -188,12 +189,21 @@ impl Overlays {
                 Some(BookmarkToolbarAction::ConvertToInline),
                 cx,
             ),
-            make_touch_text("card", "Card", None, 48.0, false, true, None, cx),
+            make_touch_text(
+                "card",
+                Key::EditorBookmarkToolbarCard.t(scene.locale),
+                None,
+                48.0,
+                false,
+                true,
+                None,
+                cx,
+            ),
         ];
         if can_embed {
             items.push(make_touch_text(
                 "embed",
-                "Embed",
+                Key::EditorBookmarkToolbarEmbed.t(scene.locale),
                 None,
                 58.0,
                 false,
@@ -204,7 +214,7 @@ impl Overlays {
         }
         items.push(make_touch_text(
             "style",
-            current_style.label(),
+            current_style.label().t(scene.locale),
             None,
             68.0,
             false,

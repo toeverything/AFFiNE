@@ -5,6 +5,7 @@ use blocksuite_playground_doc::read::DatabaseGroupBy;
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineStyle},
+    i18n::Key,
     theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
 
@@ -51,7 +52,7 @@ pub(super) fn push_add_group_button(
         color: ctx.palette.icon,
     });
     prims.push(ctx.single_line_clipped(
-        "Add Group",
+        Key::EditorDatabaseKanbanAddGroup.t(ctx.locale),
         InlineStyle::new(
             FONT_SANS,
             TYPOGRAPHY.font_xs_px + 1.0,
@@ -100,7 +101,7 @@ pub(super) fn render_add_group_panel_at(
     let draft = ctx.ui_state.authoring.group_name_draft.trim();
     if ctx.ui_state.authoring.group_name_draft.is_empty() {
         prims.push(ctx.single_line_clipped(
-            "Group name",
+            Key::EditorDatabaseKanbanGroupNamePlaceholder.t(ctx.locale),
             InlineStyle::new(
                 FONT_SANS,
                 TYPOGRAPHY.font_xs_px + 1.0,
@@ -127,7 +128,7 @@ pub(super) fn render_add_group_panel_at(
         dashed: false,
     });
     prims.push(ctx.single_line_clipped(
-        "Create",
+        Key::EditorCommonCreate.t(ctx.locale),
         InlineStyle::new(
             FONT_SANS,
             TYPOGRAPHY.font_xs_px + 1.0,

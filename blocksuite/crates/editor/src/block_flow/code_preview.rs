@@ -10,6 +10,7 @@ use ui::RenderImage;
 
 use crate::{
     highlight::{LanguageId, resolve_language},
+    i18n::{self, Key, Locale},
     theme::PlaygroundTheme,
 };
 
@@ -248,10 +249,12 @@ pub fn query_code_preview_provider(
     source: &str,
     theme: PlaygroundTheme,
     dpr: f32,
+    locale: Locale,
 ) -> Option<CodePreviewResult> {
     let trimmed = source.trim();
     if trimmed.is_empty() {
-        return Some(CodePreviewResult::Error("Empty diagram".to_string()));
+        let message = Key::EditorCodePreviewEmptyDiagram.t(locale).to_string();
+        return Some(CodePreviewResult::Error(message));
     }
     let norm_dpr = if dpr.is_finite() && dpr > 0.0 {
         dpr.clamp(1.0, 4.0)
@@ -316,7 +319,8 @@ impl<'a> FlowPass<'a> {
             box_h
         } else {
             let dpr = self.window.scale_factor();
-            match query_code_preview_provider(kind, text, self.input.theme, dpr) {
+            let locale = self.input.locale;
+            match query_code_preview_provider(kind, text, self.input.theme, dpr, locale) {
                 Some(CodePreviewResult::Ready(slot)) => {
                     let scale = if slot.width_pt > inner_w {
                         inner_w / slot.width_pt.max(1.0)
@@ -343,7 +347,7 @@ impl<'a> FlowPass<'a> {
                         x: pad_x,
                         y: header_h + 12.0,
                         layout: self.plain_inline(
-                            &format!("Rendering {} preview...", kind.label()),
+                            &i18n::editor_code_preview_rendering(locale, &kind.label()),
                             style,
                             inner_w,
                             20.0,
@@ -360,7 +364,7 @@ impl<'a> FlowPass<'a> {
                         500.0,
                         ui::rgb(0xeb4335).into(),
                     );
-                    let err_text = format!("{} preview error: {msg}", kind.label());
+                    let err_text = i18n::editor_code_preview_error(locale, &kind.label(), &msg);
                     let layout =
                         self.plain_inline(&err_text, style, inner_w, 18.0, InlineAlign::Left);
                     let err_h = layout.height().clamp(20.0, 120.0);
@@ -383,7 +387,7 @@ impl<'a> FlowPass<'a> {
                         x: pad_x,
                         y: header_h + 12.0,
                         layout: self.plain_inline(
-                            &format!("{} preview renderer not available", kind.label()),
+                            &i18n::editor_code_preview_unavailable(locale, &kind.label()),
                             style,
                             inner_w,
                             20.0,

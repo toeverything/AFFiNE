@@ -1,3 +1,5 @@
+use crate::i18n::Key;
+
 use super::{
     BlockBody, BlockContent, BlockNode, FlowBlock, FlowKind, FlowPass, FlowText, FlowTextLayout,
     InlineAlign, InlineBaseline, InlineStyle, Prim, Rc, TITLE_SPEC, layout_inline,
@@ -26,7 +28,8 @@ impl FlowPass<'_> {
     fn title_body(&mut self, title: &str) -> BlockBody {
         let width = self.input.width;
         let (text, color) = if title.is_empty() {
-            ("Title", self.palette.placeholder.opacity(0.5))
+            let placeholder = Key::EditorPageTitlePlaceholder.t(self.input.locale);
+            (placeholder, self.palette.placeholder.opacity(0.5))
         } else {
             (title, self.palette.text_primary)
         };

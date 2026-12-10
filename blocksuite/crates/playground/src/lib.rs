@@ -174,6 +174,7 @@ pub struct PlaygroundView {
     pub(crate) host_actions: host_actions::HostActionState,
     pub(crate) mode: PlaygroundMode,
     pub(crate) theme: PlaygroundTheme,
+    pub(crate) locale: ui_i18n::Locale,
     theme_follows_system: bool,
     pub(crate) origin_time: ui::scheduler::Instant,
     pub(crate) pill_motion: Option<Motion>,
@@ -385,6 +386,7 @@ impl PlaygroundView {
             host_actions: Default::default(),
             mode: options.mode,
             theme: options.theme,
+            locale: options.locale,
             theme_follows_system: false,
             origin_time: cx.background_executor().now(),
             pill_motion: None,
@@ -681,6 +683,20 @@ impl PlaygroundView {
     pub fn set_theme(&mut self, theme: PlaygroundTheme, cx: &mut Context<Self>) {
         self.theme_follows_system = false;
         self.update_theme(theme, false, cx);
+    }
+
+    /// Language of the editor texts.
+    pub fn locale(&self) -> ui_i18n::Locale {
+        self.locale
+    }
+
+    /// Show the editor texts in `locale`. A change lays the page out again.
+    pub fn set_locale(&mut self, locale: ui_i18n::Locale, cx: &mut Context<Self>) {
+        if self.locale != locale {
+            self.locale = locale;
+            self.env_rev = self.env_rev.wrapping_add(1);
+            cx.notify();
+        }
     }
 
     fn update_theme(&mut self, theme: PlaygroundTheme, system: bool, cx: &mut Context<Self>) {

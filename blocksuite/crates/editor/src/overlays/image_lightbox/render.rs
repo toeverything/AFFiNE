@@ -6,6 +6,7 @@ use ui::{
 
 use crate::{
     block_flow::{FlowRect, ImageSlot},
+    i18n::{Key, editor_image_lightbox_position, editor_image_lightbox_scale},
     theme::{Palette, TYPOGRAPHY},
 };
 
@@ -87,7 +88,8 @@ impl Overlays {
             lb_mut.neighbors.1 = siblings.next.map(str::to_owned);
         }
         let (prev, next) = lb_mut.neighbors.clone();
-        let scale_label = format!("{}%", (scale * 100.0).round() as i32);
+        let scale_label =
+            editor_image_lightbox_scale(scene.locale, &((scale * 100.0).round() as i32));
         let icon_ink = palette.icon;
         let hover = palette.hover;
         let button = |id: &'static str,
@@ -141,7 +143,7 @@ impl Overlays {
             button(
                 "lightbox-prev",
                 ui::snap_id!("overlay.image_lightbox.prev"),
-                "Previous",
+                Key::EditorCommonPrevious.t(scene.locale),
                 named("ArrowLeftSmallIcon", icon_ink),
                 prev.map(OverlayEvent::OpenImageLightbox),
                 cx,
@@ -160,12 +162,16 @@ impl Overlays {
                     "overlay.image_lightbox.cursor",
                     Some("overlay.image_lightbox"),
                 )
-                .child(format!("{}/{}", siblings.index + 1, siblings.total))
+                .child(editor_image_lightbox_position(
+                    scene.locale,
+                    &(siblings.index + 1),
+                    &siblings.total,
+                ))
                 .into_any_element(),
             button(
                 "lightbox-next",
                 ui::snap_id!("overlay.image_lightbox.next"),
-                "Next",
+                Key::EditorCommonNext.t(scene.locale),
                 named("ArrowRightSmallIcon", icon_ink),
                 next.map(OverlayEvent::OpenImageLightbox),
                 cx,
@@ -180,7 +186,7 @@ impl Overlays {
             button(
                 "lightbox-fit",
                 ui::snap_id!("overlay.image_lightbox.fit"),
-                "Fit to screen",
+                Key::EditorImageLightboxFit.t(scene.locale),
                 named(ui_tokens::icons::VIEW_BAR.name, icon_ink),
                 image
                     .is_some()
@@ -190,7 +196,7 @@ impl Overlays {
             button(
                 "lightbox-zoom-out",
                 ui::snap_id!("overlay.image_lightbox.zoom_out"),
-                "Zoom out",
+                Key::EditorImageLightboxZoomOut.t(scene.locale),
                 named("MinusIcon", icon_ink),
                 image
                     .is_some()
@@ -229,7 +235,7 @@ impl Overlays {
         actions.push(button(
             "lightbox-zoom-in",
             ui::snap_id!("overlay.image_lightbox.zoom_in"),
-            "Zoom in",
+            Key::EditorImageLightboxZoomIn.t(scene.locale),
             named("PlusIcon", icon_ink),
             image
                 .is_some()
@@ -246,7 +252,7 @@ impl Overlays {
             actions.push(button(
                 "lightbox-download",
                 ui::snap_id!("overlay.image_lightbox.download"),
-                "Download",
+                Key::EditorCommonDownload.t(scene.locale),
                 named(ui_tokens::icons::DOWNLOAD.name, icon_ink),
                 image_action(ImageToolbarAction::Download),
                 cx,
@@ -255,7 +261,7 @@ impl Overlays {
         actions.push(button(
             "lightbox-copy",
             ui::snap_id!("overlay.image_lightbox.copy"),
-            "Copy to clipboard",
+            Key::EditorImageLightboxCopy.t(scene.locale),
             named("CopyIcon", icon_ink),
             image.and_then(|_| image_action(ImageToolbarAction::Copy)),
             cx,
@@ -269,7 +275,7 @@ impl Overlays {
             actions.push(button(
                 "lightbox-delete",
                 ui::snap_id!("overlay.image_lightbox.delete"),
-                "Delete",
+                Key::EditorCommonDelete.t(scene.locale),
                 named("DeleteIcon", danger),
                 image_action(ImageToolbarAction::Delete),
                 cx,
@@ -347,13 +353,14 @@ impl Overlays {
                 "overlay.image_lightbox.close",
                 Some("overlay.image_lightbox"),
             )
-            .snapshot_text("Close")
+            .snapshot_text(Key::EditorCommonClose.t(scene.locale))
             .child(close_glyph);
         let status = if matches!(slot, Some(ImageSlot::Unavailable)) {
-            "Image loading failed."
+            Key::EditorImageLightboxLoadingFailed
         } else {
-            "Loading image"
-        };
+            Key::EditorImageLightboxLoading
+        }
+        .t(scene.locale);
         let mut image_el = div()
             .id("image-lightbox-viewport")
             .relative()

@@ -98,6 +98,7 @@ impl DesktopEditorHost {
             hide_code_line_numbers: self.host_settings.hide_code_line_numbers,
             edgeless_defaults: self.host_settings.edgeless_defaults.clone(),
             edgeless_scroll_zoom: self.host_settings.edgeless_scroll_zoom,
+            locale: self.host_settings.locale,
         };
         move |view, cx| {
             view.set_doc_directory(Box::new(ReadonlyPreviewDirectory(directory)));

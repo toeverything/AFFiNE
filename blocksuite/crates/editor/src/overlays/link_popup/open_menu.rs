@@ -8,6 +8,7 @@ use ui::{
 
 use crate::{
     block_flow::FlowRect,
+    i18n::{Key, Locale},
     theme::{Palette, TYPOGRAPHY},
 };
 
@@ -326,6 +327,7 @@ pub(crate) fn render_open_doc_single_button<V: OverlayHost>(
     snap_id: SnapshotId,
     snap_parent: &'static str,
     target: OpenTarget,
+    locale: Locale,
     same_doc: bool,
     interactive: bool,
     height: f32,
@@ -336,6 +338,7 @@ pub(crate) fn render_open_doc_single_button<V: OverlayHost>(
     render_open_doc_single_button_inner(
         id,
         target,
+        locale,
         same_doc,
         interactive,
         height,
@@ -345,7 +348,7 @@ pub(crate) fn render_open_doc_single_button<V: OverlayHost>(
     )
     .snapshot(snap_id, Some(snap_parent))
     .snapshot_focused(false)
-    .snapshot_text(target.button_label())
+    .snapshot_text(target.button_label(locale))
     .into_any_element()
 }
 
@@ -358,6 +361,7 @@ pub(crate) fn render_open_doc_split_button<V: OverlayHost>(
     menu_snap: SnapshotId,
     snap_parent: &'static str,
     target: OpenTarget,
+    locale: Locale,
     same_doc: bool,
     menu_open: bool,
     interactive: bool,
@@ -371,6 +375,7 @@ pub(crate) fn render_open_doc_split_button<V: OverlayHost>(
     let left = render_open_doc_single_button_inner(
         open_id,
         target,
+        locale,
         same_doc,
         interactive,
         height,
@@ -380,7 +385,7 @@ pub(crate) fn render_open_doc_split_button<V: OverlayHost>(
     )
     .snapshot(open_snap, Some(snap_parent))
     .snapshot_focused(false)
-    .snapshot_text(target.button_label());
+    .snapshot_text(target.button_label(locale));
     let right = render_open_doc_chevron_inner(
         menu_id,
         menu_open,
@@ -392,7 +397,7 @@ pub(crate) fn render_open_doc_split_button<V: OverlayHost>(
     )
     .snapshot(menu_snap, Some(snap_parent))
     .snapshot_focused(menu_open)
-    .snapshot_text("Open menu");
+    .snapshot_text(Key::EditorOpenDocMenuOpenMenu.t(locale));
     div()
         .relative()
         .flex_none()
@@ -408,6 +413,7 @@ pub(crate) fn render_open_doc_split_button<V: OverlayHost>(
 fn render_open_doc_single_button_inner<V: OverlayHost>(
     id: &'static str,
     target: OpenTarget,
+    locale: Locale,
     same_doc: bool,
     interactive: bool,
     height: f32,
@@ -439,7 +445,7 @@ fn render_open_doc_single_button_inner<V: OverlayHost>(
         .font_weight(FontWeight::MEDIUM)
         .text_color(ink)
         .child(icon("ExpandFullIcon", 14.0, ink).into_any_element())
-        .child(target.button_label());
+        .child(target.button_label(locale));
     if interactive && !same_doc {
         el = el
             .cursor_pointer()
@@ -539,7 +545,7 @@ fn prepare_open_doc_menu(
     let mut rows = vec![MenuRowSpec {
         suffix: "active-view",
         snap_id: active_snap,
-        label: target.menu_label(),
+        label: target.menu_label(scene.locale),
         shortcut: "",
         icon_name: "ExpandFullIcon",
         disabled: same_doc,
@@ -549,8 +555,8 @@ fn prepare_open_doc_menu(
         rows.push(MenuRowSpec {
             suffix: "split-view",
             snap_id: split_snap,
-            label: "Open in split view",
-            shortcut: "⌘ + ⌥ + click",
+            label: Key::EditorOpenDocMenuOpenInSplitView.t(scene.locale),
+            shortcut: Key::EditorOpenDocMenuSplitViewShortcut.t(scene.locale),
             icon_name: "SplitViewIcon",
             disabled: false,
             event: split_event,
@@ -560,8 +566,8 @@ fn prepare_open_doc_menu(
         rows.push(MenuRowSpec {
             suffix: "new-tab",
             snap_id: new_tab_snap,
-            label: "Open in new tab",
-            shortcut: "⌘ + click",
+            label: Key::EditorOpenDocMenuOpenInNewTab.t(scene.locale),
+            shortcut: Key::EditorOpenDocMenuNewTabShortcut.t(scene.locale),
             icon_name: "OpenInNewIcon",
             disabled: false,
             event: new_tab_event,
@@ -571,8 +577,8 @@ fn prepare_open_doc_menu(
         rows.push(MenuRowSpec {
             suffix: "center-peek",
             snap_id: peek_snap,
-            label: "Open in center peek",
-            shortcut: "⇧ + click",
+            label: Key::EditorOpenDocMenuOpenInCenterPeek.t(scene.locale),
+            shortcut: Key::EditorOpenDocMenuCenterPeekShortcut.t(scene.locale),
             icon_name: "CenterPeekIcon",
             disabled: false,
             event: peek_event,

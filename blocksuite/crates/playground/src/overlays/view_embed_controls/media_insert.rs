@@ -1,4 +1,5 @@
 use super::*;
+use blocksuite_editor::i18n::Key;
 
 pub(super) fn sniff_image_mime_and_ext(bytes: &[u8]) -> (&'static str, &'static str) {
     if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
@@ -155,7 +156,10 @@ impl PlaygroundView {
             return Ok(());
         }
         if bytes.len() > 64 * 1024 * 1024 {
-            self.show_timed_context_toast("Attachment exceeds 64 MB limit", cx);
+            self.show_timed_context_toast(
+                Key::EditorMediaPickerAttachmentTooLarge.t(self.locale),
+                cx,
+            );
             return Ok(());
         }
         let replacement = if ignore_pending {

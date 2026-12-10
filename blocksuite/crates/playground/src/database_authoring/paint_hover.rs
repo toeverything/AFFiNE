@@ -9,6 +9,7 @@ use blocksuite_editor::{
     database::{
         DatabaseAuthoringHitKind, DatabaseHitKind, DatabaseViewAction, ROW_SELECT_GUTTER_W,
     },
+    i18n::Key,
     theme::{IconPaint, Palette, TYPOGRAPHY, icons},
 };
 use ui::{AnyElement, Div, FontWeight, Hsla, Window, canvas, div, prelude::*, px};
@@ -503,7 +504,7 @@ impl PlaygroundView {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(ink)
                             .snapshot("overlay.calendar_day_new_row", None)
-                            .child("+ New row")
+                            .child(Key::EditorDatabaseCalendarNewRow.t(self.locale))
                             .into_any_element(),
                     );
                 }
@@ -629,7 +630,7 @@ impl PlaygroundView {
                 .text_size(px(TYPOGRAPHY.font_xs_px + 1.0))
                 .text_color(ink)
                 .snapshot("overlay.kanban_lane_footer_add", None)
-                .child("+ Add");
+                .child(Key::EditorDatabaseKanbanAdd.t(self.locale));
             if hovered_btn {
                 el = el.bg(palette.hover);
             }

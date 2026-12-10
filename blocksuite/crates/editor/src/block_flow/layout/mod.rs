@@ -892,6 +892,7 @@ pub(super) mod tests {
                 equation_draft: None,
                 env_rev: 0,
                 direction: ui::Direction::Ltr,
+                locale: ui_i18n::Locale::En,
                 form_factor: FormFactor::Desktop,
                 default_code_line_numbers: None,
                 utc_offset_minutes: 0,

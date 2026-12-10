@@ -9,6 +9,7 @@ use blocksuite_playground_doc::{
 
 use crate::{
     block_flow::{FlowRect, InlineAlign},
+    i18n::Key,
     theme::TYPOGRAPHY,
 };
 
@@ -99,7 +100,7 @@ pub fn parse_cell_draft(
     col_type: &str,
     draft: &str,
     offset_at_ms: &dyn Fn(i64) -> i32,
-) -> Result<ParsedCellInput, String> {
+) -> Result<ParsedCellInput, Key> {
     let trimmed = draft.trim();
     match col_type {
         "title" => Ok(ParsedCellInput::RowTitle(draft.to_string())),
@@ -121,7 +122,7 @@ pub fn parse_cell_draft(
             };
             match parsed.filter(|n| n.is_finite()) {
                 Some(n) => Ok(ParsedCellInput::Cell(DatabaseCellSpec::Number(n))),
-                None => Err("Enter a valid number".to_string()),
+                None => Err(Key::EditorDatabaseCellInvalidNumber),
             }
         }
         "progress" => {
@@ -133,7 +134,7 @@ pub fn parse_cell_draft(
                 Some(n) => Ok(ParsedCellInput::Cell(DatabaseCellSpec::Integer(
                     (n.round() as i64).clamp(0, 100),
                 ))),
-                None => Err("Enter 0–100".to_string()),
+                None => Err(Key::EditorDatabaseCellInvalidProgress),
             }
         }
         "date" => {
@@ -142,7 +143,7 @@ pub fn parse_cell_draft(
             }
             parse_date_input_ms(trimmed, offset_at_ms)
                 .map(|ms| ParsedCellInput::Cell(DatabaseCellSpec::Integer(ms)))
-                .ok_or_else(|| "Use YYYY-MM-DD".to_string())
+                .ok_or(Key::EditorDatabaseCellInvalidDate)
         }
         "link" => {
             if trimmed.is_empty() {
@@ -150,7 +151,7 @@ pub fn parse_cell_draft(
             }
             normalize_url_input(trimmed)
                 .map(|url| ParsedCellInput::Cell(DatabaseCellSpec::Text(url)))
-                .ok_or_else(|| "Enter a valid URL".to_string())
+                .ok_or(Key::EditorDatabaseCellInvalidUrl)
         }
         _ => Ok(ParsedCellInput::Cell(DatabaseCellSpec::Text(
             draft.to_string(),
@@ -322,6 +323,7 @@ fn layout_rich_cell_styled(
     let has_workspace_index = !ctx.page_titles.is_empty();
     let paragraph = crate::rich_text::RichParagraph::from_delta_with_reference_resolver(
         rt.delta.clone(),
+        ctx.locale,
         |page_id| {
             if let Some(title) = ctx.page_titles.get(page_id) {
                 crate::rich_text::ReferenceResolution::Found(title.clone(), Default::default())

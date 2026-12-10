@@ -35,6 +35,8 @@ use blocksuite_playground_doc::read::{
 };
 use ui::{Context, Hsla, Window};
 
+use crate::i18n::Key;
+
 use super::{
     EDGELESS_VIEWPORT_ID, EdgelessAuthoringState, EdgelessCamera, ShapePreset, SpatialItemInfo,
     SpatialItemKind, WorldRect, note_border_radius, note_border_style, note_collapse, note_scale,
@@ -43,13 +45,33 @@ use super::{
 
 /// Note shadow style presets matching BlockSuite `blocks/note/src/configs/toolbar.ts`
 /// and `edgeless-note-shadow-menu.ts` (6 presets including `Float`).
-pub const NOTE_SHADOW_PRESETS: [(&str, &str, &str); 6] = [
-    ("none", "No shadow", ""),
-    ("box", "Default", "--affine-note-shadow-box"),
-    ("film", "Film", "--affine-note-shadow-film"),
-    ("sticker", "Sticker", "--affine-note-shadow-sticker"),
-    ("paper", "Paper", "--affine-note-shadow-paper"),
-    ("float", "Float", "--affine-note-shadow-float"),
+pub const NOTE_SHADOW_PRESETS: [(&str, Key, &str); 6] = [
+    ("none", Key::EditorElementToolbarNoteShadowNoShadow, ""),
+    (
+        "box",
+        Key::EditorElementToolbarNoteShadowDefault,
+        "--affine-note-shadow-box",
+    ),
+    (
+        "film",
+        Key::EditorElementToolbarNoteShadowFilm,
+        "--affine-note-shadow-film",
+    ),
+    (
+        "sticker",
+        Key::EditorElementToolbarNoteShadowSticker,
+        "--affine-note-shadow-sticker",
+    ),
+    (
+        "paper",
+        Key::EditorElementToolbarNoteShadowPaper,
+        "--affine-note-shadow-paper",
+    ),
+    (
+        "float",
+        Key::EditorElementToolbarNoteShadowFloat,
+        "--affine-note-shadow-float",
+    ),
 ];
 
 /// Note border width presets matching BlockSuite `NOTE_BORDER_SIZE_OPTIONS`.
@@ -639,6 +661,7 @@ mod tests {
                 220.0,
                 &palette,
                 theme,
+                crate::i18n::Locale::En,
                 window,
                 cx,
             )

@@ -10,6 +10,7 @@ use ui_tokens::icons;
 
 use crate::{
     block_flow::FlowRect,
+    i18n::{Key, Locale},
     overlays::{Placement, place_popover},
     theme::{Palette, PlaygroundTheme, TYPOGRAPHY},
 };
@@ -332,6 +333,7 @@ pub(super) fn build_align_grid_popover<V: EdgelessElementToolbarHost>(
     viewport_height: f32,
     palette: &Palette,
     theme: PlaygroundTheme,
+    locale: Locale,
     cx: &mut Context<V>,
 ) -> (AnyElement, FlowRect) {
     let (panel_bg, border_col, shadows) = toolbar_chrome_tokens(palette, theme);
@@ -356,52 +358,58 @@ pub(super) fn build_align_grid_popover<V: EdgelessElementToolbarHost>(
     let horizontal = [
         (
             "left",
-            "Align left",
+            Key::EditorElementToolbarAlignLeft.t(locale),
             &icons::ALIGN_LEFT,
             AlignOp::Left,
             true,
         ),
         (
             "center_h",
-            "Align horizontally",
+            Key::EditorElementToolbarAlignHorizontally.t(locale),
             &icons::ALIGN_HORIZONTAL_CENTER,
             AlignOp::CenterH,
             true,
         ),
         (
             "right",
-            "Align right",
+            Key::EditorElementToolbarAlignRight.t(locale),
             &icons::ALIGN_RIGHT,
             AlignOp::Right,
             true,
         ),
         (
             "dist_h",
-            "Distribute horizontally",
+            Key::EditorElementToolbarAlignDistributeHorizontally.t(locale),
             &icons::DISTRIBUTE_HORIZONTAL,
             AlignOp::DistributeH,
             summary.can_distribute,
         ),
     ];
     let vertical = [
-        ("top", "Align top", &icons::ALIGN_TOP, AlignOp::Top, true),
+        (
+            "top",
+            Key::EditorElementToolbarAlignTop.t(locale),
+            &icons::ALIGN_TOP,
+            AlignOp::Top,
+            true,
+        ),
         (
             "center_v",
-            "Align vertically",
+            Key::EditorElementToolbarAlignVertically.t(locale),
             &icons::ALIGN_VERTICAL_CENTER,
             AlignOp::CenterV,
             true,
         ),
         (
             "bottom",
-            "Align bottom",
+            Key::EditorElementToolbarAlignBottom.t(locale),
             &icons::ALIGN_BOTTOM,
             AlignOp::Bottom,
             true,
         ),
         (
             "dist_v",
-            "Distribute vertically",
+            Key::EditorElementToolbarAlignDistributeVertically.t(locale),
             &icons::DISTRIBUTE_VERTICAL,
             AlignOp::DistributeV,
             summary.can_distribute,
@@ -410,14 +418,14 @@ pub(super) fn build_align_grid_popover<V: EdgelessElementToolbarHost>(
     let automatic = [
         (
             "auto_arrange",
-            "Auto arrange",
+            Key::EditorElementToolbarAlignAutoArrange.t(locale),
             &icons::AUTO_TIDY_UP,
             AlignOp::AutoArrange,
             true,
         ),
         (
             "auto_resize",
-            "Resize & Align",
+            Key::EditorElementToolbarAlignResizeAndAlign.t(locale),
             &icons::RESIZE_TIDY_UP,
             AlignOp::AutoResize,
             true,

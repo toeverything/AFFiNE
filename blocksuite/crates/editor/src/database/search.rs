@@ -7,6 +7,7 @@ use blocksuite_playground_doc::read::{DatabaseCellValue, DatabaseData, DatabaseR
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineStyle},
+    i18n::Key,
     theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
 
@@ -207,7 +208,7 @@ pub(super) fn render_search_panel_at(
     });
     if ctx.ui_state.search_query.is_empty() {
         prims.push(ctx.single_line_clipped(
-            "Search…",
+            Key::EditorDatabaseSearchPlaceholder.t(ctx.locale),
             InlineStyle::new(
                 FONT_SANS,
                 TYPOGRAPHY.font_xs_px + 1.0,

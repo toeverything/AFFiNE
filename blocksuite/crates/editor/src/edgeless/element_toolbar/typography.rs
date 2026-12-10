@@ -5,6 +5,7 @@ use ui::{
 
 use crate::{
     block_flow::FlowRect,
+    i18n::{Key, Locale},
     overlays::{Placement, place_popover},
     theme::{IconPaint, Palette, PlaygroundTheme, TYPOGRAPHY},
 };
@@ -23,13 +24,48 @@ const FAMILIES: [(&str, &str); 7] = [
     ("Poppins", "blocksuite:surface:Poppins"),
     ("Satoshi", "blocksuite:surface:Satoshi"),
 ];
-const WEIGHTS: [(&str, &str, FontWeight); 5] = [
-    ("Light", "300", FontWeight::LIGHT),
-    ("Regular", "400", FontWeight::NORMAL),
-    ("Medium", "500", FontWeight::MEDIUM),
-    ("Semibold", "600", FontWeight::SEMIBOLD),
-    ("Bold", "700", FontWeight::BOLD),
+/// `(id, wire value, weight, shown text)` of each font weight.
+const WEIGHTS: [(&str, &str, FontWeight, Key); 5] = [
+    (
+        "Light",
+        "300",
+        FontWeight::LIGHT,
+        Key::EditorElementToolbarFontWeightLight,
+    ),
+    (
+        "Regular",
+        "400",
+        FontWeight::NORMAL,
+        Key::EditorElementToolbarFontWeightRegular,
+    ),
+    (
+        "Medium",
+        "500",
+        FontWeight::MEDIUM,
+        Key::EditorElementToolbarFontWeightMedium,
+    ),
+    (
+        "Semibold",
+        "600",
+        FontWeight::SEMIBOLD,
+        Key::EditorElementToolbarFontWeightSemibold,
+    ),
+    (
+        "Bold",
+        "700",
+        FontWeight::BOLD,
+        Key::EditorElementToolbarFontWeightBold,
+    ),
 ];
+
+/// The shown text of the font weight with the `id` of [`ElementTypography::weight`].
+pub(super) fn weight_text(id: &str, locale: Locale) -> &'static str {
+    WEIGHTS
+        .iter()
+        .find(|&&(label, ..)| label == id)
+        .map_or(Key::EditorElementToolbarFontWeightRegular, |&(.., key)| key)
+        .t(locale)
+}
 
 #[derive(Clone, Debug)]
 pub(super) struct ElementTypography {
@@ -56,7 +92,7 @@ impl ElementTypography {
                 .unwrap_or("Inter"),
             weight: WEIGHTS
                 .iter()
-                .find_map(|&(label, value, _)| (weight == value).then_some(label))
+                .find_map(|&(label, value, ..)| (weight == value).then_some(label))
                 .unwrap_or("Regular"),
             italic: matches!(style, "italic" | "oblique"),
         }
@@ -71,6 +107,7 @@ pub(super) fn build_font_menu<V: EdgelessElementToolbarHost>(
     viewport: FlowRect,
     palette: &Palette,
     theme: PlaygroundTheme,
+    locale: Locale,
     cx: &mut Context<V>,
 ) -> (AnyElement, FlowRect) {
     let (bg, border, shadows) = toolbar_chrome_tokens(palette, theme);
@@ -107,7 +144,11 @@ pub(super) fn build_font_menu<V: EdgelessElementToolbarHost>(
         "chrome.edgeless_element_toolbar.sub_menu",
         Some(EDGELESS_VIEWPORT_ID),
     );
-    let add_row = |label: &'static str, weight: FontWeight, action: EdgelessElementAction| {
+    // `label` names the row in IDs, `text` is the text it shows.
+    let add_row = |label: &'static str,
+                   text: &'static str,
+                   weight: FontWeight,
+                   action: EdgelessElementAction| {
         let active = match action {
             EdgelessElementAction::SetItalic(_) => style.italic,
             _ => {
@@ -146,8 +187,8 @@ pub(super) fn build_font_menu<V: EdgelessElementToolbarHost>(
                 format_args!("chrome.edgeless_element_toolbar.{id}.{label}"),
                 Some("chrome.edgeless_element_toolbar.sub_menu"),
             )
-            .snapshot_text(label)
-            .child(div().flex_1().child(label))
+            .snapshot_text(text)
+            .child(div().flex_1().child(text))
             .when(active, |row| {
                 row.child(
                     canvas(
@@ -165,23 +206,26 @@ pub(super) fn build_font_menu<V: EdgelessElementToolbarHost>(
         for (label, value) in FAMILIES {
             panel = panel.child(add_row(
                 label,
+                label,
                 FontWeight::NORMAL,
                 EdgelessElementAction::SetFontFamily(value),
             ));
         }
     } else {
-        for (label, value, weight) in WEIGHTS
+        for (label, value, weight, key) in WEIGHTS
             .into_iter()
-            .filter(|(label, _, _)| matches!(*label, "Light" | "Regular" | "Semibold"))
+            .filter(|(label, ..)| matches!(*label, "Light" | "Regular" | "Semibold"))
         {
             panel = panel.child(add_row(
                 label,
+                key.t(locale),
                 weight,
                 EdgelessElementAction::SetFontWeight(value),
             ));
         }
         panel = panel.child(add_row(
             "Italic",
+            Key::EditorElementToolbarItalic.t(locale),
             FontWeight::NORMAL,
             EdgelessElementAction::SetItalic(!style.italic),
         ));

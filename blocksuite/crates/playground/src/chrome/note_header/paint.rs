@@ -1,5 +1,6 @@
 //! Paint helpers of the Edgeless Note header, the Active Note frame, and the collapse fade.
 
+use blocksuite_editor::i18n::{Key, Locale};
 use blocksuite_playground_doc::read::BlockNode;
 use ui::{
     AnyElement, BorderStyle, Bounds, Context, Corners, Div, Edges, ElementId, Hsla, MouseButton,
@@ -118,9 +119,9 @@ pub(super) fn inline_header_row(
 }
 
 /// The title a header shows: the trimmed title, or `Untitled` when it is blank.
-pub(super) fn header_title(title: &str) -> &str {
+pub(super) fn header_title(title: &str, locale: Locale) -> &str {
     match title.trim() {
-        "" => "Untitled",
+        "" => Key::EditorCommonUntitled.t(locale),
         trimmed => trimmed,
     }
 }

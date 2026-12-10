@@ -21,6 +21,7 @@ mod filter_actions;
 mod filter_sort_bar;
 mod format;
 mod group;
+mod group_label;
 mod popover_overlay;
 mod query;
 mod render;
@@ -90,10 +91,12 @@ pub use filter_sort_bar::{
 pub use format::{
     BidiIsolation, column_icon_name, format_database_created_time, format_database_date,
     format_database_number, format_database_progress, format_number_cell, isolate_bidi,
-    isolate_ltr, resolve_rich_text_plain, resolve_rich_text_query, resolve_tag_accent,
-    resolve_tag_color,
+    isolate_ltr, resolve_rich_text_display, resolve_rich_text_plain, resolve_rich_text_query,
+    resolve_tag_accent, resolve_tag_color,
 };
 pub use group::{DatabaseGroupBucket, group_database_rows_with_titles};
+pub use group_label::GroupLabel;
+use group_label::MONTH_SHORT;
 pub use popover_overlay::{DatabasePopoverOverlay, PopoverTarget, layout_database_popover_overlay};
 pub use query::{eval_database_filter_with_titles, sort_database_rows_with_titles};
 pub use render::{DatabaseLayoutOutput, DatabasePrim, layout_database_block};
@@ -477,10 +480,6 @@ pub struct DatabaseHitTarget {
     /// Whether this target scrolls horizontally with the view's `CodeScroll` content area.
     pub scrolls_x: bool,
 }
-
-/// Exact mobile read-only notice message aligned with `0.27.5` `database-block.ts:406-407`.
-pub const MOBILE_DATABASE_READONLY_NOTICE: &str =
-    "Mobile database editing is not supported yet. Edit it in desktop mode.";
 
 /// Resolve the effective [`blocksuite_playground_doc::read::DatabaseGroupBy`] for `view`,
 /// falling back to the first `select` / `multi-select` / `checkbox` schema column in Kanban mode.
@@ -1060,6 +1059,7 @@ mod tests {
                                             48.0,
                                             crate::theme::PlaygroundTheme::Light,
                                             ui::Direction::Ltr,
+                                            crate::i18n::Locale::En,
                                             form_factor,
                                             mobile_readonly,
                                             0,

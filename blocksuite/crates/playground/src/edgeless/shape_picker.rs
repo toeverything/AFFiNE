@@ -75,6 +75,7 @@ impl PlaygroundView {
             safe_bottom,
             palette,
             self.theme,
+            self.locale,
             move |this: &mut Self, _, _, cx| {
                 this.animate_edgeless_camera(vp_size, |cam| cam.zoom_out(vp_origin, vp_size), cx);
             },
@@ -136,6 +137,7 @@ impl PlaygroundView {
                 viewport_width,
                 viewport_height,
                 palette,
+                self.locale,
                 cx,
             )
         })
@@ -189,6 +191,7 @@ impl PlaygroundView {
                 self.form_factor.is_touch_form_factor(),
                 palette,
                 self.theme,
+                self.locale,
                 cx,
             );
             if let Some(note_slicer) = note_slicer {

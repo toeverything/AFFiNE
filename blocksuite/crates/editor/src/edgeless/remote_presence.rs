@@ -6,6 +6,7 @@ use ui::{
     point, prelude::*, px,
 };
 
+use crate::i18n::{Key, Locale};
 use crate::theme::TYPOGRAPHY;
 
 use super::{EDGELESS_VIEWPORT_ID, EdgelessCamera, SpatialItemInfo, rotated_bounds};
@@ -28,6 +29,7 @@ pub fn build_remote_presence_overlay(
     camera: EdgelessCamera,
     viewport_width: f32,
     viewport_height: f32,
+    locale: Locale,
 ) -> Vec<AnyElement> {
     if peers.is_empty() {
         return Vec::new();
@@ -116,7 +118,9 @@ pub fn build_remote_presence_overlay(
             }
             let peer_color = peer.color;
             let name = if peer.name.is_empty() {
-                "Collaborator".to_string()
+                Key::EditorEdgelessRemoteCursorCollaborator
+                    .t(locale)
+                    .to_string()
             } else {
                 peer.name.clone()
             };

@@ -10,6 +10,7 @@ use ui::{
 
 use crate::{
     block_flow::FlowRect,
+    i18n::{Key, Locale},
     theme::{Palette, TYPOGRAPHY},
 };
 
@@ -243,6 +244,7 @@ impl Overlays {
                         state.embed,
                         view_open,
                         btn,
+                        scene.locale,
                         scene.pane_origin,
                         bar_clip,
                         palette,
@@ -253,13 +255,13 @@ impl Overlays {
                 AttachmentToolbarAction::Rename => (
                     "att-tb-rename",
                     ui::snap_id!("overlay.attachment_toolbar.rename"),
-                    "Rename",
+                    Key::EditorCommonRename.t(scene.locale),
                     glyph(ChromeIcon::Edit),
                 ),
                 AttachmentToolbarAction::Replace => (
                     "att-tb-replace",
                     ui::snap_id!("overlay.attachment_toolbar.replace"),
-                    "Replace attachment",
+                    Key::EditorAttachmentToolbarReplace.t(scene.locale),
                     icon(
                         ui_tokens::icons::REPLACE.name,
                         TOOLBAR_CHROME_ICON,
@@ -270,13 +272,13 @@ impl Overlays {
                 AttachmentToolbarAction::Download => (
                     "att-tb-download",
                     ui::snap_id!("overlay.attachment_toolbar.download"),
-                    "Download",
+                    Key::EditorCommonDownload.t(scene.locale),
                     glyph(ChromeIcon::Download),
                 ),
                 _ => (
                     "att-tb-caption",
                     ui::snap_id!("overlay.attachment_toolbar.caption"),
-                    "Caption",
+                    Key::EditorCommonCaption.t(scene.locale),
                     glyph(ChromeIcon::Caption),
                 ),
             };
@@ -333,7 +335,7 @@ impl Overlays {
                         "att-tb-more",
                         ui::snap_id!("overlay.attachment_toolbar.more"),
                         "overlay.attachment_toolbar",
-                        "More",
+                        Key::EditorCommonMore.t(scene.locale),
                         FlowRect::new(rect.right() - pinned, btn_y, btn, btn),
                         more_open,
                         true,
@@ -369,12 +371,18 @@ impl Overlays {
         embed: bool,
         open: bool,
         btn: f32,
+        locale: Locale,
         pane_origin: ui::Point<ui::Pixels>,
         clip_pane: Option<FlowRect>,
         palette: &Palette,
         cx: &mut Context<V>,
     ) -> AnyElement {
-        let label = if embed { "Embed view" } else { "Card view" };
+        let label = if embed {
+            Key::EditorCommonEmbedView
+        } else {
+            Key::EditorCommonCardView
+        }
+        .t(locale);
         let ink = if open {
             palette.brand
         } else {
@@ -443,14 +451,14 @@ impl Overlays {
         let rows = [
             (
                 "card",
-                "Card view",
+                Key::EditorCommonCardView.t(scene.locale),
                 !state.embed,
                 state.embed,
                 AttachmentToolbarAction::CardView,
             ),
             (
                 "embed",
-                "Embed view",
+                Key::EditorCommonEmbedView.t(scene.locale),
                 state.embed,
                 state.can_embed,
                 AttachmentToolbarAction::EmbedView,
@@ -555,7 +563,7 @@ impl Overlays {
             palette,
         );
         for row in rows {
-            let (suffix, label, icon_name) = row.label();
+            let (suffix, label, icon_name) = row.label(scene.locale);
             let action = match row {
                 BlockCopyRow::Copy => AttachmentToolbarAction::Copy,
                 BlockCopyRow::CopyAsMarkdown => AttachmentToolbarAction::CopyAsMarkdown,
@@ -579,14 +587,14 @@ impl Overlays {
         for (suffix, label, icon_def, variant, action) in [
             (
                 "reload",
-                "Reload",
+                Key::EditorCommonReload.t(scene.locale),
                 &ui_tokens::icons::RESET,
                 MenuActionVariant::Normal,
                 AttachmentToolbarAction::Reload,
             ),
             (
                 "delete",
-                "Delete",
+                Key::EditorCommonDelete.t(scene.locale),
                 &ui_tokens::icons::DELETE,
                 MenuActionVariant::Destructive,
                 AttachmentToolbarAction::Delete,

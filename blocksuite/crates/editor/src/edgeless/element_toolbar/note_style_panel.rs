@@ -15,6 +15,7 @@ use ui::{
 
 use crate::{
     block_flow::FlowRect,
+    i18n::{Key, Locale},
     overlays::{Placement, place_popover},
     theme::{Palette, PlaygroundTheme, TYPOGRAPHY},
 };
@@ -47,6 +48,7 @@ pub(super) fn build_note_style_panel<V: EdgelessElementToolbarHost>(
     viewport_height: f32,
     palette: &Palette,
     theme: PlaygroundTheme,
+    locale: Locale,
     window: &mut ui::Window,
     cx: &mut Context<V>,
 ) -> (AnyElement, FlowRect) {
@@ -87,7 +89,10 @@ pub(super) fn build_note_style_panel<V: EdgelessElementToolbarHost>(
     );
 
     // 1. Background color swatches (9 Note colors).
-    panel = panel.child(section_title("Fill color", palette));
+    panel = panel.child(section_title(
+        Key::EditorElementToolbarFillColor.t(locale),
+        palette,
+    ));
     let dot_tokens = ColorDotTokens::new(palette, theme);
     let mut color_row = div().flex().items_center().gap(px(4.0));
     for swatch in NOTE_BACKGROUND_PALETTES {
@@ -166,9 +171,13 @@ pub(super) fn build_note_style_panel<V: EdgelessElementToolbarHost>(
     panel = panel.child(color_row);
 
     // 2. Shadow presets (6 presets including Float).
-    panel = panel.child(section_title("Shadow", palette));
+    panel = panel.child(section_title(
+        Key::EditorElementToolbarNoteStyleShadow.t(locale),
+        palette,
+    ));
     let mut shadow_row = div().flex().gap(px(4.0));
     for &(id, label, token) in &NOTE_SHADOW_PRESETS {
+        let label = label.t(locale);
         let active = summary.note_shadow == token;
         let token_str = token.to_string();
         let sample_shadow = theme.shadows(token);
@@ -213,7 +222,10 @@ pub(super) fn build_note_style_panel<V: EdgelessElementToolbarHost>(
     }
     panel = panel.child(shadow_row);
 
-    panel = panel.child(section_title("Border", palette));
+    panel = panel.child(section_title(
+        Key::EditorElementToolbarNoteStyleBorder.t(locale),
+        palette,
+    ));
     let mut border_row = div().flex().items_center().gap(px(4.0));
     let icon = palette.icon;
     for (i, &width) in NOTE_BORDER_SIZES.iter().enumerate() {
@@ -256,10 +268,23 @@ pub(super) fn build_note_style_panel<V: EdgelessElementToolbarHost>(
     }
     border_row = border_row.child(div().w(px(1.0)).h(px(16.0)).bg(border_col));
     for (id, label, style) in [
-        ("solid", "Solid", StrokeStyle::Solid),
-        ("dash", "Dash", StrokeStyle::Dash),
-        ("none", "None", StrokeStyle::None),
+        (
+            "solid",
+            Key::EditorElementToolbarBorderStyleSolid,
+            StrokeStyle::Solid,
+        ),
+        (
+            "dash",
+            Key::EditorElementToolbarBorderStyleDash,
+            StrokeStyle::Dash,
+        ),
+        (
+            "none",
+            Key::EditorElementToolbarBorderStyleNone,
+            StrokeStyle::None,
+        ),
     ] {
+        let label = label.t(locale);
         let active = summary.note_border_style == style;
         let button = div()
             .id(SharedString::from(format!("el-tb-note-bs-{id}")))
@@ -290,7 +315,10 @@ pub(super) fn build_note_style_panel<V: EdgelessElementToolbarHost>(
     }
     panel = panel.child(border_row);
 
-    panel = panel.child(section_title("Corner Radius", palette));
+    panel = panel.child(section_title(
+        Key::EditorElementToolbarNoteStyleCornerRadius.t(locale),
+        palette,
+    ));
     let track = Rc::new(Cell::new((0.0, 0.0)));
     let paint_track = track.clone();
     let drag = window.use_state(cx, |_, _| None::<f64>);

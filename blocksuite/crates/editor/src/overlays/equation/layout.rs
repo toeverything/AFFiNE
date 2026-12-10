@@ -5,6 +5,7 @@ use ui::{
 
 use crate::{
     block_flow::FlowRect,
+    i18n::Key,
     inline_input::utf16_len,
     theme::{FONT_CODE, FONT_SANS, IconPaint, Palette, TYPOGRAPHY},
 };
@@ -381,7 +382,7 @@ impl Overlays {
                     .whitespace_nowrap()
                     .font_family(FONT_SANS)
                     .text_color(palette.placeholder)
-                    .child("Enter LaTeX equation"),
+                    .child(Key::EditorEquationEditorPlaceholder.t(scene.locale)),
             );
         }
 
@@ -462,7 +463,7 @@ impl Overlays {
                 "overlay.equation_editor.done",
                 Some("overlay.equation_editor"),
             )
-            .snapshot_text("Done")
+            .snapshot_text(Key::EditorCommonDone.t(scene.locale))
             .child(done_glyph);
         if interactive {
             done = done
@@ -484,7 +485,7 @@ impl Overlays {
             .text_size(px(TYPOGRAPHY.font_xs_px))
             .line_height(px(EQUATION_HINT_HEIGHT))
             .text_color(palette.placeholder)
-            .child("Shift Enter to line break");
+            .child(Key::EditorEquationEditorHint.t(scene.locale));
 
         let mut root = place(placed.rect)
             .id("equation-editor")

@@ -10,6 +10,7 @@ use ui::{
 
 use crate::{
     block_flow::{FlowRect, FormFactor, resolve_code_line_number_default},
+    i18n::Key,
     theme::Palette,
 };
 
@@ -353,7 +354,12 @@ impl Overlays {
                 .child(make_row(
                     "wrap",
                     wrap_icon,
-                    if code_wrap { "Cancel wrap" } else { "Wrap" },
+                    if code_wrap {
+                        Key::EditorCodeToolbarCancelWrap
+                    } else {
+                        Key::EditorCodeToolbarWrap
+                    }
+                    .t(scene.locale),
                     Some(code_wrap),
                     CodeMoreActionKind::Wrap,
                     cx,
@@ -362,10 +368,11 @@ impl Overlays {
                     "line_number",
                     "NumberedListIcon",
                     if code_line_number {
-                        "Cancel line number"
+                        Key::EditorCodeToolbarCancelLineNumber
                     } else {
-                        "Line number"
-                    },
+                        Key::EditorCodeToolbarLineNumber
+                    }
+                    .t(scene.locale),
                     Some(code_line_number),
                     CodeMoreActionKind::LineNumber,
                     cx,
@@ -379,7 +386,7 @@ impl Overlays {
             .child(make_row(
                 "copy_markdown",
                 ui_tokens::icons::EXPORT_TO_MARKDOWN.name,
-                "Copy as Markdown",
+                Key::EditorCommonCopyAsMarkdown.t(scene.locale),
                 None,
                 CodeMoreActionKind::CopyMarkdown {
                     generation,
@@ -390,7 +397,7 @@ impl Overlays {
             .child(make_row(
                 "copy_block_link",
                 "LinkIcon",
-                "Copy link to block",
+                Key::EditorCommonCopyLinkToBlock.t(scene.locale),
                 None,
                 CodeMoreActionKind::CopyLink {
                     generation,
@@ -403,7 +410,7 @@ impl Overlays {
             root = root.child(make_row(
                 "duplicate",
                 "DuplicateIcon",
-                "Duplicate",
+                Key::EditorCommonDuplicate.t(scene.locale),
                 None,
                 CodeMoreActionKind::Duplicate,
                 cx,
@@ -413,7 +420,7 @@ impl Overlays {
             root = root.child(divider()).child(make_row(
                 "delete",
                 "DeleteIcon",
-                "Delete",
+                Key::EditorCommonDelete.t(scene.locale),
                 None,
                 CodeMoreActionKind::Delete,
                 cx,

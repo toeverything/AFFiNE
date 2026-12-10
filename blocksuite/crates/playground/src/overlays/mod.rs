@@ -1181,7 +1181,10 @@ mod tests {
         );
         for item in &SLASH_ITEMS {
             assert!(
-                !item.description.is_empty(),
+                !item
+                    .description
+                    .t(blocksuite_editor::i18n::Locale::En)
+                    .is_empty(),
                 "slash item {} must have a description",
                 item.id
             );

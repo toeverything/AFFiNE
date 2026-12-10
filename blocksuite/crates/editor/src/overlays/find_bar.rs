@@ -7,7 +7,10 @@ use ui::{
 };
 use ui_tokens::icons;
 
-use crate::theme::Palette;
+use crate::{
+    i18n::{Key, Locale, editor_find_bar_count},
+    theme::Palette,
+};
 
 use super::{
     LinkBar,
@@ -252,6 +255,7 @@ pub struct FindBarLayout {
     pub width: f32,
     pub right: f32,
     pub top: f32,
+    pub locale: Locale,
 }
 
 pub fn find_bar(
@@ -265,14 +269,17 @@ pub fn find_bar(
 ) -> AnyElement {
     let dispatch = Rc::new(dispatch);
     let FindBarLayout {
-        count, match_case, ..
+        count,
+        match_case,
+        locale,
+        ..
     } = layout;
     let badge = if input.read(cx).query().is_empty() {
         None
     } else if count.1 == 0 {
-        Some("No matches".to_owned())
+        Some(Key::EditorFindBarNoMatches.t(locale).to_owned())
     } else {
-        Some(format!("{} / {}", count.0, count.1))
+        Some(editor_find_bar_count(locale, &count.0, &count.1))
     };
     let count_width = badge
         .as_ref()
@@ -290,10 +297,11 @@ pub fn find_bar(
         "pf-query",
         ui::snap_id!("overlay.page_find.query"),
         if layout.whole_word.is_some() {
-            "Find in Edgeless"
+            Key::EditorFindBarFindInEdgeless
         } else {
-            "Find in page"
-        },
+            Key::EditorFindBarFindInPage
+        }
+        .t(locale),
         room,
         palette,
         window,
@@ -334,10 +342,11 @@ pub fn find_bar(
             "pf-toggle-replace",
             ui::snap_id!("overlay.page_find.toggle_replace"),
             if replace_open {
-                "Hide replace"
+                Key::EditorFindBarHideReplace
             } else {
-                "Show replace"
-            },
+                Key::EditorFindBarShowReplace
+            }
+            .t(locale),
             FindBarAction::ToggleReplace,
             icon(
                 if replace_open {
@@ -460,7 +469,7 @@ pub fn find_bar(
         .child(button(
             "pf-case",
             ui::snap_id!("overlay.page_find.case"),
-            "Match case",
+            Key::EditorFindBarMatchCase.t(locale),
             FindBarAction::ToggleCase,
             div().child("Aa").into_any_element(),
             match_case,
@@ -470,7 +479,7 @@ pub fn find_bar(
             button(
                 "pf-whole-word",
                 ui::snap_id!("overlay.page_find.whole_word"),
-                "Match whole word",
+                Key::EditorFindBarMatchWholeWord.t(locale),
                 FindBarAction::ToggleWholeWord,
                 div().underline().child("ab").into_any_element(),
                 active,
@@ -480,7 +489,7 @@ pub fn find_bar(
         .child(button(
             "pf-previous",
             ui::snap_id!("overlay.page_find.previous"),
-            "Previous match",
+            Key::EditorFindBarPreviousMatch.t(locale),
             FindBarAction::Previous,
             icon(icons::ARROW_UP_SMALL, palette.icon),
             false,
@@ -489,7 +498,7 @@ pub fn find_bar(
         .child(button(
             "pf-next",
             ui::snap_id!("overlay.page_find.next"),
-            "Next match",
+            Key::EditorFindBarNextMatch.t(locale),
             FindBarAction::Next,
             icon(icons::ARROW_DOWN_SMALL, palette.icon),
             false,
@@ -498,7 +507,7 @@ pub fn find_bar(
         .child(button(
             "pf-close",
             ui::snap_id!("overlay.page_find.close"),
-            "Close find",
+            Key::EditorFindBarClose.t(locale),
             FindBarAction::Close,
             icon(icons::CLOSE, palette.icon),
             false,
@@ -511,7 +520,7 @@ pub fn find_bar(
             replacement,
             "pf-replacement",
             ui::snap_id!("overlay.page_find.replacement"),
-            "Replace with",
+            Key::EditorFindBarReplaceWith.t(locale),
             (layout.width - 170.0).max(1.0),
             palette,
             window,
@@ -563,13 +572,13 @@ pub fn find_bar(
                     .child(replace_button(
                         "pf-replace",
                         ui::snap_id!("overlay.page_find.replace"),
-                        "Replace",
+                        Key::EditorFindBarReplace.t(locale),
                         FindBarAction::Replace,
                     ))
                     .child(replace_button(
                         "pf-replace-all",
                         ui::snap_id!("overlay.page_find.replace_all"),
-                        "Replace all",
+                        Key::EditorFindBarReplaceAll.t(locale),
                         FindBarAction::ReplaceAll,
                     )),
             )

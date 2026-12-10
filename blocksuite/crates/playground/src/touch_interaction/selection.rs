@@ -1,5 +1,6 @@
 //! Screen-space selection endpoint rects and touch selection action capsule.
 
+use blocksuite_editor::i18n::Key;
 use ui::{
     AnyElement, Bounds, Context, FontWeight, MouseButton, Pixels, Window, div, point, prelude::*,
     px,
@@ -113,7 +114,9 @@ impl PlaygroundView {
             .items_center()
             .gap(px(4.0))
             .snapshot("overlay.touch_selection_menu", Some(PAGE_SURFACE_ID));
-        let btn = |id: &'static str, label: &'static str| {
+        let locale = self.locale;
+        let btn = |id: &'static str, label: Key| {
+            let label = label.t(locale);
             div()
                 .id(id)
                 .px(px(8.0))
@@ -129,7 +132,7 @@ impl PlaygroundView {
                 .child(label)
         };
         bar = bar.child(
-            btn("touch-sel-copy", "Copy").on_click(cx.listener(|this, _, w, cx| {
+            btn("touch-sel-copy", Key::EditorCommonCopy).on_click(cx.listener(|this, _, w, cx| {
                 this.run_selection_copy(None, w, cx);
                 this.touch_selection_menu_open = false;
                 cx.notify();
@@ -138,26 +141,32 @@ impl PlaygroundView {
         if !readonly {
             bar = bar
                 .child(
-                    btn("touch-sel-cut", "Cut").on_click(cx.listener(|this, _, w, cx| {
-                        this.run_selection_cut(None, w, cx);
-                        this.touch_selection_menu_open = false;
-                        cx.notify();
-                    })),
+                    btn("touch-sel-cut", Key::EditorCommonCut).on_click(cx.listener(
+                        |this, _, w, cx| {
+                            this.run_selection_cut(None, w, cx);
+                            this.touch_selection_menu_open = false;
+                            cx.notify();
+                        },
+                    )),
                 )
                 .child(
-                    btn("touch-sel-paste", "Paste").on_click(cx.listener(|this, _, w, cx| {
-                        this.run_selection_paste(None, w, cx);
-                        this.touch_selection_menu_open = false;
-                        cx.notify();
-                    })),
+                    btn("touch-sel-paste", Key::EditorCommonPaste).on_click(cx.listener(
+                        |this, _, w, cx| {
+                            this.run_selection_paste(None, w, cx);
+                            this.touch_selection_menu_open = false;
+                            cx.notify();
+                        },
+                    )),
                 )
-                .child(btn("touch-sel-all", "Select All").on_click(cx.listener(
-                    |this, _, w, cx| {
-                        this.run_selection_select_all(None, w, cx);
-                        this.touch_selection_menu_open = false;
-                        cx.notify();
-                    },
-                )));
+                .child(
+                    btn("touch-sel-all", Key::EditorTouchSelectionSelectAll).on_click(cx.listener(
+                        |this, _, w, cx| {
+                            this.run_selection_select_all(None, w, cx);
+                            this.touch_selection_menu_open = false;
+                            cx.notify();
+                        },
+                    )),
+                );
         }
         Some(bar.into_any_element())
     }

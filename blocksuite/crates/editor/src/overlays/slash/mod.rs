@@ -13,13 +13,16 @@ use blocksuite_playground_doc::{
     schema::{BlockSpec, ListType, ParagraphType},
 };
 
-use crate::block_flow::{FlowRect, civil_from_days};
+use crate::{
+    block_flow::{FlowRect, civil_from_days},
+    i18n::{self, Locale},
+};
 
 use super::*;
 
 pub use super::slash_items::{
     FORMAT_TURN_INTO_IDS, OTHER_HEADINGS_SUBMENU_ID, SLASH_ITEMS, SlashEntry, SlashItem,
-    slash_item_by_id, slash_item_const, slash_submenu_items,
+    slash_group_title, slash_item_by_id, slash_item_const, slash_submenu_items,
 };
 pub use super::slash_preview::SLASH_PREVIEW_DELAY_MS;
 pub use matching::{
@@ -76,6 +79,8 @@ pub struct SlashContext {
     pub calendar_now: Option<(i64, i32)>,
     /// Host rows, listed before the built-in rows.
     pub host_actions: Vec<HostAction>,
+    /// Language of the shown titles and descriptions. The filter matches the titles in it.
+    pub locale: Locale,
 }
 
 /// A frame or a group of the document offered as `Frame: <title>` or `Group: <title>`
@@ -128,13 +133,13 @@ impl RegisteredSurfaceRef<'_> {
         format!("{prefix}_{}", self.id)
     }
 
-    pub fn name(&self) -> String {
-        let kind = if self.ref_flavour == "affine:frame" {
-            "Frame"
+    /// The shown `Frame: <title>` or `Group: <title>` row name in `locale`.
+    pub fn name(&self, locale: Locale) -> String {
+        if self.ref_flavour == "affine:frame" {
+            i18n::editor_slash_menu_frame_row(locale, &self.title)
         } else {
-            "Group"
-        };
-        format!("{kind}: {}", self.title)
+            i18n::editor_slash_menu_group_row(locale, &self.title)
+        }
     }
 }
 
@@ -209,12 +214,13 @@ pub(super) fn registered_surface_refs(
     )
 }
 
-/// The frames in presentation order, then the first surface's groups in registration order.
-pub fn slash_surface_refs(snapshot: &PageSnapshot) -> Vec<SlashSurfaceRef> {
+/// The frames in presentation order, then the first surface's groups in registration order,
+/// with their row names in `locale`.
+pub fn slash_surface_refs(snapshot: &PageSnapshot, locale: Locale) -> Vec<SlashSurfaceRef> {
     registered_surface_refs(snapshot, SurfaceRefFrameOrder::Presentation)
         .map(|target| SlashSurfaceRef {
             row_id: target.row_id(),
-            title: target.name(),
+            title: target.name(locale),
             icon: target.icon,
             reference: target.id.to_owned(),
             ref_flavour: target.ref_flavour,

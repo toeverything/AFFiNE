@@ -3,7 +3,7 @@
 
 mod paint;
 
-use blocksuite_editor::overlays::toolbar_tooltip_colors;
+use blocksuite_editor::{i18n::Key, overlays::toolbar_tooltip_colors};
 use ui::{
     AnyElement, Bounds, ClipboardItem, Context, FontWeight, MouseButton, Render, SharedString,
     Window, div, point, prelude::*, px, size,
@@ -81,7 +81,7 @@ impl PlaygroundView {
     ) {
         let url = self.workspace_link_url(doc_id, mode, blocks, &[] as &[&str]);
         cx.write_to_clipboard(ClipboardItem::new_string(url));
-        self.show_timed_context_toast("Copied link to clipboard", cx);
+        self.show_timed_context_toast(Key::EditorCommonCopiedLinkToClipboard.t(self.locale), cx);
         cx.notify();
     }
 
@@ -179,6 +179,7 @@ impl PlaygroundView {
             .css_var("--affine-v2-icon-transparentBlack")
             .unwrap_or(palette.icon);
         let control_width = page_note_control_width(width / unit) * unit;
+        let locale = self.locale;
         let mut buttons = Vec::new();
         let mut button =
             |name: &'static str,
@@ -215,7 +216,7 @@ impl PlaygroundView {
                 } else {
                     icons::TOGGLE_DOWN.name
                 },
-                "Fold page block",
+                Key::EditorNoteHeaderFold.t(locale),
                 |view, note, window, cx| {
                     view.toggle_note_header_collapse(note, Some(window), cx);
                 },
@@ -227,7 +228,7 @@ impl PlaygroundView {
             buttons.push(button(
                 "view_in_page",
                 icons::EXPAND_FULL.name,
-                "Open in Page",
+                Key::EditorNoteHeaderOpenInPage.t(locale),
                 |view, note, window, cx| {
                     view.open_note_in_page(note, window, cx);
                 },
@@ -236,7 +237,7 @@ impl PlaygroundView {
                 buttons.push(button(
                     "info",
                     icons::INFORMATION.name,
-                    "View Info",
+                    Key::EditorNoteHeaderViewInfo.t(locale),
                     |view, _, _, cx| {
                         if let Some(doc) = view.active_doc_id().map(str::to_owned) {
                             view.open_header_doc_info(&doc, cx);
@@ -249,7 +250,7 @@ impl PlaygroundView {
             buttons.push(button(
                 "link",
                 icons::LINK.name,
-                "Copy Link",
+                Key::EditorNoteHeaderCopyLink.t(locale),
                 |view, note, _, cx| {
                     if let Some(doc) = view.active_doc_id().map(str::to_owned) {
                         view.copy_header_link(&doc, Some("edgeless"), &[note], cx);
@@ -258,7 +259,7 @@ impl PlaygroundView {
             ));
         }
 
-        let title = folded.then(|| header_title(doc_title));
+        let title = folded.then(|| header_title(doc_title, locale));
         let label = div()
             .flex_1()
             .min_w(px(0.0))
@@ -315,7 +316,7 @@ impl PlaygroundView {
         let visible =
             geom.sx >= 0.0 && geom.sy >= 0.0 && geom.sx + width <= vp.0 && geom.sy + height <= vp.1;
         let title = self.resolve_embed_doc_title(page_id);
-        let title = header_title(&title);
+        let title = header_title(&title, self.locale);
         let color = palette
             .theme
             .css_var("--affine-v2-icon-transparentBlack")
@@ -374,7 +375,7 @@ impl PlaygroundView {
                         .text_size(px(15.0 * unit))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(secondary_text)
-                        .child("Open"),
+                        .child(Key::EditorCommonOpen.t(self.locale)),
                 );
             }
             open

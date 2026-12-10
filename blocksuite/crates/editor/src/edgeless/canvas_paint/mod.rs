@@ -235,6 +235,7 @@ pub fn build_edgeless_layer_prepared(
             camera,
             input.viewport_width,
             input.viewport_height,
+            input.locale,
         );
         let authoring = build_edgeless_authoring_overlay(
             &state.authoring,
@@ -243,6 +244,7 @@ pub fn build_edgeless_layer_prepared(
             input.viewport_height,
             &palette,
             theme,
+            input.locale,
             window,
             editing_page_note_id.is_some(),
         );
@@ -752,6 +754,7 @@ mod tests {
                 viewport_width: ERASER_SIZE as f32,
                 viewport_height: ERASER_SIZE as f32,
                 direction: ui::Direction::Ltr,
+                locale: ui_i18n::Locale::En,
                 form_factor: crate::FormFactor::Desktop,
                 utc_offset_minutes: 0,
                 utc_offset_at: None,
@@ -976,6 +979,7 @@ mod tests {
                     viewport_width: THUMB_W as f32,
                     viewport_height: THUMB_H as f32,
                     direction: ui::Direction::Ltr,
+                    locale: ui_i18n::Locale::En,
                     form_factor: crate::FormFactor::Desktop,
                     utc_offset_minutes: 0,
                     utc_offset_at: None,

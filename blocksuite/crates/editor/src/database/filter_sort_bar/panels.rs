@@ -5,6 +5,7 @@ use ui_tokens::icons;
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineStyle},
+    i18n::{Key, Locale},
     theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
 
@@ -14,12 +15,18 @@ use super::{
     property_hidden, resolve_calendar_date_columns,
 };
 
-pub(super) fn column_name_for<'a>(view_cols: &'a [DatabaseColumn], col_id: &'a str) -> &'a str {
+pub(super) fn column_name_for<'a>(
+    view_cols: &'a [DatabaseColumn],
+    col_id: &'a str,
+    locale: Locale,
+) -> &'a str {
     if col_id == "title" {
         return view_cols
             .iter()
             .find(|c| c.id == "title" || c.column_type == "title")
-            .map_or("Title", |c| c.name.as_str());
+            .map_or(Key::EditorDatabaseColumnTitle.t(locale), |c| {
+                c.name.as_str()
+            });
     }
     view_cols
         .iter()
@@ -44,13 +51,13 @@ pub(super) fn render_column_list(
         dashed: false,
     });
     let title = match panel {
-        ActiveToolbarPanel::Properties => "Properties",
-        ActiveToolbarPanel::NewView => "New view",
-        ActiveToolbarPanel::NewProperty => "Add property",
-        ActiveToolbarPanel::GroupBy => "Group by",
-        ActiveToolbarPanel::CalendarStart => "Calendar by",
-        ActiveToolbarPanel::CalendarEnd => "End date",
-        _ => "Sort by column",
+        ActiveToolbarPanel::Properties => Key::EditorDatabaseProperties,
+        ActiveToolbarPanel::NewView => Key::EditorDatabaseNewView,
+        ActiveToolbarPanel::NewProperty => Key::EditorDatabaseAddProperty,
+        ActiveToolbarPanel::GroupBy => Key::EditorDatabaseGroupBy,
+        ActiveToolbarPanel::CalendarStart => Key::EditorDatabaseCalendarBy,
+        ActiveToolbarPanel::CalendarEnd => Key::EditorDatabaseEndDate,
+        _ => Key::EditorDatabaseSortByColumn,
     };
     let style = InlineStyle::new(
         FONT_SANS,
@@ -77,15 +84,22 @@ pub(super) fn render_column_list(
             .filter(|c| c.id != "type" && c.column_type != "title")
             .all(|c| !property_hidden(view, c));
         let bulk = FlowRect::new(rect.right() - 82.0, rect.y + 4.0, 72.0, 24.0);
-        prims.push(ctx.single_line_clipped(
-            if hide { "Hide All" } else { "Show All" },
-            InlineStyle::new(FONT_SANS, TYPOGRAPHY.font_xs_px, 500.0, ctx.palette.brand),
-            bulk.x,
-            bulk.y,
-            bulk.w,
-            bulk.h,
-            InlineAlign::Right,
-        ));
+        prims.push(
+            ctx.single_line_clipped(
+                if hide {
+                    Key::EditorDatabaseHideAll
+                } else {
+                    Key::EditorDatabaseShowAll
+                }
+                .t(ctx.locale),
+                InlineStyle::new(FONT_SANS, TYPOGRAPHY.font_xs_px, 500.0, ctx.palette.brand),
+                bulk.x,
+                bulk.y,
+                bulk.w,
+                bulk.h,
+                InlineAlign::Right,
+            ),
+        );
         hits.push(DatabaseAuthoringHit {
             rect: bulk,
             kind: Hit::SetAllPropertiesHidden { hidden: hide },
@@ -93,7 +107,7 @@ pub(super) fn render_column_list(
         });
     }
     prims.push(ctx.single_line_clipped(
-        title,
+        title.t(ctx.locale),
         style.clone(),
         rect.x + if back { 32.0 } else { 12.0 },
         rect.y + 4.0,
@@ -175,7 +189,7 @@ pub(super) fn render_column_list(
         {
             button(
                 i,
-                label,
+                label.t(ctx.locale),
                 Some(IconPaint::named(column_icon_name(id))),
                 None,
                 Hit::CreateProperty {
@@ -188,23 +202,27 @@ pub(super) fn render_column_list(
     if panel == ActiveToolbarPanel::NewView {
         for (i, (label, mode, icon)) in [
             (
-                "Table",
+                Key::EditorDatabaseViewModeTable,
                 DatabaseViewMode::Table,
                 &icons::DATABASE_TABLE_VIEW,
             ),
             (
-                "Kanban",
+                Key::EditorDatabaseViewModeKanban,
                 DatabaseViewMode::Kanban,
                 &icons::DATABASE_KANBAN_VIEW,
             ),
-            ("Calendar", DatabaseViewMode::Calendar, &icons::TODAY),
+            (
+                Key::EditorDatabaseViewModeCalendar,
+                DatabaseViewMode::Calendar,
+                &icons::TODAY,
+            ),
         ]
         .into_iter()
         .enumerate()
         {
             button(
                 i,
-                label,
+                label.t(ctx.locale),
                 Some(IconPaint::from_def(icon)),
                 None,
                 Hit::CreateView { mode },
@@ -223,7 +241,7 @@ pub(super) fn render_column_list(
         if end {
             button(
                 0,
-                "None",
+                Key::EditorDatabaseNone.t(ctx.locale),
                 None,
                 done(selected.is_none()),
                 Hit::View(DatabaseViewAction::SetCalendarDateColumn {
@@ -254,10 +272,11 @@ pub(super) fn render_column_list(
         button(
             idx,
             if end {
-                "Create end date property"
+                Key::EditorDatabaseCreateEndDateProperty
             } else {
-                "Create date property"
-            },
+                Key::EditorDatabaseCreateDateProperty
+            }
+            .t(ctx.locale),
             Some(IconPaint::from_def(&icons::PLUS)),
             None,
             Hit::View(DatabaseViewAction::CreateCalendarDateColumn { end }),
@@ -269,7 +288,7 @@ pub(super) fn render_column_list(
     if panel == ActiveToolbarPanel::GroupBy {
         button(
             0,
-            "None",
+            Key::EditorDatabaseNone.t(ctx.locale),
             None,
             done(group.is_none()),
             Hit::ToolbarSetGroupBy { column_id: None },

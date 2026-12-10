@@ -949,6 +949,7 @@ mod incremental_tests {
                 viewport_width: 400.,
                 viewport_height: 240.,
                 direction: ui::Direction::Ltr,
+                locale: ui_i18n::Locale::En,
                 form_factor: crate::FormFactor::Desktop,
                 utc_offset_minutes: 0,
                 utc_offset_at: None,

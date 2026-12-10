@@ -11,9 +11,9 @@ use blocksuite_playground_doc::{
     schema::DatabaseCellSpec,
 };
 
-use crate::block_flow::civil_from_days;
+use crate::{block_flow::civil_from_days, i18n::Key};
 
-use super::{days_from_civil, local_day_index, query::row_cell_text_with_titles};
+use super::{GroupLabel, days_from_civil, local_day_index, query::row_cell_text_with_titles};
 
 /// Canonical `0.27.5` key for the ungrouped bucket (`define.ts` / `groupProperties`).
 pub const UNGROUPS_KEY: &str = "Ungroups";
@@ -32,22 +32,11 @@ const RELATIVE_ASC: [&str; 7] = [
 #[derive(Clone, Debug, PartialEq)]
 pub struct DatabaseGroupBucket {
     pub key: String,
-    pub label: String,
+    pub label: GroupLabel,
     pub color: Option<String>,
     /// Typed seed value to populate when creating or dropping a card into this group lane.
     pub seed_value: Option<DatabaseCellSpec>,
     pub rows: Vec<DatabaseRow>,
-}
-
-const MONTH_ABBR: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-
-fn month_abbr(month: u32) -> &'static str {
-    MONTH_ABBR
-        .get(month.saturating_sub(1) as usize)
-        .copied()
-        .unwrap_or("Jan")
 }
 
 /// UTC epoch milliseconds of local calendar midnight `00:00:00.000` for `day_idx`
@@ -196,21 +185,31 @@ fn date_group_key_and_label(
     group_name: &str,
     now_ms: i64,
     offset_at_ms: &dyn Fn(i64) -> i32,
-) -> (String, String) {
+) -> (String, GroupLabel) {
     let day_idx = local_day_index(ts_ms, offset_at_ms);
     let (y, m, d) = civil_from_days(day_idx);
     let month_bucket = |yr: i64, mo: u32| {
         let start_ms = local_midnight_utc_ms(days_from_civil(yr as i32, mo, 1), offset_at_ms);
-        (start_ms.to_string(), format!("{} {yr}", month_abbr(mo)))
+        let label = GroupLabel::Month {
+            year: yr,
+            month: mo,
+        };
+        (start_ms.to_string(), label)
     };
+    let fixed = |key: &str, label: Key| (key.to_string(), GroupLabel::Fixed(label));
     match group_name {
         "date-year" => {
             let start_ms = local_midnight_utc_ms(days_from_civil(y as i32, 1, 1), offset_at_ms);
-            (start_ms.to_string(), format!("{y:04}"))
+            (start_ms.to_string(), GroupLabel::Text(format!("{y:04}")))
         }
         "date-day" => {
             let start_ms = local_midnight_utc_ms(day_idx, offset_at_ms);
-            (start_ms.to_string(), format!("{} {d} {y}", month_abbr(m)))
+            let label = GroupLabel::Day {
+                year: y,
+                month: m,
+                day: d,
+            };
+            (start_ms.to_string(), label)
         }
         "date-week-sun" | "date-week-mon" => {
             // 1970-01-01 was Thursday (4); 0 = Sun .. 6 = Sat.
@@ -225,25 +224,22 @@ fn date_group_key_and_label(
             let (sy, sm, sd) = civil_from_days(start_day);
             let (ey, em, ed) = civil_from_days(end_day);
             let start_ms = local_midnight_utc_ms(start_day, offset_at_ms);
-            (
-                start_ms.to_string(),
-                format!(
-                    "{} {sd} {sy} \u{2013} {} {ed} {ey}",
-                    month_abbr(sm),
-                    month_abbr(em)
-                ),
-            )
+            let label = GroupLabel::Week {
+                start: (sy, sm, sd),
+                end: (ey, em, ed),
+            };
+            (start_ms.to_string(), label)
         }
         "date-relative" => {
             let today_idx = local_day_index(now_ms, offset_at_ms);
             match day_idx - today_idx {
-                0 => ("today".to_string(), "Today".to_string()),
-                1 => ("tomorrow".to_string(), "Tomorrow".to_string()),
-                -1 => ("yesterday".to_string(), "Yesterday".to_string()),
-                2..=7 => ("next7".to_string(), "Next 7 days".to_string()),
-                8..=30 => ("next30".to_string(), "Next 30 days".to_string()),
-                -7..=-2 => ("last7".to_string(), "Last 7 days".to_string()),
-                -30..=-8 => ("last30".to_string(), "Last 30 days".to_string()),
+                0 => fixed("today", Key::EditorDatabaseGroupToday),
+                1 => fixed("tomorrow", Key::EditorDatabaseGroupTomorrow),
+                -1 => fixed("yesterday", Key::EditorDatabaseGroupYesterday),
+                2..=7 => fixed("next7", Key::EditorDatabaseGroupNext7Days),
+                8..=30 => fixed("next30", Key::EditorDatabaseGroupNext30Days),
+                -7..=-2 => fixed("last7", Key::EditorDatabaseGroupLast7Days),
+                -30..=-8 => fixed("last30", Key::EditorDatabaseGroupLast30Days),
                 _ => month_bucket(y, m),
             }
         }
@@ -251,7 +247,7 @@ fn date_group_key_and_label(
     }
 }
 
-fn number_group_key_and_label(v: f64) -> (String, String) {
+fn number_group_key_and_label(v: f64) -> (String, GroupLabel) {
     let bucket = (v / 10.0).floor() as i64;
     let key = format!("g:{bucket}");
     let label = if bucket >= 10 {
@@ -260,7 +256,7 @@ fn number_group_key_and_label(v: f64) -> (String, String) {
         let low = bucket.saturating_mul(10);
         format!("{low} - {}", low.saturating_add(9))
     };
-    (key, label)
+    (key, GroupLabel::Text(label))
 }
 
 #[cfg(test)]
@@ -309,7 +305,7 @@ impl FirstSeenKeys {
 
 fn push_bucket_row(
     bucket_rows: &mut HashMap<String, Vec<usize>>,
-    key_meta: &mut HashMap<String, (String, Option<String>)>,
+    key_meta: &mut HashMap<String, (GroupLabel, Option<String>)>,
     default_keys: &mut FirstSeenKeys,
     key: &str,
     row_idx: usize,
@@ -320,7 +316,7 @@ fn push_bucket_row(
     }
     if !key_meta.contains_key(key) {
         let owned = key.to_owned();
-        key_meta.insert(owned.clone(), (owned, None));
+        key_meta.insert(owned.clone(), (GroupLabel::Text(owned), None));
     }
     default_keys.note(key);
     bucket_rows.insert(key.to_owned(), vec![row_idx]);
@@ -328,10 +324,10 @@ fn push_bucket_row(
 
 fn push_bucket_row_owned(
     bucket_rows: &mut HashMap<String, Vec<usize>>,
-    key_meta: &mut HashMap<String, (String, Option<String>)>,
+    key_meta: &mut HashMap<String, (GroupLabel, Option<String>)>,
     default_keys: &mut FirstSeenKeys,
     key: String,
-    label: String,
+    label: GroupLabel,
     row_idx: usize,
 ) {
     if let Some(bucket) = bucket_rows.get_mut(&key) {
@@ -354,20 +350,15 @@ pub fn group_database_rows_with_titles(
     page_titles: &BTreeMap<String, String>,
 ) -> Vec<DatabaseGroupBucket> {
     let col = data.columns.iter().find(|c| c.id == group_by.column_id);
-    let col_name = col.map_or("Value", |c| {
-        if c.name.is_empty() {
-            "Value"
-        } else {
-            c.name.as_str()
-        }
-    });
+    let col_name = col.map(|c| c.name.clone()).filter(|name| !name.is_empty());
     let col_type = col.map_or(group_by.name.as_str(), |c| c.column_type.as_str());
     let default_hide_empty = !matches!(col_type, "select" | "multi-select");
     let hide_empty = group_by.hide_empty.unwrap_or(default_hide_empty);
 
-    let mut key_meta: HashMap<String, (String, Option<String>)> = HashMap::with_capacity(8);
+    let mut key_meta: HashMap<String, (GroupLabel, Option<String>)> = HashMap::with_capacity(8);
     let mut default_keys = FirstSeenKeys::default();
-    key_meta.insert(UNGROUPS_KEY.to_string(), (format!("No {col_name}"), None));
+    let no_value = GroupLabel::Ungrouped(col_name);
+    key_meta.insert(UNGROUPS_KEY.to_string(), (no_value, None));
 
     // `0.27.5` `define.ts`: every non-boolean matcher seeds `defaultKeys` with `[ungroups, ...]`.
     if col_type != "checkbox" {
@@ -379,7 +370,7 @@ pub fn group_database_rows_with_titles(
     {
         for opt in col.select_options() {
             default_keys.note(&opt.id);
-            key_meta.insert(opt.id, (opt.value, Some(opt.color)));
+            key_meta.insert(opt.id, (GroupLabel::Text(opt.value), Some(opt.color)));
         }
     } else if col_type == "checkbox" {
         default_keys.note("true");
@@ -387,14 +378,14 @@ pub fn group_database_rows_with_titles(
         key_meta.insert(
             "true".to_string(),
             (
-                "Checked".to_string(),
+                GroupLabel::Fixed(Key::EditorDatabaseGroupChecked),
                 Some("var(--affine-tag-green)".into()),
             ),
         );
         key_meta.insert(
             "false".to_string(),
             (
-                "Unchecked".to_string(),
+                GroupLabel::Fixed(Key::EditorDatabaseGroupUnchecked),
                 Some("var(--affine-tag-gray)".into()),
             ),
         );
@@ -567,7 +558,7 @@ pub fn group_database_rows_with_titles(
                             &mut key_meta,
                             &mut default_keys,
                             k.to_owned(),
-                            label,
+                            GroupLabel::Text(label),
                             row_idx,
                         );
                     }
@@ -653,7 +644,9 @@ pub fn group_database_rows_with_titles(
             .into_iter()
             .map(|idx| rows[idx].clone())
             .collect();
-        let (label, color) = key_meta.remove(&key).unwrap_or_else(|| (key.clone(), None));
+        let (label, color) = key_meta
+            .remove(&key)
+            .unwrap_or_else(|| (GroupLabel::Text(key.clone()), None));
         let seed_value = if key == UNGROUPS_KEY {
             None
         } else {
@@ -699,10 +692,12 @@ pub fn group_database_rows_with_titles(
                     .strip_prefix("g:")
                     .and_then(|s| s.parse::<i64>().ok())
                     .map(|b| DatabaseCellSpec::Number((b.saturating_mul(10)) as f64)),
-                "rich-text" => {
-                    (!label.is_empty()).then(|| DatabaseCellSpec::RichText(label.clone()))
-                }
-                _ => (!label.is_empty()).then(|| DatabaseCellSpec::Text(label.clone())),
+                "rich-text" => label
+                    .cell_text()
+                    .map(|text| DatabaseCellSpec::RichText(text.to_owned())),
+                _ => label
+                    .cell_text()
+                    .map(|text| DatabaseCellSpec::Text(text.to_owned())),
             }
         };
         buckets.push(DatabaseGroupBucket {
@@ -718,6 +713,8 @@ pub fn group_database_rows_with_titles(
 
 #[cfg(test)]
 mod tests {
+    use crate::i18n::Locale;
+
     use super::*;
     use blocksuite_playground_doc::read::{DatabaseColumn, RichText};
     use serde_json::json;
@@ -1000,7 +997,7 @@ mod tests {
         );
         let mar = date_buckets
             .iter()
-            .find(|b| b.label == "Mar 2026")
+            .find(|b| b.label.text(Locale::En) == "Mar 2026")
             .expect("Mar 2026 bucket");
         assert_eq!(mar.rows.len(), 2);
         assert!(
@@ -1023,10 +1020,13 @@ mod tests {
             0,
             &|_| 0,
         );
-        let labels: Vec<&str> = num_buckets.iter().map(|b| b.label.as_str()).collect();
-        assert!(labels.contains(&"0 - 9"), "got {labels:?}");
-        assert!(labels.contains(&">= 100"), "got {labels:?}");
-        assert!(labels.contains(&"No Score"), "got {labels:?}");
+        let labels: Vec<String> = num_buckets
+            .iter()
+            .map(|b| b.label.text(Locale::En).into_owned())
+            .collect();
+        for expected in ["0 - 9", ">= 100", "No Score"] {
+            assert!(labels.iter().any(|l| l == expected), "got {labels:?}");
+        }
 
         // Exact `@emotion/hash@0.9.2` vectors for string group keys.
         for (input, expected) in [
@@ -1164,7 +1164,7 @@ mod tests {
         let (havana_key, havana_label) =
             date_group_key_and_label(1_772_982_000_000, "date-day", 1_772_982_000_000, &havana_tz);
         assert_eq!(
-            (havana_key.as_str(), havana_label.as_str()),
+            (havana_key.as_str(), havana_label.text(Locale::En).as_ref()),
             ("1772946000000", "Mar 8 2026")
         );
         let (havana_fall_key, _) =
@@ -1304,21 +1304,18 @@ mod tests {
         page_titles: &BTreeMap<String, String>,
     ) -> Vec<DatabaseGroupBucket> {
         let col = data.columns.iter().find(|c| c.id == group_by.column_id);
-        let col_name = col.map_or("Value", |c| {
-            if c.name.is_empty() {
-                "Value"
-            } else {
-                c.name.as_str()
-            }
-        });
+        let col_name = col.map(|c| c.name.clone()).filter(|name| !name.is_empty());
         let col_type = col.map_or(group_by.name.as_str(), |c| c.column_type.as_str());
         let default_hide_empty = !matches!(col_type, "select" | "multi-select");
         let hide_empty = group_by.hide_empty.unwrap_or(default_hide_empty);
 
-        let mut key_meta: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
+        let mut key_meta: BTreeMap<String, (GroupLabel, Option<String>)> = BTreeMap::new();
         let mut default_keys = FirstSeenKeys::default();
         let no_value_key = UNGROUPS_KEY.to_string();
-        key_meta.insert(no_value_key.clone(), (format!("No {col_name}"), None));
+        key_meta.insert(
+            no_value_key.clone(),
+            (GroupLabel::Ungrouped(col_name), None),
+        );
         if col_type != "checkbox" {
             default_keys.note(&no_value_key);
         }
@@ -1327,7 +1324,7 @@ mod tests {
         {
             for opt in col.select_options() {
                 default_keys.note(&opt.id);
-                key_meta.insert(opt.id, (opt.value, Some(opt.color)));
+                key_meta.insert(opt.id, (GroupLabel::Text(opt.value), Some(opt.color)));
             }
         } else if col_type == "checkbox" {
             default_keys.note("true");
@@ -1335,14 +1332,14 @@ mod tests {
             key_meta.insert(
                 "true".to_string(),
                 (
-                    "Checked".to_string(),
+                    GroupLabel::Fixed(Key::EditorDatabaseGroupChecked),
                     Some("var(--affine-tag-green)".into()),
                 ),
             );
             key_meta.insert(
                 "false".to_string(),
                 (
-                    "Unchecked".to_string(),
+                    GroupLabel::Fixed(Key::EditorDatabaseGroupUnchecked),
                     Some("var(--affine-tag-gray)".into()),
                 ),
             );
@@ -1398,7 +1395,7 @@ mod tests {
                         let k = emotion_hash(&label);
                         key_meta
                             .entry(k.clone())
-                            .or_insert_with(|| (label.clone(), None));
+                            .or_insert_with(|| (GroupLabel::Text(label.clone()), None));
                         default_keys.note(&k);
                         vec![k]
                     }
@@ -1407,7 +1404,7 @@ mod tests {
             };
             for key in keys {
                 if !key_meta.contains_key(&key) {
-                    key_meta.insert(key.clone(), (key.clone(), None));
+                    key_meta.insert(key.clone(), (GroupLabel::Text(key.clone()), None));
                 }
                 default_keys.note(&key);
                 bucket_rows.entry(key).or_default().push(row.clone());
@@ -1471,7 +1468,7 @@ mod tests {
             let (label, color) = key_meta
                 .get(&key)
                 .cloned()
-                .unwrap_or_else(|| (key.clone(), None));
+                .unwrap_or_else(|| (GroupLabel::Text(key.clone()), None));
             let seed_value = if key == UNGROUPS_KEY {
                 None
             } else {
@@ -1483,10 +1480,12 @@ mod tests {
                         .strip_prefix("g:")
                         .and_then(|s| s.parse::<i64>().ok())
                         .map(|b| DatabaseCellSpec::Number((b.saturating_mul(10)) as f64)),
-                    "rich-text" => {
-                        (!label.is_empty()).then(|| DatabaseCellSpec::RichText(label.clone()))
-                    }
-                    _ => (!label.is_empty()).then(|| DatabaseCellSpec::Text(label.clone())),
+                    "rich-text" => label
+                        .cell_text()
+                        .map(|text| DatabaseCellSpec::RichText(text.to_owned())),
+                    _ => label
+                        .cell_text()
+                        .map(|text| DatabaseCellSpec::Text(text.to_owned())),
                 }
             };
             buckets.push(DatabaseGroupBucket {

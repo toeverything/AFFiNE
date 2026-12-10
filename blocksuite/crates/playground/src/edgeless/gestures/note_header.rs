@@ -387,7 +387,11 @@ impl PlaygroundView {
                     })
                     .filter(|s| !s.trim().is_empty())
             })
-            .unwrap_or_else(|| "Untitled".to_string())
+            .unwrap_or_else(|| {
+                blocksuite_editor::i18n::Key::EditorCommonUntitled
+                    .t(self.locale)
+                    .to_string()
+            })
     }
 }
 

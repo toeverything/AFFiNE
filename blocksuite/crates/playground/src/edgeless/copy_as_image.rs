@@ -1,5 +1,6 @@
 //! Edgeless `More -> Copy as image` GPU scene readback export matching `0.27.5` `copy-as-image.ts`.
 
+use blocksuite_editor::i18n::Key;
 use ui::{AnyElement, Window, div, prelude::*};
 
 use crate::PlaygroundView;
@@ -27,17 +28,16 @@ use {
 };
 
 #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
-const WEB_UNAVAILABLE_TOAST: &str =
-    "The 'Copy as image' feature is only available on our desktop app";
+const WEB_UNAVAILABLE_TOAST: Key = Key::EditorEdgelessCopyAsImageWebUnavailable;
 
 #[cfg(not(target_family = "wasm"))]
 const COPY_AS_IMAGE_MARGIN_WORLD: f32 = 20.0;
 #[cfg(not(target_family = "wasm"))]
 const FRAME_CAPTURE_INSET_PX: f32 = -2.0;
 #[cfg(not(target_family = "wasm"))]
-const COPY_SUCCESS_TOAST: &str = "Image copied";
+const COPY_SUCCESS_TOAST: Key = Key::EditorEdgelessCopyAsImageCopied;
 #[cfg(not(target_family = "wasm"))]
-const COPY_FAILED_TOAST: &str = "Image copy failed";
+const COPY_FAILED_TOAST: Key = Key::EditorEdgelessCopyAsImageFailed;
 
 #[cfg(not(target_family = "wasm"))]
 struct CopyAsImagePlan {
@@ -321,7 +321,7 @@ impl PlaygroundView {
         #[cfg(target_family = "wasm")]
         {
             let _ = window;
-            self.show_timed_context_toast(WEB_UNAVAILABLE_TOAST, cx);
+            self.show_timed_context_toast(WEB_UNAVAILABLE_TOAST.t(self.locale), cx);
             cx.notify();
         }
         #[cfg(not(target_family = "wasm"))]
@@ -391,7 +391,7 @@ impl PlaygroundView {
         let setup = view.update(cx, |this, cx| {
             let Some(plan) = this.build_copy_as_image_plan(window) else {
                 if !this.edgeless.authoring.selection.is_empty() {
-                    this.show_timed_context_toast(COPY_FAILED_TOAST, cx);
+                    this.show_timed_context_toast(COPY_FAILED_TOAST.t(this.locale), cx);
                     cx.notify();
                 }
                 return None;
@@ -446,10 +446,10 @@ impl PlaygroundView {
                             png_bytes,
                         ))],
                     });
-                    this.show_timed_context_toast(COPY_SUCCESS_TOAST, cx);
+                    this.show_timed_context_toast(COPY_SUCCESS_TOAST.t(this.locale), cx);
                 }
                 Err(_) => {
-                    this.show_timed_context_toast(COPY_FAILED_TOAST, cx);
+                    this.show_timed_context_toast(COPY_FAILED_TOAST.t(this.locale), cx);
                 }
             }
         });
@@ -476,6 +476,7 @@ mod tests {
         edgeless_canvas_media_tests::{click, frame},
         edgeless_toolbar_tests::{start_edgeless_toolbar_view, start_edgeless_toolbar_view_sized},
     };
+    use blocksuite_editor::i18n::Locale;
 
     #[cfg(not(target_family = "wasm"))]
     fn read_clipboard_png(app: &ui::ApplicationHandle) -> (Vec<u8>, image::RgbaImage) {
@@ -667,7 +668,7 @@ mod tests {
             .unwrap();
         assert_eq!(camera_after, camera_before);
         assert!(selection_after.contains("shape-a"));
-        assert_eq!(toast.as_deref(), Some(COPY_SUCCESS_TOAST));
+        assert_eq!(toast.as_deref(), Some(COPY_SUCCESS_TOAST.t(Locale::En)));
         assert_eq!(more_open, None);
         let restored_snap = frame(&app, win, &hw);
         assert!(
@@ -797,7 +798,7 @@ mod tests {
             assert!(keep.1.contains(id), "mindmap export must include {id}");
         }
         assert_eq!(
-            WEB_UNAVAILABLE_TOAST,
+            WEB_UNAVAILABLE_TOAST.t(Locale::En),
             "The 'Copy as image' feature is only available on our desktop app"
         );
 
@@ -1141,7 +1142,7 @@ mod tests {
                         })
                     })
                     .unwrap();
-                assert_eq!(toast.as_deref(), Some(COPY_SUCCESS_TOAST));
+                assert_eq!(toast.as_deref(), Some(COPY_SUCCESS_TOAST.t(Locale::En)));
             }
 
             // Sentinel clipboard item must remain untouched on zero-area Frame and offscreen crop.
@@ -1192,7 +1193,7 @@ mod tests {
                     })
                 })
                 .unwrap();
-            assert_eq!(toast.as_deref(), Some(COPY_FAILED_TOAST));
+            assert_eq!(toast.as_deref(), Some(COPY_FAILED_TOAST.t(Locale::En)));
 
             // Offscreen rect in crop_device_rect must return None.
             let offscreen_plan = CopyAsImagePlan {

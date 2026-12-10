@@ -8,6 +8,7 @@ use ui::{AnyElement, Context};
 
 use crate::{
     block_flow::{FlowRect, civil_from_days},
+    i18n::Key,
     theme::Palette,
 };
 
@@ -28,8 +29,8 @@ const LINKED_DOC_MAX_TITLE_CHARS: usize = 26;
 /// One dynamic Journal date entry in the `@` linked-doc menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkedDocJournalItem {
-    /// Display label (`"Today"`, `"Tomorrow"`, `"Yesterday"`, or `"Journal"`).
-    pub label: String,
+    /// Display label (`Today`, `Tomorrow`, `Yesterday`, or `Journal`).
+    pub label: Key,
     /// Canonical ISO date title (`"YYYY-MM-DD"`).
     pub date_title: String,
 }
@@ -244,7 +245,7 @@ pub fn linked_doc_journal_entries(
     if trimmed.is_empty() {
         let today_days = local_today_days(utc_epoch_ms, utc_offset_minutes);
         return vec![LinkedDocJournalItem {
-            label: "Today".to_string(),
+            label: Key::EditorCommonToday,
             date_title: format_iso_date(today_days),
         }];
     }
@@ -260,35 +261,35 @@ pub fn linked_doc_journal_entries(
     let mut out = Vec::new();
     if let Some(iso) = parse_explicit_iso_date(&q) {
         let label = if iso == today_str {
-            "Today"
+            Key::EditorCommonToday
         } else if iso == tomorrow_str {
-            "Tomorrow"
+            Key::EditorCommonTomorrow
         } else if iso == yesterday_str {
-            "Yesterday"
+            Key::EditorCommonYesterday
         } else {
-            "Journal"
+            Key::EditorLinkedDocMenuJournal
         };
         out.push(LinkedDocJournalItem {
-            label: label.to_string(),
+            label,
             date_title: iso,
         });
         return out;
     }
     if "today".starts_with(&q) || "journal".starts_with(&q) || today_str.starts_with(&q) {
         out.push(LinkedDocJournalItem {
-            label: "Today".to_string(),
+            label: Key::EditorCommonToday,
             date_title: today_str,
         });
     }
     if "tomorrow".starts_with(&q) || "journal".starts_with(&q) || tomorrow_str.starts_with(&q) {
         out.push(LinkedDocJournalItem {
-            label: "Tomorrow".to_string(),
+            label: Key::EditorCommonTomorrow,
             date_title: tomorrow_str,
         });
     }
     if "yesterday".starts_with(&q) || "journal".starts_with(&q) || yesterday_str.starts_with(&q) {
         out.push(LinkedDocJournalItem {
-            label: "Yesterday".to_string(),
+            label: Key::EditorCommonYesterday,
             date_title: yesterday_str,
         });
     }
@@ -314,7 +315,8 @@ fn truncate_with_ellipsis(text: &str, max_chars: usize) -> (String, bool) {
 }
 
 enum VisualRow {
-    Header(&'static str),
+    /// A group header: its snapshot id segment and its title.
+    Header(&'static str, Key),
     Divider,
     Selectable {
         index: usize,
@@ -335,7 +337,7 @@ fn build_visual_rows(rows: &[LinkedDocRowKind]) -> (Vec<(VisualRow, f32, f32)>, 
                 if !emitted_docs_header {
                     emitted_docs_header = true;
                     out.push((
-                        VisualRow::Header("Link to doc"),
+                        VisualRow::Header("link_to_doc", Key::EditorLinkedDocMenuLinkToDoc),
                         y,
                         LINKED_DOC_HEADER_HEIGHT,
                     ));
@@ -349,7 +351,11 @@ fn build_visual_rows(rows: &[LinkedDocRowKind]) -> (Vec<(VisualRow, f32, f32)>, 
                         out.push((VisualRow::Divider, y, LINKED_DOC_DIVIDER_HEIGHT));
                         y += LINKED_DOC_DIVIDER_HEIGHT;
                     }
-                    out.push((VisualRow::Header("Journal"), y, LINKED_DOC_HEADER_HEIGHT));
+                    out.push((
+                        VisualRow::Header("journal", Key::EditorLinkedDocMenuJournal),
+                        y,
+                        LINKED_DOC_HEADER_HEIGHT,
+                    ));
                     y += LINKED_DOC_HEADER_HEIGHT;
                 }
             }
@@ -360,7 +366,11 @@ fn build_visual_rows(rows: &[LinkedDocRowKind]) -> (Vec<(VisualRow, f32, f32)>, 
                         out.push((VisualRow::Divider, y, LINKED_DOC_DIVIDER_HEIGHT));
                         y += LINKED_DOC_DIVIDER_HEIGHT;
                     }
-                    out.push((VisualRow::Header("New"), y, LINKED_DOC_HEADER_HEIGHT));
+                    out.push((
+                        VisualRow::Header("new", Key::EditorLinkedDocMenuNew),
+                        y,
+                        LINKED_DOC_HEADER_HEIGHT,
+                    ));
                     y += LINKED_DOC_HEADER_HEIGHT;
                 }
             }

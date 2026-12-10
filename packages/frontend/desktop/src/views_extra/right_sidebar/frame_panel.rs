@@ -51,6 +51,7 @@ struct PreviewEnv {
     theme: ThemeMode,
     scale_factor: u32,
     direction: Direction,
+    locale: ui_i18n::Locale,
     fonts: (u64, usize),
     /// Store metadata revision (`store.derived.meta_rev`). Linked document cards read titles
     /// from the directory that `DesktopDirectory::refresh` rebuilds on this revision.
@@ -80,6 +81,7 @@ impl PanelState {
         doc: &str,
         entry: Option<(u64, &PageSnapshot)>,
         theme: ThemeMode,
+        locale: ui_i18n::Locale,
         directory: u64,
         editor: Option<(EntityId, &PlaygroundView)>,
         window: &Window,
@@ -89,6 +91,7 @@ impl PanelState {
             theme,
             scale_factor: window.scale_factor().to_bits(),
             direction: window.layout_direction(),
+            locale,
             fonts: window.text_system().font_cache_key(),
             directory,
             editor: editor.map(|(id, view)| (id, view.preview_revisions())),
@@ -134,6 +137,7 @@ impl PanelState {
                             viewport_width: 0.0,
                             viewport_height: 0.0,
                             direction: window.layout_direction(),
+                            locale,
                             form_factor: FormFactor::Desktop,
                             utc_offset_minutes: 0,
                             utc_offset_at: None,
@@ -263,6 +267,7 @@ impl RenderOnce for FramePanel {
                     .get_doc(&target.doc)
                     .map(|entry| (entry.revision, &entry.snapshot)),
                 theme,
+                shell.state.locale(),
                 shell.state.store.derived.meta_rev,
                 editor
                     .as_ref()
@@ -862,21 +867,53 @@ mod tests {
         let mut state = PanelState::default();
         with_window(1.0, |window, cx| {
             let light = ThemeMode::Light;
-            state.refresh("board", Some((1, &first)), light, 0, None, window);
+            state.refresh(
+                "board",
+                Some((1, &first)),
+                light,
+                ui_i18n::Locale::En,
+                0,
+                None,
+                window,
+            );
             assert_eq!(
                 state.canvas.last_frame_relayouts, full_layout,
                 "cold layout"
             );
-            state.refresh("board", Some((2, &edited)), light, 0, None, window);
+            state.refresh(
+                "board",
+                Some((2, &edited)),
+                light,
+                ui_i18n::Locale::En,
+                0,
+                None,
+                window,
+            );
             assert_eq!(state.canvas.last_frame_relayouts, 1, "one edited note");
             let scene = state.preview.clone().unwrap();
-            state.refresh("board", Some((2, &edited)), light, 0, None, window);
+            state.refresh(
+                "board",
+                Some((2, &edited)),
+                light,
+                ui_i18n::Locale::En,
+                0,
+                None,
+                window,
+            );
             assert!(Rc::ptr_eq(&scene, state.preview.as_ref().unwrap()));
 
             let view = cx.new(PlaygroundView::new);
             let mut restart = |label: &str, doc: &str, theme, editor: bool, window: &Window| {
                 let editor = editor.then(|| (view.entity_id(), view.read(cx)));
-                state.refresh(doc, Some((2, &edited)), theme, 0, editor, window);
+                state.refresh(
+                    doc,
+                    Some((2, &edited)),
+                    theme,
+                    ui_i18n::Locale::En,
+                    0,
+                    editor,
+                    window,
+                );
                 assert_eq!(state.canvas.last_frame_relayouts, full_layout, "{label}");
             };
             restart("other doc, same revision", "other", light, false, window);
@@ -894,12 +931,28 @@ mod tests {
             crate::register_desktop_fonts(cx).unwrap();
             let editor = Some((view.entity_id(), view.read(cx)));
             let dark = ThemeMode::Dark;
-            state.refresh("other", Some((2, &edited)), dark, 0, editor, window);
+            state.refresh(
+                "other",
+                Some((2, &edited)),
+                dark,
+                ui_i18n::Locale::En,
+                0,
+                editor,
+                window,
+            );
             assert_eq!(
                 state.canvas.last_frame_relayouts, full_layout,
                 "added fonts"
             );
-            state.refresh("other", Some((3, &first)), dark, 0, editor, window);
+            state.refresh(
+                "other",
+                Some((3, &first)),
+                dark,
+                ui_i18n::Locale::En,
+                0,
+                editor,
+                window,
+            );
             assert_eq!(state.canvas.last_frame_relayouts, 1, "edit with editor");
 
             view.update(cx, |view, cx| {
@@ -909,7 +962,15 @@ mod tests {
                 .unwrap();
             });
             let editor = Some((view.entity_id(), view.read(cx)));
-            state.refresh("other", Some((3, &first)), dark, 0, editor, window);
+            state.refresh(
+                "other",
+                Some((3, &first)),
+                dark,
+                ui_i18n::Locale::En,
+                0,
+                editor,
+                window,
+            );
             assert_eq!(
                 state.canvas.last_frame_relayouts, full_layout,
                 "renamed title"
@@ -926,23 +987,55 @@ mod tests {
                     });
                 });
                 let editor = Some((view.entity_id(), view.read(cx)));
-                state.refresh("other", Some((3, &first)), dark, 0, editor, window);
+                state.refresh(
+                    "other",
+                    Some((3, &first)),
+                    dark,
+                    ui_i18n::Locale::En,
+                    0,
+                    editor,
+                    window,
+                );
                 assert_eq!(state.canvas.last_frame_relayouts, full_layout, "{label}");
             }
             let editor = Some((view.entity_id(), view.read(cx)));
-            state.refresh("other", Some((3, &first)), dark, 1, editor, window);
+            state.refresh(
+                "other",
+                Some((3, &first)),
+                dark,
+                ui_i18n::Locale::En,
+                1,
+                editor,
+                window,
+            );
             assert_eq!(
                 state.canvas.last_frame_relayouts, full_layout,
                 "store metadata"
             );
-            state.refresh("other", Some((3, &first)), dark, 1, None, window);
+            state.refresh(
+                "other",
+                Some((3, &first)),
+                dark,
+                ui_i18n::Locale::En,
+                1,
+                None,
+                window,
+            );
             assert_eq!(
                 state.canvas.last_frame_relayouts, full_layout,
                 "editor detached"
             );
         });
         with_window(2.0, |window, _| {
-            state.refresh("other", Some((3, &first)), ThemeMode::Dark, 1, None, window);
+            state.refresh(
+                "other",
+                Some((3, &first)),
+                ThemeMode::Dark,
+                ui_i18n::Locale::En,
+                1,
+                None,
+                window,
+            );
             assert_eq!(
                 state.canvas.last_frame_relayouts, full_layout,
                 "scale and fonts"

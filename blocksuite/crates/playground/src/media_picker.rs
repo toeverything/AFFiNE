@@ -5,6 +5,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use blocksuite_editor::i18n::Key;
 use ui::Context;
 
 use crate::PlaygroundView;
@@ -153,14 +154,14 @@ fn make_platform_picker_callback(
                     }
                     Err(PickedFileError::TooLarge) => {
                         let msg = if is_attachment {
-                            "Attachment exceeds 64 MB limit"
+                            Key::EditorMediaPickerAttachmentTooLarge
                         } else {
-                            "Image exceeds 32 MB limit"
+                            Key::EditorMediaPickerImageTooLarge
                         };
                         app2.update(|cx| {
                             let _ = win.update(cx, |view, _, cx| {
                                 if view.is_media_pick_request_valid(req_id) {
-                                    view.show_timed_context_toast(msg, cx);
+                                    view.show_timed_context_toast(msg.t(view.locale), cx);
                                 }
                             });
                         });

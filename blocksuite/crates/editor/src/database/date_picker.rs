@@ -5,11 +5,13 @@ use blocksuite_playground_doc::read::DatabaseCellValue;
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineStyle, civil_from_days},
+    i18n::Key,
     theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
 
 use super::{
     ActiveCellEditor, DatabaseAuthoringHit, DatabaseAuthoringHitKind, DatabaseViewAction,
+    MONTH_SHORT,
     authoring::DatePickerMode,
     days_from_civil, local_day_index,
     render::{DatabasePrim, DbRenderCtx},
@@ -25,10 +27,16 @@ const FOOTER_H: f32 = 30.0;
 
 pub(super) const MIN_YEAR: i32 = 1000;
 pub(super) const MAX_YEAR: i32 = 2099;
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+/// Two-letter weekday names, Sunday first.
+const WEEKDAYS: [Key; 7] = [
+    Key::EditorDateWeekdayMinSu,
+    Key::EditorDateWeekdayMinMo,
+    Key::EditorDateWeekdayMinTu,
+    Key::EditorDateWeekdayMinWe,
+    Key::EditorDateWeekdayMinTh,
+    Key::EditorDateWeekdayMinFr,
+    Key::EditorDateWeekdayMinSa,
 ];
-const WEEKDAYS: [&str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
 
 /// Local day index of the stored value of the `Date` cell under `editor`.
 pub(super) fn picked_day(ctx: &DbRenderCtx<'_>, editor: &ActiveCellEditor) -> Option<i64> {
@@ -188,7 +196,7 @@ pub(super) fn render_date_picker_at(
             (
                 x0,
                 34.0,
-                MONTHS[month.1 as usize - 1].to_owned(),
+                MONTH_SHORT[month.1 as usize - 1].t(ctx.locale).to_owned(),
                 DatabaseViewAction::DatePickerToggleMonths,
             ),
             (
@@ -200,7 +208,7 @@ pub(super) fn render_date_picker_at(
             (
                 nav_left + 24.0,
                 44.0,
-                "TODAY".into(),
+                Key::EditorDatabaseDatePickerToday.t(ctx.locale).into(),
                 DatabaseViewAction::DatePickerToday,
             ),
         ] {
@@ -243,7 +251,7 @@ pub(super) fn render_date_picker_at(
     // 2. Weekday labels.
     for (i, label) in WEEKDAYS.iter().enumerate() {
         prims.push(ctx.single_line_clipped(
-            label,
+            label.t(ctx.locale),
             InlineStyle::new(
                 FONT_SANS,
                 TYPOGRAPHY.font_xs_px,
@@ -324,7 +332,7 @@ pub(super) fn render_date_picker_at(
     push_button(
         ctx,
         FlowRect::new(x0, y, 56.0, FOOTER_H),
-        "Clear",
+        Key::EditorCommonClear.t(ctx.locale),
         DatabaseViewAction::DatePickerClear,
         prims,
         hits,
@@ -378,12 +386,12 @@ fn quick_select(
         };
     match mode {
         DatePickerMode::Months(year) => {
-            for (index, label) in MONTHS.into_iter().enumerate() {
+            for (index, label) in MONTH_SHORT.into_iter().enumerate() {
                 let month = index as u32 + 1;
                 tile(
                     index,
                     36.0,
-                    label,
+                    label.t(ctx.locale),
                     selected_month == Some((year, month)),
                     year,
                     Some(month),

@@ -8,6 +8,7 @@ use std::{
     },
 };
 
+use blocksuite_editor::i18n::Key;
 use ui::{AnyElement, FontWeight, div, prelude::*, px};
 
 use crate::{
@@ -102,8 +103,8 @@ impl PlaygroundView {
                     this.navigate_back(Some(window), cx);
                 }))
                 .snapshot("chrome.nav_back", Some("chrome.topbar"))
-                .snapshot_text("Back")
-                .child("‹ Back")
+                .snapshot_text(Key::EditorCommonBack.t(self.locale))
+                .child(Key::EditorNavBackLabel.t(self.locale))
                 .into_any_element(),
         )
     }

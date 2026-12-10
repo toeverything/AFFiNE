@@ -129,3 +129,23 @@ void test('catalogId and encodePool write the pool file format', () => {
     '55495031ed5e0000000000000100000001426f6e6a6f757200'
   );
 });
+
+void test('a source-only catalog reads en.json only and gives every other locale an empty pool', () => {
+  const only = { en: EN };
+  const catalog = check(only, { sourceOnly: true });
+  assert.deepEqual(catalog.errors, [], 'no Tier-1 locale is needed');
+  const extra = check({ en: EN, fr: { 'shell.trash.title': 'Corbeille' } }, { sourceOnly: true });
+  assert.ok(extra.errors.some(message => /fr\.json: a source-only catalog has en\.json only/.test(message)));
+  const lines = renderCatalog(catalog, 'locales').split('\n');
+  for (const line of [
+    'static CATALOG: Catalog = Catalog::new(5, 0x' + catalogId(Object.keys(EN).sort()).toString(16).padStart(16, '0') + ', [',
+    '    Pool::new(TEXT_EN, &PRESENT_EN),',
+    '    Pool::new("", &[0; 1]),',
+    'use ui_i18n::{Catalog, Locale, PluralSlots, Pool, check_locale_order, fill};',
+  ]) {
+    assert.ok(lines.includes(line), line);
+  }
+  for (const absent of ['#[cfg(target_arch = "wasm32")]', 'pub fn install_pool(locale: Locale, bytes: &[u8]) -> Result<(), PoolError> {', 'const TEXT_FR: &str = "";']) {
+    assert.ok(!lines.includes(absent), absent);
+  }
+});

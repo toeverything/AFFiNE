@@ -565,6 +565,7 @@ mod tests {
             bottom_toolbar_inset: 0.0,
             scroll_y,
             direction: Direction::Ltr,
+            locale: ui_i18n::Locale::En,
             form_factor: FormFactor::Desktop,
             default_code_line_numbers: None,
             is_touch: false,

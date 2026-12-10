@@ -125,6 +125,7 @@ pub(in crate::edgeless) fn prepare_surface_block(
                 equation_draft: None,
                 env_rev: input.env_rev,
                 direction: input.direction,
+                locale: input.locale,
                 form_factor: input.form_factor,
                 default_code_line_numbers: input.default_code_line_numbers,
                 utc_offset_minutes: input.utc_offset_minutes,

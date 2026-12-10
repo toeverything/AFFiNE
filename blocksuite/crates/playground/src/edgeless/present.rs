@@ -1,3 +1,4 @@
+use blocksuite_editor::i18n::Key;
 use ui::{AnyElement, Context, Pixels, Size, Window, div, prelude::*, px};
 
 use super::{
@@ -91,10 +92,8 @@ impl PlaygroundView {
         }
         self.center_presentation_frame(self.canvas_rect(window).1);
         if self.edgeless_presentation.frames.is_empty() {
-            self.show_timed_context_toast(
-                "The presentation requires at least 1 frame. You can firstly create a frame.",
-                cx,
-            );
+            let message = Key::EditorEdgelessPresentNoFrames.t(self.locale);
+            self.show_timed_context_toast(message, cx);
         }
         cx.notify();
     }
@@ -267,10 +266,11 @@ impl PlaygroundView {
             self.jump_to_presentation_frame(index, cx);
         } else {
             let message = if forward {
-                "You have reached the last frame"
+                Key::EditorEdgelessPresentLastFrame
             } else {
-                "You have reached the first frame"
-            };
+                Key::EditorEdgelessPresentFirstFrame
+            }
+            .t(self.locale);
             self.show_timed_context_toast(message, cx);
             cx.notify();
         }

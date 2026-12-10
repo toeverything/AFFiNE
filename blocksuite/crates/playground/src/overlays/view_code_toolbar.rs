@@ -1,5 +1,6 @@
 //! Code toolbar and More menu actions.
 
+use blocksuite_editor::i18n::Key;
 use ui::{ClipboardItem, Context, Window};
 
 use super::{BlockMenuAction, CodeMoreActionKind, OverlayEvent, OverlayHost};
@@ -49,15 +50,18 @@ impl PlaygroundView {
                     return;
                 };
                 let (value, toast) = if markdown {
-                    (fenced_markdown(language, text), "Copied as Markdown")
+                    (
+                        fenced_markdown(language, text),
+                        Key::EditorCommonCopiedAsMarkdown,
+                    )
                 } else {
                     (
                         self.block_url(&doc_id, &block_id),
-                        "Copied link to clipboard",
+                        Key::EditorCommonCopiedLinkToClipboard,
                     )
                 };
                 cx.write_to_clipboard(ClipboardItem::new_string(value));
-                self.show_timed_context_toast(toast, cx);
+                self.show_timed_context_toast(toast.t(self.locale), cx);
                 self.dispatch_overlay_event(OverlayEvent::CloseCodeMoreMenu, window, cx);
             }
             CodeMoreActionKind::Duplicate => {

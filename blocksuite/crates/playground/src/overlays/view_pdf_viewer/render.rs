@@ -1,5 +1,6 @@
 //! Rendering for the PDF preview, its phone sheet, and its collapsible thumbnail strip.
 
+use blocksuite_editor::i18n::{self, Key};
 use ui::{
     AnyElement, ClickEvent, Context, Corners, FontWeight, MouseButton, ScrollEvent, SharedString,
     Window, canvas, div, prelude::*, px,
@@ -36,13 +37,15 @@ impl PlaygroundView {
         let (tier, _) = pdf_viewer_scale_tier(state.zoom);
 
         let hover_bg = palette.hover;
+        let locale = self.locale;
 
         let mut page_els: Vec<AnyElement> = Vec::new();
         if state.page_count == 0 {
             let msg = match state.status {
-                PdfViewerStatus::Invalid => "Unable to render PDF preview",
-                PdfViewerStatus::Loading | PdfViewerStatus::Ready => "Loading PDF document...",
-            };
+                PdfViewerStatus::Invalid => Key::EditorPdfViewerRenderFailed,
+                PdfViewerStatus::Loading | PdfViewerStatus::Ready => Key::EditorPdfViewerLoading,
+            }
+            .t(locale);
             let warn_icon = IconPaint::named("WarningIcon");
             let warn_color = palette.text_secondary;
             page_els.push(
@@ -124,9 +127,9 @@ impl PlaygroundView {
                     );
                 } else {
                     let fallback_label = if self.pdf_viewer.failed_pages.contains(&(idx, tier)) {
-                        format!("Unable to render page {}", idx + 1)
+                        i18n::editor_pdf_viewer_page_render_failed(locale, &(idx + 1))
                     } else {
-                        format!("Loading page {}...", idx + 1)
+                        i18n::editor_pdf_viewer_page_loading(locale, &(idx + 1))
                     };
                     page_card = page_card
                         .flex()
@@ -377,8 +380,8 @@ impl PlaygroundView {
                             "overlay.pdf_viewer.header_title",
                             Some("overlay.pdf_viewer"),
                         )
-                        .snapshot_text("PDF Preview")
-                        .child("PDF Preview"),
+                        .snapshot_text(Key::EditorPdfViewerTitle.t(locale))
+                        .child(Key::EditorPdfViewerTitle.t(locale)),
                 )
                 .into_any_element()
         });

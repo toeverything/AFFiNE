@@ -8,6 +8,7 @@ use ui_tokens::icons;
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineBaseline, InlineLayout, InlineStyle, layout_inline},
+    i18n,
     theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
 
@@ -98,7 +99,7 @@ pub(super) fn measure_view_tabs<'a>(
     let mut measured_tabs = Vec::with_capacity(views_to_show.len());
     for &view in views_to_show {
         let is_active = view.id == active_view.id;
-        let label = tab_label_for(view);
+        let label = tab_label_for(view, ctx.locale);
         let tab_ink = if is_active {
             ctx.palette.text_primary
         } else {
@@ -289,7 +290,7 @@ pub(super) fn render_desktop_view_tabs(
     }
     let mut more_views_anchor = None;
     if !overflow_tabs.is_empty() {
-        let more_label = format!("{} More", overflow_tabs.len());
+        let more_label = i18n::editor_database_view_tabs_more(ctx.locale, &overflow_tabs.len());
         let more_w = 68.0_f32.min((tabs_right - cursor).max(52.0));
         let more_x = cursor.min((tabs_right - more_w).max(strip_left));
         let more_rect = axis.map_rect(FlowRect::new(more_x, y, more_w, tab_h));

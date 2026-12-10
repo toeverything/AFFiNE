@@ -101,6 +101,7 @@ impl PlaygroundView {
             topbar,
             self.theme,
             window.layout_direction(),
+            self.locale,
             self.form_factor,
             self.is_database_write_readonly(),
             self.flow.database_state.clock_ms,

@@ -8,6 +8,7 @@ use ui::{
 
 use crate::{
     block_flow::FlowRect,
+    i18n::Key,
     theme::{Palette, TYPOGRAPHY},
 };
 
@@ -22,7 +23,8 @@ const BUTTON_HEIGHT: f32 = 28.0;
 const BUTTON_WIDTH: f32 = 72.0;
 const ROW_GAP: f32 = 12.0;
 
-/// Title of a linked document when the dialog input is blank.
+/// Title that the new linked document gets in the document data when the dialog input is
+/// blank.
 pub const UNTITLED_DOC_TITLE: &str = "Untitled";
 
 /// Content that `Create linked doc` moves into a new document once its title is confirmed.
@@ -95,6 +97,7 @@ impl Overlays {
         } else {
             progress
         };
+        let locale = scene.locale;
         let viewport = scene.popover_viewport();
         let width = DIALOG_WIDTH
             .min(viewport.w - 2.0 * POPOVER_EDGE_MARGIN)
@@ -133,7 +136,7 @@ impl Overlays {
                 inner_height,
                 caret_height,
                 caret_top: ((inner_height - caret_height) * 0.5).round(),
-                placeholder: UNTITLED_DOC_TITLE,
+                placeholder: Key::EditorCommonUntitled.t(locale),
                 focused: true,
             },
             palette,
@@ -175,7 +178,9 @@ impl Overlays {
         };
         let hover_bg = palette.hover;
         let brand_hover = palette.brand.opacity(0.88);
-        let mut cancel = button("linked_doc_title_cancel", "Cancel")
+        let cancel_label = Key::EditorCommonCancel.t(locale);
+        let confirm_label = Key::EditorCommonConfirm.t(locale);
+        let mut cancel = button("linked_doc_title_cancel", cancel_label)
             .border_1()
             .border_color(palette.border)
             .text_color(palette.text_primary)
@@ -183,15 +188,15 @@ impl Overlays {
                 "overlay.bookmark_prompt.cancel",
                 Some("overlay.bookmark_prompt"),
             )
-            .snapshot_text("Cancel");
-        let mut confirm = button("linked_doc_title_confirm", "Confirm")
+            .snapshot_text(cancel_label);
+        let mut confirm = button("linked_doc_title_confirm", confirm_label)
             .bg(palette.brand)
             .text_color(palette.on_accent)
             .snapshot(
                 "overlay.bookmark_prompt.apply",
                 Some("overlay.bookmark_prompt"),
             )
-            .snapshot_text("Confirm");
+            .snapshot_text(confirm_label);
         if interactive {
             cancel = cancel
                 .cursor_pointer()
@@ -223,14 +228,14 @@ impl Overlays {
                     .text_size(px(TYPOGRAPHY.font_base_px))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(palette.text_primary)
-                    .child("Create linked doc"),
+                    .child(Key::EditorCommonCreateLinkedDoc.t(locale)),
             )
             .child(
                 div()
                     .h(px(MESSAGE_HEIGHT))
                     .text_size(px(TYPOGRAPHY.font_xs_px))
                     .text_color(palette.text_secondary)
-                    .child("Enter a title for the new doc."),
+                    .child(Key::EditorLinkedDocTitlePromptMessage.t(locale)),
             )
             .child(field)
             .child(
