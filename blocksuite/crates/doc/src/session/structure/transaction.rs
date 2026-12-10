@@ -24,6 +24,23 @@ impl PageDocSession {
         self.structural_edit_with_capture(now_ms, true, apply)
     }
 
+    /// [`Self::structural_edit`] for a structural command that updates the kept child graph
+    /// itself. Nested in a compound edit, it keeps the graph unless `apply` fails.
+    pub(super) fn structural_edit_keeping_graph(
+        &mut self,
+        now_ms: u64,
+        apply: impl FnOnce(&mut Self) -> DocResult + Clone,
+    ) -> DocResult<PageCommit> {
+        if self.session.tx_depth() == 0 || self.in_untracked_tx.get() {
+            return self.structural_edit(now_ms, apply);
+        }
+        let result = apply(self);
+        if result.is_err() {
+            self.clear_tx_child_graph();
+        }
+        result.map(|()| None)
+    }
+
     pub(crate) fn structural_edit_with_capture(
         &mut self,
         now_ms: u64,
@@ -176,7 +193,12 @@ impl PageDocSession {
                     "cannot nest tracked structural_edit inside an untracked transaction".into(),
                 ));
             }
-            apply(self, false)?;
+            // Writes of a nested edit do not update the child graph, so the edit runs without
+            // one and drops what it reads.
+            let guard = TxChildGraphGuard::enter(self, false);
+            let result = apply(guard.page, false);
+            drop(guard);
+            result?;
             return Ok(None);
         }
         {
@@ -186,7 +208,9 @@ impl PageDocSession {
             validation.session.set_client(self.client_id());
             validation.session.begin_tx(origin.clone())?;
             validation.in_untracked_tx.set(untracked);
-            let valid = apply(&mut validation, true);
+            let guard = TxChildGraphGuard::enter(&mut validation, true);
+            let valid = apply(guard.page, true);
+            drop(guard);
             validation.in_untracked_tx.set(false);
             valid?;
             if let Some(check) = check
@@ -203,7 +227,9 @@ impl PageDocSession {
         }
         self.session.begin_tx(origin)?;
         self.in_untracked_tx.set(untracked);
-        let result = apply(self, false);
+        let guard = TxChildGraphGuard::enter(self, true);
+        let result = apply(guard.page, false);
+        drop(guard);
         self.in_untracked_tx.set(false);
         let commit = self.session.commit_tx();
         let stop_result = if !untracked && close_capture_after {
@@ -226,5 +252,29 @@ impl PageDocSession {
         } else {
             Ok(self.record_commit(commit))
         }
+    }
+}
+
+/// Sets for its lifetime whether structural commands keep the child graph between them: on
+/// for the body of a top-level compound edit, off for a nested edit, whose writes do not
+/// update the graph. The guard drops the graph when it starts and when it ends, also on a
+/// panic, and then restores the outer setting.
+struct TxChildGraphGuard<'a> {
+    page: &'a mut PageDocSession,
+    outer: bool,
+}
+
+impl<'a> TxChildGraphGuard<'a> {
+    fn enter(page: &'a mut PageDocSession, keep: bool) -> Self {
+        page.clear_tx_child_graph();
+        let outer = page.in_compound_graph_scope.replace(keep);
+        Self { page, outer }
+    }
+}
+
+impl Drop for TxChildGraphGuard<'_> {
+    fn drop(&mut self) {
+        self.page.in_compound_graph_scope.set(self.outer);
+        self.page.clear_tx_child_graph();
     }
 }

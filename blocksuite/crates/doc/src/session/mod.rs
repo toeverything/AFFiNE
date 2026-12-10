@@ -31,6 +31,8 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use blocks::TxChildGraph;
+
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 use serde::{Deserialize, Serialize};
@@ -248,6 +250,8 @@ pub struct PageDocSession {
     local_commits: Cell<u64>,
     order_key_counter: Cell<u64>,
     in_untracked_tx: Cell<bool>,
+    in_compound_graph_scope: Cell<bool>,
+    tx_child_graph: RefCell<Option<TxChildGraph>>,
     last_text_deletion: Option<(String, u64)>,
 }
 
@@ -290,6 +294,8 @@ impl PageDocSession {
             local_commits: Cell::new(0),
             order_key_counter: Cell::new(0),
             in_untracked_tx: Cell::new(false),
+            in_compound_graph_scope: Cell::new(false),
+            tx_child_graph: RefCell::new(None),
             last_text_deletion: None,
         })
     }
@@ -386,6 +392,7 @@ impl PageDocSession {
 
     pub fn inner_mut(&mut self) -> &mut DocSession<SelectionSnapshot> {
         self.last_text_deletion = None;
+        self.clear_tx_child_graph();
         if self.session.tx_depth() == 0 {
             self.sync_raw_registration();
             self.registration_order.get_mut().raw_mutation = true;
@@ -401,6 +408,7 @@ impl PageDocSession {
             ));
         }
         self.last_text_deletion = None;
+        self.clear_tx_child_graph();
         Ok(&mut self.session)
     }
 
@@ -436,6 +444,7 @@ impl PageDocSession {
     /// Apply a remote V1 update and collect any secondary `FormattingCleanup`
     /// commits so the caller can broadcast them back to the room.
     pub fn apply_remote_update_v1(&mut self, bytes: &[u8]) -> DocResult<RemoteApplyResult> {
+        self.clear_tx_child_graph();
         let raw_was_dirty = self.registration_order.borrow().raw_mutation;
         self.sync_raw_registration();
         self.ensure_surface_order_baselines(raw_was_dirty);

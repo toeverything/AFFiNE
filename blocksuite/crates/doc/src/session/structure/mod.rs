@@ -26,31 +26,22 @@ impl PageDocSession {
         block_id: &str,
         now_ms: u64,
     ) -> DocResult<PageCommit> {
-        let (mut graph, dup_parents) = self.child_graph_with_dups()?;
-        let parent_had_dups = dup_parents.contains(parent_id);
-        let index = Self::child_slot(&graph, parent_id, block_id)?;
-        graph.get_mut(parent_id).unwrap().remove(index as usize);
-        let candidates = descendants(&graph, [block_id.to_owned()]);
-        let external = graph
-            .iter()
-            .filter(|(id, _)| !candidates.contains(*id))
-            .flat_map(|(_, children)| {
-                children
-                    .iter()
-                    .filter(|id| candidates.contains(*id))
-                    .cloned()
-            });
-        let retained = descendants(&graph, external);
+        let (index, parent_had_dups, removed) = self.with_child_graph(true, |g| {
+            let index = Self::child_slot(g.graph(), parent_id, block_id)?;
+            let removed = g.removed_subtree(parent_id, index as usize, block_id);
+            Ok((index, g.had_dups(parent_id), removed))
+        })?;
         let was_numbered = self.numbered_order(block_id)?.is_some();
-        self.structural_edit(now_ms, move |page| {
+        self.structural_edit_keeping_graph(now_ms, move |page| {
             if parent_had_dups {
                 page.dedup_children_in_tx(parent_id)?;
             }
             page.session
                 .array_remove(&children_target(parent_id), index, 1)?;
-            for id in candidates.difference(&retained) {
+            for id in &removed {
                 page.session.map_remove(&page.blocks_target, id)?;
             }
+            page.update_tx_child_graph(|g| g.remove_subtree(parent_id, index as usize, &removed));
             if was_numbered {
                 page.correct_numbered_order_from(parent_id, index as usize, 1)?;
             }
@@ -59,18 +50,10 @@ impl PageDocSession {
     }
 
     fn parent_slot_with_dups(&self, id: &str) -> DocResult<(String, u64, bool)> {
-        let (graph, dup_parents) = self.child_graph_with_dups()?;
-        let (p, slot) = graph
-            .into_iter()
-            .find_map(|(p, children)| children.iter().position(|c| c == id).map(|i| (p, i as u64)))
-            .ok_or_else(|| DocError::InvalidState(format!("block {id} has no parent")))?;
-        let had_dups = dup_parents.contains(&p);
-        Ok((p, slot, had_dups))
-    }
-
-    fn parent_slot(&self, id: &str) -> DocResult<(String, u64)> {
-        let (p, slot, _) = self.parent_slot_with_dups(id)?;
-        Ok((p, slot))
+        self.with_child_graph(false, |g| {
+            let (p, slot) = g.parent_slot(id)?;
+            Ok((p.to_owned(), slot, g.had_dups(p)))
+        })
     }
 
     fn heading_level(&self, id: &str) -> DocResult<Option<u8>> {
@@ -114,70 +97,94 @@ impl PageDocSession {
         slot: usize,
         initial: i32,
     ) -> DocResult {
-        let children = self.unique_children(parent)?;
-        let Some(first) = children.get(slot) else {
+        let list = self.uncached_children(parent)?;
+        let child = |page: &Self, i| page.child_at(parent, list.as_deref(), i);
+        let Some(first) = child(self, slot) else {
             return Ok(());
         };
-        if self.numbered_order(first)?.is_none() {
+        if self.numbered_order(&first)?.is_none() {
             return Ok(());
         }
         let mut order = initial;
-        if let Some(prev) = slot.checked_sub(1).and_then(|i| children.get(i))
-            && let Some(previous) = self.numbered_order(prev)?
+        if let Some(prev) = slot.checked_sub(1).and_then(|i| child(self, i))
+            && let Some(previous) = self.numbered_order(&prev)?
         {
             if previous == 0 {
                 self.session.map_set(
-                    &block_target(prev),
+                    &block_target(&prev),
                     "prop:order".into(),
                     SessionValue::Any(Any::Integer(1)),
                 )?;
             }
             order = previous.max(1).saturating_add(1);
         }
-        for id in &children[slot..] {
-            let Some(existing) = self.numbered_order(id)? else {
+        let mut i = slot;
+        while let Some(id) = child(self, i) {
+            let Some(existing) = self.numbered_order(&id)? else {
                 break;
             };
             if existing != order {
                 self.session.map_set(
-                    &block_target(id),
+                    &block_target(&id),
                     "prop:order".into(),
                     SessionValue::Any(Any::Integer(order)),
                 )?;
             }
             order = order.saturating_add(1);
+            i += 1;
         }
         Ok(())
     }
 
     pub(super) fn numbered_child_order(&self, parent: &str, slot: usize) -> DocResult<Option<i32>> {
-        let children = self.unique_children(parent)?;
-        match children.get(slot) {
-            Some(id) => self.numbered_order(id),
-            None => Ok(None),
-        }
+        let list = self.uncached_children(parent)?;
+        let child = self.child_at(parent, list.as_deref(), slot);
+        child.map_or(Ok(None), |id| self.numbered_order(&id))
     }
 
     pub fn dedent_block(&mut self, id: &str, now_ms: u64) -> DocResult<PageCommit> {
-        let (parent, slot, parent_had_dups) = self.parent_slot_with_dups(id)?;
-        let p_flavour = self.read_unknown_block(&parent)?.flavour;
-        if !matches!(p_flavour.as_str(), "affine:paragraph" | "affine:list") {
-            return Err(DocError::InvalidState(
-                "cannot outdent from this parent".into(),
-            ));
-        }
-        let p_children = self.unique_children(&parent)?;
-        let (id_children, id_had_dups) = self.unique_children_with_dups(id)?;
-        let p_child_count = id_children.len();
-        let (grandparent, parent_slot) = self.parent_slot(&parent)?;
-        self.structural_edit(now_ms, |page| {
+        let (
+            parent,
+            slot,
+            parent_had_dups,
+            tail,
+            (p_child_count, id_had_dups),
+            grandparent,
+            parent_slot,
+        ) = self.with_child_graph(true, |g| {
+            let (parent, slot) = g.parent_slot(id)?;
+            if !matches!(
+                self.block_flavour(parent)?.as_str(),
+                "affine:paragraph" | "affine:list"
+            ) {
+                return Err(DocError::InvalidState(
+                    "cannot outdent from this parent".into(),
+                ));
+            }
+            let tail = g
+                .children(parent)
+                .and_then(|c| c.get(slot as usize + 1..))
+                .unwrap_or_default()
+                .to_vec();
+            let (id_children, id_had_dups) = self.children_in(g, id)?;
+            let (grandparent, parent_slot) = g.parent_slot(parent)?;
+            Ok((
+                parent.to_owned(),
+                slot,
+                g.had_dups(parent),
+                tail,
+                (id_children.len(), id_had_dups),
+                grandparent.to_owned(),
+                parent_slot,
+            ))
+        })?;
+        self.structural_edit_keeping_graph(now_ms, |page| {
             if parent_had_dups {
                 page.dedup_children_in_tx(&parent)?;
             }
             if id_had_dups {
                 page.dedup_children_in_tx(id)?;
             }
-            let tail = &p_children[slot as usize + 1..];
             if !tail.is_empty() {
                 page.session.array_remove(
                     &children_target(&parent),
@@ -185,7 +192,8 @@ impl PageDocSession {
                     tail.len() as u64,
                 )?;
                 page.session
-                    .array_push(&children_target(id), child_values(tail))?;
+                    .array_push(&children_target(id), child_values(&tail))?;
+                page.update_tx_child_graph(|g| g.move_tail(&parent, slot as usize + 1, id));
                 page.correct_numbered_order_from(id, p_child_count, 1)?;
             }
             page.reparent_block(id, &parent, &grandparent, parent_slot + 1, now_ms)?;
@@ -226,26 +234,26 @@ impl PageDocSession {
         new_index: u64,
         now_ms: u64,
     ) -> DocResult<PageCommit> {
-        let (graph, dup_parents) = self.child_graph_with_dups()?;
-        let old_had_dups = dup_parents.contains(old_parent_id);
-        let new_had_dups = dup_parents.contains(new_parent_id);
-        let index = Self::child_slot(&graph, old_parent_id, block_id)?;
-        let siblings = graph
-            .get(new_parent_id)
-            .ok_or_else(|| DocError::BlockNotFound(new_parent_id.into()))?;
-        if new_index > siblings.len() as u64 - u64::from(old_parent_id == new_parent_id)
-            || (old_parent_id != new_parent_id && siblings.iter().any(|s| s == block_id))
-            || descendants(&graph, [block_id.to_owned()]).contains(new_parent_id)
-        {
-            return Err(DocError::InvalidState("invalid block destination".into()));
-        }
+        let (index, old_had_dups, new_had_dups) = self.with_child_graph(true, |g| {
+            let index = Self::child_slot(g.graph(), old_parent_id, block_id)?;
+            let siblings = g
+                .children(new_parent_id)
+                .ok_or_else(|| DocError::BlockNotFound(new_parent_id.into()))?;
+            if new_index > siblings.len() as u64 - u64::from(old_parent_id == new_parent_id)
+                || (old_parent_id != new_parent_id && siblings.iter().any(|s| s == block_id))
+                || g.is_descendant(block_id, new_parent_id)
+            {
+                return Err(DocError::InvalidState("invalid block destination".into()));
+            }
+            Ok((index, g.had_dups(old_parent_id), g.had_dups(new_parent_id)))
+        })?;
         // When moving strictly upward within the same parent, the post-insert old gap shifts right by 1.
         let old_gap_after = if old_parent_id == new_parent_id && new_index < index {
             index as usize + 1
         } else {
             index as usize
         };
-        self.structural_edit(now_ms, move |page| {
+        self.structural_edit_keeping_graph(now_ms, move |page| {
             let is_numbered = page.numbered_order(block_id)?.is_some();
             if old_had_dups {
                 page.dedup_children_in_tx(old_parent_id)?;
@@ -260,6 +268,15 @@ impl PageDocSession {
                 new_index,
                 vec![SessionValue::Any(Any::String(block_id.into()))],
             )?;
+            page.update_tx_child_graph(|g| {
+                g.move_child(
+                    block_id,
+                    old_parent_id,
+                    index as usize,
+                    new_parent_id,
+                    new_index as usize,
+                )
+            });
             if new_parent_id != old_parent_id
                 && matches!(
                     page.session
@@ -662,9 +679,12 @@ impl PageDocSession {
                 ..
             }
         );
-        let old_flavour = self.read_unknown_block(id)?.flavour;
-        let old_children = self.unique_children(id)?;
-        let (parent, slot, parent_had_dups) = self.parent_slot_with_dups(id)?;
+        let old_flavour = self.block_flavour(id)?;
+        let (old_children, parent, slot, parent_had_dups) = self.with_child_graph(true, |g| {
+            let (old_children, _) = self.children_in(g, id)?;
+            let (parent, slot) = g.parent_slot(id)?;
+            Ok((old_children, parent.to_owned(), slot, g.had_dups(parent)))
+        })?;
         let same = old_flavour == spec.flavour();
         if !same
             && self
@@ -676,7 +696,7 @@ impl PageDocSession {
                 "replacement id must be fresh".into(),
             ));
         }
-        self.structural_edit(now_ms, |page| {
+        self.structural_edit_keeping_graph(now_ms, |page| {
             if same {
                 for (key, value) in spec.into_yblock_entries(id) {
                     if matches!(
@@ -733,6 +753,9 @@ impl PageDocSession {
                         )?;
                     }
                 }
+                let (old, new) = ((slot as usize + 1, id), replacement_id);
+                let children = (&old_children[..], accepts_children);
+                page.update_tx_child_graph(|g| g.replace_block(&parent, old, new, children));
             }
             if numbered {
                 page.correct_numbered_order_from(&parent, slot as usize, initial)?;
