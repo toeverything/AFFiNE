@@ -1143,6 +1143,92 @@ mod tests {
         store_c.close().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn a_workspace_of_snapshots_without_clocks_loads_its_pages_properties_and_favorites() {
+        use affine_store::{
+            sqlite::DocRecord,
+            workspace_db::{UserdataTableName, WorkspaceDbTableName},
+        };
+
+        let source = SqliteWorkspaceStore::open_in_memory("ws-snap")
+            .await
+            .unwrap();
+        let mut session = open_session(&source, 41).await;
+        let (doc, updates) = session
+            .create_document("Snapshot page", crate::EditorDocMode::Page, None, 1_001)
+            .unwrap();
+        session.enqueue_pending_persist_updates(updates);
+        let doc_id = doc.id.as_str().to_owned();
+        assert!(
+            session
+                .set_doc_primary_mode(&doc_id, "edgeless", 1_002)
+                .unwrap()
+        );
+        assert!(session.set_doc_favorite(&doc_id, true, 1_003).unwrap());
+        source
+            .flush_session_mutations(&mut session, None, 1_004)
+            .await
+            .unwrap();
+        let read = |id: String| {
+            let source = &source;
+            async move { source.storage().get_doc(&id).await.unwrap().unwrap() }
+        };
+        let root = read("ws-snap".into()).await;
+        let properties = read(WorkspaceDbTableName::DocProperties.local_doc_id()).await;
+        let favorite = read(UserdataTableName::Favorite.local_doc_id("u-1")).await;
+
+        for (tag, favorite_owner) in [("own", "u-1"), ("local", affine_store::LOCAL_USER_ID)] {
+            let dir = temp_dir(&format!("snapshots-only-{tag}"));
+            let store = SqliteWorkspaceStore::open(&dir, "workspace", "local", "ws-snap")
+                .await
+                .unwrap();
+            let favorite = DocRecord {
+                doc_id: UserdataTableName::Favorite.local_doc_id(favorite_owner),
+                ..favorite.clone()
+            };
+            for record in [&root, &properties, &favorite] {
+                assert!(store.storage().set_doc_snapshot(record).await.unwrap());
+            }
+            assert!(
+                store
+                    .storage()
+                    .get_doc_clocks(None)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            store.close().await;
+            let path = resolve_workspace_db_path(&dir, "workspace", "local", "ws-snap").unwrap();
+            for read_only in [false, true] {
+                let store = if read_only {
+                    SqliteWorkspaceStore::open_existing_file(&path)
+                        .await
+                        .unwrap()
+                } else {
+                    SqliteWorkspaceStore::open(&dir, "workspace", "local", "ws-snap")
+                        .await
+                        .unwrap()
+                };
+                let loaded = open_session(&store, 42).await;
+                let case = format!("{tag} read_only={read_only}");
+                assert!(loaded.is_doc_favorite(&doc_id), "{case}");
+                {
+                    let guard = loaded.directory().lock_directory();
+                    let pages = guard.db().root().list_pages().unwrap();
+                    assert!(pages.iter().any(|page| page.id == doc_id), "{case}");
+                    let row = guard
+                        .db()
+                        .db_table(WorkspaceDbTableName::DocProperties)
+                        .and_then(|table| table.get_row::<serde_json::Value>(&doc_id).ok()?)
+                        .unwrap();
+                    assert_eq!(row["primaryMode"], "edgeless", "{case}");
+                }
+                store.close().await;
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
 }
 
 #[cfg(test)]

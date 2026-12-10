@@ -31,6 +31,9 @@ use crate::{ClientError, ClientResult, search::BlockSearchHit};
 const NO_CLOCK: i64 = i64::MIN;
 /// The client ID of the sessions that decode a document. They never write.
 const READER_CLIENT_ID: u64 = 1;
+/// The most pages that one read transaction of [`WorkspaceBlockIndex::reconcile`] gives. This
+/// bound keeps the content of a large change out of memory at one time.
+const READ_CHUNK_DOCS: usize = 128;
 /// The most characters of a hit snippet.
 const SNIPPET_CHARS: usize = 120;
 
@@ -131,24 +134,29 @@ impl WorkspaceBlockIndex {
                 })
                 .collect(),
         };
-        for (doc_id, stamp) in changed {
-            let record = storage
-                .get_doc_readonly(&doc_id)
+        for chunk in changed.chunks(READ_CHUNK_DOCS) {
+            let ids: Vec<String> = chunk.iter().map(|(doc_id, _)| doc_id.clone()).collect();
+            let mut records = storage
+                .get_docs_readonly_batch(&ids)
                 .await
                 .map_err(store_error)?;
-            // A page without content, or with content that does not decode, keeps a marker
-            // with no block, so only a new clock reads it again.
-            let blocks = record
-                .and_then(|record| {
-                    let mut page = PageDocSession::new(doc_id.as_str(), READER_CLIENT_ID).ok()?;
-                    page.apply_remote_update_v1(&record.bin).ok()?;
-                    searchable_blocks(&page).ok()
-                })
-                .unwrap_or_default();
-            self.index
-                .replace_doc(&doc_id, stamp, blocks)
-                .map_err(store_error)?;
-            report.indexed += 1;
+            for (doc_id, stamp) in chunk {
+                // A page without content, or with content that does not decode, keeps a marker
+                // with no block, so only a new clock reads it again.
+                let blocks = records
+                    .remove(doc_id)
+                    .and_then(|record| {
+                        let mut page =
+                            PageDocSession::new(doc_id.as_str(), READER_CLIENT_ID).ok()?;
+                        page.apply_remote_update_v1(&record.bin).ok()?;
+                        searchable_blocks(&page).ok()
+                    })
+                    .unwrap_or_default();
+                self.index
+                    .replace_doc(doc_id, *stamp, blocks)
+                    .map_err(store_error)?;
+                report.indexed += 1;
+            }
         }
         Ok(report)
     }
@@ -166,18 +174,17 @@ impl WorkspaceBlockIndex {
             let root = storage.get_doc_readonly(workspace_id).await.ok()??;
             let root =
                 WorkspaceRootDoc::from_update_v1(workspace_id, READER_CLIENT_ID, &root.bin).ok()?;
-            let pages = root
-                .list_pages()
-                .ok()?
-                .into_iter()
-                .filter(|page| {
-                    !page.trashed
-                        && page.id != workspace_id
-                        && !page.id.starts_with("db$")
-                        && !page.id.starts_with("userdata$")
-                })
-                .map(|page| page.id)
-                .collect();
+            let mut pages = BTreeSet::new();
+            root.for_each_page(|page| {
+                if !page.trashed
+                    && page.id != workspace_id
+                    && !page.id.starts_with("db$")
+                    && !page.id.starts_with("userdata$")
+                {
+                    pages.insert(page.id.clone());
+                }
+            })
+            .ok()?;
             self.pages = Some((root_stamp, pages));
         }
         let deleted: BTreeSet<String> = storage
@@ -207,5 +214,91 @@ impl WorkspaceBlockIndex {
         sidecar::store(sidecar, &bytes).map_err(store_error)?;
         self.index.mark_persisted(sequence);
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use affine_store::workspace_db::root_doc::PageIdSource;
+    use blocksuite_playground_doc::schema::{BlockSpec, ParagraphType};
+
+    use super::*;
+
+    fn page_update(id: &str, text: &str) -> Vec<u8> {
+        let mut page = PageDocSession::new(id, 3).unwrap();
+        page.add_block("page", BlockSpec::Page { title: id.into() }, None, None, 1)
+            .unwrap();
+        page.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("page"),
+            None,
+            2,
+        )
+        .unwrap();
+        let paragraph = BlockSpec::Paragraph {
+            paragraph_type: ParagraphType::Text,
+            text: text.into(),
+        };
+        page.add_block("p", paragraph, Some("note"), None, 3)
+            .unwrap();
+        page.encode_update_v1().unwrap()
+    }
+
+    #[tokio::test]
+    async fn pages_in_many_read_batches_and_pages_with_only_a_clock_are_indexed_once() {
+        const PAGES: usize = 2 * READ_CHUNK_DOCS + 4;
+        let storage = SqliteDocStorage::new(":memory:");
+        storage.connect().await.unwrap();
+        let mut root = WorkspaceRootDoc::new("ws", 2);
+        root.initialize_meta().unwrap();
+        let mut now_ms = 1_000;
+        for n in 0..PAGES {
+            let id = format!("p{n}");
+            root.create_page(PageIdSource::Explicit(&id), &id, now_ms)
+                .unwrap();
+            let word = if n == PAGES - 2 { "zephyr" } else { "common" };
+            now_ms += 1;
+            storage
+                .push_update(&id, page_update(&id, word), now_ms)
+                .await
+                .unwrap();
+            if n % 2 == 1 {
+                // Keep the clock and drop the content.
+                let merged: Vec<_> = storage
+                    .get_doc_updates(&id)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|update| update.timestamp)
+                    .collect();
+                storage.mark_updates_merged(&id, &merged).await.unwrap();
+                assert!(storage.get_doc_readonly(&id).await.unwrap().is_none());
+            }
+        }
+        storage
+            .push_update("ws", root.encode_update_v1().unwrap(), now_ms + 1)
+            .await
+            .unwrap();
+
+        let mut index = WorkspaceBlockIndex::open(None, BlockIndexOptions::default()).unwrap();
+        let report = index.reconcile(&storage, "ws").await.unwrap();
+        assert_eq!(
+            report,
+            Reconciled {
+                removed: 0,
+                indexed: PAGES
+            }
+        );
+        assert_eq!(index.index().stamps().len(), PAGES);
+        let hits: Vec<_> = index
+            .search("zephyr")
+            .unwrap()
+            .into_iter()
+            .map(|hit| hit.doc_id)
+            .collect();
+        assert_eq!(hits, [format!("p{}", PAGES - 2)]);
+        let again = index.reconcile(&storage, "ws").await.unwrap();
+        assert_eq!(again, Reconciled::default());
     }
 }
