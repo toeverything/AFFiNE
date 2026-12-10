@@ -1,5 +1,7 @@
 import { formatAccountScope } from './idb-storage.js';
 
+const SESSION_ENDPOINT = '/api/auth/session';
+
 /** Resolve URLs against the Web deployment and reject credentials and foreign origins. */
 function sameOriginUrl(input, origin, socket = false) {
   const base = new URL(origin);
@@ -69,8 +71,15 @@ export function createWebHttpTransport({
         headers.delete(name);
       }
       if (credentials === 'same-origin') {
+        // The session endpoint names the user of the HttpOnly session cookie, and its answer
+        // sets `affine_user_id` again after a browser restart dropped it. The caller checks
+        // that user, so this read goes out whatever the cookie names. Any other request of an
+        // account waits for a cookie that names the account.
+        const sessionProbe =
+          method === 'GET' && endpoint.pathname === SESSION_ENDPOINT;
         if (
           accountId &&
+          !sessionProbe &&
           readCookieValue('affine_user_id', document) !== accountId
         ) {
           return null;

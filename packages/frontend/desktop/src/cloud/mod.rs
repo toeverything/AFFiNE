@@ -150,8 +150,11 @@ pub struct DesktopCloudState {
     pub(super) retry_web_catalog: bool,
     /// The accounts sign in with the browser cookie of the page origin.
     pub(super) cookie_sessions: bool,
-    /// Scheduler time of the last answer of the session endpoint.
+    /// Scheduler time of the last answer of the session endpoint, or of the last check that a
+    /// refused request sent.
     pub(super) web_session_checked_ms: Option<i64>,
+    /// The session check that waits for the end of the minute after the last answer.
+    pub(super) web_session_recheck: Option<ui::Task<()>>,
     /// The record of the last cloud workspace that the host keeps.
     pub(super) last_workspace: Option<std::rc::Rc<dyn LastWorkspaceStore>>,
     /// The workspace that the start waits to open.

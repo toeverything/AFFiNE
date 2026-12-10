@@ -1046,6 +1046,8 @@ async function main() {
 
     page = await connect(debugPort);
     await checkDesktopCloud(page, url, cloudFixture);
+    // The signed-in page would go on with its session checks while the next check runs.
+    await page.send('Page.close').catch(() => {});
     page.ws.close();
     page = undefined;
 
@@ -1112,6 +1114,18 @@ function desktopCloudFixture() {
           csrf: req.headers['x-affine-csrf-token'],
         });
         res.setHeader('Content-Type', 'application/json');
+        // As the server does, a live HttpOnly session sets `affine_user_id` again.
+        if (
+          operation === 'session' &&
+          !fixture.offline &&
+          !fixture.expired &&
+          /(?:^|; )affine_session=desktop(?:;|$)/.test(req.headers.cookie ?? '')
+        ) {
+          res.setHeader(
+            'Set-Cookie',
+            'affine_user_id=fixture-user; Path=/; SameSite=Lax'
+          );
+        }
         if (fixture.offline) {
           res.statusCode = 503;
           res.end(JSON.stringify({ name: 'SERVICE_UNAVAILABLE' }));
@@ -1119,7 +1133,11 @@ function desktopCloudFixture() {
           res.statusCode = 401;
           res.end(JSON.stringify({ name: 'AUTHENTICATION_REQUIRED' }));
         } else if (operation === 'session') {
-          res.end(JSON.stringify({ user: account }));
+          // As the server does, a request without the session cookie names no user.
+          const signedIn = /(?:^|; )affine_session=desktop(?:;|$)/.test(
+            req.headers.cookie ?? ''
+          );
+          res.end(JSON.stringify({ user: signedIn ? account : null }));
         } else if (operation === 'accountProfile') {
           res.end(JSON.stringify({ data: { currentUser: account } }));
         } else if (operation === 'listWorkspaces') {
@@ -1185,6 +1203,8 @@ async function checkDesktopCloud(page, url, fixture) {
   await page.load('Page.navigate', {
     url: origin + '/fixture-desktop-session',
   });
+  // The earlier pages had no account and asked the session endpoint of the origin.
+  fixture.requests.length = 0;
   await page.load('Page.navigate', { url });
   await waitFor(
     'the offline cloud startup attempt',
@@ -1310,6 +1330,40 @@ async function checkDesktopCloud(page, url, fixture) {
   ]);
   await checkDesktopReplicaWrites(page);
   assert.deepEqual(page.errors, []);
+
+  // A browser restart drops the `affine_user_id` cookie of the browser session and keeps the
+  // HttpOnly session cookie. The start asks the session endpoint first, which sets the cookie
+  // again, and the account reads its catalog without a new sign-in.
+  await page.evaluate("document.cookie = 'affine_user_id=; Path=/; Max-Age=0'");
+  assert.doesNotMatch(
+    await page.evaluate('document.cookie'),
+    /(?:^|; )affine_user_id=/
+  );
+  const beforeRestart = fixture.requests.length;
+  await page.load('Page.navigate', { url });
+  await waitFor('the catalog after a browser restart', () =>
+    ['accountProfile', 'listWorkspaces'].every(operation =>
+      fixture.requests
+        .slice(beforeRestart)
+        .some(request => request.operation === operation)
+    )
+  );
+  const restarted = fixture.requests.slice(beforeRestart);
+  const restartOrder = restarted.map(request => request.operation);
+  assert.equal(restartOrder[0], 'session', restartOrder.join(', '));
+  assert.ok(
+    restartOrder.indexOf('session') < restartOrder.indexOf('accountProfile'),
+    restartOrder.join(', ')
+  );
+  for (const request of restarted) {
+    assert.equal(request.status, 200, request.operation);
+    assert.match(request.cookie, /(?:^|; )affine_session=desktop(?:;|$)/);
+  }
+  assert.match(
+    await page.evaluate('document.cookie'),
+    /(?:^|; )affine_user_id=fixture-user(?:;|$)/
+  );
+  assert.deepEqual(page.errors, []);
   for (const name of [
     'affine_session',
     'affine_user_id',
@@ -1318,7 +1372,7 @@ async function checkDesktopCloud(page, url, fixture) {
     await page.send('Network.deleteCookies', { name, url: origin });
   }
   console.log(
-    'Desktop cloud passed: offline recovery, cookie catalog, CSRF, expired session, and local copy commit, abort and quota rollback'
+    'Desktop cloud passed: offline recovery, cookie catalog, CSRF, expired session, local copy commit, abort and quota rollback, and a browser restart that keeps the sign-in'
   );
 }
 

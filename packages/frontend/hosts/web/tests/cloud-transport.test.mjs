@@ -527,6 +527,48 @@ void test('Desktop cloud and public transports enforce separate cookie and CSRF 
   ]);
 });
 
+void test('the session read goes out whatever the user cookie names and other account requests wait for the account', async () => {
+  const requests = [
+    ['GET', '/api/auth/session', true],
+    ['HEAD', '/api/auth/session', false],
+    ['GET', '/api/auth/sessions', false],
+    ['POST', '/graphql', false],
+    ['GET', '/api/workspaces/ws/blobs/v1/key', false],
+  ];
+  // (cookie, it names the account): a browser restart drops `affine_user_id`.
+  for (const [cookie, named] of [
+    ['', false],
+    ['affine_user_id=', false],
+    ['affine_user_id=bob', false],
+    ['affine_user_id=lin', true],
+  ]) {
+    const calls = [];
+    const transport = createWebHttpTransport({
+      origin,
+      document: { cookie },
+      credentialsMode: 'same-origin',
+      async fetchImpl(url, init) {
+        calls.push([init.method, url.pathname]);
+        return new Response(init.method === 'HEAD' ? null : '{}');
+      },
+    });
+    for (const [method, url, probe] of requests) {
+      const sent = named || probe;
+      const before = calls.length;
+      const response = await transport.request({
+        url,
+        method,
+        accountId: 'lin',
+      });
+      assert.equal(calls.length - before, sent ? 1 : 0, `${cookie} ${url}`);
+      assert.equal(response.status, sent ? 200 : 401, `${cookie} ${url}`);
+    }
+    const stream = transport.openStream({ url: '/graphql', accountId: 'lin' });
+    assert.equal((await stream.head).status, named ? 200 : 401, cookie);
+    assert.equal(calls.length, named ? requests.length + 1 : 1, cookie);
+  }
+});
+
 void test('HTTP streams give each chunk as it arrives and cancel the fetch', async () => {
   let controller;
   const calls = [];

@@ -136,6 +136,9 @@ pub struct DesktopCloud {
     /// The account whose session the session endpoint answered during the current account
     /// operation.
     pub(super) web_session_answered: Option<AccountScope>,
+    /// The session check that the shell sends a minute later: the start got no answer, or the
+    /// server refused a catalog read of an account whose cookie session stayed live.
+    pub(super) web_session_retry: Option<super::web_session::WebSessionSource>,
     /// The record port and the link of the start, until the shell takes them.
     pub(super) restore_request: Option<super::last_workspace::RestoreRequest>,
     /// The accounts whose workspace list the server answered.
@@ -167,6 +170,7 @@ impl DesktopCloud {
             license: None,
             admin: None,
             web_session_answered: None,
+            web_session_retry: None,
             restore_request: None,
             loaded_catalogs: Default::default(),
         }
@@ -284,12 +288,17 @@ impl DesktopCloud {
                 });
             }
         }
-        self.reload_catalogs(now_ms).await;
+        let startup = super::web_session::WebSessionSource::Startup;
+        self.reload_catalogs(now_ms, startup).await;
         Ok(())
     }
 
-    pub(super) async fn reload_catalogs(&mut self, now_ms: i64) {
-        if !self.revalidate_web_session(now_ms).await {
+    pub(super) async fn reload_catalogs(
+        &mut self,
+        now_ms: i64,
+        source: super::web_session::WebSessionSource,
+    ) {
+        if !self.revalidate_web_session(now_ms, None, source).await {
             return;
         }
         for scope in self.coordinator.visible_accounts() {
@@ -613,6 +622,10 @@ impl DesktopCloud {
     ) -> ClientResult<()> {
         let account_sealed = workspace_id.is_none() || error == RemoteError::AccountDeleted;
         match error {
+            // Only the session endpoint ends a cookie session.
+            RemoteError::SessionExpired if self.registry.platform() == PlatformKind::Web => {
+                self.recheck_refused_web_session(scope, now_ms).await;
+            }
             RemoteError::SessionExpired => {
                 self.stop_migration(scope, false).await;
                 self.coordinator.on_session_expired(scope);

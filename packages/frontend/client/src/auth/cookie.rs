@@ -196,3 +196,115 @@ impl AuthCoordinator {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        auth::vault::VaultFuture,
+        remote::{SessionCredentials, SessionGrant},
+        test_ports::{MemoryVault, ScriptedSessionPort, block_on, grant, scope},
+    };
+
+    /// A vault where another tab writes the record of the account once, between the session
+    /// check and its write.
+    struct WriteDuringCheck {
+        inner: MemoryVault,
+        write: Option<Box<dyn FnOnce(&mut AccountCredentials)>>,
+    }
+
+    impl CredentialVault for WriteDuringCheck {
+        fn accounts(&mut self) -> VaultFuture<'_, Vec<AccountScope>> {
+            self.inner.accounts()
+        }
+        fn load<'a>(&'a mut self, scope: &'a AccountScope) -> VaultFuture<'a, AccountCredentials> {
+            self.inner.load(scope)
+        }
+        fn compare_and_swap(
+            &mut self,
+            expected_generation: Option<u64>,
+            next: AccountCredentials,
+        ) -> VaultFuture<'_, ()> {
+            if let Some(write) = self.write.take()
+                && let Some(record) = self.inner.records.get_mut(&next.scope)
+            {
+                write(record);
+            }
+            self.inner.compare_and_swap(expected_generation, next)
+        }
+        fn remove<'a>(
+            &'a mut self,
+            scope: &'a AccountScope,
+            expected_generation: u64,
+        ) -> VaultFuture<'a, ()> {
+            self.inner.remove(scope, expected_generation)
+        }
+        fn signed_out<'a>(&'a mut self, scope: &'a AccountScope) -> VaultFuture<'a, bool> {
+            self.inner.signed_out(scope)
+        }
+    }
+
+    fn cookie_grant(user: &str) -> SessionGrant {
+        SessionGrant {
+            credentials: SessionCredentials::Cookie,
+            ..grant(user, "", "", "")
+        }
+    }
+
+    #[test]
+    fn a_live_answer_heals_an_expired_record_that_another_tab_wrote_during_the_check() {
+        let alice = scope("alice");
+        // (case, write of the other tab, access after the check, record stays expired)
+        type Write = Box<dyn FnOnce(&mut AccountCredentials)>;
+        let cases: [(&str, Write, AccountAccess, bool); 3] = [
+            (
+                "same sign-in",
+                Box::new(|record| record.generation += 1),
+                AccountAccess::Active,
+                false,
+            ),
+            (
+                "healed already",
+                Box::new(|record| {
+                    record.generation += 1;
+                    record.session_expired = false;
+                }),
+                AccountAccess::Active,
+                false,
+            ),
+            (
+                "new sign-in",
+                Box::new(|record| {
+                    record.generation += 1;
+                    record.session_epoch += 1;
+                }),
+                AccountAccess::ReauthRequired,
+                true,
+            ),
+        ];
+        for (case, write, access, expired) in cases {
+            let mut auth = AuthCoordinator::new();
+            let mut inner = MemoryVault::default();
+            block_on(auth.complete_sign_in(&mut inner, cookie_grant("alice"))).unwrap();
+            inner.records.get_mut(&alice).unwrap().session_expired = true;
+            let mut auth = AuthCoordinator::new();
+            block_on(auth.restore(&mut inner)).unwrap();
+            assert_eq!(auth.access(&alice), AccountAccess::ReauthRequired, "{case}");
+            let mut vault = WriteDuringCheck {
+                inner,
+                write: Some(write),
+            };
+            let mut port = ScriptedSessionPort::default();
+            port.refresh_results.push_back(Ok(cookie_grant("alice")));
+            let check = block_on(auth.revalidate_cookie_session(&mut vault, &mut port, &alice))
+                .expect(case);
+            assert!(check.answered, "{case}");
+            assert_eq!(auth.access(&alice), access, "{case}");
+            let record = &vault.inner.records[&alice];
+            assert_eq!(record.session_expired, expired, "{case}");
+            if access == AccountAccess::Active {
+                assert_eq!(auth.generation(&alice), Some(record.generation), "{case}");
+            }
+        }
+    }
+}

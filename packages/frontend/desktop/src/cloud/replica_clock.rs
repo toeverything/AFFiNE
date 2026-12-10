@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, time::Duration};
 use affine_store::workspace_db::{USERDATA_TABLE_NAMES, WORKSPACE_DB_TABLE_NAMES};
 use ui::Context;
 
-use super::web_replica::web_cloud_metadata;
+use super::{web_replica::web_cloud_metadata, web_session::WebSessionSource};
 use crate::{
     DesktopShellView,
     doc_store::{LoadedWorkspaceMetadata, unhydrated_doc_entry},
@@ -63,6 +63,11 @@ impl DesktopShellView {
 
     /// Read the catalogs again after the network came back.
     pub fn web_cloud_online(&mut self, cx: &mut Context<Self>) {
+        self.reload_web_cloud(WebSessionSource::Online, cx);
+    }
+
+    /// Check the cookie session and read the catalogs again. `source` names what asked.
+    pub(super) fn reload_web_cloud(&mut self, source: WebSessionSource, cx: &mut Context<Self>) {
         if self.cloud.busy {
             self.cloud.retry_web_catalog = true;
             return;
@@ -72,7 +77,7 @@ impl DesktopShellView {
         let now = self.cloud_now_ms();
         self.run_cloud(
             async move |cloud| {
-                cloud.reload_catalogs(now).await;
+                cloud.reload_catalogs(now, source).await;
                 Ok(())
             },
             |this, (), cx| {

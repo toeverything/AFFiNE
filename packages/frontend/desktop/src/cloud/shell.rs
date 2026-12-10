@@ -103,7 +103,7 @@ impl DesktopShellView {
             let succeeded = result.is_ok();
             let updated = shell.update(cx, |this, cx| {
                 cloud.publish(&mut this.cloud);
-                this.take_web_session_answer(&mut cloud);
+                this.take_web_session_answer(&mut cloud, cx);
                 let notice = cloud.notice.take();
                 let current_dialog = this.cloud.dialog_revision == revision;
                 let signing_in = std::mem::take(&mut this.cloud.sign_in_pending);

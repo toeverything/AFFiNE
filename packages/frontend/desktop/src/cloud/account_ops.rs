@@ -689,6 +689,8 @@ pub(super) mod tests {
     #[derive(Default)]
     pub(crate) struct Fake {
         pub(crate) credentials: RefCell<Option<AccountCredentials>>,
+        /// The record of a second account of the vault.
+        pub(crate) second: RefCell<Option<AccountCredentials>>,
         quota_held: RefCell<(bool, Option<Waker>)>,
         quota_error: RefCell<Option<RemoteError>>,
         sign_outs: RefCell<Vec<String>>,
@@ -710,6 +712,9 @@ pub(super) mod tests {
         /// The workspaces that the catalog lists, and whether its answer waits.
         pub(crate) catalog: RefCell<Vec<RemoteWorkspace>>,
         pub(crate) catalog_held: RefCell<(bool, Option<Waker>)>,
+        /// The next answers of the profile read and of the workspace list read.
+        pub(crate) profile_errors: RefCell<std::collections::VecDeque<RemoteError>>,
+        pub(crate) list_errors: RefCell<std::collections::VecDeque<RemoteError>>,
         /// The workspaces that the host opened, and whether an open waits.
         pub(crate) opened: RefCell<Vec<String>>,
         pub(crate) open_held: RefCell<(bool, Option<Waker>)>,
@@ -796,6 +801,16 @@ pub(super) mod tests {
                     *fake.credentials.borrow_mut() = Some(record);
                 }
                 let answer = fake.session_answers.borrow_mut().pop_front();
+                if scope.user_id.is_empty() {
+                    // A probe without a user: the server sets the cookie of a live session, and
+                    // the answer names no account that the probe asked for.
+                    let user = answer.unwrap_or(Err(RemoteError::SessionExpired))?;
+                    *fake.cookie.borrow_mut() = Some(AccountScope {
+                        origin: scope.origin.clone(),
+                        user_id: user,
+                    });
+                    return Err(RemoteError::SessionExpired);
+                }
                 let user = answer.unwrap_or_else(|| Ok(scope.user_id.clone()))?;
                 Ok(SessionGrant {
                     scope: AccountScope {
@@ -841,7 +856,10 @@ pub(super) mod tests {
                     Poll::Ready(())
                 })
                 .await;
-                Ok(fake.catalog.borrow().clone())
+                match fake.list_errors.borrow_mut().pop_front() {
+                    Some(error) => Err(error),
+                    None => Ok(fake.catalog.borrow().clone()),
+                }
             })
         }
         fn create_workspace<'a>(
@@ -863,7 +881,9 @@ pub(super) mod tests {
             &'a mut self,
             _: &'a AccountScope,
         ) -> RemoteFuture<'a, AccountProfile> {
+            let error = self.0.profile_errors.borrow_mut().pop_front();
             Box::pin(async {
+                error.map_or(Ok(()), Err)?;
                 Ok(AccountProfile {
                     id: "lin".into(),
                     email: Some("lin@example.com".into()),
@@ -984,17 +1004,16 @@ pub(super) mod tests {
 
     impl CredentialVault for Ports {
         fn accounts(&mut self) -> VaultFuture<'_, Vec<AccountScope>> {
-            let accounts = self
-                .0
-                .credentials
-                .borrow()
-                .iter()
+            let (first, second) = (self.0.credentials.borrow(), self.0.second.borrow());
+            let accounts = (first.iter().chain(second.iter()))
                 .map(|c| c.scope.clone())
                 .collect();
             Box::pin(async move { Ok(accounts) })
         }
         fn load<'a>(&'a mut self, scope: &'a AccountScope) -> VaultFuture<'a, AccountCredentials> {
-            let record = (self.0.credentials.borrow().clone()).filter(|r| &r.scope == scope);
+            let record = (self.0.credentials.borrow().clone())
+                .filter(|r| &r.scope == scope)
+                .or_else(|| (self.0.second.borrow().clone()).filter(|r| &r.scope == scope));
             Box::pin(async move { record.ok_or(VaultError::NotFound) })
         }
         fn compare_and_swap(
@@ -1002,7 +1021,13 @@ pub(super) mod tests {
             expected: Option<u64>,
             record: AccountCredentials,
         ) -> VaultFuture<'_, ()> {
-            let mut stored = self.0.credentials.borrow_mut();
+            let second = (self.0.second.borrow().as_ref())
+                .is_some_and(|second| second.scope == record.scope);
+            let mut stored = if second {
+                self.0.second.borrow_mut()
+            } else {
+                self.0.credentials.borrow_mut()
+            };
             let current = (stored.as_ref())
                 .filter(|current| current.scope == record.scope)
                 .map(|current| current.generation);
@@ -1852,49 +1877,282 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn web_session_401_within_a_minute_of_an_answer_ends_the_session_without_a_new_check() {
-        let harness = Harness::web(Some(cookie_record("lin", false)), Some("lin"), false);
-        assert_eq!(harness.fake.session_checks.get(), 1);
-        harness.shell(|view, cx| {
-            assert_eq!(view.cloud.access(&scope()), AccountAccess::Active);
-            view.cloud_remote_error(scope(), None, RemoteError::SessionExpired, cx);
-        });
-        harness.platform.run_until_parked();
-        assert_eq!(harness.fake.session_checks.get(), 1);
-        harness.shell(|view, _| {
-            assert_eq!(view.cloud.access(&scope()), AccountAccess::ReauthRequired);
-        });
-
-        // Network failures, rate limits, and server errors keep the account as it is.
-        for answer in [
-            RemoteError::TransientNetwork,
-            RemoteError::RateLimited {
-                retry_after_ms: None,
-            },
-            RemoteError::Protocol("503".into()),
-        ] {
+    fn refused_requests_within_a_minute_of_an_answer_share_one_check_at_its_end() {
+        use AccountAccess::{Active, ReauthRequired, SignedOut};
+        // (case, answer of the session endpoint, sign-out mark, requests, access after it)
+        let cases = [
+            ("live", None, false, 2, Active),
+            (
+                "offline",
+                Some(Err(RemoteError::TransientNetwork)),
+                false,
+                2,
+                Active,
+            ),
+            (
+                "server error",
+                Some(Err(RemoteError::Protocol("503".into()))),
+                false,
+                2,
+                Active,
+            ),
+            (
+                "rate limit",
+                Some(Err(RemoteError::RateLimited {
+                    retry_after_ms: None,
+                })),
+                false,
+                2,
+                Active,
+            ),
+            (
+                "no user",
+                Some(Err(RemoteError::SessionExpired)),
+                false,
+                2,
+                ReauthRequired,
+            ),
+            (
+                "another user",
+                Some(Ok("bob".to_owned())),
+                false,
+                2,
+                ReauthRequired,
+            ),
+            ("signed out", None, true, 1, SignedOut),
+        ];
+        for (case, answer, signed_out, requests, access) in cases {
             let harness = Harness::web(Some(cookie_record("lin", false)), Some("lin"), false);
+            assert_eq!(harness.fake.session_checks.get(), 1, "{case}");
+            let resumes = resumed(&harness.fake, &scope());
+            // Replicas and other account requests are refused again and again in the minute.
+            harness.shell(|view, cx| {
+                for workspace in [Some("ws"), None, Some("ws"), None] {
+                    let workspace = workspace.map(str::to_owned);
+                    view.cloud_remote_error(scope(), workspace, RemoteError::SessionExpired, cx);
+                }
+            });
+            harness.platform.run_until_parked();
+            assert_eq!(harness.fake.session_checks.get(), 1, "{case}");
+            harness.shell(|view, _| assert_eq!(view.cloud.access(&scope()), Active, "{case}"));
+            assert!(
+                (harness.fake.effects.borrow().iter())
+                    .all(|effect| !matches!(effect, AuthEffect::StopSync { .. })),
+                "{case}"
+            );
+            harness.fake.session_answers.borrow_mut().extend(answer);
+            if signed_out {
+                harness.fake.signed_out.borrow_mut().insert(scope());
+            }
+            // One check goes at the end of the minute, and only its answer ends the session.
+            (harness.platform).advance_clock(std::time::Duration::from_secs(60));
+            harness.platform.run_until_parked();
+            assert_eq!(harness.fake.session_checks.get(), requests, "{case}");
+            harness.shell(|view, _| assert_eq!(view.cloud.access(&scope()), access, "{case}"));
+            let resumed_now = resumed(&harness.fake, &scope());
+            assert_eq!(resumed_now, resumes + usize::from(case == "live"), "{case}");
+            // No further check waits.
+            (harness.platform).advance_clock(std::time::Duration::from_secs(120));
+            harness.platform.run_until_parked();
+            assert_eq!(harness.fake.session_checks.get(), requests, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_refused_profile_or_catalog_read_asks_the_session_endpoint_and_reads_again_after_a_minute()
+    {
+        use AccountAccess::{Active, ReauthRequired};
+        // (case, refused profile reads, refused list reads, answers of the session endpoint,
+        // requests at the start, access after the start)
+        let cases = [
+            ("no current user", 2, 0, Vec::new(), 2, Active),
+            ("refused list", 0, 2, Vec::new(), 2, Active),
+            (
+                "offline check",
+                2,
+                0,
+                vec![Ok("lin".to_owned()), Err(RemoteError::TransientNetwork)],
+                2,
+                Active,
+            ),
+            (
+                "no user",
+                1,
+                0,
+                vec![Ok("lin".to_owned()), Err(RemoteError::SessionExpired)],
+                2,
+                ReauthRequired,
+            ),
+        ];
+        for (case, profiles, lists, answers, requests, access) in cases {
+            let fake = Fake::default();
+            *fake.credentials.borrow_mut() = Some(cookie_record("lin", false));
+            *fake.cookie.borrow_mut() = Some(scope());
+            (fake.profile_errors.borrow_mut())
+                .extend((0..profiles).map(|_| RemoteError::SessionExpired));
+            (fake.list_errors.borrow_mut()).extend((0..lists).map(|_| RemoteError::SessionExpired));
+            fake.session_answers.borrow_mut().extend(answers);
+            let harness = Harness::web_with(Rc::new(fake));
+            assert_eq!(harness.fake.session_checks.get(), requests, "{case}");
+            harness.shell(|view, _| {
+                assert_eq!(view.cloud.access(&scope()), access, "{case}");
+                assert!(!view.cloud.loaded_catalogs.contains(&scope()), "{case}");
+            });
+            if access != Active {
+                (harness.platform).advance_clock(std::time::Duration::from_secs(180));
+                harness.platform.run_until_parked();
+                assert_eq!(harness.fake.session_checks.get(), requests, "{case}");
+                continue;
+            }
+            assert!(
+                (harness.fake.effects.borrow().iter())
+                    .all(|effect| !matches!(effect, AuthEffect::StopSync { .. })),
+                "{case}"
+            );
+            // The read goes again once a minute, with one check before it and one after a
+            // refusal, until the server answers it.
+            let mut checks = requests;
+            for _ in 1..profiles.max(lists) {
+                (harness.platform).advance_clock(std::time::Duration::from_secs(60));
+                harness.platform.run_until_parked();
+                checks += 2;
+                assert_eq!(harness.fake.session_checks.get(), checks, "{case}");
+                harness.shell(|view, _| assert_eq!(view.cloud.access(&scope()), Active, "{case}"));
+            }
+            (harness.platform).advance_clock(std::time::Duration::from_secs(60));
+            harness.platform.run_until_parked();
+            assert_eq!(harness.fake.session_checks.get(), checks + 1, "{case}");
+            harness.shell(|view, _| {
+                assert_eq!(view.cloud.access(&scope()), Active, "{case}");
+                assert!(view.cloud.loaded_catalogs.contains(&scope()), "{case}");
+            });
+            (harness.platform).advance_clock(std::time::Duration::from_secs(180));
+            harness.platform.run_until_parked();
+            assert_eq!(harness.fake.session_checks.get(), checks + 1, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_start_without_the_user_cookie_syncs_only_after_the_session_endpoint_names_the_account() {
+        use AccountAccess::{Active, ReauthRequired};
+        let (lin, bob) = (scope(), user("bob"));
+        // (case, answers of the start: the probe without a user and the check of the account
+        // that the server named, access of lin, requests and resumes of lin at the start)
+        let cases = [
+            ("same user", vec![Ok("lin".to_owned())], Active, 2, 1),
+            (
+                "another user",
+                vec![Ok("bob".to_owned())],
+                ReauthRequired,
+                2,
+                0,
+            ),
+            (
+                "offline",
+                vec![Err(RemoteError::TransientNetwork)],
+                Active,
+                1,
+                0,
+            ),
+            (
+                "server error",
+                vec![Err(RemoteError::Protocol("503".into()))],
+                Active,
+                1,
+                0,
+            ),
+        ];
+        for (case, answers, access, requests, resumes) in cases {
+            // A browser restart dropped `affine_user_id` and kept the HttpOnly session cookie.
+            let fake = Fake::default();
+            *fake.credentials.borrow_mut() = Some(cookie_record("lin", false));
+            fake.session_answers.borrow_mut().extend(answers);
+            let harness = Harness::web_with(Rc::new(fake));
+            assert_eq!(harness.fake.session_checks.get(), requests, "{case}");
+            assert_eq!(resumed(&harness.fake, &lin), resumes, "{case}");
+            harness.shell(|view, _| assert_eq!(view.cloud.access(&lin), access, "{case}"));
+            if case == "another user" {
+                // The session of the browser belongs to bob: bob signs in and syncs.
+                assert_eq!(resumed(&harness.fake, &bob), 1, "{case}");
+                harness.shell(|view, _| assert_eq!(view.cloud.access(&bob), Active, "{case}"));
+            }
+            if resumes == 1 || access != Active {
+                continue;
+            }
+            // The server names lin again: after the return of the network, or a minute after a
+            // start that got no answer.
             harness
                 .fake
                 .session_answers
                 .borrow_mut()
-                .push_back(Err(answer.clone()));
-            harness.shell(|view, cx| view.web_cloud_online(cx));
+                .push_back(Ok("lin".to_owned()));
+            if case == "offline" {
+                harness.shell(|view, cx| view.web_cloud_online(cx));
+            } else {
+                (harness.platform).advance_clock(std::time::Duration::from_secs(60));
+            }
             harness.platform.run_until_parked();
-            harness.shell(|view, _| {
-                assert_eq!(
-                    view.cloud.access(&scope()),
-                    AccountAccess::Active,
-                    "{answer:?}"
-                );
-            });
-            assert!(
-                harness
-                    .fake
-                    .effects
-                    .borrow()
-                    .iter()
-                    .all(|effect| { !matches!(effect, AuthEffect::StopSync { .. }) })
+            assert_eq!(harness.fake.session_checks.get(), requests + 2, "{case}");
+            assert_eq!(resumed(&harness.fake, &lin), 1, "{case}");
+        }
+
+        // Two accounts restore, and the session of the browser belongs to the second one: the
+        // first expires, and the second syncs.
+        let (yan, xin) = (user("yan"), user("xin"));
+        let fake = Fake::default();
+        *fake.credentials.borrow_mut() = Some(cookie_record("yan", false));
+        *fake.second.borrow_mut() = Some(cookie_record("xin", false));
+        fake.session_answers
+            .borrow_mut()
+            .push_back(Ok("xin".to_owned()));
+        let harness = Harness::web_with(Rc::new(fake));
+        assert_eq!(harness.fake.session_checks.get(), 2);
+        assert_eq!(
+            (resumed(&harness.fake, &yan), resumed(&harness.fake, &xin)),
+            (0, 1)
+        );
+        harness.shell(|view, _| {
+            assert_eq!(view.cloud.access(&yan), ReauthRequired);
+            assert_eq!(view.cloud.access(&xin), Active);
+        });
+    }
+
+    #[test]
+    fn a_page_without_an_account_or_the_user_cookie_asks_the_session_endpoint_of_its_origin() {
+        use AccountAccess::{Active, SignedOut};
+        // (case, answer to the probe without a user, sign-out mark, requests, access of lin)
+        let cases = [
+            ("live session", Ok("lin".to_owned()), false, 2, Active),
+            (
+                "no session",
+                Err(RemoteError::SessionExpired),
+                false,
+                1,
+                SignedOut,
+            ),
+            ("signed out", Ok("lin".to_owned()), true, 1, SignedOut),
+            (
+                "offline",
+                Err(RemoteError::TransientNetwork),
+                false,
+                1,
+                SignedOut,
+            ),
+        ];
+        for (case, answer, signed_out, requests, access) in cases {
+            let fake = Fake::default();
+            fake.session_answers.borrow_mut().push_back(answer);
+            if signed_out {
+                fake.signed_out.borrow_mut().insert(scope());
+            }
+            let harness = Harness::web_with(Rc::new(fake));
+            assert_eq!(harness.fake.session_checks.get(), requests, "{case}");
+            harness.shell(|view, _| assert_eq!(view.cloud.access(&scope()), access, "{case}"));
+            assert_eq!(resumed(&harness.fake, &scope()), requests - 1, "{case}");
+            assert_eq!(
+                harness.fake.credentials.borrow().is_some(),
+                access == Active,
+                "{case}"
             );
         }
     }
@@ -1987,7 +2245,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_401_of_a_live_session_resumes_sync_once_and_then_ends_the_session() {
+    fn a_401_of_a_live_session_resumes_sync_and_a_repeat_waits_for_the_end_of_the_minute() {
         let harness = Harness::web(Some(cookie_record("lin", false)), Some("lin"), false);
         let resumes = resumed(&harness.fake, &scope());
         // A minute after the check of the start, a refused replica asks the session endpoint.
@@ -2003,14 +2261,22 @@ pub(super) mod tests {
         harness.shell(|view, _| {
             assert_eq!(view.cloud.access(&scope()), AccountAccess::Active);
         });
-        // The replica is refused again right after: the session ends without another check.
+        // The replica is refused again right after: the session stays, and the check waits
+        // for the end of the minute after the answer.
         harness.shell(|view, cx| {
             view.cloud_remote_error(scope(), Some("ws".into()), RemoteError::SessionExpired, cx);
         });
         harness.platform.run_until_parked();
         assert_eq!(harness.fake.session_checks.get(), 2);
         harness.shell(|view, _| {
-            assert_eq!(view.cloud.access(&scope()), AccountAccess::ReauthRequired);
+            assert_eq!(view.cloud.access(&scope()), AccountAccess::Active);
+        });
+        (harness.platform).advance_clock(std::time::Duration::from_secs(60));
+        harness.platform.run_until_parked();
+        assert_eq!(harness.fake.session_checks.get(), 3);
+        assert_eq!(resumed(&harness.fake, &scope()), resumes + 2);
+        harness.shell(|view, _| {
+            assert_eq!(view.cloud.access(&scope()), AccountAccess::Active);
         });
     }
 
