@@ -615,7 +615,12 @@ pub(super) fn render_page(
             .bg(palette.bg_elevated)
             .border_1()
             .border_color(palette.border)
-            .gap(px(2.0));
+            .gap(px(2.0))
+            .child(a11y_bounds_probe_border(
+                "mobile.keyboard_toolbar.contrib",
+                a11y_bounds.clone(),
+                1.0,
+            ));
         let mut count = 0usize;
         for action in keyboard_toolbar_actions {
             if !action.shows(scope, cx) {

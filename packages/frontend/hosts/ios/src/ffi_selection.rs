@@ -350,17 +350,7 @@ pub unsafe extern "C" fn affine_ios_host_should_forward_touch_immediately(
     let Some(editor) = editor_ref.as_mut() else {
         return false;
     };
-    let view = editor.view();
-    // Shell screens without a page editor own every touch: tabs, rows, and the Search field.
-    let without_editor = editor.root.shell().is_some();
-    editor
-        .app
-        .update(|cx| {
-            view.update(cx, |v, w, _| {
-                v.should_forward_ios_touch_immediately(x, y, w)
-            })
-        })
-        .unwrap_or(without_editor)
+    editor.should_forward_touch_immediately(x, y)
 }
 
 /// Select the word at `(x, y)` and bump `menu_request_seq` (used on read-only stationary long-press).

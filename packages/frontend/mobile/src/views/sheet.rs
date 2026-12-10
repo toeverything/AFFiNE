@@ -35,6 +35,7 @@ pub(super) fn render_active_sheet(
     progress: f32,
     accepts_input: bool,
     text_focus: (&FocusHandle, bool),
+    contrib_focus: &FocusHandle,
     palette: MobilePalette,
     dir: Direction,
     locale: Locale,
@@ -49,6 +50,7 @@ pub(super) fn render_active_sheet(
                     contributed_view,
                     overlay_safe,
                     accepts_input,
+                    contrib_focus,
                     palette.bg_canvas,
                     dir,
                     a11y_bounds,
@@ -61,6 +63,7 @@ pub(super) fn render_active_sheet(
                     progress,
                     accepts_input,
                     captures_input,
+                    contrib_focus,
                     a11y_bounds,
                     cx,
                 );
@@ -697,7 +700,7 @@ pub(super) fn render_active_sheet(
         }
         MobileSheet::Contributed => {
             if let Some(view) = contributed_view {
-                content = content.child(view);
+                content = content.child(div().w_full().track_focus(contrib_focus).child(view));
             }
         }
         MobileSheet::None => {}

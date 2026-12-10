@@ -75,6 +75,34 @@ trap 'rm -rf "$STAGE_DIR"' EXIT
 STAGED_APP="$STAGE_DIR/$APP_BASENAME"
 mkdir "$STAGED_APP"
 
+PLIST_BUDDY="${PLIST_BUDDY:-/usr/libexec/PlistBuddy}"
+EFFECTIVE_BUNDLE_ID="${BUNDLE_ID:-}"
+if [ -z "$EFFECTIVE_BUNDLE_ID" ]; then
+  EFFECTIVE_BUNDLE_ID="$("$PLIST_BUDDY" -c "Print :CFBundleIdentifier" "$INFO_PLIST" 2>/dev/null || true)"
+fi
+if [ -z "$EFFECTIVE_BUNDLE_ID" ]; then
+  echo "ERROR: CFBundleIdentifier is missing from $INFO_PLIST and BUNDLE_ID is unset" >&2
+  exit 1
+fi
+
+# Embed Simulator Keychain entitlements in the Mach-O `__TEXT,__entitlements` section instead of
+# passing `--entitlements` to ad-hoc `codesign`, which AMFI kills on launch in the Simulator.
+ENT_PLIST="$STAGE_DIR/SimulatorEntitlements.plist"
+cat > "$ENT_PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>application-identifier</key>
+  <string>SIMULATOR.${EFFECTIVE_BUNDLE_ID}</string>
+  <key>keychain-access-groups</key>
+  <array>
+    <string>SIMULATOR.${EFFECTIVE_BUNDLE_ID}</string>
+  </array>
+</dict>
+</plist>
+EOF
+
 SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
 echo "==> Linking $APP_NAME against iOS Simulator SDK: $SDK"
 swiftc -emit-executable \
@@ -82,6 +110,10 @@ swiftc -emit-executable \
   -target arm64-apple-ios16.0-simulator \
   -import-objc-header "$IOS_HOST_DIR/include/affine_mobile_host.h" \
   "$RUST_LIB" \
+  -Xlinker -sectcreate \
+  -Xlinker __TEXT \
+  -Xlinker __entitlements \
+  -Xlinker "$ENT_PLIST" \
   -framework UIKit \
   -framework QuartzCore \
   -framework Metal \
@@ -99,7 +131,6 @@ swiftc -emit-executable \
   "${SWIFT_SOURCES[@]}"
 
 cp "$INFO_PLIST" "$STAGED_APP/Info.plist"
-PLIST_BUDDY=/usr/libexec/PlistBuddy
 plist_set() {
   "$PLIST_BUDDY" -c "Set :$1 $2" "$STAGED_APP/Info.plist" 2>/dev/null ||
     "$PLIST_BUDDY" -c "Add :$1 string $2" "$STAGED_APP/Info.plist"

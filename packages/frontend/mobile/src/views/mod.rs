@@ -154,6 +154,7 @@ pub struct MobileShellView {
     pub(crate) connection: Option<crate::connected_workspace::ConnectedWorkspace>,
     clock_origin: Option<ui::scheduler::Instant>,
     pub search_focus: FocusHandle,
+    pub(crate) contrib_sheet_focus: FocusHandle,
     pub published_a11y_tree: AccessibilityTree,
     a11y_sink: Arc<Mutex<dyn PlatformAccessibility + Send>>,
     insets_override: Option<WindowInsets>,
@@ -215,6 +216,7 @@ impl MobileShellView {
             connection: None,
             clock_origin: None,
             search_focus: cx.focus_handle(),
+            contrib_sheet_focus: cx.focus_handle(),
             published_a11y_tree,
             a11y_sink,
             insets_override: None,
@@ -259,6 +261,37 @@ impl MobileShellView {
 
     pub fn clock_ms(&mut self, cx: &Context<Self>) -> f64 {
         self.now_ms(cx)
+    }
+
+    /// Whether the active sheet owns a focused text field: a built-in shell field on
+    /// `search_focus`, or an input-capturing contributed overlay that takes text while focus sits
+    /// on `search_focus` or on a descendant inside the overlay.
+    pub fn sheet_text_field_focused(&mut self, window: &Window, cx: &App) -> bool {
+        match self.state.active_sheet {
+            MobileSheet::None => false,
+            MobileSheet::Contributed => {
+                self.contributed_sheet_takes_text()
+                    && (self.search_focus.is_focused(window)
+                        || self.contrib_sheet_focus.contains_focused(window, cx))
+            }
+            _ => self.search_focus.is_focused(window) && self.state.active_text_field().is_some(),
+        }
+    }
+
+    /// Whether window coordinate `(x, y)` lies inside a floating shell overlay painted above the
+    /// embedded page editor (such as the contributed keyboard toolbar strip).
+    pub fn hit_tests_floating_overlay(&self, x: f32, y: f32) -> bool {
+        let bounds = self.a11y_bounds.borrow();
+        bounds
+            .get("mobile.keyboard_toolbar.contrib")
+            .is_some_and(|rect| {
+                rect.width > 0.0
+                    && rect.height > 0.0
+                    && x >= rect.x
+                    && x <= rect.x + rect.width
+                    && y >= rect.y
+                    && y <= rect.y + rect.height
+            })
     }
 
     pub(crate) fn page_editor_entity(&self) -> Option<&ui::Entity<playground::PlaygroundView>> {
@@ -664,6 +697,7 @@ impl Render for MobileShellView {
                 sheet_snap.progress as f32,
                 sheet_snap.accepts_input,
                 (&self.search_focus, search_focused),
+                &self.contrib_sheet_focus,
                 palette,
                 dir,
                 locale,

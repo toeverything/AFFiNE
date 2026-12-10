@@ -4,7 +4,7 @@ use std::{cell::Cell, rc::Rc};
 
 use affine_i18n::Key;
 use ui::{
-    Context, Direction, Hsla, InteractiveElement, IntoElement, ParentElement,
+    Context, Direction, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, canvas, div, prelude::FluentBuilder, px,
 };
 use ui_i18n::Locale;
@@ -19,10 +19,12 @@ use crate::{
     state::{MobileAppState, MobileSheet, SheetScrollExtent},
 };
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_fullscreen_overlay(
     view: Option<ui::AnyView>,
     safe: ui_kit::LogicalEdges<ui::Pixels>,
     accepts_input: bool,
+    contrib_focus: &FocusHandle,
     bg: Hsla,
     dir: Direction,
     a11y_bounds: &A11yBoundsMap,
@@ -31,6 +33,7 @@ pub(super) fn render_fullscreen_overlay(
     let mut container = div()
         .id("mobile.sheet.fullscreen")
         .snapshot("mobile.sheet.fullscreen", Some("mobile.shell.root"))
+        .track_focus(contrib_focus)
         .absolute()
         .inset_0()
         .pt(safe.top)
@@ -67,6 +70,7 @@ pub(super) fn render_bottom_dock(
     progress: f32,
     accepts_input: bool,
     captures_input: bool,
+    contrib_focus: &FocusHandle,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::AnyElement {
@@ -74,6 +78,7 @@ pub(super) fn render_bottom_dock(
     let mut panel = div()
         .id("mobile.sheet.dock_panel")
         .snapshot("mobile.sheet.dock_panel", Some("mobile.sheet.dock"))
+        .track_focus(contrib_focus)
         .relative()
         .w_full()
         .flex()

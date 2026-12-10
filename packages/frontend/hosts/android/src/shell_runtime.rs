@@ -262,21 +262,18 @@ impl AndroidEditorRuntime {
         self.shell_text_focus() == Some(false)
     }
 
-    /// `Some(true)` when a shell text field has focus, `Some(false)` when a sheet covers the
-    /// shell without one, and `None` when the shell takes no part in text input. A sheet with a
-    /// field (sign-in, server, or `Members`) takes text when the field has focus.
+    /// `Some(true)` when a shell text field or a text-taking contributed overlay has focus,
+    /// `Some(false)` when a sheet covers the shell without one, and `None` when the shell takes
+    /// no part in text input.
     fn shell_text_focus(&self) -> Option<bool> {
         let shell = self.root.shell()?;
         self.app
             .update(|cx| {
-                shell.update(cx, |s, window, _| {
-                    let focused = s.search_focus.is_focused(window);
-                    match s.state.active_sheet {
-                        MobileSheet::None => {
-                            (s.state.route == MobileRoute::Search && focused).then_some(true)
-                        }
-                        _ => Some(focused && s.has_text_field()),
-                    }
+                shell.update(cx, |s, window, cx| match s.state.active_sheet {
+                    MobileSheet::None => (s.state.route == MobileRoute::Search
+                        && s.search_focus.is_focused(window))
+                    .then_some(true),
+                    _ => Some(s.sheet_text_field_focused(window, cx)),
                 })
             })
             .ok()
@@ -1335,5 +1332,331 @@ mod tests {
                 .app
                 .update(|cx| window.update(cx, |_, window, _| window.remove_window()));
         }
+    }
+
+    #[test]
+    fn contributed_sheet_child_input_receives_text_ime_and_keys_while_non_text_sheets_block() {
+        use std::{cell::RefCell, ops::Range, rc::Rc};
+
+        use affine_mobile::contributions::{
+            ContributedPresentation, ContributedSheet, SheetHandle, WindowContributions,
+        };
+        use ui::{
+            Bounds, ElementInputHandler, EntityInputHandler, FocusHandle, InteractiveElement,
+            IntoElement, KeyDownEvent, ParentElement, Pixels, Point, Render, Styled,
+            UTF16Selection, Window, canvas, div, px,
+        };
+
+        struct ChildInputView {
+            focus: FocusHandle,
+            text: Rc<RefCell<String>>,
+            marked: Rc<RefCell<Option<Range<usize>>>>,
+            key_downs: Rc<RefCell<Vec<String>>>,
+        }
+
+        impl EntityInputHandler for ChildInputView {
+            fn text_for_range(
+                &mut self,
+                range: Range<usize>,
+                adjusted: &mut Option<Range<usize>>,
+                _: &mut Window,
+                _: &mut Context<Self>,
+            ) -> Option<String> {
+                let text = self.text.borrow();
+                let units: Vec<u16> = text.encode_utf16().collect();
+                let start = range.start.min(units.len());
+                let end = range.end.min(units.len()).max(start);
+                *adjusted = Some(start..end);
+                Some(String::from_utf16_lossy(&units[start..end]))
+            }
+
+            fn selected_text_range(
+                &mut self,
+                _: bool,
+                _: &mut Window,
+                _: &mut Context<Self>,
+            ) -> Option<UTF16Selection> {
+                let len = self.text.borrow().encode_utf16().count();
+                Some(UTF16Selection {
+                    range: len..len,
+                    reversed: false,
+                })
+            }
+
+            fn marked_text_range(
+                &self,
+                _: &mut Window,
+                _: &mut Context<Self>,
+            ) -> Option<Range<usize>> {
+                self.marked.borrow().clone()
+            }
+
+            fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+                *self.marked.borrow_mut() = None;
+                cx.notify();
+            }
+
+            fn replace_text_in_range(
+                &mut self,
+                range: Option<Range<usize>>,
+                new_text: &str,
+                _: &mut Window,
+                cx: &mut Context<Self>,
+            ) {
+                let mut text = self.text.borrow_mut();
+                let mut units: Vec<u16> = text.encode_utf16().collect();
+                let replace = range
+                    .or_else(|| self.marked.borrow().clone())
+                    .unwrap_or(units.len()..units.len());
+                let start = replace.start.min(units.len());
+                let end = replace.end.min(units.len()).max(start);
+                units.splice(start..end, new_text.encode_utf16());
+                *text = String::from_utf16_lossy(&units);
+                *self.marked.borrow_mut() = None;
+                cx.notify();
+            }
+
+            fn replace_and_mark_text_in_range(
+                &mut self,
+                range: Option<Range<usize>>,
+                new_text: &str,
+                _: Option<Range<usize>>,
+                _: &mut Window,
+                cx: &mut Context<Self>,
+            ) {
+                let mut text = self.text.borrow_mut();
+                let mut units: Vec<u16> = text.encode_utf16().collect();
+                let replace = range
+                    .or_else(|| self.marked.borrow().clone())
+                    .unwrap_or(units.len()..units.len());
+                let start = replace.start.min(units.len());
+                let end = replace.end.min(units.len()).max(start);
+                let inserted: Vec<u16> = new_text.encode_utf16().collect();
+                let mark_end = start + inserted.len();
+                units.splice(start..end, inserted);
+                *text = String::from_utf16_lossy(&units);
+                *self.marked.borrow_mut() = (start < mark_end).then_some(start..mark_end);
+                cx.notify();
+            }
+
+            fn bounds_for_range(
+                &mut self,
+                _: Range<usize>,
+                bounds: Bounds<Pixels>,
+                _: &mut Window,
+                _: &mut Context<Self>,
+            ) -> Option<Bounds<Pixels>> {
+                Some(bounds)
+            }
+
+            fn character_index_for_point(
+                &mut self,
+                _: Point<Pixels>,
+                _: &mut Window,
+                _: &mut Context<Self>,
+            ) -> Option<usize> {
+                Some(self.text.borrow().encode_utf16().count())
+            }
+        }
+
+        impl Render for ChildInputView {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let focus = self.focus.clone();
+                let entity = cx.entity().clone();
+                div()
+                    .id("contrib.child.input")
+                    .track_focus(&self.focus)
+                    .w_full()
+                    .h(px(48.0))
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        this.key_downs
+                            .borrow_mut()
+                            .push(event.keystroke.key.clone());
+                        if event.keystroke.key == "backspace" {
+                            this.text.borrow_mut().pop();
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    }))
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, (), window, cx| {
+                                window.handle_input(
+                                    &focus,
+                                    ElementInputHandler::new(bounds, entity.clone()),
+                                    cx,
+                                );
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+            }
+        }
+
+        struct PlainOverlayView;
+        impl Render for PlainOverlayView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w_full().h(px(48.0))
+            }
+        }
+
+        thread_local! {
+            static SHEETS: RefCell<Option<SheetHandle>> = const { RefCell::new(None) };
+            static CHILD_FOCUS: RefCell<Option<FocusHandle>> = const { RefCell::new(None) };
+            static CHILD_TEXT: RefCell<Rc<RefCell<String>>> = RefCell::new(Rc::new(RefCell::new(String::new())));
+            static CHILD_KEYS: RefCell<Rc<RefCell<Vec<String>>>> = RefCell::new(Rc::new(RefCell::new(Vec::new())));
+        }
+
+        fn configure(slots: &mut WindowContributions<'_>) {
+            for (id, presentation) in [
+                ("contrib.text.sheet", ContributedPresentation::BottomSheet),
+                ("contrib.text.full", ContributedPresentation::FullScreen),
+                (
+                    "contrib.text.dock",
+                    ContributedPresentation::BottomDock {
+                        captures_input: true,
+                    },
+                ),
+            ] {
+                slots.register_bottom_sheet(ContributedSheet {
+                    id,
+                    title: "Composer",
+                    title_in: None,
+                    takes_text: true,
+                    presentation,
+                    visible: None,
+                    build: Rc::new(|_, _, cx| {
+                        let text = CHILD_TEXT.with(|c| c.borrow().clone());
+                        let key_downs = CHILD_KEYS.with(|c| c.borrow().clone());
+                        let view = cx.new(|cx| {
+                            let focus = cx.focus_handle();
+                            CHILD_FOCUS.with(|c| *c.borrow_mut() = Some(focus.clone()));
+                            ChildInputView {
+                                focus,
+                                text,
+                                marked: Rc::new(RefCell::new(None)),
+                                key_downs,
+                            }
+                        });
+                        view.into()
+                    }),
+                });
+            }
+            slots.register_bottom_sheet(ContributedSheet {
+                id: "contrib.plain",
+                title: "Info",
+                title_in: None,
+                takes_text: false,
+                presentation: ContributedPresentation::BottomSheet,
+                visible: None,
+                build: Rc::new(|_, _, cx| cx.new(|_| PlainOverlayView).into()),
+            });
+            SHEETS.with(|c| *c.borrow_mut() = Some(slots.sheets()));
+        }
+
+        let mut launch = launch();
+        launch.configure = Some(configure);
+        let mut rt =
+            AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch)
+                .expect("shell runtime");
+        let _ = rt.render_frame();
+        tap(&mut rt, 1, "mobile.home.doc.");
+        assert_eq!(rt.shell_route(), 5);
+        focus_page_text(&mut rt);
+        let page_before = rt.utf16_text();
+        let sheets = SHEETS.with(|c| c.borrow().clone()).expect("sheet handle");
+
+        for sheet_id in [
+            "contrib.text.sheet",
+            "contrib.text.full",
+            "contrib.text.dock",
+        ] {
+            CHILD_TEXT.with(|c| c.borrow().borrow_mut().clear());
+            CHILD_KEYS.with(|c| c.borrow().borrow_mut().clear());
+            assert!(rt.app.update(|cx| sheets.open_bottom_sheet(sheet_id, cx)));
+            let _ = rt.render_frame();
+            let child_focus = CHILD_FOCUS
+                .with(|c| c.borrow().clone())
+                .expect("child focus");
+            let shell = rt.root.shell().expect("shell");
+            let search_is_focused = rt
+                .app
+                .update(|cx| {
+                    shell.update(cx, |s, window, cx| {
+                        window.focus(&child_focus, cx);
+                        s.search_focus.is_focused(window)
+                    })
+                })
+                .expect("focus child");
+            assert!(
+                !search_is_focused,
+                "{sheet_id}: child input owns a distinct FocusHandle"
+            );
+            let _ = rt.render_frame();
+            assert!(!rt.shell_blocks_text_input(), "{sheet_id}");
+            assert!(rt.shell_search_focused(), "{sheet_id}");
+            assert!(rt.wants_software_keyboard(), "{sheet_id}");
+
+            rt.commit_text_utf16(&units("hi"), 1);
+            rt.set_composing_text_utf16(&units("ni"), 1);
+            assert_eq!(
+                rt.composing_range().map(|(s, e)| e - s),
+                Some(2),
+                "{sheet_id}"
+            );
+            rt.commit_text_utf16(&units("好!"), 1);
+            rt.delete_surrounding_text(1, 0);
+            assert!(rt.dispatch_key_code(
+                crate::editor_runtime::KEYCODE_ENTER,
+                false,
+                false,
+                false
+            ));
+            assert_eq!(
+                CHILD_TEXT.with(|c| c.borrow().borrow().clone()),
+                "hi好",
+                "{sheet_id}"
+            );
+            assert_eq!(
+                CHILD_KEYS.with(|c| c.borrow().borrow().clone()),
+                vec!["enter".to_string()],
+                "{sheet_id}"
+            );
+
+            // Blurring the child input blocks text and hides the keyboard while the sheet is open.
+            let _ = rt
+                .app
+                .update(|cx| shell.update(cx, |_, window, cx| window.blur(cx)));
+            let _ = rt.render_frame();
+            assert!(rt.shell_blocks_text_input(), "{sheet_id} blurred");
+            assert!(!rt.wants_software_keyboard(), "{sheet_id} blurred");
+            rt.commit_text_utf16(&units("LEAK"), 1);
+            assert_eq!(
+                CHILD_TEXT.with(|c| c.borrow().borrow().clone()),
+                "hi好",
+                "{sheet_id} blurred drops text"
+            );
+
+            assert!(rt.app.update(|cx| sheets.close_bottom_sheet(cx)));
+            let _ = rt.render_frame();
+        }
+
+        // Ordinary contributed sheets without text input still block text input.
+        assert!(
+            rt.app
+                .update(|cx| sheets.open_bottom_sheet("contrib.plain", cx))
+        );
+        let _ = rt.render_frame();
+        assert!(rt.shell_blocks_text_input());
+        assert!(!rt.wants_software_keyboard());
+        rt.commit_text_utf16(&units("LEAK"), 1);
+        assert!(rt.app.update(|cx| sheets.close_bottom_sheet(cx)));
+        let _ = rt.render_frame();
+
+        // Underlying page prose stayed untouched across every overlay.
+        focus_page_text(&mut rt);
+        assert_eq!(rt.utf16_text(), page_before);
     }
 }
