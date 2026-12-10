@@ -1,6 +1,8 @@
 //! Motion presets, transitions, and paint effects driven by scheduler time.
 
-use ui::{Motion, MotionCurve, TransformationMatrix, Window};
+use std::f64::consts::TAU;
+
+use ui::{Hsla, Motion, MotionCurve, TransformationMatrix, Window};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MotionPreset {
@@ -8,7 +10,7 @@ pub struct MotionPreset {
     pub curve: MotionCurve,
 }
 
-const EASE: MotionCurve = MotionCurve::CubicBezier {
+pub(crate) const EASE: MotionCurve = MotionCurve::CubicBezier {
     x1: 0.25,
     y1: 0.1,
     x2: 0.25,
@@ -58,6 +60,28 @@ pub const QUICK_PANEL_FADE_SCALE: MotionPreset = MotionPreset {
 };
 pub const POPOVER_SLIDE_FADE: MotionPreset = MODAL_FADE_SCALE;
 pub const MASK_FADE: MotionPreset = MODAL_FADE_SCALE;
+pub const HOVER_TRANSITION: MotionPreset = MotionPreset {
+    duration_ms: 120.0,
+    curve: EASE,
+};
+pub const TOOLTIP_FADE_IN: MotionPreset = MotionPreset {
+    duration_ms: 120.0,
+    curve: EASE,
+};
+pub const TOOLTIP_FADE_OUT: MotionPreset = MotionPreset {
+    duration_ms: 80.0,
+    curve: EASE,
+};
+pub const SCROLLBAR_FADE_IN: MotionPreset = MotionPreset {
+    duration_ms: 100.0,
+    curve: EASE,
+};
+/// The time that a scrollbar stays fully visible after its fade-in ends.
+pub const SCROLLBAR_HOLD_MS: f64 = 800.0;
+pub const SCROLLBAR_FADE_OUT: MotionPreset = MotionPreset {
+    duration_ms: 250.0,
+    curve: EASE,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MotionPolicy {
@@ -78,6 +102,11 @@ impl MotionPolicy {
         reduced_motion: true,
         instant_settle: false,
     };
+
+    /// Whether this policy shows motion. Without motion, values settle at once and loops stop.
+    pub const fn animates(self) -> bool {
+        !self.reduced_motion && !self.instant_settle
+    }
 
     pub const fn resolve_duration_ms(self, duration_ms: f32) -> f32 {
         if self.reduced_motion || self.instant_settle || duration_ms <= 0.0 {
@@ -233,6 +262,105 @@ impl<T> PresenceTransition<T> {
 
     pub fn is_active(&self, now_ms: f64) -> bool {
         self.progress.is_active(now_ms)
+    }
+}
+
+/// Interpolates two colors and keeps the visible color of a transparent end.
+///
+/// A transparent end takes the hue, saturation and lightness of the other end, so that a fade
+/// from or to transparent changes only the alpha and shows no dark fringe. The hue moves along
+/// the shorter way around the color wheel.
+pub fn lerp_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {
+    const CLEAR_ALPHA: f32 = 1e-4;
+    let t = t.clamp(0.0, 1.0);
+    let alpha = from.a + (to.a - from.a) * t;
+    let (from, to) = if from.a <= CLEAR_ALPHA && to.a > CLEAR_ALPHA {
+        (to, to)
+    } else if to.a <= CLEAR_ALPHA && from.a > CLEAR_ALPHA {
+        (from, from)
+    } else {
+        (from, to)
+    };
+    let hue_delta = (to.h - from.h + 0.5).rem_euclid(1.0) - 0.5;
+    let hue = (from.h + hue_delta * t).rem_euclid(1.0);
+    Hsla {
+        h: if hue < 1.0 { hue } else { 0.0 },
+        s: from.s + (to.s - from.s) * t,
+        l: from.l + (to.l - from.l) * t,
+        a: alpha,
+    }
+}
+
+/// The hover progress of one element, from `0.0` (normal) to `1.0` (hovered).
+///
+/// A change of the hover state starts from the current progress, so a reversal is smooth.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HoverTransition {
+    progress: ScalarTransition,
+    hovered: bool,
+}
+
+impl HoverTransition {
+    pub fn set_hovered(&mut self, hovered: bool, now_ms: f64, policy: MotionPolicy) {
+        self.hovered = hovered;
+        let target = if hovered { 1.0 } else { 0.0 };
+        self.progress
+            .animate_to(target, now_ms, HOVER_TRANSITION, policy);
+    }
+
+    pub fn is_hovered(&self) -> bool {
+        self.hovered
+    }
+
+    pub fn progress(&self, now_ms: f64, policy: MotionPolicy) -> f32 {
+        if !policy.animates() {
+            return if self.hovered { 1.0 } else { 0.0 };
+        }
+        self.progress.sample(now_ms).clamp(0.0, 1.0)
+    }
+
+    pub fn is_animating(&self, now_ms: f64, policy: MotionPolicy) -> bool {
+        policy.animates() && self.progress.is_active(now_ms)
+    }
+
+    pub fn color(&self, normal: Hsla, hovered: Hsla, now_ms: f64, policy: MotionPolicy) -> Hsla {
+        lerp_hsla(normal, hovered, self.progress(now_ms, policy))
+    }
+}
+
+/// A loading placeholder pulse that all placeholders share, so that they stay in phase.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SkeletonPulse {
+    pub period_ms: f64,
+    pub min_alpha: f32,
+    pub max_alpha: f32,
+}
+
+impl Default for SkeletonPulse {
+    fn default() -> Self {
+        Self {
+            period_ms: 2000.0,
+            min_alpha: 0.5,
+            max_alpha: 1.0,
+        }
+    }
+}
+
+impl SkeletonPulse {
+    /// The alpha at `now_ms`, a cosine wave from `min_alpha` at phase zero to `max_alpha` at
+    /// half the period. Without motion, the alpha stays at the middle value.
+    pub fn alpha(&self, now_ms: f64, policy: MotionPolicy) -> f32 {
+        let span = self.max_alpha - self.min_alpha;
+        if !self.is_animating(policy) {
+            return self.min_alpha + 0.5 * span;
+        }
+        let phase = now_ms.rem_euclid(self.period_ms) / self.period_ms;
+        let wave = 0.5 - 0.5 * (TAU * phase).cos();
+        self.min_alpha + span * wave as f32
+    }
+
+    pub fn is_animating(&self, policy: MotionPolicy) -> bool {
+        policy.animates() && self.period_ms > 0.0
     }
 }
 

@@ -11,6 +11,8 @@ pub mod logical;
 pub mod measured_popover;
 pub mod micro_icon;
 pub mod motion;
+pub mod presence_motion;
+pub mod progress_ring;
 pub mod safe_area;
 pub mod sheet;
 pub mod virtual_list;
@@ -29,8 +31,11 @@ pub use micro_icon::{
     evaluate_micro_icon, micro_icon_spec,
 };
 pub use motion::{
-    MotionPolicy, MotionPreset, PresenceTransition, ScalarTransition, TransformOpacityLayer,
+    HoverTransition, MotionPolicy, MotionPreset, PresenceTransition, ScalarTransition,
+    SkeletonPulse, TransformOpacityLayer, lerp_hsla,
 };
+pub use presence_motion::{DelayedHoverPresence, ScrollbarFadeState, ToastQueueState, ToastView};
+pub use progress_ring::{ProgressRing, ProgressRingArc, ProgressRingMode, ProgressRingState};
 pub use safe_area::{SafeArea, SafeAreaEdges};
 pub use sheet::{
     SWIPE_DIALOG_CLOSE_MS, SWIPE_DIALOG_OPEN_MS, Sheet, SwipeDialog, SwipeDialogSnapshot,
