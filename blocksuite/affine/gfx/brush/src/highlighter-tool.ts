@@ -107,8 +107,15 @@ export class HighlighterTool extends BaseTool {
 
     // The release usually sits on top of the last move. `points` and
     // `pressures` are index aligned, so a rejected sample must not be pushed
-    // into either of them.
-    if (this._lastPoint?.[0] === pointX && this._lastPoint?.[1] === pointY) {
+    // into either of them. A sample that only changes pressure is still
+    // meaningful — it is what flips the stroke onto the real-pressure path —
+    // so a sample is dropped only when its position *and* pressure are
+    // unchanged.
+    if (
+      this._lastPoint?.[0] === pointX &&
+      this._lastPoint?.[1] === pointY &&
+      this._draggingPathPressures.at(-1) === pressure
+    ) {
       return false;
     }
 
