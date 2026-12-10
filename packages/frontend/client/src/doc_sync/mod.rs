@@ -149,6 +149,8 @@ pub struct DocSyncCoordinator {
     acked_delete_candidates: BTreeSet<String>,
     server_held_candidates: BTreeSet<String>,
     pending_push_candidates: BTreeSet<String>,
+    pending_delete_candidates: BTreeSet<String>,
+    loading_candidates: BTreeSet<String>,
     invalidation: InvalidationRepairState,
 }
 
@@ -344,6 +346,10 @@ impl DocSyncCoordinator {
             entry.phase = DocSyncPhase::LoadingRemote {
                 staged_deltas: Vec::new(),
             };
+            let ready = !entry.load_in_flight;
+            self.sync_phase_candidates(doc_id);
+            self.sync_pending_push_candidate(doc_id);
+            return Ok(ready);
         }
         Ok(!entry.load_in_flight)
     }
@@ -432,6 +438,7 @@ impl DocSyncCoordinator {
             }
             _ => Vec::new(),
         };
+        self.sync_phase_candidates(doc_id);
         self.sync_pending_push_candidate(doc_id);
         staged
     }
@@ -457,12 +464,14 @@ impl DocSyncCoordinator {
         if !exists_locally {
             entry.phase = DocSyncPhase::MissingOnServer;
             entry.needs_reconcile_push = false;
+            self.sync_phase_candidates(doc_id);
             return false;
         }
         let has_local_unpushed =
             entry.needs_push || entry.needs_reconcile() || !entry.in_flight_pushes.is_empty();
         if !has_local_unpushed {
             entry.phase = DocSyncPhase::MissingOnServer;
+            self.sync_phase_candidates(doc_id);
             return false;
         }
         entry.phase = DocSyncPhase::Synced;
@@ -474,6 +483,7 @@ impl DocSyncCoordinator {
             entry.remote_baseline_known = true;
             self.sync_pending_push_candidate(doc_id);
         }
+        self.sync_phase_candidates(doc_id);
         should_create
     }
 

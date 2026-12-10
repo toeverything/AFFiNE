@@ -86,7 +86,7 @@ impl DocSyncCoordinator {
     /// pending remote deletions, and any active in-flight `LoadingRemote` state intact.
     pub fn reset_sync(&mut self) {
         self.invalidation.pending = true;
-        for entry in self.entries.values_mut() {
+        for (id, entry) in &mut self.entries {
             if matches!(entry.phase, DocSyncPhase::PendingRemoteDelete { .. }) {
                 continue;
             }
@@ -100,6 +100,9 @@ impl DocSyncCoordinator {
                     | DocSyncPhase::MissingOnServer
                     | DocSyncPhase::LoadingRemote { .. }
             ) {
+                if matches!(entry.phase, DocSyncPhase::LoadingRemote { .. }) {
+                    self.loading_candidates.remove(id);
+                }
                 entry.phase = DocSyncPhase::Idle;
             }
             if entry.needs_push || !entry.in_flight_pushes.is_empty() {

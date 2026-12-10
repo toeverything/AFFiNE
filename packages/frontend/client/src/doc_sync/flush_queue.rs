@@ -20,6 +20,23 @@ impl DocSyncCoordinator {
         sync_candidate(&mut self.pending_push_candidates, doc_id, active);
     }
 
+    pub(super) fn sync_phase_candidates(&mut self, doc_id: &str) {
+        let phase = self.entries.get(doc_id).map(|entry| &entry.phase);
+        sync_candidate(
+            &mut self.pending_delete_candidates,
+            doc_id,
+            matches!(
+                phase,
+                Some(DocSyncPhase::PendingRemoteDelete { acked: false, .. })
+            ),
+        );
+        sync_candidate(
+            &mut self.loading_candidates,
+            doc_id,
+            matches!(phase, Some(DocSyncPhase::LoadingRemote { .. })),
+        );
+    }
+
     pub fn pending_push_doc_ids(&self) -> Vec<String> {
         if self.pending_push_candidates.is_empty() {
             return Vec::new();
@@ -39,13 +56,22 @@ impl DocSyncCoordinator {
     /// Count updates outside the peer queue and deletes without a server acknowledgement.
     #[cfg(feature = "cloud-sync")]
     pub(crate) fn pending_unqueued_operation_count(&self) -> usize {
-        self.entries
-            .values()
-            .filter(|entry| match entry.phase {
-                DocSyncPhase::PendingRemoteDelete { acked, .. } => !acked,
-                _ => entry.needs_push && entry.in_flight_pushes.is_empty(),
+        let deletes = self.pending_delete_candidates.iter().filter(|id| {
+            self.entries.get(id.as_str()).is_some_and(|entry| {
+                matches!(
+                    entry.phase,
+                    DocSyncPhase::PendingRemoteDelete { acked: false, .. }
+                )
             })
-            .count()
+        });
+        let pushes = self.pending_push_candidates.iter().filter(|id| {
+            self.entries.get(id.as_str()).is_some_and(|entry| {
+                entry.needs_push
+                    && entry.in_flight_pushes.is_empty()
+                    && !matches!(entry.phase, DocSyncPhase::PendingRemoteDelete { .. })
+            })
+        });
+        deletes.count() + pushes.count()
     }
 
     /// Restore pending remote deletes from storage.
@@ -65,6 +91,7 @@ impl DocSyncCoordinator {
                     acked: true,
                     tombstone_cleared: true,
                 };
+                self.pending_delete_candidates.remove(&id);
             }
         }
     }
@@ -174,6 +201,7 @@ impl DocSyncCoordinator {
         self.pending_push_candidates.remove(doc_id);
         self.server_held_candidates.remove(doc_id);
         self.acked_delete_candidates.remove(doc_id);
+        self.sync_phase_candidates(doc_id);
     }
 
     /// Stop syncing a document whose permission was revoked.
@@ -192,6 +220,7 @@ impl DocSyncCoordinator {
             }
             self.server_held_candidates.remove(doc_id);
             self.pending_push_candidates.remove(doc_id);
+            self.sync_phase_candidates(doc_id);
         }
     }
 
@@ -213,6 +242,7 @@ impl DocSyncCoordinator {
         {
             *in_flight = false;
             *acked = true;
+            self.pending_delete_candidates.remove(doc_id);
             if !*tombstone_cleared {
                 sync_candidate(&mut self.acked_delete_candidates, doc_id, true);
             }
@@ -228,26 +258,34 @@ impl DocSyncCoordinator {
     }
 
     pub fn pending_delete_doc_ids_to_dispatch(&self) -> Vec<String> {
-        self.entries
+        self.pending_delete_candidates
             .iter()
-            .filter_map(|(id, entry)| match entry.phase {
-                DocSyncPhase::PendingRemoteDelete {
-                    in_flight: false,
-                    acked: false,
-                    ..
-                } => Some(id.clone()),
-                _ => None,
+            .filter(|id| {
+                self.entries.get(id.as_str()).is_some_and(|entry| {
+                    matches!(
+                        entry.phase,
+                        DocSyncPhase::PendingRemoteDelete {
+                            in_flight: false,
+                            acked: false,
+                            ..
+                        }
+                    )
+                })
             })
+            .cloned()
             .collect()
     }
 
     pub fn loading_doc_ids_to_dispatch(&self) -> Vec<String> {
-        self.entries
+        self.loading_candidates
             .iter()
-            .filter(|(_, e)| {
-                matches!(e.phase, DocSyncPhase::LoadingRemote { .. }) && !e.load_in_flight
+            .filter(|id| {
+                self.entries.get(id.as_str()).is_some_and(|entry| {
+                    matches!(entry.phase, DocSyncPhase::LoadingRemote { .. })
+                        && !entry.load_in_flight
+                })
             })
-            .map(|(id, _)| id.clone())
+            .cloned()
             .collect()
     }
 
@@ -367,6 +405,99 @@ mod tests {
             })
             .map(|(id, _)| id.clone())
             .collect()
+    }
+
+    fn assert_dispatch_matches_scan(coord: &DocSyncCoordinator) {
+        let mut pending_deletes = BTreeSet::new();
+        let mut loading = BTreeSet::new();
+        let mut delete_dispatch = Vec::new();
+        let mut load_dispatch = Vec::new();
+        #[cfg(feature = "cloud-sync")]
+        let mut unqueued = 0;
+        for (id, entry) in &coord.entries {
+            match entry.phase {
+                DocSyncPhase::PendingRemoteDelete {
+                    acked: false,
+                    in_flight,
+                    ..
+                } => {
+                    pending_deletes.insert(id.clone());
+                    if !in_flight {
+                        delete_dispatch.push(id.clone());
+                    }
+                }
+                DocSyncPhase::LoadingRemote { .. } => {
+                    loading.insert(id.clone());
+                    if !entry.load_in_flight {
+                        load_dispatch.push(id.clone());
+                    }
+                }
+                _ => {}
+            }
+            #[cfg(feature = "cloud-sync")]
+            {
+                unqueued += usize::from(match entry.phase {
+                    DocSyncPhase::PendingRemoteDelete { acked, .. } => !acked,
+                    _ => entry.needs_push && entry.in_flight_pushes.is_empty(),
+                });
+            }
+        }
+        assert_eq!(coord.pending_delete_candidates, pending_deletes);
+        assert_eq!(coord.loading_candidates, loading);
+        assert_eq!(coord.pending_delete_doc_ids_to_dispatch(), delete_dispatch);
+        assert_eq!(coord.loading_doc_ids_to_dispatch(), load_dispatch);
+        assert_eq!(
+            coord.pending_push_doc_ids(),
+            reference_pending_push_doc_ids(coord)
+        );
+        #[cfg(feature = "cloud-sync")]
+        assert_eq!(coord.pending_unqueued_operation_count(), unqueued);
+    }
+
+    #[test]
+    fn candidate_sets_match_full_scan_after_each_load_delete_and_push_transition() {
+        let mut coord = DocSyncCoordinator::new();
+        let steps: &[fn(&mut DocSyncCoordinator)] = &[
+            |c| c.seed_persisted_delete_tombstones(["z-delete".into(), "a-delete".into()]),
+            |c| c.mark_delete_in_flight("a-delete"),
+            |c| c.mark_delete_failed("a-delete"),
+            |c| c.mark_delete_acked("a-delete"),
+            |c| c.mark_permanently_deleted("b-load"),
+            |c| {
+                c.mark_local_write("b-load");
+            },
+            |c| assert_eq!(c.begin_remote_load("b-load"), Ok(true)),
+            |c| assert_eq!(c.begin_remote_load("a-reset"), Ok(true)),
+            |c| c.mark_load_in_flight("b-load"),
+            |c| c.reset_sync(),
+            |c| c.on_load_request_failed("b-load"),
+            |c| c.mark_load_in_flight("b-load"),
+            |c| c.on_disconnected(),
+            |c| {
+                c.on_doc_loaded("b-load", 101);
+            },
+            |c| c.on_doc_update_pushed("b-load", 1, 102),
+            |c| assert_eq!(c.begin_remote_load("c-absent"), Ok(true)),
+            |c| assert!(!c.on_doc_not_found("c-absent", false)),
+            |c| assert_eq!(c.begin_remote_load("c-absent"), Err(())),
+            |c| assert_eq!(c.begin_remote_load("d-clean"), Ok(true)),
+            |c| assert!(!c.on_doc_not_found("d-clean", true)),
+            |c| assert_eq!(c.begin_remote_load("e-dirty"), Ok(true)),
+            |c| c.seed_unpushed_docs(["e-dirty".into()]),
+            |c| assert!(c.on_doc_not_found("e-dirty", true)),
+            |c| assert_eq!(c.begin_remote_load("f-delete"), Ok(true)),
+            |c| c.mark_permanently_deleted("f-delete"),
+            |c| assert!(!c.on_doc_not_found("f-delete", true)),
+            |c| c.on_doc_permission_revoked("f-delete"),
+            |c| assert_eq!(c.begin_remote_load("g-revoked"), Ok(true)),
+            |c| c.on_doc_permission_revoked("g-revoked"),
+            |c| assert_eq!(c.begin_remote_load("h-tombstone"), Ok(true)),
+            |c| c.seed_acked_local_delete_tombstones(vec!["h-tombstone".into(), "z-delete".into()]),
+        ];
+        for step in steps {
+            step(&mut coord);
+            assert_dispatch_matches_scan(&coord);
+        }
     }
 
     fn reference_acked_deletes(coord: &DocSyncCoordinator) -> Vec<String> {
@@ -508,11 +639,10 @@ mod tests {
         coord.on_doc_loaded("doc-0020", 1_005);
         coord.on_doc_not_found("doc-0030", true);
 
-        let expected_pending = reference_pending_push_doc_ids(&coord);
+        assert_dispatch_matches_scan(&coord);
         let expected_acked_del = reference_acked_deletes(&coord);
         let expected_held = reference_server_held(&coord);
 
-        assert_eq!(coord.pending_push_doc_ids(), expected_pending);
         let drained_del = coord.drain_acked_deletes_for_flush();
         assert_eq!(drained_del, expected_acked_del);
         assert!(coord.drain_acked_deletes_for_flush().is_empty());

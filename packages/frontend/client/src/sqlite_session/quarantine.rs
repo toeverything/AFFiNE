@@ -1,6 +1,8 @@
 //! Scoped receipt application and revoked-account offline quarantine helpers for
 //! [`SqliteWorkspaceStore`].
 
+use std::collections::HashSet;
+
 use affine_store::{
     AccountScope, CommitReceipt,
     sqlite::{QuarantineCipher, QuarantineSummary, ReceiptAdvanceOutcome, RestoreSummary},
@@ -13,8 +15,57 @@ use crate::session_ops::RowProof;
 use super::SqliteWorkspaceStore;
 use crate::{
     ClientError, ClientResult,
+    doc_directory::StoreBackedDocDirectory,
+    doc_sync::DocSyncCoordinator,
     session::{UnhydratedDeltaOrigin, WorkspaceSession},
 };
+
+fn retain_docs_without_pending_updates<T>(
+    candidates: &mut Vec<(&str, T)>,
+    updates: &[PendingDocUpdate],
+) {
+    if updates.is_empty() {
+        return;
+    }
+    if candidates.len() == 1 {
+        candidates.retain(|(id, _)| !updates.iter().any(|u| u.doc_id == *id));
+    } else {
+        let pending: HashSet<_> = updates.iter().map(|u| u.doc_id.as_str()).collect();
+        candidates.retain(|(id, _)| !pending.contains(id));
+    }
+}
+
+async fn settle_clock_covered_docs<T>(
+    directory: &StoreBackedDocDirectory,
+    doc_sync: &mut DocSyncCoordinator,
+    mut candidates: Vec<(&str, T)>,
+    mut clock_covers: impl AsyncFnMut(&str, T) -> ClientResult<bool>,
+) -> ClientResult<()> {
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    {
+        let dir = directory.lock_directory();
+        retain_docs_without_pending_updates(&mut candidates, dir.db().pending_updates());
+    }
+
+    let mut clock_covered = Vec::new();
+    for (id, clock) in candidates {
+        if clock_covers(id, clock).await? {
+            clock_covered.push((id, ()));
+        }
+    }
+    if !clock_covered.is_empty() {
+        // Other directory holders can queue writes while the clock reads run.
+        let dir = directory.lock_directory();
+        retain_docs_without_pending_updates(&mut clock_covered, dir.db().pending_updates());
+        for (id, ()) in clock_covered {
+            doc_sync.mark_push_clean_after_load(id);
+            doc_sync.clear_server_has_state(id);
+        }
+    }
+    Ok(())
+}
 
 impl SqliteWorkspaceStore {
     /// Apply durable [`CommitReceipt`]s to the session's scoped `LocalSeq` watermark.
@@ -50,6 +101,10 @@ impl SqliteWorkspaceStore {
             .await?;
         outcome.ignored_receipts +=
             receipts.len() - scoped.iter().filter(|(_, _, ts)| ts.is_some()).count();
+        let pending_persist = &session.pending_persist_updates;
+        let doc_sync = &mut session.doc_sync;
+        #[cfg(feature = "cloud-sync")]
+        let mut queued_proofs: Option<HashSet<(&str, u64)>> = None;
         for (receipt, doc_id, ts) in scoped {
             if ts.is_some() {
                 if !outcome
@@ -59,32 +114,42 @@ impl SqliteWorkspaceStore {
                 {
                     continue;
                 }
-                session
-                    .doc_sync
-                    .register_committed_push(&doc_id, receipt.seq.0);
+                doc_sync.register_committed_push(&doc_id, receipt.seq.0);
             } else {
                 #[cfg(feature = "cloud-sync")]
-                let queued = session
-                    .pending_persist_updates
-                    .iter()
-                    .any(|(update, stamp)| {
+                let queued = if pending_persist.len() <= 4 {
+                    pending_persist.iter().any(|(update, stamp)| {
                         update.doc_id == doc_id && stamp.proof == RowProof::Pushed(receipt.seq.0)
-                    });
+                    })
+                } else {
+                    queued_proofs
+                        .get_or_insert_with(|| {
+                            let mut proofs = HashSet::with_capacity(pending_persist.len());
+                            proofs.extend(pending_persist.iter().filter_map(|(update, stamp)| {
+                                match stamp.proof {
+                                    RowProof::Pushed(seq) => Some((update.doc_id.as_str(), seq)),
+                                    _ => None,
+                                }
+                            }));
+                            proofs
+                        })
+                        .contains(&(doc_id.as_str(), receipt.seq.0))
+                };
                 #[cfg(not(feature = "cloud-sync"))]
                 let queued = false;
                 if !queued {
                     continue;
                 }
             }
-            session
-                .doc_sync
-                .on_doc_receipt_acknowledged(&doc_id, receipt.seq.0);
+            doc_sync.on_doc_receipt_acknowledged(&doc_id, receipt.seq.0);
         }
+        let mut pending_persist_docs: Option<HashSet<&str>> = None;
+        let mut reconcile_candidates = Vec::new();
         for (doc_id, clock) in &outcome.covered_pushed_clocks {
             let doc_id = doc_id.as_str();
             // A reopened session keeps the old pushes for reconciliation. A durable receipt
             // can settle them when it also covers the current document and no new write waits.
-            if session.doc_sync.entry(doc_id).is_some_and(|entry| {
+            if doc_sync.entry(doc_id).is_some_and(|entry| {
                 entry.in_flight_pushes.is_empty()
                     && entry.reconcile_barrier_seq.is_none()
                     && entry.abandoned_push_seq.is_some_and(|abandoned| {
@@ -93,36 +158,42 @@ impl SqliteWorkspaceStore {
                             .get(doc_id)
                             .is_some_and(|acked| abandoned <= acked.0)
                     })
-            }) && !session
-                .pending_persist_updates
-                .iter()
-                .any(|(update, _)| update.doc_id == doc_id)
+            }) && !pending_persist_docs
+                .get_or_insert_with(|| {
+                    pending_persist
+                        .iter()
+                        .map(|(update, _)| update.doc_id.as_str())
+                        .collect()
+                })
+                .contains(doc_id)
                 && !session.unhydrated_pending_deltas.contains_key(doc_id)
-                && !session
-                    .directory
-                    .lock_directory()
-                    .db()
-                    .pending_updates()
-                    .iter()
-                    .any(|update| update.doc_id == doc_id)
-                && self
+            {
+                reconcile_candidates.push((doc_id, *clock));
+            }
+        }
+        settle_clock_covered_docs(
+            &session.directory,
+            doc_sync,
+            reconcile_candidates,
+            async |doc_id, clock| {
+                Ok(self
                     .storage
                     .get_doc_clock(doc_id)
                     .await?
-                    .is_some_and(|local| local.timestamp <= *clock)
-            {
-                session.doc_sync.mark_push_clean_after_load(doc_id);
-                session.doc_sync.clear_server_has_state(doc_id);
-            }
+                    .is_some_and(|local| local.timestamp <= clock))
+            },
+        )
+        .await?;
+
+        for (doc_id, clock) in &outcome.covered_pushed_clocks {
             // Keep the row clocks for later receipts while an old segment still needs proof.
-            if session
-                .doc_sync
+            if doc_sync
                 .entry(doc_id)
                 .is_none_or(|entry| entry.abandoned_push_seq.is_none())
             {
                 session
                     .clock_receipts
-                    .settle(doc_id, &session.doc_sync, |row| row.timestamp <= *clock);
+                    .settle(doc_id, doc_sync, |row| row.timestamp <= *clock);
             }
         }
         Ok(outcome)
@@ -218,7 +289,7 @@ mod tests {
         workspace_db::PendingDocUpdate,
     };
 
-    use super::SqliteWorkspaceStore;
+    use super::{SqliteWorkspaceStore, settle_clock_covered_docs};
     use crate::{
         EditorDocMode,
         host::HostKind,
@@ -448,6 +519,208 @@ mod tests {
                 proof: RowProof::Pushed(seq),
             },
         );
+    }
+
+    #[tokio::test]
+    async fn directory_write_during_clock_read_keeps_its_abandoned_push() {
+        let dir = temp_dir("receipt-directory-race");
+        let store = SqliteWorkspaceStore::open(&dir, "workspace", SERVER, "ws-race")
+            .await
+            .unwrap();
+        let mut session = store
+            .load_workspace_session(
+                "alice@example.com",
+                73,
+                HostKind::Native,
+                SERVER,
+                "https://app.affine.pro",
+                99,
+            )
+            .await
+            .unwrap();
+        for id in ["clear", "dirty", "already-queued"] {
+            session.doc_sync.seed_doc_local_seq(id, 1);
+            session.doc_sync.seed_unpushed_docs([id.into()]);
+        }
+        let directory = session.directory.shared_directory();
+        let enqueue = |id: &str| {
+            directory
+                .lock()
+                .unwrap()
+                .enqueue_pending_update(PendingDocUpdate {
+                    doc_id: id.into(),
+                    update: vec![0, 0],
+                });
+        };
+        enqueue("already-queued");
+        let (checking, checking_rx) = tokio::sync::oneshot::channel();
+        let (queued, queued_rx) = tokio::sync::oneshot::channel();
+        let mut handshake = Some((checking, queued_rx));
+        let reconcile = settle_clock_covered_docs(
+            &session.directory,
+            &mut session.doc_sync,
+            vec![("clear", ()), ("dirty", ()), ("already-queued", ())],
+            async |id, ()| {
+                assert_ne!(id, "already-queued");
+                if let Some((checking, queued_rx)) = handshake.take() {
+                    checking.send(()).unwrap();
+                    queued_rx.await.unwrap();
+                }
+                Ok(true)
+            },
+        );
+        let add_write = async {
+            checking_rx.await.unwrap();
+            enqueue("dirty");
+            queued.send(()).unwrap();
+        };
+        let (result, ()) = tokio::join!(reconcile, add_write);
+        result.unwrap();
+
+        assert_eq!(
+            session.doc_sync.entry("clear").unwrap().abandoned_push_seq,
+            None
+        );
+        for id in ["dirty", "already-queued"] {
+            assert_eq!(
+                session.doc_sync.entry(id).unwrap().abandoned_push_seq,
+                Some(1)
+            );
+            assert!(session.doc_sync.has_pending_push(id));
+        }
+        store.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn receipt_batch_matches_exact_push_proofs_and_respects_pending_writes() {
+        let dir = temp_dir("receipt-batch");
+        let space_id = "ws-receipt-batch";
+        let store = SqliteWorkspaceStore::open(&dir, "workspace", SERVER, space_id)
+            .await
+            .unwrap();
+        let scope = AccountScope {
+            origin: CanonicalOrigin::parse("https://app.affine.pro").unwrap(),
+            user_id: "alice@example.com".into(),
+        };
+        let load = |client_id| {
+            store.load_workspace_session(
+                &scope.user_id,
+                client_id,
+                HostKind::Native,
+                SERVER,
+                "https://app.affine.pro",
+                99,
+            )
+        };
+        let receipt = |id: &str, seq| CommitReceipt {
+            address: DocAddress {
+                scope: scope.clone(),
+                route: DocRoute::Workspace {
+                    id: space_id.into(),
+                    resource: WorkspaceResource::Page(id.into()),
+                },
+            },
+            seq: LocalSeq(seq),
+        };
+
+        let mut writer = load(71).await.unwrap();
+        let durable = [
+            ("durable-clear", true),
+            ("durable-persist", false),
+            ("durable-db", false),
+        ];
+        for (id, _) in durable {
+            queue_replay_test_row(&mut writer, id, 1, 100);
+        }
+        store
+            .flush_session_mutations(&mut writer, None, 100)
+            .await
+            .unwrap();
+        let mut session = load(72).await.unwrap();
+
+        let pending = |id: &str| PendingDocUpdate {
+            doc_id: id.into(),
+            update: vec![0, 0],
+        };
+        session.push_stamped_persist_update(pending("durable-persist"), RowStamp::UNPROVEN);
+        session
+            .directory
+            .lock_directory()
+            .db_mut()
+            .enqueue_pending_update(pending("durable-db"));
+
+        let unpersisted = [
+            ("fresh-match-a", RowProof::Pushed(1), 1),
+            ("fresh-match-b", RowProof::Pushed(1), 1),
+            ("fresh-wrong-seq", RowProof::Pushed(2), 1),
+            ("fresh-unproven", RowProof::Unproven, 1),
+            ("fresh-remote", RowProof::Remote, 1),
+        ];
+        for (id, proof, _) in unpersisted {
+            assert_eq!(session.doc_sync.mark_local_write(id), 1);
+            session.push_stamped_persist_update(
+                pending(id),
+                RowStamp {
+                    event_ms: None,
+                    proof,
+                },
+            );
+        }
+        let mut receipts = Vec::new();
+        for (id, _) in durable {
+            assert_eq!(
+                session.doc_sync.entry(id).unwrap().abandoned_push_seq,
+                Some(1)
+            );
+            assert_eq!(session.clock_receipts.push_timestamp_ms(id, 1), Some(100));
+            receipts.push(receipt(id, 1));
+        }
+        for (id, _, seq) in unpersisted {
+            assert_eq!(session.clock_receipts.push_timestamp_ms(id, seq), None);
+            receipts.push(receipt(id, seq));
+        }
+        let expected: Vec<_> = unpersisted
+            .iter()
+            .map(|(id, _, seq)| {
+                session
+                    .pending_persist_updates
+                    .iter()
+                    .any(|(update, stamp)| {
+                        update.doc_id == *id && stamp.proof == RowProof::Pushed(*seq)
+                    })
+            })
+            .collect();
+
+        let outcome = store
+            .apply_commit_receipts(&mut session, &receipts)
+            .await
+            .unwrap();
+        assert_eq!(outcome.ignored_receipts, unpersisted.len());
+        assert_eq!(outcome.covered_pushed_clocks.len(), durable.len());
+        for ((id, _, seq), acked) in unpersisted.into_iter().zip(expected) {
+            assert_eq!(session.doc_sync.is_push_acked(id, seq), acked, "{id}");
+        }
+        for (id, settled) in durable {
+            assert_eq!(outcome.contiguous_acked_seqs.get(id), Some(&LocalSeq(1)));
+            assert_eq!(
+                session.doc_sync.entry(id).unwrap().abandoned_push_seq,
+                (!settled).then_some(1),
+                "{id}"
+            );
+            assert_eq!(
+                session.clock_receipts.push_timestamp_ms(id, 1),
+                (!settled).then_some(100),
+                "{id}"
+            );
+        }
+        assert_eq!(session.pending_persist_updates.len(), unpersisted.len() + 1);
+        assert_eq!(
+            session.directory.lock_directory().db().pending_updates()[0].doc_id,
+            "durable-db"
+        );
+        store.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
