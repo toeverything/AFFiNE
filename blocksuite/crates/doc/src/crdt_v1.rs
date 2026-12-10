@@ -3,7 +3,7 @@
 
 use y_octo::{
     Any, DocOptions, DocSession, JwstCodecError, SessionConfig, SessionReadValue,
-    SessionUndoConfig, StateVector, TypePath, TypeTarget, Update, merge_updates_v1,
+    SessionUndoConfig, StateVector, TypePath, TypeTarget, Update, diff_update_v1, merge_updates_v1,
     revert_update_v1, validate_update_v1,
 };
 
@@ -60,6 +60,12 @@ pub fn validate_crdt_own_diff_v1(sv: &[u8], diff: &[u8]) -> DocResult {
         }
     }
     Err(JwstCodecError::IncompleteDocument("document has pending updates".into()).into())
+}
+
+/// Tell whether `update` holds structs or deletions past the state vector `sv`.
+pub fn crdt_update_waits_beyond_sv_v1(sv: &[u8], update: &[u8]) -> DocResult<bool> {
+    let rest = diff_update_v1(update, sv)?;
+    Ok(validate_crdt_own_diff_v1(sv, &rest).is_err())
 }
 
 /// Create a forward V1 update that restores a snapshot from the same document.

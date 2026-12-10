@@ -15,7 +15,12 @@ pub(crate) use persist::RowStamp;
 use affine_store::{LocalSeq, PeerSyncState};
 use affine_store::{PushIntent, workspace_db::PendingDocUpdate};
 use blocksuite_editor::EditorDocId;
-use blocksuite_playground_doc::read::BlockContent;
+#[cfg(not(target_family = "wasm"))]
+use blocksuite_playground_doc::session::PageDocSession;
+use blocksuite_playground_doc::{
+    crdt_v1::{crdt_update_waits_beyond_sv_v1, merge_crdt_updates_v1},
+    read::BlockContent,
+};
 
 use crate::{
     ClientError, ClientResult,
@@ -27,6 +32,24 @@ use crate::{
 
 #[cfg(feature = "cloud-sync")]
 use crate::remote::PushUpdate;
+
+/// Merge the updates of the commits of one local change into one update. A single update goes
+/// out as it is. `None` tells that the change wrote nothing.
+fn merge_commit_updates(
+    updates: impl IntoIterator<Item = Vec<u8>>,
+) -> ClientResult<Option<Vec<u8>>> {
+    let mut updates: Vec<Vec<u8>> = updates
+        .into_iter()
+        .filter(|u| is_non_empty_update(u))
+        .collect();
+    if updates.len() < 2 {
+        return Ok(updates.pop());
+    }
+    let slices: Vec<&[u8]> = updates.iter().map(Vec::as_slice).collect();
+    merge_crdt_updates_v1(&slices)
+        .map(Some)
+        .map_err(|e| ClientError::Store(e.to_string()))
+}
 
 impl WorkspaceSession {
     /// Resend existing local state of `doc_id` for cold-start reconciliation. The push writes no
@@ -100,27 +123,30 @@ impl WorkspaceSession {
             );
             return Ok(true);
         };
-        let before_sv = page
-            .encode_state_vector_v1()
-            .map_err(|e| ClientError::Store(e.to_string()))?;
-        // The diff against the own state vector holds zero structs and only the delete set.
-        let before_ds = page
-            .encode_diff_v1(&before_sv)
-            .map_err(|e| ClientError::Store(e.to_string()))?;
-        page.apply_remote_update_v1(update_v1)
+        let applied = page
+            .apply_remote_update_v1(update_v1)
             .map_err(|e| ClientError::Store(e.to_string()))?;
         rotate_page_client_if_required(page)?;
-        let after_diff = page
-            .encode_diff_v1(&before_sv)
-            .map_err(|e| ClientError::Store(e.to_string()))?;
-        if after_diff == before_ds {
-            return Ok(false);
-        }
-        let diff = if is_non_empty_update(&after_diff) {
-            after_diff
-        } else {
-            page.encode_update_v1()
-                .map_err(|e| ClientError::Store(e.to_string()))?
+        let commit = merge_commit_updates(applied.commits.into_iter().map(|c| c.update))?;
+        let diff = match commit {
+            // A single local edit comes back as its own commit.
+            Some(diff) if diff == update_v1 => diff,
+            // Keep a part of the update that waits for a missing update, so that storage and the
+            // server get it now.
+            commit => {
+                let sv = page
+                    .encode_state_vector_v1()
+                    .map_err(|e| ClientError::Store(e.to_string()))?;
+                let waits = crdt_update_waits_beyond_sv_v1(&sv, update_v1)
+                    .map_err(|e| ClientError::Store(e.to_string()))?;
+                match (commit, waits) {
+                    (Some(diff), true) => merge_crdt_updates_v1(&[&diff, update_v1])
+                        .map_err(|e| ClientError::Store(e.to_string()))?,
+                    (Some(diff), false) => diff,
+                    (None, true) => update_v1.to_vec(),
+                    (None, false) => return Ok(false),
+                }
+            }
         };
         if is_open {
             // Read both before the next `self` call ends the borrow of `page`.
@@ -192,33 +218,24 @@ impl WorkspaceSession {
                 && let BlockContent::Page { title } = &root.content
                 && title.plain != new_title
             {
-                let before_sv = page
-                    .encode_state_vector_v1()
-                    .map_err(|e| ClientError::Store(e.to_string()))?;
-                let before_ds = page
-                    .encode_diff_v1(&before_sv)
-                    .map_err(|e| ClientError::Store(e.to_string()))?;
                 let ts = now_ms.max(0) as u64;
                 let old_len = title.plain.encode_utf16().count() as u64;
-                if old_len > 0 {
+                let removed = if old_len > 0 {
                     page.remove_text(&root.id, "prop:title", 0, old_len, ts)
-                        .map_err(|e| ClientError::Store(e.to_string()))?;
-                }
-                if !new_title.is_empty() {
+                        .map_err(|e| ClientError::Store(e.to_string()))?
+                } else {
+                    None
+                };
+                let inserted = if new_title.is_empty() {
+                    None
+                } else {
                     page.insert_text(&root.id, "prop:title", 0, new_title, ts)
-                        .map_err(|e| ClientError::Store(e.to_string()))?;
-                }
-                let after_diff = page
-                    .encode_diff_v1(&before_sv)
-                    .map_err(|e| ClientError::Store(e.to_string()))?;
+                        .map_err(|e| ClientError::Store(e.to_string()))?
+                };
                 // The root rename above can already have set `changed`.
-                if after_diff != before_ds {
-                    let diff = if is_non_empty_update(&after_diff) {
-                        after_diff
-                    } else {
-                        page.encode_update_v1()
-                            .map_err(|e| ClientError::Store(e.to_string()))?
-                    };
+                if let Some(diff) =
+                    merge_commit_updates(removed.into_iter().chain(inserted).map(|c| c.update))?
+                {
                     let updated_snap = page
                         .read_page_snapshot_arc()
                         .map_err(|e| ClientError::Store(e.to_string()))?;
@@ -392,11 +409,7 @@ impl WorkspaceSession {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn seed_unpushed_subdoc_baseline(
-        &mut self,
-        doc_id: String,
-        page: blocksuite_playground_doc::session::PageDocSession,
-    ) {
+    pub(crate) fn seed_unpushed_subdoc_baseline(&mut self, doc_id: String, page: PageDocSession) {
         if !self.doc_sync.is_permanently_deleted(&doc_id) && !self.open_docs.contains_key(&doc_id) {
             self.unopened_unpushed_docs.insert(doc_id, page);
         }
@@ -430,10 +443,7 @@ impl WorkspaceSession {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn take_unopened_unpushed_doc(
-        &mut self,
-        doc_id: &str,
-    ) -> Option<blocksuite_playground_doc::session::PageDocSession> {
+    pub(crate) fn take_unopened_unpushed_doc(&mut self, doc_id: &str) -> Option<PageDocSession> {
         self.unopened_unpushed_docs.remove(doc_id)
     }
 
@@ -684,8 +694,6 @@ mod tests {
 
 #[cfg(test)]
 mod local_merge_tests {
-    use blocksuite_playground_doc::session::PageDocSession;
-
     use super::*;
     use crate::{EditorDocMode, HostKind};
 
@@ -748,7 +756,7 @@ mod local_merge_tests {
                 ("replayed insert under a delete set", &insert, false),
                 ("replayed delete", &delete, false),
                 ("edit after a gap enters pending", &second, true),
-                ("replayed pending edit", &second, false),
+                ("replayed waiting edit is kept again", &second, true),
                 ("missing edit applies pending", &first, true),
                 ("pure delete under a delete set", &delete_again, true),
             ];
@@ -810,6 +818,279 @@ mod local_merge_tests {
                 .unwrap()
                 .title;
             assert_eq!(root_title, title);
+        }
+    }
+
+    /// The local session and one peer replica that applies every persisted update of `id`.
+    struct Replicated {
+        session: WorkspaceSession,
+        id: String,
+        editor: PageDocSession,
+        peer: PageDocSession,
+    }
+
+    impl Replicated {
+        fn new() -> Self {
+            let (session, id) = local_session_with_doc();
+            let base = session.doc_update_v1(&id).unwrap();
+            let replica = |client| {
+                let mut page = PageDocSession::new(&id, client).unwrap();
+                page.apply_remote_update_v1(&base).unwrap();
+                page
+            };
+            let (editor, peer) = (replica(2), replica(4));
+            Self {
+                session,
+                id,
+                editor,
+                peer,
+            }
+        }
+
+        /// Give the peer every page write and return their sizes.
+        fn sync_peer(&mut self) -> Vec<usize> {
+            let writes = self.session.drain_persist_updates();
+            writes
+                .iter()
+                .filter(|w| w.doc_id == self.id)
+                .map(|w| {
+                    self.peer.apply_remote_update_v1(&w.update).unwrap();
+                    w.update.len()
+                })
+                .collect()
+        }
+
+        /// Compare the peer with the session by state vector, delete set, and page snapshot.
+        /// Bytes of a full update can differ, because a local delete keeps its content for undo.
+        fn assert_peer_matches(&self, label: &str) {
+            let local = &self.session.open_docs[&self.id];
+            let state = |page: &PageDocSession| {
+                let sv = page.encode_state_vector_v1().unwrap();
+                let delete_set = page.encode_diff_v1(&sv).unwrap();
+                (sv, delete_set, page.read_page_snapshot().unwrap())
+            };
+            assert!(
+                state(&self.peer) == state(local),
+                "{label}: the peer differs"
+            );
+        }
+
+        /// Write 3,000 separate deleted ranges into the body text of the session.
+        fn with_deleted_history() -> Self {
+            const DELETED: u64 = 3_000;
+            let mut doc = Self::new();
+            doc.edit_text(0, &"ab".repeat(DELETED as usize), 0);
+            for i in 0..DELETED {
+                doc.editor
+                    .remove_text("p-1", "prop:text", i, 1, 2_100 + i)
+                    .unwrap();
+            }
+            let state = doc.editor.encode_update_v1().unwrap();
+            assert!(
+                doc.session
+                    .merge_local_doc_update(&doc.id, &state, 2_000)
+                    .unwrap()
+            );
+            doc.sync_peer();
+            doc
+        }
+
+        fn edit_text(&mut self, index: u64, text: &str, len: u64) -> Vec<u8> {
+            let commit = if text.is_empty() {
+                self.editor
+                    .remove_text("p-1", "prop:text", index, len, 9_000)
+            } else {
+                self.editor
+                    .insert_text("p-1", "prop:text", index, text, 9_000)
+            };
+            commit.unwrap().unwrap().update
+        }
+    }
+
+    #[test]
+    fn local_merges_and_renames_persist_only_new_changes_over_deleted_history() {
+        let mut doc = Replicated::with_deleted_history();
+        let full = doc.session.doc_update_v1(&doc.id).unwrap().len();
+        let insert = doc.edit_text(0, "z", 0);
+        let delete = doc.edit_text(1, "", 1);
+        let stale_state = doc.editor.encode_update_v1().unwrap();
+        doc.edit_text(0, "q", 0);
+        doc.edit_text(3, "", 2);
+        let full_state = doc.editor.encode_update_v1().unwrap();
+        let hidden_insert = doc.edit_text(0, "w", 0);
+        let waiting_delete = doc.edit_text(0, "", 1);
+        let steps: [(&str, &[u8], bool); 9] = [
+            ("insert", &insert, true),
+            ("pure delete", &delete, true),
+            ("replayed pure delete", &delete, false),
+            ("replayed full state", &stale_state, false),
+            ("full state with new items", &full_state, true),
+            ("delete that waits for its insert", &waiting_delete, true),
+            ("replayed waiting delete", &waiting_delete, true),
+            ("insert that frees the waiting delete", &hidden_insert, true),
+            ("replayed freed delete", &waiting_delete, false),
+        ];
+        for (label, update, expected) in steps {
+            assert_eq!(
+                doc.session
+                    .merge_local_doc_update(&doc.id, update, 10_000)
+                    .unwrap(),
+                expected,
+                "{label}"
+            );
+            let sizes = doc.sync_peer();
+            assert_eq!(sizes.len(), usize::from(expected), "{label}");
+            assert!(
+                sizes.iter().all(|&len| len < 150),
+                "{label}: {sizes:?} of {full}"
+            );
+            doc.assert_peer_matches(label);
+        }
+        for (title, expected) in [("Renamed", true), ("Renamed", false), ("", true)] {
+            assert_eq!(
+                doc.session.rename_document(&doc.id, title, 11_000).unwrap(),
+                expected,
+                "{title:?}"
+            );
+            let sizes = doc.sync_peer();
+            assert_eq!(sizes.len(), usize::from(expected), "{title:?}");
+            assert!(
+                sizes.iter().all(|&len| len < 150),
+                "{title:?}: {sizes:?} of {full}"
+            );
+            doc.assert_peer_matches(title);
+        }
+    }
+
+    #[test]
+    fn merge_local_doc_update_persists_formatting_cleanup_with_the_remote_change() {
+        let bold = || y_octo::TextAttributes::from([("bold".to_string(), y_octo::Any::True)]);
+        let mut doc = Replicated::new();
+        let text = doc.edit_text(0, "hello", 0);
+        assert!(
+            doc.session
+                .merge_local_doc_update(&doc.id, &text, 3_000)
+                .unwrap()
+        );
+        doc.sync_peer();
+        let mut other = PageDocSession::new(&doc.id, 7).unwrap();
+        other
+            .apply_remote_update_v1(&doc.session.doc_update_v1(&doc.id).unwrap())
+            .unwrap();
+        let local_bold = doc
+            .editor
+            .format_text("p-1", "prop:text", 0, 5, bold(), 3_001)
+            .unwrap()
+            .unwrap()
+            .update;
+        let other_bold = other
+            .format_text("p-1", "prop:text", 0, 5, bold(), 3_002)
+            .unwrap()
+            .unwrap()
+            .update;
+        assert!(
+            doc.session
+                .merge_local_doc_update(&doc.id, &local_bold, 3_003)
+                .unwrap()
+        );
+        doc.sync_peer();
+        let mut probe = PageDocSession::new(&doc.id, 8).unwrap();
+        probe
+            .apply_remote_update_v1(&doc.session.doc_update_v1(&doc.id).unwrap())
+            .unwrap();
+        assert_eq!(
+            probe
+                .apply_remote_update_v1(&other_bold)
+                .unwrap()
+                .commits
+                .len(),
+            2,
+            "the concurrent format adds a cleanup commit"
+        );
+        assert!(
+            doc.session
+                .merge_local_doc_update(&doc.id, &other_bold, 3_004)
+                .unwrap()
+        );
+        assert_eq!(doc.sync_peer().len(), 1);
+        doc.assert_peer_matches("formatting cleanup");
+    }
+
+    #[test]
+    fn merge_local_doc_update_keeps_only_the_parts_that_wait_for_missing_updates() {
+        let merge = |a: &[u8], b: &[u8]| merge_crdt_updates_v1(&[a, b]).unwrap();
+        for case in [
+            "mixed insert",
+            "mixed delete",
+            "known state",
+            "stale replay",
+        ] {
+            let mut doc = Replicated::new();
+            let known = doc.edit_text(0, "abc", 0);
+            assert!(
+                doc.session
+                    .merge_local_doc_update(&doc.id, &known, 3_000)
+                    .unwrap()
+            );
+            doc.sync_peer();
+            let mut other = PageDocSession::new(&doc.id, 7).unwrap();
+            let known_state = doc.session.doc_update_v1(&doc.id).unwrap();
+            other.apply_remote_update_v1(&known_state).unwrap();
+            let integrable = other
+                .insert_text("p-1", "prop:text", 3, "i", 3_001)
+                .unwrap()
+                .unwrap()
+                .update;
+            // The session never gets `missing` before the updates that depend on it.
+            let missing = doc.edit_text(0, "m", 0);
+            let waiting_insert = doc.edit_text(0, "w", 0);
+            let waiting_delete = doc.edit_text(1, "", 1);
+            let steps: Vec<(&str, Vec<u8>, bool)> = match case {
+                "mixed insert" => {
+                    vec![("new and waiting", merge(&integrable, &waiting_insert), true)]
+                }
+                "mixed delete" => {
+                    vec![("new and waiting", merge(&integrable, &waiting_delete), true)]
+                }
+                "known state" => vec![(
+                    "known and waiting",
+                    merge(&known_state, &waiting_delete),
+                    true,
+                )],
+                _ => vec![
+                    ("waiting insert", waiting_insert.clone(), true),
+                    ("stale replay", known_state.clone(), false),
+                ],
+            };
+            for (label, update, expected) in steps {
+                let changed = doc
+                    .session
+                    .merge_local_doc_update(&doc.id, &update, 3_100)
+                    .unwrap();
+                assert_eq!(changed, expected, "{case}: {label}");
+                assert_eq!(
+                    doc.sync_peer().len(),
+                    usize::from(expected),
+                    "{case}: {label}"
+                );
+            }
+            // The peer gets `missing` from elsewhere, so it has the waiting parts only from the
+            // writes of the session.
+            doc.peer.apply_remote_update_v1(&missing).unwrap();
+            let expected_text = match case {
+                "mixed insert" => "wmabci",
+                "mixed delete" => "abci",
+                "known state" => "abc",
+                _ => "wmabc",
+            };
+            assert_eq!(body_text(&doc.peer), expected_text, "{case}");
+            assert!(
+                doc.session
+                    .merge_local_doc_update(&doc.id, &missing, 3_200)
+                    .unwrap()
+            );
+            doc.sync_peer();
+            doc.assert_peer_matches(case);
         }
     }
 }
