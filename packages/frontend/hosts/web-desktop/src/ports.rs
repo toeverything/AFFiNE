@@ -2,7 +2,15 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use affine_client::remote::*;
+use affine_client::{
+    admin::{
+        AdminFuture, AdminPort, AdminSettings, AdminSetupPort, AdminUser, AdminViewer,
+        ConfigOutcome, ImportOutcome, InitialAdmin, InitialAdminCreated, MailDeliverySummary,
+        MailerConfig, NewUser, ServerAbout, ServerSetupStatus, SettingsChange, SigningKeysSummary,
+        UserPage, UserPatch, UserQuery, ValidationIssue,
+    },
+    remote::*,
+};
 use affine_compat_v027::{
     CompatV027Adapter,
     api_client::{HEADER_AFFINE_VERSION, HEADER_CLIENT_KIND},
@@ -358,4 +366,48 @@ impl LicensePort for CookiePorts {
             result
         })
     }
+}
+
+macro_rules! forward_admin {
+    ($trait:ident; $($name:ident($first:ident: $first_ty:ty $(, $arg:ident: $ty:ty)*) -> $ret:ty;)*) => {
+        impl $trait for CookiePorts {
+            $(fn $name<'a>(
+                &'a mut self, $first: $first_ty, $($arg: $ty),*
+            ) -> AdminFuture<'a, $ret> {
+                self.prepare(forward!(@scope $first, $first));
+                $trait::$name(&mut self.adapter, $first, $($arg),*)
+            })*
+        }
+    };
+}
+
+forward_admin! {
+    AdminSetupPort;
+    server_status(origin: &'a CanonicalOrigin) -> ServerSetupStatus;
+    create_initial_admin(origin: &'a CanonicalOrigin, admin: &'a InitialAdmin) -> InitialAdminCreated;
+}
+
+forward_admin! {
+    AdminPort;
+    viewer(scope: &'a AccountScope) -> AdminViewer;
+    list_users(scope: &'a AccountScope, query: &'a UserQuery) -> UserPage;
+    user_by_email(scope: &'a AccountScope, email: &'a str) -> Option<AdminUser>;
+    create_user(scope: &'a AccountScope, user: &'a NewUser) -> String;
+    update_user(scope: &'a AccountScope, user_id: &'a str, patch: &'a UserPatch) -> ();
+    suspend_user(scope: &'a AccountScope, user_id: &'a str) -> ();
+    restore_user(scope: &'a AccountScope, user_id: &'a str) -> ();
+    ban_user(scope: &'a AccountScope, user_id: &'a str) -> ();
+    delete_user(scope: &'a AccountScope, user_id: &'a str) -> ();
+    import_users(scope: &'a AccountScope, users: &'a [NewUser]) -> Vec<ImportOutcome>;
+    password_reset_link(scope: &'a AccountScope, user_id: &'a str) -> String;
+    set_admin(scope: &'a AccountScope, user_id: &'a str, admin: bool) -> ();
+    settings(scope: &'a AccountScope) -> AdminSettings;
+    validate_settings(scope: &'a AccountScope, change: &'a SettingsChange) -> Vec<ValidationIssue>;
+    apply_settings(scope: &'a AccountScope, change: &'a SettingsChange) -> ConfigOutcome;
+    send_test_email(scope: &'a AccountScope, mailer: &'a MailerConfig) -> ();
+    mail_delivery_summary(scope: &'a AccountScope) -> MailDeliverySummary;
+    signing_keys(scope: &'a AccountScope) -> SigningKeysSummary;
+    rotate_signing_key(scope: &'a AccountScope, expected_active_key_id: &'a str) -> SigningKeysSummary;
+    delete_signing_key(scope: &'a AccountScope, key_id: &'a str) -> SigningKeysSummary;
+    about(scope: &'a AccountScope) -> ServerAbout;
 }

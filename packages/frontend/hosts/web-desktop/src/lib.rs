@@ -255,6 +255,7 @@ mod mount {
                         cloud
                             .with_billing(Box::new(services()))
                             .with_license(Box::new(services()))
+                            .with_admin(Box::new(services()), Box::new(services()))
                             .with_last_workspace(
                                 Rc::new(WebLastWorkspace(browser.clone())),
                                 link_workspace,

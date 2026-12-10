@@ -189,6 +189,9 @@ pub struct DesktopCloudState {
     pub(crate) has_billing_port: bool,
     /// The composition root gave the cloud a license port.
     pub(crate) has_license_port: bool,
+    /// Whether each account administers its server, for the sign-in (`session_epochs`) that
+    /// read it.
+    pub(crate) admin_viewers: BTreeMap<AccountScope, (u64, bool)>,
     pub(crate) session_ids: BTreeMap<AccountScope, String>,
     pub(crate) access: BTreeMap<AccountScope, AccountAccess>,
     pub(crate) auth_generations: BTreeMap<AccountScope, u64>,
@@ -362,6 +365,13 @@ impl DesktopCloudState {
                     .ok()
                     .map(|session| session.sync_status())
             })
+    }
+
+    /// Whether the active sign-in of `scope` administers its server, as last read.
+    pub(crate) fn is_server_admin(&self, scope: &AccountScope) -> bool {
+        let epoch = self.session_epochs.get(scope).copied();
+        self.access(scope) == AccountAccess::Active
+            && epoch.is_some_and(|epoch| self.admin_viewers.get(scope) == Some(&(epoch, true)))
     }
 
     pub fn auth_generation(&self, scope: &AccountScope) -> Option<u64> {

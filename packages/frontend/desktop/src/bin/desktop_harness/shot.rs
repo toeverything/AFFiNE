@@ -8,6 +8,9 @@
 //!   cloud, with members, publication, and history data), or `sqlite:<path>` (a `.affine`
 //!   file opened read-only; the run fails when the file changed).
 //! - `route`: one route or a list of routes of `affine_desktop::route_spec`, applied in order.
+//! - `admin_setup`: with `cloud-collab`, the gallery server reports that it has no account
+//!   yet and the sign-in dialog opens, so the shell shows the `Setup` page of the
+//!   administration dialog.
 //!
 //! `compare` puts two screenshots side by side (`ui_harness::run_compare_cli`).
 
@@ -19,7 +22,10 @@ use serde::Deserialize;
 use ui_harness::{ShotHost, ShotTarget};
 use ui_tokens::ThemeMode;
 
-use super::{DesktopSession, cloud_gallery::attach_collab_fixture, start_session};
+use super::{
+    DesktopSession, admin_gallery_ports::GalleryAdmin, cloud_gallery::attach_collab_fixture,
+    start_session,
+};
 
 /// The date that the showcase uses as today, so journal states are the same on each run.
 const SHOT_TODAY: &str = "2026-11-28";
@@ -30,6 +36,7 @@ struct HostConfig {
     theme: Option<String>,
     fixture: Option<String>,
     route: Routes,
+    admin_setup: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -90,7 +97,17 @@ pub(super) fn run_shot(args: &[String]) -> Result<()> {
         };
         let session = start_session(config.width, config.height, config.scale, state)?;
         if fixture == "cloud-collab" {
-            attach_collab_fixture(&session)?;
+            let admin = GalleryAdmin::default();
+            attach_collab_fixture(&session, admin.clone())?;
+            if host.admin_setup {
+                admin.setup.set(true);
+                session.app.update(|cx| {
+                    session.window_handle.update(cx, |view, _, cx| {
+                        view.open_cloud_sign_in(None, None, String::new(), cx);
+                    })
+                })?;
+                session.platform.run_until_parked();
+            }
         }
         for route in host.route.list() {
             let spec = RouteSpec::parse(route).map_err(|e| anyhow!(e))?;

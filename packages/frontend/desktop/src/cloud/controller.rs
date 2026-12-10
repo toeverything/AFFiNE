@@ -131,6 +131,8 @@ pub struct DesktopCloud {
     pub(super) committed_workspace: Option<affine_client::enable_cloud::SwitchCommit>,
     pub(super) billing: Option<Box<dyn affine_client::remote::BillingPort>>,
     pub(super) license: Option<Box<dyn affine_client::remote::LicensePort>>,
+    /// The server administration ports, until the shell takes them.
+    pub(crate) admin: Option<crate::admin_modal::AdminPorts>,
     /// The account whose session the session endpoint answered during the current account
     /// operation.
     pub(super) web_session_answered: Option<AccountScope>,
@@ -163,6 +165,7 @@ impl DesktopCloud {
             notice: None,
             billing: None,
             license: None,
+            admin: None,
             web_session_answered: None,
             restore_request: None,
             loaded_catalogs: Default::default(),

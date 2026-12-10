@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+mod admin_modal;
 pub mod cloud;
 mod confirm_modal;
 pub mod contributions;
@@ -44,6 +45,7 @@ use ui_tokens::{DARK_THEME, LIGHT_THEME, Rgba, ThemeMode, ThemeTokens};
 #[cfg(not(target_arch = "wasm32"))]
 use ui_tokens::{bundled_font_bytes, bundled_script_font_bytes};
 
+pub use admin_modal::{ADMIN_PAGE_ID_PREFIX, AdminPage, AdminScope};
 pub use contributions::{
     BeforeDismissCallback, CONTRIBUTED_ID_PREFIX, CornerState, CornerWidget, DocDirectoryEntry,
     DocScope, DocSyncStatus, EditRejected, EditorAction, EditorActionEvent, EditorError,

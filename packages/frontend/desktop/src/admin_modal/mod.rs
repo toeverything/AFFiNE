@@ -1,0 +1,264 @@
+//! The server administration dialog of the shell (`AdminModal`): the `Setup` page of a new
+//! self-hosted server, the `Accounts` and `About` pages, and the pages that an app root adds
+//! with `WindowContributions::add_admin_page`.
+//!
+//! Every answer of the server stays in memory, keyed by the account and its sign-in
+//! (`AdminTarget`). A sign-out, another account, a new sign-in, a closed dialog, or a refusal
+//! of the session (`AdminError::Forbidden`, `AdminError::SessionExpired`) drops it. No answer
+//! signs an account out.
+
+mod about_page;
+mod accounts_dialogs;
+mod accounts_page;
+mod ops;
+mod setup_page;
+mod view;
+mod widgets;
+
+#[cfg(test)]
+mod tests;
+
+use std::{collections::BTreeMap, rc::Rc};
+
+use affine_client::{
+    admin::{
+        AdminError, AdminPort, AdminSetupPort, AdminUser, ImportOutcome, ImportRow, PasswordLimits,
+        ServerAbout, UserPage,
+    },
+    remote::ServerDeployment,
+};
+use affine_store::{AccountScope, CanonicalOrigin};
+use ui::{AnyView, App};
+use ui_i18n::Locale;
+use ui_tokens::icons::IconDef;
+
+pub(crate) use view::render_admin_modal;
+
+use crate::cloud::DesktopCloud;
+
+/// The prefix of the ID of each page that an app root adds.
+pub const ADMIN_PAGE_ID_PREFIX: &str = "contrib.admin.";
+
+/// The server and the administrator account that a contributed page works for. It is read-only:
+/// a page changes the server only through the ports of the app root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdminScope {
+    pub origin: CanonicalOrigin,
+    pub account: AccountScope,
+    /// `None` until the server told its deployment.
+    pub deployment: Option<ServerDeployment>,
+}
+
+/// A page of the administration dialog that an app root adds. Its entry follows the built-in
+/// pages, and it shows only for an administrator account.
+#[derive(Clone)]
+pub struct AdminPage {
+    /// Starts with [`ADMIN_PAGE_ID_PREFIX`] and is unique among contributed pages.
+    pub id: &'static str,
+    pub label: &'static str,
+    /// The label in a shell language. `None` shows `label` in every language.
+    pub label_in: Option<fn(Locale) -> &'static str>,
+    pub icon: IconDef,
+    /// Whether the entry shows for a scope. `None` shows it for every administrator.
+    pub visible: Option<Rc<dyn Fn(&AdminScope, &App) -> bool>>,
+    /// Runs while the shell renders, so it must not update the shell. The dialog keeps the view
+    /// until its scope changes or the dialog closes.
+    pub build: Rc<dyn Fn(&AdminScope, &mut App) -> AnyView>,
+}
+
+impl AdminPage {
+    pub(crate) fn label(&self, locale: Locale) -> &'static str {
+        self.label_in.map_or(self.label, |label| label(locale))
+    }
+}
+
+/// The administration ports of the composition root.
+pub struct AdminPorts {
+    admin: Box<dyn AdminPort>,
+    setup: Box<dyn AdminSetupPort>,
+}
+
+impl DesktopCloud {
+    /// Give the shell the server administration ports. Without them the shell shows no
+    /// administration dialog.
+    pub fn with_admin(mut self, admin: Box<dyn AdminPort>, setup: Box<dyn AdminSetupPort>) -> Self {
+        self.admin = Some(AdminPorts { admin, setup });
+        self
+    }
+}
+
+/// What the dialog administers: an account of one sign-in, or the setup of a new server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AdminTarget {
+    Account { scope: AccountScope, epoch: u64 },
+    Setup { origin: CanonicalOrigin },
+}
+
+/// A page of the dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AdminTab {
+    Setup,
+    Accounts,
+    About,
+    Contributed(&'static str),
+}
+
+/// The danger action that waits for its confirmation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Danger {
+    Ban,
+    Delete,
+}
+
+/// The open dialog over the `Accounts` page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AccountDialog {
+    Add,
+    Edit(AdminUser),
+    Confirm(Danger, AdminUser),
+    Import {
+        rows: Vec<ImportRow>,
+        unreadable: bool,
+        outcomes: Option<Vec<ImportOutcome>>,
+    },
+}
+
+/// What the last change gave, as the page tells it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AdminNotice {
+    Saved,
+    LinkCopied,
+    Failed(AdminError),
+}
+
+/// The open dialog and every answer that it shows. It prints nothing, because its form can
+/// hold a password.
+pub(crate) struct AdminSession {
+    pub(crate) target: AdminTarget,
+    /// The opening of the dialog. Each opening has a new number, and an answer of another
+    /// opening changes nothing.
+    pub(crate) open: u64,
+    pub(crate) tab: AdminTab,
+    pub(crate) keyword: String,
+    pub(crate) offset: u32,
+    pub(crate) users: Option<UserPage>,
+    /// Numbers the account list reads. Only the answer of the last one shows.
+    pub(crate) users_read: u64,
+    /// The accounts of the server over all searches, which the seats count.
+    pub(crate) used_seats: Option<u32>,
+    pub(crate) seat_limit: Option<u32>,
+    /// The refusal of the last account list read.
+    pub(crate) users_error: Option<AdminError>,
+    /// The refusal of the last `About` read.
+    pub(crate) about_error: Option<AdminError>,
+    pub(crate) selected: Option<String>,
+    pub(crate) about: Option<ServerAbout>,
+    /// The password lengths that the server accepts, for the import file.
+    pub(crate) limits: Option<PasswordLimits>,
+    pub(crate) dialog: Option<AccountDialog>,
+    pub(crate) notice: Option<AdminNotice>,
+    /// The account that the setup created.
+    pub(crate) created: Option<String>,
+    /// A request runs.
+    pub(crate) busy: bool,
+    /// Numbers the requests. An answer of an older number applies only its effects on the
+    /// server, never its data.
+    pub(crate) request: u64,
+    /// Numbers the drafts of the form inputs. A new number starts new inputs.
+    pub(crate) draft: u64,
+    /// The values of the form inputs of the draft, by input name.
+    pub(crate) form: BTreeMap<&'static str, String>,
+}
+
+impl AdminSession {
+    fn new(target: AdminTarget, open: u64, tab: AdminTab) -> Self {
+        Self {
+            target,
+            open,
+            tab,
+            keyword: String::new(),
+            offset: 0,
+            users: None,
+            users_read: 0,
+            used_seats: None,
+            seat_limit: None,
+            users_error: None,
+            about_error: None,
+            selected: None,
+            about: None,
+            limits: None,
+            dialog: None,
+            notice: None,
+            created: None,
+            busy: false,
+            request: 0,
+            draft: 0,
+            form: BTreeMap::new(),
+        }
+    }
+
+    /// The value of the form input `name`.
+    pub(crate) fn value(&self, name: &str) -> String {
+        self.form.get(name).cloned().unwrap_or_default()
+    }
+
+    /// Start new form inputs with `values`.
+    pub(crate) fn new_draft(&mut self, values: impl IntoIterator<Item = (&'static str, String)>) {
+        self.draft += 1;
+        self.form = values.into_iter().collect();
+    }
+
+    pub(crate) fn scope(&self) -> Option<&AccountScope> {
+        match &self.target {
+            AdminTarget::Account { scope, .. } => Some(scope),
+            AdminTarget::Setup { .. } => None,
+        }
+    }
+
+    /// Whether the license has no free seat for a new account, over all searches.
+    pub(crate) fn seats_full(&self) -> bool {
+        (self.used_seats.zip(self.seat_limit)).is_some_and(|(used, limit)| used >= limit)
+    }
+}
+
+/// The administration state of one shell.
+#[derive(Default)]
+pub(crate) struct AdminState {
+    ports: Option<AdminPorts>,
+    /// The ports run a request.
+    running: bool,
+    /// The number of the last opening of the dialog.
+    opens: u64,
+    /// Whether the composition root gave ports.
+    pub(crate) available: bool,
+    /// The requests that wait for the ports, in order.
+    queue: std::collections::VecDeque<ops::Queued>,
+    pub(crate) session: Option<AdminSession>,
+    pub(crate) pages: Vec<AdminPage>,
+    /// The views of the contributed pages of the open dialog.
+    pub(crate) views: Vec<(&'static str, AnyView)>,
+}
+
+impl AdminState {
+    pub(crate) fn attach(&mut self, ports: AdminPorts) {
+        self.ports = Some(ports);
+        self.available = true;
+    }
+
+    /// Add a contributed page. A page with the same ID replaces it, and a page whose ID does not
+    /// start with [`ADMIN_PAGE_ID_PREFIX`] is not added.
+    pub(crate) fn add_page(&mut self, page: AdminPage) {
+        if !page.id.starts_with(ADMIN_PAGE_ID_PREFIX) {
+            return;
+        }
+        self.pages.retain(|known| known.id != page.id);
+        self.pages.push(page);
+    }
+
+    /// Drop the dialog, its answers, and the views of its contributed pages.
+    pub(crate) fn close(&mut self) {
+        self.session = None;
+        self.views.clear();
+        self.queue.clear();
+    }
+}

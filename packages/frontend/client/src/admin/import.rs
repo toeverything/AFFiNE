@@ -46,6 +46,16 @@ struct Record {
     fields: Option<Vec<String>>,
 }
 
+/// Whether a record break (`\n` or `\r\n`) comes next.
+fn at_break(chars: &Peekable<Chars<'_>>) -> bool {
+    let mut ahead = chars.clone();
+    match ahead.next() {
+        Some('\n') => true,
+        Some('\r') => ahead.next() == Some('\n'),
+        _ => false,
+    }
+}
+
 /// Skip the rest of a broken record.
 fn skip_line(chars: &mut Peekable<Chars<'_>>, line: &mut usize) {
     for c in chars.by_ref() {
@@ -56,9 +66,10 @@ fn skip_line(chars: &mut Peekable<Chars<'_>>, line: &mut usize) {
     }
 }
 
-/// Split `text` into RFC 4180 records. A quoted field may hold commas, line breaks, and `""`
-/// for one quote. A quote inside an unquoted field, text after a closing quote, and an
-/// unclosed quote break the record.
+/// Split `text` into RFC 4180 records. Outside quotes, `\n` and `\r\n` end a record. A quoted
+/// field may hold commas, line breaks, and `""` for one quote, and keeps every `\r` and `\n` as
+/// written. A quote inside an unquoted field, text after a closing quote, and an unclosed quote
+/// break the record.
 fn records(text: &str) -> Vec<Record> {
     let mut chars = text.chars().peekable();
     let mut line = 1;
@@ -87,18 +98,23 @@ fn records(text: &str) -> Vec<Record> {
                 }
                 valid &= closed;
             } else {
-                while let Some(c) = chars.next_if(|c| *c != ',' && *c != '\n') {
+                while !at_break(&chars) {
+                    let Some(c) = chars.next_if(|c| *c != ',') else {
+                        break;
+                    };
                     valid &= c != '"';
                     field.push(c);
                 }
             }
             fields.push(field);
+            if at_break(&chars) {
+                chars.next_if_eq(&'\r');
+                chars.next();
+                line += 1;
+                break;
+            }
             match chars.next() {
                 Some(',') => {}
-                Some('\n') => {
-                    line += 1;
-                    break;
-                }
                 None => break,
                 Some(_) => {
                     valid = false;
@@ -122,11 +138,8 @@ fn records(text: &str) -> Vec<Record> {
 /// occurs twice (without regard to case) marks each of its rows. An empty password is absent
 /// and valid; another password must fit `limits`.
 pub fn parse_user_import_csv(text: &str, limits: PasswordLimits) -> Vec<ImportRow> {
-    let text = text
-        .strip_prefix('\u{feff}')
-        .unwrap_or(text)
-        .replace("\r\n", "\n");
-    let mut rows: Vec<ImportRow> = records(&text)
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut rows: Vec<ImportRow> = records(text)
         .into_iter()
         .skip(1)
         .filter_map(|record| {
@@ -251,6 +264,37 @@ mod tests {
                 (3, Some("Say \"hi\""), Some("pass\"word"), None),
                 (4, Some("Two\nlines"), Some("  padded pass  "), None),
                 (6, Some("Kai"), Some("  quoted padded  "), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn crlf_file_keeps_quoted_line_breaks_and_the_next_row_line() {
+        let text = "Username,Email,Password\r\n\
+                    Lin,lin@example.com,\"pass\r\nword-1\nend\r\"\r\n\
+                    Ada,ada@example.com,longenough\r\n";
+        let rows = parse_user_import_csv(text, LIMITS);
+        let found: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.line,
+                    row.user.email.as_str(),
+                    row.user.password.as_deref().map(str::as_bytes),
+                    row.issue,
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    2,
+                    "lin@example.com",
+                    Some(&b"pass\r\nword-1\nend\r"[..]),
+                    None
+                ),
+                (5, "ada@example.com", Some(&b"longenough"[..]), None),
             ]
         );
     }

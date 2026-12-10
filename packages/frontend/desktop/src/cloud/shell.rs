@@ -31,6 +31,9 @@ impl DesktopShellView {
             return;
         }
         cloud.publish(&mut self.cloud);
+        if let Some(ports) = cloud.admin.take() {
+            self.admin.attach(ports);
+        }
         if let Some(request) = cloud.restore_request.take() {
             self.begin_workspace_restore(request, cx);
         }
@@ -298,6 +301,7 @@ impl DesktopShellView {
         self.cloud.error = None;
         self.cloud.sign_in_pending |= reading;
         self.probe_sign_in_providers(cx);
+        self.check_admin_setup(cx);
         cx.notify();
     }
     pub fn submit_cloud_sign_in(&mut self, action: DesktopSignInAction, cx: &mut Context<Self>) {

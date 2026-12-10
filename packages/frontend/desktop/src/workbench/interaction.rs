@@ -7,7 +7,7 @@ use ui::{
 };
 
 use crate::{
-    DesktopFlexExt, DesktopModal, DesktopPalette, DocInspectorTab,
+    DesktopFlexExt, DesktopPalette, DocInspectorTab,
     sidebar::{Popup, capture_collection_confirm_key, icon_picker::SidebarIconPicker},
     split_view::DocViewMode,
     views_extra::capture_trash_confirm_key,
@@ -64,6 +64,7 @@ impl DesktopShellView {
     pub(crate) fn dismiss_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.state.quick_search.close();
         self.state.close_modal();
+        self.admin.close();
         self.update_shell_focus(None, window, cx);
         cx.notify();
     }
@@ -128,7 +129,7 @@ impl DesktopShellView {
                 window.prevent_default();
                 cx.stop_propagation();
             }
-        } else if matches!(self.state.modal, Some(DesktopModal::Settings)) {
+        } else if self.state.modal.is_some() {
             if self.settings_focus.contains_focused(window, cx) {
                 return;
             }
@@ -401,7 +402,7 @@ impl DesktopShellView {
     ) {
         if capture_trash_confirm_key(self, event, window, cx)
             || self.state.quick_search.open
-            || matches!(self.state.modal, Some(DesktopModal::Settings))
+            || self.state.modal.is_some()
             || self.state.collection_editor.is_some()
             || self.state.sidebar.has_confirm_modal()
         {

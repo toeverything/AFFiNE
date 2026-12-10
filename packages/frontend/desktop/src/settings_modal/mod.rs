@@ -59,9 +59,11 @@ use ui::{
 use ui_i18n::Locale;
 use ui_tokens::FONT_SANS;
 
+use controls::button;
 pub(crate) use controls::page_width_picker;
-use controls::{FocusStops, ScrollRegion, button, focus_stop, scroll_area};
+pub(crate) use controls::{FocusStops, ScrollRegion, focus_stop, scroll_area};
 use pages::Page;
+pub(crate) use text_input::keyed_input;
 pub(crate) use workspace_profile::{WorkspaceAvatar, workspace_avatar_for_id};
 
 use crate::{

@@ -2,8 +2,9 @@
 //!
 //! - `cloud-gallery <dir>`: signs in through the shell, opens a cloud workspace, and renders
 //!   the sign-in, account, and collaborator states in Light & Dark at `1280x800`.
-//! - [`attach_collab_fixture`]: attaches the gallery cloud and collaboration ports and opens
-//!   their cloud workspace, so the Account, Members, Share, and History views have data.
+//! - [`attach_collab_fixture`]: attaches the gallery cloud, collaboration, and administration
+//!   ports and opens their cloud workspace, so the Account, Members, Share, History, and
+//!   administration views have data.
 
 use std::path::PathBuf;
 
@@ -17,7 +18,9 @@ use ui::{point, px};
 use ui_tokens::ThemeMode;
 
 use super::{
-    DesktopSession, cloud_fixture,
+    DesktopSession,
+    admin_gallery_ports::GalleryAdmin,
+    cloud_fixture,
     collab_gallery_ports::{
         GalleryCloud, GalleryHistory, GalleryMembers, GalleryPublication, build_snapshot,
         demo_origin, demo_scope,
@@ -27,7 +30,7 @@ use super::{
 
 /// Signs the shell in to the gallery cloud, attaches the gallery members, publication, and
 /// history ports, and opens the `Product Design` cloud workspace with its members loaded.
-pub(super) fn attach_collab_fixture(session: &DesktopSession) -> Result<()> {
+pub(super) fn attach_collab_fixture(session: &DesktopSession, admin: GalleryAdmin) -> Result<()> {
     let (v1_bytes, v2_bytes) = (
         build_snapshot("doc-spec", "Release Spec (Draft 1)", &["First draft."]),
         build_snapshot("doc-spec", "Release Spec", &["Second draft."]),
@@ -48,7 +51,8 @@ pub(super) fn attach_collab_fixture(session: &DesktopSession) -> Result<()> {
         Box::new(cloud.clone()),
         Box::new(cloud.clone()),
         Box::new(cloud),
-    );
+    )
+    .with_admin(Box::new(admin.clone()), Box::new(admin));
     update_shell(session, |view, cx| {
         view.attach_cloud(desktop_cloud, cx);
         view.attach_collab_ports(ports, cx);

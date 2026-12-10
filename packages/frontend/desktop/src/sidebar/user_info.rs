@@ -125,7 +125,7 @@ pub(super) fn user_info_button(
                 scope.clone(),
                 name,
                 email,
-                quota,
+                (quota, cloud.is_server_admin(scope)),
                 locale,
                 palette,
                 trigger_bounds.clone(),
@@ -179,6 +179,7 @@ pub(super) fn user_info_button(
                 this.state.sidebar.popup = open.then_some(Popup::UserMenu);
                 if open {
                     this.fetch_account_quota(scope.clone(), cx);
+                    this.read_admin_viewer(scope.clone(), cx);
                 }
                 cx.notify();
             } else {
@@ -193,7 +194,7 @@ fn user_info_menu(
     scope: AccountScope,
     name: String,
     email: Option<String>,
-    quota: Option<&Quota>,
+    (quota, admin): (Option<&Quota>, bool),
     locale: Locale,
     palette: DesktopPalette,
     trigger_bounds: Option<PopupTriggerBounds>,
@@ -256,6 +257,23 @@ fn user_info_menu(
                 this.open_account_settings(window, cx);
             })),
         )
+        .children(admin.then(|| {
+            menu_action_row(
+                "sidebar-user-admin",
+                ui_tokens::icons::SETTINGS.svg.as_bytes(),
+                Key::SettingsAdminTitle.t(locale),
+                palette.text_secondary,
+                palette.text_primary,
+                false,
+                palette,
+            )
+            .snapshot(ui::snap_id!("sidebar-user-admin"), None)
+            .snapshot_text(Key::SettingsAdminTitle.t(locale))
+            .on_click(cx.listener(|this, _, window, cx| {
+                close_drawer(&mut this.state.sidebar, window);
+                this.open_admin_panel(cx);
+            }))
+        }))
         .child(
             menu_action_row(
                 "sidebar-user-sign-out",

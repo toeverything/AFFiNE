@@ -14,7 +14,7 @@ use ui::{
 use ui_kit::{MotionPolicy, ScalarTransition, motion::PANEL_SLIDE};
 
 use crate::{
-    DesktopFlexExt, DesktopModal, DesktopPalette, DocInspectorTab, motion,
+    DesktopFlexExt, DesktopPalette, DocInspectorTab, motion,
     split_view::DesktopRoute,
     theme_shadow,
     views_extra::{WORKBENCH_SIDEBAR_WIDTH, render_doc_inspector},
@@ -369,7 +369,7 @@ impl DesktopShellView {
         width >= SIDEBAR_HOVER_MIN_WIDTH
             && !s.sidebar.open
             && !s.quick_search.open
-            && !matches!(s.modal, Some(DesktopModal::Settings))
+            && s.modal.is_none()
             && !s.peek_view.is_open()
     }
 

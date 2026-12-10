@@ -13,10 +13,10 @@ use ui::{
 use super::controls::{FocusStop, FocusStops, push_focus_stop};
 use crate::{DesktopFlexExt, DesktopPalette};
 
-pub(super) type InputCallback = Rc<dyn Fn(String, &mut Window, &mut App)>;
-pub(super) type CancelCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+pub(crate) type InputCallback = Rc<dyn Fn(String, &mut Window, &mut App)>;
+pub(crate) type CancelCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
-pub(super) struct SettingsTextInput {
+pub(crate) struct SettingsTextInput {
     id: ElementId,
     snapshot: ui::SnapshotId,
     buffer: Utf16ImeBuffer,
@@ -27,6 +27,8 @@ pub(super) struct SettingsTextInput {
     bounds: Option<Bounds<Pixels>>,
     stop_bounds: Rc<Cell<Bounds<Pixels>>>,
     disabled: bool,
+    /// Shows `•` for each UTF-16 unit, gives the input method only the mask, and copies nothing.
+    secret: bool,
     on_change: Option<InputCallback>,
     on_submit: Option<InputCallback>,
     on_cancel: Option<CancelCallback>,
@@ -52,6 +54,7 @@ impl SettingsTextInput {
             bounds: None,
             stop_bounds: Rc::new(Cell::new(Bounds::default())),
             disabled: false,
+            secret: false,
             on_change: None,
             on_submit: None,
             on_cancel: None,
@@ -96,8 +99,13 @@ impl SettingsTextInput {
         self.buffer.max_utf16_len = limit;
     }
 
-    pub(super) fn text(&self) -> &str {
+    pub(crate) fn text(&self) -> &str {
         self.buffer.text()
+    }
+
+    /// Mask the input as a password field.
+    pub(crate) fn set_secret(&mut self, secret: bool) {
+        self.secret = secret;
     }
 
     pub(super) fn register_stop(&self, stops: &mut FocusStops) -> Option<FocusStop> {
@@ -167,6 +175,7 @@ impl SettingsTextInput {
                 cx.stop_propagation();
                 return;
             }
+            "c" | "x" if command && self.secret => {}
             "c" | "x" if command => {
                 let selection = self.buffer.selected_text();
                 if !selection.is_empty() {
@@ -211,6 +220,7 @@ impl SettingsTextInput {
 
     fn line(&self, bounds: Bounds<Pixels>, window: &Window) -> InputLine {
         let shown = self.buffer.display_text();
+        let shown = if self.secret { mask(&shown) } else { shown };
         let (selection, reversed) = self.buffer.shown_selection();
         let caret = if reversed {
             selection.start
@@ -252,6 +262,14 @@ impl SettingsTextInput {
             empty,
         }
     }
+}
+
+/// The mask character of a secret input. It is one UTF-16 unit, so offsets stay aligned.
+const MASK: char = '•';
+
+/// One mask character for each UTF-16 unit of `text`.
+fn mask(text: &str) -> String {
+    MASK.to_string().repeat(utf16_len(text))
 }
 
 struct InputLine {
@@ -424,6 +442,9 @@ impl EntityInputHandler for SettingsTextInput {
         let len = utf16_len(self.buffer.text());
         let range = range_utf16.start.min(len)..range_utf16.end.min(len);
         *adjusted_range = Some(range.clone());
+        if self.secret {
+            return Some(MASK.to_string().repeat(range.len()));
+        }
         let start = utf16_to_byte(self.buffer.text(), range.start);
         let end = utf16_to_byte(self.buffer.text(), range.end);
         Some(self.buffer.text()[start..end].to_owned())
@@ -505,7 +526,7 @@ impl EntityInputHandler for SettingsTextInput {
     }
 }
 
-pub(super) fn keyed_input(
+pub(crate) fn keyed_input(
     key: impl Into<ElementId>,
     snapshot: ui::SnapshotId,
     initial_text: &str,
@@ -544,4 +565,79 @@ pub(super) fn keyed_input(
         input.register_stop(stops);
     });
     entity
+}
+
+#[cfg(test)]
+mod tests {
+    use ui::{
+        AppContext as _, Application, Bounds, HeadlessPlatform, Keystroke, WindowBounds,
+        WindowOptions,
+    };
+
+    use super::*;
+
+    #[test]
+    fn a_secret_input_masks_painting_and_input_method_and_copies_nothing() {
+        let platform = HeadlessPlatform::new(400, 120, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let handle = app.update(|cx| {
+            crate::register_desktop_fonts(cx).expect("desktop fonts");
+            let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(400.0), px(120.0)));
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..WindowOptions::default()
+            };
+            cx.open_window(options, |_, cx| {
+                cx.new(|cx| {
+                    let palette = crate::palette_for(ui_tokens::ThemeMode::Light);
+                    let mut input = SettingsTextInput::new(
+                        "secret".into(),
+                        ui::snap_id!("secret"),
+                        String::new(),
+                        "",
+                        palette,
+                        cx,
+                    );
+                    input.set_secret(true);
+                    input
+                })
+            })
+            .expect("window")
+        });
+        let password = "pä s😀";
+        let units = utf16_len(password);
+        app.update(|cx| {
+            handle
+                .update(cx, |input, window, cx| {
+                    window.focus(&input.focus, cx);
+                    input.replace_text_in_range(None, password, window, cx);
+                    let mut adjusted = None;
+                    let ime = input.text_for_range(0..units, &mut adjusted, window, cx);
+                    assert_eq!(ime, Some("•".repeat(units)));
+                    let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(300.0), px(32.0)));
+                    assert_eq!(
+                        input.line(bounds, window).line.text.as_ref(),
+                        "•".repeat(units)
+                    );
+                    assert_eq!(input.text(), password);
+                })
+                .expect("input");
+        });
+        for key in ["ctrl-a", "ctrl-c", "ctrl-x"] {
+            app.update(|cx| {
+                ui::AnyWindowHandle::from(handle)
+                    .update(cx, |_, window, cx| {
+                        window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx)
+                    })
+                    .unwrap()
+            });
+        }
+        app.update(|cx| {
+            assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()), None);
+            let text = handle
+                .update(cx, |input, _, _| input.text().to_owned())
+                .unwrap();
+            assert_eq!(text, password);
+        });
+    }
 }

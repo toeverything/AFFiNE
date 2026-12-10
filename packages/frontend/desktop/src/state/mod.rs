@@ -46,6 +46,8 @@ pub enum DocInspectorTab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DesktopModal {
     Settings,
+    /// The server administration dialog (`admin_modal`).
+    Admin,
 }
 
 /// The open `EditCollection` dialog and the collection that it edits.

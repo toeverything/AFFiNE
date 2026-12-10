@@ -16,6 +16,7 @@
 
 use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::Arc};
 
+mod admin_gallery_ports;
 #[path = "../../../tests/desktop_integration/cloud_shell.rs"]
 mod cloud_fixture;
 mod cloud_gallery;

@@ -176,6 +176,13 @@ impl WindowContributions<'_> {
         items.push((item, Vec::new()));
     }
 
+    /// Add a page to the server administration dialog, after its built-in pages. It shows only
+    /// while an administrator account has the dialog open. A page with the same ID replaces it,
+    /// and a page whose ID does not start with [`crate::ADMIN_PAGE_ID_PREFIX`] is not added.
+    pub fn add_admin_page(&mut self, page: crate::AdminPage) {
+        self.shell.admin.add_page(page);
+    }
+
     /// Add an editor action. An action with the same ID replaces it. An action whose ID does
     /// not start with [`CONTRIBUTED_ID_PREFIX`] is not added.
     pub fn add_editor_action(&mut self, action: EditorAction) {

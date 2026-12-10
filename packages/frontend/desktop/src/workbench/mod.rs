@@ -89,7 +89,7 @@ pub struct DesktopShellView {
     pub(crate) dnd: crate::dnd::DndState,
     pub(crate) focus_handle: FocusHandle,
     quick_search_focus: FocusHandle,
-    settings_focus: FocusHandle,
+    pub(crate) settings_focus: FocusHandle,
     settings_open_account: bool,
     collection_editor_focus: FocusHandle,
     header_focus: FocusHandle,
@@ -119,6 +119,7 @@ pub struct DesktopShellView {
     connection: Option<connected_workspace::ConnectedWorkspace>,
     local: Option<local_workspace::LocalBinding>,
     pub(crate) contributions: crate::contributions::Contributions,
+    pub(crate) admin: crate::admin_modal::AdminState,
 }
 
 impl DesktopShellView {
@@ -190,6 +191,7 @@ impl DesktopShellView {
             motion: WorkbenchMotion::default(),
             window_controls_inset: 0.0,
             contributions,
+            admin: Default::default(),
         }
     }
 
@@ -371,8 +373,8 @@ impl Render for DesktopShellView {
             .capture_key_down(cx.listener(Self::capture_header_key))
             .on_key_down(cx.listener(Self::workbench_key));
         let quick_search_open = self.state.quick_search.open;
-        let settings_open =
-            !quick_search_open && matches!(self.state.modal, Some(DesktopModal::Settings));
+        self.sync_admin(cx);
+        let settings_open = !quick_search_open && self.state.modal.is_some();
         let peek_open = !quick_search_open && !settings_open && self.state.peek_view.is_open();
         let peek_info_open = peek_open && self.state.peek_view.info_open;
 
@@ -666,6 +668,11 @@ impl Render for DesktopShellView {
             ));
         } else if peek_open {
             root = root.child(self.render_peek_layer((vp_w, vp_h), palette, window, cx));
+        } else if self.state.modal == Some(DesktopModal::Admin) {
+            root = root.child(crate::admin_modal::render_admin_modal(
+                &self.settings_focus,
+                cx,
+            ));
         } else if settings_open {
             root = root.child(render_settings_modal(
                 self.state.theme_preference,

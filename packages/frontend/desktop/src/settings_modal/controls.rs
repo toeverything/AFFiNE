@@ -37,14 +37,14 @@ pub(super) use super::editor_page::{
 };
 
 #[derive(Clone)]
-pub(super) struct ScrollRegion {
+pub(crate) struct ScrollRegion {
     axis: Rc<Cell<ScrollAxis>>,
     viewport: Rc<Cell<ui::Bounds<ui::Pixels>>>,
     pending_reveal: Rc<Cell<Option<(f32, f32)>>>,
 }
 
 impl ScrollRegion {
-    pub(super) fn use_state(state_id: &'static str, window: &mut Window, app: &mut App) -> Self {
+    pub(crate) fn use_state(state_id: &'static str, window: &mut Window, app: &mut App) -> Self {
         window
             .use_keyed_state(state_id, app, |_, _| Self {
                 axis: Rc::new(Cell::new(ScrollAxis::default())),
@@ -102,7 +102,7 @@ impl ScrollRegion {
     }
 }
 
-pub(super) fn scroll_area(id: &'static str, region: &ScrollRegion, body: Div) -> Stateful<Div> {
+pub(crate) fn scroll_area(id: &'static str, region: &ScrollRegion, body: Div) -> Stateful<Div> {
     scroll_area_snap(id, ui::snap_id!("{id}"), region, body)
 }
 
@@ -195,8 +195,8 @@ impl ui::Element for ScrollBody {
 }
 
 #[derive(Clone)]
-pub(super) struct FocusStop {
-    pub(super) handle: FocusHandle,
+pub(crate) struct FocusStop {
+    pub(crate) handle: FocusHandle,
     pub(super) bounds: Rc<Cell<ui::Bounds<ui::Pixels>>>,
     scroll: Option<ScrollRegion>,
 }
@@ -245,7 +245,7 @@ impl FocusStop {
 }
 
 #[derive(Default)]
-pub(super) struct FocusStops {
+pub(crate) struct FocusStops {
     stops: Vec<FocusStop>,
     scroll: Option<ScrollRegion>,
 }
@@ -259,7 +259,7 @@ impl FocusStops {
         self.stops.first().map(|stop| stop.handle.clone())
     }
 
-    pub(super) fn step(&self, backward: bool, window: &mut Window, app: &mut App) -> bool {
+    pub(crate) fn step(&self, backward: bool, window: &mut Window, app: &mut App) -> bool {
         if self.stops.is_empty() {
             return false;
         }
@@ -281,7 +281,7 @@ impl FocusStops {
     }
 }
 
-pub(super) fn focus_stop_named(
+pub(crate) fn focus_stop_named(
     id: ElementId,
     stops: &mut FocusStops,
     window: &mut Window,
@@ -306,7 +306,7 @@ pub(super) fn focus_stop_named(
     stop
 }
 
-pub(super) fn focus_stop(
+pub(crate) fn focus_stop(
     id: &'static str,
     stops: &mut FocusStops,
     window: &mut Window,
