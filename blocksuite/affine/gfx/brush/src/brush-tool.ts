@@ -108,21 +108,27 @@ export class BrushTool extends BaseTool {
       this._straightLineType = null;
     }
 
+    const [modelX, modelY] = this.gfx.viewport.toModelCoord(pointX, pointY);
+
     // The release usually sits on top of the last move. `points` and
     // `pressures` are index aligned, so a rejected sample must not be pushed
     // into either of them. A sample that only changes pressure is still
     // meaningful — it is what flips the stroke onto the real-pressure path —
     // so a sample is dropped only when its position *and* pressure are
     // unchanged.
+    //
+    // Compare in model coordinates, not view coordinates: the viewport can
+    // pan or zoom mid-stroke (e.g. via wheel), after which the same view
+    // position — notably the one Shift-snapping reuses from `_lastPoint` —
+    // maps to a different model position that must be recorded.
+    const lastModelPoint = this._draggingPathPoints.at(-1);
     if (
-      this._lastPoint?.[0] === pointX &&
-      this._lastPoint?.[1] === pointY &&
+      lastModelPoint?.[0] === modelX &&
+      lastModelPoint?.[1] === modelY &&
       this._draggingPathPressures.at(-1) === pressure
     ) {
       return false;
     }
-
-    const [modelX, modelY] = this.gfx.viewport.toModelCoord(pointX, pointY);
 
     this._lastPoint = [pointX, pointY];
     this._draggingPathPoints = [...this._draggingPathPoints, [modelX, modelY]];
