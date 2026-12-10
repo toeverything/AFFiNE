@@ -148,7 +148,7 @@ fn markdown_exports_roundtrip_text_hard_breaks_and_block_types() -> Result<()> {
             },
             TIME,
         )?;
-        let snapshot = imported.page.read_page_snapshot()?;
+        let snapshot = imported.prepare(TIME)?.page.read_page_snapshot()?;
         let root = snapshot.root.context("Imported document root")?;
         let note = root
             .children

@@ -140,21 +140,16 @@ pub(super) fn commit_validated_zip_import(
     );
     let docs = docs
         .into_iter()
-        .map(|doc| {
+        .map(|mut doc| {
             ensure!(
                 store.get_doc(&doc.id).is_none(),
                 "The document ID is already in use."
             );
-            let mut page =
-                blocksuite_playground_doc::session::PageDocSession::new(doc.id, doc.client)?;
-            page.apply_remote_update_v1(&doc.update_v1)?;
-            let mut prepared = ImportedDoc {
-                page,
-                mode: doc.mode,
-            }
-            .prepare(now_ms)?;
-            prepared.created_at_ms = doc.create_date_ms;
-            prepared.meta.tags = doc.tags;
+            let create_date_ms = doc.create_date_ms;
+            let tags = std::mem::take(&mut doc.tags);
+            let mut prepared = ImportedDoc::from_portable(doc).prepare(now_ms)?;
+            prepared.created_at_ms = create_date_ms;
+            prepared.meta.tags = tags;
             Ok(prepared)
         })
         .collect::<Result<Vec<_>>>()?;

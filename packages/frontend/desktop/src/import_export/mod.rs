@@ -23,12 +23,21 @@ pub(crate) use native::{choose_files, deliver, deliver_visual};
 #[cfg(target_arch = "wasm32")]
 pub(crate) use web::{choose_files, deliver};
 
+use std::collections::{HashMap, HashSet};
+
 use affine_client::ClientError;
 use affine_store::directory::{CreateDocId, CreateDocRequest, DocId, DocMode, WorkspaceDirectory};
 use anyhow::{Context as _, Result, bail, ensure};
 use blocksuite_editor::clipboard::{Slice, SliceBlock, sanitize::sanitize_slice};
 use blocksuite_playground_doc::{
-    read::PageSnapshot, schema::BlockSpec, session::PageDocSession, try_random_client_id,
+    read::{BlockContent, PageSnapshot},
+    schema::BlockSpec,
+    session::PageDocSession,
+    try_random_client_id, validate_client_id,
+};
+use y_octo::{
+    Any, DocOptions, DocSession, SessionConfig, SessionTxOrigin, SessionUndoConfig, SessionValue,
+    TypeTarget, YTypeKind,
 };
 
 use self::portable::{PortableBlob, PortableDoc, PortableDocBundle, SnapshotKind, snapshot_kind};
@@ -61,8 +70,54 @@ pub(crate) enum ExportFormat {
 }
 
 pub(crate) struct ImportedDoc {
-    page: PageDocSession,
+    payload: ImportedDocPayload,
     mode: DocMode,
+}
+
+enum ImportedDocPayload {
+    Session(PageDocSession),
+    Portable {
+        id: String,
+        client_id: u64,
+        update_v1: Vec<u8>,
+    },
+}
+
+fn write_raw_block<'a, M: Clone + Send + Sync + 'static>(
+    session: &mut DocSession<M>,
+    blocks_target: &TypeTarget,
+    block_id: String,
+    flavour: String,
+    version: i32,
+    props: Vec<(String, SessionValue)>,
+    children: impl IntoIterator<Item = &'a str>,
+    seen_ids: &mut HashSet<String>,
+) -> Result<()> {
+    if let Some((key, _)) = props.iter().find(|(key, _)| !key.starts_with("prop:")) {
+        bail!("raw block property {key:?} must start with \"prop:\"");
+    }
+    ensure!(
+        seen_ids.insert(block_id.clone()),
+        "duplicate block id: {block_id}"
+    );
+    let str_val = |v: String| SessionValue::Any(Any::String(v));
+    let mut child_ids = Vec::new();
+    for id in children {
+        child_ids.push(str_val(id.to_owned()));
+    }
+    let mut entries = Vec::with_capacity(4 + props.len());
+    entries.extend([
+        ("sys:id".to_owned(), str_val(block_id.clone())),
+        ("sys:flavour".to_owned(), str_val(flavour)),
+        (
+            "sys:version".to_owned(),
+            SessionValue::Any(Any::Integer(version)),
+        ),
+        ("sys:children".to_owned(), SessionValue::Array(child_ids)),
+    ]);
+    entries.extend(props);
+    session.map_set(blocks_target, block_id, SessionValue::Map(entries))?;
+    Ok(())
 }
 
 pub(super) fn parse_body(format: ImportFormat, source: &str) -> Result<Vec<SliceBlock>> {
@@ -87,7 +142,18 @@ pub(super) fn parse_body(format: ImportFormat, source: &str) -> Result<Vec<Slice
 }
 
 impl ImportedDoc {
-    pub(crate) fn read(format: ImportFormat, file: SourceFile, now_ms: i64) -> Result<Self> {
+    fn from_portable(doc: PortableDoc) -> Self {
+        Self {
+            payload: ImportedDocPayload::Portable {
+                id: doc.id,
+                client_id: doc.client,
+                update_v1: doc.update_v1,
+            },
+            mode: doc.mode,
+        }
+    }
+
+    pub(crate) fn read(format: ImportFormat, file: SourceFile, _now_ms: i64) -> Result<Self> {
         ensure!(file.bytes.len() <= MAX_FILE_BYTES, "The file is too large.");
         let source = std::str::from_utf8(&file.bytes).context("The file must use UTF-8 text.")?;
         let body = parse_body(format, source)?;
@@ -96,62 +162,70 @@ impl ImportedDoc {
             .rsplit_once('.')
             .map_or(file.name.as_str(), |(stem, _)| stem);
         let client_id = try_random_client_id()?;
-        Self::build(format!("doc-{client_id:x}"), client_id, body, stem, now_ms)
+        let mut page = PageDocSession::new(format!("doc-{client_id:x}"), client_id)?;
+        let blocks_target = page.blocks_target().clone();
+        let session = page.inner_mut();
+        session.begin_tx(SessionTxOrigin::Untracked)?;
+        write_page_blocks(session, &blocks_target, body, stem)?;
+        session.commit_tx()?;
+        Ok(Self {
+            payload: ImportedDocPayload::Session(page),
+            mode: DocMode::Page,
+        })
     }
 
     /// Build a Page document from parsed blocks. A leading `h1` becomes the title.
     fn build(
         id: String,
         client_id: u64,
-        mut body: Vec<SliceBlock>,
+        body: Vec<SliceBlock>,
         fallback_title: &str,
-        now_ms: i64,
+        _now_ms: i64,
     ) -> Result<Self> {
-        let mut page = PageDocSession::new(id, client_id)?;
-        let time = now_ms.max(0) as u64;
-        let title = if body.first().is_some_and(|block| {
-            block.flavour == "affine:paragraph"
-                && block.props.get("type").and_then(serde_json::Value::as_str) == Some("h1")
-                && !block.plain().trim().is_empty()
-        }) {
-            let heading = body.remove(0);
-            let title = heading.plain();
-            body.splice(0..0, heading.children);
-            title
-        } else if fallback_title.trim().is_empty() {
-            "Untitled".into()
-        } else {
-            fallback_title.into()
-        };
-        page.add_block("root", BlockSpec::Page { title }, None, None, time)?;
-        page.add_block("surface", BlockSpec::Surface, Some("root"), None, time)?;
-        page.add_block(
-            "note",
-            BlockSpec::Note { xywh: None },
-            Some("root"),
-            None,
-            time,
-        )?;
-        if body.is_empty() {
-            body.push(SliceBlock::plain_block("", 0));
-        }
-        let mut ids = std::collections::HashMap::new();
-        assign_block_ids(&mut body, &mut ids, &mut 0, 0)?;
-        for block in &body {
-            insert_block(&mut page, block, &ids, "note", time)?;
-        }
+        let client_id = validate_client_id(client_id)?;
+        let mut session = DocSession::<()>::with_config(
+            DocOptions::from_identity(client_id, id.clone()).auto_gc(true),
+            SessionConfig {
+                undo: SessionUndoConfig::Disabled,
+            },
+        );
+        let blocks_target = TypeTarget::from(session.ensure_root("blocks", YTypeKind::Map)?);
+        session.begin_tx(SessionTxOrigin::Untracked)?;
+        write_page_blocks(&mut session, &blocks_target, body, fallback_title)?;
+        session.commit_tx()?;
+        let update_v1 = session.encode_update_v1()?;
+        ensure!(
+            !session.into_doc()?.has_pending_updates(),
+            "The snapshot contains incomplete CRDT updates."
+        );
         Ok(Self {
-            page,
+            payload: ImportedDocPayload::Portable {
+                id,
+                client_id,
+                update_v1,
+            },
             mode: DocMode::Page,
         })
     }
 
     /// Encode the document for the atomic ZIP import path.
     fn into_portable(self, now_ms: i64) -> Result<PortableDoc> {
+        let (id, client, update_v1) = match self.payload {
+            ImportedDocPayload::Portable {
+                id,
+                client_id,
+                update_v1,
+            } => (id, client_id, update_v1),
+            ImportedDocPayload::Session(page) => (
+                page.guid().to_owned(),
+                page.client_id(),
+                page.encode_update_v1()?,
+            ),
+        };
         Ok(PortableDoc {
-            id: self.page.guid().to_owned(),
-            client: self.page.client_id(),
-            update_v1: self.page.encode_update_v1()?,
+            id,
+            client,
+            update_v1,
             mode: self.mode,
             create_date_ms: now_ms,
             tags: Vec::new(),
@@ -164,9 +238,25 @@ impl ImportedDoc {
     }
 
     fn prepare(self, now_ms: i64) -> Result<PreparedDoc> {
-        let Self { page, mode } = self;
+        let mode = self.mode;
+        let (page, update) = match self.payload {
+            ImportedDocPayload::Session(page) => {
+                let update = page.encode_update_v1()?;
+                (page, update)
+            }
+            ImportedDocPayload::Portable {
+                id,
+                client_id,
+                update_v1,
+            } => {
+                let mut page = PageDocSession::new(&id, client_id)?;
+                page.apply_remote_update_v1(&update_v1)?;
+                page.rotate_client_id_if_required()?;
+                (page, update_v1)
+            }
+        };
         let id = page.guid().to_owned();
-        let snapshot = page.read_page_snapshot()?;
+        let snapshot = page.read_page_snapshot_arc()?;
         let root = snapshot
             .root
             .as_ref()
@@ -187,31 +277,30 @@ impl ImportedDoc {
             .iter()
             .find(|node| node.flavour == "affine:surface")
             .map_or_else(String::new, |node| node.id.clone());
-        let update = page.encode_update_v1()?;
-        let meta =
-            DesktopDocMeta {
-                id,
-                title,
-                summary: root
-                    .children
-                    .iter()
-                    .flat_map(|node| node.walk())
-                    .find_map(|node| match &node.content {
-                        blocksuite_playground_doc::read::BlockContent::Paragraph {
-                            text, ..
-                        } if !text.plain.trim().is_empty() => Some(text.plain.clone()),
-                        _ => None,
-                    })
-                    .unwrap_or_default(),
-                default_mode: mode,
-                page_width: None,
-                tags: Vec::new(),
-                is_favorite: false,
-                trashed: false,
-                journal_date: None,
-                updated_at_ms: now_ms,
-                outgoing_refs: Vec::new(),
-            };
+        let summary = root
+            .children
+            .iter()
+            .flat_map(|node| node.walk())
+            .find_map(|node| match &node.content {
+                BlockContent::Paragraph { text, .. } if !text.plain.trim().is_empty() => {
+                    Some(text.plain.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_default();
+        let meta = DesktopDocMeta {
+            id,
+            title,
+            summary,
+            default_mode: mode,
+            page_width: None,
+            tags: Vec::new(),
+            is_favorite: false,
+            trashed: false,
+            journal_date: None,
+            updated_at_ms: now_ms,
+            outgoing_refs: Vec::new(),
+        };
         Ok(PreparedDoc {
             meta,
             page,
@@ -221,6 +310,57 @@ impl ImportedDoc {
             created_at_ms: now_ms,
         })
     }
+}
+
+fn write_page_blocks<M: Clone + Send + Sync + 'static>(
+    session: &mut DocSession<M>,
+    blocks_target: &TypeTarget,
+    mut body: Vec<SliceBlock>,
+    fallback_title: &str,
+) -> Result<()> {
+    let title = if body.first().is_some_and(|block| {
+        block.flavour == "affine:paragraph"
+            && block.props.get("type").and_then(serde_json::Value::as_str) == Some("h1")
+            && !block.plain().trim().is_empty()
+    }) {
+        let heading = body.remove(0);
+        let title = heading.plain();
+        body.splice(0..0, heading.children);
+        title
+    } else if fallback_title.trim().is_empty() {
+        "Untitled".into()
+    } else {
+        fallback_title.into()
+    };
+    if body.is_empty() {
+        body.push(SliceBlock::plain_block("", 0));
+    }
+    let mut ids = HashMap::new();
+    assign_block_ids(&mut body, &mut ids, &mut 0, 0)?;
+    let mut seen_ids = HashSet::from(["root".to_owned(), "surface".to_owned(), "note".to_owned()]);
+    let str_val = |id: &str| SessionValue::Any(Any::String(id.to_owned()));
+    let set_children = |entries: &mut Vec<(String, SessionValue)>, ids: Vec<SessionValue>| {
+        if let Some((_, slot)) = entries.iter_mut().find(|(k, _)| k == "sys:children") {
+            *slot = SessionValue::Array(ids);
+        }
+    };
+    let mut root_entries = BlockSpec::Page { title }.into_yblock_entries("root");
+    set_children(&mut root_entries, vec![str_val("surface"), str_val("note")]);
+    let surface_entries = BlockSpec::Surface.into_yblock_entries("surface");
+    let mut note_entries = BlockSpec::Note { xywh: None }.into_yblock_entries("note");
+    let note_children = body.iter().map(|block| str_val(&block.id)).collect();
+    set_children(&mut note_entries, note_children);
+    for (block_id, entries) in [
+        ("root", root_entries),
+        ("surface", surface_entries),
+        ("note", note_entries),
+    ] {
+        session.map_set(blocks_target, block_id.into(), SessionValue::Map(entries))?;
+    }
+    for block in &body {
+        insert_block(session, blocks_target, block, &ids, &mut seen_ids)?;
+    }
+    Ok(())
 }
 
 struct PreparedDoc {
@@ -299,7 +439,7 @@ impl PreparedDoc {
 
 fn assign_block_ids(
     blocks: &mut [SliceBlock],
-    ids: &mut std::collections::HashMap<String, String>,
+    ids: &mut HashMap<String, String>,
     next: &mut usize,
     depth: usize,
 ) -> Result<()> {
@@ -317,27 +457,30 @@ fn assign_block_ids(
     Ok(())
 }
 
-fn insert_block(
-    page: &mut PageDocSession,
+fn insert_block<M: Clone + Send + Sync + 'static>(
+    session: &mut DocSession<M>,
+    blocks_target: &TypeTarget,
     block: &SliceBlock,
-    ids: &std::collections::HashMap<String, String>,
-    parent: &str,
-    now_ms: u64,
+    ids: &HashMap<String, String>,
+    seen_ids: &mut HashSet<String>,
 ) -> Result<()> {
-    page.add_raw_block(
-        &block.id,
-        &block.flavour,
-        block
-            .version
-            .and_then(|v| i32::try_from(v).ok())
-            .unwrap_or(1),
+    let version = block
+        .version
+        .and_then(|v| i32::try_from(v).ok())
+        .unwrap_or(1);
+    let children = block.children.iter().map(|child| child.id.as_str());
+    write_raw_block(
+        session,
+        blocks_target,
+        block.id.clone(),
+        block.flavour.clone(),
+        version,
         block.properties_with_id_map(ids)?,
-        Some(parent),
-        None,
-        now_ms,
+        children,
+        seen_ids,
     )?;
     for child in &block.children {
-        insert_block(page, child, ids, &block.id, now_ms)?;
+        insert_block(session, blocks_target, child, ids, seen_ids)?;
     }
     Ok(())
 }
@@ -1007,6 +1150,278 @@ mod lazy_export_tests {
         for id in ["doc-parent", "doc-child"] {
             assert!(!store.get_doc(id).unwrap().is_hydrated());
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod single_tx_import_tests {
+    use std::collections::{HashMap, HashSet};
+
+    use blocksuite_playground_doc::schema::{BlockSpec, ParagraphType};
+
+    use super::*;
+
+    #[test]
+    fn prepared_imports_rotate_client_id_and_allow_immediate_local_edits() -> Result<()> {
+        let mut md = ImportedDoc::read(
+            ImportFormat::Markdown,
+            SourceFile {
+                name: "Draft.md".into(),
+                bytes: b"# Draft\n\nInitial paragraph\n".to_vec(),
+            },
+            1_765_000_000_000,
+        )?
+        .prepare(1_765_000_000_000)?;
+        assert!(!md.page.inner().client_required());
+        md.page.add_block(
+            "local-p",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "Appended".into(),
+            },
+            Some(&md.note),
+            None,
+            1_765_000_000_001,
+        )?;
+        assert!(
+            md.page
+                .read_page_snapshot()?
+                .root
+                .as_ref()
+                .context("markdown root")?
+                .walk()
+                .any(|node| node.id == "local-p")
+        );
+
+        let mut source = PageDocSession::new("src", 111)?;
+        source.add_block(
+            "p",
+            BlockSpec::Page {
+                title: "Snap".into(),
+            },
+            None,
+            None,
+            1,
+        )?;
+        source.add_block("s", BlockSpec::Surface, Some("p"), None, 2)?;
+        source.add_block("n", BlockSpec::Note { xywh: None }, Some("p"), None, 3)?;
+        let source_snap = source.read_page_snapshot()?;
+        let zip = compat_bs_zip_v1::encode(
+            &source,
+            source_snap.root.as_ref().context("source root")?,
+            "Snap",
+            1,
+            &[],
+            |_| None,
+        )?;
+        let bundle = compat_bs_zip_v1::decode(&zip, 1_765_000_000_000)?;
+        let doc = bundle.docs.into_iter().next().context("zip doc")?;
+        let orig_client = doc.client;
+        let mut prepared = ImportedDoc::from_portable(doc).prepare(1_765_000_000_000)?;
+        assert!(!prepared.page.inner().client_required());
+        assert_ne!(prepared.page.client_id(), orig_client);
+        prepared.page.add_block(
+            "local-after-zip",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "Edited".into(),
+            },
+            Some(&prepared.note),
+            None,
+            1_765_000_000_002,
+        )?;
+        let _ = prepared.page.encode_update_v1()?;
+        Ok(())
+    }
+
+    #[test]
+    fn slice_import_build_matches_baseline_and_rejects_bad_props_and_dups() -> Result<()> {
+        let slice_blocks = parse_body(
+            ImportFormat::Markdown,
+            "# Heading\n\n- Parent\n  - Child\n\n```rust\nfn x() {}\n```\n",
+        )?;
+        let portable =
+            ImportedDoc::build("doc-md".into(), 333, slice_blocks.clone(), "Fallback", 50)?
+                .into_portable(50)?;
+        let mut md_page = PageDocSession::new("doc-md", 334)?;
+        md_page.apply_remote_update_v1(&portable.update_v1)?;
+        let md_snap = md_page.read_page_snapshot()?;
+
+        let mut ref_md = PageDocSession::new("doc-md", 335)?;
+        let mut ref_body = slice_blocks;
+        let heading = ref_body.remove(0);
+        ref_md.add_block(
+            "root",
+            BlockSpec::Page {
+                title: heading.plain(),
+            },
+            None,
+            None,
+            50,
+        )?;
+        ref_md.add_block("surface", BlockSpec::Surface, Some("root"), None, 50)?;
+        ref_md.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            50,
+        )?;
+        let mut ref_ids = HashMap::new();
+        assign_block_ids(&mut ref_body, &mut ref_ids, &mut 0, 0)?;
+        fn add_ref_block(
+            page: &mut PageDocSession,
+            block: &SliceBlock,
+            ids: &HashMap<String, String>,
+            parent: &str,
+        ) -> Result<()> {
+            page.add_raw_block(
+                &block.id,
+                &block.flavour,
+                block
+                    .version
+                    .and_then(|v| i32::try_from(v).ok())
+                    .unwrap_or(1),
+                block.properties_with_id_map(ids)?,
+                Some(parent),
+                None,
+                50,
+            )?;
+            for child in &block.children {
+                add_ref_block(page, child, ids, &block.id)?;
+            }
+            Ok(())
+        }
+        for block in &ref_body {
+            add_ref_block(&mut ref_md, block, &ref_ids, "note")?;
+        }
+        assert_eq!(md_snap, ref_md.read_page_snapshot()?);
+
+        let mut session = DocSession::<()>::with_config(
+            DocOptions::from_identity(444, "doc-raw".into()).auto_gc(true),
+            SessionConfig {
+                undo: SessionUndoConfig::Disabled,
+            },
+        );
+        let blocks_target = TypeTarget::from(session.ensure_root("blocks", YTypeKind::Map)?);
+        session.begin_tx(SessionTxOrigin::Untracked)?;
+        let mut seen = HashSet::new();
+        let bad_prop = write_raw_block(
+            &mut session,
+            &blocks_target,
+            "b1".into(),
+            "affine:paragraph".into(),
+            1,
+            vec![("bad_key".into(), SessionValue::Any(Any::True))],
+            std::iter::empty(),
+            &mut seen,
+        )
+        .unwrap_err();
+        assert!(bad_prop.to_string().contains("must start with \"prop:\""));
+
+        write_raw_block(
+            &mut session,
+            &blocks_target,
+            "b1".into(),
+            "affine:paragraph".into(),
+            1,
+            vec![(
+                "prop:type".into(),
+                SessionValue::Any(Any::String("text".into())),
+            )],
+            std::iter::empty(),
+            &mut seen,
+        )?;
+        let dup_raw = write_raw_block(
+            &mut session,
+            &blocks_target,
+            "b1".into(),
+            "affine:paragraph".into(),
+            1,
+            Vec::new(),
+            std::iter::empty(),
+            &mut seen,
+        )
+        .unwrap_err();
+        assert!(dup_raw.to_string().contains("duplicate block id: b1"));
+        Ok(())
+    }
+
+    #[test]
+    fn single_file_import_allows_immediate_edit_and_undo_redo() -> Result<()> {
+        let mut prepared = ImportedDoc::read(
+            ImportFormat::Markdown,
+            SourceFile {
+                name: "Notes.md".into(),
+                bytes: b"# Notes\n\nInitial line\n".to_vec(),
+            },
+            1_765_000_000_000,
+        )?
+        .prepare(1_765_000_000_000)?;
+        assert!(!prepared.page.inner().client_required());
+        assert!(!prepared.page.can_undo());
+
+        prepared.page.add_block(
+            "user-p",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "User edit".into(),
+            },
+            Some(&prepared.note),
+            None,
+            1_765_000_000_001,
+        )?;
+        assert!(prepared.page.can_undo());
+        assert!(
+            prepared
+                .page
+                .read_page_snapshot_arc()?
+                .root
+                .as_ref()
+                .context("root after edit")?
+                .walk()
+                .any(|node| node.id == "user-p")
+        );
+
+        prepared.page.undo()?;
+        assert!(
+            !prepared
+                .page
+                .read_page_snapshot_arc()?
+                .root
+                .as_ref()
+                .context("root after undo")?
+                .walk()
+                .any(|node| node.id == "user-p")
+        );
+        assert!(
+            prepared
+                .page
+                .read_page_snapshot_arc()?
+                .root
+                .as_ref()
+                .context("root preserves initial line")?
+                .walk()
+                .any(|node| matches!(
+                    &node.content,
+                    blocksuite_playground_doc::read::BlockContent::Paragraph { text, .. }
+                        if text.plain == "Initial line"
+                ))
+        );
+        assert!(prepared.page.can_redo());
+
+        prepared.page.redo()?;
+        assert!(
+            prepared
+                .page
+                .read_page_snapshot_arc()?
+                .root
+                .as_ref()
+                .context("root after redo")?
+                .walk()
+                .any(|node| node.id == "user-p")
+        );
         Ok(())
     }
 }

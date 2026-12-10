@@ -5,12 +5,15 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use affine_store::{blob::compute_blob_key, directory::DocMode};
 use anyhow::{Context as _, Result, ensure};
 use blocksuite_playground_doc::{
-    crdt_v1::validate_crdt_snapshot_v1, read::BlockNode, schema::NATIVE_UNIQ_IDENTIFIER,
-    session::PageDocSession, try_random_client_id,
+    read::BlockNode, schema::NATIVE_UNIQ_IDENTIFIER, session::PageDocSession, try_random_client_id,
+    validate_client_id,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use y_octo::{Any, SessionValue, TextDeltaOp, TextInsert};
+use y_octo::{
+    Any, DocOptions, DocSession, SessionConfig, SessionTxOrigin, SessionUndoConfig, SessionValue,
+    TextDeltaOp, TextInsert, TypeTarget, YTypeKind,
+};
 
 use super::{PortableBlob, PortableDoc, PortableDocBundle, image_mime, mini_zip};
 
@@ -129,7 +132,15 @@ pub(super) fn decode_entries(
         .into_iter()
         .zip(clients)
         .map(|(mut snapshot, client)| {
-            let mut page = PageDocSession::new(&ids[&snapshot.meta.id], client)?;
+            let doc_id = ids[&snapshot.meta.id].clone();
+            let client = validate_client_id(client)?;
+            let mut session = DocSession::<()>::with_config(
+                DocOptions::from_identity(client, doc_id.clone()).auto_gc(true),
+                SessionConfig {
+                    undo: SessionUndoConfig::Disabled,
+                },
+            );
+            let blocks_target = TypeTarget::from(session.ensure_root("blocks", YTypeKind::Map)?);
             let title = snapshot.blocks.props.get("title");
             let missing_title = title.is_none_or(|title| {
                 title[TEXT] == true && title["delta"].as_array().is_some_and(Vec::is_empty)
@@ -152,18 +163,25 @@ pub(super) fn decode_entries(
             } else {
                 DocMode::Edgeless
             };
+            let mut seen_ids = HashSet::new();
+            session.begin_tx(SessionTxOrigin::Untracked)?;
             import_block(
-                &mut page,
-                &mut snapshot.blocks,
-                None,
+                &mut session,
+                &blocks_target,
+                snapshot.blocks,
+                true,
+                &mut seen_ids,
                 &ids,
                 &aliases,
-                now_ms.max(0) as u64,
             )?;
-            let update_v1 = page.encode_update_v1()?;
-            validate_crdt_snapshot_v1(&update_v1)?;
+            session.commit_tx()?;
+            let update_v1 = session.encode_update_v1()?;
+            ensure!(
+                !session.into_doc()?.has_pending_updates(),
+                "The snapshot contains incomplete CRDT updates."
+            );
             Ok(PortableDoc {
-                id: page.guid().to_owned(),
+                id: doc_id,
                 client,
                 update_v1,
                 mode,
@@ -176,18 +194,19 @@ pub(super) fn decode_entries(
 }
 
 fn import_block(
-    page: &mut PageDocSession,
-    block: &mut BlockSnapshot,
-    parent: Option<&str>,
+    session: &mut DocSession<()>,
+    blocks_target: &TypeTarget,
+    mut block: BlockSnapshot,
+    is_root: bool,
+    seen_ids: &mut HashSet<String>,
     ids: &HashMap<String, String>,
     aliases: &HashMap<String, String>,
-    now: u64,
 ) -> Result<()> {
     ensure!(
         block.kind == "block"
             && !block.id.is_empty()
             && !block.flavour.is_empty()
-            && (parent.is_none() || block.flavour != "affine:page"),
+            && (is_root || block.flavour != "affine:page"),
         "The snapshot contains an invalid block."
     );
     if matches!(
@@ -200,15 +219,7 @@ fn import_block(
     for (key, value) in &mut block.props {
         rewrite_references(key, value, ids, aliases)?;
     }
-    let mut props = Vec::with_capacity(block.props.len());
-    for (key, value) in &block.props {
-        if block.flavour == "affine:surface" && key == "elements" {
-            ensure!(value.is_object(), "The surface elements are invalid.");
-            props.push(("prop:elements".into(), boxed(import_value(value)?)));
-        } else {
-            props.push((format!("prop:{key}"), import_value(value)?));
-        }
-    }
+    let is_surface = block.flavour == "affine:surface";
     let version = match block.version {
         Some(version) => i32::try_from(version).context("The block version is invalid.")?,
         None => match block.flavour.as_str() {
@@ -218,9 +229,41 @@ fn import_block(
             _ => 1,
         },
     };
-    page.add_raw_block(&block.id, &block.flavour, version, props, parent, None, now)?;
-    for child in &mut block.children {
-        import_block(page, child, Some(&block.id), ids, aliases, now)?;
+    let mut entries = Vec::with_capacity(4 + block.props.len());
+    let child_ids = block
+        .children
+        .iter()
+        .map(|child| SessionValue::Any(Any::String(child.id.clone())))
+        .collect();
+    entries.push((
+        "sys:id".to_owned(),
+        SessionValue::Any(Any::String(block.id.clone())),
+    ));
+    entries.push((
+        "sys:flavour".to_owned(),
+        SessionValue::Any(Any::String(block.flavour.clone())),
+    ));
+    entries.push((
+        "sys:version".to_owned(),
+        SessionValue::Any(Any::Integer(version)),
+    ));
+    entries.push(("sys:children".to_owned(), SessionValue::Array(child_ids)));
+    for (key, value) in block.props {
+        if is_surface && key == "elements" {
+            ensure!(value.is_object(), "The surface elements are invalid.");
+            entries.push(("prop:elements".into(), boxed(import_value(value)?)));
+        } else {
+            entries.push((format!("prop:{key}"), import_value(value)?));
+        }
+    }
+    ensure!(
+        seen_ids.insert(block.id.clone()),
+        "duplicate block id: {}",
+        block.id
+    );
+    session.map_set(blocks_target, block.id, SessionValue::Map(entries))?;
+    for child in block.children {
+        import_block(session, blocks_target, child, false, seen_ids, ids, aliases)?;
     }
     Ok(())
 }
@@ -272,25 +315,33 @@ fn remap_page_id(value: Option<&mut Value>, ids: &HashMap<String, String>) {
     }
 }
 
-fn import_value(value: &Value) -> Result<SessionValue> {
+fn import_value(value: Value) -> Result<SessionValue> {
     match value {
-        Value::Object(map)
+        Value::Object(mut map)
             if map.get(TEXT) == Some(&Value::Bool(true))
                 || map.get(SURFACE_TEXT) == Some(&Value::Bool(true)) =>
         {
-            let ops = value["delta"]
-                .as_array()
-                .context("The block text delta is invalid.")?;
+            let Value::Array(ops) = map
+                .remove("delta")
+                .context("The block text delta is invalid.")?
+            else {
+                anyhow::bail!("The block text delta is invalid.");
+            };
             let delta = ops
-                .iter()
+                .into_iter()
                 .map(|op| -> Result<_> {
-                    let insert = match op.get("insert").context("The text delta has no insert.")? {
-                        Value::String(text) => TextInsert::Text(text.clone()),
-                        embed => TextInsert::Embed(vec![serde_json::from_value(embed.clone())?]),
+                    let Value::Object(mut op) = op else {
+                        anyhow::bail!("The text delta has no insert.");
+                    };
+                    let insert = match op
+                        .remove("insert")
+                        .context("The text delta has no insert.")?
+                    {
+                        Value::String(text) => TextInsert::Text(text),
+                        embed => TextInsert::Embed(vec![serde_json::from_value(embed)?]),
                     };
                     let format = op
-                        .get("attributes")
-                        .cloned()
+                        .remove("attributes")
                         .map(serde_json::from_value)
                         .transpose()?;
                     Ok(TextDeltaOp::Insert { insert, format })
@@ -298,24 +349,24 @@ fn import_value(value: &Value) -> Result<SessionValue> {
                 .collect::<Result<_>>()?;
             Ok(SessionValue::Text(delta))
         }
-        Value::Object(map) if map.get(SURFACE_MAP) == Some(&Value::Bool(true)) => {
-            import_value(map.get("json").context("The surface map has no data.")?)
+        Value::Object(mut map) if map.get(SURFACE_MAP) == Some(&Value::Bool(true)) => {
+            import_value(map.remove("json").context("The surface map has no data.")?)
         }
-        Value::Object(map) if map.get(NATIVE_UNIQ_IDENTIFIER) == Some(&Value::Bool(true)) => {
+        Value::Object(mut map) if map.get(NATIVE_UNIQ_IDENTIFIER) == Some(&Value::Bool(true)) => {
             Ok(boxed(import_value(
-                map.get("value")
+                map.remove("value")
                     .context("The boxed property has no value.")?,
             )?))
         }
         Value::Object(map) => Ok(SessionValue::Map(
-            map.iter()
-                .map(|(key, value)| Ok((key.clone(), import_value(value)?)))
+            map.into_iter()
+                .map(|(key, value)| Ok((key, import_value(value)?)))
                 .collect::<Result<_>>()?,
         )),
         Value::Array(list) => Ok(SessionValue::Array(
-            list.iter().map(import_value).collect::<Result<_>>()?,
+            list.into_iter().map(import_value).collect::<Result<_>>()?,
         )),
-        _ => Ok(SessionValue::Any(serde_json::from_value(value.clone())?)),
+        other => Ok(SessionValue::Any(serde_json::from_value(other)?)),
     }
 }
 
@@ -529,5 +580,177 @@ fn asset_extension(bytes: &[u8]) -> &'static str {
             "svg"
         }
         _ => "blob",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use blocksuite_playground_doc::schema::{
+        BlockSpec, ListType, ParagraphType, SurfaceElementSpec,
+    };
+
+    use super::*;
+
+    fn text_json(text: &str) -> Value {
+        json!({
+            (TEXT): true,
+            "delta": [{"insert": text}],
+        })
+    }
+
+    #[test]
+    fn single_tx_zip_import_matches_page_snapshot_and_v1_order() -> Result<()> {
+        let mut baseline = PageDocSession::new("doc-ref", 222)?;
+        baseline.add_block(
+            "page-1",
+            BlockSpec::Page {
+                title: "Complex".into(),
+            },
+            None,
+            None,
+            1,
+        )?;
+        baseline.add_block("surf-1", BlockSpec::Surface, Some("page-1"), None, 2)?;
+        baseline.add_block(
+            "frame-b",
+            BlockSpec::Frame {
+                title: "Second".into(),
+                xywh: Some("[200,0,100,100]".into()),
+                presentation_index: Some("a1".into()),
+            },
+            Some("surf-1"),
+            None,
+            3,
+        )?;
+        baseline.add_block(
+            "frame-a",
+            BlockSpec::Frame {
+                title: "First".into(),
+                xywh: Some("[0,0,100,100]".into()),
+                presentation_index: Some("a0".into()),
+            },
+            Some("surf-1"),
+            None,
+            4,
+        )?;
+        baseline.add_surface_element(
+            "surf-1",
+            "shape",
+            "shape-1",
+            SurfaceElementSpec::Shape {
+                shape_type: "rect".into(),
+                xywh: "[0,0,80,80]".into(),
+                seed: 7,
+                filled: false,
+                text: Some("Box".into()),
+            },
+            5,
+        )?;
+        baseline.add_block(
+            "note-1",
+            BlockSpec::Note { xywh: None },
+            Some("page-1"),
+            None,
+            6,
+        )?;
+        baseline.add_block(
+            "list-1",
+            BlockSpec::List {
+                list_type: ListType::Bulleted,
+                text: "Parent".into(),
+                checked: false,
+                order: None,
+            },
+            Some("note-1"),
+            None,
+            7,
+        )?;
+        baseline.add_block(
+            "list-2",
+            BlockSpec::List {
+                list_type: ListType::Numbered,
+                text: "Child".into(),
+                checked: false,
+                order: Some(1),
+            },
+            Some("list-1"),
+            None,
+            8,
+        )?;
+        baseline.add_block(
+            "para-1",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "Body".into(),
+            },
+            Some("note-1"),
+            None,
+            9,
+        )?;
+        let expected = baseline.read_page_snapshot()?;
+        let zip = encode(
+            &baseline,
+            expected.root.as_ref().context("expected root")?,
+            "Complex",
+            10,
+            &[],
+            |_| None,
+        )?;
+        let bundle = decode(&zip, 20)?;
+        let doc = bundle.docs.into_iter().next().context("zip doc")?;
+        let mut actual_page = PageDocSession::new(&doc.id, doc.client + 1)?;
+        actual_page.apply_remote_update_v1(&doc.update_v1)?;
+        let actual = actual_page.read_page_snapshot()?;
+        assert_eq!(actual.root, expected.root);
+        assert_eq!(actual.detached, expected.detached);
+        assert_eq!(
+            actual.surface_ref_registration,
+            expected.surface_ref_registration
+        );
+        assert_eq!(
+            actual.surface_ref_registration.frame_ids.as_ref(),
+            ["frame-b".to_owned(), "frame-a".to_owned()]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn single_tx_zip_import_rejects_duplicate_block_ids() -> Result<()> {
+        let dup_snapshot = Snapshot {
+            kind: "page".into(),
+            meta: Meta {
+                id: "dup-page".into(),
+                title: "Dup".into(),
+                create_date: None,
+                tags: Vec::new(),
+            },
+            blocks: BlockSnapshot {
+                kind: "block".into(),
+                id: "root".into(),
+                flavour: "affine:page".into(),
+                version: None,
+                props: BTreeMap::from([("title".into(), text_json("Dup"))]),
+                children: vec![BlockSnapshot {
+                    kind: "block".into(),
+                    id: "root".into(),
+                    flavour: "affine:note".into(),
+                    version: None,
+                    props: BTreeMap::new(),
+                    children: Vec::new(),
+                }],
+            },
+        };
+        let err = match decode_entries(
+            vec![(
+                "dup.snapshot.json".into(),
+                serde_json::to_vec(&dup_snapshot)?,
+            )],
+            100,
+        ) {
+            Ok(_) => anyhow::bail!("expected duplicate block id failure"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("duplicate block id: root"));
+        Ok(())
     }
 }

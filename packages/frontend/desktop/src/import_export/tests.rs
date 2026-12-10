@@ -676,15 +676,7 @@ fn a_partial_snapshot_write_removes_pages_from_the_session_root() -> Result<()> 
     let mut prepared = bundle
         .docs
         .into_iter()
-        .map(|doc| {
-            let mut page = PageDocSession::new(doc.id, doc.client)?;
-            page.apply_remote_update_v1(&doc.update_v1)?;
-            ImportedDoc {
-                page,
-                mode: doc.mode,
-            }
-            .prepare(TIME)
-        })
+        .map(|doc| ImportedDoc::from_portable(doc).prepare(TIME))
         .collect::<Result<Vec<_>>>()?;
     prepared
         .last_mut()
