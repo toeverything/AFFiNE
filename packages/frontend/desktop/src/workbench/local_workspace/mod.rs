@@ -286,7 +286,7 @@ pub(super) struct LocalBinding {
     pub(super) saved: Option<SavedView>,
     /// The workspace and the JSON of its app tabs at the last save.
     pub(super) saved_tabs: Option<(String, String)>,
-    pub(super) saved_registry: Option<Vec<u8>>,
+    pub(super) saved_registry: Option<registry::LocalRegistry>,
     _timer: ui::Task<()>,
 }
 

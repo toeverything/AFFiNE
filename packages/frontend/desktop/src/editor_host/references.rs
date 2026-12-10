@@ -428,10 +428,13 @@ impl DesktopEditorHost {
     /// Drops the pane editors of deleted documents and the peek editor of a trashed or deleted
     /// document. A pane keeps showing a trashed document as a read-only preview.
     pub(crate) fn retain_openable_editors(&mut self, state: &DesktopAppState, cx: &App) {
-        let state_today = affine_client::domain::CivilDate::parse(&state.today_date);
-        if state_today != self.last_state_today {
-            self.last_state_today = state_today;
-            self.today = state_today;
+        if self.last_state_today_text != state.today_date {
+            self.last_state_today_text.clone_from(&state.today_date);
+            let state_today = affine_client::domain::CivilDate::parse(&state.today_date);
+            if state_today != self.last_state_today {
+                self.last_state_today = state_today;
+                self.today = state_today;
+            }
         }
         let workspace = &state.store.active_workspace().id;
         self.pane_editors.retain(|_, mounted| {
@@ -448,5 +451,35 @@ impl DesktopEditorHost {
         {
             mounted.entity.read(cx).clear_wasm_html_embeds();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![cfg(not(target_family = "wasm"))]
+
+    use affine_client::domain::CivilDate;
+    use ui_tokens::ThemeMode;
+
+    use super::*;
+    use crate::editor_host::tests::open_test_shell;
+
+    #[test]
+    fn editor_date_changes_at_midnight_and_keeps_the_store_date_on_an_unchanged_input() {
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-08");
+        let (_platform, app, _, _window) = open_test_shell(state, 800, 600);
+        app.update(|cx| {
+            let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-08");
+            let mut host = DesktopEditorHost::new();
+            for date in ["2026-12-08", "2026-12-09", "2026-02-30"] {
+                state.today_date = date.into();
+                host.retain_openable_editors(&state, cx);
+                assert_eq!(host.today, CivilDate::parse(date));
+            }
+
+            host.today = CivilDate::parse("2026-12-10");
+            host.retain_openable_editors(&state, cx);
+            assert_eq!(host.today, CivilDate::parse("2026-12-10"));
+        });
     }
 }

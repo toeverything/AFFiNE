@@ -50,6 +50,9 @@ struct Catalog {
     last_meta: HashMap<String, (EditorDocDisplay, String)>,
     probes: Probes,
     scanned: HashMap<String, ShownReferences>,
+    pending_synced: VecDeque<(Rc<str>, usize)>,
+    visited_synced: HashSet<Rc<str>>,
+    surface_references: HashSet<Rc<str>>,
     previous_targets: HashMap<String, HashSet<String>>,
     unreported_targets: HashMap<String, HashSet<String>>,
     /// Documents whose content changed at a [`DesktopDirectory::refresh_before_mount`], for the
@@ -62,14 +65,14 @@ struct Catalog {
 
 struct ShownReferences {
     revision: u64,
-    synced: Vec<String>,
-    unresolved_surfaces: Vec<String>,
+    synced: Vec<Rc<str>>,
+    unresolved_surfaces: Vec<Rc<str>>,
     links: HashSet<String>,
 }
 
 #[derive(Clone)]
 pub(super) struct DesktopDirectory {
-    workspace_id: String,
+    pub(super) workspace_id: String,
     catalog: Rc<RefCell<Catalog>>,
 }
 
@@ -79,17 +82,21 @@ pub(super) fn resolve_workspace_directory<'a>(
     today: &mut Option<CivilDate>,
     last_store_today: &mut Option<CivilDate>,
     store: &DesktopDocStore,
-) -> &'a mut DesktopDirectory {
+) -> &'a DesktopDirectory {
     let store_today = store.today();
     if store_today != *last_store_today {
         *last_store_today = store_today;
         *today = store_today;
     }
     let effective_today = today.or(store_today);
-    let workspace_id = store.active_workspace().id.clone();
-    let directory = directories
-        .entry(workspace_id.clone())
-        .or_insert_with(|| DesktopDirectory::new(workspace_id));
+    let workspace_id = store.active_workspace().id.as_str();
+    if !directories.contains_key(workspace_id) {
+        directories.insert(
+            workspace_id.to_owned(),
+            DesktopDirectory::new(workspace_id.to_owned()),
+        );
+    }
+    let directory = &directories[workspace_id];
     directory.sync_today(effective_today);
     directory
 }
@@ -267,7 +274,7 @@ impl DesktopDirectory {
     pub(super) fn load_shown_docs<'a>(
         &self,
         store: &mut DesktopDocStore,
-        roots: impl IntoIterator<Item = &'a str>,
+        roots: impl IntoIterator<Item = &'a str, IntoIter: Clone>,
         cx: &ui::Context<DesktopShellView>,
     ) -> bool {
         let missing = self.load_known_docs(store, roots);
@@ -286,44 +293,64 @@ impl DesktopDirectory {
     fn load_known_docs<'a>(
         &self,
         store: &mut DesktopDocStore,
-        roots: impl IntoIterator<Item = &'a str>,
+        roots: impl IntoIterator<Item = &'a str, IntoIter: Clone>,
     ) -> HashSet<String> {
         let mut catalog = self.catalog.borrow_mut();
         let Catalog {
-            scanned, probes, ..
+            scanned,
+            probes,
+            pending_synced,
+            visited_synced,
+            surface_references,
+            ..
         } = &mut *catalog;
         probes.begin_synced_pass();
         let mut checked_stamp = false;
-        let mut visited = HashSet::new();
-        let mut pending: VecDeque<_> = roots.into_iter().map(|id| (id.to_owned(), 0)).collect();
-        let mut references = HashSet::new();
-        while let Some((id, depth)) = pending.pop_front() {
-            if !visited.insert(id.clone()) {
-                continue;
-            }
-            let Some(shown) = shown_references(scanned, store, &id) else {
+        let roots = roots.into_iter();
+        let mut remaining_roots = roots.clone().enumerate();
+        loop {
+            let target;
+            let (id, depth) = if let Some((index, root)) = remaining_roots.next() {
+                if roots.clone().take(index).any(|earlier| earlier == root) {
+                    continue;
+                }
+                (root, 0)
+            } else if let Some((queued, depth)) = pending_synced.pop_front() {
+                if roots.clone().any(|root| root == queued.as_ref())
+                    || !visited_synced.insert(Rc::clone(&queued))
+                {
+                    continue;
+                }
+                target = queued;
+                (target.as_ref(), depth)
+            } else {
+                break;
+            };
+            let Some(shown) = shown_references(scanned, store, id) else {
                 continue;
             };
-            references.extend(shown.unresolved_surfaces.iter().cloned());
+            surface_references.extend(shown.unresolved_surfaces.iter().cloned());
             if depth < MAX_SYNCED_DEPTH {
                 for target in &shown.synced {
                     if probes.load_synced_doc(store, &mut checked_stamp, target) {
-                        pending.push_back((target.clone(), depth + 1));
+                        pending_synced.push_back((Rc::clone(target), depth + 1));
                     }
                 }
             }
         }
 
-        if !references.is_empty() {
-            references.retain(|reference| {
+        visited_synced.clear();
+        surface_references
+            .drain()
+            .filter(|reference| {
                 !store.docs.values().any(|entry| {
                     entry.is_hydrated()
                         && !entry.meta.trashed
                         && surface_ref_owner(&entry.snapshot, None, reference).is_some()
                 })
-            });
-        }
-        references
+            })
+            .map(|reference| reference.to_string())
+            .collect()
     }
 
     /// Whether the document shows content or link metadata from a changed document.
@@ -376,7 +403,7 @@ impl DesktopDirectory {
                         && other != &id
                         && (previous_targets
                             .get(other)
-                            .is_some_and(|ids| ids.contains(reference))
+                            .is_some_and(|ids| ids.contains(reference.as_ref()))
                             || store.get_doc(other).is_some_and(|entry| {
                                 entry.is_hydrated()
                                     && !entry.meta.trashed
@@ -387,11 +414,11 @@ impl DesktopDirectory {
                 return true;
             }
             for target in &shown.synced {
-                if target != doc_id && content_changed.contains(target) {
+                if target.as_ref() != doc_id && content_changed.contains(target.as_ref()) {
                     return true;
                 }
                 if depth < MAX_SYNCED_DEPTH {
-                    pending.push_back((target.clone(), depth + 1));
+                    pending.push_back((target.to_string(), depth + 1));
                 }
             }
         }
@@ -669,7 +696,7 @@ fn shown_references<'a>(
                     shown.links.insert(page_id.clone());
                 }
                 BlockContent::EmbedSyncedDoc { page_id, .. } => {
-                    shown.synced.push(page_id.clone());
+                    shown.synced.push(Rc::from(page_id.as_str()));
                     shown.links.insert(page_id.clone());
                 }
                 BlockContent::Paragraph { text, .. } | BlockContent::List { text, .. } => {
@@ -683,7 +710,7 @@ fn shown_references<'a>(
                 BlockContent::SurfaceRef { reference, .. }
                     if surface_ref_owner(snapshot, None, reference).is_none() =>
                 {
-                    shown.unresolved_surfaces.push(reference.clone());
+                    shown.unresolved_surfaces.push(Rc::from(reference.as_str()));
                 }
                 _ => {}
             }

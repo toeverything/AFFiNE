@@ -77,7 +77,8 @@ pub struct DesktopEditorHost {
     host_settings: settings_sync::HostEditorSettings,
     stage: Option<presentation::Stage>,
     pub(super) today: Option<affine_client::domain::CivilDate>,
-    pub(super) last_state_today: Option<affine_client::domain::CivilDate>,
+    last_state_today_text: String,
+    last_state_today: Option<affine_client::domain::CivilDate>,
     last_store_today: Option<affine_client::domain::CivilDate>,
 }
 
@@ -262,15 +263,14 @@ impl DesktopEditorHost {
             }
         }
 
-        let active = store.active_workspace().id.clone();
-        let shown: Vec<String> = self
+        let active = directory.workspace_id.as_str();
+        let shown = self
             .pane_editors
             .values()
             .chain(self.peek_editor.iter())
             .filter(|mounted| mounted.workspace_id == active)
-            .map(|mounted| mounted.doc_id.clone())
-            .collect();
-        changed |= directory.load_shown_docs(store, shown.iter().map(String::as_str), cx);
+            .map(|mounted| mounted.doc_id.as_str());
+        changed |= directory.load_shown_docs(store, shown, cx);
         let (content_changed, display_changed) = directory.refresh_changes(store);
 
         // 3. Fan out the store changes to the mounted editors.
