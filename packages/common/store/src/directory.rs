@@ -180,6 +180,7 @@ struct CachedProjection {
     root_revision: u64,
     props_revision: Option<u64>,
     entries: Vec<DocDirectoryEntry>,
+    has_trashed: bool,
     titles_lower: Option<Vec<String>>,
     id_order: Option<Vec<usize>>,
 }
@@ -290,6 +291,13 @@ impl WorkspaceDirectory {
         let has_title_filter = prefix_lower.is_some() || contains_lower.is_some();
 
         self.with_projection(|projection| {
+            if !has_title_filter && (query.include_trashed || !projection.has_trashed) {
+                if !projection.entries.is_empty() && cancel.is_some_and(CancelToken::is_cancelled) {
+                    return Err(StoreError::Cancelled);
+                }
+                return Ok(paginate_entries(&projection.entries, query));
+            }
+
             let mut matched_indices = Vec::new();
             if has_title_filter {
                 let entries = &projection.entries;
@@ -480,7 +488,7 @@ impl WorkspaceDirectory {
             }
         }
 
-        let entries = self.build_projection()?;
+        let (entries, has_trashed) = self.build_projection()?;
 
         let mut guard = self.cache.lock().unwrap_or_else(|err| err.into_inner());
         guard.rebuilds = guard.rebuilds.saturating_add(1);
@@ -488,28 +496,31 @@ impl WorkspaceDirectory {
             root_revision,
             props_revision,
             entries,
+            has_trashed,
             titles_lower: None,
             id_order: None,
         });
         Ok(f(projection))
     }
 
-    fn build_projection(&self) -> StoreResult<Vec<DocDirectoryEntry>> {
-        let pages = self.db.root().list_pages()?;
+    fn build_projection(&self) -> StoreResult<(Vec<DocDirectoryEntry>, bool)> {
+        let pages = self.db.root().list_pages_shared()?;
         let mut entries = Vec::with_capacity(pages.len());
+        let mut has_trashed = false;
 
-        for page in pages {
-            let Ok(doc_id) = DocId::new(page.id) else {
+        for page in pages.iter() {
+            if !DocId::is_canonical(&page.id) {
                 continue;
-            };
+            }
+            has_trashed |= page.trashed;
             entries.push(DocDirectoryEntry {
-                id: doc_id,
-                title: page.title,
+                id: DocId(page.id.clone()),
+                title: page.title.clone(),
                 mode: DocMode::Page,
                 create_date_ms: page.create_date_ms,
                 updated_date_ms: page.updated_date_ms,
                 trashed: page.trashed,
-                tags: page.tags,
+                tags: page.tags.clone(),
             });
         }
 
@@ -534,7 +545,38 @@ impl WorkspaceDirectory {
                 .cmp(&b.create_date_ms)
                 .then_with(|| a.id.cmp(&b.id))
         });
-        Ok(entries)
+        Ok((entries, has_trashed))
+    }
+}
+
+fn paginate_entries(entries: &[DocDirectoryEntry], query: &DocQuery) -> DocQueryPage {
+    let total = entries.len();
+    let start = if let Some(ref cursor) = query.cursor {
+        entries.partition_point(|entry| {
+            (entry.create_date_ms, &entry.id) <= (cursor.create_date_ms, &cursor.doc_id)
+        })
+    } else {
+        query.offset.min(total)
+    };
+
+    let limit = if query.limit == 0 { total } else { query.limit };
+    let end = start.saturating_add(limit).min(total);
+    let page_entries = entries[start..end].to_vec();
+    let has_more = end < total;
+    let next_cursor = if has_more {
+        page_entries.last().map(|entry| DocCursor {
+            create_date_ms: entry.create_date_ms,
+            doc_id: entry.id.clone(),
+        })
+    } else {
+        None
+    };
+
+    DocQueryPage {
+        entries: page_entries,
+        total,
+        has_more,
+        next_cursor,
     }
 }
 
@@ -1147,8 +1189,8 @@ mod tests {
             .load_db_table(WorkspaceDbTableName::DocProperties, &props_bytes)
             .unwrap();
 
-        let projected_cold = dir.build_projection().unwrap();
-        let projected_hot = dir.build_projection().unwrap();
+        let projected_cold = dir.build_projection().unwrap().0;
+        let projected_hot = dir.build_projection().unwrap().0;
         assert_eq!(projected_cold, projected_hot);
 
         let table = dir
@@ -1416,5 +1458,199 @@ mod tests {
         assert_eq!(actual, expected);
         assert_eq!(actual.title, "dup-0");
         assert_eq!(actual.create_date_ms, 100);
+    }
+
+    fn linear_reference_query(all: &[DocDirectoryEntry], query: &DocQuery) -> DocQueryPage {
+        let mut matched = Vec::new();
+        for entry in all {
+            if !query.include_trashed && entry.trashed {
+                continue;
+            }
+            matched.push(entry.clone());
+        }
+        let total = matched.len();
+        let start = if let Some(ref cursor) = query.cursor {
+            matched
+                .iter()
+                .position(|entry| {
+                    (entry.create_date_ms, &entry.id) > (cursor.create_date_ms, &cursor.doc_id)
+                })
+                .unwrap_or(total)
+        } else {
+            query.offset.min(total)
+        };
+        let limit = if query.limit == 0 { total } else { query.limit };
+        let end = start.saturating_add(limit).min(total);
+        let entries = matched[start..end].to_vec();
+        let has_more = end < total;
+        let next_cursor = if has_more {
+            entries.last().map(|entry| DocCursor {
+                create_date_ms: entry.create_date_ms,
+                doc_id: entry.id.clone(),
+            })
+        } else {
+            None
+        };
+        DocQueryPage {
+            entries,
+            total,
+            has_more,
+            next_cursor,
+        }
+    }
+
+    #[test]
+    fn query_docs_unfiltered_binary_pagination_matches_linear_reference() {
+        let empty_dir = new_initialized_directory();
+        for query in [
+            DocQuery::default(),
+            DocQuery {
+                offset: 3,
+                limit: 5,
+                ..DocQuery::default()
+            },
+            DocQuery {
+                cursor: Some(DocCursor {
+                    create_date_ms: 100,
+                    doc_id: DocId::new("missing").unwrap(),
+                }),
+                limit: 2,
+                ..DocQuery::default()
+            },
+        ] {
+            assert_eq!(
+                empty_dir.query_docs(&query, None).unwrap(),
+                linear_reference_query(&[], &query)
+            );
+        }
+
+        let mut raw = y_octo::DocSession::<()>::with_config(
+            y_octo::DocOptions::from_identity(1, "ws-bin".to_string()),
+            y_octo::SessionConfig {
+                undo: y_octo::SessionUndoConfig::Disabled,
+            },
+        );
+        let meta =
+            y_octo::TypeTarget::from(raw.ensure_root("meta", y_octo::YTypeKind::Map).unwrap());
+        raw.begin_tx(y_octo::SessionTxOrigin::Untracked).unwrap();
+        raw.map_set(
+            &meta,
+            "pages".to_string(),
+            y_octo::SessionValue::Array(Vec::new()),
+        )
+        .unwrap();
+        let pages_target = y_octo::TypeTarget::Path(y_octo::TypePath::root("meta").key("pages"));
+        let mut raw_pages = Vec::new();
+        for (id, title, ts, trashed) in [
+            ("", "Empty Id", 50, false),
+            ("db$folders", "System Table", 60, false),
+            ("userdata$u1$favorite", "User Table", 70, false),
+            ("doc-b", "B", 100, false),
+            ("doc-a", "A", 100, false),
+            ("doc-c", "C", 100, false),
+            ("doc-trashed", "Trashed", 150, true),
+            ("doc-d", "D", 200, false),
+            ("doc-e", "E", 300, false),
+        ] {
+            let mut fields = vec![
+                (
+                    "id".to_string(),
+                    y_octo::SessionValue::Any(Any::String(id.into())),
+                ),
+                (
+                    "title".to_string(),
+                    y_octo::SessionValue::Any(Any::String(title.into())),
+                ),
+                (
+                    "createDate".to_string(),
+                    y_octo::SessionValue::Any(Any::BigInt64(ts)),
+                ),
+            ];
+            if trashed {
+                fields.push(("trash".to_string(), y_octo::SessionValue::Any(Any::True)));
+            }
+            raw_pages.push(y_octo::SessionValue::Map(fields));
+        }
+        raw.array_push(&pages_target, raw_pages).unwrap();
+        let root_bytes = raw.commit_tx().unwrap().unwrap().update;
+        let db = WorkspaceDb::from_root_update_v1("ws-bin", "u1", 2, &root_bytes, &[]).unwrap();
+        let mut dir = WorkspaceDirectory::new(db);
+
+        let all_entries = dir.with_entries(|entries| entries.to_vec()).unwrap();
+        assert_eq!(all_entries.len(), 6);
+
+        let cursor_cases = [
+            (false, None, 0, 0),
+            (false, None, 0, 2),
+            (false, None, 3, 2),
+            (false, None, 99, 2),
+            (true, None, 0, 0),
+            (true, None, 2, 3),
+            (false, Some((100, "doc-a")), 0, 2),
+            (false, Some((100, "doc-ab")), 0, 2),
+            (false, Some((150, "doc-trashed")), 0, 2),
+            (true, Some((150, "doc-trashed")), 0, 0),
+            (true, Some((50, "doc-0")), 0, 2),
+            (true, Some((999, "doc-z")), 0, 2),
+        ];
+        for (include_trashed, cursor_spec, offset, limit) in cursor_cases {
+            let query = DocQuery {
+                include_trashed,
+                cursor: cursor_spec.map(|(ts, id)| DocCursor {
+                    create_date_ms: ts,
+                    doc_id: DocId::new(id).unwrap(),
+                }),
+                offset,
+                limit,
+                ..DocQuery::default()
+            };
+            assert_eq!(
+                dir.query_docs(&query, None).unwrap(),
+                linear_reference_query(&all_entries, &query),
+                "{query:?}"
+            );
+        }
+
+        // Restoring the only trashed doc flips `has_trashed` to false after cache invalidation.
+        assert!(
+            dir.restore_doc(&DocId::new("doc-trashed").unwrap())
+                .unwrap()
+        );
+        let restored_all = dir.with_entries(|entries| entries.to_vec()).unwrap();
+        let mut cursor = None;
+        let mut collected = Vec::new();
+        loop {
+            let page = dir
+                .query_docs(
+                    &DocQuery {
+                        include_trashed: false,
+                        cursor: cursor.take(),
+                        limit: 2,
+                        ..DocQuery::default()
+                    },
+                    None,
+                )
+                .unwrap();
+            collected.extend(page.entries.iter().map(|e| e.id.as_str().to_owned()));
+            if !page.has_more {
+                assert_eq!(page.next_cursor, None);
+                break;
+            }
+            cursor = page.next_cursor;
+        }
+        assert_eq!(
+            collected,
+            restored_all
+                .iter()
+                .map(|e| e.id.as_str().to_owned())
+                .collect::<Vec<_>>()
+        );
+
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        assert!(matches!(
+            dir.query_docs(&DocQuery::default(), Some(&cancel)),
+            Err(StoreError::Cancelled)
+        ));
     }
 }

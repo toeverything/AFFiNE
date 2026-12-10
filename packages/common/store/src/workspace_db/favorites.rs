@@ -7,10 +7,7 @@
 use blocksuite_playground_doc::fractional_index::{generate_key_between, generate_n_keys_between};
 use serde_json::Value as JsonValue;
 
-use super::{
-    DocPropertiesRow, FavoriteRow, UserdataTableName, WorkspaceDb, WorkspaceDbTableName,
-    YjsTableDoc,
-};
+use super::{FavoriteRow, UserdataTableName, WorkspaceDb, WorkspaceDbTableName, YjsTableDoc};
 use crate::error::{StoreError, StoreResult};
 
 const TABLE: UserdataTableName = UserdataTableName::Favorite;
@@ -138,11 +135,8 @@ impl WorkspaceDb {
             return Ok(false);
         };
         Ok(table
-            .get_row::<DocPropertiesRow>(&target.id)?
-            .is_some_and(|row| {
-                row.id == target.id
-                    && row.custom_fields.get("favorite") == Some(&JsonValue::Bool(true))
-            }))
+            .get_row::<LegacyDocFavoriteProbe>(&target.id)?
+            .is_some_and(|row| row.id == target.id && row.favorite == Some(JsonValue::Bool(true))))
     }
 
     /// The index for a new favorite at `position`. Equal neighbour indices get new indices
@@ -259,13 +253,28 @@ impl WorkspaceDb {
         let Some(table) = self.db_table(WorkspaceDbTableName::DocProperties) else {
             return Vec::new();
         };
-        let ids: Vec<String> = table
-            .list_rows::<DocPropertiesRow>()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|row| row.custom_fields.get("favorite") == Some(&JsonValue::Bool(true)))
-            .map(|row| row.id)
-            .collect();
+        let mut candidate_pks = Vec::new();
+        table.for_each_row_field(|pk, field, _| {
+            if field == "favorite" {
+                candidate_pks.push(pk.to_owned());
+            }
+        });
+        if candidate_pks.is_empty() {
+            return Vec::new();
+        }
+        candidate_pks.sort();
+        let mut true_pks = Vec::new();
+        table.for_each_selected_row_bool(&candidate_pks, "favorite", |pk, fav| {
+            if fav {
+                true_pks.push(pk.to_owned());
+            }
+        });
+        let mut ids = Vec::with_capacity(true_pks.len());
+        for pk in true_pks {
+            if let Ok(Some(probe)) = table.get_row::<LegacyDocFavoriteProbe>(&pk) {
+                ids.push(probe.id);
+            }
+        }
         let keys = generate_n_keys_between(None, None, ids.len()).unwrap_or_default();
         ids.into_iter()
             .zip(keys)
@@ -314,6 +323,23 @@ fn index_in_gap(
     )
     .map_err(key_error)?;
     Ok((index, if tied { list } else { Vec::new() }))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
+struct LegacyDocFavoriteProbe {
+    id: String,
+    primary_mode: Option<String>,
+    edgeless_color_theme: Option<String>,
+    journal: Option<String>,
+    page_width: Option<String>,
+    is_template: Option<bool>,
+    integration_type: Option<String>,
+    created_by: Option<String>,
+    updated_by: Option<String>,
+    #[serde(default)]
+    favorite: Option<JsonValue>,
 }
 
 fn table_records(table: &YjsTableDoc) -> Vec<FavoriteRecord> {
@@ -629,5 +655,252 @@ mod tests {
                 .is_some()
         );
         assert_eq!(order(&db), ["doc:c", "tag:t"]);
+    }
+
+    #[test]
+    fn legacy_probe_and_table_records_match_typed_serde_contracts() {
+        let mut db = WorkspaceDb::new("ws", "u", 7);
+        let raw_props = y_octo::DocOptions::from_identity(11, "db$docProperties".into()).build();
+        let bystander = "x".repeat(3_200_000);
+        {
+            let mut m = raw_props.get_or_create_map("z-fav").unwrap();
+            m.insert(
+                "id".into(),
+                y_octo::Value::Any(y_octo::Any::String("z-fav".into())),
+            )
+            .unwrap();
+            m.insert("favorite".into(), y_octo::Value::Any(y_octo::Any::True))
+                .unwrap();
+            m.insert(
+                "custom:big".into(),
+                y_octo::Value::Any(y_octo::Any::String(bystander.clone())),
+            )
+            .unwrap();
+
+            let mut m = raw_props.get_or_create_map("a-fav").unwrap();
+            m.insert(
+                "id".into(),
+                y_octo::Value::Any(y_octo::Any::String("a-fav".into())),
+            )
+            .unwrap();
+            m.insert("favorite".into(), y_octo::Value::Any(y_octo::Any::True))
+                .unwrap();
+
+            let mut m = raw_props.get_or_create_map("m-nonfav").unwrap();
+            m.insert(
+                "id".into(),
+                y_octo::Value::Any(y_octo::Any::String("m-nonfav".into())),
+            )
+            .unwrap();
+            m.insert("favorite".into(), y_octo::Value::Any(y_octo::Any::False))
+                .unwrap();
+            m.insert(
+                "custom:big".into(),
+                y_octo::Value::Any(y_octo::Any::String(bystander)),
+            )
+            .unwrap();
+
+            let mut m = raw_props.get_or_create_map("b-bad-fav").unwrap();
+            m.insert(
+                "id".into(),
+                y_octo::Value::Any(y_octo::Any::String("b-bad-fav".into())),
+            )
+            .unwrap();
+            m.insert("favorite".into(), y_octo::Value::Any(y_octo::Any::True))
+                .unwrap();
+            m.insert(
+                "isTemplate".into(),
+                y_octo::Value::Any(y_octo::Any::Integer(123)),
+            )
+            .unwrap();
+
+            let mut m = raw_props.get_or_create_map("b-bad-nonfav").unwrap();
+            m.insert(
+                "id".into(),
+                y_octo::Value::Any(y_octo::Any::String("b-bad-nonfav".into())),
+            )
+            .unwrap();
+            m.insert("favorite".into(), y_octo::Value::Any(y_octo::Any::False))
+                .unwrap();
+            m.insert(
+                "isTemplate".into(),
+                y_octo::Value::Any(y_octo::Any::Integer(123)),
+            )
+            .unwrap();
+
+            let mut m = raw_props.get_or_create_map("b-missing-id").unwrap();
+            m.insert("favorite".into(), y_octo::Value::Any(y_octo::Any::False))
+                .unwrap();
+
+            let mut m = raw_props.get_or_create_map("c-nonbool").unwrap();
+            m.insert(
+                "id".into(),
+                y_octo::Value::Any(y_octo::Any::String("c-nonbool".into())),
+            )
+            .unwrap();
+            m.insert(
+                "favorite".into(),
+                y_octo::Value::Any(y_octo::Any::String("yes".into())),
+            )
+            .unwrap();
+
+            let mut m = raw_props.get_or_create_map("d-pk-differs").unwrap();
+            m.insert(
+                "id".into(),
+                y_octo::Value::Any(y_octo::Any::String("inner-d".into())),
+            )
+            .unwrap();
+            m.insert("favorite".into(), y_octo::Value::Any(y_octo::Any::True))
+                .unwrap();
+
+            let mut m = raw_props.get_or_create_map("e-deleted").unwrap();
+            m.insert(
+                "id".into(),
+                y_octo::Value::Any(y_octo::Any::String("e-deleted".into())),
+            )
+            .unwrap();
+            m.insert("favorite".into(), y_octo::Value::Any(y_octo::Any::True))
+                .unwrap();
+            m.insert(
+                super::super::DELETED_FLAG_KEY.into(),
+                y_octo::Value::Any(y_octo::Any::True),
+            )
+            .unwrap();
+        }
+        db.load_db_table(
+            WorkspaceDbTableName::DocProperties,
+            &raw_props.encode_update_v1().unwrap(),
+        )
+        .unwrap();
+
+        assert!(db.has_favorite(&r(FavoriteKind::Doc, "z-fav")).unwrap());
+        assert!(!db.has_favorite(&r(FavoriteKind::Doc, "m-nonfav")).unwrap());
+        assert!(!db.has_favorite(&r(FavoriteKind::Doc, "c-nonbool")).unwrap());
+        assert!(
+            !db.has_favorite(&r(FavoriteKind::Doc, "d-pk-differs"))
+                .unwrap()
+        );
+        assert!(!db.has_favorite(&r(FavoriteKind::Doc, "inner-d")).unwrap());
+        assert!(!db.has_favorite(&r(FavoriteKind::Doc, "e-deleted")).unwrap());
+        assert!(db.has_favorite(&r(FavoriteKind::Doc, "b-bad-fav")).is_err());
+        assert!(
+            db.has_favorite(&r(FavoriteKind::Doc, "b-bad-nonfav"))
+                .is_err()
+        );
+        assert!(
+            db.has_favorite(&r(FavoriteKind::Doc, "b-missing-id"))
+                .is_err()
+        );
+
+        let expected_keys = generate_n_keys_between(None, None, 3).unwrap();
+        assert_eq!(
+            db.favorites(),
+            vec![
+                FavoriteRecord {
+                    target: r(FavoriteKind::Doc, "a-fav"),
+                    index: expected_keys[0].clone(),
+                },
+                FavoriteRecord {
+                    target: r(FavoriteKind::Doc, "inner-d"),
+                    index: expected_keys[1].clone(),
+                },
+                FavoriteRecord {
+                    target: r(FavoriteKind::Doc, "z-fav"),
+                    index: expected_keys[2].clone(),
+                },
+            ]
+        );
+
+        let raw_fav = y_octo::DocOptions::from_identity(12, TABLE.local_doc_id("u")).build();
+        {
+            let mut m = raw_fav.get_or_create_map("pk-good").unwrap();
+            m.insert(
+                "key".into(),
+                y_octo::Value::Any(y_octo::Any::String("doc:a".into())),
+            )
+            .unwrap();
+            m.insert(
+                "index".into(),
+                y_octo::Value::Any(y_octo::Any::String("a1".into())),
+            )
+            .unwrap();
+            m.insert(
+                "custom:extra".into(),
+                y_octo::Value::Any(y_octo::Any::Integer(7)),
+            )
+            .unwrap();
+
+            let mut m = raw_fav.get_or_create_map("pk-differs").unwrap();
+            m.insert(
+                "key".into(),
+                y_octo::Value::Any(y_octo::Any::String("tag:inner".into())),
+            )
+            .unwrap();
+            m.insert(
+                "index".into(),
+                y_octo::Value::Any(y_octo::Any::String("a0".into())),
+            )
+            .unwrap();
+
+            let mut m = raw_fav.get_or_create_map("pk-bad-index").unwrap();
+            m.insert(
+                "key".into(),
+                y_octo::Value::Any(y_octo::Any::String("doc:bad1".into())),
+            )
+            .unwrap();
+            m.insert(
+                "index".into(),
+                y_octo::Value::Any(y_octo::Any::Integer(100)),
+            )
+            .unwrap();
+
+            let mut m = raw_fav.get_or_create_map("pk-bad-key").unwrap();
+            m.insert("key".into(), y_octo::Value::Any(y_octo::Any::Integer(100)))
+                .unwrap();
+            m.insert(
+                "index".into(),
+                y_octo::Value::Any(y_octo::Any::String("a2".into())),
+            )
+            .unwrap();
+
+            let mut m = raw_fav.get_or_create_map("pk-missing-index").unwrap();
+            m.insert(
+                "key".into(),
+                y_octo::Value::Any(y_octo::Any::String("doc:bad2".into())),
+            )
+            .unwrap();
+
+            let mut m = raw_fav.get_or_create_map("pk-deleted").unwrap();
+            m.insert(
+                "key".into(),
+                y_octo::Value::Any(y_octo::Any::String("doc:gone".into())),
+            )
+            .unwrap();
+            m.insert(
+                "index".into(),
+                y_octo::Value::Any(y_octo::Any::String("a00".into())),
+            )
+            .unwrap();
+            m.insert(
+                super::super::DELETED_FLAG_KEY.into(),
+                y_octo::Value::Any(y_octo::Any::True),
+            )
+            .unwrap();
+        }
+        db.load_userdata_table(TABLE, &raw_fav.encode_update_v1().unwrap())
+            .unwrap();
+        assert_eq!(
+            db.favorites(),
+            vec![
+                FavoriteRecord {
+                    target: r(FavoriteKind::Tag, "inner"),
+                    index: "a0".into(),
+                },
+                FavoriteRecord {
+                    target: r(FavoriteKind::Doc, "a"),
+                    index: "a1".into(),
+                },
+            ]
+        );
     }
 }
