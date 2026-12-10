@@ -1,16 +1,24 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, hash_map::DefaultHasher},
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, HashMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     rc::Rc,
 };
 
 use blocksuite_playground_doc::{
-    read::{self as doc, BlockContent, BlockNode, TextAlign as BlockAlign},
+    read::{
+        self as doc, BlockContent, BlockNode, PageSnapshot, SurfaceElementKind,
+        TextAlign as BlockAlign,
+    },
     schema::{ListType, ParagraphType, UnknownBlock},
 };
 use y_octo::{Any, TextDeltaOp, TextInsert};
 
-use crate::database::{DatabaseAuthoringState, DatabaseUiState};
+use crate::{
+    database::{DatabaseAuthoringState, DatabaseUiState},
+    directory::{SurfaceRefOwner, WorkspaceDocDirectory, surface_ref_owner},
+    surface::WorldBounds,
+};
 
 use super::{BlockBody, CodePreviewKind, EquationDraft, FlowPass};
 
@@ -107,12 +115,7 @@ impl FlowPass<'_> {
             });
         let surface_ref_sig = match &node.content {
             BlockContent::SurfaceRef { reference, .. } => {
-                super::surface_ref::surface_ref_fingerprint(
-                    self.input.snapshot,
-                    self.input.doc_directory,
-                    reference,
-                    &node.id,
-                )
+                self.surface_ref_fingerprint_cached(reference, &node.id)
             }
             _ => 0,
         };
@@ -536,6 +539,230 @@ impl_shash_enum! {
         19 => Database(db),
         20 => Unknown(u),
     };
+}
+
+pub(in crate::block_flow) type SurfaceRefOwnerKey = (bool, String, String);
+
+pub(in crate::block_flow) struct CachedSpatialBlock {
+    pub(in crate::block_flow) id: String,
+    pub(in crate::block_flow) is_note_with_bounds: bool,
+    pub(in crate::block_flow) is_edgeless_text: bool,
+    pub(in crate::block_flow) world_bounds: Option<WorldBounds>,
+    pub(in crate::block_flow) aabb_xywh: Option<[f64; 4]>,
+}
+
+pub(in crate::block_flow) struct CachedSurfaceIndex {
+    pub(in crate::block_flow) path: Vec<usize>,
+    /// `child_id -> Vec<parent_element_idx>` for `!el.hidden` Group/Mindmap elements.
+    pub(in crate::block_flow) reverse_parents: HashMap<String, Vec<usize>>,
+}
+
+pub(in crate::block_flow) struct SurfaceRefOwnerEntry {
+    pub(in crate::block_flow) linked_snapshot: Option<std::sync::Arc<PageSnapshot>>,
+    pub(in crate::block_flow) doc_id: String,
+    pub(in crate::block_flow) spatial: Vec<CachedSpatialBlock>,
+    pub(in crate::block_flow) descendant_to_spatial: HashMap<String, usize>,
+    pub(in crate::block_flow) frame_paths: HashMap<String, Vec<usize>>,
+    pub(in crate::block_flow) surfaces: Vec<CachedSurfaceIndex>,
+}
+
+impl SurfaceRefOwnerEntry {
+    pub(in crate::block_flow) fn owner_root<'r>(
+        &'r self,
+        local_snapshot: &'r PageSnapshot,
+    ) -> Option<&'r BlockNode> {
+        self.linked_snapshot
+            .as_deref()
+            .unwrap_or(local_snapshot)
+            .root
+            .as_ref()
+    }
+}
+
+pub(in crate::block_flow) struct ResolvedSurfaceCache {
+    pub(in crate::block_flow) all_bounds: BTreeMap<String, WorldBounds>,
+    pub(in crate::block_flow) collapsed_hidden: BTreeSet<String>,
+    pub(in crate::block_flow) visible_shape_indices: Vec<(usize, doc::ShapeType)>,
+}
+
+pub(in crate::block_flow) struct SurfaceRefBoundsEntry {
+    pub(in crate::block_flow) external_bounds: BTreeMap<String, WorldBounds>,
+    pub(in crate::block_flow) resolved_surfaces: Vec<ResolvedSurfaceCache>,
+}
+
+/// Per-`FlowPass` two-tier cache for `affine:surface-ref` owner spatial blocks and resolved
+/// surface bounds (`Tier 1`: owner doc; `Tier 2`: `(owner, excluded_spatial_idx)`).
+#[derive(Default)]
+pub(in crate::block_flow) struct SurfaceRefPassCache {
+    owners: HashMap<SurfaceRefOwnerKey, Rc<SurfaceRefOwnerEntry>>,
+    bounds: HashMap<(SurfaceRefOwnerKey, Option<usize>), Rc<SurfaceRefBoundsEntry>>,
+}
+
+thread_local! {
+    static ACTIVE_SURFACE_REF_CACHE: RefCell<Option<SurfaceRefPassCache>> = const { RefCell::new(None) };
+}
+
+pub(in crate::block_flow) struct SurfaceRefPassScope {
+    prev: Option<SurfaceRefPassCache>,
+}
+
+impl SurfaceRefPassScope {
+    pub(in crate::block_flow) fn enter() -> Self {
+        let prev = ACTIVE_SURFACE_REF_CACHE
+            .with(|cell| cell.borrow_mut().replace(SurfaceRefPassCache::default()));
+        Self { prev }
+    }
+
+    pub(in crate::block_flow) fn with_cache<R>(f: impl FnOnce(&mut SurfaceRefPassCache) -> R) -> R {
+        if let Some(mut cache) = ACTIVE_SURFACE_REF_CACHE.with(|c| c.borrow_mut().take()) {
+            let res = f(&mut cache);
+            ACTIVE_SURFACE_REF_CACHE.with(|c| *c.borrow_mut() = Some(cache));
+            res
+        } else {
+            f(&mut SurfaceRefPassCache::default())
+        }
+    }
+}
+
+impl Drop for SurfaceRefPassScope {
+    fn drop(&mut self) {
+        let prev = self.prev.take();
+        ACTIVE_SURFACE_REF_CACHE.with(|cell| {
+            *cell.borrow_mut() = prev;
+        });
+    }
+}
+
+impl SurfaceRefPassCache {
+    pub(in crate::block_flow) fn resolve(
+        &mut self,
+        snapshot: &PageSnapshot,
+        directory: Option<&dyn WorkspaceDocDirectory>,
+        reference: &str,
+        surface_ref_block_id: &str,
+    ) -> Option<(
+        Rc<SurfaceRefOwnerEntry>,
+        Option<usize>,
+        Rc<SurfaceRefBoundsEntry>,
+    )> {
+        let owner = surface_ref_owner(snapshot, directory, reference)?;
+        let root = owner.root.as_ref()?;
+        let owner_key = (
+            matches!(owner, SurfaceRefOwner::Local(_)),
+            owner.doc_id.clone(),
+            root.id.clone(),
+        );
+        let owner_entry = if let Some(entry) = self.owners.get(&owner_key) {
+            entry.clone()
+        } else {
+            let entry = Rc::new(build_owner_entry(owner));
+            self.owners.insert(owner_key.clone(), entry.clone());
+            entry
+        };
+        let excluded_spatial_idx = (!surface_ref_block_id.is_empty())
+            .then(|| {
+                owner_entry
+                    .descendant_to_spatial
+                    .get(surface_ref_block_id)
+                    .copied()
+            })
+            .flatten();
+        let bounds_key = (owner_key, excluded_spatial_idx);
+        let bounds_entry = if let Some(entry) = self.bounds.get(&bounds_key) {
+            entry.clone()
+        } else {
+            let entry = Rc::new(super::build_bounds_entry(
+                &owner_entry,
+                snapshot,
+                excluded_spatial_idx,
+            ));
+            self.bounds.insert(bounds_key, entry.clone());
+            entry
+        };
+        Some((owner_entry, excluded_spatial_idx, bounds_entry))
+    }
+}
+
+fn collect_owner_tree_indices(
+    node: &BlockNode,
+    path: &mut Vec<usize>,
+    frame_paths: &mut HashMap<String, Vec<usize>>,
+    surfaces: &mut Vec<CachedSurfaceIndex>,
+) {
+    match &node.content {
+        BlockContent::Frame { .. } => {
+            frame_paths
+                .entry(node.id.clone())
+                .or_insert_with(|| path.clone());
+        }
+        BlockContent::Surface { elements, .. } => {
+            let mut reverse_parents: HashMap<String, Vec<usize>> = HashMap::new();
+            for (idx, el) in elements.iter().enumerate() {
+                if el.hidden {
+                    continue;
+                }
+                match &el.kind {
+                    SurfaceElementKind::Group { children, .. } => {
+                        for child_id in children {
+                            reverse_parents
+                                .entry(child_id.clone())
+                                .or_default()
+                                .push(idx);
+                        }
+                    }
+                    SurfaceElementKind::Mindmap(mm) => {
+                        for nid in mm.nodes.keys() {
+                            reverse_parents.entry(nid.clone()).or_default().push(idx);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            surfaces.push(CachedSurfaceIndex {
+                path: path.clone(),
+                reverse_parents,
+            });
+        }
+        _ => {}
+    }
+    for (idx, child) in node.children.iter().enumerate() {
+        path.push(idx);
+        collect_owner_tree_indices(child, path, frame_paths, surfaces);
+        path.pop();
+    }
+}
+
+fn build_owner_entry(owner: SurfaceRefOwner<'_>) -> SurfaceRefOwnerEntry {
+    let mut spatial = Vec::new();
+    let mut descendant_to_spatial = HashMap::new();
+    let mut frame_paths = HashMap::new();
+    let mut surfaces = Vec::new();
+    if let Some(root) = owner.root.as_ref() {
+        for (sp_idx, sp) in crate::edgeless::spatial_blocks(root)
+            .into_iter()
+            .enumerate()
+        {
+            for n in sp.walk() {
+                descendant_to_spatial.entry(n.id.clone()).or_insert(sp_idx);
+            }
+            spatial.push(super::parse_cached_spatial_block(sp));
+        }
+        let mut path = Vec::new();
+        collect_owner_tree_indices(root, &mut path, &mut frame_paths, &mut surfaces);
+    }
+    let doc_id = owner.doc_id.clone();
+    let linked_snapshot = match owner {
+        SurfaceRefOwner::Local(_) => None,
+        SurfaceRefOwner::Linked(arc) => Some(arc),
+    };
+    SurfaceRefOwnerEntry {
+        linked_snapshot,
+        doc_id,
+        spatial,
+        descendant_to_spatial,
+        frame_paths,
+        surfaces,
+    }
 }
 
 #[cfg(test)]

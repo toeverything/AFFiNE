@@ -1,20 +1,27 @@
 //! Layout and cache fingerprinting for `affine:surface-ref` whiteboard preview cards.
 
-use std::{collections::BTreeSet, rc::Rc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    rc::Rc,
+};
 
-use blocksuite_playground_doc::read::{BlockContent, BlockNode, PageSnapshot};
+use blocksuite_playground_doc::read::{BlockContent, BlockNode, PageSnapshot, SurfaceElement};
 
 use crate::{
-    directory::{WorkspaceDocDirectory, surface_ref_owner},
+    directory::WorkspaceDocDirectory,
     theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
 
 use super::{
     BlockBody, CARD_BLOCK_MARGIN, FlowKind, FlowPass, FlowRect, InlineAlign, InlineStyle, Prim,
     inline::truncate_to_width,
+    layout::{
+        DebugPick, ResolvedSurfaceCache, SurfaceRefBoundsEntry, SurfaceRefOwnerEntry,
+        SurfaceRefPassCache, SurfaceRefPassScope, collect_spatial_in_frame, node_at_path,
+    },
 };
 
-fn parse_xywh_rect(raw: &str) -> Option<(f32, f32, f32, f32)> {
+pub(super) fn parse_xywh_rect(raw: &str) -> Option<(f32, f32, f32, f32)> {
     let trimmed = raw.trim().trim_start_matches('[').trim_end_matches(']');
     let mut parts = trimmed.split(',').map(|s| s.trim().parse::<f32>().ok());
     Some((
@@ -43,31 +50,37 @@ pub fn surface_ref_target_bounds(
     {
         return parse_xywh_rect(xywh);
     }
-    let (external_bounds, _) = collect_spatial_bounds(root, (0.0, 0.0, 0.0, 0.0), "");
-    find_surface_target_bounds(root, reference, &external_bounds).map(|(_, rect, _)| rect)
+    let mut cache = SurfaceRefPassCache::default();
+    let (owner_entry, _, bounds_entry) = cache.resolve(snapshot, None, reference, "")?;
+    let owner_root = owner_entry.owner_root(snapshot)?;
+    find_surface_target_indices(owner_root, &owner_entry, &bounds_entry, reference)
+        .map(|(_, _, rect, _)| rect)
 }
 
 /// Fallback lookup for `affine:surface-ref` pointing to a surface `Group` or individual
 /// whiteboard element (shape, text, brush, mindmap) rather than an `affine:frame` block.
-fn find_surface_target_bounds(
+fn find_surface_target_indices(
     root: &BlockNode,
+    owner_entry: &SurfaceRefOwnerEntry,
+    bounds_entry: &SurfaceRefBoundsEntry,
     reference: &str,
-    external_bounds: &std::collections::BTreeMap<String, crate::surface::WorldBounds>,
-) -> Option<(
-    String,
-    (f32, f32, f32, f32),
-    Vec<blocksuite_playground_doc::read::SurfaceElement>,
-)> {
+) -> Option<(usize, String, (f32, f32, f32, f32), Vec<usize>)> {
     use blocksuite_playground_doc::read::SurfaceElementKind;
-    for node in root.walk() {
+    for (surf_idx, (surf_meta, resolved)) in owner_entry
+        .surfaces
+        .iter()
+        .zip(&bounds_entry.resolved_surfaces)
+        .enumerate()
+    {
+        let Some(node) = node_at_path(root, &surf_meta.path) else {
+            continue;
+        };
         let BlockContent::Surface { elements, .. } = &node.content else {
             continue;
         };
         let Some(target) = elements.iter().find(|e| e.id == reference && !e.hidden) else {
             continue;
         };
-        let (all_bounds, collapsed_hidden) =
-            crate::surface::resolve_surface_element_bounds(elements, external_bounds);
         let inc = descendant_ids(elements, &target.id);
         let title = match &target.kind {
             SurfaceElementKind::Group { title, .. } if !title.plain.trim().is_empty() => {
@@ -82,10 +95,10 @@ fn find_surface_target_bounds(
         let mut max_x = f64::NEG_INFINITY;
         let mut max_y = f64::NEG_INFINITY;
         for id in &inc {
-            if collapsed_hidden.contains(id) {
+            if resolved.collapsed_hidden.contains(id) {
                 continue;
             }
-            if let Some(wb) = all_bounds.get(id) {
+            if let Some(wb) = resolved.all_bounds.get(id) {
                 let [x, y, w, h] = wb.aabb().xywh;
                 min_x = min_x.min(x);
                 min_y = min_y.min(y);
@@ -108,12 +121,15 @@ fn find_surface_target_bounds(
             (max_x - min_x + pad * 2.0) as f32,
             (max_y - min_y + top_pad + pad) as f32,
         );
-        let rel: Vec<_> = elements
+        let rel_indices: Vec<usize> = elements
             .iter()
-            .filter(|e| !e.hidden && !collapsed_hidden.contains(&e.id) && inc.contains(&e.id))
-            .cloned()
+            .enumerate()
+            .filter_map(|(idx, e)| {
+                (!e.hidden && !resolved.collapsed_hidden.contains(&e.id) && inc.contains(&e.id))
+                    .then_some(idx)
+            })
             .collect();
-        return Some((title, rect, rel));
+        return Some((surf_idx, title, rect, rel_indices));
     }
     None
 }
@@ -155,13 +171,15 @@ fn frame_member_ids(frame_node: &BlockNode) -> BTreeSet<String> {
     }
 }
 
-/// The children of the groups among `elements`.
-fn group_member_ids(
-    elements: &[blocksuite_playground_doc::read::SurfaceElement],
+/// The children of the groups among `elements` at `indices`.
+fn group_member_ids_from_indices(
+    elements: &[SurfaceElement],
+    indices: &[usize],
 ) -> BTreeSet<String> {
     use blocksuite_playground_doc::read::SurfaceElementKind;
-    elements
+    indices
         .iter()
+        .filter_map(|&idx| elements.get(idx))
         .filter_map(|element| match &element.kind {
             SurfaceElementKind::Group { children, .. } => Some(children),
             _ => None,
@@ -171,95 +189,38 @@ fn group_member_ids(
         .collect()
 }
 
-fn xywh_intersects([x, y, w, h]: [f64; 4], (fx, fy, fw, fh): (f32, f32, f32, f32)) -> bool {
+pub(super) fn xywh_intersects(
+    [x, y, w, h]: [f64; 4],
+    (fx, fy, fw, fh): (f32, f32, f32, f32),
+) -> bool {
     let (x, y, w, h) = (x as f32, y as f32, w as f32, h as f32);
     !(x + w < fx || x > fx + fw || y + h < fy || y > fy + fh)
 }
 
-fn subtree_contains_block(node: &BlockNode, target_id: &str) -> bool {
-    !target_id.is_empty() && node.walk().any(|n| n.id == target_id)
+fn thumb_draw_rect(thumb_rect: FlowRect, w: f32, h: f32) -> (FlowRect, f32) {
+    let scale = ((thumb_rect.w - 16.0).max(1.0) / w).min((thumb_rect.h - 16.0).max(1.0) / h);
+    let (draw_w, draw_h) = (w * scale, h * scale);
+    let ox = thumb_rect.x + (thumb_rect.w - draw_w) * 0.5;
+    let oy = thumb_rect.y + (thumb_rect.h - draw_h) * 0.5;
+    (FlowRect::new(ox, oy, draw_w, draw_h), scale)
 }
 
-fn collect_spatial_bounds(
-    root: &BlockNode,
-    frect: (f32, f32, f32, f32),
-    exclude_ancestor_of: &str,
-) -> (
-    std::collections::BTreeMap<String, crate::surface::WorldBounds>,
-    BTreeSet<String>,
-) {
-    let mut external_bounds = std::collections::BTreeMap::new();
-    let mut spatial_in_frame = BTreeSet::new();
-    for sp in crate::edgeless::spatial_blocks(root) {
-        if subtree_contains_block(sp, exclude_ancestor_of) {
-            continue;
-        }
-        match &sp.content {
-            BlockContent::Note {
-                xywh,
-                hidden: false,
-                ..
-            } => {
-                if let Some((nx, ny, nw, nh)) = parse_xywh_rect(xywh)
-                    && nw > 1.0
-                    && nh > 1.0
-                {
-                    let xywh64 = [nx.into(), ny.into(), nw.into(), nh.into()];
-                    external_bounds.insert(
-                        sp.id.clone(),
-                        crate::surface::WorldBounds {
-                            xywh: xywh64,
-                            rotate: 0.0,
-                        },
-                    );
-                    if xywh_intersects(xywh64, frect) {
-                        spatial_in_frame.insert(sp.id.clone());
-                    }
-                }
-            }
-            BlockContent::Frame { xywh, .. } | BlockContent::EdgelessText { xywh } => {
-                if let Some((bx, by, bw, bh)) = parse_xywh_rect(xywh) {
-                    let rot = crate::edgeless::prop_f32(sp, "prop:rotate", 0.0);
-                    let wb = crate::surface::WorldBounds {
-                        xywh: [bx.into(), by.into(), bw.into(), bh.into()],
-                        rotate: rot.into(),
-                    };
-                    external_bounds.insert(sp.id.clone(), wb);
-                    if matches!(sp.content, BlockContent::EdgelessText { .. })
-                        && xywh_intersects(wb.aabb().xywh, frect)
-                    {
-                        spatial_in_frame.insert(sp.id.clone());
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    (external_bounds, spatial_in_frame)
-}
-
-fn frame_relevant_surface_elements(
+fn collect_frame_relevant_surface_indices(
     frame_node: &BlockNode,
     frect: (f32, f32, f32, f32),
-    external_bounds: &std::collections::BTreeMap<String, crate::surface::WorldBounds>,
     spatial_in_frame_ids: &BTreeSet<String>,
-    elements: &[blocksuite_playground_doc::read::SurfaceElement],
-) -> (
-    Vec<blocksuite_playground_doc::read::SurfaceElement>,
-    BTreeSet<String>,
-) {
+    elements: &[SurfaceElement],
+    resolved: &ResolvedSurfaceCache,
+    reverse_parents: &HashMap<String, Vec<usize>>,
+) -> (Vec<usize>, BTreeSet<String>) {
     use blocksuite_playground_doc::read::SurfaceElementKind;
-    let (all_bounds, collapsed_hidden) =
-        crate::surface::resolve_surface_element_bounds(elements, external_bounds);
-    let mut all_shapes = std::collections::BTreeMap::new();
-    for el in elements
+    let all_bounds = &resolved.all_bounds;
+    let collapsed_hidden = &resolved.collapsed_hidden;
+    let all_shapes: std::collections::BTreeMap<&str, _> = resolved
+        .visible_shape_indices
         .iter()
-        .filter(|el| !el.hidden && !collapsed_hidden.contains(&el.id))
-    {
-        if let SurfaceElementKind::Shape(s) = &el.kind {
-            all_shapes.insert(el.id.as_str(), s.shape_type);
-        }
-    }
+        .filter_map(|&(idx, shape_type)| Some((elements.get(idx)?.id.as_str(), shape_type)))
+        .collect();
 
     let members = frame_member_ids(frame_node);
     let mut inc = spatial_in_frame_ids.clone();
@@ -282,10 +243,10 @@ fn frame_relevant_surface_elements(
                     })
                 }
                 SurfaceElementKind::Connector(c) => {
-                    crate::surface::connector_intersects_rect(c, &all_bounds, &all_shapes, frect)
+                    crate::surface::connector_intersects_rect(c, all_bounds, &all_shapes, frect)
                 }
                 SurfaceElementKind::Mindmap(mm) => {
-                    crate::surface::mindmap_intersects_rect(mm, &all_bounds, &all_shapes, frect)
+                    crate::surface::mindmap_intersects_rect(mm, all_bounds, &all_shapes, frect)
                 }
                 _ => false,
             };
@@ -325,32 +286,25 @@ fn frame_relevant_surface_elements(
     }
     inc.extend(endpoint_deps);
 
-    loop {
-        let before = inc.len();
-        for el in elements {
-            if !el.hidden
-                && match &el.kind {
-                    SurfaceElementKind::Group { children, .. } => {
-                        children.iter().any(|id| inc.contains(id))
-                    }
-                    SurfaceElementKind::Mindmap(mm) => mm.nodes.keys().any(|id| inc.contains(id)),
-                    _ => false,
+    let mut queue: Vec<String> = inc.iter().cloned().collect();
+    while let Some(child_id) = queue.pop() {
+        if let Some(parents) = reverse_parents.get(child_id.as_str()) {
+            for &p_idx in parents {
+                if let Some(parent_el) = elements.get(p_idx)
+                    && inc.insert(parent_el.id.clone())
+                {
+                    queue.push(parent_el.id.clone());
                 }
-            {
-                inc.insert(el.id.clone());
             }
-        }
-        if inc.len() == before {
-            break;
         }
     }
 
-    let filtered = elements
+    let rel_indices = elements
         .iter()
-        .filter(|el| !el.hidden && inc.contains(&el.id))
-        .cloned()
+        .enumerate()
+        .filter_map(|(idx, el)| (!el.hidden && inc.contains(&el.id)).then_some(idx))
         .collect();
-    (filtered, inc)
+    (rel_indices, inc)
 }
 
 struct HashFmtWriter<'a, H>(&'a mut H);
@@ -380,30 +334,56 @@ pub(super) fn hash_debug<T: std::fmt::Debug + ?Sized, H: std::hash::Hasher>(
 
 /// Deterministic cache fingerprint of the referenced `Frame`, intersecting spatial blocks,
 /// and frame-relevant whiteboard elements so `BlockFlow` invalidates a `SurfaceRef` card on edit.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn surface_ref_fingerprint(
     snapshot: &PageSnapshot,
     directory: Option<&dyn WorkspaceDocDirectory>,
     reference: &str,
     surface_ref_block_id: &str,
 ) -> u64 {
+    let mut cache = SurfaceRefPassCache::default();
+    surface_ref_fingerprint_with_cache(
+        snapshot,
+        directory,
+        reference,
+        surface_ref_block_id,
+        &mut cache,
+    )
+}
+
+fn surface_ref_fingerprint_with_cache(
+    snapshot: &PageSnapshot,
+    directory: Option<&dyn WorkspaceDocDirectory>,
+    reference: &str,
+    surface_ref_block_id: &str,
+    cache: &mut SurfaceRefPassCache,
+) -> u64 {
     use std::hash::{Hash, Hasher};
-    let Some(owner) = surface_ref_owner(snapshot, directory, reference) else {
+    let Some((owner_entry, excluded_spatial_idx, bounds_entry)) =
+        cache.resolve(snapshot, directory, reference, surface_ref_block_id)
+    else {
         return 0;
     };
-    let Some(root) = owner.root.as_ref() else {
+    let Some(root) = owner_entry.owner_root(snapshot) else {
         return 0;
     };
-    let Some(frame_node) = find_frame_node(root, reference) else {
+    let frame_node = owner_entry
+        .frame_paths
+        .get(reference)
+        .and_then(|path| node_at_path(root, path));
+    let Some(frame_node) = frame_node else {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        owner.doc_id.hash(&mut hasher);
-        let (external_bounds, _) =
-            collect_spatial_bounds(root, (0.0, 0.0, 0.0, 0.0), surface_ref_block_id);
-        if let Some((title, rect, rel)) =
-            find_surface_target_bounds(root, reference, &external_bounds)
+        owner_entry.doc_id.hash(&mut hasher);
+        if let Some((surf_idx, title, rect, rel_indices)) =
+            find_surface_target_indices(root, &owner_entry, &bounds_entry, reference)
+            && let Some(surf_meta) = owner_entry.surfaces.get(surf_idx)
+            && let Some(surf_node) = node_at_path(root, &surf_meta.path)
+            && let BlockContent::Surface { elements, .. } = &surf_node.content
         {
             title.hash(&mut hasher);
-            hash_fmt(format_args!("{rect:?}{rel:?}"), &mut hasher);
-            let members = group_member_ids(&rel);
+            let picked = DebugPick(elements.as_slice(), &rel_indices);
+            hash_fmt(format_args!("{rect:?}{picked:?}"), &mut hasher);
+            let members = group_member_ids_from_indices(elements.as_slice(), &rel_indices);
             for sp in crate::edgeless::spatial_blocks(root) {
                 if members.contains(&sp.id) {
                     hash_debug(&(&sp.id, &sp.content), &mut hasher);
@@ -414,7 +394,7 @@ pub(super) fn surface_ref_fingerprint(
         return 0;
     };
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    owner.doc_id.hash(&mut hasher);
+    owner_entry.doc_id.hash(&mut hasher);
     hash_debug(
         &(&frame_node.content, frame_member_ids(frame_node)),
         &mut hasher,
@@ -424,30 +404,39 @@ pub(super) fn surface_ref_fingerprint(
         && frect.2 > 1.0
         && frect.3 > 1.0
     {
-        let (external_bounds, mut tracked_spatial) =
-            collect_spatial_bounds(root, frect, surface_ref_block_id);
-        for node in root.walk() {
+        let mut tracked_spatial =
+            collect_spatial_in_frame(&owner_entry.spatial, excluded_spatial_idx, frect);
+        for (surf_meta, resolved) in owner_entry
+            .surfaces
+            .iter()
+            .zip(&bounds_entry.resolved_surfaces)
+        {
+            let Some(node) = node_at_path(root, &surf_meta.path) else {
+                continue;
+            };
             if let BlockContent::Surface { elements, .. } = &node.content {
-                let (rel, inc_ids) = frame_relevant_surface_elements(
+                let (rel_indices, inc_ids) = collect_frame_relevant_surface_indices(
                     frame_node,
                     frect,
-                    &external_bounds,
                     &tracked_spatial,
-                    elements,
+                    elements.as_slice(),
+                    resolved,
+                    &surf_meta.reverse_parents,
                 );
-                let (resolved_bounds, _) =
-                    crate::surface::resolve_surface_element_bounds(elements, &external_bounds);
                 for id in &inc_ids {
-                    if let Some(b) = resolved_bounds.get(id) {
+                    if let Some(b) = resolved.all_bounds.get(id) {
                         hash_debug(b, &mut hasher);
                     }
                 }
                 tracked_spatial.extend(inc_ids);
-                hash_debug(&rel, &mut hasher);
+                hash_debug(&DebugPick(elements.as_slice(), &rel_indices), &mut hasher);
             }
         }
-        for sp in crate::edgeless::spatial_blocks(root) {
-            if !subtree_contains_block(sp, surface_ref_block_id) {
+        for (sp_idx, sp) in crate::edgeless::spatial_blocks(root)
+            .into_iter()
+            .enumerate()
+        {
+            if Some(sp_idx) != excluded_spatial_idx {
                 if matches!(sp.content, BlockContent::Frame { .. }) {
                     let idx = sp.props.get("prop:index").and_then(|v| v.as_str());
                     hash_debug(&(&sp.id, idx, frame_member_ids(sp)), &mut hasher);
@@ -463,6 +452,22 @@ pub(super) fn surface_ref_fingerprint(
 }
 
 impl FlowPass<'_> {
+    pub(super) fn surface_ref_fingerprint_cached(
+        &self,
+        reference: &str,
+        surface_ref_block_id: &str,
+    ) -> u64 {
+        SurfaceRefPassScope::with_cache(|cache| {
+            surface_ref_fingerprint_with_cache(
+                self.input.snapshot,
+                self.input.doc_directory,
+                reference,
+                surface_ref_block_id,
+                cache,
+            )
+        })
+    }
+
     pub(super) fn surface_ref_body(
         &mut self,
         surface_ref_block_id: &str,
@@ -472,17 +477,30 @@ impl FlowPass<'_> {
         width: f32,
     ) -> BlockBody {
         let input = self.input;
-        let owner = surface_ref_owner(input.snapshot, input.doc_directory, reference);
-        let owner_root = owner.as_ref().and_then(|owner| owner.root.as_ref());
-        let frame_node = owner_root.and_then(|root| find_frame_node(root, reference));
+        let cached = SurfaceRefPassScope::with_cache(|cache| {
+            cache.resolve(
+                input.snapshot,
+                input.doc_directory,
+                reference,
+                surface_ref_block_id,
+            )
+        });
+        let owner_root = cached
+            .as_ref()
+            .and_then(|(owner_entry, _, _)| owner_entry.owner_root(input.snapshot));
+        let frame_node = cached.as_ref().and_then(|(owner_entry, _, _)| {
+            let root = owner_entry.owner_root(input.snapshot)?;
+            owner_entry
+                .frame_paths
+                .get(reference)
+                .and_then(|path| node_at_path(root, path))
+        });
 
         // Notes, frames and texts of a group give it bounds of their own.
         let surface_target = if frame_node.is_none() {
-            owner_root.and_then(|root| {
-                let (external_bounds, _) =
-                    collect_spatial_bounds(root, (0.0, 0.0, 0.0, 0.0), surface_ref_block_id);
-                let target = find_surface_target_bounds(root, reference, &external_bounds)?;
-                Some((target, external_bounds))
+            cached.as_ref().and_then(|(owner_entry, _, bounds_entry)| {
+                let root = owner_entry.owner_root(input.snapshot)?;
+                find_surface_target_indices(root, owner_entry, bounds_entry, reference)
             })
         } else {
             None
@@ -499,7 +517,7 @@ impl FlowPass<'_> {
             _ => None,
         });
         let clean_title = frame_title
-            .or_else(|| surface_target.as_ref().map(|((t, _, _), _)| t.as_str()))
+            .or_else(|| surface_target.as_ref().map(|(_, t, _, _)| t.as_str()))
             .or_else(|| (!caption.trim().is_empty()).then_some(caption.trim()))
             .unwrap_or("Canvas Frame");
 
@@ -529,20 +547,15 @@ impl FlowPass<'_> {
         // Project surface shapes/elements inside the referenced frame's world bounds into the
         // miniature canvas thumbnail (reusing snapshot surface data, zero second renderer).
         let mut drew_canvas_items = false;
-        if let (Some((fx, fy, fw, fh)), Some(root)) = (frame_xywh, owner_root)
+        if let (
+            Some((fx, fy, fw, fh)),
+            Some(root),
+            Some((owner_entry, excluded_spatial_idx, bounds_entry)),
+        ) = (frame_xywh, owner_root, cached.as_ref())
             && fw > 1.0
             && fh > 1.0
         {
-            let inset = 8.0;
-            let avail_w = (thumb_rect.w - 2.0 * inset).max(1.0);
-            let avail_h = (thumb_rect.h - 2.0 * inset).max(1.0);
-            let scale = (avail_w / fw).min(avail_h / fh);
-            let draw_w = fw * scale;
-            let draw_h = fh * scale;
-            let ox = thumb_rect.x + (thumb_rect.w - draw_w) * 0.5;
-            let oy = thumb_rect.y + (thumb_rect.h - draw_h) * 0.5;
-
-            let frame_draw_rect = FlowRect::new(ox, oy, draw_w, draw_h);
+            let (frame_draw_rect, scale) = thumb_draw_rect(thumb_rect, fw, fh);
             prims.push(Prim::Quad {
                 rect: frame_draw_rect,
                 fill: Some(self.palette.background),
@@ -552,32 +565,48 @@ impl FlowPass<'_> {
             });
             drew_canvas_items = true;
 
-            let (external_bounds, spatial_in_frame) =
-                collect_spatial_bounds(root, (fx, fy, fw, fh), surface_ref_block_id);
+            let external_bounds = &bounds_entry.external_bounds;
+            let spatial_in_frame = collect_spatial_in_frame(
+                &owner_entry.spatial,
+                *excluded_spatial_idx,
+                (fx, fy, fw, fh),
+            );
             self.push_note_thumbnails(
                 &mut prims,
                 root,
-                &external_bounds,
+                external_bounds,
                 &spatial_in_frame,
                 (fx, fy),
                 scale,
                 frame_draw_rect,
             );
             if let Some(fnode) = frame_node {
-                for node in root.walk() {
+                for (surf_meta, resolved) in owner_entry
+                    .surfaces
+                    .iter()
+                    .zip(&bounds_entry.resolved_surfaces)
+                {
+                    let Some(node) = node_at_path(root, &surf_meta.path) else {
+                        continue;
+                    };
                     if let BlockContent::Surface { elements, .. } = &node.content {
-                        let (rel, _) = frame_relevant_surface_elements(
+                        let (rel_indices, _) = collect_frame_relevant_surface_indices(
                             fnode,
                             (fx, fy, fw, fh),
-                            &external_bounds,
                             &spatial_in_frame,
-                            elements,
+                            elements.as_slice(),
+                            resolved,
+                            &surf_meta.reverse_parents,
                         );
-                        if !rel.is_empty() {
+                        if !rel_indices.is_empty() {
+                            let rel: Vec<_> = rel_indices
+                                .iter()
+                                .filter_map(|&idx| elements.get(idx).cloned())
+                                .collect();
                             let surface_layout = crate::surface::layout_surface_in_doc(
                                 Some(root),
                                 &rel,
-                                &external_bounds,
+                                external_bounds,
                                 self.input.theme,
                                 self.window,
                             );
@@ -602,33 +631,36 @@ impl FlowPass<'_> {
             });
         }
         if !drew_canvas_items
-            && let (Some(((_, (gx, gy, gw, gh), rel), external_bounds)), Some(root)) =
-                (surface_target.as_ref(), owner_root)
+            && let (
+                Some((surf_idx, _, (gx, gy, gw, gh), rel_indices)),
+                Some(root),
+                Some((owner_entry, _, bounds_entry)),
+            ) = (surface_target.as_ref(), owner_root, cached.as_ref())
             && *gw > 1.0
             && *gh > 1.0
-            && !rel.is_empty()
+            && !rel_indices.is_empty()
+            && let Some(surf_meta) = owner_entry.surfaces.get(*surf_idx)
+            && let Some(surf_node) = node_at_path(root, &surf_meta.path)
+            && let BlockContent::Surface { elements, .. } = &surf_node.content
         {
-            let inset = 8.0;
-            let avail_w = (thumb_rect.w - 2.0 * inset).max(1.0);
-            let avail_h = (thumb_rect.h - 2.0 * inset).max(1.0);
-            let scale = (avail_w / gw).min(avail_h / gh);
-            let draw_w = gw * scale;
-            let draw_h = gh * scale;
-            let ox = thumb_rect.x + (thumb_rect.w - draw_w) * 0.5;
-            let oy = thumb_rect.y + (thumb_rect.h - draw_h) * 0.5;
-            let draw_rect = FlowRect::new(ox, oy, draw_w, draw_h);
+            let (draw_rect, scale) = thumb_draw_rect(thumb_rect, *gw, *gh);
+            let external_bounds = &bounds_entry.external_bounds;
             self.push_note_thumbnails(
                 &mut prims,
                 root,
                 external_bounds,
-                &group_member_ids(rel),
+                &group_member_ids_from_indices(elements.as_slice(), rel_indices),
                 (*gx, *gy),
                 scale,
                 draw_rect,
             );
+            let rel: Vec<_> = rel_indices
+                .iter()
+                .filter_map(|&idx| elements.get(idx).cloned())
+                .collect();
             let surface_layout = crate::surface::layout_surface_in_doc(
                 Some(root),
-                rel,
+                &rel,
                 external_bounds,
                 self.input.theme,
                 self.window,
@@ -866,5 +898,392 @@ mod tests {
         let mut streaming_fmt = DefaultHasher::new();
         hash_fmt(format_args!("{rect:?}{rel:?}"), &mut streaming_fmt);
         assert_eq!(streaming_fmt.finish(), expected_fmt.finish());
+    }
+
+    fn test_shape(id: &str, xywh: [f64; 4]) -> blocksuite_playground_doc::read::SurfaceElement {
+        use blocksuite_playground_doc::read::{
+            ColorValue, ShapeStyle, ShapeType, StrokeStyle, SurfaceElement, SurfaceElementKind,
+            SurfaceShape, TextAlign, VerticalAlign,
+        };
+        SurfaceElement {
+            id: id.to_string(),
+            index: "a0".to_string(),
+            hidden: false,
+            locked_by_self: false,
+            seed: 1,
+            rotate: 0.0,
+            props: BTreeMap::new(),
+            kind: SurfaceElementKind::Shape(SurfaceShape {
+                shape_type: ShapeType::Rect,
+                radius: 0.0,
+                xywh,
+                filled: true,
+                fill_color: ColorValue::Single("#fff".into()),
+                stroke_color: ColorValue::Single("#000".into()),
+                stroke_width: 2.0,
+                stroke_style: StrokeStyle::Solid,
+                shape_style: ShapeStyle::General,
+                roughness: 0.0,
+                text: RichText::default(),
+                text_display: false,
+                color: ColorValue::Single("#111".into()),
+                font_family: "Inter".into(),
+                font_size: 14.0,
+                font_weight: "400".into(),
+                font_style: "normal".into(),
+                text_align: TextAlign::Center,
+                text_vertical_align: VerticalAlign::Center,
+                padding: [0.0, 0.0],
+            }),
+        }
+    }
+
+    fn test_connector(
+        id: &str,
+        src: Option<&str>,
+        dst: Option<&str>,
+    ) -> blocksuite_playground_doc::read::SurfaceElement {
+        use blocksuite_playground_doc::read::{
+            ColorValue, ConnectorEndpoint, ConnectorLabelConstraints, ConnectorLabelOffset,
+            ConnectorLabelStyle, ConnectorMode, EndpointStyle, StrokeStyle, SurfaceConnector,
+            SurfaceElement, SurfaceElementKind, TextAlign,
+        };
+        SurfaceElement {
+            id: id.to_string(),
+            index: "a1".to_string(),
+            hidden: false,
+            locked_by_self: false,
+            seed: 2,
+            rotate: 0.0,
+            props: BTreeMap::new(),
+            kind: SurfaceElementKind::Connector(SurfaceConnector {
+                rough: false,
+                mode: ConnectorMode::Straight,
+                source: ConnectorEndpoint {
+                    id: src.map(str::to_string),
+                    position: Some([0.0, 0.5]),
+                },
+                target: ConnectorEndpoint {
+                    id: dst.map(str::to_string),
+                    position: Some([1.0, 0.5]),
+                },
+                stroke: ColorValue::Single("#000".into()),
+                stroke_width: 2.0,
+                stroke_style: StrokeStyle::Solid,
+                roughness: 0.0,
+                front_endpoint_style: EndpointStyle::None,
+                rear_endpoint_style: EndpointStyle::Arrow,
+                text: RichText::default(),
+                label_display: false,
+                label_xywh: None,
+                label_offset: ConnectorLabelOffset {
+                    distance: 0.5,
+                    anchor: "middle".to_string(),
+                },
+                label_constraints: ConnectorLabelConstraints {
+                    has_max_width: false,
+                    max_width: 0.0,
+                },
+                label_style: ConnectorLabelStyle {
+                    color: ColorValue::Single("#000".into()),
+                    font_family: "Inter".into(),
+                    font_size: 12.0,
+                    font_weight: "400".into(),
+                    font_style: "normal".into(),
+                    text_align: TextAlign::Center,
+                },
+            }),
+        }
+    }
+
+    #[test]
+    fn relevant_surface_indices_preserve_cyclic_multi_parent_and_one_hop_connector_semantics() {
+        use super::{
+            DebugPick, collect_frame_relevant_surface_indices, hash_debug, hash_fmt,
+            surface_ref_fingerprint,
+        };
+        use crate::block_flow::layout::{ResolvedSurfaceCache, SurfaceRefPassCache};
+        use blocksuite_playground_doc::read::{
+            BlockContent, BlockNode, MindmapLayoutType, MindmapNodeDetail, MindmapStyle,
+            NoteDisplayMode, PageSnapshot, SurfaceElement, SurfaceElementKind, SurfaceMindmap,
+        };
+        use std::collections::HashMap;
+
+        let mut mm_nodes = BTreeMap::new();
+        mm_nodes.insert(
+            "mm-root".to_string(),
+            MindmapNodeDetail {
+                index: "a0".to_string(),
+                parent: None,
+                collapsed: true,
+            },
+        );
+        mm_nodes.insert(
+            "mm-collapsed-leaf".to_string(),
+            MindmapNodeDetail {
+                index: "a1".to_string(),
+                parent: Some("mm-root".to_string()),
+                collapsed: false,
+            },
+        );
+
+        let elements = vec![
+            test_shape("in-frame", [10.0, 10.0, 40.0, 40.0]),
+            test_shape("outside-bound", [500.0, 500.0, 40.0, 40.0]),
+            test_shape("mm-root", [600.0, 600.0, 60.0, 40.0]),
+            test_shape("mm-collapsed-leaf", [700.0, 700.0, 60.0, 40.0]),
+            test_shape("unrelated-far", [2000.0, 2000.0, 40.0, 40.0]),
+            test_connector("conn-cross", Some("in-frame"), Some("mm-collapsed-leaf")),
+            test_connector("conn-outer-group", Some("g-outer"), Some("unrelated-far")),
+            SurfaceElement {
+                id: "mm-1".to_string(),
+                index: "a2".to_string(),
+                hidden: false,
+                locked_by_self: false,
+                seed: 3,
+                rotate: 0.0,
+                props: BTreeMap::new(),
+                kind: SurfaceElementKind::Mindmap(SurfaceMindmap {
+                    layout_type: MindmapLayoutType::Right,
+                    style: MindmapStyle::One,
+                    nodes: mm_nodes,
+                }),
+            },
+            SurfaceElement {
+                id: "g-a".to_string(),
+                index: "a3".to_string(),
+                hidden: false,
+                locked_by_self: false,
+                seed: 4,
+                rotate: 0.0,
+                props: BTreeMap::new(),
+                kind: SurfaceElementKind::Group {
+                    title: RichText::default(),
+                    children: vec!["in-frame".into(), "g-b".into()],
+                },
+            },
+            SurfaceElement {
+                id: "g-b".to_string(),
+                index: "a4".to_string(),
+                hidden: false,
+                locked_by_self: false,
+                seed: 5,
+                rotate: 0.0,
+                props: BTreeMap::new(),
+                kind: SurfaceElementKind::Group {
+                    title: RichText::default(),
+                    children: vec!["in-frame".into(), "g-a".into()],
+                },
+            },
+            SurfaceElement {
+                id: "g-outer".to_string(),
+                index: "a5".to_string(),
+                hidden: false,
+                locked_by_self: false,
+                seed: 6,
+                rotate: 0.0,
+                props: BTreeMap::new(),
+                kind: SurfaceElementKind::Group {
+                    title: RichText::default(),
+                    children: vec!["g-a".into()],
+                },
+            },
+        ];
+
+        let frame_node = BlockNode {
+            id: "frame-1".into(),
+            flavour: "affine:frame".into(),
+            version: Some(1),
+            content: BlockContent::Frame {
+                title: RichText::default(),
+                xywh: "[0,0,100,100]".into(),
+            },
+            props: BTreeMap::new(),
+            children: vec![],
+        };
+
+        let (all_bounds, collapsed_hidden) =
+            crate::surface::resolve_surface_element_bounds(&elements, &BTreeMap::new());
+        assert!(collapsed_hidden.contains("mm-collapsed-leaf"));
+        let visible_shape_indices = elements
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, el)| {
+                if !el.hidden
+                    && !collapsed_hidden.contains(&el.id)
+                    && let SurfaceElementKind::Shape(s) = &el.kind
+                {
+                    Some((idx, s.shape_type))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let resolved = ResolvedSurfaceCache {
+            all_bounds,
+            collapsed_hidden,
+            visible_shape_indices,
+        };
+        let mut reverse_parents: HashMap<String, Vec<usize>> = HashMap::new();
+        for (idx, el) in elements.iter().enumerate() {
+            if el.hidden {
+                continue;
+            }
+            match &el.kind {
+                SurfaceElementKind::Group { children, .. } => {
+                    for c in children {
+                        reverse_parents.entry(c.clone()).or_default().push(idx);
+                    }
+                }
+                SurfaceElementKind::Mindmap(mm) => {
+                    for nid in mm.nodes.keys() {
+                        reverse_parents.entry(nid.clone()).or_default().push(idx);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let (rel_indices, inc) = collect_frame_relevant_surface_indices(
+            &frame_node,
+            (0.0, 0.0, 100.0, 100.0),
+            &std::collections::BTreeSet::new(),
+            &elements,
+            &resolved,
+            &reverse_parents,
+        );
+        let rel_ids: Vec<&str> = rel_indices
+            .iter()
+            .map(|&i| elements[i].id.as_str())
+            .collect();
+        // `conn-cross` pulls in `mm-collapsed-leaf` (1-hop without `!collapsed_hidden`) and
+        // Stage 3 pulls in `mm-1`, cyclic `g-a` <-> `g-b`, and `g-outer`, while `conn-outer-group`
+        // and `unrelated-far` MUST NOT be pulled in by Stage 3.
+        assert_eq!(
+            rel_ids,
+            vec![
+                "in-frame",
+                "mm-collapsed-leaf",
+                "conn-cross",
+                "mm-1",
+                "g-a",
+                "g-b",
+                "g-outer"
+            ]
+        );
+        assert!(!inc.contains("conn-outer-group"));
+        assert!(!inc.contains("unrelated-far"));
+
+        // `DebugPick` must produce the exact bitwise `u64` hash of `&Vec<SurfaceElement>`.
+        let rel_cloned: Vec<SurfaceElement> =
+            rel_indices.iter().map(|&i| elements[i].clone()).collect();
+        let mut h_pick = DefaultHasher::new();
+        let mut h_vec = DefaultHasher::new();
+        hash_debug(&DebugPick(&elements, &rel_indices), &mut h_pick);
+        hash_debug(&rel_cloned, &mut h_vec);
+        assert_eq!(h_pick.finish(), h_vec.finish());
+
+        let rect = (0.0_f32, 0.0_f32, 100.0_f32, 100.0_f32);
+        let mut h_fmt_pick = DefaultHasher::new();
+        let mut h_fmt_vec = DefaultHasher::new();
+        let picked = DebugPick(&elements, &rel_indices);
+        hash_fmt(format_args!("{rect:?}{picked:?}"), &mut h_fmt_pick);
+        hash_fmt(format_args!("{rect:?}{rel_cloned:?}"), &mut h_fmt_vec);
+        assert_eq!(h_fmt_pick.finish(), h_fmt_vec.finish());
+
+        // Same-Note vs Cross-Note isolation + non-Frame Group/Mindmap target fingerprinting.
+        let sr = |id: &str, reference: &str| BlockNode {
+            id: id.into(),
+            flavour: "affine:surface-ref".into(),
+            version: Some(1),
+            content: BlockContent::SurfaceRef {
+                reference: reference.into(),
+                ref_flavour: "affine:frame".into(),
+                caption: String::new(),
+            },
+            props: BTreeMap::new(),
+            children: vec![],
+        };
+        let snap = PageSnapshot {
+            doc_id: "doc-1".into(),
+            root: Some(BlockNode {
+                id: "page-1".into(),
+                flavour: "affine:page".into(),
+                version: Some(1),
+                content: BlockContent::Page {
+                    title: RichText::default(),
+                },
+                props: BTreeMap::new(),
+                children: vec![
+                    BlockNode {
+                        id: "note-a".into(),
+                        flavour: "affine:note".into(),
+                        version: Some(1),
+                        content: BlockContent::Note {
+                            display_mode: NoteDisplayMode::Both,
+                            xywh: "[0,0,80,80]".into(),
+                            background: serde_json::Value::Null,
+                            hidden: false,
+                        },
+                        props: BTreeMap::new(),
+                        children: vec![
+                            sr("sr-1", "frame-1"),
+                            sr("sr-2", "frame-1"),
+                            sr("sr-group", "g-a"),
+                            sr("sr-mm", "mm-1"),
+                        ],
+                    },
+                    BlockNode {
+                        id: "note-b".into(),
+                        flavour: "affine:note".into(),
+                        version: Some(1),
+                        content: BlockContent::Note {
+                            display_mode: NoteDisplayMode::Both,
+                            xywh: "[10,10,80,80]".into(),
+                            background: serde_json::Value::Null,
+                            hidden: false,
+                        },
+                        props: BTreeMap::new(),
+                        children: vec![sr("sr-3", "frame-1")],
+                    },
+                    BlockNode {
+                        id: "surface-1".into(),
+                        flavour: "affine:surface".into(),
+                        version: Some(1),
+                        content: BlockContent::Surface {
+                            element_count: elements.len(),
+                            elements,
+                        },
+                        props: BTreeMap::new(),
+                        children: vec![frame_node],
+                    },
+                ],
+            }),
+            detached: vec![],
+            surface_ref_registration: Default::default(),
+        };
+
+        let fp_1 = surface_ref_fingerprint(&snap, None, "frame-1", "sr-1");
+        let fp_2 = surface_ref_fingerprint(&snap, None, "frame-1", "sr-2");
+        let fp_3 = surface_ref_fingerprint(&snap, None, "frame-1", "sr-3");
+        let fp_group = surface_ref_fingerprint(&snap, None, "g-a", "sr-group");
+        let fp_mm = surface_ref_fingerprint(&snap, None, "mm-1", "sr-mm");
+        assert_ne!(fp_1, 0);
+        assert_eq!(fp_1, fp_2, "same Note cards must share fingerprint");
+        assert_ne!(
+            fp_1, fp_3,
+            "cross-Note cards exclude different Notes and must differ"
+        );
+        assert_ne!(fp_group, 0);
+        assert_ne!(fp_mm, 0);
+
+        let mut pass_cache = SurfaceRefPassCache::default();
+        let (_, ex_1, b_1) = pass_cache.resolve(&snap, None, "frame-1", "sr-1").unwrap();
+        let (_, ex_2, b_2) = pass_cache.resolve(&snap, None, "frame-1", "sr-2").unwrap();
+        let (_, ex_3, b_3) = pass_cache.resolve(&snap, None, "frame-1", "sr-3").unwrap();
+        assert_eq!(ex_1, ex_2);
+        assert_ne!(ex_1, ex_3);
+        assert!(std::rc::Rc::ptr_eq(&b_1, &b_2));
+        assert!(!std::rc::Rc::ptr_eq(&b_1, &b_3));
     }
 }

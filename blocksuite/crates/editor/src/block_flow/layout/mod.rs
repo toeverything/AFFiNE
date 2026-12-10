@@ -1,6 +1,11 @@
 mod fingerprint;
 mod title;
 
+pub(super) use fingerprint::{
+    CachedSpatialBlock, ResolvedSurfaceCache, SurfaceRefBoundsEntry, SurfaceRefOwnerEntry,
+    SurfaceRefPassCache, SurfaceRefPassScope,
+};
+
 use std::{
     collections::{BTreeSet, HashMap},
     rc::Rc,
@@ -216,6 +221,7 @@ impl BlockFlow {
             embed_depth,
             visited_embeds,
         };
+        let _surface_ref_scope = SurfaceRefPassScope::enter();
         let env_fp = pass.env_fingerprint_hash();
         run(&mut pass, env_fp);
         debug_assert!(pass.blocks.windows(2).all(|w| w[0].y <= w[1].y));
@@ -590,6 +596,166 @@ impl<'a> FlowPass<'a> {
     ) -> FlowTextLayout {
         let prepared = self.prepare_block_text(text, spec, ink, align);
         self.layout_block_text(prepared.as_ref(), &text.plain, spec, ink, width, align)
+    }
+}
+
+pub(super) struct DebugPick<'a, T>(pub(super) &'a [T], pub(super) &'a [usize]);
+
+impl<T: std::fmt::Debug> std::fmt::Debug for DebugPick<'_, T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list()
+            .entries(self.1.iter().filter_map(|&i| self.0.get(i)))
+            .finish()
+    }
+}
+
+pub(super) fn parse_cached_spatial_block(sp: &BlockNode) -> CachedSpatialBlock {
+    match &sp.content {
+        BlockContent::Note {
+            xywh,
+            hidden: false,
+            ..
+        } => {
+            if let Some((nx, ny, nw, nh)) = super::surface_ref::parse_xywh_rect(xywh)
+                && nw > 1.0
+                && nh > 1.0
+            {
+                let xywh64 = [nx.into(), ny.into(), nw.into(), nh.into()];
+                return CachedSpatialBlock {
+                    id: sp.id.clone(),
+                    is_note_with_bounds: true,
+                    is_edgeless_text: false,
+                    world_bounds: Some(crate::surface::WorldBounds {
+                        xywh: xywh64,
+                        rotate: 0.0,
+                    }),
+                    aabb_xywh: Some(xywh64),
+                };
+            }
+        }
+        BlockContent::Frame { xywh, .. } => {
+            if let Some((bx, by, bw, bh)) = super::surface_ref::parse_xywh_rect(xywh) {
+                let rot = crate::edgeless::prop_f32(sp, "prop:rotate", 0.0);
+                return CachedSpatialBlock {
+                    id: sp.id.clone(),
+                    is_note_with_bounds: false,
+                    is_edgeless_text: false,
+                    world_bounds: Some(crate::surface::WorldBounds {
+                        xywh: [bx.into(), by.into(), bw.into(), bh.into()],
+                        rotate: rot.into(),
+                    }),
+                    aabb_xywh: None,
+                };
+            }
+        }
+        BlockContent::EdgelessText { xywh } => {
+            if let Some((bx, by, bw, bh)) = super::surface_ref::parse_xywh_rect(xywh) {
+                let rot = crate::edgeless::prop_f32(sp, "prop:rotate", 0.0);
+                let wb = crate::surface::WorldBounds {
+                    xywh: [bx.into(), by.into(), bw.into(), bh.into()],
+                    rotate: rot.into(),
+                };
+                return CachedSpatialBlock {
+                    id: sp.id.clone(),
+                    is_note_with_bounds: false,
+                    is_edgeless_text: true,
+                    aabb_xywh: Some(wb.aabb().xywh),
+                    world_bounds: Some(wb),
+                };
+            }
+        }
+        _ => {}
+    }
+    CachedSpatialBlock {
+        id: sp.id.clone(),
+        is_note_with_bounds: false,
+        is_edgeless_text: false,
+        world_bounds: None,
+        aabb_xywh: None,
+    }
+}
+
+pub(super) fn collect_spatial_in_frame(
+    spatial: &[CachedSpatialBlock],
+    excluded_spatial_idx: Option<usize>,
+    frect: (f32, f32, f32, f32),
+) -> BTreeSet<String> {
+    let mut spatial_in_frame = BTreeSet::new();
+    for (idx, sp) in spatial.iter().enumerate() {
+        if Some(idx) == excluded_spatial_idx {
+            continue;
+        }
+        if (sp.is_note_with_bounds || sp.is_edgeless_text)
+            && let Some(aabb_xywh) = sp.aabb_xywh
+            && super::surface_ref::xywh_intersects(aabb_xywh, frect)
+        {
+            spatial_in_frame.insert(sp.id.clone());
+        }
+    }
+    spatial_in_frame
+}
+
+pub(in crate::block_flow) fn node_at_path<'r>(
+    root: &'r BlockNode,
+    path: &[usize],
+) -> Option<&'r BlockNode> {
+    let mut cur = root;
+    for &idx in path {
+        cur = cur.children.get(idx)?;
+    }
+    Some(cur)
+}
+
+pub(super) fn build_bounds_entry(
+    owner_entry: &SurfaceRefOwnerEntry,
+    local_snapshot: &blocksuite_playground_doc::read::PageSnapshot,
+    excluded_spatial_idx: Option<usize>,
+) -> SurfaceRefBoundsEntry {
+    use blocksuite_playground_doc::read::SurfaceElementKind;
+    let mut external_bounds = std::collections::BTreeMap::new();
+    for (idx, sp) in owner_entry.spatial.iter().enumerate() {
+        if Some(idx) == excluded_spatial_idx {
+            continue;
+        }
+        if let Some(wb) = sp.world_bounds {
+            external_bounds.insert(sp.id.clone(), wb);
+        }
+    }
+    let mut resolved_surfaces = Vec::with_capacity(owner_entry.surfaces.len());
+    if let Some(root) = owner_entry.owner_root(local_snapshot) {
+        for surf in &owner_entry.surfaces {
+            let Some(node) = node_at_path(root, &surf.path) else {
+                continue;
+            };
+            let BlockContent::Surface { elements, .. } = &node.content else {
+                continue;
+            };
+            let (all_bounds, collapsed_hidden) =
+                crate::surface::resolve_surface_element_bounds(elements, &external_bounds);
+            let visible_shape_indices = elements
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, el)| {
+                    if !el.hidden
+                        && !collapsed_hidden.contains(&el.id)
+                        && let SurfaceElementKind::Shape(s) = &el.kind
+                    {
+                        Some((idx, s.shape_type))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            resolved_surfaces.push(ResolvedSurfaceCache {
+                all_bounds,
+                collapsed_hidden,
+                visible_shape_indices,
+            });
+        }
+    }
+    SurfaceRefBoundsEntry {
+        external_bounds,
+        resolved_surfaces,
     }
 }
 
