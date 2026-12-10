@@ -1,7 +1,7 @@
-//! Raster image decoding through the browser: `createImageBitmap` decodes the bytes and a
-//! shared `OffscreenCanvas` reads the pixels back as BGRA.
+//! Image decoding through the browser: `createImageBitmap` decodes raster bytes, an `<img>`
+//! decodes SVG bytes, and a shared `OffscreenCanvas` reads the pixels back as BGRA.
 
-use crate::RenderImage;
+use crate::{RenderImage, gpui_util::defer};
 use anyhow::{Context as _, Result, anyhow};
 use futures::{Future, channel::oneshot};
 use image::{Frame, RgbaImage};
@@ -9,21 +9,12 @@ use std::{cell::OnceCell, sync::Arc};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
-    Blob, BlobPropertyBag, ImageBitmap, ImageBitmapOptions, OffscreenCanvas,
-    OffscreenCanvasRenderingContext2d as Context2d, PremultiplyAlpha,
+    Blob, BlobPropertyBag, HtmlImageElement, ImageBitmap, ImageBitmapOptions, OffscreenCanvas,
+    OffscreenCanvasRenderingContext2d as Context2d, PremultiplyAlpha, Url,
 };
 
 thread_local! {
     static READBACK: OnceCell<Option<(OffscreenCanvas, Context2d)>> = const { OnceCell::new() };
-}
-
-/// Closes the bitmap on every path, so its pixels never outlive the decode.
-struct ClosedOnDrop(ImageBitmap);
-
-impl Drop for ClosedOnDrop {
-    fn drop(&mut self) {
-        self.0.close();
-    }
 }
 
 fn readback_canvas() -> Option<(OffscreenCanvas, Context2d)> {
@@ -34,7 +25,29 @@ fn readback_canvas() -> Option<(OffscreenCanvas, Context2d)> {
     Some((canvas, ctx.ok()??.dyn_into().ok()?))
 }
 
-/// Decode PNG, JPEG, WebP, GIF (first frame) or BMP `bytes` of type `mime` in the browser,
+/// Draw on the shared canvas at `width` × `height` and read the pixels back as straight BGRA.
+pub(crate) fn read_back(
+    width: u32,
+    height: u32,
+    draw: impl FnOnce(&Context2d) -> Result<(), JsValue>,
+) -> Result<Vec<u8>> {
+    let mut pixels = READBACK.with(|cell| {
+        let readback = cell.get_or_init(readback_canvas);
+        let (canvas, ctx) = readback.as_ref().context("no canvas")?;
+        canvas.set_width(width);
+        canvas.set_height(height);
+        let data =
+            draw(ctx).and_then(|()| ctx.get_image_data(0.0, 0.0, width.into(), height.into()));
+        // A 1 × 1 canvas frees the backing store of a large image at once.
+        canvas.set_width(1);
+        canvas.set_height(1);
+        anyhow::Ok(data.map_err(|error| anyhow!("{error:?}"))?.data().0)
+    })?;
+    pixels.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+    Ok(pixels)
+}
+
+/// Decode PNG, JPEG, WebP, GIF (first frame), BMP or SVG `bytes` of type `mime` in the browser,
 /// with the EXIF orientation applied, into a BGRA image.
 pub async fn decode_web_image(bytes: &[u8], mime: &str) -> Result<Arc<RenderImage>> {
     let js = |error: JsValue| anyhow!("{error:?}");
@@ -42,30 +55,28 @@ pub async fn decode_web_image(bytes: &[u8], mime: &str) -> Result<Arc<RenderImag
     let bag = BlobPropertyBag::new();
     bag.set_type(mime);
     let blob = Blob::new_with_u8_array_sequence_and_options(&parts, &bag).map_err(js)?;
+    let window = web_sys::window().context("no window")?;
     let options = ImageBitmapOptions::new();
     options.set_premultiply_alpha(PremultiplyAlpha::None);
-    let promise = web_sys::window()
-        .context("no window")?
-        .create_image_bitmap_with_blob_and_image_bitmap_options(&blob, &options)
-        .map_err(js)?;
-    let bitmap = ClosedOnDrop(JsFuture::from(promise).await.map_err(js)?.unchecked_into());
-    let (width, height) = (bitmap.0.width(), bitmap.0.height());
-    let mut pixels = READBACK.with(|cell| {
-        let readback = cell.get_or_init(readback_canvas);
-        let (canvas, ctx) = readback.as_ref().context("no canvas")?;
-        canvas.set_width(width);
-        canvas.set_height(height);
-        let data = ctx
-            .draw_image_with_image_bitmap(&bitmap.0, 0.0, 0.0)
-            .and_then(|()| ctx.get_image_data(0.0, 0.0, width.into(), height.into()));
-        // A 1 × 1 canvas frees the backing store of a large image at once.
-        canvas.set_width(1);
-        canvas.set_height(1);
-        anyhow::Ok(data.map_err(js)?.data().0)
-    })?;
-    pixels
-        .chunks_exact_mut(4)
-        .for_each(|pixel| pixel.swap(0, 2));
+    let promise = if mime == "image/svg+xml" {
+        // `createImageBitmap` refuses an SVG blob, so an `<img>` decodes it first.
+        // The guards revoke the URL and close the bitmap on every path.
+        let url = Url::create_object_url_with_blob(&blob).map_err(js)?;
+        let _revoke = defer(|| _ = Url::revoke_object_url(&url));
+        let image = HtmlImageElement::new().map_err(js)?;
+        image.set_src(&url);
+        JsFuture::from(image.decode()).await.map_err(js)?;
+        window
+            .create_image_bitmap_with_html_image_element_and_image_bitmap_options(&image, &options)
+    } else {
+        window.create_image_bitmap_with_blob_and_image_bitmap_options(&blob, &options)
+    };
+    let bitmap = JsFuture::from(promise.map_err(js)?).await.map_err(js)?;
+    let bitmap = bitmap.unchecked_into::<ImageBitmap>();
+    let _close = defer(|| bitmap.close());
+    let (width, height) = (bitmap.width(), bitmap.height());
+    let draw = |ctx: &Context2d| ctx.draw_image_with_image_bitmap(&bitmap, 0.0, 0.0);
+    let pixels = read_back(width, height, draw)?;
     let buffer = RgbaImage::from_raw(width, height, pixels).context("short pixel data")?;
     Ok(Arc::new(RenderImage::new(vec![Frame::new(buffer)])))
 }

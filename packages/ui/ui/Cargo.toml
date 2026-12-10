@@ -40,7 +40,6 @@ parking_lot.workspace = true
 pin-project.workspace = true
 rand.workspace = true
 raw-window-handle.workspace = true
-resvg.workspace = true
 rustc-hash.workspace = true
 seahash.workspace = true
 serde.workspace = true
@@ -54,7 +53,6 @@ telemetry.workspace = true
 thiserror.workspace = true
 unicode-bidi.workspace = true
 unicode-segmentation.workspace = true
-usvg.workspace = true
 uuid.workspace = true
 waker-fn.workspace = true
 web-time.workspace = true
@@ -63,12 +61,13 @@ web-time.workspace = true
 async-channel = { workspace = true, features = ["std"] }
 backtrace.workspace = true
 icu_segmenter.workspace = true
-# The browser decodes raster images on the Web.
+# The browser decodes raster images and draws SVGs on the Web.
 image = { workspace = true, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 num_cpus.workspace = true
 pollster.workspace = true
 resvg = { workspace = true, features = ["raster-images"] }
 url.workspace = true
+usvg.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 async-channel.workspace = true
@@ -89,6 +88,7 @@ web-sys = { workspace = true, features = [
     "console",
     "Blob",
     "BlobPropertyBag",
+    "CanvasWindingRule",
     "Clipboard",
     "ClipboardEvent",
     "ClipboardItem",
@@ -106,6 +106,7 @@ web-sys = { workspace = true, features = [
     "FocusOptions",
     "HtmlCanvasElement",
     "HtmlElement",
+    "HtmlImageElement",
     "HtmlTextAreaElement",
     "IdleDeadline",
     "IdleRequestOptions",
@@ -120,6 +121,7 @@ web-sys = { workspace = true, features = [
     "Navigator",
     "OffscreenCanvas",
     "OffscreenCanvasRenderingContext2d",
+    "Path2d",
     "PointerEvent",
     "PremultiplyAlpha",
     "ResizeObserver",

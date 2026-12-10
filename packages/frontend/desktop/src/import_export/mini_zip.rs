@@ -192,12 +192,38 @@ pub(super) fn read_within(
             Method::Deflate => inflate(entry.data, entry.size)?,
         };
         ensure!(
-            crc32fast::hash(&decoded) == entry.crc,
+            crc32_ieee(&decoded) == entry.crc,
             "The ZIP entry checksum is invalid."
         );
         entries.push((entry.path, decoded));
     }
     Ok(entries)
+}
+
+/// Returns the IEEE CRC-32 of `bytes` from a 64-byte half-byte table.
+fn crc32_ieee(bytes: &[u8]) -> u32 {
+    const TABLE: [u32; 16] = [
+        0x0000_0000,
+        0x1DB7_1064,
+        0x3B6E_20C8,
+        0x26D9_30AC,
+        0x76DC_4190,
+        0x6B6B_51F4,
+        0x4DB2_6158,
+        0x5005_713C,
+        0xEDB8_8320,
+        0xF00F_9344,
+        0xD6D6_A3E8,
+        0xCB61_B38C,
+        0x9B64_C2B0,
+        0x86D3_D2D4,
+        0xA00A_E278,
+        0xBDBD_F21C,
+    ];
+    !bytes.iter().fold(!0, |crc, &byte| {
+        let crc = (crc >> 4) ^ TABLE[((crc ^ u32::from(byte)) & 15) as usize];
+        (crc >> 4) ^ TABLE[((crc ^ u32::from(byte >> 4)) & 15) as usize]
+    })
 }
 
 fn inflate(mut input: &[u8], size: usize) -> Result<Vec<u8>> {
@@ -294,11 +320,7 @@ fn write_entries(
         for v in [20u16, UTF8, method, 0, 0x21] {
             common.extend(v.to_le_bytes());
         }
-        for v in [
-            crc32fast::hash(bytes),
-            payload.len() as u32,
-            bytes.len() as u32,
-        ] {
+        for v in [crc32_ieee(bytes), payload.len() as u32, bytes.len() as u32] {
             common.extend(v.to_le_bytes());
         }
         common.extend(len.to_le_bytes());
@@ -349,6 +371,25 @@ pub(super) fn write(entries: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crc32_ieee_matches_crc32fast() {
+        let mut seed = 0x9E37_79B9u32;
+        let noise: Vec<u8> = (0..4099)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 24) as u8
+            })
+            .collect();
+        assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
+        for len in [0, 1, 2, 3, 15, 16, 17, 255, 256, 1024, 4099] {
+            assert_eq!(
+                crc32_ieee(&noise[..len]),
+                crc32fast::hash(&noise[..len]),
+                "len={len}"
+            );
+        }
+    }
 
     #[test]
     fn preflight_rejects_malformed_archives_before_decompression() -> Result<()> {
@@ -443,7 +484,7 @@ mod tests {
 
         // Overlap entry 1's Stored payload right across entry 0's intact data descriptor.
         let mut desc_overlap = desc_zip.clone();
-        let desc_crc = crc32fast::hash(&desc_zip[local1_off..local1_off + 16]);
+        let desc_crc = crc32_ieee(&desc_zip[local1_off..local1_off + 16]);
         let overlap_at = local1_off - 30 - "second.bin".len();
         let mut hdr = Vec::new();
         hdr.extend_from_slice(LOCAL);

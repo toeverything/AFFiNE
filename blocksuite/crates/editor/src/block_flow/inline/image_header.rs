@@ -123,7 +123,9 @@ fn webp(b: &[u8]) -> Option<(&'static str, u32, u32, Option<u32>)> {
 }
 
 fn bmp(b: &[u8]) -> Option<(&'static str, u32, u32, Option<u32>)> {
-    let (width, height) = if le32(b, 14)? == 12 {
+    let header =
+        le32(b, 14).filter(|size| matches!(size, 12 | 16 | 40 | 52 | 56 | 64 | 108 | 124))?;
+    let (width, height) = if header == 12 {
         (le16(b, 18)?, le16(b, 20)?)
     } else {
         let signed = |v: u32| i32::from_le_bytes(v.to_le_bytes()).unsigned_abs();

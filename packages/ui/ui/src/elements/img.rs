@@ -603,16 +603,14 @@ impl Asset for ImageDecoder {
 
     fn load(
         source: Self::Source,
-        cx: &mut App,
+        _: &mut App,
     ) -> impl Future<Output = Self::Output> + Send + 'static {
-        let renderer = cx.svg_renderer();
         async move {
             #[cfg(target_family = "wasm")]
-            if source.format != crate::ImageFormat::Svg {
-                let (bytes, mime) = (source.bytes.clone(), source.format.mime_type());
-                return Ok(decode_in_browser(bytes, mime).await?);
-            }
-            source.to_image_data(renderer).map_err(Into::into)
+            let image = decode_in_browser(source.bytes.clone(), source.format.mime_type()).await;
+            #[cfg(not(target_family = "wasm"))]
+            let image = source.to_image_data(crate::SvgRenderer::new(Arc::new(())));
+            image.map_err(Into::into)
         }
     }
 }
@@ -629,9 +627,6 @@ impl Asset for ImageAssetLoader {
         source: Self::Source,
         cx: &mut App,
     ) -> impl Future<Output = Self::Output> + Send + 'static {
-        // TODO: Can we make SVGs always rescale?
-        // let scale_factor = cx.scale_factor();
-        let svg_renderer = cx.svg_renderer();
         let asset_source = cx.asset_source().clone();
         async move {
             let bytes = match source.clone() {
@@ -653,21 +648,21 @@ impl Asset for ImageAssetLoader {
                 }
             };
 
-            if let Ok(format) = image::guess_format(&bytes) {
-                #[cfg(target_family = "wasm")]
-                let image = decode_in_browser(bytes, format.to_mime_type()).await?;
-                #[cfg(not(target_family = "wasm"))]
-                let image = Arc::new(RenderImage::new(match format {
-                    ImageFormat::Gif => crate::decode_gif_image(&bytes)?,
-                    ImageFormat::WebP => crate::decode_webp_image(&bytes)?,
-                    _ => crate::decode_static_image(&bytes, format)?,
-                }));
-                Ok(image)
-            } else {
-                svg_renderer
-                    .render_single_frame(&bytes, 1.0)
-                    .map_err(Into::into)
-            }
+            let format = image::guess_format(&bytes);
+            #[cfg(target_family = "wasm")]
+            let mime = format.map_or("image/svg+xml", |format| format.to_mime_type());
+            #[cfg(target_family = "wasm")]
+            return Ok(decode_in_browser(bytes, mime).await?);
+            #[cfg(not(target_family = "wasm"))]
+            Ok(Arc::new(RenderImage::new(match format {
+                Ok(ImageFormat::Gif) => crate::decode_gif_image(&bytes)?,
+                Ok(ImageFormat::WebP) => crate::decode_webp_image(&bytes)?,
+                Ok(format) => crate::decode_static_image(&bytes, format)?,
+                Err(_) => {
+                    let svg = crate::SvgRenderer::new(Arc::new(()));
+                    return Ok(svg.render_single_frame(&bytes, 1.0)?);
+                }
+            })))
         }
     }
 }
@@ -681,16 +676,6 @@ pub enum ImageCacheError {
     /// An error that occurred while reading the image from disk.
     #[error("IO error: {0}")]
     Io(Arc<std::io::Error>),
-    /// An error that occurred while processing an image.
-    #[error("unexpected http status for {uri}: {status}, body: {body}")]
-    BadStatus {
-        /// The URI of the image.
-        uri: SharedUri,
-        /// The HTTP status code.
-        status: u16,
-        /// The HTTP response body.
-        body: String,
-    },
     /// An error that occurred while processing an asset.
     #[error("asset error: {0}")]
     Asset(SharedString),
@@ -699,7 +684,7 @@ pub enum ImageCacheError {
     Image(Arc<ImageError>),
     /// An error that occurred while processing an SVG.
     #[error("svg error: {0}")]
-    Usvg(Arc<usvg::Error>),
+    Svg(Arc<crate::SvgError>),
 }
 
 impl From<anyhow::Error> for ImageCacheError {
@@ -714,9 +699,9 @@ impl From<io::Error> for ImageCacheError {
     }
 }
 
-impl From<usvg::Error> for ImageCacheError {
-    fn from(value: usvg::Error) -> Self {
-        Self::Usvg(Arc::new(value))
+impl From<crate::SvgError> for ImageCacheError {
+    fn from(value: crate::SvgError) -> Self {
+        Self::Svg(Arc::new(value))
     }
 }
 

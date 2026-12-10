@@ -15,6 +15,8 @@ const BANNER_WIDTH: f32 = 204.0;
 // The 66 px Web illustration extends 5 px below the inner card edge.
 const BANNER_HEIGHT: f32 = 61.0;
 
+/// Rasterizes the banner once per theme, and crops its start for a narrow card, as the Web
+/// card clips the illustration at its start edge.
 fn deleted_banner(theme: PlaygroundTheme, width: f32) -> Option<Arc<RenderImage>> {
     static LIGHT: OnceLock<Option<Arc<RenderImage>>> = OnceLock::new();
     static DARK: OnceLock<Option<Arc<RenderImage>>> = OnceLock::new();
@@ -23,19 +25,23 @@ fn deleted_banner(theme: PlaygroundTheme, width: f32) -> Option<Arc<RenderImage>
         PlaygroundTheme::Light => (&LIGHT, include_str!("light_deleted_banner.svg")),
         PlaygroundTheme::Dark => (&DARK, include_str!("dark_deleted_banner.svg")),
     };
-    let rasterize = |svg: &str| {
-        SvgRenderer::new(Arc::new(()))
-            .render_single_frame(svg.as_bytes(), 2.0)
-            .ok()
-    };
-    if width == BANNER_WIDTH {
-        cache.get_or_init(|| rasterize(svg)).clone()
-    } else {
-        let x = BANNER_WIDTH - width;
-        rasterize(&format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{BANNER_HEIGHT}" viewBox="{x} 0 {width} {BANNER_HEIGHT}">{svg}</svg>"#,
-        ))
+    let full = cache
+        .get_or_init(|| {
+            SvgRenderer::new(Arc::new(()))
+                .render_single_frame(svg.as_bytes(), 2.0)
+                .ok()
+        })
+        .clone()?;
+    if width >= BANNER_WIDTH {
+        return Some(full);
     }
+    let columns = full.size(0).width.0 as usize;
+    let skip = ((BANNER_WIDTH - width) / BANNER_WIDTH * columns as f32).round() as usize;
+    let rows = full.as_bytes(0)?.chunks_exact(columns * 4);
+    let height = rows.len() as u32;
+    let pixels = rows.flat_map(|row| &row[skip * 4..]).copied().collect();
+    let buffer = ui::RgbaImage::from_raw((columns - skip) as u32, height, pixels)?;
+    Some(Arc::new(RenderImage::new([ui::ImageFrame::new(buffer)])))
 }
 
 impl FlowPass<'_> {

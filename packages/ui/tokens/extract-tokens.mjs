@@ -1137,11 +1137,49 @@ function quantizePathData(data) {
   return result;
 }
 
+// The Web draws built-in SVGs with `Path2D`, so every shape becomes a `<path>`. A transform must
+// be a translation: the only other transforms in the sources skew by under 0.001.
+function shapePathData(tag, attrs) {
+  const n = name => Number(attrs[name] ?? 0);
+  const [a, b, c, d, e, f] = (attrs.transform?.match(/-?[\d.]+(?:e-?\d+)?/g) ?? []).map(Number);
+  const matrix = attrs.transform?.startsWith('matrix(');
+  if (attrs.transform && !(matrix ? Math.max(Math.abs(a - 1), Math.abs(b), Math.abs(c), Math.abs(d - 1)) < 1e-3 : /^translate\(/.test(attrs.transform))) {
+    throw new Error(`Unsupported shape transform: ${attrs.transform}`);
+  }
+  const [dx, dy] = matrix ? [e, f] : [a ?? 0, b ?? 0];
+  const num = value => String(Math.round(value * 100) / 100);
+  if (tag === 'circle') {
+    const [x, y, r] = [n('cx') + dx, n('cy') + dy, n('r')];
+    return `M${num(x - r)} ${num(y)}A${num(r)} ${num(r)} 0 1 0 ${num(x + r)} ${num(y)}A${num(r)} ${num(r)} 0 1 0 ${num(x - r)} ${num(y)}Z`;
+  }
+  const [x, y, w, h] = [n('x') + dx, n('y') + dy, n('width'), n('height')];
+  const r = Math.min(n('rx') || n('ry'), w / 2, h / 2);
+  if (!r) return `M${num(x)} ${num(y)}H${num(x + w)}V${num(y + h)}H${num(x)}Z`;
+  const arc = (ex, ey) => `A${num(r)} ${num(r)} 0 0 1 ${num(ex)} ${num(ey)}`;
+  return `M${num(x + r)} ${num(y)}H${num(x + w - r)}${arc(x + w, y + r)}V${num(y + h - r)}` +
+    `${arc(x + w - r, y + h)}H${num(x + r)}${arc(x, y + h - r)}V${num(y + r)}${arc(x + r, y)}Z`;
+}
+
+// Turns each `<rect>` and `<circle>` into a `<path>` and moves `<defs>` before its first use.
+function flattenSvgShapes(svg) {
+  const defs = svg.match(/<defs>[\s\S]*?<\/defs>/)?.[0] ?? '';
+  return svg
+    .replace(defs, '')
+    .replace(/(<svg\b[^>]*>)/, `$1${defs}`)
+    .replace(/<(rect|circle)\b((?:[^"'>]|"[^"]*")*?)\s*\/>/g, (_, tag, body) => {
+      const attrs = Object.fromEntries([...body.matchAll(/([\w:-]+)="([^"]*)"/g)].map(m => [m[1], m[2]]));
+      const rest = Object.entries(attrs)
+        .filter(([name]) => !['x', 'y', 'width', 'height', 'rx', 'ry', 'cx', 'cy', 'r', 'transform'].includes(name))
+        .map(([name, value]) => ` ${name}="${value}"`).join('');
+      return `<path d="${shapePathData(tag, attrs)}"${rest}/>`;
+    });
+}
+
 function buildMonochromeIconSvg(viewBox, paths, compact) {
   let svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}"${compact ? '' : ' fill="none"'}>`;
   for (const p of paths) {
     svg += p.rect
-      ? '<rect' + p.rect.map(([name, value]) => ` ${name}="${value}"`).join('')
+      ? `<path d="${shapePathData('rect', Object.fromEntries(p.rect))}"`
       : `<path d="${quantizePathData(p.d)}"`;
     const attr = (name, value) => {
       if (value) {
@@ -1167,7 +1205,7 @@ function buildMonochromeIconSvg(viewBox, paths, compact) {
 }
 
 function compactSvg(svg) {
-  return svg
+  return flattenSvgShapes(svg
     .replace(/<(?:!--[\s\S]*?--|!\[CDATA\[[\s\S]*?\]\]|(?:[^"'<>]|"[^"]*"|'[^']*')+)>/g, tag =>
       /^<path\s/.test(tag)
         ? tag.replace(/([\w:.-]+)(\s*=\s*)(["'])(.*?)\3/gs, (attribute, name, equals, quote, value) =>
@@ -1177,7 +1215,7 @@ function compactSvg(svg) {
     )
     .replace(/\s+/g, ' ')
     .replace(/> </g, '><')
-    .replace(/ (\/?>)/g, '$1');
+    .replace(/ (\/?>)/g, '$1'));
 }
 
 function generateCardStyleThumbnails() {
@@ -1269,7 +1307,7 @@ function generateBrandIconsRs({ version, templates }) {
     const mask = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}" fill="none"><path${rules} d="${geometry}" fill="#000"/></svg>`;
     return `pub const ${constant}: IconDef = IconDef {
     name: ${rustStr(name)},
-    svg: ${rustStr(mask)},
+    svg: ${rustStr(compactSvg(mask))},
 };`;
   });
 
@@ -1369,7 +1407,7 @@ mod tests {
     #[test]
     fn pdf_icon_keeps_its_badge_and_paper_colors() {
         let svg = file_icon_svg("pdf");
-        assert!(svg.contains("<rect "));
+        assert!(!svg.contains("<rect "));
         for color in ["#ED3F3F", "#fff", "#CDCDCD"] {
             assert!(svg.contains(color), "{color}");
         }
@@ -1604,7 +1642,7 @@ mod tests {
     fn keyboard_duotones_use_the_first_layer_for_the_accent() {
         let foreground = icon_layers("TextColorIcon").unwrap();
         let background = icon_layers("TextBackgroundDuotoneIcon").unwrap();
-        assert!(foreground[0].1.contains("<rect"));
+        assert!(foreground[0].1.contains(r#"<path d="M6.46 24H25.79A1 1"#));
         assert!(background[0].1.contains("<path"));
         assert_eq!(foreground[1].2, None);
         assert_eq!(background[1].2, Some(0));

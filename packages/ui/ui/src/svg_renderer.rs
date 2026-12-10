@@ -1,14 +1,16 @@
-use crate::{
-    AssetSource, DevicePixels, IsZero, RenderImage, Result, SharedString, Size,
-    swap_rgba_pa_to_bgra,
-};
-use image::Frame;
-use resvg::tiny_skia::Pixmap;
-use smallvec::SmallVec;
+use crate::{AssetSource, DevicePixels, IsZero, RenderImage, Result, SharedString, Size, size};
+use image::{Frame, RgbaImage};
 use std::{hash::Hash, sync::Arc};
+#[cfg(not(target_family = "wasm"))]
+pub use usvg::Error as SvgError;
+#[cfg(target_family = "wasm")]
+pub use web_svg::SvgError;
 
 /// When rendering SVGs, we render them at twice the size to get a higher-quality result.
 pub const SMOOTH_SVG_SCALE_FACTOR: f32 = 2.;
+
+/// A rendered SVG image, or why the SVG could not be rendered.
+type SvgImage = Result<Arc<RenderImage>, SvgError>;
 
 #[derive(Clone, PartialEq, Hash, Eq)]
 #[expect(missing_docs)]
@@ -21,7 +23,6 @@ pub struct RenderSvgParams {
 /// A struct holding everything necessary to render SVGs.
 pub struct SvgRenderer {
     asset_source: Arc<dyn AssetSource>,
-    usvg_options: Arc<usvg::Options<'static>>,
 }
 
 /// A parsed SVG document that can be rasterized at any scale.
@@ -29,7 +30,13 @@ pub struct SvgRenderer {
 /// Produced by [`SvgRenderer::parse_svg`] and rasterized by
 /// [`SvgRenderer::render_parsed`]. Callers that need to rasterize the same SVG
 /// at multiple scales should retain this value to avoid re-paying the parse cost.
+#[cfg(not(target_family = "wasm"))]
 pub struct ParsedSvg(usvg::Tree);
+
+/// A parsed SVG document that the browser draws at any scale: its whitespace-normalized
+/// source from the `<svg>` tag on and its `viewBox`.
+#[cfg(target_family = "wasm")]
+pub struct ParsedSvg(String, [f64; 4]);
 
 /// The size in which to rasterize the SVG.
 #[derive(Clone, Copy)]
@@ -51,52 +58,33 @@ impl From<f32> for SvgSize {
 impl SvgRenderer {
     /// Creates a new SVG renderer with the provided asset source.
     pub fn new(asset_source: Arc<dyn AssetSource>) -> Self {
-        Self {
-            asset_source,
-            usvg_options: Arc::new(usvg::Options::default()),
-        }
+        Self { asset_source }
     }
 
     /// Parses SVG data into a [`ParsedSvg`] that can be rasterized at any scale.
-    pub fn parse_svg(&self, bytes: &[u8]) -> Result<ParsedSvg, usvg::Error> {
-        usvg::Tree::from_data(bytes, &self.usvg_options).map(ParsedSvg)
+    pub fn parse_svg(&self, bytes: &[u8]) -> Result<ParsedSvg, SvgError> {
+        #[cfg(not(target_family = "wasm"))]
+        return usvg::Tree::from_data(bytes, &usvg::Options::default()).map(ParsedSvg);
+        #[cfg(target_family = "wasm")]
+        web_svg::parse(bytes)
     }
 
-    /// Rasterizes a previously parsed SVG into an image buffer.
-    pub fn render_parsed(
-        &self,
-        svg: &ParsedSvg,
-        size: impl Into<SvgSize>,
-    ) -> Result<Arc<RenderImage>, usvg::Error> {
-        let (size, image_scale_factor) = match size.into() {
-            SvgSize::Size(size) => (SvgSize::Size(size), 1.0),
-            SvgSize::ExactSize(size) => (SvgSize::ExactSize(size), 1.0),
-            SvgSize::ScaleFactor(scale_factor) => (
-                SvgSize::ScaleFactor(scale_factor * SMOOTH_SVG_SCALE_FACTOR),
-                SMOOTH_SVG_SCALE_FACTOR,
-            ),
+    /// Rasterizes a previously parsed SVG into a BGRA image buffer, at twice a scale factor.
+    pub fn render_parsed(&self, svg: &ParsedSvg, size: impl Into<SvgSize>) -> SvgImage {
+        let (size, scale_factor) = match size.into() {
+            SvgSize::ScaleFactor(scale) => (SvgSize::ScaleFactor(scale * 2.), 2.),
+            size => (size, 1.),
         };
-        let pixmap = rasterize_tree(&svg.0, size)?;
-        let mut buffer =
-            image::ImageBuffer::from_raw(pixmap.width(), pixmap.height(), pixmap.take()).unwrap();
-
-        for pixel in buffer.chunks_exact_mut(4) {
-            swap_rgba_pa_to_bgra(pixel);
-        }
-
-        let mut image = RenderImage::new(SmallVec::from_const([Frame::new(buffer)]));
-        image.scale_factor = image_scale_factor;
+        let (size, pixels) = rasterize(svg, size)?;
+        let buffer = RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, pixels);
+        let mut image = RenderImage::new([Frame::new(buffer.ok_or(SvgError::InvalidSize)?)]);
+        image.scale_factor = scale_factor;
         Ok(Arc::new(image))
     }
 
     /// Renders the given bytes into an image buffer.
-    pub fn render_single_frame(
-        &self,
-        bytes: &[u8],
-        scale_factor: f32,
-    ) -> Result<Arc<RenderImage>, usvg::Error> {
-        let svg = self.parse_svg(bytes)?;
-        self.render_parsed(&svg, scale_factor)
+    pub fn render_single_frame(&self, bytes: &[u8], scale_factor: f32) -> SvgImage {
+        self.render_parsed(&self.parse_svg(bytes)?, scale_factor)
     }
 
     pub(crate) fn render_alpha_mask(
@@ -105,74 +93,134 @@ impl SvgRenderer {
         bytes: Option<&[u8]>,
     ) -> Result<Option<(Size<DevicePixels>, Vec<u8>)>> {
         anyhow::ensure!(!params.size.is_zero(), "can't render at a zero size");
-
-        let render_pixmap = |bytes| {
-            let pixmap = self.render_pixmap(bytes, SvgSize::Size(params.size))?;
-
-            // Convert the pixmap's pixels into an alpha mask.
-            let size = Size::new(
-                DevicePixels(pixmap.width() as i32),
-                DevicePixels(pixmap.height() as i32),
-            );
-            let alpha_mask = pixmap
-                .pixels()
-                .iter()
-                .map(|p| p.alpha())
-                .collect::<Vec<_>>();
-
-            Ok(Some((size, alpha_mask)))
+        let loaded = match bytes {
+            Some(_) => None,
+            None => self.asset_source.load(&params.path)?,
         };
-
-        if let Some(bytes) = bytes {
-            render_pixmap(bytes)
-        } else if let Some(bytes) = self.asset_source.load(&params.path)? {
-            render_pixmap(&bytes)
-        } else {
-            Ok(None)
-        }
-    }
-
-    fn render_pixmap(&self, bytes: &[u8], size: SvgSize) -> Result<Pixmap, usvg::Error> {
-        let tree = usvg::Tree::from_data(bytes, &self.usvg_options)?;
-        rasterize_tree(&tree, size)
+        let Some(bytes) = bytes.or(loaded.as_deref()) else {
+            return Ok(None);
+        };
+        let (size, pixels) = rasterize(&self.parse_svg(bytes)?, SvgSize::Size(params.size))?;
+        let alpha = pixels.chunks_exact(4).map(|bgra| bgra[3]).collect();
+        Ok(Some((size, alpha)))
     }
 }
 
-fn rasterize_tree(tree: &usvg::Tree, size: SvgSize) -> Result<Pixmap, usvg::Error> {
+type Raster = (Size<DevicePixels>, Vec<u8>);
+
+/// Rasterizes `svg` into straight-alpha BGRA pixels, at most 8192 pixels a side.
+fn rasterize(svg: &ParsedSvg, target: SvgSize) -> Result<Raster, SvgError> {
     // Cap the size of the rendered pixmap to avoid texture allocation panics
     // Related issue: #56466
     const MAX_SIZE: f32 = 8192.0;
 
-    let svg_size = tree.size();
-    let (mut width, mut height) = match size {
+    #[cfg(not(target_family = "wasm"))]
+    let (svg_width, svg_height) = (svg.0.size().width(), svg.0.size().height());
+    #[cfg(target_family = "wasm")]
+    let (svg_width, svg_height) = (svg.1[2] as f32, svg.1[3] as f32);
+    let (mut width, mut height) = match target {
         SvgSize::Size(size) => {
-            let scale = i32::from(size.width) as f32 / svg_size.width();
-            (svg_size.width() * scale, svg_size.height() * scale)
+            let scale = i32::from(size.width) as f32 / svg_width;
+            (svg_width * scale, svg_height * scale)
         }
         SvgSize::ExactSize(size) => (i32::from(size.width) as f32, i32::from(size.height) as f32),
-        SvgSize::ScaleFactor(scale) => (svg_size.width() * scale, svg_size.height() * scale),
+        SvgSize::ScaleFactor(scale) => (svg_width * scale, svg_height * scale),
     };
-
-    if width > MAX_SIZE {
-        log::warn!("Attempted to render pixmap where width ({width}) > MAX_SIZE ({MAX_SIZE})");
-    }
-    if height > MAX_SIZE {
-        log::warn!("Attempted to render pixmap where height ({height}) > MAX_SIZE ({MAX_SIZE})");
+    if width > MAX_SIZE || height > MAX_SIZE {
+        log::warn!("Attempted to render pixmap of {width} × {height} > MAX_SIZE ({MAX_SIZE})");
     }
     let scale = (MAX_SIZE / width).min(MAX_SIZE / height).min(1.0);
-    width *= scale;
-    height *= scale;
+    (width, height) = (width * scale, height * scale);
+    #[cfg(not(target_family = "wasm"))]
+    let pixels = {
+        use crate::swap_rgba_pa_to_bgra as swap;
+        use resvg::tiny_skia::{Pixmap, Transform};
+        let mut pixmap = Pixmap::new(width as u32, height as u32).ok_or(SvgError::InvalidSize)?;
+        let transform = Transform::from_scale(width / svg_width, height / svg_height);
+        resvg::render(&svg.0, transform, &mut pixmap.as_mut());
+        let mut pixels = pixmap.take();
+        pixels.chunks_exact_mut(4).for_each(swap);
+        pixels
+    };
+    #[cfg(target_family = "wasm")]
+    let pixels = web_svg::draw(svg, width, height)?;
+    Ok((size((width as i32).into(), (height as i32).into()), pixels))
+}
 
-    // Render the SVG to a pixmap with the specified width and height.
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(width as u32, height as u32)
-        .ok_or(usvg::Error::InvalidSize)?;
+/// Draws the built-in SVGs on the Web with the browser's `Path2D`: each `<path>` with its
+/// `fill` (inherited from the root `<svg>`), `fill-rule`, `fill-opacity`, `stroke`,
+/// `stroke-width`, `stroke-linecap`, `stroke-linejoin`, and `stroke-opacity`, inside the
+/// `<clipPath>` that a `<g clip-path>` names. Other elements draw nothing.
+#[cfg(target_family = "wasm")]
+mod web_svg {
+    use super::ParsedSvg;
+    use crate::web::image_decode::read_back;
+    use web_sys::{CanvasWindingRule::*, Path2d};
 
-    let transform = resvg::tiny_skia::Transform::from_scale(
-        width / svg_size.width(),
-        height / svg_size.height(),
-    );
+    /// The SVG is not UTF-8, has no `viewBox`, or the browser cannot draw it.
+    #[derive(Clone, Debug, thiserror::Error)]
+    pub enum SvgError {
+        /// The SVG cannot be drawn.
+        #[error("the SVG cannot be drawn")]
+        InvalidSize,
+    }
 
-    resvg::render(tree, transform, &mut pixmap.as_mut());
+    fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+        let at = tag.find(&format!(" {name}=\""))? + name.len() + 3;
+        tag[at..].split('"').next()
+    }
 
-    Ok(pixmap)
+    pub(super) fn parse(bytes: &[u8]) -> Result<ParsedSvg, SvgError> {
+        let source = std::str::from_utf8(bytes).map_err(|_| SvgError::InvalidSize)?;
+        let source = source.split_whitespace().collect::<Vec<_>>().join(" ");
+        let source = source[source.find("<svg").ok_or(SvgError::InvalidSize)?..].to_owned();
+        let view_box = attr(&source[..source.find('>').unwrap_or(0)], "viewBox");
+        let view_box = view_box.unwrap_or_default().split(' ').map(str::parse);
+        let view_box: Vec<f64> = view_box.collect::<Result<_, _>>().unwrap_or_default();
+        let view_box = view_box.try_into().map_err(|_| SvgError::InvalidSize)?;
+        Ok(ParsedSvg(source, view_box))
+    }
+
+    pub(super) fn draw(svg: &ParsedSvg, width: f32, height: f32) -> Result<Vec<u8>, SvgError> {
+        let ParsedSvg(source, [x, y, w, h]) = svg;
+        let root_fill = attr(&source[..source.find('>').unwrap_or(0)], "fill");
+        let (mut clips, mut clip_id) = (std::collections::HashMap::new(), None);
+        let pixels = read_back(width as u32, height as u32, |ctx| {
+            ctx.scale(f64::from(width) / w, f64::from(height) / h)?;
+            ctx.translate(-x, -y)?;
+            for tag in source.split('<') {
+                let get = |name| attr(tag, name).unwrap_or_default();
+                let number = |name| get(name).parse().unwrap_or(1.);
+                let path = Path2d::new_with_path_string(get("d"))?;
+                match tag.split([' ', '>']).next().unwrap_or_default() {
+                    "clipPath" => clip_id = attr(tag, "id"),
+                    "/clipPath" => clip_id = None,
+                    "g" => ctx.save(),
+                    "/g" => ctx.restore(),
+                    "path" if clip_id.is_some() => _ = clips.insert(clip_id, path),
+                    "path" => {
+                        let fill = attr(tag, "fill").or(root_fill).unwrap_or("#000");
+                        let rule = [Nonzero, Evenodd][usize::from(get("fill-rule") == "evenodd")];
+                        ctx.set_global_alpha(number("fill-opacity"));
+                        ctx.set_fill_style_str(fill);
+                        (fill != "none").then(|| ctx.fill_with_path_2d_and_winding(&path, rule));
+                        ctx.set_global_alpha(number("stroke-opacity"));
+                        let stroke = get("stroke");
+                        ctx.set_stroke_style_str(stroke);
+                        ctx.set_line_width(number("stroke-width"));
+                        ctx.set_line_cap(attr(tag, "stroke-linecap").unwrap_or("butt"));
+                        ctx.set_line_join(attr(tag, "stroke-linejoin").unwrap_or("miter"));
+                        (!matches!(stroke, "" | "none")).then(|| ctx.stroke_with_path(&path));
+                    }
+                    _ => {}
+                }
+                let url = get("clip-path").replace("url(#", "").replace(')', "");
+                if let Some(clip) = clips.get(&Some(url.as_str())) {
+                    ctx.clip_with_path_2d(clip);
+                }
+            }
+            Ok(())
+        });
+        pixels.map_err(|_| SvgError::InvalidSize)
+    }
 }

@@ -91,7 +91,7 @@ pub use gestures::{
     BackPhase, PanHandoff, ScrollAxis, TouchGesture, TouchGestureConfig, TouchGestureRecognizer,
 };
 pub use global::*;
-pub use image::RgbaImage;
+pub use image::{Frame as ImageFrame, RgbaImage};
 pub use input::*;
 pub use interactive::*;
 pub use keymap::*;
