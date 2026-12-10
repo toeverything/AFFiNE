@@ -322,7 +322,11 @@ fn concurrent_401s_share_one_refresh_and_late_401_uses_the_committed_generation(
         assert_eq!(http.old.load(Ordering::Relaxed), 3);
         assert_eq!(http.refreshed.load(Ordering::Relaxed), 1);
         assert_eq!(http.new.load(Ordering::Relaxed), 3);
-        assert!(!cloud.shared().confirmed_expiry(&alice, Some(1)));
+        assert!(
+            !cloud
+                .shared()
+                .confirmed_failure(&alice, Some(1), &RemoteError::SessionExpired)
+        );
         finish(cloud);
     }
 }
@@ -367,12 +371,12 @@ fn gated(tape: &Arc<Tape>) -> (Arc<GatedTape>, oneshot::Sender<()>) {
 }
 
 fn wait_worker(host: &NativeCloudHost, scope: &affine_store::AccountScope) {
-    let worker = host
+    while !host
         .0
         .auth
-        .worker(scope)
-        .expect("the refresh worker started");
-    while !worker.is_finished() {
+        .worker_finished(scope)
+        .expect("the refresh worker started")
+    {
         std::thread::yield_now();
     }
 }
@@ -542,7 +546,7 @@ fn closing_the_last_replica_keeps_the_worker_and_tick_publishes_its_vault_commit
     let mut host = NativeCloudHost::new(cloud.shared());
     block_on(host.open_workspace(&alice, "ws")).unwrap();
     drive_to_socket_refresh(&mut host, &server);
-    assert!(!host.0.auth.worker(&alice).unwrap().is_finished());
+    assert!(!host.0.auth.worker_finished(&alice).unwrap());
     host.close_web_workspace(&alice, "ws");
     assert!(host.0.replicas.borrow().is_empty());
     release.send(()).unwrap();
@@ -575,7 +579,11 @@ fn revoke_all_returns_confirmed_expiry_for_the_bound_sign_in() {
         block_on(cloud.ports().revoke_all_sessions(&alice)),
         Err(RemoteError::SessionExpired)
     );
-    assert!(cloud.shared().confirmed_expiry(&alice, Some(1)));
+    assert!(
+        cloud
+            .shared()
+            .confirmed_failure(&alice, Some(1), &RemoteError::SessionExpired)
+    );
     let mut host = NativeCloudHost::new(cloud.shared());
     assert_eq!(
         host.tick_web_workspace(None, NOW),
@@ -584,34 +592,6 @@ fn revoke_all_returns_confirmed_expiry_for_the_bound_sign_in() {
     assert!(host.tick_web_workspace(None, NOW).is_empty());
     assert_eq!(tape.sent.lock().unwrap().len(), 2);
     finish(cloud);
-}
-
-#[test]
-fn nested_or_mixed_graphql_errors_send_the_mutation_once() {
-    let runtime = runtime();
-    for errors in [
-        json!([{"message":"expired","path":["updateProfile","email"],
-            "extensions":{"name":"AUTHENTICATION_REQUIRED"}}]),
-        json!([{"message":"expired","path":["updateProfile"],
-            "extensions":{"name":"AUTHENTICATION_REQUIRED"}},
-            {"message":"invalid","path":["updateProfile"],"extensions":{"name":"BAD_USER_INPUT"}}]),
-    ] {
-        let tape = Tape::new([(200, json!({"data":{"updateProfile":null},"errors":errors}))]);
-        let cloud = cloud(
-            "mutation-auth",
-            &runtime,
-            &Arc::new(Server::default()),
-            tape.clone(),
-            "old",
-            None,
-        );
-        assert!(matches!(
-            block_on(cloud.ports().rename_account(&scope("alice"), "Alice")),
-            Err(RemoteError::TransientNetwork)
-        ));
-        assert_eq!(tape.sent.lock().unwrap().len(), 1);
-        finish(cloud);
-    }
 }
 
 #[test]
@@ -779,4 +759,145 @@ fn refresh_backoff_starts_when_a_delayed_response_arrives_and_caps_exponential_r
         due += delay;
     }
     finish(cloud);
+}
+
+#[cfg(test)]
+mod rejection_tests {
+    use super::*;
+
+    #[test]
+    fn nested_or_mixed_graphql_errors_send_the_mutation_once() {
+        let runtime = runtime();
+        for errors in [
+            json!([{"message":"expired","path":["updateProfile","email"],
+            "extensions":{"name":"AUTHENTICATION_REQUIRED"}}]),
+            json!([{"message":"expired","path":["updateProfile"],
+            "extensions":{"name":"AUTHENTICATION_REQUIRED"}},
+            {"message":"invalid","path":["updateProfile"],"extensions":{"name":"BAD_USER_INPUT"}}]),
+        ] {
+            for status in [200, 401] {
+                let tape = Tape::new([
+                    (
+                        status,
+                        json!({"data":{"updateProfile":null},"errors":errors}),
+                    ),
+                    (200, pair()),
+                    (200, json!({"user":{"id":"alice"}})),
+                ]);
+                let cloud = cloud(
+                    "mutation-auth",
+                    &runtime,
+                    &Arc::new(Server::default()),
+                    tape.clone(),
+                    "old",
+                    None,
+                );
+                assert!(matches!(
+                    block_on(cloud.ports().rename_account(&scope("alice"), "Alice")),
+                    Err(RemoteError::TransientNetwork)
+                ));
+                let sent = tape.sent.lock().unwrap();
+                assert_eq!(sent.len(), 3);
+                assert!(sent[1].url.ends_with(REFRESH_PATH.as_str()));
+                assert!(sent[2].url.ends_with(SESSION_PATH.as_str()));
+                drop(sent);
+                finish(cloud);
+            }
+        }
+    }
+
+    #[test]
+    fn continuous_http_refusals_back_off_after_the_replay_also_fails() {
+        let runtime = runtime();
+        let rejected = || (401, json!({}));
+        let one_refresh = || {
+            [
+                rejected(),
+                (200, pair()),
+                (200, json!({"user": {"id": "alice"}})),
+                rejected(),
+            ]
+        };
+        let tape = Tape::new(
+            one_refresh()
+                .into_iter()
+                .chain([rejected(), rejected()])
+                .chain(one_refresh())
+                .chain([rejected()])
+                .chain(one_refresh()),
+        );
+        let mut cloud = cloud(
+            "immediate-refusals",
+            &runtime,
+            &Arc::new(Server::default()),
+            tape.clone(),
+            "old",
+            None,
+        );
+        let clock = Arc::new(AtomicI64::new(NOW));
+        let host_clock = clock.clone();
+        Rc::get_mut(&mut cloud.shared).unwrap().auth.clock =
+            Arc::new(move || host_clock.load(Ordering::Acquire));
+        let mut ports = cloud.ports();
+        let alice = scope("alice");
+        for (elapsed, renewals) in [(0, 1), (1, 1), (999, 1), (1000, 2), (2999, 2), (3000, 3)] {
+            clock.store(NOW + elapsed, Ordering::Release);
+            assert_eq!(
+                block_on(ports.list_workspaces(&alice)).err(),
+                Some(RemoteError::TransientNetwork)
+            );
+            assert_eq!(
+                tape.sent
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|req| req.url.ends_with(REFRESH_PATH.as_str()))
+                    .count(),
+                renewals
+            );
+        }
+        assert_eq!(tape.sent.lock().unwrap().len(), 15);
+        finish(cloud);
+    }
+
+    #[test]
+    fn dropping_the_desktop_host_cancels_refresh_before_the_network_replies() {
+        use affine_client::auth::NativeRefresh;
+
+        let runtime = runtime();
+        let (announce, started) = oneshot::channel();
+        let (mut release, wait) = oneshot::channel();
+        let http = Arc::new(DelayedRateLimit {
+            started: Mutex::new(Some(announce)),
+            release: Mutex::new(Some(wait)),
+            calls: AtomicUsize::new(0),
+        });
+        let cloud = cloud(
+            "drop-refresh",
+            &runtime,
+            &Arc::new(Server::default()),
+            http,
+            "old",
+            None,
+        );
+        let shared = cloud.shared();
+        let alice = scope("alice");
+        let stamp = shared.auth.token(&alice).unwrap().stamp;
+        let flight = shared
+            .start_refresh(&alice, stamp, NOW, NativeRefresh::Rejected, false)
+            .unwrap();
+
+        block_on(started).unwrap();
+        let dir = shared.data_dir.clone();
+        drop(shared);
+        drop(cloud);
+        drop(runtime);
+
+        block_on(release.cancellation());
+        assert!(matches!(
+            block_on(flight),
+            Err(RemoteError::TransientNetwork)
+        ));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

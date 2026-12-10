@@ -1,15 +1,7 @@
 //! Collaboration ports (`MobileCloudHost`) for the Android host.
 //!
-//! Scoped collaboration requests (`WorkspaceMembersPort`, `DocPublicationPort`,
-//! `DocHistoryPort`, `CommentsPort`, `NotificationsPort`, and `CatalogPort`) look up the live bearer token and generation from
-//! `CloudRuntime`'s `AuthCoordinator`, drop the channel sender before awaiting, and run HTTP
-//! requests directly on the caller's executor over `AndroidHttpTransport`. Unscoped
-//! `ServerProbePort` requests bypass the worker thread completely with zero credentials.
-//!
-//! On HTTP `401` (`RemoteError::SessionExpired`), both read and write operations notify
-//! `AuthCoordinator` via `HandleCollabUnauthorized` so it refreshes the session or transitions to
-//! `ReauthRequired`; only idempotent reads retry once with the fresh token, while non-idempotent
-//! writes never auto-retry.
+//! Scoped ports use the account worker for credentials. The HTTP transport checks rejection
+//! responses before it retries an exchange. Anonymous ports send no account credentials.
 
 use std::sync::Arc;
 
@@ -29,7 +21,7 @@ use affine_store::{AccountScope, CanonicalOrigin};
 use serde_json::Value;
 
 use super::{
-    collab_dispatch::{CloudDispatch, current_dispatch, handle_unauthorized, lookup_token},
+    collab_dispatch::{CloudDispatch, ScopedHttp, current_dispatch},
     transport::AndroidHttpTransport,
 };
 
@@ -65,7 +57,7 @@ impl AndroidCloudMobileHost {
 
     fn run_unscoped<R, F>(&self, op: F) -> RemoteFuture<'_, R>
     where
-        R: Send + 'static,
+        R: 'static,
         F: for<'a> FnOnce(&'a mut CompatV027Adapter<AndroidHttpTransport>) -> RemoteFuture<'a, R>
             + Send
             + 'static,
@@ -79,56 +71,22 @@ impl AndroidCloudMobileHost {
         })
     }
 
-    fn run_read<R, F>(&self, scope: AccountScope, mut op: F) -> RemoteFuture<'_, R>
+    fn run_scoped<R, F>(&self, scope: AccountScope, op: F) -> RemoteFuture<'_, R>
     where
-        R: Send + 'static,
-        F: for<'a> FnMut(&'a mut CompatV027Adapter<AndroidHttpTransport>) -> RemoteFuture<'a, R>
+        R: 'static,
+        F: for<'a> FnOnce(&'a mut CompatV027Adapter<ScopedHttp>) -> RemoteFuture<'a, R>
             + Send
             + 'static,
     {
         Box::pin(async move {
-            let Some(dispatch) = self.resolve_dispatch() else {
-                return Err(RemoteError::TransientNetwork);
-            };
-            let Some((token, generation)) = lookup_token(&dispatch, &scope).await? else {
-                return Err(RemoteError::SessionExpired);
-            };
-            let mut adapter = dispatch.scoped_adapter(&scope, token);
+            let dispatch = self
+                .resolve_dispatch()
+                .ok_or(RemoteError::TransientNetwork)?;
+            let (mut adapter, epoch) = dispatch.scoped_adapter(&scope).await?;
             match op(&mut adapter).await {
-                Err(RemoteError::SessionExpired) => {
-                    let Some(fresh_token) =
-                        handle_unauthorized(&dispatch, &scope, generation).await
-                    else {
-                        return Err(RemoteError::SessionExpired);
-                    };
-                    let mut retry_adapter = dispatch.scoped_adapter(&scope, fresh_token);
-                    op(&mut retry_adapter).await
-                }
-                other => other,
+                Ok(value) => Ok(value),
+                Err(error) => Err(dispatch.classify(scope, epoch, error).await),
             }
-        })
-    }
-
-    fn run_write<R, F>(&self, scope: AccountScope, op: F) -> RemoteFuture<'_, R>
-    where
-        R: Send + 'static,
-        F: for<'a> FnOnce(&'a mut CompatV027Adapter<AndroidHttpTransport>) -> RemoteFuture<'a, R>
-            + Send
-            + 'static,
-    {
-        Box::pin(async move {
-            let Some(dispatch) = self.resolve_dispatch() else {
-                return Err(RemoteError::TransientNetwork);
-            };
-            let Some((token, generation)) = lookup_token(&dispatch, &scope).await? else {
-                return Err(RemoteError::SessionExpired);
-            };
-            let mut adapter = dispatch.scoped_adapter(&scope, token);
-            let result = op(&mut adapter).await;
-            if matches!(result, Err(RemoteError::SessionExpired)) {
-                let _ = handle_unauthorized(&dispatch, &scope, generation).await;
-            }
-            result
         })
     }
 }
@@ -146,7 +104,7 @@ impl CatalogPort for AndroidCloudMobileHost {
         scope: &'a AccountScope,
     ) -> RemoteFuture<'a, Vec<RemoteWorkspace>> {
         let scope = scope.clone();
-        self.run_read(scope.clone(), move |adapter| {
+        self.run_scoped(scope.clone(), move |adapter| {
             let scope = scope.clone();
             Box::pin(async move { adapter.list_workspaces(&scope).await })
         })
@@ -159,7 +117,7 @@ impl CatalogPort for AndroidCloudMobileHost {
         init_update_v1: Option<Vec<u8>>,
     ) -> RemoteFuture<'a, RemoteWorkspace> {
         let (scope, name) = (scope.clone(), name.to_owned());
-        self.run_write(scope.clone(), move |adapter| {
+        self.run_scoped(scope.clone(), move |adapter| {
             Box::pin(async move {
                 adapter
                     .create_workspace(&scope, &name, init_update_v1)
@@ -174,7 +132,7 @@ impl CatalogPort for AndroidCloudMobileHost {
         workspace_id: &'a str,
     ) -> RemoteFuture<'a, ()> {
         let (scope, workspace_id) = (scope.clone(), workspace_id.to_owned());
-        self.run_write(scope.clone(), move |adapter| {
+        self.run_scoped(scope.clone(), move |adapter| {
             Box::pin(async move { adapter.delete_workspace(&scope, &workspace_id).await })
         })
     }
@@ -184,7 +142,7 @@ impl CatalogPort for AndroidCloudMobileHost {
         scope: &'a AccountScope,
     ) -> RemoteFuture<'a, AccountProfile> {
         let scope = scope.clone();
-        self.run_read(scope.clone(), move |adapter| {
+        self.run_scoped(scope.clone(), move |adapter| {
             let scope = scope.clone();
             Box::pin(async move { adapter.account_profile(&scope).await })
         })
@@ -192,7 +150,7 @@ impl CatalogPort for AndroidCloudMobileHost {
 
     fn quota<'a>(&'a mut self, scope: &'a AccountScope) -> RemoteFuture<'a, Quota> {
         let scope = scope.clone();
-        self.run_read(scope.clone(), move |adapter| {
+        self.run_scoped(scope.clone(), move |adapter| {
             let scope = scope.clone();
             Box::pin(async move { adapter.quota(&scope).await })
         })
@@ -206,7 +164,7 @@ impl WorkspaceMembersPort for AndroidCloudMobileHost {
         workspace_id: &'a str,
     ) -> RemoteFuture<'a, WorkspaceCapabilities> {
         let (scope, workspace_id) = (scope.clone(), workspace_id.to_owned());
-        self.run_read(scope.clone(), move |adapter| {
+        self.run_scoped(scope.clone(), move |adapter| {
             let (scope, workspace_id) = (scope.clone(), workspace_id.clone());
             Box::pin(async move { adapter.workspace_capabilities(&scope, &workspace_id).await })
         })
@@ -219,7 +177,7 @@ impl WorkspaceMembersPort for AndroidCloudMobileHost {
         query: MemberQuery,
     ) -> RemoteFuture<'a, MemberPage> {
         let (scope, workspace_id) = (scope.clone(), workspace_id.to_owned());
-        self.run_read(scope.clone(), move |adapter| {
+        self.run_scoped(scope.clone(), move |adapter| {
             let (scope, workspace_id, query) = (scope.clone(), workspace_id.clone(), query.clone());
             Box::pin(async move { adapter.list_members(&scope, &workspace_id, query).await })
         })
@@ -233,7 +191,7 @@ impl WorkspaceMembersPort for AndroidCloudMobileHost {
     ) -> RemoteFuture<'a, Vec<InviteOutcome>> {
         let (scope, workspace_id, emails) =
             (scope.clone(), workspace_id.to_owned(), emails.to_vec());
-        self.run_write(scope.clone(), move |adapter| {
+        self.run_scoped(scope.clone(), move |adapter| {
             Box::pin(async move {
                 adapter
                     .invite_by_emails(&scope, &workspace_id, &emails)
@@ -248,7 +206,7 @@ impl WorkspaceMembersPort for AndroidCloudMobileHost {
         workspace_id: &'a str,
     ) -> RemoteFuture<'a, Option<InviteLinkInfo>> {
         let (scope, workspace_id) = (scope.clone(), workspace_id.to_owned());
-        self.run_read(scope.clone(), move |adapter| {
+        self.run_scoped(scope.clone(), move |adapter| {
             let (scope, workspace_id) = (scope.clone(), workspace_id.clone());
             Box::pin(async move { adapter.get_invite_link(&scope, &workspace_id).await })
         })
@@ -261,7 +219,7 @@ impl WorkspaceMembersPort for AndroidCloudMobileHost {
         ttl: InviteLinkTtl,
     ) -> RemoteFuture<'a, InviteLinkInfo> {
         let (scope, workspace_id) = (scope.clone(), workspace_id.to_owned());
-        self.run_write(scope.clone(), move |adapter| {
+        self.run_scoped(scope.clone(), move |adapter| {
             Box::pin(async move { adapter.create_invite_link(&scope, &workspace_id, ttl).await })
         })
     }
@@ -272,7 +230,7 @@ impl WorkspaceMembersPort for AndroidCloudMobileHost {
         workspace_id: &'a str,
     ) -> RemoteFuture<'a, ()> {
         let (scope, workspace_id) = (scope.clone(), workspace_id.to_owned());
-        self.run_write(scope.clone(), move |adapter| {
+        self.run_scoped(scope.clone(), move |adapter| {
             Box::pin(async move { adapter.revoke_invite_link(&scope, &workspace_id).await })
         })
     }
@@ -283,7 +241,7 @@ impl WorkspaceMembersPort for AndroidCloudMobileHost {
         token: &'a InviteToken,
     ) -> RemoteFuture<'a, InvitePreview> {
         let (scope, token) = (scope.clone(), token.clone());
-        self.run_read(scope.clone(), move |adapter| {
+        self.run_scoped(scope.clone(), move |adapter| {
             let (scope, token) = (scope.clone(), token.clone());
             Box::pin(async move { adapter.preview_invite(&scope, &token).await })
         })
@@ -295,7 +253,7 @@ impl WorkspaceMembersPort for AndroidCloudMobileHost {
         token: &'a InviteToken,
     ) -> RemoteFuture<'a, MemberInviteStatus> {
         let (scope, token) = (scope.clone(), token.clone());
-        self.run_write(scope.clone(), move |adapter| {
+        self.run_scoped(scope.clone(), move |adapter| {
             Box::pin(async move { adapter.accept_invite(&scope, &token).await })
         })
     }
@@ -311,7 +269,7 @@ impl WorkspaceMembersPort for AndroidCloudMobileHost {
             token.clone(),
             known_workspace_id.map(str::to_owned),
         );
-        self.run_write(scope.clone(), move |adapter| {
+        self.run_scoped(scope.clone(), move |adapter| {
             Box::pin(async move {
                 adapter
                     .accept_invite_outcome(&scope, &token, known_workspace_id.as_deref())
@@ -327,7 +285,7 @@ impl WorkspaceMembersPort for AndroidCloudMobileHost {
         workspace_id: &'a str,
     ) -> RemoteFuture<'a, AcceptInviteOutcome> {
         let (scope, token, workspace_id) = (scope.clone(), token.clone(), workspace_id.to_owned());
-        self.run_read(scope.clone(), move |adapter| {
+        self.run_scoped(scope.clone(), move |adapter| {
             let (scope, token, workspace_id) = (scope.clone(), token.clone(), workspace_id.clone());
             Box::pin(async move {
                 adapter
@@ -345,7 +303,7 @@ impl WorkspaceMembersPort for AndroidCloudMobileHost {
     ) -> RemoteFuture<'a, ()> {
         let (scope, workspace_id, user_id) =
             (scope.clone(), workspace_id.to_owned(), user_id.clone());
-        self.run_write(scope.clone(), move |adapter| {
+        self.run_scoped(scope.clone(), move |adapter| {
             Box::pin(async move {
                 adapter
                     .approve_member(&scope, &workspace_id, &user_id)
@@ -363,7 +321,7 @@ impl WorkspaceMembersPort for AndroidCloudMobileHost {
     ) -> RemoteFuture<'a, ()> {
         let (scope, workspace_id, user_id) =
             (scope.clone(), workspace_id.to_owned(), user_id.clone());
-        self.run_write(scope.clone(), move |adapter| {
+        self.run_scoped(scope.clone(), move |adapter| {
             Box::pin(async move {
                 adapter
                     .update_member_role(&scope, &workspace_id, &user_id, role)
@@ -383,7 +341,7 @@ impl WorkspaceMembersPort for AndroidCloudMobileHost {
             workspace_id.to_owned(),
             new_owner_user_id.clone(),
         );
-        self.run_write(scope.clone(), move |adapter| {
+        self.run_scoped(scope.clone(), move |adapter| {
             Box::pin(async move {
                 adapter
                     .transfer_ownership(&scope, &workspace_id, &new_owner_user_id)
@@ -400,7 +358,7 @@ impl WorkspaceMembersPort for AndroidCloudMobileHost {
     ) -> RemoteFuture<'a, ()> {
         let (scope, workspace_id, user_id) =
             (scope.clone(), workspace_id.to_owned(), user_id.clone());
-        self.run_write(scope.clone(), move |adapter| {
+        self.run_scoped(scope.clone(), move |adapter| {
             Box::pin(async move { adapter.revoke_member(&scope, &workspace_id, &user_id).await })
         })
     }
@@ -411,7 +369,7 @@ impl WorkspaceMembersPort for AndroidCloudMobileHost {
         workspace_id: &'a str,
     ) -> RemoteFuture<'a, ()> {
         let (scope, workspace_id) = (scope.clone(), workspace_id.to_owned());
-        self.run_write(scope.clone(), move |adapter| {
+        self.run_scoped(scope.clone(), move |adapter| {
             Box::pin(async move { adapter.leave_workspace(&scope, &workspace_id).await })
         })
     }
@@ -426,7 +384,7 @@ impl DocPublicationPort for AndroidCloudMobileHost {
     ) -> RemoteFuture<'a, DocShareState> {
         let (scope, workspace_id, doc_id) =
             (scope.clone(), workspace_id.to_owned(), doc_id.to_owned());
-        self.run_read(scope.clone(), move |adapter| {
+        self.run_scoped(scope.clone(), move |adapter| {
             let (scope, workspace_id, doc_id) =
                 (scope.clone(), workspace_id.clone(), doc_id.clone());
             Box::pin(async move {
@@ -446,7 +404,7 @@ impl DocPublicationPort for AndroidCloudMobileHost {
     ) -> RemoteFuture<'a, DocShareState> {
         let (scope, workspace_id, doc_id) =
             (scope.clone(), workspace_id.to_owned(), doc_id.to_owned());
-        self.run_write(scope.clone(), move |adapter| {
+        self.run_scoped(scope.clone(), move |adapter| {
             Box::pin(async move {
                 adapter
                     .publish_doc(&scope, &workspace_id, &doc_id, mode)
@@ -463,7 +421,7 @@ impl DocPublicationPort for AndroidCloudMobileHost {
     ) -> RemoteFuture<'a, DocShareState> {
         let (scope, workspace_id, doc_id) =
             (scope.clone(), workspace_id.to_owned(), doc_id.to_owned());
-        self.run_write(scope.clone(), move |adapter| {
+        self.run_scoped(scope.clone(), move |adapter| {
             Box::pin(async move {
                 adapter
                     .revoke_public_doc(&scope, &workspace_id, &doc_id)
@@ -478,7 +436,7 @@ impl DocPublicationPort for AndroidCloudMobileHost {
         workspace_id: &'a str,
     ) -> RemoteFuture<'a, Vec<PublicDocSummary>> {
         let (scope, workspace_id) = (scope.clone(), workspace_id.to_owned());
-        self.run_read(scope.clone(), move |adapter| {
+        self.run_scoped(scope.clone(), move |adapter| {
             let (scope, workspace_id) = (scope.clone(), workspace_id.clone());
             Box::pin(async move { adapter.list_public_docs(&scope, &workspace_id).await })
         })
@@ -500,7 +458,7 @@ impl DocHistoryPort for AndroidCloudMobileHost {
             doc_id.to_owned(),
             before.map(str::to_owned),
         );
-        self.run_read(scope.clone(), move |adapter| {
+        self.run_scoped(scope.clone(), move |adapter| {
             let (scope, workspace_id, doc_id, before) = (
                 scope.clone(),
                 workspace_id.clone(),
@@ -528,7 +486,7 @@ impl DocHistoryPort for AndroidCloudMobileHost {
             doc_id.to_owned(),
             entry.clone(),
         );
-        self.run_read(scope.clone(), move |adapter| {
+        self.run_scoped(scope.clone(), move |adapter| {
             let (scope, workspace_id, doc_id, entry) = (
                 scope.clone(),
                 workspace_id.clone(),
@@ -556,7 +514,7 @@ impl DocHistoryPort for AndroidCloudMobileHost {
             doc_id.to_owned(),
             entry.clone(),
         );
-        self.run_write(scope.clone(), move |adapter| {
+        self.run_scoped(scope.clone(), move |adapter| {
             Box::pin(async move {
                 adapter
                     .archive_before_recover(&scope, &workspace_id, &doc_id, &entry)
@@ -586,7 +544,7 @@ impl CommentsPort for AndroidCloudMobileHost {
         target: &'a CommentTarget,
         query: &'a PageQuery,
     ) -> RemoteFuture<'a, Page<Comment>> {
-        scoped!(self.run_read(scope) list_comments(target, query))
+        scoped!(self.run_scoped(scope) list_comments(target, query))
     }
 
     fn list_comment_changes<'a>(
@@ -595,7 +553,7 @@ impl CommentsPort for AndroidCloudMobileHost {
         target: &'a CommentTarget,
         query: &'a PageQuery,
     ) -> RemoteFuture<'a, CommentChangePage> {
-        scoped!(self.run_read(scope) list_comment_changes(target, query))
+        scoped!(self.run_scoped(scope) list_comment_changes(target, query))
     }
 
     fn create_comment<'a>(
@@ -603,7 +561,7 @@ impl CommentsPort for AndroidCloudMobileHost {
         scope: &'a AccountScope,
         input: &'a CreateCommentInput,
     ) -> RemoteFuture<'a, Comment> {
-        scoped!(self.run_write(scope) create_comment(input))
+        scoped!(self.run_scoped(scope) create_comment(input))
     }
 
     fn update_comment<'a>(
@@ -612,7 +570,7 @@ impl CommentsPort for AndroidCloudMobileHost {
         id: &'a str,
         content: &'a Value,
     ) -> RemoteFuture<'a, bool> {
-        scoped!(self.run_write(scope) update_comment(id, content))
+        scoped!(self.run_scoped(scope) update_comment(id, content))
     }
 
     fn delete_comment<'a>(
@@ -620,7 +578,7 @@ impl CommentsPort for AndroidCloudMobileHost {
         scope: &'a AccountScope,
         id: &'a str,
     ) -> RemoteFuture<'a, bool> {
-        scoped!(self.run_write(scope) delete_comment(id))
+        scoped!(self.run_scoped(scope) delete_comment(id))
     }
 
     fn resolve_comment<'a>(
@@ -630,7 +588,7 @@ impl CommentsPort for AndroidCloudMobileHost {
         resolved: bool,
     ) -> RemoteFuture<'a, bool> {
         let (scope, id) = (scope.clone(), id.to_owned());
-        self.run_write(scope.clone(), move |adapter| {
+        self.run_scoped(scope.clone(), move |adapter| {
             Box::pin(async move { adapter.resolve_comment(&scope, &id, resolved).await })
         })
     }
@@ -640,7 +598,7 @@ impl CommentsPort for AndroidCloudMobileHost {
         scope: &'a AccountScope,
         input: &'a CreateReplyInput,
     ) -> RemoteFuture<'a, Reply> {
-        scoped!(self.run_write(scope) create_reply(input))
+        scoped!(self.run_scoped(scope) create_reply(input))
     }
 
     fn update_reply<'a>(
@@ -649,7 +607,7 @@ impl CommentsPort for AndroidCloudMobileHost {
         id: &'a str,
         content: &'a Value,
     ) -> RemoteFuture<'a, bool> {
-        scoped!(self.run_write(scope) update_reply(id, content))
+        scoped!(self.run_scoped(scope) update_reply(id, content))
     }
 
     fn delete_reply<'a>(
@@ -657,7 +615,7 @@ impl CommentsPort for AndroidCloudMobileHost {
         scope: &'a AccountScope,
         id: &'a str,
     ) -> RemoteFuture<'a, bool> {
-        scoped!(self.run_write(scope) delete_reply(id))
+        scoped!(self.run_scoped(scope) delete_reply(id))
     }
 }
 
@@ -667,7 +625,7 @@ impl NotificationsPort for AndroidCloudMobileHost {
         scope: &'a AccountScope,
         query: &'a PageQuery,
     ) -> RemoteFuture<'a, Page<Notification>> {
-        scoped!(self.run_read(scope) list_notifications(query))
+        scoped!(self.run_scoped(scope) list_notifications(query))
     }
 
     fn read_notification<'a>(
@@ -675,11 +633,11 @@ impl NotificationsPort for AndroidCloudMobileHost {
         scope: &'a AccountScope,
         id: &'a str,
     ) -> RemoteFuture<'a, bool> {
-        scoped!(self.run_write(scope) read_notification(id))
+        scoped!(self.run_scoped(scope) read_notification(id))
     }
 
     fn read_all_notifications<'a>(&'a mut self, scope: &'a AccountScope) -> RemoteFuture<'a, bool> {
-        scoped!(self.run_write(scope) read_all_notifications())
+        scoped!(self.run_scoped(scope) read_all_notifications())
     }
 }
 
@@ -692,7 +650,7 @@ impl MobileCloudHost for AndroidCloudMobileHost {
         Result<Vec<affine_client::remote::SessionInfo>, RemoteError>,
     > {
         let scope = scope.clone();
-        self.run_read(scope.clone(), move |adapter| {
+        self.run_scoped(scope.clone(), move |adapter| {
             let scope = scope.clone();
             Box::pin(
                 async move { affine_client::remote::SessionPort::sessions(adapter, &scope).await },
@@ -736,22 +694,8 @@ impl ByteStreamPort for AndroidCloudMobileHost {
         request: StreamRequest,
     ) -> RemoteFuture<'a, ByteStream> {
         let scope = scope.clone();
-        Box::pin(async move {
-            let Some(dispatch) = self.resolve_dispatch() else {
-                return Err(RemoteError::TransientNetwork);
-            };
-            let Some((token, generation)) = lookup_token(&dispatch, &scope).await? else {
-                return Err(RemoteError::SessionExpired);
-            };
-            let mut adapter = dispatch.scoped_adapter(&scope, token);
-            let result = adapter.open_stream(&scope, request).await;
-            if matches!(
-                result,
-                Err(RemoteError::SessionExpired | RemoteError::AccountDeleted)
-            ) {
-                let _ = handle_unauthorized(&dispatch, &scope, generation).await;
-            }
-            result
+        self.run_scoped(scope.clone(), move |adapter| {
+            Box::pin(async move { adapter.open_stream(&scope, request).await })
         })
     }
 }
@@ -790,7 +734,7 @@ mod tests {
         runtime::{CloudCommand, CloudConfig, CloudRuntime},
         vault::{
             AndroidCredentialVault,
-            tests::{FakeKeystore, drive, record, scope, temp_files_dir},
+            tests::{FakeKeystore, drive, record_without_access_expiry, scope, temp_files_dir},
         },
     };
 
@@ -820,7 +764,7 @@ mod tests {
         let mut vault = AndroidCredentialVault::new(seed_calls.clone(), &dir);
         drive(
             &seed_calls,
-            vault.compare_and_swap(None, record(&account, 1, 1)),
+            vault.compare_and_swap(None, record_without_access_expiry(&account, 1, 1)),
             |kind| keystore.answer(kind),
         )
         .expect("seed vault");
@@ -1343,7 +1287,7 @@ mod tests {
     }
 
     #[test]
-    fn collab_401_refreshes_reads_once_never_retries_writes_and_emits_reauth_on_failure() {
+    fn concurrent_401_reads_share_refresh_and_unsafe_write_sends_once() {
         let _guard = active_cloud_test_guard();
         let (dir, keystore, account, runtime) = seed_runtime("collab-401-refresh");
         let host_calls = runtime.host().clone();
@@ -1352,6 +1296,8 @@ mod tests {
         let write_counter = write_attempts.clone();
         let fail_refresh = Arc::new(Mutex::new(false));
         let fail_refresh_flag = fail_refresh.clone();
+        let refreshes = Arc::new(AtomicUsize::new(0));
+        let refresh_count = refreshes.clone();
 
         let responder = std::thread::spawn(move || {
             struct CloseOnDrop(Arc<HostCalls>);
@@ -1361,6 +1307,7 @@ mod tests {
                 }
             }
             let _close = CloseOnDrop(host_calls.clone());
+            let mut first_old_read = None;
             while let Some((id, kind)) = host_calls.next() {
                 if let HostCallKind::Event(text) = &kind {
                     if let Ok(val) = serde_json::from_str::<Value>(text) {
@@ -1377,6 +1324,7 @@ mod tests {
                 } = kind
                 {
                     if url.ends_with("/api/auth/session/refresh") {
+                        refresh_count.fetch_add(1, Ordering::Relaxed);
                         let should_fail = *fail_refresh_flag.lock().expect("flag");
                         let reply = if should_fail {
                             HostReply {
@@ -1440,6 +1388,14 @@ mod tests {
                         }
                         other => panic!("unexpected op: {other}"),
                     };
+                    if op == "getDocShareState" && auth == Some("Bearer access-1") {
+                        if let Some(first) = first_old_read.take() {
+                            host_calls.complete(first, reply.clone());
+                        } else {
+                            first_old_read = Some(id);
+                            continue;
+                        }
+                    }
                     host_calls.complete(id, reply);
                 }
             }
@@ -1450,16 +1406,22 @@ mod tests {
             ev["type"] == "account" && ev["access"] == "active"
         });
         let mut host = runtime.mobile_cloud_host();
+        let mut other = runtime.mobile_cloud_host();
 
         futures::executor::block_on(async {
-            // 1) Read 401 -> refresh to access-2 -> single retry succeeds.
-            let state = host
-                .publication_port()
-                .expect("publication port")
-                .get_doc_share_state(&account, "ws-1", "doc-1")
-                .await
-                .expect("read should succeed after single refresh retry");
-            assert!(state.public);
+            let (first, second) = futures::future::join(
+                host.publication_port()
+                    .unwrap()
+                    .get_doc_share_state(&account, "ws-1", "doc-1"),
+                other
+                    .publication_port()
+                    .unwrap()
+                    .get_doc_share_state(&account, "ws-1", "doc-1"),
+            )
+            .await;
+            assert!(first.unwrap().public);
+            assert!(second.unwrap().public);
+            assert_eq!(refreshes.load(Ordering::Relaxed), 1);
 
             // 2) Write 401 -> notifies coordinator, sends ZERO duplicate write retries.
             let err = host
@@ -1468,7 +1430,7 @@ mod tests {
                 .leave_workspace(&account, "ws-1")
                 .await
                 .expect_err("write must not auto-retry on 401");
-            assert_eq!(err, RemoteError::SessionExpired);
+            assert_eq!(err, RemoteError::TransientNetwork);
             assert_eq!(write_attempts.load(Ordering::Relaxed), 1);
 
             // 3) Read 401 when refresh itself fails -> coordinator emits reauth_required.

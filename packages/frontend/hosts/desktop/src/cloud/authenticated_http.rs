@@ -7,7 +7,10 @@ use affine_client::{
     remote::{ByteStream, RemoteError, RemoteFuture},
 };
 use affine_compat_v027::{
-    http::{RawHttpRequest, RawHttpResponse, RawHttpTransport, response_requires_auth},
+    http::{
+        RawHttpRequest, RawHttpResponse, RawHttpTransport, exchange_with_native_auth,
+        response_requires_auth, response_signals_auth,
+    },
     stream::RawStreamTransport,
 };
 use affine_store::AccountScope;
@@ -38,20 +41,21 @@ impl AuthenticatedHttp {
 
     async fn exchange<T>(
         &mut self,
-        mut request: RawHttpRequest,
+        request: RawHttpRequest,
         mut exchange: impl AsyncFnMut(&mut NativeHttp, RawHttpRequest) -> Result<T, RemoteError>,
-        rejected: impl Fn(&RawHttpRequest, &T, i64) -> bool,
+        permits_replay: impl Fn(&RawHttpRequest, &T, i64) -> bool,
+        signals_auth: impl Fn(bool, &T, i64) -> bool,
     ) -> Result<T, RemoteError> {
         let Some(scope) = &self.scope else {
             return exchange(&mut self.raw, request).await;
         };
-        let Some(header) = request
+        if !request
             .headers
             .iter()
-            .position(|(name, _)| name.eq_ignore_ascii_case("authorization"))
-        else {
+            .any(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+        {
             return exchange(&mut self.raw, request).await;
-        };
+        }
         if !scope.origin.matches_transport_endpoint(&request.url) {
             return Err(RemoteError::PermissionRevoked);
         }
@@ -83,27 +87,25 @@ impl AuthenticatedHttp {
         {
             return Err(error);
         }
-        let current = current_token()?;
-        request.headers[header].1 = format!("Bearer {}", current.access_token);
-        let response = exchange(&mut self.raw, request.clone()).await?;
-        if !rejected(&request, &response, now_ms) {
-            return Ok(response);
-        }
-        drop(response);
-        cloud
-            .renew_token(
-                scope,
-                current.stamp,
-                (auth.clock)(),
-                NativeRefresh::Rejected,
-            )
-            .await?;
-        request.headers[header].1 = format!("Bearer {}", current_token()?.access_token);
-        let response = exchange(&mut self.raw, request.clone()).await?;
-        if rejected(&request, &response, (auth.clock)()) {
-            return Err(RemoteError::TransientNetwork);
-        }
-        Ok(response)
+        exchange_with_native_auth(
+            &mut self.raw,
+            request,
+            current_token()?,
+            exchange,
+            (
+                |request: &RawHttpRequest, response: &T| {
+                    permits_replay(request, response, (auth.clock)())
+                },
+                |graphql, response: &T| signals_auth(graphql, response, (auth.clock)()),
+            ),
+            async |stamp| {
+                cloud
+                    .renew_token(scope, stamp, (auth.clock)(), NativeRefresh::Rejected)
+                    .await
+            },
+            |stamp, rejected| auth.replay_finished(scope, stamp, rejected),
+        )
+        .await
     }
 }
 
@@ -113,6 +115,7 @@ impl RawHttpTransport for AuthenticatedHttp {
             request,
             async |raw, request| raw.send(request).await,
             response_requires_auth,
+            response_signals_auth,
         ))
     }
 }
@@ -122,6 +125,10 @@ impl RawStreamTransport for AuthenticatedHttp {
         Box::pin(self.exchange(
             request,
             async |raw, request| raw.open_stream(request).await,
+            |request, stream, _| {
+                request.method == affine_compat_v027::api_client::ApiHttpMethod::Get
+                    && stream.status == 401
+            },
             |_, stream, _| stream.status == 401,
         ))
     }

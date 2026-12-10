@@ -103,6 +103,12 @@ impl LegacyDocumentPeer {
         self
     }
 
+    /// Report a connection rejection for the host to verify.
+    pub fn with_auth_signal(mut self, notify: Arc<dyn Fn(PeerAuthSignal) + Send + Sync>) -> Self {
+        self.auth_signal = Some(notify);
+        self
+    }
+
     /// Attach the adapter to an existing workspace without changing its local documents.
     pub fn bind_workspace(session: &mut WorkspaceSession) -> ClientResult<()> {
         Self::bind_workspace_with_events(session, None)

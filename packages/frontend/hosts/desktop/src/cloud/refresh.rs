@@ -4,22 +4,23 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
 
 use affine_client::{
     auth::{
-        AuthCoordinator, AuthError, CredentialVault, NativeCredential, NativeRefresh, TokenStamp,
+        AuthCoordinator, AuthError, CredentialVault, NativeCredential, NativeRefresh,
+        NativeRefreshBackoff, TokenStamp,
     },
     remote::{RemoteError, RemoteResult},
 };
 use affine_desktop::cloud::{AccountScope, DesktopCredentialCipher, DesktopFileCredentialVault};
 use futures::{
     FutureExt as _,
-    future::{LocalBoxFuture, Shared},
+    channel::oneshot,
+    future::{AbortHandle, Abortable, LocalBoxFuture, Shared},
 };
 
 use super::{host::CloudShared, ports::native_adapter, transport::NativeHttp};
 use crate::platform::unix_ms;
 
-pub(super) const REFRESH_WINDOW_MS: i64 = 60_000;
+pub(super) use affine_client::auth::NATIVE_REFRESH_WINDOW_MS as REFRESH_WINDOW_MS;
 const SOCKET_PROBE_INTERVAL_MS: i64 = 60_000;
-const MAX_RETRY_DELAY_MS: i64 = 60_000;
 
 type RefreshFlight = Shared<LocalBoxFuture<'static, RemoteResult<NativeCredential>>>;
 
@@ -34,10 +35,18 @@ struct Account {
     token: NativeCredential,
     flight: Option<RefreshFlight>,
     #[cfg(test)]
-    worker: Option<tokio::task::AbortHandle>,
-    backoff: Option<(i64, RemoteError)>,
-    failures: u32,
+    worker: Option<std::thread::JoinHandle<()>>,
+    cancel: Option<CancelRefresh>,
+    backoff: NativeRefreshBackoff,
     socket_probe_at_ms: i64,
+}
+
+struct CancelRefresh(AbortHandle);
+
+impl Drop for CancelRefresh {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 impl NativeAuth {
@@ -58,12 +67,10 @@ impl NativeAuth {
     }
 
     pub(super) fn backing_off(&self, scope: &AccountScope, now_ms: i64) -> bool {
-        self.accounts.borrow().get(scope).is_some_and(|account| {
-            account
-                .backoff
-                .as_ref()
-                .is_some_and(|(until, _)| now_ms < *until)
-        })
+        self.accounts
+            .borrow()
+            .get(scope)
+            .is_some_and(|account| account.backoff.blocked(now_ms).is_some())
     }
 
     pub(super) fn settle_flights(&self) {
@@ -79,8 +86,15 @@ impl NativeAuth {
     }
 
     #[cfg(test)]
-    pub(super) fn worker(&self, scope: &AccountScope) -> Option<tokio::task::AbortHandle> {
-        self.accounts.borrow().get(scope)?.worker.clone()
+    pub(super) fn worker_finished(&self, scope: &AccountScope) -> Option<bool> {
+        Some(
+            self.accounts
+                .borrow()
+                .get(scope)?
+                .worker
+                .as_ref()?
+                .is_finished(),
+        )
     }
 
     fn install(&self, scope: &AccountScope, token: NativeCredential) -> (NativeCredential, bool) {
@@ -100,12 +114,29 @@ impl NativeAuth {
                 flight: None,
                 #[cfg(test)]
                 worker: None,
-                backoff: None,
-                failures: 0,
+                cancel: None,
+                backoff: NativeRefreshBackoff::default(),
                 socket_probe_at_ms: i64::MIN,
             },
         );
         (token, true)
+    }
+
+    pub(super) fn replay_finished(&self, scope: &AccountScope, stamp: TokenStamp, rejected: bool) {
+        if let Some(account) = self.accounts.borrow_mut().get_mut(scope)
+            && account.token.stamp == stamp
+        {
+            account
+                .backoff
+                .replay_finished(stamp, (self.clock)(), rejected);
+        }
+    }
+
+    pub(super) fn cancel_refreshes(&self) {
+        for account in self.accounts.borrow_mut().values_mut() {
+            account.flight = None;
+            account.cancel = None;
+        }
     }
 
     pub(super) fn remove(&self, scope: &AccountScope) {
@@ -142,14 +173,8 @@ impl CloudShared {
         if let Some(flight) = &account.flight {
             return Some(flight.clone());
         }
-        if let Some((until, error)) = &account.backoff
-            && now_ms < *until
-        {
-            return Some(
-                futures::future::ready(Err(error.clone()))
-                    .boxed_local()
-                    .shared(),
-            );
+        if let Some(error) = account.backoff.blocked(now_ms) {
+            return Some(futures::future::ready(Err(error)).boxed_local().shared());
         }
         if from_socket
             && matches!(reason, NativeRefresh::Rejected)
@@ -162,27 +187,47 @@ impl CloudShared {
         let mut port = native_adapter(self.auth.http.clone(), self.installation_id.clone(), now_ms);
         let scope = scope.clone();
         let worker_scope = scope.clone();
-        let runtime = self.runtime.clone();
         let clock = self.auth.clock.clone();
-        // The vault and session ports return local futures for all platforms. Drive them on
-        // this runtime thread without making their futures part of the UI refresh flight.
-        let worker = self.runtime.spawn_blocking(move || {
-            let result = runtime.block_on(AuthCoordinator::new().refresh_native_with(
-                &mut vault,
-                async |scope, attempt| port.refresh_native_checked(scope, attempt).await,
-                &worker_scope,
-                observed,
-                reason,
-            ));
-            (result, clock())
-        });
+        let (sender, completed) = oneshot::channel();
+        let (cancel, registration) = AbortHandle::new_pair();
+        // Drive local futures without occupying a Tokio blocking worker while HTTP waits.
+        let worker = std::thread::Builder::new()
+            .name("affine-auth-refresh".into())
+            .spawn(move || {
+                let mut auth = AuthCoordinator::new();
+                let refreshed = auth.refresh_native_with(
+                    &mut vault,
+                    async |scope, attempt| port.refresh_native_checked(scope, attempt).await,
+                    &worker_scope,
+                    observed,
+                    reason,
+                );
+                if let Ok(result) =
+                    futures::executor::block_on(Abortable::new(refreshed, registration))
+                {
+                    let _ = sender.send((result, clock()));
+                }
+            });
+        let Ok(worker) = worker else {
+            account
+                .backoff
+                .failed(now_ms, RemoteError::TransientNetwork);
+            return Some(
+                futures::future::ready(Err(RemoteError::TransientNetwork))
+                    .boxed_local()
+                    .shared(),
+            );
+        };
         #[cfg(test)]
         {
-            account.worker = Some(worker.abort_handle());
+            account.worker = Some(worker);
         }
+        #[cfg(not(test))]
+        drop(worker);
+        account.cancel = Some(CancelRefresh(cancel));
         let weak = Rc::downgrade(self);
         let flight = async move {
-            let completed = worker.await;
+            let completed = completed.await;
             let shared = weak.upgrade().ok_or(RemoteError::TransientNetwork)?;
             let (result, completed_at) = completed.unwrap_or_else(|_| {
                 (
@@ -201,11 +246,11 @@ impl CloudShared {
             }
 
             account.flight = None;
+            account.cancel = None;
             match result {
                 Ok(Some(token)) => {
                     account.token = token.clone();
-                    account.backoff = None;
-                    account.failures = 0;
+                    account.backoff.succeeded(completed_at, reason);
                     if from_socket && matches!(reason, NativeRefresh::Rejected) {
                         account.socket_probe_at_ms =
                             completed_at.saturating_add(SOCKET_PROBE_INTERVAL_MS);
@@ -228,15 +273,7 @@ impl CloudShared {
                         Err(AuthError::Remote(error @ RemoteError::RateLimited { .. })) => error,
                         _ => RemoteError::TransientNetwork,
                     };
-                    let delay = (1_000_i64 << account.failures.min(6)).min(MAX_RETRY_DELAY_MS);
-                    let delay = match error {
-                        RemoteError::RateLimited {
-                            retry_after_ms: Some(ms),
-                        } => delay.max(i64::try_from(ms).unwrap_or(i64::MAX)),
-                        _ => delay,
-                    };
-                    account.failures = account.failures.saturating_add(1);
-                    account.backoff = Some((completed_at.saturating_add(delay), error.clone()));
+                    account.backoff.failed(completed_at, error.clone());
                     Err(error)
                 }
             }

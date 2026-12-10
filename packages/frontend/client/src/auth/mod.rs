@@ -13,7 +13,10 @@ pub use cookie::CookieCheck;
 pub use coordinator::{
     AccountAccess, AuthCoordinator, AuthEffect, PendingLocalCleanup, RefreshOutcome, RevokeScope,
 };
-pub use native::{NativeCredential, NativeRefresh, TokenStamp};
+pub use native::{
+    NATIVE_REFRESH_WINDOW_MS, NativeCredential, NativeRefresh, NativeRefreshBackoff,
+    NativeRefreshQueue, TokenStamp, native_access_error,
+};
 pub use sign_in::{CaptchaGate, RESEND_COOLDOWN_MS, SignInFlow, SignInStep};
 pub use vault::{
     AccountCredentials, CredentialVault, PendingRefreshRecord, StoredCredential, VaultError,

@@ -569,6 +569,22 @@ pub(crate) mod tests {
         }
     }
 
+    pub(crate) fn record_without_access_expiry(
+        scope: &AccountScope,
+        generation: u64,
+        epoch: u64,
+    ) -> AccountCredentials {
+        let mut record = record(scope, generation, epoch);
+        if let StoredCredential::Tokens {
+            access_expires_at_ms,
+            ..
+        } = &mut record.credential
+        {
+            *access_expires_at_ms = None;
+        }
+        record
+    }
+
     #[test]
     fn vault_checks_generations_retires_epochs_and_isolates_servers() {
         let host = Arc::new(HostCalls::default());

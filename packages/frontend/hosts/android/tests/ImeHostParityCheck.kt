@@ -870,8 +870,8 @@ fun main() {
             val body = ByteArray(length)
             var read = 0
             while (read < length) read += input.read(body, read, length - read)
-            val path = requestLine.split(" ")[1]
-            requests.put(path to (headers + ("body" to String(body, StandardCharsets.UTF_8))))
+            val (method, path) = requestLine.split(" ")
+            requests.put(path to (headers + mapOf("method" to method, "body" to String(body, StandardCharsets.UTF_8))))
             val reply = when {
               path == "/api/auth/session" -> """{"user":{"id":"u1"}}"""
               path == "/api/oauth/preflight" -> """{"url":"https://accounts.example.com/auth?state=s1"}"""
@@ -927,20 +927,31 @@ fun main() {
       val restored = nextEvent("account")
       checkEq(NativeBridge.nativeExtractJsonStringField(restored, "access"), "active", "seq15 imported account is active")
       checkEq(NativeBridge.nativeExtractJsonStringField(restored, "userId"), "u1", "seq15 imported account user")
-      checkEq(requests.take().second["authorization"], "Bearer acc-legacy", "seq15 import asks /api/auth/session with the legacy token")
+      val (importPath, importHeaders) = requests.take()
+      checkEq(importPath to importHeaders["method"], "/api/auth/session" to "GET", "seq15 import checks the account")
+      checkEq(importHeaders["authorization"], "Bearer acc-legacy", "seq15 import sends the legacy token")
       checkEq(NativeBridge.nativeDataStoreGetString(cloudDir.absolutePath, legacyKey), legacyEnvelope, "seq15 legacy entry stays for rollback")
-      val vaultEntry = NativeBridge.nativeDataStoreGetString(cloudDir.absolutePath, "auth-vault:v1:$origin|u1") ?: ""
-      checkEq(vaultEntry.contains("\"sealed\":\"v1:"), true, "seq15 vault entry is sealed")
-      checkEq(vaultEntry.contains("acc-legacy") || vaultEntry.contains("ref-legacy"), false, "seq15 vault entry hides tokens")
 
-      checkEq(bridge.refresh(origin, "u1"), true, "seq15 refresh accepted")
+      val (restoreRefreshPath, restoreRefreshHeaders) = requests.take()
+      checkEq(restoreRefreshPath to restoreRefreshHeaders["method"], "/api/auth/session/refresh" to "POST", "seq15 restore refresh")
+      checkEq(restoreRefreshHeaders["x-affine-refresh-attempt"], legacyAttempt, "seq15 restore refresh reuses the persisted 0.27.5 attempt ID")
+      checkEq(restoreRefreshHeaders["body"]?.contains("ref-legacy"), true, "seq15 restore refresh sends the legacy refresh token")
+      checkEq(restoreRefreshHeaders.containsKey("authorization"), false, "seq15 restore refresh sends no bearer token")
+      val (restoredSessionPath, restoredSessionHeaders) = requests.take()
+      checkEq(restoredSessionPath to restoredSessionHeaders["method"], "/api/auth/session" to "GET", "seq15 restore refresh confirms the account")
+
+      checkEq(bridge.refresh(origin, "u1"), true, "seq15 explicit refresh accepted")
       checkEq(NativeBridge.nativeExtractJsonStringField(nextEvent("account"), "access"), "active", "seq15 refreshed account is active")
       val (refreshPath, refreshHeaders) = requests.take()
-      checkEq(refreshPath, "/api/auth/session/refresh", "seq15 refresh path")
-      checkEq(refreshHeaders["x-affine-refresh-attempt"], legacyAttempt, "seq15 refresh reuses the persisted 0.27.5 attempt ID")
-      checkEq(refreshHeaders["body"]?.contains("ref-legacy"), true, "seq15 refresh sends the old refresh token")
-      checkEq(refreshHeaders.containsKey("authorization"), false, "seq15 refresh sends no bearer token")
-      checkEq(requests.take().first, "/api/auth/session", "seq15 refresh confirms the account")
+      checkEq(refreshPath to refreshHeaders["method"], "/api/auth/session/refresh" to "POST", "seq15 explicit refresh")
+      checkEq(refreshHeaders["body"]?.contains("ref-rotated"), true, "seq15 explicit refresh sends the rotated refresh token")
+      checkEq(refreshHeaders.containsKey("authorization"), false, "seq15 explicit refresh sends no bearer token")
+      val (refreshedSessionPath, refreshedSessionHeaders) = requests.take()
+      checkEq(refreshedSessionPath to refreshedSessionHeaders["method"], "/api/auth/session" to "GET", "seq15 explicit refresh confirms the account")
+      val vaultEntry = NativeBridge.nativeDataStoreGetString(cloudDir.absolutePath, "auth-vault:v1:$origin|u1") ?: ""
+      checkEq(vaultEntry.contains("\"sealed\":\"v1:"), true, "seq15 vault entry is sealed")
+      val tokens = listOf("acc-legacy", "ref-legacy", "acc-rotated", "ref-rotated")
+      checkEq(tokens.any { vaultEntry.contains(it) }, false, "seq15 vault entry hides legacy and rotated tokens")
 
       // A sign-out with unsynced changes asks first, then keeps the session until the shell
       // stored its local copy. The vault keeps only a tombstone afterwards.
@@ -953,6 +964,7 @@ fun main() {
       checkEq(NativeBridge.nativeExtractJsonStringField(nextEvent("signOut"), "state"), "signedOut", "seq15 signed out after the copy")
       val tombstone = NativeBridge.nativeDataStoreGetString(cloudDir.absolutePath, "auth-vault:v1:$origin|u1") ?: ""
       checkEq(tombstone.contains("\"sealed\":null"), true, "seq15 vault keeps only a tombstone")
+      checkEq(requests.isEmpty(), true, "seq15 consumes every request before seq16")
 
       // 16. Deep links: only `affine://authentication` reaches Rust, and a callback without a
       //     started sign-in is refused without echoing its payload.

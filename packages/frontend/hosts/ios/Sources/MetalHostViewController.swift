@@ -2875,6 +2875,7 @@ final class MetalHostViewController:
   }
 
   @objc private func handleWillEnterForeground() {
+    _ = cloudBridge?.tick()
     shareExtensionBridge.resetFailedBackoff()
     drainPendingShareInboxInBackground()
     retryBootstrapIfNeeded()

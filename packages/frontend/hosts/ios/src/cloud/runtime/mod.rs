@@ -17,10 +17,11 @@ use std::{
 
 use affine_client::{
     auth::{
-        AccountAccess, AuthCoordinator, AuthEffect, AuthError, ConnectionAuth, RefreshOutcome,
-        SignInFlow, SignInStep, SignOutChoice, SignOutGuard, SignOutProgress,
+        AccountAccess, AuthCoordinator, AuthEffect, AuthError, NATIVE_REFRESH_WINDOW_MS,
+        NativeCredential, NativeRefresh, NativeRefreshQueue, SignInFlow, SignInStep, SignOutChoice,
+        SignOutGuard, SignOutProgress, TokenStamp, native_access_error,
     },
-    remote::{DocumentPeer, PeerInput, RemoteError},
+    remote::RemoteError,
 };
 use affine_compat_v027::{
     CompatV027Adapter,
@@ -40,7 +41,7 @@ use super::{
     collab::IosCloudMobileHost,
     collab_dispatch::{
         CloudDispatch, WorkerMsg, access_name, active_opaque_events, current_dispatch,
-        register_active_cloud, runtime_public_doc_reader, step_name,
+        current_epoch_ms, register_active_cloud, runtime_public_doc_reader, step_name,
     },
     events,
     host_calls::{HostCallKind, HostCalls},
@@ -212,6 +213,8 @@ struct Worker {
     adapter: CompatV027Adapter<IosHttpTransport>,
     probe: IosHttpTransport,
     auth: AuthCoordinator,
+    refreshes: NativeRefreshQueue,
+    clock: fn() -> i64,
     flow: Option<SignInFlow>,
     flow_attempt: Option<(CanonicalOrigin, u64)>,
     sockets: WsBridge,
@@ -235,6 +238,8 @@ impl Worker {
             adapter: CompatV027Adapter::new(IosHttpTransport::new(host.clone()), client, 0),
             probe: IosHttpTransport::new(host.clone()),
             auth: AuthCoordinator::new(),
+            refreshes: NativeRefreshQueue::default(),
+            clock: current_epoch_ms,
             flow: None,
             flow_attempt: None,
             sockets: WsBridge::new(host.clone()),
@@ -308,33 +313,77 @@ impl Worker {
                 futures::executor::block_on(self.run(command, now_ms));
             }
             WorkerMsg::AttachPeer { key, slot } => {
-                let now_ms = self.now_ms;
-                self.attach_peer(key, slot, now_ms);
+                self.now_ms = (self.clock)().max(self.now_ms);
+                let token =
+                    futures::executor::block_on(self.preflight(&key.scope, self.now_ms)).ok();
+                self.now_ms = (self.clock)().max(self.now_ms);
+                self.attach_peer(key, slot, self.now_ms, token, false);
             }
             WorkerMsg::ReleasePeer { key, slot } => self.release_peer(&key, &slot),
-            WorkerMsg::PumpPeer(key) => self.pump_peer(&key),
-            WorkerMsg::LookupToken { scope, reply } => {
-                let token = self.auth.access_token(&scope).map(|token| {
-                    (
-                        token.to_owned(),
-                        self.auth.generation(&scope).unwrap_or_default(),
-                    )
-                });
-                let _ = reply.send(token);
+            WorkerMsg::PumpPeer(key) => {
+                self.now_ms = (self.clock)().max(self.now_ms);
+                self.pump_peer(&key);
+                futures::executor::block_on(self.refresh_peer(&key, self.now_ms));
             }
-            WorkerMsg::HandleCollabUnauthorized {
+            WorkerMsg::LookupToken {
                 scope,
-                observed_generation,
-                now_ms,
+                expected_epoch,
                 reply,
             } => {
+                let now_ms = (self.clock)().max(self.now_ms);
                 self.now_ms = now_ms;
-                self.adapter.set_now_ms(now_ms);
-                let refreshed =
-                    futures::executor::block_on(self.refresh_observed(&scope, observed_generation))
-                        .ok()
-                        .flatten();
+                let token = if expected_epoch
+                    .is_some_and(|epoch| Some(epoch) != self.auth.session_epoch(&scope))
+                {
+                    Err(RemoteError::TransientNetwork)
+                } else {
+                    futures::executor::block_on(self.preflight(&scope, now_ms))
+                };
+                let _ = reply.send(token);
+            }
+            WorkerMsg::RefreshRejected {
+                scope,
+                observed,
+                reply,
+            } => {
+                let now_ms = (self.clock)().max(self.now_ms);
+                self.now_ms = now_ms;
+                let refreshed = futures::executor::block_on(self.renew(
+                    &scope,
+                    observed,
+                    now_ms,
+                    NativeRefresh::Rejected,
+                ));
                 let _ = reply.send(refreshed);
+            }
+            WorkerMsg::ReplayFinished {
+                scope,
+                stamp,
+                rejected,
+            } => {
+                if self
+                    .auth
+                    .native_credential(&scope)
+                    .is_some_and(|current| current.stamp == stamp)
+                {
+                    let now_ms = (self.clock)().max(self.now_ms);
+                    self.refreshes
+                        .replay_finished(&scope, stamp, now_ms, rejected);
+                }
+            }
+            WorkerMsg::ConfirmedFailure {
+                scope,
+                epoch,
+                error,
+                reply,
+            } => {
+                let confirmed = self.auth.session_epoch(&scope) == Some(epoch)
+                    && matches!(
+                        (error, self.auth.access(&scope)),
+                        (RemoteError::SessionExpired, AccountAccess::ReauthRequired)
+                            | (RemoteError::AccountDeleted, AccountAccess::Sealed)
+                    );
+                let _ = reply.send(confirmed);
             }
         }
     }
@@ -377,7 +426,9 @@ impl Worker {
                 scope,
                 workspace_id,
             } => {
-                self.connect_workspace(scope, workspace_id, now_ms);
+                let token = self.preflight(&scope, now_ms).await.ok();
+                self.now_ms = (self.clock)().max(self.now_ms);
+                self.connect_workspace(scope, workspace_id, self.now_ms, token);
                 Ok(())
             }
             CloudCommand::DisconnectWorkspace {
@@ -396,16 +447,13 @@ impl Worker {
                 Ok(())
             }
             CloudCommand::Tick => {
+                for scope in self.auth.visible_accounts() {
+                    let _ = self.preflight(&scope, now_ms).await;
+                }
                 let keys: Vec<PeerKey> = self.peers.keys().cloned().collect();
                 for key in keys {
-                    if let Some(slot) = self.peers.get(&key).cloned() {
-                        let _ = self.sockets.tick(
-                            &key,
-                            peers::peer_of(&mut peers::lock(&slot)),
-                            now_ms,
-                        );
-                        self.drain_peer(&key);
-                    }
+                    self.refresh_peer(&key, now_ms).await;
+                    self.tick_peer(&key, now_ms);
                 }
                 Ok(())
             }
@@ -436,7 +484,11 @@ impl Worker {
                 progress.map(|progress| self.report_sign_out(&scope, progress))
             }
             CloudCommand::Socket { connection, frame } => {
+                let owner = self.sockets.owner(connection).cloned();
                 self.socket(connection, &frame, now_ms);
+                if let Some(key) = owner {
+                    self.refresh_peer(&key, now_ms).await;
+                }
                 Ok(())
             }
         };
@@ -457,11 +509,43 @@ impl Worker {
             }
         }
         let effects = self.auth.restore(&mut self.vault).await?;
-        self.apply(effects);
-        // `ResumeSync` already reported the active accounts.
+        // Publish the restored accounts before any refresh can wait for a network response.
         for scope in self.auth.visible_accounts() {
-            if self.auth.access(&scope) != AccountAccess::Active {
+            self.emit_account(&scope);
+        }
+        for effect in effects {
+            let AuthEffect::ResumeSync { scope, .. } = effect else {
+                continue;
+            };
+            // An interrupted process can leave a pending attempt even before the token is due.
+            let Some(token) = self.auth.native_credential(&scope) else {
+                continue;
+            };
+            let reason = NativeRefresh::BeforeExpiry {
+                now_ms: self.now_ms,
+                window_ms: NATIVE_REFRESH_WINDOW_MS,
+            };
+            let needs_refresh = self.auth.has_pending_native_refresh(&scope)
+                || token.expires_within(self.now_ms, NATIVE_REFRESH_WINDOW_MS);
+            let result = if needs_refresh {
+                let result = self
+                    .check_refresh(&scope, token.stamp, self.now_ms, reason)
+                    .await;
+                self.now_ms = (self.clock)().max(self.now_ms);
+                Some(result)
+            } else {
+                None
+            };
+            if matches!(
+                result,
+                Some(Err(
+                    RemoteError::SessionExpired | RemoteError::AccountDeleted
+                ))
+            ) {
+                self.stop_scope(&scope);
                 self.emit_account(&scope);
+            } else if let Some(token) = self.auth.native_credential(&scope) {
+                self.resume_scope(&scope, Some(&token.access_token), self.now_ms);
             }
         }
         imports.map(drop).map_err(AuthError::Vault)
@@ -489,6 +573,7 @@ impl Worker {
                 ("savingLocalCopy", 0)
             }
             SignOutProgress::SignedOut { effects } => {
+                self.refreshes.remove(scope);
                 self.apply(effects);
                 let keys: Vec<PeerKey> = self
                     .peers
@@ -532,18 +617,7 @@ impl Worker {
                         self.adapter.bind_bearer(Some((scope.clone(), token)));
                         self.bearer = Some(scope.clone());
                     }
-                    for (key, slot) in &self.peers {
-                        if key.scope == scope {
-                            let enabled = self.auth.workspace_access(&key.scope, &key.workspace_id)
-                                != AccountAccess::Sealed;
-                            peers::set_opaque_link_enabled(slot, enabled);
-                            let auth = ConnectionAuth::Native(access_token.as_deref());
-                            let mut held = peers::lock(slot);
-                            let peer = peers::peer_of(&mut held);
-                            let _ = peer.on_input(PeerInput::CredentialsChanged(auth), self.now_ms);
-                            self.sockets.pump(key, peer);
-                        }
-                    }
+                    self.resume_scope(&scope, access_token.as_deref(), self.now_ms);
                     self.emit_account(&scope);
                 }
                 AuthEffect::StopSync {
@@ -589,39 +663,89 @@ impl Worker {
     }
 
     async fn refresh(&mut self, scope: &AccountScope) -> Result<(), AuthError> {
-        let observed = self.auth.generation(scope).unwrap_or_default();
-        self.refresh_observed(scope, observed).await.map(drop)
+        let token = self.cached_token(scope)?;
+        self.renew(scope, token.stamp, self.now_ms, NativeRefresh::Rejected)
+            .await?;
+        Ok(())
     }
 
-    async fn refresh_observed(
+    fn cached_token(&self, scope: &AccountScope) -> Result<NativeCredential, RemoteError> {
+        self.auth
+            .native_credential(scope)
+            .ok_or_else(|| native_access_error(self.auth.access(scope)))
+    }
+
+    async fn preflight(
         &mut self,
         scope: &AccountScope,
-        observed: u64,
-    ) -> Result<Option<String>, AuthError> {
-        self.bind_account(scope);
-        let outcome = self
-            .auth
-            .refresh(&mut self.vault, &mut self.adapter, scope, observed)
-            .await;
-        let access_token = match outcome {
-            Ok(
-                RefreshOutcome::Refreshed { access_token, .. }
-                | RefreshOutcome::Joined { access_token, .. },
-            ) => access_token,
-            Err(err) => {
-                if matches!(err, AuthError::Remote(RemoteError::SessionExpired)) {
-                    self.auth.on_session_expired(scope);
-                    self.set_scope_opaque_links_enabled(scope, None, false);
-                }
-                self.emit_account(scope);
-                return Err(err);
-            }
+        now_ms: i64,
+    ) -> Result<NativeCredential, RemoteError> {
+        let token = self.cached_token(scope)?;
+        if !token.expires_within(now_ms, NATIVE_REFRESH_WINDOW_MS)
+            && !self.auth.has_pending_native_refresh(scope)
+        {
+            return Ok(token);
+        }
+        let reason = NativeRefresh::BeforeExpiry {
+            now_ms,
+            window_ms: NATIVE_REFRESH_WINDOW_MS,
         };
-        self.apply(vec![AuthEffect::ResumeSync {
-            scope: scope.clone(),
-            access_token: access_token.clone(),
-        }]);
-        Ok(access_token)
+        match self.renew(scope, token.stamp, now_ms, reason).await {
+            Err(RemoteError::TransientNetwork | RemoteError::RateLimited { .. })
+                if !token.expires_within((self.clock)().max(now_ms), 0) =>
+            {
+                Ok(token)
+            }
+            result => result,
+        }
+    }
+
+    async fn check_refresh(
+        &mut self,
+        scope: &AccountScope,
+        observed: TokenStamp,
+        now_ms: i64,
+        reason: NativeRefresh,
+    ) -> Result<NativeCredential, RemoteError> {
+        self.adapter.set_now_ms(now_ms);
+        let adapter = &mut self.adapter;
+        self.refreshes
+            .refresh(
+                &mut self.auth,
+                &mut self.vault,
+                async |scope, attempt| adapter.refresh_native_checked(scope, attempt).await,
+                (scope, observed, reason, now_ms),
+                self.clock,
+            )
+            .await
+    }
+
+    async fn renew(
+        &mut self,
+        scope: &AccountScope,
+        observed: TokenStamp,
+        now_ms: i64,
+        reason: NativeRefresh,
+    ) -> Result<NativeCredential, RemoteError> {
+        let previous = self.auth.native_credential(scope).map(|token| token.stamp);
+        let result = self.check_refresh(scope, observed, now_ms, reason).await;
+        self.now_ms = (self.clock)().max(self.now_ms);
+        match &result {
+            Ok(token) if previous != Some(token.stamp) => {
+                self.apply(vec![AuthEffect::ResumeSync {
+                    scope: scope.clone(),
+                    access_token: Some(token.access_token.clone()),
+                }]);
+            }
+            Err(RemoteError::SessionExpired | RemoteError::AccountDeleted)
+                if previous.is_some() =>
+            {
+                self.stop_scope(scope);
+                self.emit_account(scope);
+            }
+            _ => {}
+        }
+        result
     }
 }
 
@@ -739,6 +863,343 @@ mod tests {
 
     fn kind(event: &Value) -> &str {
         event["type"].as_str().unwrap_or_default()
+    }
+
+    fn refresh_config() -> CloudConfig {
+        CloudConfig {
+            installation_id: INSTALLATION.into(),
+            device_name: None,
+        }
+    }
+
+    fn refresh_scope() -> AccountScope {
+        AccountScope {
+            origin: CanonicalOrigin::parse("https://app.affine.pro").unwrap(),
+            user_id: "u1".into(),
+        }
+    }
+
+    fn refresh_server() -> ScriptedHost {
+        ScriptedHost {
+            keychain: FakeKeychain::default(),
+            requests: Vec::new(),
+            sockets: Vec::new(),
+            refresh_status: 200,
+        }
+    }
+
+    impl ScriptedHost {
+        fn answer(&mut self, call: &HostCallKind) -> Option<HostReply> {
+            match call {
+                HostCallKind::Http {
+                    url, headers, body, ..
+                } => Some(self.http(url, headers, body.as_deref())),
+                _ => self.keychain.answer(call),
+            }
+        }
+
+        fn refresh_requests(&self) -> Vec<&(String, Vec<(String, String)>, Value)> {
+            self.requests
+                .iter()
+                .filter(|(url, _, _)| url.ends_with("/api/auth/session/refresh"))
+                .collect()
+        }
+    }
+
+    #[test]
+    fn restore_and_foreground_tick_renew_due_tokens_before_new_connections() {
+        let _guard = crate::cloud::active_cloud_test_guard();
+        for (expiry, cold) in [(NOW, true), (NOW + 60_001, false)] {
+            let host = Arc::new(HostCalls::default());
+            let config = refresh_config();
+            let mut worker = Worker::new(host.clone(), config);
+            worker.clock = || NOW;
+            let mut server = refresh_server();
+            let scope = refresh_scope();
+            let mut stored = record(&scope, 1, 7);
+            if let StoredCredential::Tokens {
+                access_expires_at_ms,
+                ..
+            } = &mut stored.credential
+            {
+                *access_expires_at_ms = Some(expiry);
+            }
+            drive(&host, worker.vault.compare_and_swap(None, stored), |call| {
+                server.answer(call)
+            })
+            .unwrap();
+            drive(&host, worker.run(CloudCommand::Restore, NOW), |call| {
+                server.answer(call)
+            });
+            assert_eq!(server.refresh_requests().len(), usize::from(cold));
+
+            drive(&host, worker.run(CloudCommand::Tick, NOW + 1), |call| {
+                server.answer(call)
+            });
+            let on_disk =
+                drive(&host, worker.vault.load(&scope), |call| server.answer(call)).unwrap();
+            assert_eq!(on_disk.session_epoch, 7);
+            assert_eq!(on_disk.credential.access_token(), Some("second"));
+            assert_eq!(server.refresh_requests().len(), 1);
+
+            worker.connect_cached_workspace(scope, "ws".into(), NOW + 2);
+            let (_, calls) = posted(&host);
+            assert!(calls.iter().any(|call| matches!(call,
+                HostCallKind::WsOpen { headers, .. }
+                    if headers.iter().any(|(name, value)| name == "authorization" && value == "Bearer second")
+            )));
+        }
+    }
+
+    #[test]
+    fn socket_auth_refusals_back_off_without_losing_pending_edits() {
+        use affine_client::remote::{DocumentPeer, PushUpdate};
+        use affine_store::{LocalSeq, PushIntent};
+
+        let _guard = crate::cloud::active_cloud_test_guard();
+        for refusal in [
+            r#"44{"message":"authentication required"}"#,
+            r#"44{"status":401,"message":"expired"}"#,
+        ] {
+            let host = Arc::new(HostCalls::default());
+            let config = refresh_config();
+            let mut worker = Worker::new(host.clone(), config);
+            worker.clock = || NOW + 5_000;
+            let mut server = refresh_server();
+            let scope = refresh_scope();
+            let key = PeerKey {
+                scope: scope.clone(),
+                workspace_id: "ws".into(),
+            };
+            drive(
+                &host,
+                worker.vault.compare_and_swap(None, record(&scope, 1, 7)),
+                |call| server.answer(call),
+            )
+            .unwrap();
+            drive(&host, worker.run(CloudCommand::Restore, NOW), |call| {
+                server.answer(call)
+            });
+            worker.connect_cached_workspace(scope.clone(), key.workspace_id.clone(), NOW);
+            let slot = worker.peers[&key].clone();
+            let (_, calls) = posted(&host);
+            let connection = calls
+                .iter()
+                .find_map(|call| match call {
+                    HostCallKind::WsOpen { connection, .. } => Some(*connection),
+                    _ => None,
+                })
+                .unwrap();
+            peers::test_peer(&mut peers::lock(&slot))
+                .push(
+                    PushUpdate {
+                        address: DocAddress {
+                            scope: scope.clone(),
+                            route: DocRoute::Workspace {
+                                id: "ws".into(),
+                                resource: WorkspaceResource::Page("doc-1".into()),
+                            },
+                        },
+                        seq: LocalSeq(1),
+                        update_v1: vec![1, 0],
+                        intent: PushIntent::Update,
+                    },
+                    NOW,
+                )
+                .unwrap();
+
+            worker.socket(connection, &WsFrame::Opened, NOW);
+            worker.socket(connection, &WsFrame::Text(HANDSHAKE.into()), NOW);
+            posted(&host);
+            server.refresh_status = 503;
+            drive(
+                &host,
+                worker.run(
+                    CloudCommand::Socket {
+                        connection,
+                        frame: WsFrame::Text(refusal.into()),
+                    },
+                    NOW + 1,
+                ),
+                |call| server.answer(call),
+            );
+            let (events, calls) = posted(&host);
+            assert!(events.iter().all(|e| e["event"] != "authRequired"));
+            assert!(
+                calls
+                    .iter()
+                    .all(|call| !matches!(call, HostCallKind::WsOpen { .. }))
+            );
+            assert_eq!(worker.auth.access(&scope), AccountAccess::Active);
+            assert_eq!(
+                peers::test_peer(&mut peers::lock(&slot)).pending_pushes(),
+                1
+            );
+            assert_eq!(server.refresh_requests().len(), 1);
+
+            server.refresh_status = 200;
+            for now in [NOW + 1_001, NOW + 5_999] {
+                drive(&host, worker.run(CloudCommand::Tick, now), |call| {
+                    server.answer(call)
+                });
+                assert_eq!(server.refresh_requests().len(), 1);
+            }
+            drive(&host, worker.run(CloudCommand::Tick, NOW + 6_000), |call| {
+                server.answer(call)
+            });
+            let requests = server.refresh_requests();
+            assert_eq!(requests.len(), 2);
+            let attempt = |request: &(String, Vec<(String, String)>, Value)| {
+                request
+                    .1
+                    .iter()
+                    .find(|(name, _)| name == "x-affine-refresh-attempt")
+                    .unwrap()
+                    .1
+                    .clone()
+            };
+            assert_eq!(attempt(requests[0]), attempt(requests[1]));
+            assert_eq!(worker.auth.access(&scope), AccountAccess::Active);
+            assert_eq!(
+                peers::test_peer(&mut peers::lock(&slot)).pending_pushes(),
+                1
+            );
+            let (_, calls) = posted(&host);
+            assert!(calls.iter().any(|call| matches!(call, HostCallKind::WsOpen { connection: next, headers, .. }
+                if *next != connection && headers.iter().any(|(name, value)| name == "authorization" && value == "Bearer second")
+            )));
+        }
+    }
+
+    #[test]
+    fn an_expired_token_during_preflight_defers_the_socket_and_keeps_the_peer() {
+        let _guard = crate::cloud::active_cloud_test_guard();
+        let host = Arc::new(HostCalls::default());
+        let config = refresh_config();
+        let mut worker = Worker::new(host.clone(), config);
+        worker.clock = || NOW;
+        let mut server = refresh_server();
+        let scope = refresh_scope();
+        let mut stored = record(&scope, 1, 7);
+        if let StoredCredential::Tokens {
+            access_expires_at_ms,
+            ..
+        } = &mut stored.credential
+        {
+            *access_expires_at_ms = Some(NOW + 5_000);
+        }
+        drive(&host, worker.vault.compare_and_swap(None, stored), |call| {
+            server.answer(call)
+        })
+        .unwrap();
+        drive(
+            &host,
+            worker.run(CloudCommand::Restore, NOW - 60_000),
+            |call| server.answer(call),
+        );
+        worker.clock = || NOW + 6_000;
+        server.refresh_status = 503;
+        let key = PeerKey {
+            scope: scope.clone(),
+            workspace_id: "ws".into(),
+        };
+        let connect = || CloudCommand::ConnectWorkspace {
+            scope: scope.clone(),
+            workspace_id: "ws".into(),
+        };
+        drive(&host, worker.run(connect(), NOW), |call| {
+            server.answer(call)
+        });
+        let (_, calls) = posted(&host);
+        assert!(
+            calls
+                .iter()
+                .all(|call| !matches!(call, HostCallKind::WsOpen { .. }))
+        );
+        let slot = worker.peers[&key].clone();
+
+        server.refresh_status = 200;
+        drive(&host, worker.run(CloudCommand::Tick, NOW + 7_000), |call| {
+            server.answer(call)
+        });
+        let (_, calls) = posted(&host);
+        let connection = calls
+            .iter()
+            .find_map(|call| match call {
+                HostCallKind::WsOpen {
+                    connection,
+                    headers,
+                    ..
+                } if headers
+                    .iter()
+                    .any(|(name, value)| name == "authorization" && value == "Bearer second") =>
+                {
+                    Some(*connection)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(Arc::ptr_eq(&worker.peers[&key], &slot));
+
+        drive(&host, worker.run(connect(), NOW + 7_001), |call| {
+            server.answer(call)
+        });
+        let (_, calls) = posted(&host);
+        assert!(calls.contains(&HostCallKind::WsClose { connection }));
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| matches!(call, HostCallKind::WsOpen { .. }))
+                .count(),
+            1
+        );
+        assert!(Arc::ptr_eq(&worker.peers[&key], &slot));
+    }
+
+    #[test]
+    fn dropping_the_mobile_runtime_cancels_refresh_before_the_host_replies() {
+        let _guard = crate::cloud::active_cloud_test_guard();
+        let config = refresh_config();
+        let runtime = CloudRuntime::start(config).unwrap();
+        let host = runtime.host().clone();
+        let scope = refresh_scope();
+        let mut server = refresh_server();
+        let mut stored = record(&scope, 1, 7);
+        if let StoredCredential::Tokens {
+            access_expires_at_ms,
+            ..
+        } = &mut stored.credential
+        {
+            *access_expires_at_ms = Some(NOW);
+        }
+        let seed = Arc::new(HostCalls::default());
+        let mut vault = IosCredentialVault::new(seed.clone());
+        drive(&seed, vault.compare_and_swap(None, stored), |call| {
+            server.answer(call)
+        })
+        .unwrap();
+        runtime.send(CloudCommand::Restore, NOW);
+        let mut restored = false;
+        let id = loop {
+            let (id, call) = host.next().unwrap();
+            if matches!(&call, HostCallKind::Http { url, .. } if url.ends_with("/api/auth/session/refresh"))
+            {
+                break id;
+            }
+            if let HostCallKind::Event(text) = &call {
+                let event: Value = serde_json::from_str(text).unwrap();
+                restored |= event["type"] == "account" && event["access"] == "active";
+            }
+            if let Some(reply) = server.answer(&call) {
+                host.complete(id, reply);
+            }
+        };
+        assert!(
+            restored,
+            "restore publishes the account before the held refresh"
+        );
+        drop(runtime);
+        assert!(!host.complete(id, json_reply(token_pair("late"))));
     }
 
     #[test]
@@ -1224,7 +1685,7 @@ mod tests {
             keychain.answer(call)
         });
         assert_eq!(worker.auth.access(&scope), AccountAccess::Active);
-        worker.connect_workspace(scope.clone(), "ws".into(), NOW);
+        worker.connect_cached_workspace(scope.clone(), "ws".into(), NOW);
         let (_, calls) = posted(&host);
         let connection = calls
             .iter()
@@ -1292,7 +1753,7 @@ mod tests {
             AccountAccess::Sealed
         );
 
-        worker.connect_workspace(scope.clone(), key.workspace_id.clone(), NOW);
+        worker.connect_cached_workspace(scope.clone(), key.workspace_id.clone(), NOW);
         let (events, calls) = posted(&host);
         assert!(worker.peers.is_empty());
         assert!(calls.is_empty());
@@ -1301,7 +1762,7 @@ mod tests {
         assert_eq!(events[0]["workspaceId"], "ws");
         assert_eq!(events[0]["access"], "sealed");
 
-        worker.connect_workspace(scope.clone(), "other-ws".into(), NOW);
+        worker.connect_cached_workspace(scope.clone(), "other-ws".into(), NOW);
         let other = PeerKey {
             scope: scope.clone(),
             workspace_id: "other-ws".into(),
@@ -1313,7 +1774,7 @@ mod tests {
 
         let effects = worker.auth.restore_access(&scope, Some(&key.workspace_id));
         worker.apply(effects);
-        worker.connect_workspace(scope, key.workspace_id.clone(), NOW);
+        worker.connect_cached_workspace(scope, key.workspace_id.clone(), NOW);
         let (_, calls) = posted(&host);
         assert!(matches!(calls.as_slice(), [HostCallKind::WsOpen { .. }]));
         assert_eq!(worker.peers.len(), 2);

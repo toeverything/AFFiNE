@@ -7,7 +7,9 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use affine_client::{
-    auth::{AccountAccess, AuthEffect, ConnectionAuth},
+    auth::{
+        AccountAccess, AuthEffect, ConnectionAuth, NativeCredential, NativeRefresh, TokenStamp,
+    },
     remote::{
         DocumentPeer, OpaqueEventLink, OpaqueLinkGuard, PeerInput, PeerTransportAction, PushUpdate,
         RemoteResult,
@@ -15,6 +17,7 @@ use affine_client::{
 };
 use affine_compat_v027::peer::LegacyDocumentPeer;
 use affine_mobile::host_sync_bridge::{CloudBinder, CloudBinding, CloudTarget, NoSocket};
+use affine_mobile_cloud::auth::{PeerAuth, sync_event, sync_state};
 use affine_store::{
     AccountScope, DocAddress, IdConverter, PeerSyncEvent, PeerSyncState, SpaceKind,
 };
@@ -31,6 +34,7 @@ impl Worker {
         scope: AccountScope,
         workspace_id: String,
         now_ms: i64,
+        token: Option<NativeCredential>,
     ) {
         let key = PeerKey {
             scope,
@@ -42,11 +46,18 @@ impl Worker {
             .get(&key)
             .cloned()
             .unwrap_or_else(|| new_slot(&key));
-        self.attach_peer(key, slot, now_ms);
+        self.attach_peer(key, slot, now_ms, token, true);
     }
 
     /// Connect `slot` as the peer of `key` with the access token of its account.
-    pub(super) fn attach_peer(&mut self, key: PeerKey, slot: SharedPeer, now_ms: i64) {
+    pub(super) fn attach_peer(
+        &mut self,
+        key: PeerKey,
+        slot: SharedPeer,
+        now_ms: i64,
+        token: Option<NativeCredential>,
+        restart: bool,
+    ) {
         let access = self.auth.workspace_access(&key.scope, &key.workspace_id);
         if access == AccountAccess::Sealed {
             set_opaque_link_enabled(&slot, false);
@@ -56,18 +67,49 @@ impl Worker {
             }]);
             return;
         }
-        set_opaque_link_enabled(&slot, access == AccountAccess::Active);
-        let token = self.auth.access_token(&key.scope).map(str::to_owned);
-        let auth = ConnectionAuth::Native(token.as_deref());
-        // A second connect of the same workspace of the same account replaces its socket.
-        self.sockets.close(&key);
+        if let Some(previous) = self.peers.get(&key)
+            && !Arc::ptr_eq(previous, &slot)
         {
-            let mut held = lock(&slot);
-            let _ = held.peer.on_input(PeerInput::Connect(auth), now_ms);
-            self.sockets.pump(&key, &mut held.peer);
+            close_opaque_link(previous);
+            self.sockets.close(&key);
         }
+        let token = token.filter(|token| !token.expires_within(now_ms, 0));
+        let mut held = lock(&slot);
+        let ready = held.peer.state() == PeerSyncState::Ready;
+        let needs_restart =
+            restart && token.is_some() && held.peer.state() != PeerSyncState::Offline;
+        if needs_restart || (!ready && token.is_none()) {
+            held.auth.stop();
+            let _ = held.peer.on_input(
+                PeerInput::CredentialsChanged(ConnectionAuth::SignedOut),
+                now_ms,
+            );
+            self.sockets.close(&key);
+        }
+        if let Some(token) = token {
+            held.drive(Some(token.stamp), |peer| {
+                let _ = peer.on_input(
+                    PeerInput::Connect(ConnectionAuth::Native(Some(&token.access_token))),
+                    now_ms,
+                );
+                self.sockets.pump(&key, peer);
+            });
+        }
+        drop(held);
+        set_opaque_link_enabled(&slot, access == AccountAccess::Active);
         self.peers.insert(key, slot);
         self.emit_peer_count();
+    }
+
+    #[cfg(test)]
+    pub(super) fn connect_cached_workspace(
+        &mut self,
+        scope: AccountScope,
+        workspace_id: String,
+        now_ms: i64,
+    ) {
+        let token = self.auth.native_credential(&scope);
+        self.connect_workspace(scope, workspace_id, now_ms, token);
     }
 
     /// Drop the peer of a workspace session that left its workspace, unless another peer took
@@ -91,7 +133,11 @@ impl Worker {
         let Some(slot) = self.peers.get(key).cloned() else {
             return;
         };
-        self.sockets.pump(key, &mut lock(&slot).peer);
+        let stamp = self
+            .auth
+            .native_credential(&key.scope)
+            .map(|token| token.stamp);
+        lock(&slot).drive(stamp, |peer| self.sockets.pump(key, peer));
         self.drain_peer(key);
     }
 
@@ -107,13 +153,17 @@ impl Worker {
         let Some(slot) = self.peers.get(&key).cloned() else {
             return;
         };
+        let stamp = self
+            .auth
+            .native_credential(&key.scope)
+            .map(|token| token.stamp);
         let (state, pending) = {
             let mut held = lock(&slot);
-            let _ = self
-                .sockets
-                .deliver(connection, frame, &mut held.peer, now_ms);
+            held.drive(stamp, |peer| {
+                let _ = self.sockets.deliver(connection, frame, peer, now_ms);
+            });
             (
-                format!("{:?}", held.peer.state()),
+                format!("{:?}", sync_state(held.peer.state())),
                 held.peer.pending_pushes(),
             )
         };
@@ -134,10 +184,23 @@ impl Worker {
         let Some(slot) = self.peers.get(key).cloned() else {
             return;
         };
-        let events = lock(&slot).peer.drain_events();
-        // The map and this call hold the slot; a third holder is the workspace session.
-        if Arc::strong_count(&slot) > 2 {
-            lock(&slot).inbox.extend(events.iter().cloned());
+        let events = {
+            let mut held = lock(&slot);
+            let events: Vec<_> = held
+                .peer
+                .drain_events()
+                .into_iter()
+                .map(sync_event)
+                .collect();
+            held.auth.collect_rejection();
+            // The map and this call hold the slot. A third holder is the workspace session.
+            if Arc::strong_count(&slot) > 2 {
+                held.inbox.extend(events.iter().cloned());
+            }
+            events
+        };
+        if lock(&slot).auth.rejected().is_some() {
+            set_opaque_link_enabled(&slot, false);
         }
         for event in events {
             if !self.on_peer_event(key, &event) {
@@ -148,16 +211,21 @@ impl Worker {
 
     /// Send one peer event to the shell, and return `false` when the event closed the peer.
     ///
-    /// An expired session asks the account to sign in again. A revoked permission for one
+    /// A revoked permission for one
     /// document keeps the workspace connected. A revoked permission for the workspace seals it,
     /// stops its sync, and closes its socket.
     pub(super) fn on_peer_event(&mut self, key: &PeerKey, event: &PeerSyncEvent) -> bool {
-        self.emit(events::peer_event(key, event));
+        if !matches!(event, PeerSyncEvent::AuthRequired { .. }) {
+            self.emit(events::peer_event(key, event));
+        }
         match event {
             PeerSyncEvent::AuthRequired { .. } => {
-                self.auth.on_session_expired(&key.scope);
-                self.set_scope_opaque_links_enabled(&key.scope, None, false);
-                self.emit_account(&key.scope);
+                if let Some(slot) = self.peers.get(key) {
+                    let mut held = lock(slot);
+                    held.auth.reject();
+                    drop(held);
+                    set_opaque_link_enabled(slot, false);
+                }
             }
             PeerSyncEvent::PermissionRevoked { address: None } => {
                 let effects = self
@@ -174,6 +242,102 @@ impl Worker {
             _ => {}
         }
         true
+    }
+
+    pub(super) async fn refresh_peer(&mut self, key: &PeerKey, now_ms: i64) {
+        let Some(observed) = self
+            .peers
+            .get(key)
+            .and_then(|slot| lock(slot).auth.rejected())
+        else {
+            return;
+        };
+        if let Ok(token) = self
+            .renew(&key.scope, observed, now_ms, NativeRefresh::Rejected)
+            .await
+        {
+            self.resume_scope(&key.scope, Some(&token.access_token), now_ms);
+        }
+    }
+
+    pub(super) fn tick_peer(&mut self, key: &PeerKey, now_ms: i64) {
+        let Some(slot) = self.peers.get(key) else {
+            return;
+        };
+        let token = self.auth.native_credential(&key.scope);
+        let mut held = lock(slot);
+        let live = token
+            .as_ref()
+            .is_some_and(|token| !token.expires_within(now_ms, 0));
+        if held.auth.rejected().is_none() && (live || held.peer.state() == PeerSyncState::Ready) {
+            held.drive(token.map(|token| token.stamp), |peer| {
+                let _ = self.sockets.tick(key, peer, now_ms);
+            });
+        }
+        drop(held);
+        self.drain_peer(key);
+    }
+
+    pub(super) fn resume_scope(&mut self, scope: &AccountScope, token: Option<&str>, now_ms: i64) {
+        let credential = self.auth.native_credential(scope);
+        for (key, slot) in &self.peers {
+            if key.scope != *scope
+                || self.auth.workspace_access(scope, &key.workspace_id) == AccountAccess::Sealed
+            {
+                continue;
+            }
+            let mut held = lock(slot);
+            let stamp = credential.as_ref().map(|token| token.stamp);
+            if held.auth.rejected().is_some() && held.auth.rejected() == stamp {
+                continue;
+            }
+            let eligible = credential
+                .as_ref()
+                .is_none_or(|token| !token.expires_within(now_ms, 0));
+            if !eligible && held.peer.state() != PeerSyncState::Ready {
+                continue;
+            }
+            if let Some(guard) = held.opaque_guard.as_ref() {
+                guard.set_enabled(true);
+            }
+            let renewed = stamp.is_some_and(|stamp| held.auth.adopt(stamp));
+            let needs_connect =
+                renewed || (stamp.is_some() && held.peer.state() == PeerSyncState::Offline);
+            let changed_session = held
+                .auth
+                .connected_with()
+                .zip(stamp)
+                .is_some_and(|(old, new)| old.session_epoch != new.session_epoch);
+            held.drive(stamp, |peer| {
+                if changed_session {
+                    let _ = peer.on_input(
+                        PeerInput::CredentialsChanged(ConnectionAuth::SignedOut),
+                        now_ms,
+                    );
+                }
+                let auth = ConnectionAuth::Native(token);
+                let _ = peer.on_input(PeerInput::CredentialsChanged(auth), now_ms);
+                if needs_connect || changed_session {
+                    let _ = peer.on_input(PeerInput::Connect(auth), now_ms);
+                }
+                self.sockets.pump(key, peer);
+            });
+        }
+    }
+
+    pub(super) fn stop_scope(&mut self, scope: &AccountScope) {
+        self.set_scope_opaque_links_enabled(scope, None, false);
+        for (key, slot) in &self.peers {
+            if key.scope == *scope {
+                let mut held = lock(slot);
+                held.auth.stop();
+                let _ = held.peer.on_input(
+                    PeerInput::CredentialsChanged(ConnectionAuth::SignedOut),
+                    self.now_ms,
+                );
+                self.sockets.close(key);
+            }
+        }
     }
 
     pub(super) fn set_scope_opaque_links_enabled(
@@ -193,10 +357,18 @@ impl Worker {
 /// A document peer of the runtime and the sync events that it keeps for a workspace session.
 pub(crate) struct PeerSlot {
     peer: LegacyDocumentPeer,
+    auth: PeerAuth<TokenStamp>,
     /// Events for the workspace session that holds the slot.
     inbox: Vec<PeerSyncEvent>,
     /// Dropping this guard closes the custom event link immediately on release, seal, or sign-out.
     opaque_guard: Option<OpaqueLinkGuard>,
+}
+
+impl PeerSlot {
+    fn drive(&mut self, stamp: Option<TokenStamp>, update: impl FnOnce(&mut LegacyDocumentPeer)) {
+        update(&mut self.peer);
+        self.auth.opened(self.peer.connection_epoch(), stamp);
+    }
 }
 
 /// A peer that the worker and one workspace session of the shell share.
@@ -216,7 +388,8 @@ pub(super) fn set_opaque_link_enabled(slot: &SharedPeer, enabled: bool) {
     }
 }
 
-pub(super) fn peer_of<'a>(held: &'a mut MutexGuard<'_, PeerSlot>) -> &'a mut LegacyDocumentPeer {
+#[cfg(test)]
+pub(super) fn test_peer(held: &mut PeerSlot) -> &mut LegacyDocumentPeer {
     &mut held.peer
 }
 
@@ -227,13 +400,17 @@ fn new_slot(key: &PeerKey) -> SharedPeer {
 
 pub(super) fn new_slot_with_link(key: &PeerKey, link: OpaqueEventLink) -> SharedPeer {
     let opaque_guard = Some(link.guard());
+    let auth = PeerAuth::default();
+    let notify = auth.signal();
     Arc::new(Mutex::new(PeerSlot {
         peer: LegacyDocumentPeer::new(
             key.scope.clone(),
             SpaceKind::Workspace(key.workspace_id.clone()),
             IdConverter::new(key.workspace_id.clone()),
         )
-        .with_opaque_events(link),
+        .with_opaque_events(link)
+        .with_auth_signal(Arc::new(move |_| notify())),
+        auth,
         inbox: Vec::new(),
         opaque_guard,
     }))
@@ -276,7 +453,7 @@ impl RuntimePeer {
 
 impl DocumentPeer for RuntimePeer {
     fn state(&self) -> PeerSyncState {
-        lock(&self.slot).peer.state()
+        sync_state(lock(&self.slot).peer.state())
     }
 
     fn pending_pushes(&self) -> usize {

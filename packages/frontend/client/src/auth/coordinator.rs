@@ -86,6 +86,8 @@ pub(super) struct AccountState {
     pub(super) access: AccountAccess,
     pub(super) generation: Option<u64>,
     pub(super) access_token: Option<String>,
+    pub(super) access_expires_at_ms: Option<i64>,
+    pub(super) pending_native_refresh: bool,
     pub(super) session_id: Option<String>,
     /// Stays the same across refreshes and changes with each sign-in.
     pub(super) session_epoch: Option<u64>,
@@ -125,6 +127,8 @@ impl AccountState {
             access,
             generation,
             access_token,
+            access_expires_at_ms: None,
+            pending_native_refresh: false,
             session_id,
             session_epoch,
             sign_out_after_sync: None,
@@ -188,13 +192,10 @@ impl AuthCoordinator {
                 continue;
             }
             let state = match vault.load(&scope).await {
-                Ok(record) if record.session_expired => AccountState::new(
-                    AccountAccess::ReauthRequired,
-                    Some(record.generation),
-                    None,
-                    None,
-                    Some(record.session_epoch),
-                ),
+                Ok(record) if record.session_expired => {
+                    let _ = self.join(record);
+                    continue;
+                }
                 Ok(record) => {
                     let access_token = record.credential.access_token().map(str::to_string);
                     let session_id = Some(record.session.id.clone());
@@ -202,13 +203,16 @@ impl AuthCoordinator {
                         scope: scope.clone(),
                         access_token: access_token.clone(),
                     });
-                    AccountState::new(
+                    let mut state = AccountState::new(
                         AccountAccess::Active,
                         Some(record.generation),
                         access_token,
                         session_id,
                         Some(record.session_epoch),
-                    )
+                    );
+                    state.access_expires_at_ms = record.credential.access_expires_at_ms();
+                    state.pending_native_refresh = record.pending_refresh.is_some();
+                    state
                 }
                 Err(VaultError::TemporarilyUnavailable) => {
                     AccountState::new(AccountAccess::VaultLocked, None, None, None, None)
@@ -267,18 +271,22 @@ impl AuthCoordinator {
         };
         let access_token = record.credential.access_token().map(str::to_string);
         let session_id = Some(record.session.id.clone());
+        let access_expires_at_ms = record.credential.access_expires_at_ms();
         vault.compare_and_swap(expected, record).await?;
         // The stored sign-in wins: a mark that cannot be cleared only skips later cookie checks.
         let _ = vault.set_signed_out(&scope, false).await;
         self.accounts.insert(
             scope.clone(),
-            AccountState::new(
-                AccountAccess::Active,
-                Some(generation),
-                access_token.clone(),
-                session_id,
-                Some(session_epoch),
-            ),
+            AccountState {
+                access_expires_at_ms,
+                ..AccountState::new(
+                    AccountAccess::Active,
+                    Some(generation),
+                    access_token.clone(),
+                    session_id,
+                    Some(session_epoch),
+                )
+            },
         );
         if self.sealed.contains(&(scope.clone(), None)) {
             return Ok(Vec::new());
@@ -399,6 +407,7 @@ impl AuthCoordinator {
             ..record.clone()
         };
         let access_token = next.credential.access_token().map(str::to_string);
+        let access_expires_at_ms = next.credential.access_expires_at_ms();
         match vault.compare_and_swap(Some(record.generation), next).await {
             Ok(()) => {}
             Err(VaultError::GenerationConflict { .. }) => {
@@ -415,6 +424,8 @@ impl AuthCoordinator {
         account.access = AccountAccess::Active;
         account.generation = Some(generation);
         account.access_token = access_token.clone();
+        account.access_expires_at_ms = access_expires_at_ms;
+        account.pending_native_refresh = false;
         account.session_id = session_id;
         account.session_epoch = Some(record.session_epoch);
         Ok(RefreshOutcome::Refreshed {
@@ -443,6 +454,11 @@ impl AuthCoordinator {
         vault
             .compare_and_swap(Some(record.generation), next.clone())
             .await?;
+        if let Some(account) = self.accounts.get_mut(&record.scope)
+            && account.session_epoch == Some(record.session_epoch)
+        {
+            account.pending_native_refresh = true;
+        }
         Ok((pending, next))
     }
 
@@ -477,7 +493,16 @@ impl AuthCoordinator {
                     Err(err) => return Err(err.into()),
                 }
             }
-            RemoteError::AccountDeleted => self.seal(&scope, None),
+            RemoteError::AccountDeleted => {
+                if required_epoch.is_some() {
+                    let current = vault.load(&scope).await?;
+                    Self::check_refresh_epoch(&current, required_epoch)?;
+                    if current.generation != record.generation {
+                        return self.join(current);
+                    }
+                }
+                self.seal(&scope, None);
+            }
             RemoteError::PermissionRevoked if required_epoch.is_none() => self.seal(&scope, None),
             _ => {}
         }
@@ -505,6 +530,8 @@ impl AuthCoordinator {
                     AccountState::new(AccountAccess::ReauthRequired, None, None, None, None)
                 });
             account.generation = Some(record.generation);
+            account.access_expires_at_ms = None;
+            account.pending_native_refresh = false;
             // A live host can still end this session explicitly after refresh is refused.
             if account.session_epoch != Some(record.session_epoch) {
                 account.access_token = None;
@@ -524,6 +551,8 @@ impl AuthCoordinator {
             .or_insert_with(|| AccountState::new(AccountAccess::Active, None, None, None, None));
         account.generation = Some(record.generation);
         account.access_token = access_token.clone();
+        account.access_expires_at_ms = record.credential.access_expires_at_ms();
+        account.pending_native_refresh = record.pending_refresh.is_some();
         account.session_id = session_id;
         account.session_epoch = Some(record.session_epoch);
         if account.access != AccountAccess::Sealed {
@@ -675,6 +704,45 @@ mod tests {
         block_on(auth.complete_sign_in(&mut vault, grant(user, "s-1", "access-1", "refresh-1")))
             .unwrap();
         (auth, vault)
+    }
+
+    #[test]
+    fn join_keeps_revocation_credentials_only_for_the_same_expired_sign_in() {
+        let alice = scope("alice");
+        let (mut auth, vault) = signed_in("alice");
+        let mut record = vault.records[&alice].clone();
+        let original_epoch = record.session_epoch;
+        record.session_expired = true;
+        assert!(matches!(
+            auth.join(record.clone()),
+            Err(AuthError::Remote(RemoteError::SessionExpired))
+        ));
+        assert_eq!(auth.access_token(&alice), Some("access-1"));
+        assert_eq!(auth.session_id(&alice), Some("s-1"));
+        assert!(auth.native_credential(&alice).is_none());
+
+        record.session_epoch += 1;
+        assert!(matches!(
+            auth.join(record.clone()),
+            Err(AuthError::Remote(RemoteError::SessionExpired))
+        ));
+        assert_eq!(auth.session_epoch(&alice), Some(original_epoch + 1));
+        assert_eq!(auth.access_token(&alice), None);
+        assert_eq!(auth.session_id(&alice), None);
+
+        let next = grant("alice", "s-2", "access-2", "refresh-2");
+        record.session_epoch += 1;
+        record.session = next.session;
+        record.credential = next.credentials.into();
+        record.session_expired = false;
+        assert!(matches!(
+            auth.join(record),
+            Ok(RefreshOutcome::Joined { .. })
+        ));
+        assert_eq!(auth.access_token(&alice), Some("access-2"));
+        assert_eq!(auth.session_id(&alice), Some("s-2"));
+        assert_eq!(auth.session_epoch(&alice), Some(original_epoch + 2));
+        assert_eq!(auth.access(&alice), AccountAccess::Active);
     }
 
     #[test]

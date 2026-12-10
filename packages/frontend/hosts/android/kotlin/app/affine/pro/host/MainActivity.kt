@@ -3609,6 +3609,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     super.onResume()
     syncSystemDark(resources.configuration)
     if (cloudNeedsRestore.getAndSet(false)) cloudBridge?.restore()
+    cloudBridge?.tick()
     if (pendingBrowserAuth.hasPending()) {
       val checkPendingCancel = Runnable {
         val bridge = cloudBridge

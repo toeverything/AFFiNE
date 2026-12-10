@@ -222,20 +222,27 @@ pub fn response_requires_auth(
     response: &RawHttpResponse,
     now_ms: i64,
 ) -> bool {
-    if !(200..300).contains(&response.status) {
+    let graphql = request.url.ends_with("/graphql");
+    if !graphql {
         return check_status(response, now_ms) == Err(RemoteError::SessionExpired);
     }
-    if !request.url.ends_with("/graphql")
-        || !response
-            .body
-            .windows(br#""errors""#.len())
-            .any(|part| part == br#""errors""#)
+    if response.status != 401
+        && !(200..300).contains(&response.status)
+        && check_status(response, now_ms) != Err(RemoteError::SessionExpired)
     {
         return false;
     }
-    let Ok(envelope) = decode_json::<GraphqlResponse<Value>>(&response.body) else {
-        return false;
+    let Some(envelope) = graphql_errors(response) else {
+        // A bare HTTP rejection does not say whether a GraphQL write ran. Only replay reads.
+        return is_read_query(request)
+            && check_status(response, now_ms) == Err(RemoteError::SessionExpired);
     };
+    if is_read_query(request) {
+        return envelope
+            .errors
+            .iter()
+            .any(|error| graphql_auth_error(error, response, now_ms));
+    }
     if envelope.data.as_ref().is_some_and(|data| {
         !data.is_null()
             && !data
@@ -244,22 +251,186 @@ pub fn response_requires_auth(
     }) {
         return false;
     }
-    let expired = |error: &crate::api_client::GraphqlError| {
-        normalize_error(
-            error.extensions.as_ref().unwrap_or(&Value::Null),
-            response.status,
-            response,
-            now_ms,
-        ) == RemoteError::SessionExpired
-    };
-    if is_read_query(request) {
-        return envelope.errors.iter().any(expired);
-    }
     !envelope.errors.is_empty()
-        && envelope
-            .errors
-            .iter()
-            .all(|error| error.path.as_ref().is_none_or(|path| path.len() <= 1) && expired(error))
+        && envelope.errors.iter().all(|error| {
+            error.path.as_ref().is_none_or(|path| path.len() <= 1)
+                && graphql_auth_error(error, response, now_ms)
+        })
+}
+
+fn graphql_errors(response: &RawHttpResponse) -> Option<GraphqlResponse<Value>> {
+    if !response
+        .body
+        .windows(br#""errors""#.len())
+        .any(|part| part == br#""errors""#)
+    {
+        return None;
+    }
+    decode_json(&response.body).ok()
+}
+
+fn graphql_auth_error(
+    error: &crate::api_client::GraphqlError,
+    response: &RawHttpResponse,
+    now_ms: i64,
+) -> bool {
+    // The HTTP status belongs to the envelope. It cannot classify each error in a batch.
+    normalize_error(
+        error.extensions.as_ref().unwrap_or(&Value::Null),
+        200,
+        response,
+        now_ms,
+    ) == RemoteError::SessionExpired
+}
+
+/// Whether an HTTP result warrants checking the credential, independent of replay eligibility.
+pub fn response_signals_auth(graphql: bool, response: &RawHttpResponse, now_ms: i64) -> bool {
+    check_status(response, now_ms) == Err(RemoteError::SessionExpired)
+        || response.status == 401
+        || (graphql
+            && (200..300).contains(&response.status)
+            && graphql_errors(response).is_some_and(|envelope| {
+                envelope
+                    .errors
+                    .iter()
+                    .any(|error| graphql_auth_error(error, response, now_ms))
+            }))
+}
+
+const MAX_AUTH_REPLAY_BODY_BYTES: usize = 256 * 1024;
+
+/// Execute a scoped exchange with at most one replay. Refresh still runs when replay is unsafe.
+pub async fn exchange_with_native_auth<T, Transport>(
+    transport: &mut Transport,
+    mut request: RawHttpRequest,
+    token: affine_client::auth::NativeCredential,
+    mut exchange: impl AsyncFnMut(&mut Transport, RawHttpRequest) -> RemoteResult<T>,
+    (permits_replay, signals_auth): (
+        impl Fn(&RawHttpRequest, &T) -> bool,
+        impl Fn(bool, &T) -> bool,
+    ),
+    renew: impl AsyncFnOnce(
+        affine_client::auth::TokenStamp,
+    ) -> RemoteResult<affine_client::auth::NativeCredential>,
+    replay_finished: impl FnOnce(affine_client::auth::TokenStamp, bool),
+) -> RemoteResult<T> {
+    let Some(header) = request
+        .headers
+        .iter()
+        .position(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+    else {
+        return exchange(transport, request).await;
+    };
+    request.headers[header].1 = format!("Bearer {}", token.access_token);
+    let graphql = request.url.ends_with("/graphql");
+    // Keep one retry copy only for bounded requests. A large upload moves directly to the host.
+    let retry = request
+        .body
+        .as_ref()
+        .is_none_or(|body| body.len() <= MAX_AUTH_REPLAY_BODY_BYTES)
+        .then(|| request.clone());
+    let response = exchange(transport, request).await?;
+    if !signals_auth(graphql, &response) {
+        return Ok(response);
+    }
+    let Some(mut request) = retry.filter(|request| permits_replay(request, &response)) else {
+        let _ = renew(token.stamp).await;
+        return Ok(response);
+    };
+
+    drop(response);
+    let token = renew(token.stamp).await?;
+    request.headers[header].1 = format!("Bearer {}", token.access_token);
+    let response = exchange(transport, request).await?;
+    let rejected_again = signals_auth(graphql, &response);
+    replay_finished(token.stamp, rejected_again);
+    if rejected_again {
+        return Err(RemoteError::TransientNetwork);
+    }
+    Ok(response)
+}
+
+/// Supplies tokens for one sign-in and verifies rejection through the host's account worker.
+pub trait NativeHttpSession {
+    fn current(&self) -> RemoteFuture<'_, affine_client::auth::NativeCredential>;
+    fn renew(
+        &self,
+        rejected: affine_client::auth::TokenStamp,
+    ) -> RemoteFuture<'_, affine_client::auth::NativeCredential>;
+    fn replay_finished(&self, stamp: affine_client::auth::TokenStamp, rejected: bool);
+    fn now_ms(&self) -> i64;
+}
+
+/// The authenticated transport used by hosts with a separate account worker.
+pub struct ScopedNativeHttp<T, S> {
+    raw: T,
+    scope: AccountScope,
+    session: S,
+}
+
+impl<T, S: NativeHttpSession> ScopedNativeHttp<T, S> {
+    pub fn new(raw: T, scope: AccountScope, session: S) -> Self {
+        Self {
+            raw,
+            scope,
+            session,
+        }
+    }
+
+    async fn exchange<R>(
+        &mut self,
+        request: RawHttpRequest,
+        exchange: impl AsyncFnMut(&mut T, RawHttpRequest) -> RemoteResult<R>,
+        permits_replay: impl Fn(&RawHttpRequest, &R, i64) -> bool,
+        signals_auth: impl Fn(bool, &R, i64) -> bool,
+    ) -> RemoteResult<R> {
+        if !self.scope.origin.matches_transport_endpoint(&request.url) {
+            return Err(RemoteError::PermissionRevoked);
+        }
+        let session = &self.session;
+        exchange_with_native_auth(
+            &mut self.raw,
+            request,
+            session.current().await?,
+            exchange,
+            (
+                |request: &RawHttpRequest, result: &R| {
+                    permits_replay(request, result, session.now_ms())
+                },
+                |graphql, result: &R| signals_auth(graphql, result, session.now_ms()),
+            ),
+            async |stamp| session.renew(stamp).await,
+            |stamp, rejected| session.replay_finished(stamp, rejected),
+        )
+        .await
+    }
+}
+
+impl<T: RawHttpTransport, S: NativeHttpSession> RawHttpTransport for ScopedNativeHttp<T, S> {
+    fn send(&mut self, request: RawHttpRequest) -> RemoteFuture<'_, RawHttpResponse> {
+        Box::pin(self.exchange(
+            request,
+            async |raw, request| raw.send(request).await,
+            response_requires_auth,
+            response_signals_auth,
+        ))
+    }
+}
+
+impl<T: crate::stream::RawStreamTransport, S: NativeHttpSession> crate::stream::RawStreamTransport
+    for ScopedNativeHttp<T, S>
+{
+    fn open_stream(
+        &mut self,
+        request: RawHttpRequest,
+    ) -> RemoteFuture<'_, affine_client::remote::ByteStream> {
+        Box::pin(self.exchange(
+            request,
+            async |raw, request| raw.open_stream(request).await,
+            |request, _result, _| request.method == ApiHttpMethod::Get,
+            |_, stream, _| stream.status == 401,
+        ))
+    }
 }
 
 fn is_read_query(request: &RawHttpRequest) -> bool {
@@ -599,6 +770,118 @@ mod tests {
                 read,
                 "{document}"
             );
+        }
+    }
+
+    #[test]
+    fn http_401_requires_an_unambiguous_top_level_rejection_to_replay_a_write() {
+        for (document, response_body, replay) in [
+            (
+                "mutation { updateProfile { email } }",
+                json!({"errors":[{"message":"expired","path":["updateProfile","email"],"extensions":{"name":"AUTHENTICATION_REQUIRED"}}]}),
+                false,
+            ),
+            (
+                "mutation { updateProfile { email } }",
+                json!({"errors":[{"message":"expired","extensions":{"name":"AUTHENTICATION_REQUIRED"}},{"message":"rejected","extensions":{"name":"UNKNOWN_ERROR"}}]}),
+                false,
+            ),
+            (
+                "mutation { updateProfile { email } }",
+                json!({"errors":[{"message":"expired","path":["updateProfile"],"extensions":{"name":"AUTHENTICATION_REQUIRED"}}]}),
+                true,
+            ),
+            (
+                "query { profile { email } }",
+                json!({"errors":[{"message":"expired","path":["profile","email"],"extensions":{"name":"AUTHENTICATION_REQUIRED"}}]}),
+                true,
+            ),
+            (
+                "mutation { updateProfile { email } }",
+                json!({"name":"AUTHENTICATION_REQUIRED"}),
+                false,
+            ),
+        ] {
+            let request = RawHttpRequest {
+                method: ApiHttpMethod::Post,
+                url: "https://example.invalid/graphql".into(),
+                headers: Vec::new(),
+                body: Some(json!({"query":document}).to_string().into_bytes()),
+                credentials_mode: CredentialsMode::Omit,
+            };
+            for status in [200, 401] {
+                let response = RawHttpResponse {
+                    status,
+                    headers: Vec::new(),
+                    body: response_body.to_string().into_bytes(),
+                };
+                assert_eq!(
+                    response_requires_auth(&request, &response, 0),
+                    replay,
+                    "{response_body}"
+                );
+            }
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn non_replayed_responses_survive_refresh_failure_and_large_uploads_move_their_body() {
+        use affine_client::auth::{NativeCredential, TokenStamp};
+        use std::cell::Cell;
+
+        for len in [8, MAX_AUTH_REPLAY_BODY_BYTES + 1] {
+            let request = RawHttpRequest {
+                method: ApiHttpMethod::Post,
+                url: "https://example.invalid/graphql".into(),
+                headers: vec![("authorization".into(), "Bearer old".into())],
+                body: Some(vec![0; len]),
+                credentials_mode: CredentialsMode::Omit,
+            };
+            let original_allocation = request.body.as_ref().unwrap().as_ptr();
+            let mut sent = 0;
+            let renewals = Cell::new(0);
+            let body = br#"{"data":{"updateProfile":{"id":"a","email":null}},"errors":[{"message":"expired","path":["updateProfile","email"],"extensions":{"name":"AUTHENTICATION_REQUIRED"}}]}"#;
+            let response = exchange_with_native_auth(
+                &mut sent,
+                request,
+                NativeCredential {
+                    stamp: TokenStamp {
+                        session_epoch: 1,
+                        generation: 1,
+                    },
+                    access_token: "old".into(),
+                    access_expires_at_ms: None,
+                },
+                async |sent: &mut usize, raw: RawHttpRequest| {
+                    *sent += 1;
+                    if len > MAX_AUTH_REPLAY_BODY_BYTES {
+                        assert_eq!(raw.body.as_ref().unwrap().as_ptr(), original_allocation);
+                    }
+                    Ok(RawHttpResponse {
+                        status: 401,
+                        headers: Vec::new(),
+                        body: body.to_vec(),
+                    })
+                },
+                (
+                    |req: &RawHttpRequest, res: &RawHttpResponse| {
+                        len > MAX_AUTH_REPLAY_BODY_BYTES || response_requires_auth(req, res, 0)
+                    },
+                    |graphql, res: &RawHttpResponse| response_signals_auth(graphql, res, 0),
+                ),
+                async |_| {
+                    renewals.set(renewals.get() + 1);
+                    Err(RemoteError::TransientNetwork)
+                },
+                |_, _| panic!("the request cannot be replayed"),
+            )
+            .await
+            .unwrap();
+            assert_eq!(response.body, body);
+            assert_eq!(response.status, 401);
+            assert_eq!(sent, 1);
+            assert_eq!(renewals.get(), 1);
         }
     }
 

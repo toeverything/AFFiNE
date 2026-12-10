@@ -46,11 +46,13 @@ struct BoundSession {
 
 impl BoundSession {
     fn classify(self, error: RemoteError) -> RemoteError {
-        if error == RemoteError::SessionExpired
-            && !self
-                .cloud
-                .upgrade()
-                .is_some_and(|cloud| cloud.confirmed_expiry(&self.scope, self.epoch))
+        if matches!(
+            error,
+            RemoteError::SessionExpired | RemoteError::AccountDeleted
+        ) && !self
+            .cloud
+            .upgrade()
+            .is_some_and(|cloud| cloud.confirmed_failure(&self.scope, self.epoch, &error))
         {
             return RemoteError::TransientNetwork;
         }

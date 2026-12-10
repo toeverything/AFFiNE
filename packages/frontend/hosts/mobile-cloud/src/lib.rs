@@ -4,6 +4,7 @@
 
 use affine_store::AccountScope;
 
+pub mod auth;
 pub mod callback;
 pub mod events;
 pub mod stream;

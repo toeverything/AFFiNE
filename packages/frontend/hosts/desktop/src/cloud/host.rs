@@ -135,6 +135,7 @@ impl CloudShared {
 
     /// Write the edits of every replica and close their sockets and databases.
     pub fn close_all(&self) -> ClientResult<()> {
+        self.auth.cancel_refreshes();
         self.search.shut_down();
         let replicas = std::mem::take(&mut *self.replicas.borrow_mut());
         let now_ms = unix_ms();
@@ -179,13 +180,16 @@ impl CloudShared {
             })
     }
 
-    pub(super) fn confirmed_expiry(&self, scope: &AccountScope, epoch: Option<u64>) -> bool {
+    pub(super) fn confirmed_failure(
+        &self,
+        scope: &AccountScope,
+        epoch: Option<u64>,
+        failure: &RemoteError,
+    ) -> bool {
         self.terminal
             .borrow()
             .get(scope)
-            .is_some_and(|(stamp, error)| {
-                Some(stamp.session_epoch) == epoch && *error == RemoteError::SessionExpired
-            })
+            .is_some_and(|(stamp, error)| Some(stamp.session_epoch) == epoch && error == failure)
     }
 
     fn connection_allowed(

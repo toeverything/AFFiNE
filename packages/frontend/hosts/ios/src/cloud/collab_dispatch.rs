@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 use affine_client::{
-    auth::{AccountAccess, SignInStep},
+    auth::{AccountAccess, NativeCredential, SignInStep, TokenStamp},
     remote::{
         OpaqueEventHub, PublicDocAddress, PublicDocBlob, PublicDocBundle, PublicDocHead,
         PublicDocReader, RemoteError, RemoteFuture,
@@ -36,7 +36,8 @@ use affine_compat_v027::{
     CompatV027Adapter, CompatV027PublicReader,
     api_client::ApiClientKind,
     http::{
-        HttpClient, NativeClient, NativePlatform, RawHttpRequest, RawHttpResponse, RawHttpTransport,
+        HttpClient, NativeClient, NativeHttpSession, NativePlatform, RawHttpRequest,
+        RawHttpResponse, RawHttpTransport, ScopedNativeHttp,
     },
 };
 use affine_store::AccountScope;
@@ -64,13 +65,24 @@ pub(super) enum WorkerMsg {
     PumpPeer(PeerKey),
     LookupToken {
         scope: AccountScope,
-        reply: oneshot::Sender<Option<(String, u64)>>,
+        expected_epoch: Option<u64>,
+        reply: oneshot::Sender<Result<NativeCredential, RemoteError>>,
     },
-    HandleCollabUnauthorized {
+    RefreshRejected {
         scope: AccountScope,
-        observed_generation: u64,
-        now_ms: i64,
-        reply: oneshot::Sender<Option<String>>,
+        observed: TokenStamp,
+        reply: oneshot::Sender<Result<NativeCredential, RemoteError>>,
+    },
+    ReplayFinished {
+        scope: AccountScope,
+        stamp: TokenStamp,
+        rejected: bool,
+    },
+    ConfirmedFailure {
+        scope: AccountScope,
+        epoch: u64,
+        error: RemoteError,
+        reply: oneshot::Sender<bool>,
     },
 }
 
@@ -116,14 +128,83 @@ impl CloudDispatch {
         )
     }
 
-    pub(super) fn scoped_adapter(
+    pub(super) async fn scoped_adapter(
+        self: &Arc<Self>,
+        scope: &AccountScope,
+    ) -> Result<(CompatV027Adapter<ScopedHttp>, u64), RemoteError> {
+        let token = self.lookup_token(scope, None).await?;
+        let mut adapter = CompatV027Adapter::new(
+            ScopedNativeHttp::new(
+                IosHttpTransport::new(self.host.clone()),
+                scope.clone(),
+                BoundSession {
+                    dispatch: self.clone(),
+                    scope: scope.clone(),
+                    epoch: token.stamp.session_epoch,
+                },
+            ),
+            self.native_client(),
+            current_epoch_ms(),
+        );
+        adapter.bind_bearer(Some((scope.clone(), token.access_token)));
+        Ok((adapter, token.stamp.session_epoch))
+    }
+
+    async fn lookup_token(
         &self,
         scope: &AccountScope,
-        token: String,
-    ) -> CompatV027Adapter<IosHttpTransport> {
-        let mut adapter = self.unscoped_adapter();
-        adapter.bind_bearer(Some((scope.clone(), token)));
-        adapter
+        expected_epoch: Option<u64>,
+    ) -> Result<NativeCredential, RemoteError> {
+        let (reply, received) = oneshot::channel();
+        if !self.send_msg(WorkerMsg::LookupToken {
+            scope: scope.clone(),
+            expected_epoch,
+            reply,
+        }) {
+            return Err(RemoteError::TransientNetwork);
+        }
+        received.await.map_err(|_| RemoteError::TransientNetwork)?
+    }
+
+    async fn refresh_rejected(
+        &self,
+        scope: &AccountScope,
+        observed: TokenStamp,
+    ) -> Result<NativeCredential, RemoteError> {
+        let (reply, received) = oneshot::channel();
+        if !self.send_msg(WorkerMsg::RefreshRejected {
+            scope: scope.clone(),
+            observed,
+            reply,
+        }) {
+            return Err(RemoteError::TransientNetwork);
+        }
+        received.await.map_err(|_| RemoteError::TransientNetwork)?
+    }
+
+    pub(super) async fn classify(
+        &self,
+        scope: AccountScope,
+        epoch: u64,
+        error: RemoteError,
+    ) -> RemoteError {
+        if !matches!(
+            error,
+            RemoteError::SessionExpired | RemoteError::AccountDeleted
+        ) {
+            return error;
+        }
+        let (reply, received) = oneshot::channel();
+        if self.send_msg(WorkerMsg::ConfirmedFailure {
+            scope,
+            epoch,
+            error: error.clone(),
+            reply,
+        }) && received.await.unwrap_or(false)
+        {
+            return error;
+        }
+        RemoteError::TransientNetwork
     }
 
     /// Hand `msg` to the worker. Returns `false` once the runtime closed.
@@ -212,49 +293,34 @@ pub(crate) fn active_cloud_test_guard() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|poison| poison.into_inner())
 }
 
-pub(super) async fn lookup_token(
-    dispatch: &CloudDispatch,
-    scope: &AccountScope,
-) -> Result<Option<(String, u64)>, RemoteError> {
-    let (tx, rx) = oneshot::channel();
-    {
-        let sender = dispatch
-            .clone_sender()
-            .ok_or(RemoteError::TransientNetwork)?;
-        if sender
-            .send(WorkerMsg::LookupToken {
-                scope: scope.clone(),
-                reply: tx,
-            })
-            .is_err()
-        {
-            return Err(RemoteError::TransientNetwork);
-        }
-    }
-    rx.await.map_err(|_| RemoteError::TransientNetwork)
+pub(super) type ScopedHttp = ScopedNativeHttp<IosHttpTransport, BoundSession>;
+
+pub(super) struct BoundSession {
+    dispatch: Arc<CloudDispatch>,
+    scope: AccountScope,
+    epoch: u64,
 }
 
-pub(super) async fn handle_unauthorized(
-    dispatch: &CloudDispatch,
-    scope: &AccountScope,
-    observed_generation: u64,
-) -> Option<String> {
-    let (tx, rx) = oneshot::channel();
-    {
-        let sender = dispatch.clone_sender()?;
-        if sender
-            .send(WorkerMsg::HandleCollabUnauthorized {
-                scope: scope.clone(),
-                observed_generation,
-                now_ms: current_epoch_ms(),
-                reply: tx,
-            })
-            .is_err()
-        {
-            return None;
-        }
+impl NativeHttpSession for BoundSession {
+    fn current(&self) -> RemoteFuture<'_, NativeCredential> {
+        Box::pin(self.dispatch.lookup_token(&self.scope, Some(self.epoch)))
     }
-    rx.await.ok().flatten()
+
+    fn renew(&self, observed: TokenStamp) -> RemoteFuture<'_, NativeCredential> {
+        Box::pin(self.dispatch.refresh_rejected(&self.scope, observed))
+    }
+
+    fn replay_finished(&self, stamp: TokenStamp, rejected: bool) {
+        self.dispatch.send_msg(WorkerMsg::ReplayFinished {
+            scope: self.scope.clone(),
+            stamp,
+            rejected,
+        });
+    }
+
+    fn now_ms(&self) -> i64 {
+        current_epoch_ms()
+    }
 }
 
 /// Late-binding anonymous HTTP transport for production shell initialization.

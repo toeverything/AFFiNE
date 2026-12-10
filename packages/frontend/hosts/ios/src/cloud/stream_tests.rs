@@ -22,13 +22,13 @@ use futures::executor::block_on;
 
 use super::{
     collab_dispatch::active_cloud_test_guard,
-    host_calls::{HostCallKind, HostCalls},
+    host_calls::{HostCallKind, HostCalls, HostReply},
     runtime::{CloudCommand, CloudConfig, CloudRuntime},
     stream::STREAM_FLOW_CANCELLED,
     transport::IosHttpTransport,
     vault::{
         IosCredentialVault,
-        tests::{FakeKeychain, drive, record, scope},
+        tests::{FakeKeychain, drive, record_without_access_expiry, scope},
     },
 };
 
@@ -303,8 +303,8 @@ fn byte_stream_port_isolates_account_bearers_and_maps_non_2xx_statuses() {
 
     let seed_calls = Arc::new(HostCalls::default());
     let mut vault = IosCredentialVault::new(seed_calls.clone());
-    let alice_rec = record(&alice, 1, 1);
-    let bob_rec = record(&bob, 2, 1);
+    let alice_rec = record_without_access_expiry(&alice, 1, 1);
+    let bob_rec = record_without_access_expiry(&bob, 2, 1);
     for rec in [alice_rec, bob_rec] {
         drive(&seed_calls, vault.compare_and_swap(None, rec), |kind| {
             keychain.answer(kind)
@@ -342,6 +342,7 @@ fn byte_stream_port_isolates_account_bearers_and_maps_non_2xx_statuses() {
             (429, vec![("Retry-After".into(), "3".into())], Vec::new()),
             (503, Vec::new(), Vec::new()),
             (302, vec![("Location".into(), "/other".into())], Vec::new()),
+            (401, Vec::new(), Vec::new()),
         ];
         while let Some((id, kind)) = host.next() {
             match kind {
@@ -349,6 +350,26 @@ fn byte_stream_port_isolates_account_bearers_and_maps_non_2xx_statuses() {
                     if let Some(reply) = kc.answer(&kind) {
                         host.complete(id, reply);
                     }
+                }
+                HostCallKind::Http { url, .. } => {
+                    let body = if url.ends_with("/api/auth/session/refresh") {
+                        serde_json::json!({
+                            "tokenType": "Bearer", "accessToken": "access-new",
+                            "refreshToken": "refresh-new", "expiresIn": 300,
+                            "session": { "id": "550e8400-e29b-41d4-a716-446655440000" }
+                        })
+                    } else {
+                        assert!(url.ends_with("/api/auth/session"));
+                        serde_json::json!({"user":{"id":"alice"}})
+                    };
+                    host.complete(
+                        id,
+                        HostReply {
+                            status: 200,
+                            headers: Vec::new(),
+                            body: body.to_string().into_bytes(),
+                        },
+                    );
                 }
                 HostCallKind::HttpStreamOpen {
                     stream,
@@ -422,8 +443,12 @@ fn byte_stream_port_isolates_account_bearers_and_maps_non_2xx_statuses() {
         );
     }
 
+    assert_eq!(
+        block_on(port.open_stream(&alice, req())).err(),
+        Some(RemoteError::TransientNetwork)
+    );
     let seen = seen_auth.lock().expect("seen").clone();
-    assert_eq!(seen.len(), 6);
+    assert_eq!(seen.len(), 7);
     assert_eq!(
         seen[0],
         (
