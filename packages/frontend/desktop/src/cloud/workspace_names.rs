@@ -31,7 +31,7 @@ pub(crate) struct WorkspaceNameCache {
     tracked_scopes: BTreeSet<AccountScope>,
     scope_epochs: BTreeMap<AccountScope, Option<u64>>,
     next_request_id: u64,
-    in_flight: BTreeMap<(AccountScope, String), u64>,
+    in_flight: Vec<((AccountScope, String), u64)>,
     fetched: BTreeSet<(AccountScope, String)>,
     failed: BTreeSet<(AccountScope, String)>,
     state_epoch: u64,
@@ -39,6 +39,18 @@ pub(crate) struct WorkspaceNameCache {
 }
 
 impl WorkspaceNameCache {
+    fn in_flight_index(&self, key: &(AccountScope, String)) -> Option<usize> {
+        self.in_flight
+            .iter()
+            .position(|(current, _)| current == key)
+    }
+
+    #[cfg(test)]
+    fn in_flight_request(&self, key: &(AccountScope, String)) -> Option<&u64> {
+        self.in_flight_index(key)
+            .map(|index| &self.in_flight[index].1)
+    }
+
     pub(crate) fn get(&self, scope: &AccountScope, workspace_id: &str) -> Option<&str> {
         self.names
             .get(&(scope.clone(), workspace_id.to_owned()))
@@ -52,7 +64,7 @@ impl WorkspaceNameCache {
         self.tracked_scopes.remove(scope);
         self.scope_epochs.remove(scope);
         self.in_flight
-            .retain(|(entry_scope, _), _| entry_scope != scope);
+            .retain(|((entry_scope, _), _)| entry_scope != scope);
         self.fetched.retain(|(entry_scope, _)| entry_scope != scope);
         self.failed.retain(|(entry_scope, _)| entry_scope != scope);
         self.bump_state_epoch();
@@ -433,7 +445,7 @@ impl DesktopShellView {
                     continue;
                 }
                 let key = (scope.clone(), workspace.id.clone());
-                if self.cloud.workspace_names.in_flight.contains_key(&key)
+                if self.cloud.workspace_names.in_flight_index(&key).is_some()
                     || self.cloud.workspace_names.fetched.contains(&key)
                     || self.cloud.workspace_names.failed.contains(&key)
                 {
@@ -452,16 +464,21 @@ impl DesktopShellView {
             let key = (scope.clone(), workspace_id.clone());
             let request_id = self.cloud.workspace_names.allocate_request_id();
             let auth_epoch = self.cloud.auth_generations.get(&scope).copied();
-            self.cloud
-                .workspace_names
-                .in_flight
-                .insert(key.clone(), request_id);
+            let names = &mut self.cloud.workspace_names;
+            if let Some(index) = names.in_flight_index(&key) {
+                names.in_flight[index].1 = request_id;
+            } else {
+                names.in_flight.push((key.clone(), request_id));
+            }
             let mut port = factory();
             cx.spawn(async move |shell, cx| {
                 let snapshot = port.workspace_root_snapshot(&scope, &workspace_id).await;
                 let _ = shell.update(cx, |this, cx| {
-                    if this.cloud.workspace_names.in_flight.get(&key) == Some(&request_id) {
-                        this.cloud.workspace_names.in_flight.remove(&key);
+                    let names = &mut this.cloud.workspace_names;
+                    if let Some(index) = names.in_flight_index(&key)
+                        && names.in_flight[index].1 == request_id
+                    {
+                        names.in_flight.swap_remove(index);
                     }
                     this.cloud.workspace_names.bump_state_epoch();
                     let still_current = this.cloud.access(&scope) == AccountAccess::Active
@@ -1295,8 +1312,8 @@ mod tests {
                     assert!(
                         view.cloud
                             .workspace_names
-                            .in_flight
-                            .contains_key(&(scope(), ws_id.into()))
+                            .in_flight_index(&(scope(), ws_id.into()))
+                            .is_some()
                     );
                     view.sign_out_cloud(scope(), None, cx);
                 })
@@ -1344,8 +1361,7 @@ mod tests {
                     *view
                         .cloud
                         .workspace_names
-                        .in_flight
-                        .get(&(scope(), ws_id.into()))
+                        .in_flight_request(&(scope(), ws_id.into()))
                         .expect("first in-flight request")
                 })
                 .expect("view")
@@ -1365,8 +1381,7 @@ mod tests {
                     *view
                         .cloud
                         .workspace_names
-                        .in_flight
-                        .get(&(scope(), ws_id.into()))
+                        .in_flight_request(&(scope(), ws_id.into()))
                         .expect("second in-flight request")
                 })
                 .expect("view")
@@ -1383,8 +1398,7 @@ mod tests {
                     assert_eq!(
                         view.cloud
                             .workspace_names
-                            .in_flight
-                            .get(&(scope(), ws_id.into())),
+                            .in_flight_request(&(scope(), ws_id.into())),
                         Some(&second_req_id),
                         "stale reply must not remove newer in-flight tracking"
                     );

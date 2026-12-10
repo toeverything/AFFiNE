@@ -367,16 +367,15 @@ struct DeferredSessionEntry {
     docs: BTreeMap<String, u64>,
 }
 
-fn deferred_session_registry() -> &'static Mutex<BTreeMap<u64, DeferredSessionEntry>> {
-    static REGISTRY: OnceLock<Mutex<BTreeMap<u64, DeferredSessionEntry>>> = OnceLock::new();
-    REGISTRY.get_or_init(|| Mutex::new(BTreeMap::new()))
-}
+type DeferredSessionRegistry = Vec<(u64, DeferredSessionEntry)>;
 
-fn lock_deferred_registry() -> std::sync::MutexGuard<'static, BTreeMap<u64, DeferredSessionEntry>> {
-    let mut guard = deferred_session_registry()
+fn lock_deferred_registry() -> std::sync::MutexGuard<'static, DeferredSessionRegistry> {
+    static REGISTRY: OnceLock<Mutex<DeferredSessionRegistry>> = OnceLock::new();
+    let mut guard = REGISTRY
+        .get_or_init(|| Mutex::new(Vec::new()))
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    guard.retain(|_, entry| entry.directory.strong_count() > 0);
+    guard.retain(|(_, entry)| entry.directory.strong_count() > 0);
     guard
 }
 
@@ -396,13 +395,15 @@ pub(crate) fn record_deferred_session_docs(
     docs: BTreeMap<String, u64>,
 ) {
     let mut guard = lock_deferred_registry();
-    guard.insert(
-        client_id,
-        DeferredSessionEntry {
-            directory: Arc::downgrade(dir),
-            docs,
-        },
-    );
+    let entry = DeferredSessionEntry {
+        directory: Arc::downgrade(dir),
+        docs,
+    };
+    if let Some((_, current)) = guard.iter_mut().find(|(id, _)| *id == client_id) {
+        *current = entry;
+    } else {
+        guard.push((client_id, entry));
+    }
 }
 
 /// Update the stored revision of `doc_id` for a tracked local session after a cross-tab merge.
@@ -413,7 +414,7 @@ pub(crate) fn upsert_deferred_session_doc(
     revision: u64,
 ) {
     let mut guard = lock_deferred_registry();
-    if let Some(entry) = guard.get_mut(&client_id)
+    if let Some((_, entry)) = guard.iter_mut().find(|(id, _)| *id == client_id)
         && same_directory(&entry.directory, dir)
     {
         entry.docs.insert(doc_id, revision);
@@ -427,7 +428,7 @@ pub(crate) fn remove_deferred_session_doc(
     doc_id: &str,
 ) {
     let mut guard = lock_deferred_registry();
-    if let Some(entry) = guard.get_mut(&client_id)
+    if let Some((_, entry)) = guard.iter_mut().find(|(id, _)| *id == client_id)
         && same_directory(&entry.directory, dir)
     {
         entry.docs.remove(doc_id);
@@ -437,8 +438,8 @@ pub(crate) fn remove_deferred_session_doc(
 /// Fast check before locking a session: true only if any live local session defers `doc_id`.
 pub(crate) fn has_deferred_session_doc(doc_id: &str) -> bool {
     lock_deferred_registry()
-        .values()
-        .any(|entry| entry.docs.contains_key(doc_id))
+        .iter()
+        .any(|(_, entry)| entry.docs.contains_key(doc_id))
 }
 
 /// Take the expected stored revision of `doc_id` if it is deferred for `(client_id, dir)`.
@@ -448,7 +449,7 @@ pub(crate) fn take_deferred_session_doc_revision(
     doc_id: &str,
 ) -> Option<u64> {
     let mut guard = lock_deferred_registry();
-    let entry = guard.get_mut(&client_id)?;
+    let (_, entry) = guard.iter_mut().find(|(id, _)| *id == client_id)?;
     if !same_directory(&entry.directory, dir) {
         return None;
     }

@@ -1,9 +1,7 @@
-use std::{
-    collections::{BTreeMap, HashMap},
-    ops::Bound::{Excluded, Unbounded},
-    rc::Rc,
-    sync::Arc,
-};
+use std::{collections::HashMap, rc::Rc, sync::Arc};
+
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::BTreeMap;
 
 use ui::Context;
 
@@ -16,25 +14,78 @@ use crate::{
 type BlobEntry = (String, Arc<Vec<u8>>);
 
 #[derive(Default)]
+pub(super) struct BlobEntries {
+    // Revisions increase even when an entry is removed.
+    ordered: Vec<(usize, Option<BlobEntry>)>,
+    live: usize,
+}
+
+impl BlobEntries {
+    fn get(&self, revision: usize) -> Option<&BlobEntry> {
+        let index = self
+            .ordered
+            .binary_search_by_key(&revision, |(key, _)| *key)
+            .ok()?;
+        self.ordered[index].1.as_ref()
+    }
+
+    fn push(&mut self, revision: usize, entry: BlobEntry) {
+        self.ordered.push((revision, Some(entry)));
+        self.live += 1;
+    }
+
+    fn remove(&mut self, revision: usize) {
+        let Ok(index) = self
+            .ordered
+            .binary_search_by_key(&revision, |(key, _)| *key)
+        else {
+            return;
+        };
+        self.ordered[index].1 = None;
+        self.live -= 1;
+        // Keep at most one empty slot per live entry without moving the tail on each removal.
+        let live = self.len();
+        if self.ordered.len() - live > live {
+            self.ordered.retain(|(_, entry)| entry.is_some());
+        }
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.live
+    }
+
+    pub(super) fn values(&self) -> impl Iterator<Item = &BlobEntry> {
+        self.ordered.iter().filter_map(|(_, entry)| entry.as_ref())
+    }
+
+    fn changes_since(&self, revision: usize) -> impl Iterator<Item = &BlobEntry> {
+        let start = self.ordered.partition_point(|(key, _)| *key <= revision);
+        self.ordered[start..]
+            .iter()
+            .filter_map(|(_, entry)| entry.as_ref())
+    }
+}
+
+#[derive(Default)]
 pub(super) struct WorkspaceBlobs {
     pub(super) revision: usize,
     // Keep one buffer per source and index it by its most recent change.
-    pub(super) entries: BTreeMap<usize, BlobEntry>,
+    pub(super) entries: BlobEntries,
     sources: HashMap<String, usize>,
 }
 
 impl WorkspaceBlobs {
     fn get(&self, source: &str) -> Option<&Arc<Vec<u8>>> {
         let revision = self.sources.get(source)?;
-        self.entries.get(revision).map(|(_, bytes)| bytes)
+        self.entries.get(*revision).map(|(_, bytes)| bytes)
     }
 
     fn put(&mut self, source: String, bytes: Arc<Vec<u8>>) {
         self.revision += 1;
         if let Some(previous) = self.sources.insert(source.clone(), self.revision) {
-            self.entries.remove(&previous);
+            self.entries.remove(previous);
         }
-        self.entries.insert(self.revision, (source, bytes));
+        self.entries.push(self.revision, (source, bytes));
     }
 }
 
@@ -91,7 +142,7 @@ impl DesktopEditorHost {
         if let Some(blobs) = self.workspace_blobs.get_mut(workspace_id)
             && let Some(revision) = blobs.sources.remove(source)
         {
-            blobs.entries.remove(&revision);
+            blobs.entries.remove(revision);
             blobs.revision += 1;
         }
     }
@@ -208,8 +259,7 @@ impl DesktopEditorHost {
             let doc = mounted.entity.read(cx).document();
             let updates: Vec<_> = blobs
                 .entries
-                .range((Excluded(mounted.blob_cursor), Unbounded))
-                .map(|(_, entry)| entry)
+                .changes_since(mounted.blob_cursor)
                 .filter(|(source, bytes)| {
                     doc.blobs
                         .get(source)
@@ -226,5 +276,35 @@ impl DesktopEditorHost {
             }
         }
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blob_changes_keep_revision_order_across_replacements_and_compaction() {
+        let mut blobs = WorkspaceBlobs::default();
+        for (source, byte) in [("a", 1), ("b", 2), ("c", 3), ("a", 4), ("b", 5)] {
+            blobs.put(source.into(), Arc::new(vec![byte]));
+        }
+        let revision = blobs.sources.remove("c").unwrap();
+        blobs.entries.remove(revision);
+        blobs.revision += 1;
+
+        assert_eq!(blobs.entries.ordered.len(), 2);
+        assert_eq!(blobs.entries.len(), 2);
+        assert!(blobs.get("c").is_none());
+        assert_eq!(blobs.get("a").unwrap().as_slice(), &[4]);
+        assert_eq!(blobs.get("b").unwrap().as_slice(), &[5]);
+        for (cursor, expected) in [(0, &["a", "b"][..]), (4, &["b"][..]), (5, &[][..])] {
+            let sources: Vec<_> = blobs
+                .entries
+                .changes_since(cursor)
+                .map(|(source, _)| source.as_str())
+                .collect();
+            assert_eq!(sources, expected);
+        }
     }
 }

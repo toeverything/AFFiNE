@@ -365,9 +365,9 @@ fn set_local_storage(key: &str, value: &str) {
 
 /// Per-window / per-session explorer preference manager with diff-gated storage writes.
 pub(crate) struct ExplorerPrefsStore {
-    workspaces: BTreeMap<String, WorkspaceExplorerPrefs>,
+    workspaces: Vec<(String, WorkspaceExplorerPrefs)>,
     last_saved_json: BTreeMap<String, String>,
-    bound_ids: BTreeMap<String, usize>,
+    bound_ids: Vec<(String, usize)>,
     pin_revisions: BTreeMap<String, u64>,
     storage: Box<dyn PrefsStorageBackend>,
 }
@@ -381,9 +381,9 @@ impl Default for ExplorerPrefsStore {
 impl ExplorerPrefsStore {
     pub(crate) fn with_backend(storage: Box<dyn PrefsStorageBackend>) -> Self {
         Self {
-            workspaces: BTreeMap::new(),
+            workspaces: Vec::new(),
             last_saved_json: BTreeMap::new(),
-            bound_ids: BTreeMap::new(),
+            bound_ids: Vec::new(),
             pin_revisions: BTreeMap::new(),
             storage,
         }
@@ -394,7 +394,22 @@ impl ExplorerPrefsStore {
     }
 
     pub(crate) fn workspace_prefs(&mut self, workspace_id: &str) -> &mut WorkspaceExplorerPrefs {
-        self.workspaces.entry(workspace_id.to_owned()).or_default()
+        let index = match self.workspace_index(workspace_id) {
+            Ok(index) => index,
+            Err(index) => {
+                self.workspaces.insert(
+                    index,
+                    (workspace_id.to_owned(), WorkspaceExplorerPrefs::default()),
+                );
+                index
+            }
+        };
+        &mut self.workspaces[index].1
+    }
+
+    fn workspace_index(&self, workspace_id: &str) -> Result<usize, usize> {
+        self.workspaces
+            .binary_search_by(|(key, _)| key.as_str().cmp(workspace_id))
     }
 
     pub(crate) fn sync_workspace_prefs_with_local(
@@ -405,16 +420,24 @@ impl ExplorerPrefsStore {
         load_local: impl FnOnce() -> Option<String>,
         save_local: &mut dyn FnMut(&str, &str) -> bool,
     ) {
-        let new_workspace = !self.workspaces.contains_key(workspace_id);
+        let new_workspace = self.workspace_index(workspace_id).is_err();
+        let binding = self
+            .bound_ids
+            .binary_search_by(|(key, _)| key.as_str().cmp(workspace_id));
         let bind_changed =
-            bind_id != 0 && self.bound_ids.get(workspace_id).copied() != Some(bind_id);
+            bind_id != 0 && binding.ok().map(|index| self.bound_ids[index].1) != Some(bind_id);
         let local_raw = bind_changed.then(load_local).flatten();
         let reload = new_workspace || (bind_changed && local_raw.is_some());
         let save_to_new_binding = bind_changed
             && local_raw.is_none()
             && self.last_saved_json.remove(workspace_id).is_some();
         if bind_changed {
-            self.bound_ids.insert(workspace_id.to_owned(), bind_id);
+            match binding {
+                Ok(index) => self.bound_ids[index].1 = bind_id,
+                Err(index) => self
+                    .bound_ids
+                    .insert(index, (workspace_id.to_owned(), bind_id)),
+            }
         }
 
         let revision = store.derived.meta_rev;
@@ -435,11 +458,11 @@ impl ExplorerPrefsStore {
                 Some(parsed)
             });
             if let Some(prefs) = loaded {
-                self.workspaces.insert(workspace_id.to_owned(), prefs);
+                *self.workspace_prefs(workspace_id) = prefs;
             }
         }
 
-        let prefs = self.workspaces.entry(workspace_id.to_owned()).or_default();
+        let prefs = self.workspace_prefs(workspace_id);
         if !prefs.pinned_seeded_from_db || has_db_table {
             prefs.pinned_collections = store.pinned_collection_ids_from_db();
             prefs.pinned_seeded_from_db = true;
@@ -465,7 +488,7 @@ impl ExplorerPrefsStore {
         save_local: &mut dyn FnMut(&str, &str) -> bool,
     ) -> &mut WorkspaceExplorerPrefs {
         self.sync_workspace_prefs_with_local(workspace_id, store, bind_id, load_local, save_local);
-        self.workspaces.entry(workspace_id.to_owned()).or_default()
+        self.workspace_prefs(workspace_id)
     }
 
     pub(crate) fn persist_with(
@@ -473,10 +496,10 @@ impl ExplorerPrefsStore {
         workspace_id: &str,
         save_local: &mut dyn FnMut(&str, &str) -> bool,
     ) -> bool {
-        let Some(prefs) = self.workspaces.get(workspace_id) else {
+        let Ok(index) = self.workspace_index(workspace_id) else {
             return false;
         };
-        let Ok(json) = serde_json::to_string(prefs) else {
+        let Ok(json) = serde_json::to_string(&self.workspaces[index].1) else {
             return false;
         };
         if self.last_saved_json.get(workspace_id) == Some(&json) {
@@ -888,7 +911,7 @@ mod tests {
             },
         );
         assert_eq!(loads, 1);
-        assert!(prefs_store.workspaces.contains_key(&ws));
+        assert!(prefs_store.workspace_index(&ws).is_ok());
 
         // Hot hit with same bind_id and meta_rev must not call load_local, save_local, or storage.
         let writes_before = *storage.writes.borrow();

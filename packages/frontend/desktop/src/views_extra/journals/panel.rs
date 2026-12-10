@@ -1,7 +1,7 @@
 //! What the Journal tab of the right sidebar shows under its month calendar: the journals that
 //! share the selected date, and the documents created or updated on that date.
 
-use std::{cell::Cell, collections::BTreeMap, ops::Range, rc::Rc};
+use std::{cell::Cell, ops::Range, rc::Rc};
 
 use affine_i18n::Key;
 use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
@@ -38,33 +38,40 @@ const MOUNT_ALL: usize = 24;
 /// The rows that a long list mounts above and below the viewport.
 const OVERSCAN_ROWS: usize = 4;
 
+type DayIndex = Box<[(i64, Rc<[String]>)]>;
+
 /// The documents outside Trash by local calendar day: the journals of each date, and the
 /// documents created or updated on each day.
 pub(super) struct Activity {
     /// The workspace and metadata revision that the index comes from. The revision advances on
     /// each change to a journal date, to Trash, to the document list, and to an updated time.
     key: (String, u64),
-    created: BTreeMap<i64, Rc<[String]>>,
-    updated: BTreeMap<i64, Rc<[String]>>,
-    journals: BTreeMap<i64, Rc<[String]>>,
+    created: DayIndex,
+    updated: DayIndex,
+    journals: DayIndex,
 }
 
 /// Groups `(id, time, day)` entries by day. Each day lists its documents oldest first, and IDs
 /// break ties.
-fn by_day(mut entries: Vec<(String, i64, i64)>) -> BTreeMap<i64, Rc<[String]>> {
+fn by_day(mut entries: Vec<(String, i64, i64)>) -> DayIndex {
     entries.sort_unstable_by(|(a, a_ms, a_day), (b, b_ms, b_day)| {
         (a_day, a_ms, a).cmp(&(b_day, b_ms, b))
     });
-    let mut days = BTreeMap::new();
+    let mut days = Vec::new();
     let mut entries = entries.into_iter().peekable();
     while let Some((id, _, day)) = entries.next() {
         let mut ids = vec![id];
         while let Some((id, ..)) = entries.next_if(|entry| entry.2 == day) {
             ids.push(id);
         }
-        days.insert(day, ids.into());
+        days.push((day, ids.into()));
     }
-    days
+    days.into_boxed_slice()
+}
+
+fn documents_on(days: &[(i64, Rc<[String]>)], day: i64) -> &[String] {
+    days.binary_search_by_key(&day, |(key, _)| *key)
+        .map_or(&[][..], |index| days[index].1.as_ref())
 }
 
 impl Activity {
@@ -139,20 +146,20 @@ impl Activity {
             Field::Created => &self.created,
             Field::Updated => &self.updated,
         };
-        days.get(&day).map_or(&[][..], |ids| &ids[..])
+        documents_on(days, day)
     }
 
     /// The journals of `day` in ID order.
     fn journals_on(&self, day: i64) -> &[String] {
-        self.journals.get(&day).map_or(&[][..], |ids| &ids[..])
+        documents_on(&self.journals, day)
     }
 
     pub(super) fn has_journal(&self, day: i64) -> bool {
-        self.journals.contains_key(&day)
+        !self.journals_on(day).is_empty()
     }
 
     pub(super) fn has_activity(&self, day: i64) -> bool {
-        self.created.contains_key(&day) || self.updated.contains_key(&day)
+        !self.on(Field::Created, day).is_empty() || !self.on(Field::Updated, day).is_empty()
     }
 }
 
@@ -850,8 +857,11 @@ mod tests {
             entry("doc-other-day", 0, day + 1),
             entry("doc-a", 10, day),
         ]);
-        assert_eq!(&*days[&day], ["doc-a", "doc-b", "doc-late"]);
-        assert_eq!(&*days[&(day + 1)], ["doc-other-day"]);
+        assert_eq!(
+            super::documents_on(&days, day),
+            ["doc-a", "doc-b", "doc-late"]
+        );
+        assert_eq!(super::documents_on(&days, day + 1), ["doc-other-day"]);
         assert_eq!(days.len(), 2);
     }
 

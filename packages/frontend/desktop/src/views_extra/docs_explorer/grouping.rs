@@ -3,7 +3,7 @@
 use std::{
     borrow::Cow,
     cmp::Ordering,
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     rc::Rc,
 };
 
@@ -107,7 +107,7 @@ pub(super) fn group_docs(
     match group_by {
         ExplorerGroupBy::CreatedAt | ExplorerGroupBy::UpdatedAt => {
             let is_created = matches!(group_by, ExplorerGroupBy::CreatedAt);
-            let mut dated: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+            let mut dated: HashMap<i64, Vec<String>> = HashMap::new();
             let mut missing: Vec<String> = Vec::new();
             for doc in docs {
                 let ts = if is_created {
@@ -122,6 +122,8 @@ pub(super) fn group_docs(
                     missing.push(doc.id.clone());
                 }
             }
+            let mut dated: Vec<_> = dated.into_iter().collect();
+            dated.sort_unstable_by_key(|(day, _)| *day);
             let mut out: Vec<ExplorerGroup> = dated
                 .into_iter()
                 .rev()
@@ -350,7 +352,7 @@ pub(super) fn group_docs(
                 }
                 return out;
             }
-            let mut buckets: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+            let mut buckets: HashMap<&str, Vec<String>> = HashMap::new();
             let mut empty = Vec::new();
             for doc in docs {
                 if let Some(val) = props
@@ -359,15 +361,16 @@ pub(super) fn group_docs(
                     .and_then(|map| map.get(prop_id))
                     .filter(|s| !s.is_empty())
                 {
-                    if let Some(ids) = buckets.get_mut(val.as_str()) {
-                        ids.push(doc.id.clone());
-                    } else {
-                        buckets.insert(val.as_str(), vec![doc.id.clone()]);
-                    }
+                    buckets
+                        .entry(val.as_str())
+                        .or_default()
+                        .push(doc.id.clone());
                 } else {
                     empty.push(doc.id.clone());
                 }
             }
+            let mut buckets: Vec<_> = buckets.into_iter().collect();
+            buckets.sort_unstable_by_key(|(key, _)| *key);
             let mut out: Vec<ExplorerGroup> = buckets
                 .into_iter()
                 .map(|(val, doc_ids)| ExplorerGroup {

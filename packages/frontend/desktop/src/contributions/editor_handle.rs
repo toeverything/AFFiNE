@@ -3,7 +3,6 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
     fmt,
     rc::Rc,
     sync::Arc,
@@ -35,8 +34,47 @@ pub(crate) struct LivePane {
 #[derive(Default)]
 pub(crate) struct LivePanes {
     pub(crate) active: Option<PaneId>,
-    pub(crate) panes: BTreeMap<PaneId, LivePane>,
+    pub(crate) panes: LivePaneMap,
     pub(super) rendering: Rc<Cell<bool>>,
+}
+
+#[derive(Default)]
+pub(crate) struct LivePaneMap(Vec<(PaneId, LivePane)>);
+
+impl LivePaneMap {
+    fn position(&self, id: &PaneId) -> Result<usize, usize> {
+        self.0.binary_search_by_key(id, |(key, _)| *key)
+    }
+
+    pub(crate) fn get(&self, id: &PaneId) -> Option<&LivePane> {
+        self.position(id).ok().map(|index| &self.0[index].1)
+    }
+
+    pub(crate) fn insert(&mut self, id: PaneId, pane: LivePane) -> Option<LivePane> {
+        match self.position(&id) {
+            Ok(index) => Some(std::mem::replace(&mut self.0[index].1, pane)),
+            Err(index) => {
+                self.0.insert(index, (id, pane));
+                None
+            }
+        }
+    }
+
+    pub(crate) fn remove(&mut self, id: &PaneId) -> Option<LivePane> {
+        self.position(id).ok().map(|index| self.0.remove(index).1)
+    }
+
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &PaneId> {
+        self.0.iter().map(|(id, _)| id)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+    }
 }
 
 /// Marks the shell as rendering until it drops.
@@ -76,12 +114,15 @@ impl DesktopShellView {
 
     /// Record what every pane shows.
     pub(crate) fn sync_live_panes(&mut self) {
-        let panes: BTreeMap<_, _> = (self.state.split.panes.iter())
-            .filter_map(|pane| Some((pane.id, self.live_pane(pane.id)?)))
-            .collect();
+        let mut panes = LivePaneMap::default();
+        for pane in &self.state.split.panes {
+            if let Some(live) = self.live_pane(pane.id) {
+                panes.insert(pane.id, live);
+            }
+        }
         self.contributions
             .bound
-            .retain(|pane, _| panes.contains_key(pane));
+            .retain(|pane, _| panes.get(pane).is_some());
         let mut live = self.contributions.live.borrow_mut();
         live.panes = panes;
         live.active = Some(self.state.split.active().id);

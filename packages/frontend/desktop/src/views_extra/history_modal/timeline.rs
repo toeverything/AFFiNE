@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use affine_i18n::Key;
 use ui::prelude::FluentBuilder as _;
@@ -23,7 +23,7 @@ pub(super) fn render_timeline(
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
 ) -> ui::Div {
-    let mut days = BTreeMap::<i64, Vec<_>>::new();
+    let mut rows = Vec::with_capacity(history.entries.len());
     for (idx, entry) in history.entries.iter().enumerate() {
         let selected = history.selected_idx == Some(idx);
         let local = dates::local_time(
@@ -84,7 +84,7 @@ pub(super) fn render_timeline(
                     .child(avatar(author, entry.editor_avatar_url.as_deref()))
                     .child(div().min_w_0().truncate().child(name.to_owned())),
             );
-        days.entry(local.day).or_default().push(row);
+        rows.push((local.day, idx, row.into_any_element()));
     }
 
     let more = history.has_more.then(|| {
@@ -111,17 +111,14 @@ pub(super) fn render_timeline(
         .pb(px(16.0));
     scroll.style().overflow.y = Some(ui::Overflow::Scroll);
     let today = crate::state::parse_day(&shell.state.today_date);
-    let groups = days
-        .into_iter()
-        .map(|(day, rows)| {
-            (
-                day,
-                rows.into_iter()
-                    .map(IntoElement::into_any_element)
-                    .collect(),
-            )
-        })
-        .collect();
+    rows.sort_unstable_by_key(|(day, idx, _)| (*day, *idx));
+    let mut groups: Vec<(i64, Vec<ui::AnyElement>)> = Vec::new();
+    for (day, _, row) in rows {
+        match groups.last_mut() {
+            Some((last_day, group)) if *last_day == day => group.push(row),
+            _ => groups.push((day, vec![row])),
+        }
+    }
     div()
         .snapshot(
             ui::snap_id!("desktop.history.timeline"),
@@ -201,7 +198,7 @@ fn avatar(name: Option<&str>, url: Option<&str>) -> ui::Div {
 
 struct Days {
     generation: u64,
-    groups: BTreeMap<i64, Vec<ui::AnyElement>>,
+    groups: Vec<(i64, Vec<ui::AnyElement>)>,
     today: Option<i64>,
     locale: Locale,
     palette: DesktopPalette,
@@ -215,7 +212,7 @@ impl RenderOnce for Days {
         });
         let palette = self.palette;
         let mut list = div().flex().flex_col().gap(px(8.0)).px(px(8.0));
-        let last_day = self.groups.first_key_value().map(|(&day, _)| day);
+        let last_day = self.groups.first().map(|(day, _)| *day);
         for (day, rows) in self.groups.into_iter().rev() {
             let collapsed = state.read(app).contains(&day);
             let state = state.clone();
