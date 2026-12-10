@@ -89,10 +89,13 @@ fn block_text(content: &BlockContent) -> String {
         }
         BlockContent::Latex { latex } => push_line(&mut text, latex),
         BlockContent::Table(table) => {
-            for row in &table.rows {
-                for column in &table.columns {
-                    if let Some(cell) = table.cell(&row.row_id, &column.column_id) {
-                        push_line(&mut text, &cell.text.plain);
+            if !table.cells.is_empty() {
+                text.reserve(table.cells.len().saturating_mul(16));
+                for row in &table.rows {
+                    for column in &table.columns {
+                        if let Some(cell) = table.cell(&row.row_id, &column.column_id) {
+                            push_line(&mut text, &cell.text.plain);
+                        }
                     }
                 }
             }
@@ -103,49 +106,142 @@ fn block_text(content: &BlockContent) -> String {
     text
 }
 
+enum ColumnKind<'a> {
+    Select(Vec<(&'a str, &'a str)>),
+    Plain,
+}
+
+struct CompiledColumn<'a>(&'a str, usize, ColumnKind<'a>);
+
+fn compile_database_columns(data: &DatabaseData) -> (Vec<CompiledColumn<'_>>, Vec<&str>) {
+    let mut cols = Vec::with_capacity(data.columns.len());
+    for column in &data.columns {
+        let kind = match column.column_type.as_str() {
+            "title" | "number" | "progress" | "checkbox" | "date" | "created-time" => continue,
+            "select" | "multi-select" => {
+                let Some(items) = column.data.get("options").and_then(|v| v.as_array()) else {
+                    continue;
+                };
+                let mut opts = Vec::with_capacity(items.len());
+                for o in items {
+                    if let (Some(id), Some(v)) = (
+                        o.get("id").and_then(|v| v.as_str()),
+                        o.get("value").and_then(|v| v.as_str()),
+                    ) {
+                        opts.push((id, v));
+                    }
+                }
+                if opts.is_empty() {
+                    continue;
+                }
+                opts.sort_by_key(|&(id, _)| id);
+                opts.dedup_by_key(|(id, _)| *id);
+                ColumnKind::Select(opts)
+            }
+            _ => ColumnKind::Plain,
+        };
+        cols.push(CompiledColumn(&column.id, 0, kind));
+    }
+    if cols.len() < 3 {
+        return (cols, Vec::new());
+    }
+    let mut unique_ids: Vec<&str> = cols.iter().map(|c| c.0).collect();
+    unique_ids.sort_unstable();
+    unique_ids.dedup();
+    for col in &mut cols {
+        if let Ok(slot) = unique_ids.binary_search(&col.0) {
+            col.1 = slot;
+        }
+    }
+    (cols, unique_ids)
+}
+
+fn push_database_cell(text: &mut String, kind: &ColumnKind<'_>, value: &DatabaseCellValue) {
+    match kind {
+        ColumnKind::Select(options) => {
+            let mut push_option = |id: &str| {
+                if let Ok(i) = options.binary_search_by_key(&id, |&(k, _)| k)
+                    && let Some(&(_, name)) = options.get(i)
+                {
+                    push_line(text, name);
+                }
+            };
+            match value {
+                DatabaseCellValue::Text(id) => push_option(id),
+                DatabaseCellValue::MultiSelect(ids) => ids.iter().for_each(|id| push_option(id)),
+                DatabaseCellValue::Json(ids) => {
+                    if let Some(items) = ids.as_array() {
+                        items
+                            .iter()
+                            .filter_map(|v| v.as_str())
+                            .for_each(push_option);
+                    }
+                }
+                _ => {}
+            }
+        }
+        ColumnKind::Plain => value.as_str().into_iter().for_each(|s| push_line(text, s)),
+    }
+}
+
 /// Add the title, the column names, and the shown cell text of `data` to `text`, row by row and
-/// column by column, each row after its title. Select cells show the names of their options. Cells that a column formats (numbers,
-/// progress, check boxes, and dates) are not added.
+/// column by column, each row after its title. Select cells show the names of their options. Cells
+/// that a column formats (numbers, progress, check boxes, and dates) are not added.
 fn push_database(text: &mut String, data: &DatabaseData) {
     push_line(text, &data.title.plain);
     for column in &data.columns {
         push_line(text, &column.name);
     }
+    if data.rows.is_empty() {
+        return;
+    }
+    let (cols, unique_ids) = if data.cells.is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        compile_database_columns(data)
+    };
+    let reserve = data.rows.len().saturating_mul(16).saturating_add(
+        usize::from(!cols.is_empty()).saturating_mul(data.cells.len().saturating_mul(8)),
+    );
+    text.reserve(reserve);
+    if unique_ids.is_empty() {
+        for row in &data.rows {
+            push_line(text, &row.title.plain);
+            for col in &cols {
+                if let Some(value) = data.cell(&row.row_id, col.0) {
+                    push_database_cell(text, &col.2, value);
+                }
+            }
+        }
+        return;
+    }
+    let mut slots: Vec<Option<&DatabaseCellValue>> = vec![None; unique_ids.len()];
     for row in &data.rows {
         push_line(text, &row.title.plain);
-        for column in &data.columns {
-            let Some(value) = data.cell(&row.row_id, &column.id) else {
-                continue;
-            };
-            match column.column_type.as_str() {
-                "select" | "multi-select" => {
-                    let options = column
-                        .data
-                        .get("options")
-                        .and_then(|options| options.as_array());
-                    let mut push_option = |id: &str| {
-                        let name = options.into_iter().flatten().find_map(|option| {
-                            (option.get("id")?.as_str()? == id)
-                                .then(|| option.get("value")?.as_str())
-                                .flatten()
-                        });
-                        push_line(text, name.unwrap_or_default());
-                    };
-                    match value {
-                        DatabaseCellValue::Text(id) => push_option(id),
-                        DatabaseCellValue::MultiSelect(ids) => {
-                            ids.iter().for_each(|id| push_option(id));
-                        }
-                        DatabaseCellValue::Json(ids) => {
-                            let ids = ids.as_array().into_iter().flatten();
-                            ids.filter_map(|id| id.as_str()).for_each(push_option);
-                        }
-                        _ => {}
-                    }
-                }
-                "title" | "number" | "progress" | "checkbox" | "date" | "created-time" => {}
-                _ => push_line(text, value.as_str().unwrap_or_default()),
+        let mut idx = 0usize;
+        let mut any_hit = false;
+        for (col_id, value) in data.row_cells(&row.row_id) {
+            while unique_ids.get(idx).is_some_and(|&target| target < col_id) {
+                idx += 1;
             }
+            if unique_ids.get(idx) == Some(&col_id)
+                && let Some(slot) = slots.get_mut(idx)
+            {
+                *slot = Some(value);
+                any_hit = true;
+                idx += 1;
+            }
+            if idx >= unique_ids.len() {
+                break;
+            }
+        }
+        if any_hit {
+            for col in &cols {
+                if let Some(Some(value)) = slots.get(col.1) {
+                    push_database_cell(text, &col.2, value);
+                }
+            }
+            slots.fill(None);
         }
     }
 }
@@ -1092,5 +1188,357 @@ mod tests {
                 "unexpected secret leaked: {secret}"
             );
         }
+    }
+
+    fn reference_push_database(text: &mut String, data: &DatabaseData) {
+        push_line(text, &data.title.plain);
+        for column in &data.columns {
+            push_line(text, &column.name);
+        }
+        for row in &data.rows {
+            push_line(text, &row.title.plain);
+            for column in &data.columns {
+                let Some(value) = data.cell(&row.row_id, &column.id) else {
+                    continue;
+                };
+                match column.column_type.as_str() {
+                    "select" | "multi-select" => {
+                        let options = column
+                            .data
+                            .get("options")
+                            .and_then(|options| options.as_array());
+                        let mut push_option = |id: &str| {
+                            let name = options.into_iter().flatten().find_map(|option| {
+                                (option.get("id")?.as_str()? == id)
+                                    .then(|| option.get("value")?.as_str())
+                                    .flatten()
+                            });
+                            push_line(text, name.unwrap_or_default());
+                        };
+                        match value {
+                            DatabaseCellValue::Text(id) => push_option(id),
+                            DatabaseCellValue::MultiSelect(ids) => {
+                                ids.iter().for_each(|id| push_option(id));
+                            }
+                            DatabaseCellValue::Json(ids) => {
+                                let ids = ids.as_array().into_iter().flatten();
+                                ids.filter_map(|id| id.as_str()).for_each(push_option);
+                            }
+                            _ => {}
+                        }
+                    }
+                    "title" | "number" | "progress" | "checkbox" | "date" | "created-time" => {}
+                    _ => push_line(text, value.as_str().unwrap_or_default()),
+                }
+            }
+        }
+    }
+
+    fn db_column(
+        id: &str,
+        column_type: &str,
+        name: &str,
+        data: serde_json::Value,
+    ) -> blocksuite_playground_doc::read::DatabaseColumn {
+        blocksuite_playground_doc::read::DatabaseColumn {
+            id: id.into(),
+            column_type: column_type.into(),
+            name: name.into(),
+            data,
+        }
+    }
+
+    fn rich_text(plain: &str) -> blocksuite_playground_doc::read::RichText {
+        blocksuite_playground_doc::read::RichText {
+            plain: plain.into(),
+            delta: Vec::new(),
+        }
+    }
+
+    fn db_row(row_id: &str, title: &str) -> blocksuite_playground_doc::read::DatabaseRow {
+        blocksuite_playground_doc::read::DatabaseRow {
+            row_id: row_id.into(),
+            title: rich_text(title),
+            created_at: None,
+        }
+    }
+
+    #[test]
+    fn database_option_index_preserves_duplicate_id_fallthrough_and_blank_shadowing() {
+        let mut cells = std::collections::BTreeMap::new();
+        cells.insert(
+            ("r1".to_owned(), "sel".to_owned()),
+            DatabaseCellValue::Text("o_fallthrough".into()),
+        );
+        cells.insert(
+            ("r1".to_owned(), "msel".to_owned()),
+            DatabaseCellValue::MultiSelect(vec![
+                "o_empty".into(),
+                "o_spaces".into(),
+                "o_live".into(),
+            ]),
+        );
+        cells.insert(
+            ("r1".to_owned(), "jsel".to_owned()),
+            DatabaseCellValue::Json(json!(["o_live", 7, "o_fallthrough", "missing"])),
+        );
+        let data = DatabaseData {
+            title: rich_text("OptDB"),
+            columns: vec![
+                db_column(
+                    "sel",
+                    "select",
+                    "Sel",
+                    json!({
+                        "options": [
+                            {"id": "o_fallthrough"},
+                            {"id": "o_fallthrough", "value": null},
+                            {"id": "o_fallthrough", "value": 123},
+                            {"id": "o_fallthrough", "value": "Done"},
+                            {"id": "o_fallthrough", "value": "Later"}
+                        ]
+                    }),
+                ),
+                db_column(
+                    "msel",
+                    "multi-select",
+                    "MSel",
+                    json!({
+                        "options": [
+                            {"id": "o_empty", "value": ""},
+                            {"id": "o_empty", "value": "ShouldNotShowEmpty"},
+                            {"id": "o_spaces", "value": "   "},
+                            {"id": "o_spaces", "value": "ShouldNotShowSpaces"},
+                            {"id": 99, "value": "WrongIdType"},
+                            {"value": "MissingId"},
+                            {"id": "o_live", "value": "Live"}
+                        ]
+                    }),
+                ),
+                db_column(
+                    "jsel",
+                    "select",
+                    "JSel",
+                    json!({
+                        "options": [
+                            {"id": "o_fallthrough"},
+                            {"id": "o_fallthrough", "value": "JsonDone"},
+                            {"id": "o_live", "value": "JsonLive"}
+                        ]
+                    }),
+                ),
+            ],
+            rows: vec![db_row("r1", "Row 1")],
+            cells,
+            views: Vec::new(),
+        };
+
+        let mut actual = String::new();
+        push_database(&mut actual, &data);
+        let mut expected = String::new();
+        reference_push_database(&mut expected, &data);
+        assert_eq!(actual, expected);
+        assert_eq!(
+            actual,
+            "OptDB\nSel\nMSel\nJSel\nRow 1\nDone\nLive\nJsonLive\nJsonDone"
+        );
+    }
+
+    #[test]
+    fn database_column_plan_handles_ignored_types_updated_time_duplicate_ids_and_empty_cells() {
+        let mut cells = std::collections::BTreeMap::new();
+        for (col_id, val) in [
+            ("c_title", DatabaseCellValue::Text("ign-title".into())),
+            ("c_num", DatabaseCellValue::Text("ign-num".into())),
+            ("c_prog", DatabaseCellValue::Text("ign-prog".into())),
+            ("c_chk", DatabaseCellValue::Text("ign-chk".into())),
+            ("c_date", DatabaseCellValue::Text("ign-date".into())),
+            ("c_ctime", DatabaseCellValue::Text("ign-ctime".into())),
+            ("c_utime", DatabaseCellValue::Text("kept-utime".into())),
+            ("dup", DatabaseCellValue::Text("opt1".into())),
+            ("ms", DatabaseCellValue::Json(json!(["a", "b"]))),
+        ] {
+            cells.insert(("r1".to_owned(), col_id.to_owned()), val);
+        }
+        let data = DatabaseData {
+            title: rich_text("PlanDB"),
+            columns: vec![
+                db_column("c_title", "title", "ColTitle", json!({})),
+                db_column("c_num", "number", "ColNum", json!({})),
+                db_column("c_prog", "progress", "ColProg", json!({})),
+                db_column("c_chk", "checkbox", "ColChk", json!({})),
+                db_column("c_date", "date", "ColDate", json!({})),
+                db_column("c_ctime", "created-time", "ColCreated", json!({})),
+                db_column("c_utime", "updated-time", "ColUpdated", json!({})),
+                db_column(
+                    "dup",
+                    "select",
+                    "DupSelect",
+                    json!({"options": [{"id": "opt1", "value": "FirstDup"}]}),
+                ),
+                db_column("dup", "rich-text", "DupText", json!({})),
+                db_column(
+                    "ms",
+                    "multi-select",
+                    "JsonSelect",
+                    json!({"options": [{"id": "a", "value": "Alpha"}, {"id": "b", "value": "Beta"}]}),
+                ),
+            ],
+            rows: vec![db_row("r1", "Row One"), db_row("r2", "Row Two")],
+            cells,
+            views: Vec::new(),
+        };
+
+        let mut actual = String::new();
+        push_database(&mut actual, &data);
+        let mut expected = String::new();
+        reference_push_database(&mut expected, &data);
+        assert_eq!(actual, expected);
+        assert!(actual.contains("ColCreated"));
+        assert!(actual.contains("kept-utime"));
+        assert!(actual.contains("FirstDup\nopt1"));
+        for ignored in [
+            "ign-title",
+            "ign-num",
+            "ign-prog",
+            "ign-chk",
+            "ign-date",
+            "ign-ctime",
+        ] {
+            assert!(!actual.contains(ignored));
+        }
+
+        // Empty cells still output title, all column names, and all row titles.
+        let mut empty_cells_db = data;
+        empty_cells_db.cells.clear();
+        let mut actual_empty = String::new();
+        push_database(&mut actual_empty, &empty_cells_db);
+        let mut expected_empty = String::new();
+        reference_push_database(&mut expected_empty, &empty_cells_db);
+        assert_eq!(actual_empty, expected_empty);
+        assert!(actual_empty.contains("Row One\nRow Two"));
+
+        // Empty table cells skip cleanly.
+        let empty_table = blocksuite_playground_doc::read::TableData {
+            rows: vec![blocksuite_playground_doc::read::TableRow {
+                row_id: "r0".into(),
+                order: "a0".into(),
+                background_color: None,
+            }],
+            columns: vec![blocksuite_playground_doc::read::TableColumn {
+                column_id: "c0".into(),
+                order: "a0".into(),
+                width: None,
+                background_color: None,
+            }],
+            cells: std::collections::BTreeMap::new(),
+        };
+        assert_eq!(block_text(&BlockContent::Table(empty_table)), "");
+    }
+
+    #[test]
+    fn database_large_500x12_matches_reference_character_for_character() {
+        let make_options = |prefix: &str| {
+            let mut items = Vec::with_capacity(32);
+            items.push(json!({"id": "opt_00"}));
+            items.push(json!({"id": "opt_01", "value": "   "}));
+            for idx in 0..30 {
+                items.push(json!({
+                    "id": format!("opt_{idx:02}"),
+                    "value": format!("{prefix}-label-{idx:02}")
+                }));
+            }
+            json!({ "options": items })
+        };
+        let columns = vec![
+            db_column("col_00_title", "title", "Title", json!({})),
+            db_column("col_01_num", "number", "Number", json!({})),
+            db_column("col_02_prog", "progress", "Progress", json!({})),
+            db_column("col_03_chk", "checkbox", "Done", json!({})),
+            db_column("col_04_date", "date", "Date", json!({})),
+            db_column("col_05_ctime", "created-time", "Created", json!({})),
+            db_column("col_06_sel", "select", "Status", make_options("status")),
+            db_column("col_07_msel", "multi-select", "Tags", make_options("tag")),
+            db_column(
+                "col_08_jsel",
+                "multi-select",
+                "JsonTags",
+                make_options("jtag"),
+            ),
+            db_column("col_09_rt1", "rich-text", "Summary", json!({})),
+            db_column("col_10_rt2", "rich-text", "Notes", json!({})),
+            db_column("col_11_utime", "updated-time", "Updated", json!({})),
+        ];
+        let mut rows = Vec::with_capacity(500);
+        let mut cells = std::collections::BTreeMap::new();
+        for r in 0..500usize {
+            let row_id = format!("row_{r:04}");
+            rows.push(db_row(&row_id, &format!("Task row {r}")));
+            cells.insert(
+                (row_id.clone(), "col_01_num".into()),
+                DatabaseCellValue::Number(r as f64),
+            );
+            cells.insert(
+                (row_id.clone(), "col_02_prog".into()),
+                DatabaseCellValue::Integer((r % 100) as i64),
+            );
+            cells.insert(
+                (row_id.clone(), "col_03_chk".into()),
+                DatabaseCellValue::Bool(r % 2 == 0),
+            );
+            cells.insert(
+                (row_id.clone(), "col_04_date".into()),
+                DatabaseCellValue::Integer(1_700_000_000_000),
+            );
+            cells.insert(
+                (row_id.clone(), "col_05_ctime".into()),
+                DatabaseCellValue::Integer(1_700_000_000_000),
+            );
+            if r % 5 != 0 {
+                cells.insert(
+                    (row_id.clone(), "col_06_sel".into()),
+                    DatabaseCellValue::Text(format!("opt_{:02}", r % 30)),
+                );
+                cells.insert(
+                    (row_id.clone(), "col_07_msel".into()),
+                    DatabaseCellValue::MultiSelect(vec![
+                        format!("opt_{:02}", (r + 1) % 30),
+                        format!("opt_{:02}", (r + 7) % 30),
+                    ]),
+                );
+                cells.insert(
+                    (row_id.clone(), "col_08_jsel".into()),
+                    DatabaseCellValue::Json(json!([
+                        format!("opt_{:02}", (r + 3) % 30),
+                        format!("opt_{:02}", (r + 11) % 30),
+                    ])),
+                );
+                cells.insert(
+                    (row_id.clone(), "col_09_rt1".into()),
+                    DatabaseCellValue::RichText(rich_text(&format!("Summary text for row {r}"))),
+                );
+                cells.insert(
+                    (row_id.clone(), "col_10_rt2".into()),
+                    DatabaseCellValue::Text(format!("Plain note {r}")),
+                );
+                cells.insert(
+                    (row_id.clone(), "col_11_utime".into()),
+                    DatabaseCellValue::Text(format!("2026-12-10T{:02}:00:00Z", r % 24)),
+                );
+            }
+        }
+        let data = DatabaseData {
+            title: rich_text("Large 500x12 DB"),
+            columns,
+            rows,
+            cells,
+            views: Vec::new(),
+        };
+
+        let mut actual = String::new();
+        push_database(&mut actual, &data);
+        let mut expected = String::new();
+        reference_push_database(&mut expected, &data);
+        assert_eq!(actual, expected);
     }
 }
