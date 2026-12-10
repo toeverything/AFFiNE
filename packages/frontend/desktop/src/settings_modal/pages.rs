@@ -100,7 +100,7 @@ impl Page {
             Self::Account => Key::SettingsGeneralAccountTitle.t(locale),
             Self::Appearance => Key::SettingsGeneralNavAppearance.t(locale),
             Self::Editor => Key::SettingsGeneralNavEditor.t(locale),
-            Self::Shortcuts => Key::SettingsGeneralNavShortcuts.t(locale),
+            Self::Shortcuts => Key::SettingsGeneralShortcutsTitle.t(locale),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Backup => Key::SettingsBackupNavBackup.t(locale),
             Self::Notifications => Key::SettingsCloudNavNotifications.t(locale),
@@ -110,7 +110,7 @@ impl Page {
             Self::Storage => Key::SettingsGeneralNavStorage.t(locale),
             Self::Billing | Self::WorkspaceBilling => Key::CloudBillingNavBilling.t(locale),
             Self::License => Key::CloudBillingNavLicense.t(locale),
-            Self::About => Key::SettingsGeneralNavAbout.t(locale),
+            Self::About => Key::SettingsGeneralAboutTitle.t(locale),
         }
     }
 
@@ -242,11 +242,29 @@ impl SettingsModal {
             .line_height(px(24.0))
             .font_weight(FontWeight::SEMIBOLD)
             .child(title);
-        let header = div().flex().flex_col().gap(px(4.0)).child(title).child(
-            description_text(description, palette)
-                .snapshot(ui::snap_id!("{}.description", page.id()), Some(MODAL_ID))
-                .snapshot_text(description),
-        );
+        // Web `SettingHeader`: a bottom rule `16px` under the description.
+        let header = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .pb(px(16.0))
+            .border_b_1()
+            .border_color(palette.border)
+            .child(title)
+            .child(
+                description_text(description, palette)
+                    .snapshot(ui::snap_id!("{}.description", page.id()), Some(MODAL_ID))
+                    .snapshot_text(description),
+            );
+        let last = sections.len().saturating_sub(1);
+        // The last `SettingWrapper` of a page has no bottom rule.
+        let sections = sections.into_iter().enumerate().map(move |(index, group)| {
+            if index == last {
+                group.border_b(px(0.0)).pb(px(0.0))
+            } else {
+                group
+            }
+        });
         content
             .text_size(px(14.0))
             .line_height(px(22.0))
@@ -384,7 +402,7 @@ impl SettingsModal {
             ui::snap_id!("desktop.settings.appearance.image_antialiasing"),
             image_antialiasing,
             false,
-            palette,
+            mode,
             stops,
             window,
             app,
@@ -400,7 +418,7 @@ impl SettingsModal {
             ui::snap_id!("desktop.settings.appearance.show_linked_doc"),
             show_linked,
             false,
-            palette,
+            mode,
             stops,
             window,
             app,
@@ -539,7 +557,7 @@ mod tests {
             let row = app.bounds(last_row);
             assert!(row.top() >= pane.top(), "{last_row}");
             assert!(
-                (pane.bottom() - row.bottom() - px(44.0)).abs() <= px(0.5),
+                (pane.bottom() - row.bottom() - px(20.0)).abs() <= px(0.5),
                 "{last_row}"
             );
         }

@@ -4,7 +4,7 @@ use affine_i18n::Key;
 use ui::{Div, ParentElement, SharedString, Styled, div, px};
 use ui_i18n::Locale;
 
-use super::controls::section;
+use super::controls::list_section;
 use crate::{DesktopFlexExt, DesktopPalette};
 
 #[derive(Clone, Copy)]
@@ -232,7 +232,7 @@ pub(super) fn shortcuts(
                     .child(div().min_w_0().child(label.text(locale)))
                     .child(keys)
             });
-            section(Some(title), rows, palette)
+            list_section(Some(title), rows, palette)
         })
         .collect()
 }

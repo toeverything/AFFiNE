@@ -537,7 +537,7 @@ impl SettingsModal {
             rows.push(div().flex().pt(px(4.0)).child(div().flex_1()).child(btn));
         }
 
-        section(Some(Key::SettingsRowDevices.t(locale)), rows, palette).pb(px(4.0))
+        section(Some(Key::SettingsRowDevices.t(locale)), rows, palette)
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -96,6 +96,7 @@ impl SettingsModal {
         app: &mut App,
     ) -> Vec<Div> {
         let palette = self.palette;
+        let mode = self.shell.read(app).state().theme;
         let view = self.shell.read(app);
         let Some(scope) = view.cloud.active_scope.clone() else {
             return Vec::new();
@@ -233,7 +234,7 @@ impl SettingsModal {
                 mail.id(),
                 checked,
                 disabled,
-                palette,
+                mode,
                 stops,
                 window,
                 app,

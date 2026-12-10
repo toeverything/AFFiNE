@@ -158,7 +158,7 @@ pub(super) fn edgeless_section(
             ui::snap_id!("desktop.settings.editor.edgeless_scroll_zoom"),
             edgeless_scroll_zoom,
             false,
-            palette,
+            mode,
             stops,
             window,
             app,
@@ -205,44 +205,47 @@ pub(super) fn edgeless_section(
         &weak, defaults, &baseline, locale, mode, stacked, palette, menu, stops, window, app,
     );
 
-    div().child(
-        div()
-            .id("eg-defaults")
-            .snapshot(
-                ui::snap_id!("desktop.settings.editor.edgeless_defaults"),
-                Some(MODAL_ID),
-            )
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .border_t_1()
-            .border_color(palette.border)
-            .pt(px(20.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(14.0))
-                            .line_height(px(22.0))
-                            .text_color(palette.text_secondary)
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(Key::SettingsEdgelessSectionTitle.t(locale)),
-                    )
-                    .child(reset_all_btn),
-            )
-            .child(general_theme_row)
-            .child(general_scroll_row)
-            .child(note_group)
-            .child(text_group)
-            .child(frame_group)
-            .child(pen_group)
-            .child(mindmap_group)
-            .child(shapes_group)
-            .child(connector_group),
-    )
+    // A `SettingWrapper`: the page drops the bottom rule when it is the last group.
+    div()
+        .border_b_1()
+        .border_color(palette.border)
+        .pb(px(24.0))
+        .child(
+            div()
+                .id("eg-defaults")
+                .snapshot(
+                    ui::snap_id!("desktop.settings.editor.edgeless_defaults"),
+                    Some(MODAL_ID),
+                )
+                .flex()
+                .flex_col()
+                .gap(px(24.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .min_h(px(24.0))
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .line_height(px(22.0))
+                                .text_color(palette.text_secondary)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(Key::SettingsEdgelessSectionTitle.t(locale)),
+                        )
+                        .children(reset_all_btn),
+                )
+                .child(general_theme_row)
+                .child(general_scroll_row)
+                .child(note_group)
+                .child(text_group)
+                .child(frame_group)
+                .child(pen_group)
+                .child(mindmap_group)
+                .child(shapes_group)
+                .child(connector_group),
+        )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -420,10 +423,10 @@ fn build_note_group(
     let preview = note_preview(&defaults.note, locale, mode, palette);
     setting_group(
         Key::SettingsEdgelessNoteTitle.t(locale),
+        ui::snap_id!("desktop.settings.editor.edgeless_note.preview"),
         reset_btn,
         preview,
         rows,
-        true,
         palette,
     )
 }
@@ -570,10 +573,10 @@ fn build_text_group(
     let preview = text_preview(et, locale, mode, palette);
     setting_group(
         Key::SettingsEdgelessTextTitle.t(locale),
+        ui::snap_id!("desktop.settings.editor.edgeless_text.preview"),
         reset_btn,
         preview,
         rows,
-        false,
         palette,
     )
 }
@@ -634,10 +637,10 @@ fn build_frame_group(
     let preview = frame_preview(&defaults.frame, locale, mode, palette);
     setting_group(
         Key::SettingsEdgelessFrameTitle.t(locale),
+        ui::snap_id!("desktop.settings.editor.edgeless_frame.preview"),
         reset_btn,
         preview,
         rows,
-        false,
         palette,
     )
 }
@@ -722,10 +725,10 @@ fn build_pen_group(
     let preview = pen_preview(&defaults.brush, mode, palette);
     setting_group(
         Key::SettingsEdgelessPenTitle.t(locale),
+        ui::snap_id!("desktop.settings.editor.edgeless_pen.preview"),
         reset_btn,
         preview,
         rows,
-        false,
         palette,
     )
 }

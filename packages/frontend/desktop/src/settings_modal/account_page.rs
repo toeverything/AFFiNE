@@ -1,6 +1,9 @@
 //! Cloud account settings.
 
-use affine_client::auth::AccountAccess;
+use affine_client::{
+    auth::AccountAccess,
+    remote::{BillingInterval, CloudPlan, SubscriptionStatus},
+};
 use affine_i18n::Key;
 use ui::{
     App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -10,10 +13,10 @@ use ui_i18n::Locale;
 
 use super::{
     SettingsModal,
-    controls::{FocusStops, focus_stop},
+    controls::{FocusStops, focus_stop, section},
     navigation::action,
 };
-use crate::{DesktopFlexExt, cloud::view::action_button};
+use crate::{DesktopFlexExt, cloud::BillingEntry, cloud::view::action_button};
 
 impl SettingsModal {
     pub(super) fn account_sections(
@@ -129,7 +132,7 @@ impl SettingsModal {
             sections
                 .push(self.account_profile_section(locale, scope, &settings, stops, window, app));
             if show_status {
-                sections.push(card);
+                sections.push(section(None, [card], palette));
             }
             sections
                 .push(self.account_sign_in_section(locale, scope, &settings, stops, window, app));
@@ -144,8 +147,9 @@ impl SettingsModal {
             ));
             let sign_out_scope = scope.clone();
             let shell = self.shell.clone();
-            sections.push(
-                div().child(
+            sections.push(section(
+                None,
+                [div().child(
                     action(
                         "desktop.settings.account.action",
                         palette,
@@ -183,8 +187,9 @@ impl SettingsModal {
                             .size(px(16.0))
                             .text_color(palette.text_secondary),
                     ),
-                ),
-            );
+                )],
+                palette,
+            ));
             sections.push(self.account_delete_section(
                 locale,
                 scope,
@@ -207,6 +212,8 @@ pub(super) enum AccountCard {
         name: String,
         email: String,
         avatar_url: Option<String>,
+        /// The plan badge, once a billing read of the account answered.
+        plan: Option<PlanBadge>,
     },
     Locked,
 }
@@ -227,6 +234,7 @@ impl AccountCard {
                         name,
                         email,
                         avatar_url: profile.avatar_url.clone(),
+                        plan: PlanBadge::of(shell),
                     }
                 }
                 None => Self::Pending,
@@ -266,6 +274,11 @@ impl AccountCard {
         let palette = modal.palette;
         let locale = modal.shell.read(app).state().locale();
         let is_profile = self.opens_account();
+        let plan = match &self {
+            Self::Profile { plan, .. } => *plan,
+            _ => None,
+        };
+        let tokens = crate::theme_tokens_for(modal.shell.read(app).state().theme);
         let (name, subtitle, avatar, scope) = match self {
             Self::Pending => return None,
             Self::SignIn(scope) => (
@@ -290,6 +303,7 @@ impl AccountCard {
                 name,
                 email,
                 avatar_url,
+                ..
             } => {
                 let letter = initial(&name);
                 let fallback = move || {
@@ -330,6 +344,7 @@ impl AccountCard {
             ),
         };
         let shell = modal.shell.downgrade();
+        let badge = plan.map(|plan| plan_badge(plan, tokens, selection));
         let selection = selection.clone();
         Some(
             action(
@@ -375,11 +390,19 @@ impl AccountCard {
                     .flex_col()
                     .child(
                         div()
-                            .text_size(px(14.0))
-                            .line_height(px(22.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(name),
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_size(px(14.0))
+                                    .line_height(px(22.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(name),
+                            )
+                            .children(badge),
                     )
                     .child(
                         div()
@@ -392,4 +415,97 @@ impl AccountCard {
             ),
         )
     }
+}
+
+/// Web `UserPlanButton`: the plan of the account, shown once its billing read answered.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum PlanBadge {
+    Free,
+    Pro,
+    /// A lifetime `Pro` subscription.
+    Believer,
+}
+
+impl PlanBadge {
+    /// The badge of the active account from its last billing read. No read, or one that
+    /// still runs or failed, gives no badge.
+    fn of(shell: &crate::DesktopShellView) -> Option<Self> {
+        let key = shell.account_billing_key()?;
+        let (_, billing) = BillingEntry::of(&shell.cloud.billing.account, &key)?
+            .data
+            .as_ref()?;
+        let pro = billing.subscriptions.iter().find(|sub| {
+            sub.plan == CloudPlan::Pro
+                && matches!(
+                    sub.status,
+                    SubscriptionStatus::Active | SubscriptionStatus::Trialing
+                )
+        });
+        Some(match pro {
+            Some(sub) if sub.interval == BillingInterval::Lifetime => Self::Believer,
+            Some(_) => Self::Pro,
+            None => Self::Free,
+        })
+    }
+
+    /// The Web label, which is the same in every language.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Free => "Free",
+            Self::Pro => "Pro",
+            Self::Believer => "Believer",
+        }
+    }
+}
+
+/// A `16px` pill beside the account name that opens the `Billing` page. Its press target
+/// reaches `4px` above and below it, which keeps the row height. On Web a `Believer` account
+/// also has `data-is-pro`, and that later selector sets the `badge/pro` color.
+fn plan_badge(
+    plan: PlanBadge,
+    tokens: &ui_tokens::ThemeTokens,
+    selection: &ui::Entity<super::Page>,
+) -> ui::Stateful<Div> {
+    let token = match plan {
+        PlanBadge::Free => "--affine-v2-badge-free",
+        PlanBadge::Pro | PlanBadge::Believer => "--affine-v2-badge-pro",
+    };
+    let selection = selection.clone();
+    let label = plan.label();
+    let pill = div()
+        .h(px(16.0))
+        .px(px(4.0))
+        .rounded(px(2.0))
+        .flex()
+        .items_center()
+        .bg(crate::theme_color(
+            tokens,
+            token,
+            ui_tokens::Rgba::new(41, 163, 250, 255),
+        ))
+        .text_color(ui::white())
+        .text_size(px(10.0))
+        .line_height(px(16.0))
+        .font_weight(FontWeight::NORMAL)
+        .child(label);
+    div()
+        .id("desktop.settings.account.plan")
+        .snapshot(
+            ui::snap_id!("desktop.settings.account.plan"),
+            Some(super::MODAL_ID),
+        )
+        .snapshot_text(label)
+        .flex_shrink(0.0)
+        .h(px(24.0))
+        .min_w(px(24.0))
+        .my(px(-4.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .on_click(move |_, _, app| {
+            app.stop_propagation();
+            super::navigation::select(&selection, super::Page::Billing, app);
+        })
+        .child(pill)
 }

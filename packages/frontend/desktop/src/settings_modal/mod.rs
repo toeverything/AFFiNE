@@ -76,6 +76,8 @@ use crate::{
 };
 
 const MODAL_ID: &str = "desktop.settings.modal";
+/// The right inset of the `28px` close button at `14px` from the corner, plus a `2px` gap.
+const CLOSE_CLEARANCE: f32 = 44.0;
 
 pub(crate) fn new_doc_default_mode(state: &crate::DesktopAppState) -> DocMode {
     state.default_doc_mode
@@ -134,8 +136,16 @@ impl RenderOnce for SettingsModal {
         let viewport = window.viewport_size();
         let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
         let compact = vw < 720.0;
-        let width = (vw - if compact { 32.0 } else { 48.0 }).clamp(0.0, 920.0);
-        let height = (vh - if compact { 32.0 } else { 64.0 }).clamp(0.0, 680.0);
+        // Web `setting/index.tsx`: `calc(100vw - 100px)` up to `1280px` wide and `85vh` up to
+        // `920px` tall. A compact window keeps a `16px` margin on each side.
+        let (width, height) = if compact {
+            ((vw - 32.0).max(0.0), (vh - 32.0).clamp(0.0, 680.0))
+        } else {
+            (
+                (vw - 100.0).clamp(0.0, 1280.0),
+                (vh * 0.85).clamp(0.0, 920.0),
+            )
+        };
         let opens_members = self.shell.read(app).state().settings_opens_members;
         let selection = window.use_keyed_state("desktop.settings.selection", app, |_, _| {
             if self.opens_account {
@@ -194,12 +204,13 @@ impl RenderOnce for SettingsModal {
         let mut stops = FocusStops::default();
         let nav_scroll =
             (!compact).then(|| ScrollRegion::use_state("settings-nav-scroll-state", window, app));
+        let nav_width = (width * 0.25).min(242.0);
         let nav = self.navigation(
             page,
             &selection,
             account_card,
             billing,
-            (width * 0.25).min(242.0),
+            nav_width,
             nav_scroll.as_ref(),
             &mut stops,
             window,
@@ -207,15 +218,26 @@ impl RenderOnce for SettingsModal {
         );
         let page_scroll = ScrollRegion::use_state(page.id(), window, app);
         stops.set_scroll(Some(page_scroll.clone()));
+        // Web `.wrapper`: a `560px` column with `40px 15px 20px` padding. A narrow pane keeps
+        // `44px` on the right so that the close button never covers a control.
+        let pane_width = if compact { width } else { width - nav_width };
+        let (side, right) = if compact {
+            (16.0, 16.0)
+        } else if pane_width - 560.0 >= 2.0 * CLOSE_CLEARANCE {
+            (15.0, 15.0)
+        } else {
+            (15.0, CLOSE_CLEARANCE)
+        };
         let body = div()
             .flex()
             .flex_col()
             .items_center()
             .w_full()
             .flex_shrink(0.0)
-            .p(px(if compact { 16.0 } else { 24.0 }))
             .pt(px(if compact { 20.0 } else { 40.0 }))
-            .pb(px(44.0))
+            .pb(px(20.0))
+            .pl(px(side))
+            .pr(px(right))
             .child(self.render_page(page, width < 800.0, &mut stops, window, app));
         let pane = scroll_area("desktop.settings.scroll", &page_scroll, body)
             .flex_1()
@@ -424,8 +446,8 @@ impl RenderOnce for SettingsModal {
                         .focus_visible(move |style| style.border_color(palette.accent))
                         .hover(move |style| style.bg(palette.hover_overlay))
                         .absolute()
-                        .top(px(12.0))
-                        .right(px(12.0))
+                        .top(px(14.0))
+                        .right(px(14.0))
                         .size(px(28.0))
                         .justify_center()
                         .on_mouse_down(ui::MouseButton::Left, move |_, window, app| {
@@ -775,8 +797,9 @@ mod tests {
             std::fs::create_dir_all(dir).expect("settings evidence folder");
         }
         for (width, height, panel_width, panel_height) in [
-            (1280, 800, 920.0, 680.0),
-            (720, 560, 672.0, 496.0),
+            (1280, 800, 1180.0, 680.0),
+            (1600, 1200, 1280.0, 920.0),
+            (720, 640, 620.0, 544.0),
             (390, 844, 358.0, 680.0),
             (320, 640, 288.0, 608.0),
         ] {
@@ -869,6 +892,51 @@ mod tests {
                 app.shell(|view, _, _| assert_eq!(view.state.modal, None));
             }
         }
+    }
+
+    #[test]
+    fn settings_controls_close_button_and_previews_match_web_geometry() {
+        let app = Session::new(1280, 800, ThemeMode::Light);
+        app.click(Page::Editor.id());
+        let panel = app.bounds(MODAL_ID);
+        let close = app.bounds("desktop.settings.close");
+        // `14px` from the padding box, inside the `1px` border of the panel.
+        assert_eq!(
+            (panel.right() - close.right(), close.top() - panel.top()),
+            (px(15.0), px(15.0))
+        );
+        for (id, width, height) in [
+            ("desktop.settings.editor.display_add_icon", 46.0, 26.0),
+            ("desktop.settings.editor.edgeless_scroll_zoom", 46.0, 26.0),
+            (
+                "desktop.settings.editor.edgeless_note.border_size",
+                250.0,
+                28.0,
+            ),
+            (
+                "desktop.settings.editor.edgeless_note.preview",
+                560.0,
+                180.0,
+            ),
+            (
+                "desktop.settings.editor.edgeless_text.preview",
+                560.0,
+                180.0,
+            ),
+            (
+                "desktop.settings.editor.edgeless_mindmap.preview",
+                560.0,
+                180.0,
+            ),
+        ] {
+            assert_eq!(app.bounds(id).size, size(px(width), px(height)), "{id}");
+        }
+        // A group at its defaults shows no `Reset`.
+        app.shell(|_, window, _| {
+            let elements = &window.frame_snapshot().elements;
+            assert!(!elements.contains_key("desktop.settings.editor.edgeless_note.reset"));
+            assert!(!elements.contains_key("desktop.settings.editor.edgeless_defaults.reset_all"));
+        });
     }
 
     #[test]

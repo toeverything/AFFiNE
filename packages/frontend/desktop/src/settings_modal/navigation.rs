@@ -166,6 +166,7 @@ impl SettingsModal {
                     .gap(px(4.0))
                     .child(
                         header
+                            .py(px(4.0))
                             .text_size(px(14.0))
                             .line_height(px(22.0))
                             .text_color(palette.text_secondary),

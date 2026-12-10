@@ -172,7 +172,7 @@ pub(super) fn toggle_switch(
     id: &'static str,
     checked: bool,
     disabled: bool,
-    palette: DesktopPalette,
+    mode: ThemeMode,
     stops: &mut FocusStops,
     window: &mut Window,
     app: &mut App,
@@ -183,7 +183,7 @@ pub(super) fn toggle_switch(
         ui::snap_id!("{id}"),
         checked,
         disabled,
-        palette,
+        mode,
         stops,
         window,
         app,
@@ -191,46 +191,55 @@ pub(super) fn toggle_switch(
     )
 }
 
+/// Web `Switch` geometry: a `46 x 26` track with `3px` padding and a `20px` knob that travels
+/// `20px`.
+pub(super) const SWITCH_WIDTH: f32 = 46.0;
+pub(super) const SWITCH_HEIGHT: f32 = 26.0;
+const SWITCH_KNOB: f32 = 20.0;
+const SWITCH_INSET: f32 = 3.0;
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn toggle_switch_snap(
     id: &'static str,
     snap: ui::SnapshotId,
     checked: bool,
     disabled: bool,
-    palette: DesktopPalette,
+    mode: ThemeMode,
     stops: &mut FocusStops,
     window: &mut Window,
     app: &mut App,
     on_toggle: Rc<dyn Fn(bool, &mut App)>,
 ) -> impl IntoElement + use<> {
+    let palette = crate::palette_for(mode);
+    let tokens = crate::theme_tokens_for(mode);
+    let off = crate::theme_color(
+        tokens,
+        "--affine-toggle-disable-background-color",
+        tokens.text_secondary,
+    );
+    let knob = crate::theme_color(
+        tokens,
+        "--affine-toggle-circle-background-color",
+        ui_tokens::Rgba::new(255, 255, 255, 255),
+    );
     let stop = (!disabled).then(|| focus_stop(id, stops, window, app));
     let focused = stop.as_ref().is_some_and(|s| s.handle.is_focused(window));
     let keyboard = window.last_input_was_keyboard();
+    let travel = SWITCH_WIDTH - 2.0 * SWITCH_INSET - SWITCH_KNOB;
     let (knob_offset, _) = crate::motion::scalar(
         (ui::ElementId::from(id), "toggle-knob"),
-        if checked { 18.0 } else { 0.0 },
+        if checked { travel } else { 0.0 },
         ui_kit::motion::TOGGLE_KNOB,
         window,
         app,
     );
-    // The 40 x 22 switch of Web sits in a 24 px tall hit target.
     let pill = div()
         .relative()
-        .w(px(40.0))
-        .h(px(22.0))
-        .p(px(2.0))
-        .rounded(px(11.0))
-        .bg(if checked {
-            palette.accent
-        } else {
-            palette.border_strong
-        })
-        .border_1()
-        .border_color(if focused && keyboard {
-            palette.text_primary
-        } else {
-            ui::transparent_black()
-        })
+        .w(px(SWITCH_WIDTH))
+        .h(px(SWITCH_HEIGHT))
+        .p(px(SWITCH_INSET))
+        .rounded(px(SWITCH_HEIGHT * 0.5))
+        .bg(if checked { palette.accent } else { off })
         .flex()
         .items_center()
         .child(
@@ -238,13 +247,26 @@ pub(super) fn toggle_switch_snap(
                 .relative()
                 .left(px(knob_offset))
                 .flex_shrink(0.0)
-                .size(px(16.0))
-                .rounded(px(8.0))
-                .bg(ui::white()),
+                .size(px(SWITCH_KNOB))
+                .rounded(px(SWITCH_KNOB * 0.5))
+                .bg(knob)
+                .shadow(crate::theme_shadow(mode, "--affine-toggle-circle-shadow")),
         );
+    let pill = if focused && keyboard {
+        pill.child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(px(SWITCH_HEIGHT * 0.5))
+                .border_1()
+                .border_color(palette.text_primary),
+        )
+    } else {
+        pill
+    };
     let mut track = div()
-        .w(px(40.0))
-        .h(px(24.0))
+        .w(px(SWITCH_WIDTH))
+        .h(px(SWITCH_HEIGHT))
         .flex()
         .items_center()
         .id(id)

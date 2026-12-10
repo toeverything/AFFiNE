@@ -260,12 +260,16 @@ fn subscription_card(
 impl SettingsModal {
     /// Which billing pages show. It starts the reads that decide it: the role of the account in
     /// the active cloud workspace, the capabilities of a server whose registry entry has none,
-    /// and the first billing page of an owned workspace, which tells whether it is a team.
+    /// and the first billing page of an owned workspace, which tells whether it is a team. It
+    /// also reads the account billing, which gives the plan badge of the account card.
     pub(super) fn billing_pages(&self, open: u64, app: &mut App) -> BillingPages {
         self.load_workspace_role(app);
         let shell = self.shell.read(app);
         let read_caps = shell.capability_read_scope().is_some();
         let now_ms = shell.cloud_now_ms();
+        let probe_account = shell.account_billing_key().is_some_and(|key| {
+            BillingEntry::needs_read(&shell.cloud.billing.account, &key, open, now_ms)
+        });
         let probe_team = shell.workspace_billing_key().is_some_and(|key| {
             BillingEntry::needs_read(&shell.cloud.billing.workspace, &key, open, now_ms)
         });
@@ -274,10 +278,18 @@ impl SettingsModal {
             workspace: shell.workspace_billing_visible(),
             license: shell.license_key().is_some(),
         };
-        if read_caps || probe_team {
+        if read_caps || probe_account || probe_team {
             self.shell.update(app, |shell, cx| {
                 if read_caps {
                     shell.request_server_capabilities(cx);
+                }
+                if probe_account {
+                    let page = shell
+                        .account_billing_key()
+                        .and_then(|key| BillingEntry::of(&shell.cloud.billing.account, &key))
+                        .and_then(|entry| entry.data.as_ref())
+                        .map_or(0, |(page, _)| *page);
+                    shell.fetch_billing(BillingTarget::Account, page, open, cx);
                 }
                 if probe_team {
                     // Only a read of this workspace keeps its page: another workspace starts at

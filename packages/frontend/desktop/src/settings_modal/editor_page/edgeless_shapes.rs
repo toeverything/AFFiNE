@@ -406,10 +406,10 @@ pub(super) fn build_shapes_group(
     let preview = shape_preview(active, shape, mode, palette);
     setting_group(
         Key::SettingsEdgelessShapeTitle.t(locale),
+        ui::snap_id!("desktop.settings.editor.edgeless_shape.preview"),
         reset_btn,
         preview,
         rows,
-        false,
         palette,
     )
 }
@@ -785,10 +785,10 @@ pub(super) fn build_connector_group(
     let preview = connector_preview(conn, locale, mode, palette);
     setting_group(
         Key::SettingsEdgelessConnectorTitle.t(locale),
+        ui::snap_id!("desktop.settings.editor.edgeless_connector.preview"),
         reset_btn,
         preview,
         rows,
-        false,
         palette,
     )
 }

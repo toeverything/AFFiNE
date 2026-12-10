@@ -29,6 +29,8 @@ pub(super) use palettes::{
 };
 use palettes::{is_activate_key, line_width_index, radio_nav_index};
 
+/// A `Reset` button that shows only while its values differ from the defaults, so a default
+/// group stays as clean as on Web and a changed group can still go back.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn reset_button(
     id: &'static str,
@@ -41,66 +43,61 @@ pub(super) fn reset_button(
     window: &mut Window,
     app: &mut App,
     on_reset: impl Fn(&mut App) + 'static,
-) -> Div {
-    let mut btn = div()
+) -> Option<Div> {
+    if !dirty {
+        return None;
+    }
+    let stop = focus_stop(id, stops, window, app);
+    let focus = stop.handle.clone();
+    let focused = focus.is_focused(window) && window.last_input_was_keyboard();
+    let down_focus = focus.clone();
+    let key_stop = stop.clone();
+    let click_fallback = fallback.clone();
+    let on_reset: Rc<dyn Fn(&mut App)> = Rc::new(on_reset);
+    let key_reset = on_reset.clone();
+    let btn = div()
         .id(id)
         .snapshot(snap, Some(MODAL_ID))
         .snapshot_text(label)
+        .snapshot_focused(focus.is_focused(window))
+        .track_focus(&focus)
         .h(px(24.0))
         .px(px(8.0))
         .rounded(px(6.0))
         .border_1()
+        .border_color(if focused {
+            palette.accent
+        } else {
+            palette.border
+        })
         .bg(palette.bg_elevated)
         .text_size(px(12.0))
         .font_weight(FontWeight::MEDIUM)
+        .text_color(palette.text_primary)
         .flex()
         .items_center()
+        .cursor_pointer()
+        .hover(move |s| s.bg(palette.hover_overlay))
+        .on_mouse_down(MouseButton::Left, move |_, window, app| {
+            window.focus(&down_focus, app);
+        })
+        .on_click(move |_, window, app| {
+            on_reset(app);
+            click_fallback.focus(window, app);
+        })
+        .on_key_down(move |event, window, app| {
+            if !is_activate_key(event) {
+                return;
+            }
+            key_stop.reveal(window);
+            key_reset(app);
+            fallback.focus(window, app);
+            window.prevent_default();
+            app.stop_propagation();
+        })
+        .child(stop.probe())
         .child(label);
-    if dirty {
-        let stop = focus_stop(id, stops, window, app);
-        let focus = stop.handle.clone();
-        let focused = focus.is_focused(window) && window.last_input_was_keyboard();
-        let down_focus = focus.clone();
-        let key_stop = stop.clone();
-        let click_fallback = fallback.clone();
-        let on_reset: Rc<dyn Fn(&mut App)> = Rc::new(on_reset);
-        let key_reset = on_reset.clone();
-        btn = btn
-            .snapshot_focused(focus.is_focused(window))
-            .track_focus(&focus)
-            .border_color(if focused {
-                palette.accent
-            } else {
-                palette.border
-            })
-            .text_color(palette.text_primary)
-            .cursor_pointer()
-            .hover(move |s| s.bg(palette.hover_overlay))
-            .on_mouse_down(MouseButton::Left, move |_, window, app| {
-                window.focus(&down_focus, app);
-            })
-            .on_click(move |_, window, app| {
-                on_reset(app);
-                click_fallback.focus(window, app);
-            })
-            .on_key_down(move |event, window, app| {
-                if !is_activate_key(event) {
-                    return;
-                }
-                key_stop.reveal(window);
-                key_reset(app);
-                fallback.focus(window, app);
-                window.prevent_default();
-                app.stop_propagation();
-            })
-            .child(stop.probe());
-    } else {
-        btn = btn
-            .border_color(palette.border)
-            .text_color(palette.text_secondary)
-            .opacity(0.45);
-    }
-    div().child(btn)
+    Some(div().child(btn))
 }
 
 /// 0.27.5 borderless two-column `SettingRow` (left semibold label, right `250px` control).
@@ -127,20 +124,20 @@ pub(super) fn setting_row_line(
     .child(control)
 }
 
-/// 0.27.5 borderless Edgeless settings group (`snapshotTitle` + live preview + `SettingRow`s).
+/// 0.27.5 borderless Edgeless settings group: the `snapshotTitle`, the live preview, and the
+/// `SettingRow`s `24px` apart.
 pub(super) fn setting_group(
     title: &'static str,
-    reset_btn: Div,
+    preview_snap: ui::SnapshotId,
+    reset_btn: Option<Div>,
     preview: Div,
     rows: Vec<Div>,
-    first: bool,
     palette: DesktopPalette,
 ) -> Div {
-    let mut group = div().flex().flex_col().gap(px(14.0));
-    if !first {
-        group = group.pt(px(16.0));
-    }
-    group
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(24.0))
         .child(
             div()
                 .flex()
@@ -151,18 +148,50 @@ pub(super) fn setting_group(
                         .flex()
                         .items_center()
                         .justify_between()
+                        .min_h(px(24.0))
                         .child(
                             div()
-                                .text_size(px(13.0))
+                                .text_size(px(14.0))
+                                .line_height(px(22.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.text_secondary)
                                 .child(title),
                         )
-                        .child(reset_btn),
+                        .children(reset_btn),
                 )
-                .child(preview),
+                .child(
+                    div()
+                        .snapshot(preview_snap, Some(MODAL_ID))
+                        .relative()
+                        .child(preview)
+                        .child(snapshot_label(title, palette)),
+                ),
         )
         .children(rows)
+}
+
+/// Web `.snapshotLabel`: the name of the preview in a pill `12px` above the bottom of the stage.
+fn snapshot_label(title: &'static str, palette: DesktopPalette) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .right(px(0.0))
+        .bottom(px(12.0))
+        .flex()
+        .justify_center()
+        .child(
+            div()
+                .h(px(24.0))
+                .px(px(8.0))
+                .rounded(px(4.0))
+                .flex()
+                .items_center()
+                .bg(palette.hover_color)
+                .text_size(px(12.0))
+                .line_height(px(20.0))
+                .text_color(palette.text_secondary)
+                .child(title),
+        )
 }
 
 #[derive(Clone, Copy)]
@@ -409,10 +438,11 @@ fn write_line_width_if_changed(
     });
 }
 
-const SLIDER_TRACK_WIDTH: f32 = 204.0;
+/// The slider spans the whole `250px` control column of a `SettingRow`.
+const SLIDER_TRACK_WIDTH: f32 = CONTROL_WIDTH;
 const SLIDER_HIT_HEIGHT: f32 = 28.0;
 const SLIDER_NODE_HIT: f32 = 24.0;
-const SLIDER_STEP_PX: f32 = 36.0;
+const SLIDER_STEP_PX: f32 = (SLIDER_TRACK_WIDTH - SLIDER_NODE_HIT) / 5.0;
 const SLIDER_THUMB: f32 = 14.0;
 const SLIDER_DOT: f32 = 8.0;
 const SLIDER_KEYS: [&str; 6] = ["2", "4", "6", "8", "10", "12"];
@@ -425,7 +455,8 @@ fn step_from_pointer(bounds: Bounds<Pixels>, x: Pixels) -> f64 {
     BRUSH_LINE_WIDTHS[idx.min(BRUSH_LINE_WIDTHS.len() - 1)]
 }
 
-/// 0.27.5 discrete step `Slider` (`2..=12px`, 6 step nodes + thumb + value readout).
+/// 0.27.5 discrete step `Slider` (`2..=12px`, 6 step nodes and a thumb). The value shows only
+/// to the snapshot, as on Web.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn line_width_slider(
     id: &'static str,
@@ -455,7 +486,7 @@ pub(super) fn line_width_slider(
     let mut track = div()
         .id(id)
         .snapshot(snap.clone(), Some(MODAL_ID))
-        .snapshot_text(readout.clone())
+        .snapshot_text(readout)
         .relative()
         .w(px(SLIDER_TRACK_WIDTH))
         .h(px(SLIDER_HIT_HEIGHT))
@@ -554,7 +585,7 @@ pub(super) fn line_width_slider(
             ),
     );
 
-    // 6 discrete clickable step nodes (integer-aligned 24x28 hit targets with 8px dots)
+    // 6 discrete clickable step nodes (24x28 hit targets with 8px dots)
     for (idx, (&width, &key)) in BRUSH_LINE_WIDTHS.iter().zip(SLIDER_KEYS.iter()).enumerate() {
         let dot_color = if idx <= selected_idx {
             active_color
@@ -604,20 +635,8 @@ pub(super) fn line_width_slider(
             .bg(active_color),
     );
 
-    let mut val = div()
-        .w(px(36.0))
-        .flex()
-        .text_size(px(12.0))
-        .text_color(palette.text_secondary)
-        .child(readout);
-    val.style().justify_content = Some(ui::JustifyContent::FlexEnd);
     let mut row = div().w(px(CONTROL_WIDTH)).flex_shrink(0.0);
     row.style().max_size.width = Some(ui::relative(1.0).into());
-    let row = row
-        .flex()
-        .items_center()
-        .gap(px(10.0))
-        .child(track)
-        .child(val);
+    let row = row.flex().items_center().child(track);
     if disabled { row.opacity(0.45) } else { row }
 }

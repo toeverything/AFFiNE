@@ -493,6 +493,9 @@ pub(super) fn run_settings_gallery(out_dir: PathBuf) -> Result<()> {
             )
         };
 
+        click_snap(&session, "desktop.settings.appearance")?;
+        session.platform.run_until_parked();
+        shot("appearance", &mut violations)?;
         click_snap(&session, "desktop.settings.account")?;
         session.platform.run_until_parked();
         shot("account", &mut violations)?;
@@ -526,6 +529,8 @@ pub(super) fn run_settings_gallery(out_dir: PathBuf) -> Result<()> {
             "desktop.settings.editor.edgeless_note.border_size",
         )?;
         shot("editor-edgeless-note", &mut violations)?;
+        reveal(&session, "desktop.settings.editor.edgeless_text.align")?;
+        shot("editor-edgeless-text", &mut violations)?;
         reveal(&session, "desktop.settings.editor.edgeless_frame.bg")?;
         shot("editor-edgeless-note-text-frame", &mut violations)?;
         reveal(&session, "desktop.settings.editor.edgeless_mindmap.layout")?;

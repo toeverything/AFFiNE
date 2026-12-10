@@ -220,7 +220,7 @@ impl SettingsModal {
             PAGE_TEMPLATE_TOGGLE_ID,
             template_settings.enable_page_template,
             readonly,
-            palette,
+            mode,
             stops,
             window,
             app,

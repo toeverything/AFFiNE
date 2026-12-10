@@ -36,6 +36,7 @@ impl SettingsModal {
         app: &mut App,
     ) -> (Option<Div>, Option<Div>) {
         let palette = self.palette;
+        let mode = self.shell.read(app).state().theme;
         let view = self.shell.read(app);
         let Some((scope, workspace_id, _, _)) = view.active_cloud_workspace() else {
             return (None, None);
@@ -276,7 +277,7 @@ impl SettingsModal {
                 id,
                 checked,
                 disabled,
-                palette,
+                mode,
                 stops,
                 window,
                 app,

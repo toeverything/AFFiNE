@@ -464,29 +464,51 @@ pub(super) fn description_text(text: &'static str, palette: DesktopPalette) -> D
         .child(text)
 }
 
+/// Web `SettingWrapper`: a titled group of `SettingRow`s, `24px` apart. The page drops the
+/// bottom border of its last group.
 pub(super) fn section(
     title: Option<&'static str>,
     rows: impl IntoIterator<Item = Div>,
     palette: DesktopPalette,
 ) -> Div {
+    section_with_gap(title, rows, 24.0, palette)
+}
+
+/// A `SettingWrapper` of the `32px` shortcut rows, `12px` apart.
+pub(super) fn list_section(
+    title: Option<&'static str>,
+    rows: impl IntoIterator<Item = Div>,
+    palette: DesktopPalette,
+) -> Div {
+    section_with_gap(title, rows, 12.0, palette)
+}
+
+fn section_with_gap(
+    title: Option<&'static str>,
+    rows: impl IntoIterator<Item = Div>,
+    gap: f32,
+    palette: DesktopPalette,
+) -> Div {
     div()
         .flex()
         .flex_col()
-        .gap(px(12.0))
-        .border_t_1()
+        .border_b_1()
         .border_color(palette.border)
-        .pt(px(20.0))
+        .pb(px(24.0))
         .children(title.map(|title| {
             div()
+                .mb(px(16.0))
                 .text_size(px(14.0))
                 .line_height(px(22.0))
                 .text_color(palette.text_secondary)
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(FontWeight::SEMIBOLD)
                 .child(title)
         }))
-        .children(rows)
+        .child(div().flex().flex_col().gap(px(gap)).children(rows))
 }
 
+/// Web `SettingRow`: the name and the description on the left, the control on the right,
+/// both centered on one line.
 pub(super) fn control_row(
     label: &'static str,
     description: &'static str,
@@ -498,7 +520,7 @@ pub(super) fn control_row(
     (if stacked {
         row.flex_col().items_start()
     } else {
-        row.items_start().justify_between()
+        row.items_center().justify_between()
     })
     .child(
         div()

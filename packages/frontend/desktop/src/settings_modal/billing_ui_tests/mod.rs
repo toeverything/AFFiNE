@@ -219,6 +219,14 @@ fn members_billing_session(
 
 /// Scroll the settings page to its end, where the page buttons of the history are.
 fn scroll_to_end(session: &Session) {
+    scroll_settings(session, -2000.0);
+}
+
+fn scroll_to_start(session: &Session) {
+    scroll_settings(session, 2000.0);
+}
+
+fn scroll_settings(session: &Session, dy: f32) {
     let position = session.bounds("desktop.settings.scroll").center();
     session
         .window
@@ -231,7 +239,7 @@ fn scroll_to_end(session: &Session) {
         .window
         .dispatch_input(ui::PlatformInput::Scroll(ui::ScrollEvent {
             position,
-            delta: ui::ScrollDelta::Pixels(ui::point(ui::px(0.0), ui::px(-2000.0))),
+            delta: ui::ScrollDelta::Pixels(ui::point(ui::px(0.0), ui::px(dy))),
             modifiers: ui::Modifiers::default(),
             touch_phase: ui::TouchPhase::Moved,
             source: ui::ScrollSource::Pointer,
@@ -313,7 +321,7 @@ fn billing_pages_show_and_load_only_where_the_server_and_role_allow() {
             true,
             false,
             [true, false, false],
-            vec!["caps".into()],
+            vec!["caps".into(), account.clone()],
         ),
         (
             "cloud member",
@@ -322,7 +330,7 @@ fn billing_pages_show_and_load_only_where_the_server_and_role_allow() {
             false,
             true,
             [true, false, false],
-            vec!["caps".into()],
+            vec!["caps".into(), account.clone()],
         ),
         (
             "owner of a personal workspace",
@@ -331,7 +339,7 @@ fn billing_pages_show_and_load_only_where_the_server_and_role_allow() {
             true,
             true,
             [true, false, false],
-            vec!["caps".into(), workspace.clone()],
+            vec!["caps".into(), account.clone(), workspace.clone()],
         ),
         (
             "owner of a team workspace",
@@ -340,7 +348,7 @@ fn billing_pages_show_and_load_only_where_the_server_and_role_allow() {
             true,
             true,
             [true, true, false],
-            vec!["caps".into(), workspace.clone()],
+            vec!["caps".into(), account.clone(), workspace.clone()],
         ),
         (
             "self-hosted owner",
@@ -379,7 +387,7 @@ fn billing_pages_show_and_load_only_where_the_server_and_role_allow() {
         let session = billing_session(&billing, owner, cloud_workspace);
         assert_eq!(nav(&session), expected_nav, "{case}: navigation");
         assert_eq!(billing.borrow().calls, expected_calls, "{case}: requests");
-        // Opening each shown page loads its own data and nothing else.
+        // Opening each shown page reads its own data again and nothing else.
         let mut expected_calls = expected_calls;
         for (shown, page, call) in [
             (expected_nav[0], Page::Billing, &account),
@@ -395,6 +403,91 @@ fn billing_pages_show_and_load_only_where_the_server_and_role_allow() {
             billing.borrow().calls,
             expected_calls,
             "{case}: page requests"
+        );
+    }
+}
+
+#[test]
+fn plan_badge_shows_after_the_account_read_and_opens_billing() {
+    let pro = |interval, status| SubscriptionInfo {
+        plan: CloudPlan::Pro,
+        interval,
+        status,
+        start_ms: 1_767_571_200_000,
+        end_ms: None,
+        next_bill_ms: None,
+        canceled_ms: None,
+        provider: None,
+    };
+    let cases = [
+        ("no subscription", vec![], "Free"),
+        (
+            "past due",
+            vec![pro(BillingInterval::Month, SubscriptionStatus::PastDue)],
+            "Free",
+        ),
+        (
+            "monthly",
+            vec![pro(BillingInterval::Month, SubscriptionStatus::Active)],
+            "Pro",
+        ),
+        (
+            "trial",
+            vec![pro(BillingInterval::Year, SubscriptionStatus::Trialing)],
+            "Pro",
+        ),
+        (
+            "lifetime",
+            vec![pro(BillingInterval::Lifetime, SubscriptionStatus::Active)],
+            "Believer",
+        ),
+    ];
+    for (case, subscriptions, label) in cases {
+        let billing = Rc::new(RefCell::new(BillingMock {
+            caps: cloud(true),
+            subscriptions,
+            ..BillingMock::default()
+        }));
+        let badge = "desktop.settings.account.plan";
+        let text = |session: &Session, id: &str| {
+            session.shell(|_, window, _| {
+                (window.frame_snapshot().elements)
+                    .get(id)
+                    .map(|element| element.text.clone())
+            })
+        };
+        // The settings open on `Appearance`, and the read of the account runs from there.
+        hold(true);
+        let session = billing_session(&billing, false, false);
+        assert_eq!(
+            text(&session, badge),
+            None,
+            "{case}: no badge while it reads"
+        );
+        hold(false);
+        settle(&session);
+        assert_eq!(calls(&billing, "account:"), 1, "{case}");
+        assert_eq!(
+            text(&session, badge),
+            Some(Some(label.into())),
+            "{case}: badge"
+        );
+
+        session.click(badge);
+        settle(&session);
+        let shown = |id: &str| text(&session, id).is_some();
+        assert!(
+            shown("desktop.settings.billing.plan.0") || shown("desktop.settings.billing.no_plan"),
+            "{case}: the badge opens Billing"
+        );
+        assert!(!shown("desktop.settings.account.action"), "{case}");
+        // The avatar, away from the badge.
+        let card = session.bounds(Page::Account.id());
+        session.click_point(ui::point(card.left() + ui::px(20.0), card.center().y));
+        settle(&session);
+        assert!(
+            shown("desktop.settings.account.action"),
+            "{case}: the card opens Account"
         );
     }
 }
@@ -580,10 +673,12 @@ fn a_failed_team_probe_and_a_reopened_modal_read_again_once() {
     );
     assert_eq!(calls(&billing, "workspace:"), 2);
 
-    // A reopened account page shows its data while it reads it again once.
+    // Each opening reads the account for the plan badge, and the account page reads it again
+    // once. A reopened account page shows its data while it reads.
+    assert_eq!(calls(&billing, "account:"), 2);
     session.click(Page::Billing.id());
     settle(&session);
-    assert_eq!(calls(&billing, "account:"), 1);
+    assert_eq!(calls(&billing, "account:"), 3);
     hold(true);
     reopen(&session);
     session.click(Page::Billing.id());
@@ -595,7 +690,7 @@ fn a_failed_team_probe_and_a_reopened_modal_read_again_once() {
     hold(false);
     settle(&session);
     settle(&session);
-    assert_eq!(calls(&billing, "account:"), 2, "one read for each opening");
+    assert_eq!(calls(&billing, "account:"), 5, "two reads for this opening");
     assert_eq!(calls(&billing, "workspace:"), 3);
 }
 
@@ -613,11 +708,19 @@ fn retry_reads_the_failed_page_and_previous_stays_after_the_history_shrinks() {
     scroll_to_end(&session);
     session.click("desktop.settings.billing.next");
     settle(&session);
+    // The read error shows in the plan section at the top of the page.
+    scroll_to_start(&session);
     session.click("desktop.settings.billing.retry");
     settle(&session);
     assert_eq!(
         billing.borrow().calls,
-        ["caps", "account:0:8", "account:8:8", "account:8:8"]
+        [
+            "caps",
+            "account:0:8",
+            "account:0:8",
+            "account:8:8",
+            "account:8:8"
+        ]
     );
 
     // Page 2 of a history that shrank to one page keeps its way back.

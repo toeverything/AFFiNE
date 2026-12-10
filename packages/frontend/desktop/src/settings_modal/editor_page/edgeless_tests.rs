@@ -1467,6 +1467,52 @@ mod cases {
 
     #[cfg(not(target_family = "wasm"))]
     #[test]
+    fn edgeless_previews_keep_clear_of_their_labels_in_long_locales() {
+        use crate::settings_modal::editor_page::edgeless_preview::PREVIEW_LABEL_CLEARANCE;
+
+        for language in ["en", "de", "fr"] {
+            let session = Session::new(1280, 800, ThemeMode::Light);
+            session.shell(|view, _, cx| {
+                view.state.display_language = language.to_owned();
+                let style = &mut view
+                    .state
+                    .editor_settings
+                    .edgeless_defaults
+                    .note
+                    .edgeless
+                    .style;
+                style.border_style = StrokeStyle::Solid;
+                style.border_size = 12.0;
+                cx.notify();
+            });
+            session.window.request_frame();
+            session.click(Page::Editor.id());
+            // (content, stage)
+            for (content, stage) in [
+                ("note.card", "note"),
+                ("note.body", "note"),
+                ("text.sample", "text"),
+                ("frame.box", "frame"),
+            ] {
+                let content =
+                    session.bounds(&format!("desktop.settings.editor.edgeless_{content}"));
+                let stage =
+                    session.bounds(&format!("desktop.settings.editor.edgeless_{stage}.preview"));
+                assert!(
+                    content.bottom() <= stage.bottom() - px(PREVIEW_LABEL_CLEARANCE),
+                    "{language} {content:?} reaches the label of {stage:?}",
+                );
+            }
+            let card = session.bounds("desktop.settings.editor.edgeless_note.card");
+            let body = session.bounds("desktop.settings.editor.edgeless_note.body");
+            assert!(
+                body.bottom() <= card.bottom() - px(12.0),
+                "{language}: {body:?} in {card:?}"
+            );
+        }
+    }
+
+    #[test]
     #[ignore]
     fn capture_edgeless_settings_screenshots() {
         let out_dir = std::env::var("EDGELESS_SETTINGS_SHOT_DIR")

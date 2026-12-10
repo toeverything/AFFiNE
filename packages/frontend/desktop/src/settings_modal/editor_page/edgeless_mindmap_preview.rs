@@ -122,6 +122,9 @@ pub(super) fn mindmap_style_spec(
     }
 }
 
+/// How much the preview tree grows over its layout to fill the stage.
+const MINDMAP_PREVIEW_SCALE: f32 = 1.5;
+
 #[derive(Clone, Copy)]
 struct BranchNode {
     x: f32,
@@ -375,8 +378,19 @@ pub(super) fn mindmap_preview(
         move |bounds, (), window, _| {
             let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
             let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
-            let half_span = (f32::from(bounds.size.width) * 0.5 - 24.0).clamp(88.0, 140.0);
-            let (root_x, nodes) = layout_nodes(layout, cx, cy, half_span);
+            // Scale the tree about the center so that it fills the `180px` stage.
+            let k = MINDMAP_PREVIEW_SCALE;
+            let half_span = ((f32::from(bounds.size.width) * 0.5 - 24.0) / k).clamp(60.0, 140.0);
+            let (root_x, mut nodes) = layout_nodes(layout, cx, cy, half_span);
+            let root_x = cx + (root_x - cx) * k;
+            for node in &mut nodes {
+                node.x = cx + (node.x - cx) * k;
+                node.parent_x = cx + (node.parent_x - cx) * k;
+                node.y = cy + (node.y - cy) * k;
+                node.parent_y = cy + (node.parent_y - cy) * k;
+                node.half_w *= k;
+                node.half_h *= k;
+            }
 
             for node in &nodes {
                 let edge_x = if node.x >= node.parent_x {
@@ -417,12 +431,12 @@ pub(super) fn mindmap_preview(
             }
 
             if spec.node_kind == NodeRenderKind::HandLettered {
-                paint_hand_lettered(root_x, cy, 18.0, 2.0, spec.ink, window);
+                paint_hand_lettered(root_x, cy, 18.0 * k, 2.0, spec.ink, window);
                 return;
             }
             let root_rect = ui::Bounds::from_corners(
-                point(px(root_x - 19.0), px(cy - 8.5)),
-                point(px(root_x + 19.0), px(cy + 8.5)),
+                point(px(root_x - 19.0 * k), px(cy - 8.5 * k)),
+                point(px(root_x + 19.0 * k), px(cy + 8.5 * k)),
             );
             let root_radius = match spec.node_kind {
                 NodeRenderKind::BrutalistCard => 3.0,
@@ -430,8 +444,8 @@ pub(super) fn mindmap_preview(
             };
             if let Some(shadow) = spec.shadow_color {
                 let shadow_rect = ui::Bounds::from_corners(
-                    point(px(root_x - 16.5), px(cy - 6.0)),
-                    point(px(root_x + 21.5), px(cy + 11.0)),
+                    point(px(root_x - 19.0 * k + 2.5), px(cy - 8.5 * k + 2.5)),
+                    point(px(root_x + 19.0 * k + 2.5), px(cy + 8.5 * k + 2.5)),
                 );
                 window.paint_quad(ui::fill(shadow_rect, shadow).corner_radii(px(root_radius)));
             }

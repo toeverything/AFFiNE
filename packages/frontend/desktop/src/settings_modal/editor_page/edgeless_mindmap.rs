@@ -135,10 +135,10 @@ pub(super) fn build_mindmap_group(
     let preview = mindmap_preview(&defaults.mindmap, mode, palette);
     setting_group(
         Key::SettingsEdgelessMindmapTitle.t(locale),
+        ui::snap_id!("desktop.settings.editor.edgeless_mindmap.preview"),
         reset_btn,
         preview,
         rows,
-        false,
         palette,
     )
 }

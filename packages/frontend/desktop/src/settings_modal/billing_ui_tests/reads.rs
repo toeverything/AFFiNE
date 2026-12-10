@@ -26,13 +26,16 @@ fn a_billing_or_license_read_that_finds_the_session_ended_ends_it() {
         let case = format!("{page:?} read with {error:?}");
         let billing = Rc::new(RefCell::new(BillingMock {
             caps,
+            fail_reads: Some(error),
             ..BillingMock::default()
         }));
         let license = page == Page::License;
         let session = billing_session(&billing, license, license);
-        billing.borrow_mut().fail_reads = Some(error);
-        session.click(page.id());
-        settle(&session);
+        // The settings read the account billing when they open, and the license on its page.
+        if license {
+            session.click(page.id());
+            settle(&session);
+        }
         assert_eq!(
             calls(&billing, "account:") + calls(&billing, "license:"),
             1,

@@ -89,7 +89,10 @@ fn page_width_radio_groups_fit_their_layout_and_match_web_colors_and_hover() -> 
     for theme in [ThemeMode::Light, ThemeMode::Dark] {
         let (track, active, hover) = switch_colors(theme);
         for ([selected, other], width, hit, pill, gap, settings, readonly) in cases {
-            let shell = Shell::new(page_width_state(theme, settings, readonly))?;
+            // The settings picker sits below the first screen of the `Editor` page at `800px`.
+            let height = if settings { 1100 } else { 800 };
+            let shell =
+                Shell::new_with_size(page_width_state(theme, settings, readonly), 1280, height)?;
             if settings {
                 shell.click("desktop.settings.editor")?;
             }

@@ -11,15 +11,15 @@ use blocksuite_editor::edgeless::{
 };
 use blocksuite_playground_doc::read::ConnectorMode;
 use ui::{
-    BoxShadow, Div, FontWeight, Hsla, ParentElement, PathBuilder, Styled, canvas, div, point,
-    prelude::FluentBuilder, px,
+    BoxShadow, Div, FontWeight, Hsla, InteractiveElement, ParentElement, PathBuilder, Styled,
+    canvas, div, point, prelude::FluentBuilder, px,
 };
 use ui_i18n::Locale;
 use ui_tokens::{DARK_THEME, LIGHT_THEME, ThemeMode};
 
 use super::edgeless_controls::playground_theme;
 pub(super) use super::edgeless_mindmap_preview::mindmap_preview;
-use crate::{DesktopFlexExt, DesktopPalette};
+use crate::{DesktopFlexExt, DesktopPalette, settings_modal::MODAL_ID};
 
 fn resolve_color(color: &EdgelessColor, mode: ThemeMode, fallback: Hsla) -> (Hsla, bool) {
     let value = color.to_color_value();
@@ -57,19 +57,50 @@ pub(super) fn font_family_spec(family: FontFamily) -> (&'static str, &'static st
     }
 }
 
+/// Height of the Web `.snapshot` stage.
+pub(super) const PREVIEW_STAGE_HEIGHT: f32 = 180.0;
+/// The bottom of the stage that the content keeps clear: the `.snapshotLabel` pill, `24px`
+/// high and `12px` above the bottom, and a `4px` gap above it.
+pub(super) const PREVIEW_LABEL_CLEARANCE: f32 = 40.0;
+/// Gap of the whiteboard dot grid behind each preview.
+const PREVIEW_DOT_GAP: f32 = 20.0;
+
+/// The borderless whiteboard stage of a preview: the canvas color under a dot grid in
+/// `text_primary` at `12%`, so that it follows the theme. The grid fills the stage, and the
+/// content centers above the label.
 pub(super) fn preview_stage(palette: DesktopPalette, content: Div) -> Div {
+    let (canvas_color, dot) = (palette.bg_canvas, palette.text_primary.opacity(0.12));
     div()
         .w_full()
-        .h(px(80.0))
+        .h(px(PREVIEW_STAGE_HEIGHT))
+        .pb(px(PREVIEW_LABEL_CLEARANCE))
         .rounded(px(8.0))
-        .border_1()
-        .border_color(palette.border)
-        .bg(palette.bg_canvas)
         .overflow_hidden()
         .flex()
         .items_center()
         .justify_center()
         .relative()
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, (), window, _| {
+                    let half = PREVIEW_DOT_GAP * 0.5;
+                    window.paint_quad(ui::fill(
+                        bounds,
+                        ui::Background::dot_grid(
+                            canvas_color,
+                            dot,
+                            PREVIEW_DOT_GAP,
+                            1.0,
+                            half,
+                            half,
+                        ),
+                    ));
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
         .child(content)
 }
 
@@ -86,6 +117,10 @@ fn preview_layered(palette: DesktopPalette, drawing: ui::Canvas<()>, overlay: Di
             .child(overlay),
     )
 }
+
+/// The note card of the preview, about the proportions of a default Web note. Its height holds
+/// one heading line, two body lines, the padding, and the widest border.
+pub(super) const NOTE_CARD_SIZE: (f32, f32) = (280.0, 108.0);
 
 fn note_shadow(shadow: NoteShadow, mode: ThemeMode) -> Vec<BoxShadow> {
     let token = match shadow {
@@ -179,8 +214,8 @@ pub(super) fn note_preview(
 ) -> Div {
     let (bg, transparent) = resolve_color(&note.background, mode, palette.bg_surface);
     let style = &note.edgeless.style;
-    let radius = (style.border_radius as f32 * 0.45).clamp(0.0, 14.0);
-    let border_w = (style.border_size as f32 * 0.35).clamp(1.0, 3.5);
+    let radius = (style.border_radius as f32 * 0.5).clamp(0.0, 16.0);
+    let border_w = (style.border_size as f32 * 0.5).clamp(1.0, 6.0);
     let border_style = style.border_style;
     let border_color = palette.text_secondary;
     let card_text = if transparent {
@@ -191,10 +226,14 @@ pub(super) fn note_preview(
         crate::rgba_to_hsla(DARK_THEME.text_primary)
     };
     let mut card = div()
-        .w(px(196.0))
-        .h(px(52.0))
-        .px(px(12.0))
-        .py(px(8.0))
+        .snapshot(
+            ui::snap_id!("desktop.settings.editor.edgeless_note.card"),
+            Some(MODAL_ID),
+        )
+        .w(px(NOTE_CARD_SIZE.0))
+        .h(px(NOTE_CARD_SIZE.1))
+        .px(px(16.0))
+        .py(px(12.0))
         .rounded(px(radius))
         .bg(if transparent {
             ui::transparent_black()
@@ -206,20 +245,27 @@ pub(super) fn note_preview(
         .flex()
         .flex_col()
         .justify_center()
-        .gap(px(4.0))
+        .gap(px(6.0))
         .child(
             div()
-                .text_size(px(12.0))
+                .text_size(px(15.0))
+                .line_height(px(22.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(card_text)
-                .child(Key::SettingsEdgelessPreviewNoteTitle.t(locale)),
+                .line_clamp(1)
+                .child(Key::SettingsEdgelessPreviewNoteHeading.t(locale)),
         )
         .child(
             div()
-                .w(px(96.0))
-                .h(px(4.0))
-                .rounded(px(2.0))
-                .bg(card_text.opacity(0.35)),
+                .snapshot(
+                    ui::snap_id!("desktop.settings.editor.edgeless_note.body"),
+                    Some(MODAL_ID),
+                )
+                .text_size(px(11.0))
+                .line_height(px(18.0))
+                .text_color(card_text.opacity(0.7))
+                .line_clamp(2)
+                .child(Key::SettingsEdgelessPreviewNoteBody.t(locale)),
         );
     if border_style == StrokeStyle::Solid {
         card = card.border(px(border_w)).border_color(border_color);
@@ -271,29 +317,25 @@ pub(super) fn text_preview(
     let (fg, _) = resolve_color(&text.color, mode, palette.text_primary);
     let sample = styled_label(
         text.font_family,
-        16.0,
+        32.0,
         text.font_weight,
         text.font_style,
         fg,
-        Key::SettingsEdgelessPreviewSampleText.t(locale),
-    );
-    let aligned = align_flex(div().w(px(240.0)).flex(), text.text_align).child(sample);
+        Key::SettingsEdgelessPreviewTextSample.t(locale),
+    )
+    .snapshot(
+        ui::snap_id!("desktop.settings.editor.edgeless_text.sample"),
+        Some(MODAL_ID),
+    )
+    .line_height(px(36.0))
+    .text_align(match text.text_align {
+        TextAlign::Left => ui::TextAlign::Left,
+        TextAlign::Center => ui::TextAlign::Center,
+        TextAlign::Right => ui::TextAlign::Right,
+    });
     preview_stage(
         palette,
-        div()
-            .w_full()
-            .px(px(16.0))
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(4.0))
-            .child(aligned)
-            .child(
-                div()
-                    .text_size(px(10.0))
-                    .text_color(palette.text_secondary)
-                    .child(font_family_spec(text.font_family).0),
-            ),
+        align_flex(div().w(px(240.0)).flex(), text.text_align).child(sample),
     )
 }
 
@@ -305,8 +347,12 @@ pub(super) fn frame_preview(
 ) -> Div {
     let (bg, transparent) = resolve_color(&frame.background, mode, ui::transparent_black());
     let frame_box = div()
-        .w(px(196.0))
-        .h(px(48.0))
+        .snapshot(
+            ui::snap_id!("desktop.settings.editor.edgeless_frame.box"),
+            Some(MODAL_ID),
+        )
+        .w(px(280.0))
+        .h(px(108.0))
         .rounded(px(6.0))
         .border_1()
         .border_color(palette.text_secondary.opacity(0.6))
@@ -339,20 +385,20 @@ pub(super) fn pen_preview(brush: &BrushProps, mode: ThemeMode, palette: DesktopP
     let drawing = canvas(
         |_, _, _| {},
         move |bounds, (), window, _| {
-            let x0 = f32::from(bounds.origin.x) + 28.0;
-            let w = (f32::from(bounds.size.width) - 56.0).max(60.0);
+            let w = (f32::from(bounds.size.width) - 160.0).clamp(60.0, 320.0);
+            let x0 = f32::from(bounds.origin.x) + (f32::from(bounds.size.width) - w) * 0.5;
             let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
             let mut b = PathBuilder::stroke(px(width));
-            b.move_to(point(px(x0), px(cy + 10.0)));
+            b.move_to(point(px(x0), px(cy + 24.0)));
             b.cubic_bezier_to(
                 point(px(x0 + w * 0.5), px(cy)),
-                point(px(x0 + w * 0.18), px(cy - 22.0)),
-                point(px(x0 + w * 0.34), px(cy - 18.0)),
+                point(px(x0 + w * 0.18), px(cy - 52.0)),
+                point(px(x0 + w * 0.34), px(cy - 42.0)),
             );
             b.cubic_bezier_to(
-                point(px(x0 + w), px(cy - 8.0)),
-                point(px(x0 + w * 0.68), px(cy + 20.0)),
-                point(px(x0 + w * 0.84), px(cy + 14.0)),
+                point(px(x0 + w), px(cy - 18.0)),
+                point(px(x0 + w * 0.68), px(cy + 48.0)),
+                point(px(x0 + w * 0.84), px(cy + 34.0)),
             );
             if let Ok(path) = b.build() {
                 window.paint_path(path, stroke_color);
@@ -362,6 +408,9 @@ pub(super) fn pen_preview(brush: &BrushProps, mode: ThemeMode, palette: DesktopP
     .size_full();
     preview_stage(palette, div().size_full().child(drawing))
 }
+
+/// The shape of the preview, about the size of a default Web shape at the stage zoom.
+pub(super) const SHAPE_SIZE: (f32, f32) = (200.0, 104.0);
 
 fn shape_polygon(preset: ShapePreset, x: f32, y: f32, w: f32, h: f32) -> Vec<(f32, f32)> {
     match preset {
@@ -455,7 +504,7 @@ pub(super) fn shape_preview(
         move |bounds, (), window, _| {
             let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
             let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
-            let (w, h) = (128.0_f32, 54.0_f32);
+            let (w, h) = SHAPE_SIZE;
             let pts = shape_polygon(preset, cx - w * 0.5, cy - h * 0.5, w, h);
             if !fill_transparent {
                 paint_filled_polygon(&pts, fill_color, window);
@@ -470,7 +519,7 @@ pub(super) fn shape_preview(
         },
     );
 
-    let preview_size = (shape.font_size as f32 * 0.65).clamp(11.0, 22.0);
+    let preview_size = (shape.font_size as f32 * 0.8).clamp(12.0, 32.0);
     let label = styled_label(
         shape.font_family,
         preview_size,
@@ -481,8 +530,8 @@ pub(super) fn shape_preview(
     );
     let text_box = align_flex(
         div()
-            .w(px(110.0))
-            .h(px(46.0))
+            .w(px(SHAPE_SIZE.0 - 24.0))
+            .h(px(SHAPE_SIZE.1 - 16.0))
             .px(px(8.0))
             .py(px(4.0))
             .flex(),
@@ -560,10 +609,11 @@ pub(super) fn connector_preview(
     let drawing = canvas(
         |_, _, _| {},
         move |bounds, (), window, _| {
-            let x0 = f32::from(bounds.origin.x) + 44.0;
-            let x1 = f32::from(bounds.origin.x) + f32::from(bounds.size.width) - 44.0;
+            let span = (f32::from(bounds.size.width) - 120.0).clamp(80.0, 360.0);
+            let x0 = f32::from(bounds.origin.x) + (f32::from(bounds.size.width) - span) * 0.5;
+            let x1 = x0 + span;
             let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
-            let (y0, y1) = (cy + 14.0, cy - 14.0);
+            let (y0, y1) = (cy + 40.0, cy - 40.0);
             let pts: Vec<(f32, f32)> = match conn_mode {
                 ConnectorMode::Straight => vec![(x0, y0), (x1, y1)],
                 ConnectorMode::Orthogonal => {
