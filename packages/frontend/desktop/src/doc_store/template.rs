@@ -20,9 +20,11 @@ use y_octo::{
 use super::{
     DesktopDocMeta, DesktopDocStore, DocHydrationState, LiveDocEntry, PageWidth,
     build_basic_doc_session, populate_note_and_surface_ids,
+    properties::encode_property_mirror_update,
 };
 
 const TEMPLATE_FALLBACK_SUMMARY: &str = "Document created from template.";
+
 const DOC_PROPERTIES: WorkspaceDbTableName = WorkspaceDbTableName::DocProperties;
 
 fn collect_used_ids(snapshot: &PageSnapshot, used_ids: &mut HashSet<String>) {
@@ -188,6 +190,11 @@ impl DesktopDocStore {
         }
         row.insert("id".to_owned(), JsonValue::String(target_id.to_owned()));
         let row_val = JsonValue::Object(row);
+        let local_sv = self
+            .directory
+            .db()
+            .db_table(DOC_PROPERTIES)
+            .and_then(|table| table.encode_state_vector_v1().ok());
         let synced = self.with_session(now_ms, |ws_session| {
             let diff = {
                 let mut dir = ws_session.directory().lock_directory();
@@ -221,7 +228,7 @@ impl DesktopDocStore {
                 .lock_directory()
                 .db()
                 .db_table(DOC_PROPERTIES)
-                .and_then(|t| t.encode_update_v1().ok()))
+                .and_then(|table| encode_property_mirror_update(table, local_sv.as_deref())))
         });
         match synced {
             Some(Ok(Some(bytes))) => {
@@ -301,6 +308,11 @@ impl DesktopDocStore {
         let snapshot = session.read_page_snapshot().ok()?;
         let (copied_props, copied_page_width) = copied_template_properties(self, template_id);
 
+        let local_sv = self
+            .directory
+            .db()
+            .db_table(DOC_PROPERTIES)
+            .and_then(|table| table.encode_state_vector_v1().ok());
         let connected_props_bytes = match self.with_session(now_ms, |ws_session| {
             let store_err =
                 |err: &dyn std::fmt::Display| affine_client::ClientError::Store(err.to_string());
@@ -347,7 +359,7 @@ impl DesktopDocStore {
                     .lock_directory()
                     .db()
                     .db_table(DOC_PROPERTIES)
-                    .and_then(|t| t.encode_update_v1().ok())
+                    .and_then(|table| encode_property_mirror_update(table, local_sv.as_deref()))
             } else {
                 None
             };

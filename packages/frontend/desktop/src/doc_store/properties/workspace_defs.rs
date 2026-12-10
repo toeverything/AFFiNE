@@ -1,10 +1,13 @@
 //! Workspace property definitions and the custom property values of documents.
 
 use affine_client::{ClientResult, WorkspaceSession};
-use affine_store::workspace_db::{DocCustomPropertyInfoRow, WorkspaceDb, WorkspaceDbTableName};
+use affine_store::workspace_db::{DocCustomPropertyInfoRow, WorkspaceDb};
 use serde_json::Value as JsonValue;
 
-use super::{DOC_PROPERTIES, DesktopDocStore, PROPERTY_DEFINITIONS, SYSTEM_PROPERTIES};
+use super::{
+    DOC_PROPERTIES, DesktopDocStore, PROPERTY_DEFINITIONS, SYSTEM_PROPERTIES,
+    encode_property_mirror_update,
+};
 
 fn insert_system_property(
     db: &mut WorkspaceDb,
@@ -118,37 +121,51 @@ impl DesktopDocStore {
     }
 
     pub fn workspace_property_doc_count(&mut self, id: &str) -> usize {
+        let now = self.writer_now();
+        let session_directory =
+            self.with_session(now, |session| Ok(session.directory().shared_directory()));
         let field = format!("custom:{id}");
-        let doc_ids: Vec<String> = self
+        let doc_ids: Vec<&str> = self
             .docs
             .values()
             .filter(|entry| !entry.meta.trashed)
-            .map(|entry| entry.meta.id.clone())
+            .map(|entry| entry.meta.id.as_str())
             .collect();
         let count_in = |db: &WorkspaceDb| {
             let Some(table) = db.db_table(DOC_PROPERTIES) else {
                 return 0;
             };
-            doc_ids
-                .iter()
-                .filter(|doc_id| {
-                    table
-                        .get_raw_row(doc_id)
-                        .and_then(|row| row.get(&field).cloned())
-                        .is_some_and(|val| match val {
-                            JsonValue::Bool(flag) => flag,
-                            JsonValue::String(text) => !text.is_empty(),
-                            JsonValue::Null => false,
-                            _ => true,
+            let mut count = 0;
+            let mut non_string_docs = Vec::new();
+            table.for_each_selected_row_field(&doc_ids, |doc_id, key, read| {
+                if key == field {
+                    if let Some(text) = read() {
+                        count += usize::from(!text.is_empty());
+                    } else if let Some((id, _)) = self.docs.get_key_value(doc_id) {
+                        non_string_docs.push(id.as_str());
+                    }
+                }
+            });
+            count
+                + non_string_docs
+                    .iter()
+                    .filter(|doc_id| {
+                        table.get_raw_row(doc_id).is_some_and(|row| {
+                            row.get(&field).is_some_and(|val| match val {
+                                JsonValue::Bool(flag) => *flag,
+                                JsonValue::String(text) => !text.is_empty(),
+                                JsonValue::Null => false,
+                                _ => true,
+                            })
                         })
-                })
-                .count()
+                    })
+                    .count()
         };
-        let now = self.writer_now();
-        match self.with_session(now, |session| {
-            Ok(count_in(session.directory().lock_directory().db()))
-        }) {
-            Some(Ok(count)) => count,
+        match session_directory {
+            Some(Ok(directory)) => {
+                let guard = directory.lock().unwrap_or_else(|error| error.into_inner());
+                count_in(guard.db())
+            }
             _ => count_in(self.directory.db()),
         }
     }
@@ -175,6 +192,11 @@ impl DesktopDocStore {
             return None;
         }
         let now = self.writer_now();
+        let local_sv = self
+            .directory
+            .db()
+            .db_table(PROPERTY_DEFINITIONS)
+            .and_then(|table| table.encode_state_vector_v1().ok());
         let (id, table_sync) = match self.with_session(now, |session| {
             let id = if before {
                 session.create_workspace_property_before(name, kind, now)?
@@ -185,8 +207,8 @@ impl DesktopDocStore {
                 .directory()
                 .lock_directory()
                 .db()
-                .db_table(WorkspaceDbTableName::DocCustomPropertyInfo)
-                .and_then(|t| t.encode_update_v1().ok());
+                .db_table(PROPERTY_DEFINITIONS)
+                .and_then(|table| encode_property_mirror_update(table, local_sv.as_deref()));
             Ok((id, sync))
         }) {
             Some(Ok((id, sync))) => (id, sync),
@@ -206,7 +228,7 @@ impl DesktopDocStore {
             let _ = self
                 .directory
                 .db_mut()
-                .load_db_table(WorkspaceDbTableName::DocCustomPropertyInfo, &bytes);
+                .load_db_table(PROPERTY_DEFINITIONS, &bytes);
         }
         if id.is_some() {
             self.touch_meta();
@@ -232,6 +254,11 @@ impl DesktopDocStore {
                     .is_none_or(|table| table.get_raw_row(id).is_none())
         };
         let now = self.writer_now();
+        let local_sv = self
+            .directory
+            .db()
+            .db_table(PROPERTY_DEFINITIONS)
+            .and_then(|table| table.encode_state_vector_v1().ok());
         let (changed, table_sync) = match self.with_session(now, |session| {
             let initial = needs_system_row(session.directory().lock_directory().db());
             let changed = if initial {
@@ -255,7 +282,7 @@ impl DesktopDocStore {
                 .lock_directory()
                 .db()
                 .db_table(PROPERTY_DEFINITIONS)
-                .and_then(|table| table.encode_update_v1().ok());
+                .and_then(|table| encode_property_mirror_update(table, local_sv.as_deref()));
             Ok((changed, sync))
         }) {
             Some(Ok(result)) => result,

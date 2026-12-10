@@ -39,15 +39,17 @@ pub struct TemplateDocSettings {
 
 impl DesktopDocStore {
     pub fn doc_is_template(&self, doc_id: &str) -> bool {
-        self.doc_metadata_field(doc_id, "isTemplate")
-            .and_then(|value| value.as_bool())
-            == Some(true)
+        let read = |db: &WorkspaceDb| {
+            db.db_table(DOC_PROPERTIES)
+                .and_then(|table| table.get_row_bool(doc_id, "isTemplate"))
+                == Some(true)
+        };
+        self.try_read_connected_property_db(read)
+            .unwrap_or_else(|| read(self.directory.db()))
     }
 
     pub(crate) fn doc_created_by(&self, doc_id: &str) -> Option<String> {
-        self.doc_metadata_field(doc_id, "createdBy")?
-            .as_str()
-            .map(str::to_owned)
+        self.doc_metadata_text(doc_id, "createdBy")
     }
 
     pub(crate) fn set_member_labels(
@@ -96,21 +98,35 @@ impl DesktopDocStore {
     }
 
     /// Hash `isTemplate`, `createdBy`, and `edgelessColorTheme` of `doc_id` as `bool`,
-    /// `Option<&str>`, and `Option<&str>`, from one row read and without copying a value.
+    /// `Option<&str>`, and `Option<&str>`, under one workspace read lock.
     /// A missing table or row hashes as `(false, None, None)`.
     pub(crate) fn hash_doc_properties_meta(
         &self,
         doc_id: &str,
         state: &mut impl std::hash::Hasher,
     ) {
-        let read = |db: &WorkspaceDb| db.db_table(DOC_PROPERTIES)?.get_raw_row(doc_id);
-        let row = self
+        let read = |db: &WorkspaceDb| -> (bool, Option<String>, Option<String>) {
+            let Some(table) = db.db_table(DOC_PROPERTIES) else {
+                return (false, None, None);
+            };
+            let is_template = table.get_row_bool(doc_id, "isTemplate") == Some(true);
+            let mut created_by = None;
+            let mut theme = None;
+            table.for_each_selected_row_field(&[doc_id], |_, key, read| match key {
+                "createdBy" => created_by = read(),
+                "edgelessColorTheme" => theme = read(),
+                _ => {}
+            });
+            (is_template, created_by, theme)
+        };
+        let (is_template, created_by, theme) = self
             .try_read_connected_property_db(read)
             .unwrap_or_else(|| read(self.directory.db()));
-        Self::doc_properties_meta(row.as_ref()).hash(state);
+        (is_template, created_by.as_deref(), theme.as_deref()).hash(state);
     }
 
     /// Borrow `isTemplate`, `createdBy`, and `edgelessColorTheme` from a `db$docProperties` row.
+    #[cfg(test)]
     pub(crate) fn doc_properties_meta(
         row: Option<&JsonValue>,
     ) -> (bool, Option<&str>, Option<&str>) {
@@ -122,22 +138,15 @@ impl DesktopDocStore {
         )
     }
 
-    fn doc_metadata_field(&self, doc_id: &str, key: &str) -> Option<JsonValue> {
-        let read = |db: &WorkspaceDb| {
-            db.db_table(DOC_PROPERTIES)?
-                .get_raw_row(doc_id)?
-                .get(key)
-                .cloned()
-        };
+    fn doc_metadata_text(&self, doc_id: &str, key: &str) -> Option<String> {
+        let read = |db: &WorkspaceDb| read_doc_property_text(db, doc_id, key);
         self.try_read_connected_property_db(read)
             .unwrap_or_else(|| read(self.directory.db()))
     }
 
     /// Returns the persisted `db$docProperties.edgelessColorTheme` for `doc_id`, if set.
     pub fn doc_edgeless_color_theme(&self, doc_id: &str) -> Option<String> {
-        self.doc_metadata_field(doc_id, "edgelessColorTheme")?
-            .as_str()
-            .map(str::to_owned)
+        self.doc_metadata_text(doc_id, "edgelessColorTheme")
     }
 
     /// Writes `db$docProperties.edgelessColorTheme` for `doc_id` (`"dark"`, `"light"`, or `"system"`).
@@ -164,16 +173,7 @@ impl DesktopDocStore {
         if self.is_readonly_sqlite() || entry.meta.trashed {
             return false;
         }
-        let existing = self
-            .directory
-            .db()
-            .db_table(DOC_PROPERTIES)
-            .and_then(|table| table.get_raw_row(doc_id))
-            .and_then(|row| {
-                row.get("journal")
-                    .and_then(JsonValue::as_str)
-                    .map(str::to_owned)
-            });
+        let existing = read_doc_property_text(self.directory.db(), doc_id, "journal");
         if existing.as_deref() == Some(date) {
             return false;
         }
@@ -203,6 +203,11 @@ impl DesktopDocStore {
         default_mode: DocMode,
     ) -> bool {
         let now = self.writer_now();
+        let local_sv = self
+            .directory
+            .db()
+            .db_table(DOC_PROPERTIES)
+            .and_then(|table| table.encode_state_vector_v1().ok());
         let session_sync = self.with_session(now, |session| {
             let diff = {
                 let mut dir = session.directory().lock_directory();
@@ -221,7 +226,7 @@ impl DesktopDocStore {
                 .lock_directory()
                 .db()
                 .db_table(DOC_PROPERTIES)
-                .and_then(|t| t.encode_update_v1().ok()))
+                .and_then(|table| encode_property_mirror_update(table, local_sv.as_deref())))
         });
         match session_sync {
             Some(Ok(Some(bytes))) => {
@@ -245,18 +250,27 @@ impl DesktopDocStore {
     }
 
     pub fn template_docs(&self) -> Vec<&DesktopDocMeta> {
-        let mut docs: Vec<_> = self
+        let visible_ids: Vec<_> = self
             .docs
             .values()
-            .filter(|entry| !entry.meta.trashed && self.doc_is_template(&entry.meta.id))
-            .map(|entry| &entry.meta)
+            .filter(|entry| !entry.meta.trashed)
+            .map(|entry| entry.meta.id.as_str())
             .collect();
-        docs.sort_by(|a, b| {
-            a.title
-                .to_lowercase()
-                .cmp(&b.title.to_lowercase())
-                .then_with(|| a.id.cmp(&b.id))
-        });
+        let read = |db: &WorkspaceDb| {
+            let mut docs = Vec::new();
+            if let Some(table) = db.db_table(DOC_PROPERTIES) {
+                table.for_each_selected_row_bool(&visible_ids, "isTemplate", |id, is_template| {
+                    if is_template && let Some(entry) = self.docs.get(id) {
+                        docs.push(&entry.meta);
+                    }
+                });
+            }
+            docs
+        };
+        let mut docs = self
+            .try_read_connected_property_db(read)
+            .unwrap_or_else(|| read(self.directory.db()));
+        docs.sort_by_cached_key(|meta| (meta.title.to_lowercase(), &meta.id));
         docs
     }
 
@@ -289,8 +303,13 @@ impl DesktopDocStore {
             value,
         };
         let now = self.writer_now();
+        let local_db = self.directory.db();
+        let local_user_id = local_db.user_id().to_owned();
+        let local_sv = local_db
+            .userdata_table(UserdataTableName::Settings)
+            .and_then(|table| table.encode_state_vector_v1().ok());
         let session_sync = self.with_session(now, |session| {
-            let (doc_id, diff, full) = {
+            let (doc_id, diff) = {
                 let mut dir = session.directory().lock_directory();
                 let db = dir.db_mut();
                 let doc_id = UserdataTableName::Settings.local_doc_id(db.user_id());
@@ -298,10 +317,7 @@ impl DesktopDocStore {
                     .upsert_userdata_row(UserdataTableName::Settings, &row)
                     .map_err(|err| affine_client::ClientError::Store(err.to_string()))?;
                 let _ = db.drain_pending_updates();
-                let full = db
-                    .userdata_table(UserdataTableName::Settings)
-                    .and_then(|t| t.encode_update_v1().ok());
-                (doc_id, diff, full)
+                (doc_id, diff)
             };
             if !diff.is_empty() && diff != [0, 0] {
                 let _ = session.queue_doc_update(&doc_id, diff.clone(), now);
@@ -310,7 +326,14 @@ impl DesktopDocStore {
                     update: diff,
                 }]);
             }
-            Ok(full)
+            let dir = session.directory().lock_directory();
+            let db = dir.db();
+            let mirror_sv = local_sv
+                .as_deref()
+                .filter(|_| local_user_id == db.user_id());
+            Ok(db
+                .userdata_table(UserdataTableName::Settings)
+                .and_then(|table| encode_property_mirror_update(table, mirror_sv)))
         });
         match session_sync {
             Some(Ok(Some(bytes))) => {
@@ -403,6 +426,26 @@ impl DesktopDocStore {
         self.touch_meta();
         true
     }
+}
+
+fn read_doc_property_text(db: &WorkspaceDb, doc_id: &str, key: &str) -> Option<String> {
+    let table = db.db_table(DOC_PROPERTIES)?;
+    let mut text = None;
+    table.for_each_selected_row_field(&[doc_id], |_, field, read| {
+        if field == key {
+            text = read();
+        }
+    });
+    text
+}
+
+pub(super) fn encode_property_mirror_update(
+    table: &YjsTableDoc,
+    local_sv: Option<&[u8]>,
+) -> Option<Vec<u8>> {
+    local_sv
+        .and_then(|sv| table.encode_diff_v1(sv).ok())
+        .or_else(|| table.encode_update_v1().ok())
 }
 
 fn patch_local_property(
@@ -513,6 +556,314 @@ mod tests {
 
     use super::*;
     use crate::{DesktopAppState, doc_store::LocalUpdates, editor_host::tests::open_test_shell};
+
+    #[test]
+    fn connected_property_and_settings_writes_fill_mirror_gaps_and_deletions() {
+        const NOW: i64 = 1_764_350_000;
+        const DOC: &str = "doc-arch";
+        let settings = UserdataTableName::Settings;
+        let mut store = DesktopDocStore::seed_showcase("2026-12-02");
+        let db = store.directory.db_mut();
+        db.upsert_db_row(DOC_PROPERTIES, &json!({"id": DOC, "obsolete": "old"}))
+            .unwrap();
+        db.upsert_db_row(
+            DOC_PROPERTIES,
+            &json!({"id": "doc-sync", "isTemplate": true}),
+        )
+        .unwrap();
+        for key in ["kept", "deleted"] {
+            db.upsert_userdata_row(
+                settings,
+                &SettingsRow {
+                    key: key.into(),
+                    value: json!("old"),
+                },
+            )
+            .unwrap();
+        }
+        let props_base = db
+            .db_table(DOC_PROPERTIES)
+            .unwrap()
+            .encode_update_v1()
+            .unwrap();
+        let settings_base = db
+            .userdata_table(settings)
+            .unwrap()
+            .encode_update_v1()
+            .unwrap();
+        let root = db.root().encode_update_v1().unwrap();
+        let space = db.space_id().to_owned();
+        let user = db.user_id().to_owned();
+        let cid = blocksuite_playground_doc::try_random_client_id().unwrap();
+        let mut replica = WorkspaceDb::from_root_update_v1(&space, &user, cid, &root, &[]).unwrap();
+        replica.load_db_table(DOC_PROPERTIES, &props_base).unwrap();
+        replica
+            .load_userdata_table(settings, &settings_base)
+            .unwrap();
+        let session = WorkspaceSession::from_workspace_db(
+            replica,
+            cid,
+            affine_client::HostKind::Native,
+            "",
+            "",
+            NOW,
+        )
+        .unwrap();
+        store.bind_writer(crate::doc_store::SessionWriter::new(
+            space,
+            std::sync::Arc::new(std::sync::Mutex::new(session)),
+            Default::default(),
+            NOW,
+        ));
+
+        assert!(store.set_doc_page_width(DOC, PageWidth::Full));
+        store
+            .with_session(NOW, |session| {
+                let mut dir = session.directory().lock_directory();
+                let db = dir.db_mut();
+                db.patch_db_row_fields(DOC_PROPERTIES, DOC, &[("obsolete", None)])?;
+                db.soft_delete_db_row(DOC_PROPERTIES, "doc-sync")?;
+                db.upsert_userdata_row(
+                    settings,
+                    &SettingsRow {
+                        key: "kept".into(),
+                        value: json!("new"),
+                    },
+                )?;
+                db.soft_delete_userdata_row(settings, "deleted")?;
+                Ok(())
+            })
+            .unwrap()
+            .unwrap();
+
+        let props = |db: &WorkspaceDb| {
+            let table = db.db_table(DOC_PROPERTIES).unwrap();
+            (
+                table.get_raw_row(DOC).unwrap(),
+                table.is_soft_deleted("doc-sync").unwrap(),
+                table.encode_state_vector_v1().unwrap(),
+            )
+        };
+        let settings_state = |db: &WorkspaceDb| {
+            let table = db.userdata_table(settings).unwrap();
+            (
+                table.get_raw_row("kept").unwrap(),
+                table.is_soft_deleted("deleted").unwrap(),
+                table.get_raw_row(TEMPLATE_DOC_SETTING_KEY),
+                table.encode_state_vector_v1().unwrap(),
+            )
+        };
+        let (old_props, old_doc_deleted, _) = props(store.directory.db());
+        assert_ne!(old_props["pageWidth"], PageWidth::Full.as_wire());
+        assert_eq!(old_props["obsolete"], "old");
+        assert!(!old_doc_deleted);
+        let (old_setting, old_settings_deleted, _, _) = settings_state(store.directory.db());
+        assert_eq!(old_setting["value"], "old");
+        assert!(!old_settings_deleted);
+
+        assert!(store.patch_doc_property_field(DOC, "createdBy", json!("author"), DocMode::Page));
+        let next = TemplateDocSettings {
+            enable_page_template: true,
+            page_template_id: Some(DOC.into()),
+            ..Default::default()
+        };
+        assert!(store.set_template_settings(next.clone()));
+
+        let local_props = props(store.directory.db());
+        assert_eq!(local_props.0["pageWidth"], PageWidth::Full.as_wire());
+        assert_eq!(local_props.0["createdBy"], "author");
+        assert_eq!(local_props.0.get("obsolete"), None);
+        assert!(local_props.1);
+        let local_settings = settings_state(store.directory.db());
+        assert_eq!(local_settings.0["value"], "new");
+        assert!(local_settings.1);
+        assert_eq!(store.template_settings(), next);
+        store
+            .with_session(NOW, |session| {
+                let dir = session.directory().lock_directory();
+                assert_eq!(local_props, props(dir.db()));
+                assert_eq!(local_settings, settings_state(dir.db()));
+                Ok(())
+            })
+            .unwrap()
+            .unwrap();
+    }
+
+    #[test]
+    fn template_order_and_metadata_hash_match_raw_rows_with_a_busy_writer() {
+        use std::hash::Hasher;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Default)]
+        struct HashBytes(Vec<u8>);
+        impl Hasher for HashBytes {
+            fn finish(&self) -> u64 {
+                0
+            }
+
+            fn write(&mut self, bytes: &[u8]) {
+                self.0.extend_from_slice(bytes);
+            }
+        }
+
+        let mut store = DesktopDocStore::seed_showcase("2026-12-02");
+        for (doc_id, title, template) in [
+            ("doc-arch", "Ä", json!(true)),
+            ("doc-sync", "ä", json!(true)),
+            ("doc-trash", "0", json!("true")),
+        ] {
+            if let Some(entry) = store.docs.get_mut(doc_id) {
+                entry.meta.title = title.to_owned();
+            }
+            store
+                .directory
+                .db_mut()
+                .upsert_db_row(
+                    DOC_PROPERTIES,
+                    &json!({
+                        "id": doc_id, "isTemplate": template, "createdBy": "author",
+                        "edgelessColorTheme": "dark", "bystander": "x".repeat(8192),
+                    }),
+                )
+                .unwrap();
+        }
+        let compare_to_raw = |store: &DesktopDocStore| {
+            let table = store.directory.db().db_table(DOC_PROPERTIES).unwrap();
+            let expected_meta = |id| table.get_raw_row(id);
+            let mut expected: Vec<_> = store
+                .docs
+                .values()
+                .filter(|entry| {
+                    !entry.meta.trashed
+                        && DesktopDocStore::doc_properties_meta(
+                            expected_meta(&entry.meta.id).as_ref(),
+                        )
+                        .0
+                })
+                .map(|entry| &entry.meta)
+                .collect();
+            expected.sort_by(|a, b| {
+                a.title
+                    .to_lowercase()
+                    .cmp(&b.title.to_lowercase())
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+            assert_eq!(store.template_docs(), expected);
+            for id in ["doc-arch", "doc-sync", "doc-trash", "absent"] {
+                let mut expected = HashBytes::default();
+                let mut actual = HashBytes::default();
+                let row = expected_meta(id);
+                let tuple = DesktopDocStore::doc_properties_meta(row.as_ref());
+                tuple.hash(&mut expected);
+                store.hash_doc_properties_meta(id, &mut actual);
+                assert_eq!(actual.0, expected.0, "{id}");
+                assert_eq!(store.doc_is_template(id), tuple.0);
+                assert_eq!(store.doc_created_by(id).as_deref(), tuple.1);
+                assert_eq!(store.doc_edgeless_color_theme(id).as_deref(), tuple.2);
+            }
+        };
+        compare_to_raw(&store);
+        let db = store.directory.db();
+        let session = WorkspaceSession::new(
+            db.space_id(),
+            db.user_id(),
+            17,
+            affine_client::HostKind::Native,
+            "",
+            "",
+            1,
+        )
+        .unwrap();
+        let directory = session.directory().shared_directory();
+        store.bind_writer(crate::doc_store::SessionWriter::new(
+            db.space_id().to_owned(),
+            Arc::new(Mutex::new(session)),
+            Default::default(),
+            1,
+        ));
+        assert!(store.template_docs().is_empty());
+        let _guard = directory.lock().unwrap();
+        assert!(store.try_read_connected_property_db(|_| ()).is_none());
+        compare_to_raw(&store);
+    }
+
+    #[test]
+    fn property_count_matches_raw_values_and_skips_deleted_rows() {
+        use y_octo::{Any, DocOptions, Value};
+
+        let mut store = DesktopDocStore::seed_showcase("2026-12-02");
+        let doc = DocOptions::from_identity(1024, DOC_PROPERTIES.local_doc_id()).build();
+        let mut row = doc.get_or_create_map("doc-arch").unwrap();
+        let cases = [
+            ("text", Any::String("set".into()), true),
+            ("empty", Any::String("".into()), false),
+            ("true", Any::True, true),
+            ("false", Any::False, false),
+            ("number", Any::Integer(0), true),
+            // The outer vector holds one Yjs item with the array as its value.
+            ("array", Any::Array(vec![Any::Array(Vec::new())]), true),
+            ("object", Any::Object(Default::default()), true),
+            ("nan", Any::Float64(f64::NAN.into()), false),
+            ("inf", Any::Float64(f64::INFINITY.into()), false),
+            ("null", Any::Null, false),
+            ("undefined", Any::Undefined, false),
+        ];
+        for (key, value, _) in &cases {
+            row.insert(format!("custom:{key}"), Value::Any(value.clone()))
+                .unwrap();
+        }
+        store
+            .directory
+            .db_mut()
+            .load_db_table(DOC_PROPERTIES, &doc.encode_update_v1().unwrap())
+            .unwrap();
+        for (key, _, expected) in cases {
+            let row = store
+                .directory
+                .db()
+                .db_table(DOC_PROPERTIES)
+                .unwrap()
+                .get_raw_row("doc-arch")
+                .unwrap();
+            let value = &row[format!("custom:{key}")];
+            if key == "array" {
+                assert_eq!(value, &json!([]));
+            }
+            let old = match value {
+                JsonValue::Bool(flag) => *flag,
+                JsonValue::String(text) => !text.is_empty(),
+                JsonValue::Null => false,
+                _ => true,
+            };
+            assert_eq!(old, expected, "{key}");
+            assert_eq!(
+                store.workspace_property_doc_count(key),
+                usize::from(old),
+                "{key}"
+            );
+        }
+        assert!(
+            store
+                .directory
+                .db_mut()
+                .soft_delete_db_row(DOC_PROPERTIES, "doc-arch")
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(store.workspace_property_doc_count("text"), 0);
+        store
+            .directory
+            .db_mut()
+            .upsert_db_row(
+                DOC_PROPERTIES,
+                &json!({
+                    "id": "doc-arch", "custom:text": "set",
+                }),
+            )
+            .unwrap();
+        store.docs.get_mut("doc-arch").unwrap().meta.trashed = true;
+        assert_eq!(store.workspace_property_doc_count("text"), 0);
+    }
 
     #[test]
     fn connected_display_properties_skip_repeat_writes_and_reopen_with_favorite() {
