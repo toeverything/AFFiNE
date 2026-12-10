@@ -12,8 +12,8 @@ use std::{
 };
 
 use affine_mobile::{
-    BackOutcome, MobileBackCoordinator, MobileRoute, MobileSheet, MobileShellView, MobileTab,
-    NativeSelectionUi, ThemePreference,
+    BackOutcome, MobileBackCoordinator, MobileRoute, MobileShellView, MobileTab, NativeSelectionUi,
+    ThemePreference,
     host_sync_bridge::{
         DeepLink, HostSyncBridge, LocalWorkspace, open_reader_link, parse_deep_link,
     },
@@ -23,6 +23,8 @@ use affine_store::share_ingest::{
 };
 use playground::{FormFactor, PlaygroundTheme};
 use ui::{AppContext, Context};
+
+mod text_focus;
 
 use super::{
     editor_runtime::IosEditorRuntime,
@@ -258,34 +260,6 @@ impl IosEditorRuntime {
             .unwrap_or(false)
     }
 
-    /// Whether a shell text field holds keyboard focus.
-    pub(crate) fn shell_search_focused(&self) -> bool {
-        self.shell_text_focus() == Some(true)
-    }
-
-    /// Whether a sheet covers the shell and blocks text and composition edits.
-    pub(crate) fn shell_blocks_text_input(&self) -> bool {
-        self.shell_text_focus() == Some(false)
-    }
-
-    /// `Some(true)` when a shell text field or a text-taking contributed overlay has focus,
-    /// `Some(false)` when a sheet covers the shell without one, and `None` when the shell takes
-    /// no part in text input.
-    fn shell_text_focus(&self) -> Option<bool> {
-        let shell = self.root.shell()?;
-        self.app
-            .update(|cx| {
-                shell.update(cx, |s, window, cx| match s.state.active_sheet {
-                    MobileSheet::None => (s.state.route == MobileRoute::Search
-                        && s.search_focus.is_focused(window))
-                    .then_some(true),
-                    _ => Some(s.sheet_text_field_focused(window, cx)),
-                })
-            })
-            .ok()
-            .flatten()
-    }
-
     /// Whether an iOS touch at `(x, y)` hits a floating shell overlay, non-editor shell chrome,
     /// or non-text interactive editor widget and should bypass `UITextInteraction`.
     pub(crate) fn should_forward_touch_immediately(&self, x: f32, y: f32) -> bool {
@@ -308,13 +282,6 @@ impl IosEditorRuntime {
                 })
             })
             .unwrap_or(without_editor)
-    }
-
-    /// Ask the platform for the software keyboard when a touch leaves a shell field focused.
-    pub(crate) fn request_keyboard_for_search_focus(&mut self) {
-        if self.shell_search_focused() {
-            self.window.state.borrow_mut().soft_keyboard_requested = true;
-        }
     }
 
     /// Latest accessibility tree that the shell published, as JSON.
@@ -509,6 +476,8 @@ impl IosEditorRuntime {
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
+
+    use affine_mobile::MobileSheet;
 
     use super::*;
     use crate::{AffineUtf16Range, selection::AffinePoint};
@@ -1351,11 +1320,16 @@ mod tests {
     }
 
     #[test]
-    fn contributed_sheet_child_input_receives_text_ime_and_keys_while_non_text_sheets_block() {
-        use std::{cell::RefCell, ops::Range, rc::Rc};
+    fn contributed_sheets_request_the_keyboard_on_tap_and_route_text_to_the_focused_input() {
+        use std::{
+            cell::{Cell, RefCell},
+            ops::Range,
+            rc::Rc,
+        };
 
         use affine_mobile::contributions::{
-            ContributedPresentation, ContributedSheet, SheetHandle, WindowContributions,
+            ContributedPresentation, ContributedSheet, HeaderAction, HeaderActionSurface,
+            SheetHandle, WindowContributions,
         };
         use ui::{
             Bounds, ElementInputHandler, EntityInputHandler, FocusHandle, InteractiveElement,
@@ -1498,6 +1472,7 @@ mod tests {
                         canvas(
                             |_, _, _| (),
                             move |bounds, (), window, cx| {
+                                CHILD_BOUNDS.with(|cell| cell.set(Some(bounds)));
                                 window.handle_input(
                                     &focus,
                                     ElementInputHandler::new(bounds, entity.clone()),
@@ -1521,6 +1496,7 @@ mod tests {
         thread_local! {
             static SHEETS: RefCell<Option<SheetHandle>> = const { RefCell::new(None) };
             static CHILD_FOCUS: RefCell<Option<FocusHandle>> = const { RefCell::new(None) };
+            static CHILD_BOUNDS: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
             static CHILD_TEXT: RefCell<Rc<RefCell<String>>> = RefCell::new(Rc::new(RefCell::new(String::new())));
             static CHILD_KEYS: RefCell<Rc<RefCell<Vec<String>>>> = RefCell::new(Rc::new(RefCell::new(Vec::new())));
         }
@@ -1569,7 +1545,20 @@ mod tests {
                 visible: None,
                 build: Rc::new(|_, _, cx| cx.new(|_| PlainOverlayView).into()),
             });
-            SHEETS.with(|c| *c.borrow_mut() = Some(slots.sheets()));
+            let sheets = slots.sheets();
+            let home_sheets = sheets.clone();
+            slots.add_header_action(HeaderAction {
+                id: "contrib.open.full",
+                label: "Open composer",
+                label_in: None,
+                surface: HeaderActionSurface::Home,
+                icon: ui_tokens::icons::INFORMATION,
+                visible: None,
+                run: Rc::new(move |_, cx| {
+                    home_sheets.open_bottom_sheet("contrib.text.full", cx);
+                }),
+            });
+            SHEETS.with(|c| *c.borrow_mut() = Some(sheets));
         }
 
         let mut launch = launch();
@@ -1577,11 +1566,47 @@ mod tests {
         let mut rt = IosEditorRuntime::new_shell(390.0, 844.0, 3.0, FormFactor::Phone, &launch)
             .expect("shell runtime");
         let _ = rt.render_frame(0.1);
+        let sheets = SHEETS.with(|c| c.borrow().clone()).expect("sheet handle");
+        assert!(
+            !rt.wants_software_keyboard(),
+            "Home starts with the keyboard down"
+        );
+        let (_, x, y) = node_center(&rt, "contrib.open.full").expect("Home action bounds");
+        rt.dispatch_touch(9, 0, x, y);
+        rt.dispatch_touch(9, 2, x, y);
+        assert_eq!(active_sheet(&rt), Some(MobileSheet::Contributed));
+        assert!(
+            !rt.wants_software_keyboard() && !rt.take_software_keyboard_request(),
+            "overlay focus does not summon the keyboard before a field takes input"
+        );
+
+        let center = CHILD_BOUNDS
+            .with(|cell| cell.get())
+            .expect("input bounds")
+            .center();
+        let (x, y) = (center.x.into(), center.y.into());
+        assert!(rt.should_forward_touch_immediately(x, y));
+        rt.dispatch_touch(10, 0, x, y);
+        assert!(
+            !rt.take_software_keyboard_request(),
+            "touch down does not summon the keyboard"
+        );
+        rt.dispatch_touch(10, 2, x, y);
+        assert!(
+            rt.take_software_keyboard_request(),
+            "the first tap requests the keyboard"
+        );
+        assert!(rt.wants_software_keyboard() && !rt.is_surface_readonly());
+        assert!(rt.app.update(|cx| sheets.close_bottom_sheet(cx)));
+        let _ = rt.render_frame(0.3);
+
         tap(&mut rt, 1, "mobile.home.doc.");
         assert_eq!(rt.shell_route(), 5);
         focus_page_text(&mut rt);
         let page_before = rt.utf16_text();
-        let sheets = SHEETS.with(|c| c.borrow().clone()).expect("sheet handle");
+        let selection_before = rt
+            .current_selection_doc_positions()
+            .expect("document selection");
 
         for (step, sheet_id) in [
             "contrib.text.sheet",
@@ -1595,6 +1620,10 @@ mod tests {
             CHILD_KEYS.with(|c| c.borrow().borrow_mut().clear());
             assert!(rt.app.update(|cx| sheets.open_bottom_sheet(sheet_id, cx)));
             let _ = rt.render_frame(1.0 + step as f64);
+            assert!(
+                !rt.document_selection_geometry().has_selection,
+                "{sheet_id}"
+            );
             let child_focus = CHILD_FOCUS
                 .with(|c| c.borrow().clone())
                 .expect("child focus");
@@ -1658,6 +1687,11 @@ mod tests {
 
             assert!(rt.app.update(|cx| sheets.close_bottom_sheet(cx)));
             let _ = rt.render_frame(2.0 + step as f64);
+            assert_eq!(
+                rt.current_selection_doc_positions(),
+                Some(selection_before),
+                "{sheet_id}"
+            );
         }
 
         // Ordinary contributed sheets without text input still block text input.
