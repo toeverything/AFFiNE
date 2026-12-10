@@ -72,7 +72,9 @@ impl DesktopCloud {
             }
         };
         let mut effects = check.effects;
-        self.web_session_answered |= check.answered;
+        if check.answered {
+            self.web_session_answered = Some(scope.clone());
+        }
         // A replica that a 401 paused waits for this answer: a live session resumes it.
         if check.answered
             && self.coordinator.access(&scope) == AccountAccess::Active
@@ -168,19 +170,22 @@ impl DesktopShellView {
     }
 
     /// An answer of the session endpoint serves every check that waited for its operation when
-    /// it found a live session. An answer without a live session keeps them. A check that came
-    /// while the request was out can follow a sign-in of another tab. The request did not see
-    /// that sign-in, so the next tick sends one more request. No check waits for that request
-    /// when it starts, so the checks never loop.
+    /// it found a live session of the account that the browser cookie still names. Another answer
+    /// keeps them. A check that came while the request was out can follow a sign-in of another
+    /// tab, or a switch of the cookie to another account. The request did not see that change, so
+    /// the next tick sends one more request, for the account of the cookie. No check waits for
+    /// that request when it starts, so the checks never loop.
     pub(super) fn take_web_session_answer(&mut self, cloud: &mut DesktopCloud) {
-        if !std::mem::take(&mut cloud.web_session_answered) {
+        let Some(checked) = cloud.web_session_answered.take() else {
             return;
-        }
+        };
         self.cloud.web_session_checked_ms = Some(self.cloud_now_ms());
-        let coordinator = &cloud.coordinator;
-        if (coordinator.visible_accounts().iter())
-            .any(|scope| coordinator.access(scope) == AccountAccess::Active)
-        {
+        let live = cloud.coordinator.access(&checked) == AccountAccess::Active;
+        let named = cloud
+            .host
+            .web_cookie_scope()
+            .is_none_or(|cookie| cookie == checked);
+        if live && named {
             self.cloud.retry_web_catalog = false;
         }
     }

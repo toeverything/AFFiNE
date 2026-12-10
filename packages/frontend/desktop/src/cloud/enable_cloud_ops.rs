@@ -127,6 +127,7 @@ impl DesktopShellView {
             }
         }
     }
+    /// Open the cloud workspace that the user chose.
     pub fn select_cloud_workspace(
         &mut self,
         scope: AccountScope,
@@ -134,18 +135,53 @@ impl DesktopShellView {
         name: String,
         cx: &mut Context<Self>,
     ) {
-        self.cloud.workspace_error = None;
+        self.note_user_navigation();
+        self.open_cloud_workspace(scope, id, name, None, cx);
+    }
+    /// Open a cloud workspace. An open for the start (`restore`, its navigation generation)
+    /// mounts only while the user did not navigate, and shows no error.
+    pub(super) fn open_cloud_workspace(
+        &mut self,
+        scope: AccountScope,
+        id: String,
+        name: String,
+        restore: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        if restore.is_none() {
+            self.cloud.workspace_error = None;
+        }
         let (task_scope, task_id) = (scope.clone(), id.clone());
         self.run_cloud(
             async move |cloud| Ok(cloud.open_workspace(&task_scope, &task_id).await),
-            move |this, outcome, cx| match outcome {
-                Ok(replica) => {
-                    this.cloud.workspace_error = None;
-                    this.mount_cloud_workspace(scope, id, name, replica, true, cx);
+            move |this, outcome, cx| {
+                if restore.is_some_and(|nav_gen| !this.finish_workspace_restore(nav_gen)) {
+                    return;
                 }
-                Err(error) => {
-                    this.cloud.workspace_error =
-                        Some(format!("Could not open cloud workspace: {error}"));
+                match outcome {
+                    Ok(replica) => {
+                        this.cloud.workspace_error = None;
+                        this.mount_cloud_workspace(
+                            scope.clone(),
+                            id.clone(),
+                            name,
+                            replica,
+                            true,
+                            cx,
+                        );
+                        let start = restore.and_then(|_| this.cloud.restore.take());
+                        let bound = (this.cloud.binding.as_ref()).is_some_and(|binding| {
+                            binding.scope == scope && binding.remote_id == id
+                        });
+                        if let Some(start) = start.filter(|_| bound) {
+                            this.open_cloud_link_route(start);
+                        }
+                    }
+                    Err(_) if restore.is_some() => this.cloud.restore = None,
+                    Err(error) => {
+                        this.cloud.workspace_error =
+                            Some(format!("Could not open cloud workspace: {error}"));
+                    }
                 }
             },
             cx,
@@ -226,6 +262,9 @@ impl DesktopShellView {
         self.sync_active_cloud_workspace_name();
         self.state.sidebar.dismiss_popups();
         self.sync_history_recovery_context();
+        if let Some(binding) = &self.cloud.binding {
+            self.remember_cloud_workspace(&binding.scope, &binding.remote_id);
+        }
     }
 }
 

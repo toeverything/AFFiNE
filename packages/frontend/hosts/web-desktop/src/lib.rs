@@ -15,6 +15,13 @@ fn resumes_replica(active: bool, status: &affine_client::WorkspaceSyncStatus) ->
     !active || matches!(status, affine_client::WorkspaceSyncStatus::AuthRequired)
 }
 
+/// The user that the `affine_user_id` cookie names. A missing or empty cookie names none, so
+/// the session endpoint decides for the known accounts.
+#[cfg(any(target_arch = "wasm32", test))]
+fn cookie_user_id(cookie: Option<String>) -> Option<String> {
+    cookie.filter(|id| !id.is_empty())
+}
+
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
 pub fn is_web_desktop_public_url(url: &str, origin: &str) -> bool {
     public_address(url, origin).is_some()
@@ -84,7 +91,7 @@ mod mount {
         public_address,
         socket::BrowserCloud,
         vault::CookieVault,
-        workspace::{Replicas, WebHost, WebWorkspaceNameStore},
+        workspace::{Replicas, WebHost, WebLastWorkspace, WebWorkspaceNameStore},
     };
 
     struct WebPublicReader(CompatV027PublicReader<WebHttpTransport>);
@@ -184,6 +191,7 @@ mod mount {
             .as_ref()
             .filter(|_| !public_only)
             .and_then(crate::search::block_search);
+        let link_workspace = workspace_id.clone();
         mount_web_desktop_with_configure(
             dark,
             split_view,
@@ -247,6 +255,10 @@ mod mount {
                         cloud
                             .with_billing(Box::new(services()))
                             .with_license(Box::new(services()))
+                            .with_last_workspace(
+                                Rc::new(WebLastWorkspace(browser.clone())),
+                                link_workspace,
+                            )
                     }) {
                         ports.members = Some(Box::new(services()));
                         ports.publication = Some(Box::new(services()));
@@ -372,7 +384,18 @@ mod mount {
 mod tests {
     use affine_client::WorkspaceSyncStatus;
 
-    use super::{is_web_desktop_public_url, resumes_replica};
+    use super::{cookie_user_id, is_web_desktop_public_url, resumes_replica};
+
+    #[test]
+    fn only_a_non_empty_cookie_names_an_account() {
+        for (cookie, user) in [(None, None), (Some(""), None), (Some("lin"), Some("lin"))] {
+            assert_eq!(
+                cookie_user_id(cookie.map(str::to_owned)).as_deref(),
+                user,
+                "{cookie:?}"
+            );
+        }
+    }
 
     #[test]
     fn a_resume_restarts_stopped_and_refused_replicas_only() {

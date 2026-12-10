@@ -626,7 +626,7 @@ impl DesktopShellView {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     #![cfg(not(target_family = "wasm"))]
     use std::{
         cell::{Cell, RefCell},
@@ -662,11 +662,11 @@ mod tests {
         editor_host::tests::open_test_shell,
     };
 
-    fn origin() -> CanonicalOrigin {
+    pub(crate) fn origin() -> CanonicalOrigin {
         CanonicalOrigin::parse("https://app.affine.pro").expect("origin")
     }
 
-    fn scope() -> AccountScope {
+    pub(crate) fn scope() -> AccountScope {
         AccountScope {
             origin: origin(),
             user_id: "lin".into(),
@@ -687,8 +687,8 @@ mod tests {
 
     /// One signed-in account whose quota answer waits while `quota_held` is `true`.
     #[derive(Default)]
-    struct Fake {
-        credentials: RefCell<Option<AccountCredentials>>,
+    pub(crate) struct Fake {
+        pub(crate) credentials: RefCell<Option<AccountCredentials>>,
         quota_held: RefCell<(bool, Option<Waker>)>,
         quota_error: RefCell<Option<RemoteError>>,
         sign_outs: RefCell<Vec<String>>,
@@ -700,20 +700,32 @@ mod tests {
         on_save_local_copy_snapshot: RefCell<Option<crate::cloud::PendingWriteSnapshot>>,
         probes: Cell<usize>,
         /// The account that the browser cookie names.
-        cookie: RefCell<Option<AccountScope>>,
+        pub(crate) cookie: RefCell<Option<AccountScope>>,
         /// Requests to the session endpoint and their answers (the user, else the error).
-        session_checks: Cell<usize>,
-        session_answers: RefCell<std::collections::VecDeque<Result<String, RemoteError>>>,
-        session_held: RefCell<(bool, Option<Waker>)>,
-        catalog_reads: Cell<usize>,
-        signed_out: RefCell<std::collections::BTreeSet<AccountScope>>,
-        effects: RefCell<Vec<AuthEffect>>,
+        pub(crate) session_checks: Cell<usize>,
+        pub(crate) session_answers:
+            RefCell<std::collections::VecDeque<Result<String, RemoteError>>>,
+        pub(crate) session_held: RefCell<(bool, Option<Waker>)>,
+        pub(crate) catalog_reads: Cell<usize>,
+        /// The workspaces that the catalog lists, and whether its answer waits.
+        pub(crate) catalog: RefCell<Vec<RemoteWorkspace>>,
+        pub(crate) catalog_held: RefCell<(bool, Option<Waker>)>,
+        /// The workspaces that the host opened, and whether an open waits.
+        pub(crate) opened: RefCell<Vec<String>>,
+        pub(crate) open_held: RefCell<(bool, Option<Waker>)>,
+        /// The workspaces whose replica the host closed.
+        pub(crate) closed: RefCell<Vec<String>>,
+        /// The server refuses the connection of the replica until a resume of its account.
+        pub(crate) replica_refused: Cell<bool>,
+        pub(crate) replica_stopped: Cell<bool>,
+        pub(crate) signed_out: RefCell<std::collections::BTreeSet<AccountScope>>,
+        pub(crate) effects: RefCell<Vec<AuthEffect>>,
         /// The record that another tab stores while the session check is out.
         sign_in_during_check: RefCell<Option<AccountCredentials>>,
     }
 
     #[derive(Clone)]
-    struct Ports(Rc<Fake>);
+    pub(crate) struct Ports(pub(crate) Rc<Fake>);
 
     fn read_only<'a, T: 'a>() -> RemoteFuture<'a, T> {
         Box::pin(async { Err(RemoteError::ReadOnly) })
@@ -818,7 +830,19 @@ mod tests {
             _: &'a AccountScope,
         ) -> RemoteFuture<'a, Vec<RemoteWorkspace>> {
             self.0.catalog_reads.set(self.0.catalog_reads.get() + 1);
-            Box::pin(async { Ok(Vec::new()) })
+            let fake = self.0.clone();
+            Box::pin(async move {
+                poll_fn(|cx| {
+                    let mut held = fake.catalog_held.borrow_mut();
+                    if held.0 {
+                        held.1 = Some(cx.waker().clone());
+                        return Poll::Pending;
+                    }
+                    Poll::Ready(())
+                })
+                .await;
+                Ok(fake.catalog.borrow().clone())
+            })
         }
         fn create_workspace<'a>(
             &'a mut self,
@@ -1018,12 +1042,35 @@ mod tests {
         fn web_cookie_scope(&self) -> Option<AccountScope> {
             self.0.cookie.borrow().clone()
         }
+        fn close_web_workspace(&mut self, _: &AccountScope, id: &str) {
+            self.0.closed.borrow_mut().push(id.to_owned());
+        }
+        fn tick_web_workspace(
+            &mut self,
+            _: Option<(&AccountScope, &str, &[String])>,
+            _: i64,
+        ) -> Vec<(AccountScope, Option<String>, RemoteError)> {
+            let refused = self.0.replica_refused.get() && !self.0.replica_stopped.get();
+            if refused {
+                vec![(scope(), None, RemoteError::SessionExpired)]
+            } else {
+                Vec::new()
+            }
+        }
         fn apply_account_effect<'a>(
             &'a mut self,
             effect: AuthEffect,
             _: i64,
         ) -> SourceFuture<'a, ()> {
             self.0.effects.borrow_mut().push(effect.clone());
+            match &effect {
+                AuthEffect::ResumeSync { .. } => {
+                    self.0.replica_refused.set(false);
+                    self.0.replica_stopped.set(false);
+                }
+                AuthEffect::StopSync { .. } => self.0.replica_stopped.set(true),
+                _ => {}
+            }
             if matches!(effect, AuthEffect::SaveLocalCopy { .. })
                 && let Some(next) = self.0.on_save_local_copy_snapshot.borrow_mut().take()
             {
@@ -1044,10 +1091,36 @@ mod tests {
         }
         fn open_workspace<'a>(
             &'a mut self,
-            _: &'a AccountScope,
-            _: &'a str,
+            scope: &'a AccountScope,
+            id: &'a str,
         ) -> SourceFuture<'a, DesktopCloudWorkspace> {
-            Box::pin(async { Err(ClientError::Host("no replica".into())) })
+            let listed = self.0.catalog.borrow().iter().any(|w| w.id == id);
+            if listed {
+                self.0.opened.borrow_mut().push(id.to_owned());
+            }
+            let fake = self.0.clone();
+            Box::pin(async move {
+                poll_fn(|cx| {
+                    let mut held = fake.open_held.borrow_mut();
+                    if held.0 {
+                        held.1 = Some(cx.waker().clone());
+                        return Poll::Pending;
+                    }
+                    Poll::Ready(())
+                })
+                .await;
+                if !listed {
+                    return Err(ClientError::Host("no replica".into()));
+                }
+                crate::cloud::web_replica::web_cloud_workspace(
+                    scope,
+                    id,
+                    Default::default(),
+                    [],
+                    [],
+                    0,
+                )
+            })
         }
         fn prepare_migration<'a>(
             &'a mut self,
@@ -1069,9 +1142,9 @@ mod tests {
         }
     }
 
-    struct Harness {
-        fake: Rc<Fake>,
-        platform: Rc<ui::HeadlessPlatform>,
+    pub(crate) struct Harness {
+        pub(crate) fake: Rc<Fake>,
+        pub(crate) platform: Rc<ui::HeadlessPlatform>,
         app: ui::ApplicationHandle,
         handle: ui::WindowHandle<DesktopShellView>,
         _window: ui::HeadlessWindow,
@@ -1130,7 +1203,11 @@ mod tests {
 
         /// A Web Desktop shell whose vault holds `record` and whose browser cookie names
         /// `cookie`. The first session check waits while `held` is `true`.
-        fn web(record: Option<AccountCredentials>, cookie: Option<&str>, held: bool) -> Self {
+        pub(crate) fn web(
+            record: Option<AccountCredentials>,
+            cookie: Option<&str>,
+            held: bool,
+        ) -> Self {
             let fake = Fake::default();
             *fake.credentials.borrow_mut() = record;
             *fake.cookie.borrow_mut() = cookie.map(|user| AccountScope {
@@ -1141,7 +1218,15 @@ mod tests {
             Self::web_with(Rc::new(fake))
         }
 
-        fn web_with(fake: Rc<Fake>) -> Self {
+        pub(crate) fn web_with(fake: Rc<Fake>) -> Self {
+            Self::web_with_cloud(fake, |cloud| cloud)
+        }
+
+        /// A Web Desktop shell whose cloud `configure` prepares before the shell attaches it.
+        pub(crate) fn web_with_cloud(
+            fake: Rc<Fake>,
+            configure: impl FnOnce(DesktopCloud) -> DesktopCloud,
+        ) -> Self {
             let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-09");
             let (platform, app, handle, window) = open_test_shell(state, 1280, 800);
             let harness = Self {
@@ -1154,13 +1239,13 @@ mod tests {
             harness.shell(|view, cx| {
                 let ports = Ports(fake);
                 view.attach_cloud(
-                    DesktopCloud::new(
+                    configure(DesktopCloud::new(
                         PlatformKind::Web,
                         origin(),
                         Box::new(ports.clone()),
                         Box::new(ports.clone()),
                         Box::new(ports),
-                    ),
+                    )),
                     cx,
                 );
             });
@@ -1168,7 +1253,7 @@ mod tests {
             harness
         }
 
-        fn release_session_check(&self) {
+        pub(crate) fn release_session_check(&self) {
             let waker = {
                 let mut held = self.fake.session_held.borrow_mut();
                 held.0 = false;
@@ -1178,7 +1263,7 @@ mod tests {
             self.platform.run_until_parked();
         }
 
-        fn shell<T>(
+        pub(crate) fn shell<T>(
             &self,
             f: impl FnOnce(&mut DesktopShellView, &mut Context<DesktopShellView>) -> T,
         ) -> T {
@@ -1541,7 +1626,7 @@ mod tests {
         });
     }
 
-    fn cookie_record(user: &str, session_expired: bool) -> AccountCredentials {
+    pub(crate) fn cookie_record(user: &str, session_expired: bool) -> AccountCredentials {
         AccountCredentials {
             scope: AccountScope {
                 origin: origin(),
@@ -1634,6 +1719,139 @@ mod tests {
     }
 
     #[test]
+    fn two_expired_answers_in_a_row_send_one_more_check_and_then_stop() {
+        let harness = Harness::web(Some(cookie_record("lin", false)), Some("lin"), false);
+        harness.shell(|view, cx| view.start_web_cloud_clock(|| 0, cx));
+        harness.fake.session_held.borrow_mut().0 = true;
+        (harness.fake.session_answers.borrow_mut()).extend([
+            Err(RemoteError::SessionExpired),
+            Err(RemoteError::SessionExpired),
+        ]);
+        harness.shell(|view, cx| view.web_cloud_online(cx));
+        harness.platform.run_until_parked();
+        harness.shell(|view, cx| view.web_cloud_online(cx));
+        harness.release_session_check();
+        // The check that came during the request goes once at the next tick. Its `401` asks for
+        // no further check.
+        for _ in 0..8 {
+            (harness.platform).advance_clock(std::time::Duration::from_millis(250));
+            harness.platform.run_until_parked();
+        }
+        assert_eq!(harness.fake.session_checks.get(), 3);
+        harness.shell(|view, _| {
+            assert_eq!(view.cloud.access(&scope()), AccountAccess::ReauthRequired);
+            assert!(!view.cloud.retry_web_catalog && !view.cloud.busy);
+        });
+    }
+
+    #[test]
+    fn a_cookie_switch_during_a_live_answer_checks_the_new_account_once_at_the_next_tick() {
+        let (alice, bob) = (user("alice"), user("bob"));
+        let harness = Harness::web(Some(cookie_record("alice", false)), Some("alice"), false);
+        assert_eq!(harness.fake.session_checks.get(), 1);
+        harness.shell(|view, cx| view.start_web_cloud_clock(|| 0, cx));
+        harness.fake.session_held.borrow_mut().0 = true;
+        harness.shell(|view, cx| view.web_cloud_online(cx));
+        harness.platform.run_until_parked();
+        assert_eq!(harness.fake.session_checks.get(), 2);
+        // Another tab switches the cookie to bob while the check of alice is out, and the
+        // network comes back. Then alice answers `200`.
+        *harness.fake.cookie.borrow_mut() = Some(bob.clone());
+        harness.shell(|view, cx| view.web_cloud_online(cx));
+        harness.release_session_check();
+        harness.shell(|view, _| {
+            assert_eq!(view.cloud.access(&alice), AccountAccess::Active);
+            assert!(view.cloud.retry_web_catalog && !view.cloud.busy);
+        });
+        for _ in 0..8 {
+            (harness.platform).advance_clock(std::time::Duration::from_millis(250));
+            harness.platform.run_until_parked();
+        }
+        assert_eq!(harness.fake.session_checks.get(), 3);
+        harness.shell(|view, _| {
+            assert_eq!(view.cloud.access(&alice), AccountAccess::ReauthRequired);
+            assert_eq!(view.cloud.access(&bob), AccountAccess::Active);
+            assert_eq!(view.cloud.active_scope, Some(bob.clone()));
+            assert!(!view.cloud.retry_web_catalog && !view.cloud.busy);
+        });
+        assert_eq!(resumed(&harness.fake, &bob), 1);
+    }
+
+    #[test]
+    fn a_refused_replica_asks_the_session_endpoint_once_and_a_live_answer_restarts_it() {
+        let harness = Harness::web(Some(cookie_record("lin", false)), Some("lin"), false);
+        harness.shell(|view, cx| view.start_web_cloud_clock(|| 0, cx));
+        // A minute after the check of the start, the server refuses the replica connection.
+        harness
+            .platform
+            .advance_clock(std::time::Duration::from_secs(61));
+        harness.platform.run_until_parked();
+        let resumes = resumed(&harness.fake, &scope());
+        harness.fake.session_held.borrow_mut().0 = true;
+        harness.fake.replica_refused.set(true);
+        // Each tick reports the refusal again while the one check is out.
+        for _ in 0..4 {
+            (harness.platform).advance_clock(std::time::Duration::from_millis(250));
+            harness.platform.run_until_parked();
+        }
+        assert_eq!(harness.fake.session_checks.get(), 2);
+        harness.shell(|view, _| {
+            assert_eq!(view.cloud.access(&scope()), AccountAccess::Active);
+            assert!(view.cloud.busy);
+        });
+        harness.release_session_check();
+        for _ in 0..4 {
+            (harness.platform).advance_clock(std::time::Duration::from_millis(250));
+            harness.platform.run_until_parked();
+        }
+        assert_eq!(harness.fake.session_checks.get(), 2);
+        assert_eq!(resumed(&harness.fake, &scope()), resumes + 1);
+        assert!(!harness.fake.replica_refused.get());
+        harness.shell(|view, _| {
+            assert_eq!(view.cloud.access(&scope()), AccountAccess::Active);
+            assert!(!view.cloud.retry_web_catalog && !view.cloud.busy);
+        });
+    }
+
+    #[test]
+    fn a_sign_out_ends_the_account_for_every_answer_and_keeps_the_mark_unless_the_server_confirmed()
+    {
+        // (answer of the sign-out request, sign-out mark after it)
+        for (answer, marked) in [
+            (None, false),
+            (Some(RemoteError::SessionExpired), true),
+            (Some(RemoteError::TransientNetwork), true),
+            (
+                Some(RemoteError::RateLimited {
+                    retry_after_ms: None,
+                }),
+                true,
+            ),
+            (Some(RemoteError::Protocol("500".into())), true),
+        ] {
+            let harness = Harness::web(Some(cookie_record("lin", false)), Some("lin"), false);
+            *harness.fake.sign_out_error.borrow_mut() = answer.clone();
+            harness.shell(|view, cx| view.sign_out_cloud(scope(), None, cx));
+            harness.platform.run_until_parked();
+            harness.shell(|view, _| {
+                assert_eq!(
+                    view.cloud.access(&scope()),
+                    AccountAccess::SignedOut,
+                    "{answer:?}"
+                );
+                assert!(view.cloud.dialog.is_none(), "{answer:?}");
+            });
+            assert_eq!(harness.fake.sign_outs.borrow().len(), 1, "{answer:?}");
+            assert!(harness.fake.credentials.borrow().is_none(), "{answer:?}");
+            assert_eq!(
+                harness.fake.signed_out.borrow().contains(&scope()),
+                marked,
+                "{answer:?}"
+            );
+        }
+    }
+
+    #[test]
     fn web_session_401_within_a_minute_of_an_answer_ends_the_session_without_a_new_check() {
         let harness = Harness::web(Some(cookie_record("lin", false)), Some("lin"), false);
         assert_eq!(harness.fake.session_checks.get(), 1);
@@ -1712,7 +1930,7 @@ mod tests {
         });
     }
 
-    fn user(id: &str) -> AccountScope {
+    pub(crate) fn user(id: &str) -> AccountScope {
         AccountScope {
             origin: origin(),
             user_id: id.into(),

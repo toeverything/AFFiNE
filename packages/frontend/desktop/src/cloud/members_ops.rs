@@ -75,6 +75,12 @@ impl DesktopShellView {
         workspace_id: &str,
         workspace: Option<RemoteWorkspace>,
     ) {
+        if workspace.is_none() {
+            // The account left or deleted the workspace.
+            self.forget_cloud_workspace(|last| {
+                last.scope == *scope && last.workspace_id == workspace_id
+            });
+        }
         self.collab_runtime
             .catalog_changes
             .insert((scope.clone(), workspace_id.to_owned()), workspace);

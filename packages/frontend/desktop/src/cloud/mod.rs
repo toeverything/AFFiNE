@@ -12,6 +12,9 @@ mod enable_cloud_ops;
 mod history_ops;
 pub(crate) mod input;
 mod invite_ops;
+mod last_workspace;
+#[cfg(test)]
+mod last_workspace_tests;
 mod leave_ops;
 mod license_ops;
 #[cfg(not(target_family = "wasm"))]
@@ -48,6 +51,8 @@ pub use collab::{
 };
 pub use controller::{DesktopCloud, DesktopCloudHost, DesktopSignInAction};
 pub use deployment::DesktopReleaseChannel;
+pub(crate) use last_workspace::CloudLinkRoute;
+pub use last_workspace::{LastCloudWorkspace, LastWorkspaceStore};
 pub(crate) use license_ops::{LicenseOp, LicenseOutcome};
 #[cfg(not(target_family = "wasm"))]
 pub use loopback::{DesktopOAuthCallback, DesktopOAuthListener};
@@ -147,6 +152,22 @@ pub struct DesktopCloudState {
     pub(super) cookie_sessions: bool,
     /// Scheduler time of the last answer of the session endpoint.
     pub(super) web_session_checked_ms: Option<i64>,
+    /// The record of the last cloud workspace that the host keeps.
+    pub(super) last_workspace: Option<std::rc::Rc<dyn LastWorkspaceStore>>,
+    /// The workspace that the start waits to open.
+    pub(super) restore: Option<last_workspace::WorkspaceRestore>,
+    /// The navigation generation: each navigation of the user increments it.
+    pub(super) nav_gen: u64,
+    /// The accounts whose workspace list the server answered.
+    pub(super) loaded_catalogs: std::collections::BTreeSet<AccountScope>,
+    /// The bound cloud workspace and the route that the shell last wrote for it.
+    pub(super) saved_route: Option<(String, crate::DesktopRoute)>,
+    /// The route of the `?workspace=` link of a cloud workspace, until the start takes it.
+    pub(super) link_route: Option<(String, last_workspace::CloudLinkRoute)>,
+    /// The route of the link that waits for the replica of the mounted workspace, and the
+    /// workspace and the route of the mount.
+    pub(super) pending_link_route:
+        Option<(String, crate::DesktopRoute, last_workspace::CloudLinkRoute)>,
     #[cfg(target_arch = "wasm32")]
     pub(super) web_storage_failed: bool,
     #[cfg(target_arch = "wasm32")]

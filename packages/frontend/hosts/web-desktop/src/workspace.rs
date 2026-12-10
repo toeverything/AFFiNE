@@ -16,8 +16,8 @@ use affine_desktop::{
     StoredDocs,
     cloud::{
         AccountScope, CanonicalOrigin, DesktopCloudHost, DesktopCloudWorkspace,
-        DesktopLocalCopyHost, DesktopMigration, IdConverter, SpaceKind, WorkspaceNameStore,
-        cloud_shell_workspace_id,
+        DesktopLocalCopyHost, DesktopMigration, IdConverter, LastWorkspaceStore, SpaceKind,
+        WorkspaceNameStore, cloud_shell_workspace_id,
         web::{
             WebSignOutCopy, web_acknowledged_deletes, web_acknowledged_docs, web_cloud_workspace,
             web_sign_out_copy,
@@ -282,6 +282,19 @@ impl WorkspaceNameStore for WebWorkspaceNameStore {
     }
 }
 
+/// The record of the last cloud workspace in `localStorage`.
+pub(crate) struct WebLastWorkspace(pub BrowserCloud);
+
+impl LastWorkspaceStore for WebLastWorkspace {
+    fn load(&self) -> Option<String> {
+        self.0.load_last_workspace()
+    }
+
+    fn save(&self, value: Option<&str>) {
+        self.0.save_last_workspace(value.map(str::to_owned));
+    }
+}
+
 pub(crate) struct WebHost {
     pub browser: BrowserCloud,
     pub origin: String,
@@ -297,7 +310,7 @@ impl DesktopCloudHost for WebHost {
     fn web_cookie_scope(&self) -> Option<AccountScope> {
         Some(AccountScope {
             origin: CanonicalOrigin::parse(&self.origin).ok()?,
-            user_id: self.browser.cookie_account().filter(|id| !id.is_empty())?,
+            user_id: crate::cookie_user_id(self.browser.cookie_account())?,
         })
     }
 
@@ -548,13 +561,13 @@ impl DesktopCloudHost for WebHost {
         now: i64,
     ) -> Vec<(AccountScope, Option<String>, RemoteError)> {
         let mut errors = std::mem::take(&mut *self.notices.borrow_mut());
-        let mut replicas = self.replicas.borrow_mut();
-        if replicas.is_empty() {
+        if self.replicas.borrow().is_empty() {
             return errors;
         }
-        let cookie = self.browser.cookie_account();
+        let cookie = self.web_cookie_scope();
+        let mut replicas = self.replicas.borrow_mut();
         for ((scope, id), replica) in replicas.iter_mut() {
-            if replica.active && cookie.as_deref() != Some(scope.user_id.as_str()) {
+            if replica.active && cookie.as_ref() != Some(scope) {
                 replica.active = false;
                 replica.events.set_enabled(false);
                 // The cookie names another account, or none: the session endpoint decides.

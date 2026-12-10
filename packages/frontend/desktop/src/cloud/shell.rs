@@ -25,12 +25,15 @@ use super::{
 use crate::{DesktopRoute, DesktopShellView, doc_store::WorkspaceKind};
 
 impl DesktopShellView {
-    pub fn attach_cloud(&mut self, cloud: DesktopCloud, cx: &mut Context<Self>) {
+    pub fn attach_cloud(&mut self, mut cloud: DesktopCloud, cx: &mut Context<Self>) {
         let web = self.state.web_chrome || cfg!(target_family = "wasm");
         if self.cloud_available() || web && cloud.registry.can_add_self_hosted() {
             return;
         }
         cloud.publish(&mut self.cloud);
+        if let Some(request) = cloud.restore_request.take() {
+            self.begin_workspace_restore(request, cx);
+        }
         self.cloud_runtime = Some(cloud);
         if let Some(CloudDialog::SignIn {
             email,
@@ -143,6 +146,7 @@ impl DesktopShellView {
                 if let Some((scope, workspace, error)) = this.cloud.pending_errors.pop_front() {
                     this.cloud_remote_error(scope, workspace, error, cx);
                 }
+                this.resume_workspace_restore(cx);
                 cx.notify();
             });
             let wake = {
@@ -330,6 +334,7 @@ impl DesktopShellView {
             async move |cloud| cloud.sign_in(action, now_ms).await,
             move |this, scope, cx| {
                 if let Some(scope) = scope {
+                    this.note_sign_in(&scope);
                     this.cloud.active_scope = Some(scope.clone());
                     if this.cloud.dialog_revision == dialog_revision {
                         this.cloud.dialog = this
@@ -392,6 +397,7 @@ impl DesktopShellView {
         if !self.begin_web_sign_out(&scope, choice, cx) {
             return;
         }
+        self.note_user_navigation();
         self.cloud.pending_cancel_sign_out.remove(&scope);
         let (now_ms, task_scope) = (self.cloud_now_ms(), scope.clone());
         self.run_cloud(
@@ -433,6 +439,7 @@ impl DesktopShellView {
                         this.cloud.sign_out_retry_task = Some(retry);
                     }
                     SignOutProgress::SignedOut { .. } => {
+                        this.forget_cloud_workspace(|last| last.scope == scope);
                         this.cloud.web_sign_out_committed = true;
                         this.cloud.dialog = None;
                         this.cloud.workspace_error = None;
@@ -501,6 +508,13 @@ impl DesktopShellView {
                     self.clear_cloud_workspace_names_for_scope(&scope);
                 }
             }
+            // The server ended the account or the workspace: the record opens neither again.
+            match (&workspace_id, access) {
+                (_, AccountAccess::ReauthRequired) => {}
+                (Some(id), _) if error != RemoteError::AccountDeleted => self
+                    .forget_cloud_workspace(|last| last.scope == scope && last.workspace_id == *id),
+                _ => self.forget_cloud_workspace(|last| last.scope == scope),
+            }
             self.evacuate_cloud_workspace(cx);
             self.prune_cloud_workspaces();
             self.prune_cloud_workspace_names();
@@ -565,6 +579,8 @@ impl DesktopShellView {
         if self.disconnect_workspace().is_err() {
             return;
         }
+        self.note_user_navigation();
+        self.forget_cloud_workspace(|_| true);
         let previous = self.state.store.active_workspace_idx;
         self.cloud.workspace_error = None;
         self.state.switch_workspace(index);

@@ -177,6 +177,8 @@ impl DesktopShellView {
 
     pub(super) fn save_local_workspaces_with(&mut self, flush: bool) {
         self.apply_active_stored_changes();
+        // While the start waits to open a cloud workspace, the page keeps its link.
+        let restoring = self.poll_workspace_restore_waiting();
         let Some(local) = &mut self.local else {
             return;
         };
@@ -218,14 +220,15 @@ impl DesktopShellView {
         }
         let route = self.state.split.active().active_route();
         let view = (active.clone(), store.derived.meta_rev, route.clone());
-        if local
-            .saved
-            .as_ref()
-            .is_none_or(|saved| (&saved.0, &saved.2) != (&view.0, &view.2))
-        {
-            local.workspaces.store.set_view_route(&view.0, route);
+        if restoring {
+            local.saved = None;
+        } else {
+            if (local.saved.as_ref()).is_none_or(|saved| (&saved.0, &saved.2) != (&view.0, &view.2))
+            {
+                local.workspaces.store.set_view_route(&view.0, route);
+            }
+            local.saved = Some(view);
         }
-        local.saved = Some(view);
         if let Some(tabs) = SavedTabs::json(&self.state.split)
             && local
                 .saved_tabs

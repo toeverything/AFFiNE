@@ -560,6 +560,7 @@ impl DesktopShellView {
                 match result {
                     Ok(()) => {
                         this.cloud.settings.forget(&scope);
+                        this.forget_cloud_workspace(|last| last.scope == scope);
                         if same_sign_in {
                             this.cloud.settings.deleted_account = Some(scope);
                         }

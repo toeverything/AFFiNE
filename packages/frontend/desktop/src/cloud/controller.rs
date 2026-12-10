@@ -131,8 +131,13 @@ pub struct DesktopCloud {
     pub(super) committed_workspace: Option<affine_client::enable_cloud::SwitchCommit>,
     pub(super) billing: Option<Box<dyn affine_client::remote::BillingPort>>,
     pub(super) license: Option<Box<dyn affine_client::remote::LicensePort>>,
-    /// The session endpoint answered during the current account operation.
-    pub(super) web_session_answered: bool,
+    /// The account whose session the session endpoint answered during the current account
+    /// operation.
+    pub(super) web_session_answered: Option<AccountScope>,
+    /// The record port and the link of the start, until the shell takes them.
+    pub(super) restore_request: Option<super::last_workspace::RestoreRequest>,
+    /// The accounts whose workspace list the server answered.
+    loaded_catalogs: std::collections::BTreeSet<AccountScope>,
 }
 
 impl DesktopCloud {
@@ -158,7 +163,9 @@ impl DesktopCloud {
             notice: None,
             billing: None,
             license: None,
-            web_session_answered: false,
+            web_session_answered: None,
+            restore_request: None,
+            loaded_catalogs: Default::default(),
         }
     }
 
@@ -186,6 +193,10 @@ impl DesktopCloud {
         state.has_billing_port = self.billing.is_some();
         state.has_license_port = self.license.is_some();
         state.accounts.clone_from(&self.accounts);
+        state.loaded_catalogs = (self.loaded_catalogs.iter())
+            .filter(|scope| self.accounts.contains_key(*scope))
+            .cloned()
+            .collect();
         let visible = self.coordinator.visible_accounts();
         state.access = visible
             .iter()
@@ -509,9 +520,11 @@ impl DesktopCloud {
 
     async fn load_catalog(&mut self, scope: &AccountScope) -> Result<(), RemoteError> {
         let services = services_mut(&mut self.services)?;
+        self.loaded_catalogs.remove(scope);
         let account = self.accounts.entry(scope.clone()).or_default();
         account.profile = Some(services.account_profile(scope).await?);
         account.workspaces = services.list_workspaces(scope).await?;
+        self.loaded_catalogs.insert(scope.clone());
         Ok(())
     }
 

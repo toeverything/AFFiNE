@@ -241,17 +241,36 @@ impl WebDesktopMountOptions {
             shell.apply_sign_in_intent(None, intent, self.oauth_error.as_deref(), cx);
         }
         if let Some((workspace, doc)) = self.initial_block_target(&shell.state) {
-            let reveal = if self.initial_doc_mode == Some(DocMode::Edgeless) {
-                BlockReveal::Edgeless {
-                    block_ids: self.initial_block_ids.clone(),
-                    element_ids: self.initial_element_ids.clone(),
-                }
-            } else {
-                BlockReveal::Page(self.initial_block_ids.clone())
+            shell.queue_block_reveal(workspace.to_owned(), doc.to_owned(), self.initial_reveal());
+        }
+        // The route of a link of a cloud workspace opens once the start opened that workspace.
+        if let Some(link) = (self.initial_workspace_id.clone())
+            .filter(|id| id.starts_with("cloud-") && *id != shell.state.store.active_workspace().id)
+        {
+            let route = crate::cloud::CloudLinkRoute {
+                doc: self.initial_doc_id.clone(),
+                mode: self.initial_doc_mode.map(|mode| match mode {
+                    DocMode::Page => DocViewMode::Page,
+                    DocMode::Edgeless => DocViewMode::Edgeless,
+                }),
+                tag: self.initial_tag_id.clone(),
+                collection: self.initial_collection_id.clone(),
+                reveal: self.has_initial_selection().then(|| self.initial_reveal()),
             };
-            shell.queue_block_reveal(workspace.to_owned(), doc.to_owned(), reveal);
+            shell.keep_cloud_link_route(link, route);
         }
         shell
+    }
+
+    fn initial_reveal(&self) -> BlockReveal {
+        if self.initial_doc_mode == Some(DocMode::Edgeless) {
+            BlockReveal::Edgeless {
+                block_ids: self.initial_block_ids.clone(),
+                element_ids: self.initial_element_ids.clone(),
+            }
+        } else {
+            BlockReveal::Page(self.initial_block_ids.clone())
+        }
     }
 }
 

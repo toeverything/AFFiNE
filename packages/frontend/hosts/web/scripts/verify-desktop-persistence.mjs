@@ -430,13 +430,18 @@ async function waitFor(description, read) {
 }
 
 /** Reads snapshots and updates together in one read-only transaction. */
-async function readStore(page, workspaceId, docId) {
+async function readStore(
+  page,
+  workspaceId,
+  docId,
+  dbName = 'local:workspace:' + workspaceId
+) {
   const rows = await page.evaluate(`(async () => {
     const read = req => new Promise((ok, fail) => {
       req.onsuccess = () => ok(req.result);
       req.onerror = () => fail(req.error);
     });
-    const open = indexedDB.open(${JSON.stringify('local:workspace:' + workspaceId)});
+    const open = indexedDB.open(${JSON.stringify(dbName)});
     open.onupgradeneeded = () => open.transaction.abort();
     const db = await read(open);
     try {
@@ -470,8 +475,8 @@ async function routeDoc(page, workspaceId, previous) {
   });
 }
 
-async function documentText(page, workspaceId, docId) {
-  const doc = await readStore(page, workspaceId, docId);
+async function documentText(page, workspaceId, docId, dbName) {
+  const doc = await readStore(page, workspaceId, docId, dbName);
   const blocks = [...doc.map('blocks').values()].filter(
     block => block instanceof Map
   );
@@ -1039,6 +1044,11 @@ async function main() {
     page.ws.close();
     page = undefined;
 
+    page = await connect(debugPort);
+    await checkDesktopCloudRestore(page, url, cloudFixture, save);
+    page.ws.close();
+    page = undefined;
+
     for (const locks of [false, true]) {
       await checkTwoFirstOpens(debugPort, args.pkg, locks, save);
     }
@@ -1062,6 +1072,16 @@ function desktopCloudFixture() {
     requests,
     expired: false,
     offline: true,
+    /** @type {string[]} The cloud workspaces that the catalog lists. */
+    workspaces: [],
+    /** The catalog answers wait while this is `true`. */
+    catalogHeld: false,
+    /** @type {Array<() => void>} */
+    heldCatalogs: [],
+    releaseCatalog() {
+      fixture.catalogHeld = false;
+      for (const answer of fixture.heldCatalogs.splice(0)) answer();
+    },
     handle(req, res) {
       const { pathname } = new URL(req.url, 'http://localhost');
       if (pathname === '/fixture-desktop-session') {
@@ -1098,7 +1118,12 @@ function desktopCloudFixture() {
         } else if (operation === 'accountProfile') {
           res.end(JSON.stringify({ data: { currentUser: account } }));
         } else if (operation === 'listWorkspaces') {
-          res.end(JSON.stringify({ data: { workspaces: [] } }));
+          const workspaces = fixture.workspaces.map(id => ({
+            id,
+            role: 'Owner',
+            permissions: { Workspace_CreateDoc: true },
+          }));
+          res.end(JSON.stringify({ data: { workspaces } }));
         } else if (operation === 'listNotifications') {
           res.end(
             JSON.stringify({
@@ -1136,7 +1161,11 @@ function desktopCloudFixture() {
           } catch {
             operation = 'invalid';
           }
-          reply(operation);
+          if (operation === 'listWorkspaces' && fixture.catalogHeld) {
+            fixture.heldCatalogs.push(() => reply(operation));
+          } else {
+            reply(operation);
+          }
         });
       }
       return true;
@@ -1285,6 +1314,252 @@ async function checkDesktopCloud(page, url, fixture) {
   }
   console.log(
     'Desktop cloud passed: offline recovery, cookie catalog, CSRF, expired session, and local copy commit, abort and quota rollback'
+  );
+}
+
+const CLOUD_WORKSPACE = 'ws-cloud-restore';
+
+/**
+ * A reload without `?workspace=` opens the cloud workspace of the last visit with its content.
+ * A `?workspace=` link wins over it, and without the record a reload stays local.
+ *
+ * @param {Awaited<ReturnType<typeof connect>>} page
+ * @param {string} url
+ * @param {ReturnType<typeof desktopCloudFixture>} fixture
+ * @param {(name: string, png: Buffer) => void} save
+ */
+async function checkDesktopCloudRestore(page, url, fixture, save) {
+  const origin = new URL(url).origin;
+  Object.assign(fixture, { offline: false, expired: false });
+  fixture.workspaces = [CLOUD_WORKSPACE];
+  await page.load('Page.navigate', {
+    url: origin + '/fixture-desktop-session',
+  });
+  const recordKey = `affine:desktop:last-cloud-workspace:${origin}`;
+  const record = JSON.stringify({
+    version: 1,
+    origin,
+    userId: 'fixture-user',
+    workspaceId: CLOUD_WORKSPACE,
+  });
+  // An earlier visit opened the cloud workspace.
+  await page.evaluate(
+    `localStorage.setItem(${JSON.stringify(recordKey)}, ${JSON.stringify(record)})`
+  );
+  const routeWorkspace = async () =>
+    new URLSearchParams(await page.evaluate('location.search')).get(
+      'workspace'
+    );
+  const cloudRoute = async () => {
+    const workspace = await routeWorkspace();
+    return workspace?.startsWith('cloud-') ? workspace : null;
+  };
+  const catalogRead = async () => {
+    const before = fixture.requests.length;
+    await waitFor('the cloud catalog of the start', () =>
+      fixture.requests
+        .slice(before)
+        .some(request => request.operation === 'listWorkspaces')
+    );
+  };
+
+  // The catalog has not answered yet: the page keeps its link, also across a reload.
+  fixture.catalogHeld = true;
+  const startRequests = fixture.requests.length;
+  await page.load('Page.navigate', { url });
+  await waitFor('a held catalog', () => fixture.heldCatalogs.length === 1);
+  await sleep(400);
+  assert.equal(
+    await routeWorkspace(),
+    null,
+    'the waiting start keeps the link'
+  );
+  await page.load('Page.reload');
+  await waitFor(
+    'a held catalog after the reload',
+    () => fixture.heldCatalogs.length === 2
+  );
+  await sleep(400);
+  assert.equal(
+    await routeWorkspace(),
+    null,
+    'the waiting start keeps the link'
+  );
+  fixture.releaseCatalog();
+  const shellId = await waitFor(
+    'the restored cloud workspace',
+    cloudRoute
+  ).catch(async error => {
+    save('cloud-restore-timeout.png', (await settledFrame(page)).png);
+    const state = await page.evaluate(`(async () => ({
+        search: location.search,
+        record: localStorage.getItem(${JSON.stringify(recordKey)}),
+        databases: (await indexedDB.databases()).map(db => db.name),
+      }))()`);
+    const operations = fixture.requests
+      .slice(startRequests)
+      .map(request => `${request.operation} ${request.status}`);
+    throw new Error(
+      `${error.message}: ${JSON.stringify({ ...state, operations, errors: page.errors })}`
+    );
+  });
+  const dbName = await page.evaluate(`(async () => {
+    const { formatIdbName } = await import('/src/idb-storage.js');
+    return formatIdbName({
+      flavour: 'affine-cloud',
+      type: 'workspace',
+      id: ${JSON.stringify(CLOUD_WORKSPACE)},
+      account: { origin: location.origin, userId: 'fixture-user' },
+    });
+  })()`);
+  // The replica of the server has no document yet.
+  const empty = await settledFrame(page);
+  save('cloud-restore-empty.png', empty.png);
+
+  // The server state reaches the replica: the documents of the main local workspace, with its
+  // root under the ID of the cloud workspace. The shell is away while the store changes.
+  await page.load('Page.navigate', {
+    url: origin + '/fixture-desktop-session',
+  });
+  const pages = await page.evaluate(`(async () => {
+    const read = req => new Promise((ok, fail) => {
+      req.onsuccess = () => ok(req.result);
+      req.onerror = () => fail(req.error);
+    });
+    const done = tx => new Promise((ok, fail) => {
+      tx.oncomplete = () => ok();
+      tx.onerror = () => fail(tx.error);
+      tx.onabort = () => fail(tx.error);
+    });
+    const open = name => {
+      const request = indexedDB.open(name);
+      request.onupgradeneeded = () => request.transaction.abort();
+      return read(request);
+    };
+    const stores = ['snapshots', 'updates'];
+    const local = await open(${JSON.stringify('local:workspace:' + MAIN_WORKSPACE)});
+    const rows = await Promise.all(stores.map(name =>
+      read(local.transaction(name).objectStore(name).getAll())));
+    local.close();
+    const cloud = await open(${JSON.stringify(dbName)});
+    const tx = cloud.transaction(stores, 'readwrite');
+    const rename = id => id === ${JSON.stringify(MAIN_WORKSPACE)} ? ${JSON.stringify(CLOUD_WORKSPACE)} : id;
+    stores.forEach((name, index) => {
+      for (const row of rows[index]) {
+        tx.objectStore(name).put({ ...row, docId: rename(row.docId) });
+      }
+    });
+    await done(tx);
+    cloud.close();
+    return [...new Set(rows.flat().map(row => row.docId))].filter(id =>
+      id !== ${JSON.stringify(MAIN_WORKSPACE)} && !id.startsWith('db$') && !id.startsWith('userdata$'));
+  })()`);
+  let titled;
+  for (const id of pages) {
+    if ((await documentText(page, MAIN_WORKSPACE, id)).title === TITLE) {
+      titled = id;
+      break;
+    }
+  }
+  assert.ok(titled, 'the main local workspace holds the persisted page');
+
+  // A reload of `/desktop/` without a workspace opens the same cloud workspace again, with
+  // the documents of its replica.
+  const reload = catalogRead();
+  await page.load('Page.navigate', { url });
+  await reload;
+  assert.equal(
+    await waitFor('the cloud workspace after the reload', cloudRoute),
+    shellId
+  );
+  const restored = await settledFrame(page);
+  save('cloud-restore.png', restored.png);
+  const listed = differentPixelRatio(
+    empty.img,
+    restored.img,
+    [260, 90, 1270, 790]
+  );
+  assert.ok(
+    listed > 0.01,
+    `the restored workspace lists the replica documents (${(listed * 100).toFixed(2)}% changed)`
+  );
+  assert.equal(
+    await page.evaluate(`localStorage.getItem(${JSON.stringify(recordKey)})`),
+    record
+  );
+
+  // A link of a page that the replica does not hold yet keeps the link across the cloud clock
+  // ticks and a reload, while the shell shows the workspace.
+  const laterLink = `?theme=light&workspace=${shellId}&doc=page-not-synced-yet`;
+  for (const step of ['link', 'reload']) {
+    const answered = catalogRead();
+    await page.load(
+      step === 'link' ? 'Page.navigate' : 'Page.reload',
+      step === 'link' ? { url: new URL(laterLink, url).href } : undefined
+    );
+    await answered;
+    await settledFrame(page);
+    await sleep(600);
+    const search = await page.evaluate('location.search');
+    if (search !== laterLink) {
+      save(`cloud-later-${step}.png`, (await settledFrame(page)).png);
+    }
+    assert.equal(search, laterLink, step);
+  }
+
+  // A link of a page of the cloud workspace opens that page, also after a reload.
+  const docLink = `?theme=light&workspace=${shellId}&doc=${titled}`;
+  const linkedDoc = catalogRead();
+  await page.load('Page.navigate', { url: new URL(docLink, url).href });
+  await linkedDoc;
+  for (const step of ['link', 'reload']) {
+    if (step === 'reload') {
+      const reloaded = catalogRead();
+      await page.load('Page.reload');
+      await reloaded;
+    }
+    await waitFor(`the cloud page of the ${step}`, async () => {
+      const frame = await settledFrame(page);
+      return (
+        differentPixelRatio(restored.img, frame.img, [260, 90, 1270, 790]) >
+        0.01
+      );
+    });
+    await sleep(400);
+    assert.equal(await page.evaluate('location.search'), docLink, step);
+  }
+  save('cloud-restore-doc.png', (await settledFrame(page)).png);
+
+  // A link of a local workspace wins over the record.
+  const linked = catalogRead();
+  await page.load('Page.navigate', {
+    url: `${url}&workspace=${MAIN_WORKSPACE}`,
+  });
+  await linked;
+  await settledFrame(page);
+  await sleep(400);
+  assert.equal(await routeWorkspace(), MAIN_WORKSPACE);
+
+  // Without the record, as after a switch back to a local workspace, a reload stays local.
+  await page.evaluate(`localStorage.removeItem(${JSON.stringify(recordKey)})`);
+  const local = catalogRead();
+  await page.load('Page.navigate', { url });
+  await local;
+  await settledFrame(page);
+  await sleep(400);
+  assert.equal(await cloudRoute(), null);
+  assert.deepEqual(page.errors, []);
+
+  fixture.workspaces = [];
+  for (const name of [
+    'affine_session',
+    'affine_user_id',
+    'affine_csrf_token',
+  ]) {
+    await page.send('Network.deleteCookies', { name, url: origin });
+  }
+  console.log(
+    'Desktop cloud restore passed: reload reopens the last cloud workspace with its documents, a link wins, and no record stays local'
   );
 }
 

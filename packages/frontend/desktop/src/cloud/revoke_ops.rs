@@ -432,6 +432,7 @@ impl DesktopShellView {
                         this.cloud.sign_out_retry_task = Some(retry);
                     }
                     Ok(SignOutProgress::SignedOut { .. }) => {
+                        this.forget_cloud_workspace(|last| last.scope == cb_scope);
                         this.cloud.web_sign_out_committed = true;
                         this.cloud.dialog = None;
                         this.cloud.workspace_error = None;

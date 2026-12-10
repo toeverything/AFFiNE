@@ -120,12 +120,41 @@ impl DesktopShellView {
                 cx.notify();
             }
         }
-        if self.project_web_cloud(&visible) {
+        // A route of the start link opens once the replica holds its target.
+        let projected = self.project_web_cloud(&visible);
+        if self.retry_cloud_link_route() || projected {
             self.sync_editors(cx);
             cx.notify();
         }
+        self.save_bound_cloud_route();
         for (scope, workspace, error) in errors {
             self.cloud_remote_error(scope, workspace, error, cx);
+        }
+    }
+
+    /// Keep the route of the page on the bound cloud workspace, so that a reload of the page
+    /// opens it again. Only a host that restores the last cloud workspace reads that route back,
+    /// so only such a host gets it: another host would keep a workspace ID that it never opens.
+    fn save_bound_cloud_route(&mut self) {
+        // The route of the start link waits for the replica: the page keeps that link.
+        if self.cloud.last_workspace.is_none() || self.cloud.pending_link_route.is_some() {
+            return;
+        }
+        let active = &self.state.store.active_workspace().id;
+        let Some(shell_id) = (self.cloud.binding.as_ref())
+            .map(|binding| &binding.shell_id)
+            .filter(|shell_id| *shell_id == active)
+        else {
+            self.cloud.saved_route = None;
+            return;
+        };
+        let view = (
+            shell_id.clone(),
+            self.state.split.active().active_route().clone(),
+        );
+        if self.cloud.saved_route.as_ref() != Some(&view) {
+            self.save_cloud_route(&view.0, &view.1);
+            self.cloud.saved_route = Some(view);
         }
     }
 

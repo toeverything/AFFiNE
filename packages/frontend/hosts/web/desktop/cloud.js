@@ -44,6 +44,7 @@ export function createDesktopCloud(env, origin, locks, flush, search) {
   const auth = env.__AFFINE_WEB_AUTH__;
   const workspaceNamesKey = userId =>
     `affine:desktop:workspace-names:${origin}:${userId}`;
+  const lastWorkspaceKey = `affine:desktop:last-cloud-workspace:${origin}`;
   const isForbiddenNameKey = key =>
     key === '__proto__' || key === 'constructor' || key === 'prototype';
   const readWorkspaceNames = userId => {
@@ -123,6 +124,29 @@ export function createDesktopCloud(env, origin, locks, flush, search) {
         env.localStorage.removeItem(workspaceNamesKey(userId));
       } catch {
         // Ignore storage removal errors in restricted browser contexts.
+      }
+    },
+    /**
+     * The record of the last cloud workspace that the shell opened (origin, user and workspace
+     * IDs, no credential), or `null`.
+     */
+    loadLastWorkspace() {
+      try {
+        return env.localStorage?.getItem(lastWorkspaceKey) ?? null;
+      } catch {
+        return null;
+      }
+    },
+    /** @param {string | null | undefined} value */
+    saveLastWorkspace(value) {
+      try {
+        if (typeof value === 'string' && value) {
+          env.localStorage?.setItem(lastWorkspaceKey, value);
+        } else {
+          env.localStorage?.removeItem(lastWorkspaceKey);
+        }
+      } catch {
+        // Private mode or full storage keeps the old record.
       }
     },
     waitForSync: () => new Promise(resolve => env.setTimeout(resolve, 250)),

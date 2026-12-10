@@ -67,6 +67,12 @@ extern "C" {
     #[wasm_bindgen(method, catch, js_name = clearWorkspaceNames)]
     pub(crate) fn clear_workspace_names(this: &BrowserCloud, account: &str) -> Result<(), JsValue>;
 
+    #[wasm_bindgen(method, js_name = loadLastWorkspace)]
+    pub(crate) fn load_last_workspace(this: &BrowserCloud) -> Option<String>;
+
+    #[wasm_bindgen(method, js_name = saveLastWorkspace)]
+    pub(crate) fn save_last_workspace(this: &BrowserCloud, value: Option<String>);
+
     #[derive(Clone)]
     pub(crate) type WorkspaceIo;
 
