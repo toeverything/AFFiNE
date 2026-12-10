@@ -653,9 +653,43 @@ jobs:
             --dir ../common/i18n/locales --out ../common/i18n/catalog.rs \
             --namespace common,shell,doc,settings,cloud,collab,desktop,mobile \
             --pools-out "$desktop_pkg/i18n"
+
+          # Build search-worker and playground while desktop wasm-opt and Brotli run.
+          # The block search worker of Web Desktop: its own module, loaded at the first search.
+          CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo rustc --locked --profile wasm-worker-size -p affine-web-search-worker --lib --crate-type cdylib --target wasm32-unknown-unknown
+          search_wasm="$desktop_pkg/search-worker.wasm"
+          wasm-opt -Oz --strip-debug --strip-producers \
+            --enable-bulk-memory \
+            --enable-nontrapping-float-to-int \
+            --enable-sign-ext \
+            --enable-mutable-globals \
+            --enable-simd \
+            target/wasm32-unknown-unknown/wasm-worker-size/affine_web_search_worker.wasm -o "$search_wasm"
+          search_gzip=$(gzip -9 -c "$search_wasm" | wc -c | tr -d ' ')
+          echo "Search worker Wasm raw bytes $(wc -c < target/wasm32-unknown-unknown/wasm-worker-size/affine_web_search_worker.wasm)"
+          echo "Search worker Wasm optimized bytes $(wc -c < "$search_wasm")"
+          echo "Search worker Wasm gzip-9 bytes $search_gzip"
+          echo "Search worker Wasm Brotli-11 bytes $(node -e 'const fs = require("node:fs"); const zlib = require("node:zlib"); console.log(zlib.brotliCompressSync(fs.readFileSync(process.argv[1]), { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } }).length)' "$search_wasm")"
+          if [ "$search_gzip" -gt 737280 ]; then
+            echo "::error::search-worker.wasm is $search_gzip gzip-9 bytes, above the 737280-byte (720 KiB) budget"
+            exit 1
+          fi
+
+          playground_pid=""
+          if [ "${DESKTOP_LEAF_ONLY:-false}" != "true" ]; then
+            CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo build --locked --profile wasm-release-size -p playground --lib --target wasm32-unknown-unknown
+            bindgen_bundle playground "$playground_pkg"
+            optimize_bundle playground "$playground_pkg" &
+            playground_pid=$!
+          fi
+
           desktop_status=0
+          playground_status=0
           wait "$webgpu_pid" || desktop_status=1
           wait "$webgl_pid" || desktop_status=1
+          if [ "${DESKTOP_LEAF_ONLY:-false}" != "true" ]; then
+            wait "$playground_pid" || playground_status=1
+          fi
           cat "$desktop_pkg/webgpu-sizes.txt" "$desktop_pkg/webgl-sizes.txt"
           test "$desktop_status" -eq 0
           desktop_opt="$desktop_pkg/affine_desktop_bg.opt.wasm"
@@ -807,26 +841,6 @@ jobs:
           }
           JS
 
-          # The block search worker of Web Desktop: its own module, loaded at the first search.
-          CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo rustc --locked --profile wasm-worker-size -p affine-web-search-worker --lib --crate-type cdylib --target wasm32-unknown-unknown
-          search_wasm="$desktop_pkg/search-worker.wasm"
-          wasm-opt -Oz --strip-debug --strip-producers \
-            --enable-bulk-memory \
-            --enable-nontrapping-float-to-int \
-            --enable-sign-ext \
-            --enable-mutable-globals \
-            --enable-simd \
-            target/wasm32-unknown-unknown/wasm-worker-size/affine_web_search_worker.wasm -o "$search_wasm"
-          search_gzip=$(gzip -9 -c "$search_wasm" | wc -c | tr -d ' ')
-          echo "Search worker Wasm raw bytes $(wc -c < target/wasm32-unknown-unknown/wasm-worker-size/affine_web_search_worker.wasm)"
-          echo "Search worker Wasm optimized bytes $(wc -c < "$search_wasm")"
-          echo "Search worker Wasm gzip-9 bytes $search_gzip"
-          echo "Search worker Wasm Brotli-11 bytes $(node -e 'const fs = require("node:fs"); const zlib = require("node:zlib"); console.log(zlib.brotliCompressSync(fs.readFileSync(process.argv[1]), { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } }).length)' "$search_wasm")"
-          if [ "$search_gzip" -gt 737280 ]; then
-            echo "::error::search-worker.wasm is $search_gzip gzip-9 bytes, above the 737280-byte (720 KiB) budget"
-            exit 1
-          fi
-
           node scripts/check-snapshot-prefixes.mjs \
             "$desktop_pkg/affine_desktop_bg.opt.wasm" \
             "$desktop_pkg/affine_desktop_webgl_bg.opt.wasm"
@@ -834,9 +848,7 @@ jobs:
             mv "$desktop_pkg/${name}_bg.opt.wasm" "$desktop_pkg/${name}_bg.wasm"
           done
           if [ "${DESKTOP_LEAF_ONLY:-false}" != "true" ]; then
-            CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo build --locked --profile wasm-release-size -p playground --lib --target wasm32-unknown-unknown
-            bindgen_bundle playground "$playground_pkg"
-            optimize_bundle playground "$playground_pkg"
+            test "$playground_status" -eq 0
             node scripts/check-snapshot-prefixes.mjs "$playground_pkg/playground_bg.opt.wasm"
             mv "$playground_pkg/playground_bg.opt.wasm" "$playground_pkg/playground_bg.wasm"
             WASM_RAW=$(wc -c < "$playground_pkg/playground_bg.wasm" | tr -d ' ')
