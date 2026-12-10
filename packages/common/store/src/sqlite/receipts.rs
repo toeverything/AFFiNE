@@ -253,7 +253,7 @@ async fn read_watermark_on_tx(
     ledger_peer: &str,
     doc_id: &str,
 ) -> StoreResult<ContiguousSeqWatermark> {
-    let row = sqlx::query(
+    let encoded: Option<Option<String>> = sqlx::query_scalar(
         "SELECT lifecycle FROM peer_clocks \
          WHERE peer = $1 AND doc_id = $2 AND inventory_kind = $3",
     )
@@ -262,14 +262,32 @@ async fn read_watermark_on_tx(
     .bind(RECEIPT_WATERMARK_KIND)
     .fetch_optional(&mut *conn)
     .await?;
-    let Some(row) = row else {
-        return Ok(ContiguousSeqWatermark::default());
-    };
-    let encoded: Option<String> = row.try_get("lifecycle")?;
-    match encoded {
-        Some(json) => Ok(serde_json::from_str(&json)?),
-        None => Ok(ContiguousSeqWatermark::default()),
+    decode_watermark(encoded.flatten())
+}
+
+fn decode_watermark(encoded: Option<String>) -> StoreResult<ContiguousSeqWatermark> {
+    Ok(encoded.map_or(Ok(Default::default()), |json| serde_json::from_str(&json))?)
+}
+
+/// Read the receipt watermark rows of `doc_ids` under `ledger_peer`, one query per chunk.
+async fn read_lifecycles(
+    conn: &mut sqlx::SqliteConnection,
+    ledger_peer: &str,
+    doc_ids: &[&str],
+) -> StoreResult<HashMap<String, Option<String>>> {
+    let mut lifecycles = HashMap::with_capacity(doc_ids.len());
+    for chunk in doc_ids.chunks(SQLITE_IN_CHUNK) {
+        let mut qb =
+            QueryBuilder::<Sqlite>::new("SELECT doc_id, lifecycle FROM peer_clocks WHERE peer = ");
+        qb.push_bind(ledger_peer);
+        qb.push(" AND inventory_kind = ");
+        qb.push_bind(RECEIPT_WATERMARK_KIND);
+        push_doc_ids(&mut qb, chunk);
+        for row in qb.build().fetch_all(&mut *conn).await? {
+            lifecycles.insert(row.try_get(0)?, row.try_get(1)?);
+        }
     }
+    Ok(lifecycles)
 }
 
 async fn write_watermark_on_tx(
@@ -335,18 +353,9 @@ async fn read_doc_states<'d>(
         return Ok(Some((watermark, pushed)).into_iter().chain(Vec::new()));
     }
     let doc_ids: Vec<&str> = doc_ids.collect();
-    let mut lifecycles: HashMap<String, Option<String>> = HashMap::with_capacity(doc_ids.len());
+    let mut lifecycles = read_lifecycles(conn, ledger_peer, &doc_ids).await?;
     let mut pushed: HashMap<String, Option<NaiveDateTime>> = HashMap::with_capacity(doc_ids.len());
     for chunk in doc_ids.chunks(SQLITE_IN_CHUNK) {
-        let mut qb =
-            QueryBuilder::<Sqlite>::new("SELECT doc_id, lifecycle FROM peer_clocks WHERE peer = ");
-        qb.push_bind(ledger_peer);
-        qb.push(" AND inventory_kind = ");
-        qb.push_bind(RECEIPT_WATERMARK_KIND);
-        push_doc_ids(&mut qb, chunk);
-        for row in qb.build().fetch_all(&mut *conn).await? {
-            lifecycles.insert(row.try_get(0)?, row.try_get(1)?);
-        }
         let mut qb = QueryBuilder::<Sqlite>::new(
             "SELECT doc_id, pushed_clock FROM peer_clocks WHERE peer = ",
         );
@@ -359,10 +368,7 @@ async fn read_doc_states<'d>(
     let states = doc_ids
         .iter()
         .map(|&doc_id| {
-            let watermark = match lifecycles.remove(doc_id).flatten() {
-                Some(json) => serde_json::from_str(&json)?,
-                None => ContiguousSeqWatermark::default(),
-            };
+            let watermark = decode_watermark(lifecycles.remove(doc_id).flatten())?;
             Ok((watermark, pushed.remove(doc_id).flatten()))
         })
         .collect::<StoreResult<Vec<_>>>()?;
@@ -530,6 +536,45 @@ pub(super) async fn reconcile_watermark_with_pushed_on_tx(
     }
     if changed {
         write_watermark_on_tx(tx, &ledger_peer, doc_id, &watermark).await?;
+    }
+    Ok(further)
+}
+
+/// [`reconcile_watermark_with_pushed_on_tx`] for many documents with batched reads and writes.
+/// Returns each document whose `pushed_clock` advanced further, in `upserts` order.
+pub(super) async fn reconcile_watermarks_with_pushed_on_tx<'d>(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    scope: &AccountScope,
+    upserts: &[(&'d str, NaiveDateTime)],
+    acked_seq_prefixes: &[(String, LocalSeq)],
+) -> StoreResult<Vec<(&'d str, NaiveDateTime)>> {
+    let mut acked: HashMap<&str, u64> = HashMap::new();
+    for (doc_id, seq) in acked_seq_prefixes {
+        let prefix = acked.entry(doc_id.as_str()).or_insert(seq.0);
+        *prefix = (*prefix).max(seq.0);
+    }
+    let ledger_peer = receipt_ledger_peer_key(scope);
+    let doc_ids: Vec<&str> = upserts.iter().map(|&(doc_id, _)| doc_id).collect();
+    let mut lifecycles = read_lifecycles(tx, &ledger_peer, &doc_ids).await?;
+    let (mut further, mut watermarks) = (Vec::new(), Vec::new());
+    for &(doc_id, pushed) in upserts {
+        let acked_prefix = acked.get(doc_id).copied();
+        let mut watermark = decode_watermark(lifecycles.remove(doc_id).flatten())?;
+        if acked_prefix.is_none()
+            && watermark.pending_commits.is_empty()
+            && watermark.out_of_order_acked_seqs.is_empty()
+        {
+            continue;
+        }
+        let (newer, changed) = watermark.drain_tracked(Some(pushed), acked_prefix);
+        further.extend(newer.map(|clock| (doc_id, clock)));
+        if changed {
+            watermarks.push((doc_id, watermark));
+        }
+    }
+    if !further.is_empty() || !watermarks.is_empty() {
+        let peer = scoped_peer_key(scope);
+        write_doc_states(tx, &peer, &ledger_peer, &further, &watermarks).await?;
     }
     Ok(further)
 }

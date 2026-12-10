@@ -16,7 +16,9 @@ use y_octo::{
 };
 
 use super::{
-    SqliteDocStorage, doc::is_empty_update, receipts::reconcile_watermark_with_pushed_on_tx,
+    SqliteDocStorage,
+    doc::is_empty_update,
+    receipts::{reconcile_watermark_with_pushed_on_tx, reconcile_watermarks_with_pushed_on_tx},
     scope::parse_scoped_peer_key,
 };
 use crate::{
@@ -272,13 +274,23 @@ pub(super) async fn advance_on_tx(
         qb.build().execute(&mut **tx).await?;
     }
     if let Some(scope) = scope {
-        for &(doc_id, clock) in &upserts {
+        if let &[(doc_id, clock)] = upserts.as_slice() {
             let acked_prefix = max_acked_prefix(proof.acked_seq_prefixes, doc_id);
             if let Some(reconciled) =
                 reconcile_watermark_with_pushed_on_tx(tx, scope, doc_id, clock, acked_prefix)
                     .await?
+                && let Some(slot) = pushed_clocks.get_mut(doc_id)
             {
-                pushed_clocks.insert(doc_id.to_string(), Some(reconciled));
+                *slot = Some(reconciled);
+            }
+        } else if !upserts.is_empty() {
+            let acked = proof.acked_seq_prefixes;
+            for (doc_id, reconciled) in
+                reconcile_watermarks_with_pushed_on_tx(tx, scope, &upserts, acked).await?
+            {
+                if let Some(slot) = pushed_clocks.get_mut(doc_id) {
+                    *slot = Some(reconciled);
+                }
             }
         }
     }
@@ -1061,6 +1073,226 @@ mod tests {
                     .unwrap(),
                 "mismatch for {doc_id}"
             );
+        }
+    }
+
+    /// Seeds one document of [`advance_on_tx_scoped_batch_matches_one_document_advances`]:
+    /// 0 no ledger row, 1 settled at seq 5, 2 a partial settle that pushes further, 3 a full
+    /// settle, 4 a foreign `inventory_kind`, 5 a null ledger.
+    async fn seed_ledger(storage: &SqliteDocStorage, ledger_peer: &str, doc_id: &str, kind: u8) {
+        use crate::sqlite::receipts::{ContiguousSeqWatermark, PendingSeqSlot};
+        let slot = |prev: Option<i64>, ts: i64| PendingSeqSlot {
+            prev_clock_ms: prev,
+            timestamp_ms: ts,
+        };
+        let watermark = |acked: u64, pending: &[(u64, PendingSeqSlot)], ooo: &[u64]| {
+            let watermark = ContiguousSeqWatermark {
+                contiguous_acked_seq: Some(acked),
+                pending_commits: pending.iter().copied().collect(),
+                out_of_order_acked_seqs: ooo.iter().copied().collect(),
+            };
+            Some(serde_json::to_string(&watermark).unwrap())
+        };
+        let (row_kind, lifecycle) = match kind {
+            0 => return,
+            1 => ("receipt_watermark", watermark(5, &[], &[])),
+            2 => {
+                let pending = [
+                    (2, slot(None, 1000)),
+                    (3, slot(Some(1000), 1001)),
+                    (5, slot(Some(1002), 1003)),
+                ];
+                ("receipt_watermark", watermark(1, &pending, &[3]))
+            }
+            3 => (
+                "receipt_watermark",
+                watermark(1, &[(2, slot(None, 1000))], &[]),
+            ),
+            4 => ("doc", Some("live".to_string())),
+            _ => ("receipt_watermark", None),
+        };
+        sqlx::query(
+            "INSERT INTO peer_clocks (peer, doc_id, inventory_kind, lifecycle, cache_token) \
+             VALUES ($1, $2, $3, $4, 7)",
+        )
+        .bind(ledger_peer)
+        .bind(doc_id)
+        .bind(row_kind)
+        .bind(lifecycle)
+        .execute(&storage.pool)
+        .await
+        .unwrap();
+    }
+
+    async fn quoted_peer_clocks(storage: &SqliteDocStorage) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT quote(peer) || '|' || quote(doc_id) || '|' || quote(remote_clock) || '|' || \
+             quote(pulled_remote_clock) || '|' || quote(pushed_clock) || '|' || \
+             quote(inventory_kind) || '|' || quote(lifecycle) || '|' || \
+             quote(lifecycle_changed_at) || '|' || quote(pending_create) || '|' || \
+             quote(inventory_ready) || '|' || quote(cache_token) \
+             FROM peer_clocks ORDER BY peer, doc_id",
+        )
+        .fetch_all(&storage.pool)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn advance_on_tx_scoped_batch_matches_one_document_advances() {
+        let scope = AccountScope {
+            origin: crate::CanonicalOrigin::parse("https://app.affine.pro").unwrap(),
+            user_id: "user-1".into(),
+        };
+        let peer = crate::sqlite::scope::scoped_peer_key(&scope);
+        let ledger_peer = crate::sqlite::scope::receipt_ledger_peer_key(&scope);
+        type Prefixes = fn(usize) -> Vec<u64>;
+        // (case, documents, ledger kind of a document, acked prefixes of a document,
+        // documents advance, written receipt watermark rows or `None` to skip the count)
+        let cases: [(&str, usize, fn(usize) -> u8, Prefixes, bool, Option<usize>); 10] = [
+            ("no row with prefix", 3, |_| 0, |_| vec![3], true, Some(3)),
+            ("no row without prefix", 3, |_| 0, |_| vec![], true, Some(0)),
+            (
+                "settled with stale or equal prefix",
+                3,
+                |_| 1,
+                |i| vec![5 - i as u64 % 2],
+                true,
+                Some(0),
+            ),
+            (
+                "partial and full settle",
+                4,
+                |i| 2 + i as u8 % 2,
+                |_| vec![],
+                true,
+                Some(4),
+            ),
+            (
+                "duplicate prefixes take the max",
+                4,
+                |i| [0, 2][i % 2],
+                |_| vec![2, 7, 4],
+                true,
+                Some(4),
+            ),
+            (
+                "foreign kind and null ledger",
+                4,
+                |i| 4 + i as u8 % 2,
+                |i| vec![i as u64],
+                true,
+                Some(4),
+            ),
+            (
+                "across chunks",
+                500,
+                |i| (i % 6) as u8,
+                |i| vec![i as u64 % 3; i % 3],
+                true,
+                None,
+            ),
+            ("no upserts", 3, |_| 2, |_| vec![4], false, Some(0)),
+            ("one document", 1, |_| 2, |_| vec![], true, Some(1)),
+            (
+                "one document with prefix",
+                1,
+                |_| 0,
+                |_| vec![1, 6],
+                true,
+                Some(1),
+            ),
+        ];
+        for (case, docs, kind, prefixes, advance, watermark_rows) in cases {
+            let stores = [
+                SqliteDocStorage::new(":memory:"),
+                SqliteDocStorage::new(":memory:"),
+            ];
+            let doc_ids: Vec<String> = (0..docs).map(|i| format!("doc-{i:04}")).collect();
+            let mut acked = Vec::new();
+            for store in &stores {
+                store.connect().await.unwrap();
+                for (i, doc_id) in doc_ids.iter().enumerate() {
+                    seed_ledger(store, &ledger_peer, doc_id, kind(i)).await;
+                    sqlx::query("INSERT INTO clocks (doc_id, timestamp) VALUES ($1, $2)")
+                        .bind(doc_id)
+                        .bind(millis_to_naive_utc(1000 + 3 * (i as i64 % 2)))
+                        .execute(&store.pool)
+                        .await
+                        .unwrap();
+                }
+            }
+            for (i, doc_id) in doc_ids.iter().enumerate() {
+                acked.extend(
+                    prefixes(i)
+                        .into_iter()
+                        .map(|p| (doc_id.clone(), LocalSeq(p))),
+                );
+            }
+            let rows: Vec<CommittedRow> = doc_ids
+                .iter()
+                .filter(|_| advance)
+                .map(|doc_id| CommittedRow {
+                    doc_id: doc_id.clone(),
+                    prev_clock: None,
+                    timestamp: millis_to_naive_utc(1000),
+                })
+                .collect();
+            let held: Vec<&CommittedRow> = rows.iter().collect();
+            let held_doc_ids = if advance { Vec::new() } else { doc_ids.clone() };
+            let proof = PeerProof {
+                peer: &peer,
+                held_rows: &rows,
+                held_doc_ids: &held_doc_ids,
+                acked_seq_prefixes: &acked,
+            };
+            let none = HashSet::new();
+
+            let mut tx = stores[0].pool.begin().await.unwrap();
+            let batch = advance_on_tx(&mut tx, proof, Some(&scope), &held, &none)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+
+            let mut one_by_one = (BTreeMap::new(), Vec::new());
+            let mut tx = stores[1].pool.begin().await.unwrap();
+            for doc_id in &doc_ids {
+                let doc_held: Vec<&CommittedRow> = held
+                    .iter()
+                    .copied()
+                    .filter(|r| r.doc_id == *doc_id)
+                    .collect();
+                let doc_ids = if advance {
+                    Vec::new()
+                } else {
+                    vec![doc_id.clone()]
+                };
+                let proof = PeerProof {
+                    held_doc_ids: &doc_ids,
+                    ..proof
+                };
+                let (clocks, behind) =
+                    advance_on_tx(&mut tx, proof, Some(&scope), &doc_held, &none)
+                        .await
+                        .unwrap();
+                one_by_one.0.extend(clocks);
+                one_by_one.1.extend(behind);
+            }
+            tx.commit().await.unwrap();
+
+            assert_eq!(batch, one_by_one, "{case}");
+            let batch_rows = quoted_peer_clocks(&stores[0]).await;
+            assert_eq!(batch_rows, quoted_peer_clocks(&stores[1]).await, "{case}");
+            // Seeded ledger rows have a null `lifecycle_changed_at`, a watermark write sets it.
+            let ledger = format!("'{ledger_peer}'");
+            let written = batch_rows
+                .iter()
+                .map(|row| row.split('|').collect::<Vec<_>>())
+                .filter(|cols| cols[0] == ledger && cols[7] != "NULL")
+                .count();
+            if let Some(expected) = watermark_rows {
+                assert_eq!(written, expected, "{case}");
+            }
         }
     }
 }
