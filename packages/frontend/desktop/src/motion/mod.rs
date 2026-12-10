@@ -8,8 +8,10 @@ use ui::{
     TransformationMatrix, Window, point, px, scheduler::Instant, size,
 };
 use ui_kit::{
-    MotionPolicy, MotionPreset, PresenceTransition, ScalarTransition, TransformOpacityLayer,
+    MotionPreset, PresenceTransition, ScalarTransition, TransformOpacityLayer, motion::MASK_FADE,
 };
+
+pub use ui_kit::MotionPolicy;
 
 struct DesktopMotionPolicy {
     policy: MotionPolicy,
@@ -17,6 +19,16 @@ struct DesktopMotionPolicy {
 }
 
 impl Global for DesktopMotionPolicy {}
+
+/// Map a host reduced-motion preference to the desktop [`MotionPolicy`].
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn motion_policy_for_reduced_motion(reduced: bool) -> MotionPolicy {
+    if reduced {
+        MotionPolicy::REDUCED
+    } else {
+        MotionPolicy::LIVE
+    }
+}
 
 /// Set the motion policy for all desktop windows in this app.
 pub fn set_desktop_motion_policy(app: &mut App, policy: MotionPolicy) {
@@ -88,10 +100,22 @@ pub(crate) struct OverlayTransform {
 }
 
 impl OverlayTransform {
-    /// Popover slide-and-fade transform (`-8px -> 0px`, opacity `0 -> 1`).
+    /// Popover slide-and-fade transform (`-10px -> 0px`, opacity `0 -> 1`).
     pub(crate) const POPOVER_SLIDE_FADE: Self = Self {
         scale_from: 1.0,
-        slide_y_px: -8.0,
+        slide_y_px: -10.0,
+        slide_y_ratio: 0.0,
+    };
+    /// Centered modal and QuickSearch panel transform (`translateY(-2%) scale(0.96)`, opacity `0 -> 1`).
+    pub(crate) const MODAL_FADE_SCALE: Self = Self {
+        scale_from: 0.96,
+        slide_y_px: 0.0,
+        slide_y_ratio: -0.02,
+    };
+    /// Scrim / backdrop fade-only transform (opacity `0 -> 1`, no translation or scale).
+    pub(crate) const MASK_FADE: Self = Self {
+        scale_from: 1.0,
+        slide_y_px: 0.0,
         slide_y_ratio: 0.0,
     };
 
@@ -245,6 +269,56 @@ where
         preset,
         entity,
         render_child,
+    })
+    .into_any_element()
+}
+
+/// Sample enter presence styles for a modal backdrop (`MASK_FADE`) and card (`card_preset`).
+pub(crate) fn modal_enter_styles(
+    key: impl Into<ElementId>,
+    card_preset: MotionPreset,
+    window: &mut Window,
+    app: &mut App,
+) -> (OverlayPresenceStyle, OverlayPresenceStyle) {
+    let key = key.into();
+    let mask = overlay_presence((key.clone(), "mask"), Some(()), MASK_FADE, window, app)
+        .map_or(OverlayPresenceStyle::STATIC, |frame| frame.style);
+    let card = overlay_presence((key, "card"), Some(()), card_preset, window, app)
+        .map_or(OverlayPresenceStyle::STATIC, |frame| frame.style);
+    (mask, card)
+}
+
+struct ModalEnterLayer<F> {
+    key: ElementId,
+    card_preset: MotionPreset,
+    render_layer: F,
+}
+
+impl<F> RenderOnce for ModalEnterLayer<F>
+where
+    F: FnOnce(OverlayPresenceStyle, OverlayPresenceStyle, &mut Window, &mut App) -> AnyElement
+        + 'static,
+{
+    fn render(self, window: &mut Window, app: &mut App) -> impl IntoElement {
+        let (mask, card) = modal_enter_styles(self.key, self.card_preset, window, app);
+        (self.render_layer)(mask, card, window, app)
+    }
+}
+
+/// Drive enter transitions for a modal backdrop (`MASK_FADE`) and card (`card_preset`).
+pub(crate) fn modal_enter_layer<F>(
+    key: impl Into<ElementId>,
+    card_preset: MotionPreset,
+    render_layer: F,
+) -> AnyElement
+where
+    F: FnOnce(OverlayPresenceStyle, OverlayPresenceStyle, &mut Window, &mut App) -> AnyElement
+        + 'static,
+{
+    ui::ViewElement::new(ModalEnterLayer {
+        key: key.into(),
+        card_preset,
+        render_layer,
     })
     .into_any_element()
 }
@@ -414,11 +488,11 @@ mod tests {
         let bounds = Bounds::new(point(px(100.0), px(200.0)), size(px(376.0), px(400.0)));
         assert_eq!(
             OverlayTransform::POPOVER_SLIDE_FADE.slide_y(bounds, 0.0),
-            -8.0
+            -10.0
         );
         assert_eq!(
             OverlayTransform::POPOVER_SLIDE_FADE.slide_y(bounds, 0.5),
-            -4.0
+            -5.0
         );
         assert_eq!(
             OverlayTransform::POPOVER_SLIDE_FADE.slide_y(bounds, 1.0),
@@ -429,11 +503,7 @@ mod tests {
             TransformationMatrix::unit()
         );
 
-        let modal = OverlayTransform {
-            scale_from: 0.96,
-            slide_y_px: 0.0,
-            slide_y_ratio: -0.02,
-        };
+        let modal = OverlayTransform::MODAL_FADE_SCALE;
         assert_eq!(modal.slide_y(bounds, 0.0), -8.0);
         assert_eq!(modal.slide_y(bounds, 1.0), 0.0);
         let at_start = modal.paint_matrix(bounds, 0.0);
@@ -444,6 +514,12 @@ mod tests {
         assert!((f32::from(mapped_center.y) - 392.0).abs() < 1e-3);
         assert_eq!(
             modal.paint_matrix(bounds, 1.0),
+            TransformationMatrix::unit()
+        );
+
+        assert_eq!(OverlayTransform::MASK_FADE.slide_y(bounds, 0.0), 0.0);
+        assert_eq!(
+            OverlayTransform::MASK_FADE.paint_matrix(bounds, 0.0),
             TransformationMatrix::unit()
         );
     }
@@ -1185,5 +1261,995 @@ mod tests {
                 .expect("unread")
         });
         assert_eq!(unread, 1, "exiting popover must not accept clicks");
+    }
+
+    #[test]
+    fn modal_quick_panel_and_mask_presets_interpolate_under_live_and_settle_zero_idle_raf() {
+        use std::cell::RefCell;
+
+        use ui_kit::motion::{MASK_FADE, MODAL_FADE_SCALE, QUICK_PANEL_FADE_SCALE};
+
+        struct Probe {
+            current: Rc<Cell<Option<u32>>>,
+            frame: Rc<RefCell<Option<OverlayPresenceFrame<u32>>>>,
+            renders: Rc<Cell<u32>>,
+            preset: MotionPreset,
+        }
+
+        impl Render for Probe {
+            fn render(
+                &mut self,
+                window: &mut Window,
+                cx: &mut Context<Self>,
+            ) -> impl ui::IntoElement {
+                self.renders.set(self.renders.get() + 1);
+                *self.frame.borrow_mut() =
+                    overlay_presence("preset-probe", self.current.get(), self.preset, window, cx);
+                div()
+            }
+        }
+
+        for (preset, duration_ms) in [
+            (MODAL_FADE_SCALE, 150_u64),
+            (QUICK_PANEL_FADE_SCALE, 120),
+            (MASK_FADE, 150),
+        ] {
+            let platform = HeadlessPlatform::new(320, 200, 1.0);
+            let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+            let current = Rc::new(Cell::new(None));
+            let frame = Rc::new(RefCell::new(None));
+            let renders = Rc::new(Cell::new(0));
+            app.update(|app| {
+                set_desktop_motion_policy(app, MotionPolicy::LIVE);
+                app.open_window(WindowOptions::default(), |_, cx| {
+                    cx.new(|_| Probe {
+                        current: current.clone(),
+                        frame: frame.clone(),
+                        renders: renders.clone(),
+                        preset,
+                    })
+                })
+                .expect("open preset probe");
+            });
+            let window = platform.windows().pop().expect("headless window");
+            let draw = || {
+                app.update(App::refresh_windows);
+                window.request_frame();
+            };
+
+            draw();
+            assert!(frame.borrow().is_none());
+
+            current.set(Some(1));
+            draw();
+            let f0 = frame.borrow().clone().expect("open frame 0");
+            assert_eq!(f0.style.progress, 0.0);
+            assert!(f0.style.is_active);
+            assert!(f0.style.accepts_input);
+
+            platform.advance_clock(Duration::from_millis(duration_ms / 2));
+            window.request_frame();
+            let f_mid = frame.borrow().clone().expect("mid enter");
+            assert!((0.1..0.9).contains(&f_mid.style.progress));
+            assert!(f_mid.style.is_active);
+
+            platform.advance_clock(Duration::from_millis(duration_ms - duration_ms / 2));
+            window.request_frame();
+            let f_end = frame.borrow().clone().expect("settled enter");
+            assert_eq!(f_end.style, OverlayPresenceStyle::STATIC);
+
+            let steady_open = renders.get();
+            platform.advance_clock(Duration::from_millis(16));
+            window.request_frame();
+            assert_eq!(renders.get(), steady_open);
+
+            current.set(None);
+            draw();
+            let exit0 = frame.borrow().clone().expect("exit frame 0");
+            assert_eq!(exit0.style.progress, 1.0);
+            assert!(!exit0.style.accepts_input);
+            assert!(exit0.style.is_active);
+
+            platform.advance_clock(Duration::from_millis(duration_ms));
+            window.request_frame();
+            assert!(frame.borrow().is_none());
+            let steady_closed = renders.get();
+            platform.advance_clock(Duration::from_millis(16));
+            window.request_frame();
+            assert_eq!(renders.get(), steady_closed);
+
+            for mode in [MotionPolicy::REDUCED, MotionPolicy::INSTANT] {
+                app.update(|app| set_desktop_motion_policy(app, mode));
+                current.set(Some(2));
+                draw();
+                assert_eq!(
+                    frame.borrow().as_ref().expect("degraded open").style,
+                    OverlayPresenceStyle::STATIC
+                );
+                let idle = renders.get();
+                platform.advance_clock(Duration::from_millis(16));
+                window.request_frame();
+                assert_eq!(renders.get(), idle);
+                current.set(None);
+                draw();
+                assert!(frame.borrow().is_none());
+            }
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn quick_search_and_modals_animate_under_live_and_settle_identical_to_instant() {
+        use ui_tokens::ThemeMode;
+
+        use crate::{DesktopAppState, editor_host::tests::open_test_shell};
+
+        let open_shell = |mode: MotionPolicy| {
+            let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-10");
+            let (platform, app, handle, window) = open_test_shell(state, 1280, 800);
+            app.update(|cx| set_desktop_motion_policy(cx, mode));
+            platform.run_until_parked();
+            app.update(App::refresh_windows);
+            window.request_frame();
+            (platform, app, handle, window)
+        };
+        let capture = |app: &ui::ApplicationHandle,
+                       handle: &ui::WindowHandle<crate::DesktopShellView>|
+         -> Vec<u8> {
+            let img = app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| {
+                        window.render_to_image().expect("render png")
+                    })
+                    .expect("window")
+            });
+            let mut bytes = Vec::new();
+            img.write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .expect("png");
+            bytes
+        };
+
+        // 1. QuickSearch enter + exit with frozen query under LIVE, matching INSTANT when settled.
+        let (inst_plat, inst_app, inst_handle, inst_win) = open_shell(MotionPolicy::INSTANT);
+        let (live_plat, live_app, live_handle, live_win) = open_shell(MotionPolicy::LIVE);
+        let (red_plat, red_app, red_handle, red_win) = open_shell(MotionPolicy::REDUCED);
+
+        for (plat, app, handle, win) in [
+            (&inst_plat, &inst_app, &inst_handle, &inst_win),
+            (&live_plat, &live_app, &live_handle, &live_win),
+            (&red_plat, &red_app, &red_handle, &red_win),
+        ] {
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, window, cx| {
+                        shell.open_search(window, cx);
+                        shell.state.quick_search.set_query("arch");
+                    })
+                    .expect("open search");
+            });
+            plat.run_until_parked();
+            app.update(App::refresh_windows);
+            win.request_frame();
+        }
+
+        let inst_qs_open = capture(&inst_app, &inst_handle);
+        let red_qs_open = capture(&red_app, &red_handle);
+        assert_eq!(red_qs_open, inst_qs_open, "REDUCED must settle on frame 0");
+        let live_qs_frame0 = capture(&live_app, &live_handle);
+        assert_ne!(live_qs_frame0, inst_qs_open, "LIVE frame 0 must animate");
+
+        live_plat.advance_clock(Duration::from_millis(120));
+        live_app.update(App::refresh_windows);
+        live_win.request_frame();
+        let live_qs_settled = capture(&live_app, &live_handle);
+        assert_eq!(
+            live_qs_settled, inst_qs_open,
+            "LIVE settled QuickSearch must match INSTANT PNG byte-for-byte"
+        );
+
+        // Close QuickSearch under LIVE and INSTANT: mid-exit keeps frozen query, settled matches INSTANT.
+        for (plat, app, handle, win) in [
+            (&inst_plat, &inst_app, &inst_handle, &inst_win),
+            (&live_plat, &live_app, &live_handle, &live_win),
+        ] {
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, window, cx| shell.dismiss_modal(window, cx))
+                    .expect("dismiss search");
+            });
+            plat.run_until_parked();
+            app.update(App::refresh_windows);
+            win.request_frame();
+        }
+        let inst_qs_closed = capture(&inst_app, &inst_handle);
+        live_plat.advance_clock(Duration::from_millis(60));
+        live_app.update(App::refresh_windows);
+        live_win.request_frame();
+        let mid_exit_text = live_app.update(|cx| {
+            live_handle
+                .update(cx, |_, window, _| {
+                    window.frame_snapshot().elements["desktop.qs.input"]
+                        .text
+                        .clone()
+                })
+                .expect("qs input snapshot")
+        });
+        assert_eq!(
+            mid_exit_text.as_deref(),
+            Some("arch"),
+            "exiting QuickSearch keeps frozen query"
+        );
+        assert_ne!(capture(&live_app, &live_handle), inst_qs_closed);
+
+        live_plat.advance_clock(Duration::from_millis(60));
+        live_app.update(App::refresh_windows);
+        live_win.request_frame();
+        assert_eq!(
+            capture(&live_app, &live_handle),
+            inst_qs_closed,
+            "LIVE settled exit must match INSTANT closed PNG byte-for-byte"
+        );
+
+        // 2. Peek modal + Doc Info modal under LIVE vs INSTANT.
+        for (plat, app, handle, win) in [
+            (&inst_plat, &inst_app, &inst_handle, &inst_win),
+            (&live_plat, &live_app, &live_handle, &live_win),
+        ] {
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, window, cx| {
+                        shell.state.open_peek_view("doc-sync");
+                        shell.open_peek_info(window, cx);
+                    })
+                    .expect("open peek + info");
+            });
+            plat.run_until_parked();
+            app.update(App::refresh_windows);
+            win.request_frame();
+        }
+        let inst_peek = capture(&inst_app, &inst_handle);
+        assert_ne!(capture(&live_app, &live_handle), inst_peek);
+        live_plat.advance_clock(Duration::from_millis(150));
+        live_app.update(App::refresh_windows);
+        live_win.request_frame();
+        assert_eq!(
+            capture(&live_app, &live_handle),
+            inst_peek,
+            "LIVE settled Peek + Info modal must match INSTANT PNG byte-for-byte"
+        );
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn quick_search_sidebar_open_updates_frame_zero_and_freezes_on_exit() {
+        use ui_tokens::ThemeMode;
+
+        use crate::{
+            DesktopAppState, QuickCommandId, QuickSearchItem, editor_host::tests::open_test_shell,
+        };
+
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-10");
+        let (platform, app, handle, window) = open_test_shell(state, 1280, 800);
+        app.update(|cx| set_desktop_motion_policy(cx, MotionPolicy::LIVE));
+        platform.run_until_parked();
+        app.update(App::refresh_windows);
+        window.request_frame();
+
+        // 1. Toggle sidebar closed while QuickSearch is closed, then open QuickSearch and assert
+        //    frame 0 immediately filters/labels "Expand left sidebar".
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, window, cx| {
+                    shell.state.sidebar.open = false;
+                    shell.open_search(window, cx);
+                    shell.state.quick_search.set_query("Expand left sidebar");
+                })
+                .expect("open search after sidebar close");
+        });
+        platform.run_until_parked();
+        app.update(App::refresh_windows);
+        window.request_frame();
+
+        let (frame0_cmd_id, frame0_label) = app.update(|cx| {
+            handle
+                .update(cx, |shell, window, _| {
+                    let state = shell.state();
+                    let items = state
+                        .quick_search
+                        .items_with_split(&state.store, &state.split);
+                    let cmd_idx = items
+                        .iter()
+                        .position(|item| {
+                            *item == QuickSearchItem::Command(QuickCommandId::ToggleSidebar)
+                        })
+                        .expect("Expand left sidebar must match on frame 0");
+                    let id = format!("desktop.qs.cmd.{cmd_idx}");
+                    let label = window.frame_snapshot().elements[&id].text.clone();
+                    (id, label)
+                })
+                .expect("frame 0 snapshot")
+        });
+        assert_eq!(frame0_label.as_deref(), Some("Expand left sidebar"));
+
+        // Settle enter animation, then execute ToggleSidebar via QuickSearch.
+        platform.advance_clock(Duration::from_millis(120));
+        app.update(App::refresh_windows);
+        window.request_frame();
+
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, window, cx| {
+                    shell.submit_search_item(
+                        QuickSearchItem::Command(QuickCommandId::ToggleSidebar),
+                        ui::Modifiers::default(),
+                        window,
+                        cx,
+                    );
+                    assert!(shell.state.sidebar.open, "ToggleSidebar opened sidebar");
+                    assert!(!shell.state.quick_search.open, "QuickSearch closed");
+                })
+                .expect("submit ToggleSidebar");
+        });
+        platform.run_until_parked();
+        app.update(App::refresh_windows);
+        window.request_frame();
+
+        // 2. Mid-exit (60ms of 120ms): the frozen command label must stay "Expand left sidebar"
+        //    rather than flipping to "Collapse left sidebar".
+        platform.advance_clock(Duration::from_millis(60));
+        app.update(App::refresh_windows);
+        window.request_frame();
+        let mid_exit_label = app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| {
+                    window
+                        .frame_snapshot()
+                        .elements
+                        .get(&frame0_cmd_id)
+                        .and_then(|el| el.text.clone())
+                })
+                .expect("mid-exit cmd snapshot")
+        });
+        assert_eq!(
+            mid_exit_label.as_deref(),
+            Some("Expand left sidebar"),
+            "exiting QuickSearch must keep frozen ToggleSidebar label"
+        );
+
+        platform.advance_clock(Duration::from_millis(60));
+        app.update(App::refresh_windows);
+        window.request_frame();
+        let settled_exists = app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| {
+                    window
+                        .frame_snapshot()
+                        .elements
+                        .contains_key("desktop.qs.modal")
+                })
+                .expect("settled closed")
+        });
+        assert!(!settled_exists);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn exiting_modals_drop_tab_stops_block_ghost_clicks_and_layer_under_new_modals() {
+        use ui_tokens::ThemeMode;
+
+        use crate::{
+            DesktopAppState, QuickSearchItem, editor_host::tests::open_test_shell,
+            quick_search::ShellCommand,
+        };
+
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-10");
+        let (platform, app, handle, window) = open_test_shell(state, 1280, 800);
+        app.update(|cx| set_desktop_motion_policy(cx, MotionPolicy::LIVE));
+        platform.run_until_parked();
+        app.update(App::refresh_windows);
+        window.request_frame();
+
+        // 1. PeekDocInfoModal exit: body stays mounted & visible with rendered glyphs through exit,
+        //    while pressing Tab at close frame 0 and 75 ms mid-exit never focuses dialog, close,
+        //    or any Properties control.
+        let assert_created_at_rendered = |app: &ui::ApplicationHandle,
+                                          handle: &ui::WindowHandle<crate::DesktopShellView>,
+                                          stage: &str| {
+            app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| {
+                        let snap = window.frame_snapshot();
+                        let dialog = snap
+                            .elements
+                            .get("desktop.header.dialog")
+                            .unwrap_or_else(|| panic!("{stage}: missing desktop.header.dialog"))
+                            .bounds;
+                        let created = snap
+                            .elements
+                            .get("desktop.header.info.builtin.createdAt")
+                            .unwrap_or_else(|| {
+                                panic!("{stage}: missing desktop.header.info.builtin.createdAt")
+                            });
+                        let b = created.bounds;
+                        assert!(
+                            b.width > 0.0 && b.height > 0.0,
+                            "{stage}: createdAt row must be visible, got {b:?}"
+                        );
+                        assert!(
+                            created.content_mask.contains_point(b.x + 1.0, b.y + 1.0)
+                                && created
+                                    .content_mask
+                                    .contains_point(b.right() - 1.0, b.bottom() - 1.0),
+                            "{stage}: createdAt row {b:?} must not be clipped by {:?}",
+                            created.content_mask
+                        );
+                        let value = snap
+                            .elements
+                            .get("desktop.header.info.value.createdAt")
+                            .unwrap_or_else(|| {
+                                panic!("{stage}: missing desktop.header.info.value.createdAt")
+                            });
+                        let vb = value.bounds;
+                        assert!(
+                            vb.width > 0.0 && vb.height > 0.0,
+                            "{stage}: createdAt value must be visible, got {vb:?}"
+                        );
+                        assert!(
+                            value.text.as_deref().is_some_and(|t| !t.trim().is_empty()),
+                            "{stage}: createdAt value text must be populated, got {:?}",
+                            value.text
+                        );
+                        // Rounded-overflow modal cards compile into a fast_rounded_clip layer
+                        // represented by a PolychromeSprite in the root scene, so verify both
+                        // the composite layer sprite and the rendered GPU glyph ink pixels.
+                        let has_rounded_layer =
+                            window.rendered_scene().polychrome_sprites.iter().any(|s| {
+                                (s.bounds.origin.x.as_f32() - dialog.x).abs() < 2.0
+                                    && (s.bounds.origin.y.as_f32() - dialog.y).abs() < 2.0
+                                    && (s.bounds.size.width.as_f32() - dialog.width).abs() < 2.0
+                                    && (s.bounds.size.height.as_f32() - dialog.height).abs() < 2.0
+                            });
+                        assert!(
+                            has_rounded_layer,
+                            "{stage}: dialog must emit fast_rounded_clip composite layer"
+                        );
+                        let image = window.render_to_image().expect("render createdAt frame");
+                        let luma_span = |rect: ui::SnapshotRect| {
+                            let (x0, y0, x1, y1) = (
+                                (rect.x.floor().max(0.0) as u32).min(image.width()),
+                                (rect.y.floor().max(0.0) as u32).min(image.height()),
+                                (rect.right().ceil().max(0.0) as u32).min(image.width()),
+                                (rect.bottom().ceil().max(0.0) as u32).min(image.height()),
+                            );
+                            let mut min_luma = u8::MAX;
+                            let mut max_luma = 0_u8;
+                            for y in y0..y1 {
+                                for x in x0..x1 {
+                                    let p = image.get_pixel(x, y);
+                                    let luma = p.0[0].max(p.0[1]).max(p.0[2]);
+                                    min_luma = min_luma.min(luma);
+                                    max_luma = max_luma.max(luma);
+                                }
+                            }
+                            (min_luma, max_luma, max_luma.saturating_sub(min_luma))
+                        };
+                        let (row_min, row_max, row_span) = luma_span(b);
+                        assert!(
+                            row_span > 12,
+                            "{stage}: createdAt row must paint non-uniform glyph ink pixels ({row_min}..={row_max})"
+                        );
+                        let (val_min, val_max, val_span) = luma_span(vb);
+                        assert!(
+                            val_span > 12,
+                            "{stage}: createdAt value must paint non-uniform glyph ink pixels ({val_min}..={val_max})"
+                        );
+                    })
+                    .expect("assert createdAt rendered");
+            });
+        };
+
+        let tab_stroke = ui::Keystroke::parse("tab").expect("tab keystroke");
+        let assert_tab_skips_exiting_info = |stage: &str| {
+            for step in 0..20 {
+                window.dispatch_input(ui::PlatformInput::KeyDown(ui::KeyDownEvent {
+                    keystroke: tab_stroke.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }));
+                app.update(|cx| {
+                    handle
+                        .update(cx, |shell, window, cx| {
+                            window.focus_next(cx);
+                            assert!(
+                                !shell.peek_focus.info_focus.contains_focused(window, cx),
+                                "{stage} step {step}: Tab must not focus exiting PeekDocInfoModal"
+                            );
+                            let snap = window.frame_snapshot();
+                            if let Some(dialog) = snap.elements.get("desktop.header.dialog") {
+                                assert!(
+                                    !dialog.focused,
+                                    "{stage} step {step}: exiting dialog must not be focused"
+                                );
+                            }
+                            if let Some(close) = snap.elements.get("desktop.header.dialog.close") {
+                                assert!(
+                                    !close.focused,
+                                    "{stage} step {step}: exiting close button must not be focused"
+                                );
+                            }
+                            for (id, node) in &snap.elements {
+                                if id.starts_with("desktop.header.info.") {
+                                    assert!(
+                                        !node.focused,
+                                        "{stage} step {step}: exiting Properties control `{id}` must not be focused"
+                                    );
+                                }
+                            }
+                        })
+                        .expect("check focus during exit");
+                });
+                platform.run_until_parked();
+            }
+        };
+
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, window, cx| {
+                    shell.state.open_peek_view("doc-sync");
+                    shell.open_peek_info(window, cx);
+                })
+                .expect("open peek + info");
+        });
+        platform.run_until_parked();
+        app.update(App::refresh_windows);
+        window.request_frame();
+        platform.advance_clock(Duration::from_millis(150));
+        app.update(App::refresh_windows);
+        window.request_frame();
+        assert_created_at_rendered(&app, &handle, "open steady");
+
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, window, cx| {
+                    shell.close_peek_info(window, cx);
+                })
+                .expect("close peek info");
+        });
+        platform.run_until_parked();
+        app.update(App::refresh_windows);
+        window.request_frame();
+        assert_created_at_rendered(&app, &handle, "close frame 0");
+        assert_tab_skips_exiting_info("close frame 0");
+
+        platform.advance_clock(Duration::from_millis(75));
+        app.update(App::refresh_windows);
+        window.request_frame();
+        assert_created_at_rendered(&app, &handle, "75ms mid-exit");
+        assert_tab_skips_exiting_info("75ms mid-exit");
+
+        // Settle PeekDocInfoModal exit and close Peek.
+        platform.advance_clock(Duration::from_millis(75));
+        app.update(App::refresh_windows);
+        window.request_frame();
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    shell.state.peek_view.close();
+                    cx.notify();
+                })
+                .expect("close peek");
+        });
+        platform.run_until_parked();
+        app.update(App::refresh_windows);
+        window.request_frame();
+
+        // 2. QuickSearch exit ghost-input: clicking row or input mid-exit does not activate or reopen.
+        let initial_doc = app.update(|cx| {
+            handle
+                .update(cx, |shell, window, cx| {
+                    let doc = shell
+                        .state
+                        .split
+                        .active()
+                        .active_route()
+                        .doc_id()
+                        .map(str::to_owned);
+                    shell.open_search(window, cx);
+                    shell.state.quick_search.set_query("arch");
+                    doc
+                })
+                .expect("open search")
+        });
+        platform.run_until_parked();
+        app.update(App::refresh_windows);
+        window.request_frame();
+        platform.advance_clock(Duration::from_millis(120));
+        app.update(App::refresh_windows);
+        window.request_frame();
+
+        let (input_center, cmd_center) = app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| {
+                    let els = &window.frame_snapshot().elements;
+                    let input_b = els["desktop.qs.input"].bounds;
+                    let row_b = els
+                        .iter()
+                        .find(|(k, _)| {
+                            k.starts_with("desktop.qs.doc.") || k.starts_with("desktop.qs.cmd.")
+                        })
+                        .expect("qs result row")
+                        .1
+                        .bounds;
+                    (
+                        point(
+                            px(input_b.x + input_b.width * 0.5),
+                            px(input_b.y + input_b.height * 0.5),
+                        ),
+                        point(
+                            px(row_b.x + row_b.width * 0.5),
+                            px(row_b.y + row_b.height * 0.5),
+                        ),
+                    )
+                })
+                .expect("qs hit bounds")
+        });
+
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, window, cx| shell.dismiss_modal(window, cx))
+                .expect("dismiss search");
+        });
+        platform.run_until_parked();
+        app.update(App::refresh_windows);
+        window.request_frame();
+        platform.advance_clock(Duration::from_millis(60));
+        app.update(App::refresh_windows);
+        window.request_frame();
+
+        window.simulate_click(cmd_center);
+        window.simulate_click(input_center);
+        platform.run_until_parked();
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    assert!(
+                        !shell.state.quick_search.open,
+                        "ghost click mid-exit must not reopen QuickSearch"
+                    );
+                    assert_eq!(
+                        shell
+                            .state
+                            .split
+                            .active()
+                            .active_route()
+                            .doc_id()
+                            .map(str::to_owned),
+                        initial_doc,
+                        "ghost click mid-exit must not navigate"
+                    );
+                })
+                .expect("verify no ghost action");
+        });
+        platform.advance_clock(Duration::from_millis(60));
+        app.update(App::refresh_windows);
+        window.request_frame();
+
+        // 3. Opening Settings from QuickSearch under LIVE paints Settings above the exiting QuickSearch.
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, window, cx| shell.open_search(window, cx))
+                .expect("reopen search");
+        });
+        platform.run_until_parked();
+        app.update(App::refresh_windows);
+        window.request_frame();
+        platform.advance_clock(Duration::from_millis(120));
+        app.update(App::refresh_windows);
+        window.request_frame();
+
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, window, cx| {
+                    shell.submit_search_item(
+                        QuickSearchItem::ShellCommand(ShellCommand::Settings),
+                        ui::Modifiers::default(),
+                        window,
+                        cx,
+                    );
+                })
+                .expect("open settings from quick search");
+        });
+        platform.run_until_parked();
+        app.update(App::refresh_windows);
+        window.request_frame();
+        platform.advance_clock(Duration::from_millis(60));
+        app.update(App::refresh_windows);
+        window.request_frame();
+
+        app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| {
+                    let els = &window.frame_snapshot().elements;
+                    let qs_bounds = els["desktop.qs.modal"].bounds;
+                    let settings_bounds = els["desktop.settings.modal"].bounds;
+                    let scene = window.rendered_scene();
+                    let approx = |q: ui::Bounds<ui::ScaledPixels>, b: ui::SnapshotRect| {
+                        (q.origin.x.as_f32() - b.x).abs() < 40.0
+                            && (q.origin.y.as_f32() - b.y).abs() < 40.0
+                            && (q.size.width.as_f32() - b.width).abs() < 60.0
+                            && (q.size.height.as_f32() - b.height).abs() < 60.0
+                    };
+                    let qs_max_order = scene
+                        .quads
+                        .iter()
+                        .filter(|q| approx(q.bounds, qs_bounds))
+                        .map(|q| q.order)
+                        .max()
+                        .expect("qs modal quad");
+                    let settings_min_order = scene
+                        .quads
+                        .iter()
+                        .filter(|q| approx(q.bounds, settings_bounds))
+                        .map(|q| q.order)
+                        .min()
+                        .expect("settings modal quad");
+                    assert!(
+                        settings_min_order > qs_max_order,
+                        "new Settings modal ({settings_min_order}) must paint above exiting QuickSearch ({qs_max_order})"
+                    );
+                })
+                .expect("assert z-order");
+        });
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn float_confirm_and_center_dialog_animate_under_live_and_settle_zero_idle_raf() {
+        use ui::{InteractiveElement as _, ParentElement as _, Styled as _};
+        use ui_tokens::ThemeMode;
+
+        use crate::{
+            DesktopAppState,
+            confirm_modal::{
+                ConfirmAction, ConfirmFocus, ConfirmIds, ConfirmModal, OverlayScroll, float_confirm,
+            },
+            editor_host::tests::open_test_shell,
+            palette_for,
+        };
+
+        let capture = |app: &ui::ApplicationHandle,
+                       handle: &ui::WindowHandle<crate::DesktopShellView>|
+         -> Vec<u8> {
+            let img = app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| {
+                        window.render_to_image().expect("render png")
+                    })
+                    .expect("window")
+            });
+            let mut bytes = Vec::new();
+            img.write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .expect("png");
+            bytes
+        };
+
+        // 1. Table-driven modal_enter_layer probe covering float_confirm and center_dialog settle + 0 idle rAF.
+        #[derive(Clone, Copy)]
+        enum ModalKind {
+            FloatConfirm,
+            CenterDialog,
+        }
+
+        struct ConfirmProbe {
+            kind: ModalKind,
+            open: Rc<Cell<bool>>,
+            renders: Rc<Cell<u32>>,
+            focus: Option<ConfirmFocus>,
+            scroll: OverlayScroll,
+        }
+
+        impl Render for ConfirmProbe {
+            fn render(
+                &mut self,
+                window: &mut Window,
+                cx: &mut Context<Self>,
+            ) -> impl ui::IntoElement {
+                self.renders.set(self.renders.get() + 1);
+                let palette = palette_for(ThemeMode::Light);
+                let vp = window.viewport_size();
+                if !self.open.get() {
+                    return div().size_full().into_any_element();
+                }
+                let overlay = match self.kind {
+                    ModalKind::FloatConfirm => {
+                        let focus = self.focus.get_or_insert_with(|| ConfirmFocus::new(cx));
+                        let noop: ConfirmAction = Rc::new(|_, _| {});
+                        let card = ConfirmModal {
+                            ids: ConfirmIds {
+                                dialog: "probe-confirm-dialog",
+                                close: "probe-confirm-close",
+                                cancel: "probe-confirm-cancel",
+                                confirm: "probe-confirm-ok",
+                                close_icon: ui::snap_id!("desktop.header.dialog.close"),
+                                title: ui::snap_id!("desktop.header.dialog"),
+                                body: ui::snap_id!("desktop.header.dialog"),
+                                description: ui::snap_id!("desktop.header.dialog"),
+                            },
+                            title: "Confirm action".into(),
+                            description: "Proceed with modal transition check.".into(),
+                            confirm_label: "Confirm",
+                            language: "en",
+                            writable: true,
+                            focus,
+                            scroll: &self.scroll,
+                            entity: cx.entity_id(),
+                            viewport: (f32::from(vp.width), f32::from(vp.height)),
+                            theme: ThemeMode::Light,
+                            palette,
+                            dismiss: Rc::clone(&noop),
+                            confirm: noop,
+                        }
+                        .render(Some(window));
+                        let dismiss: ConfirmAction = Rc::new(|_, _| {});
+                        float_confirm(
+                            div().id("probe-confirm-layer"),
+                            "probe-confirm-backdrop",
+                            card,
+                            (palette, vp),
+                            &dismiss,
+                        )
+                    }
+                    ModalKind::CenterDialog => modal_enter_layer(
+                        "probe-center-dialog",
+                        ui_kit::motion::MODAL_FADE_SCALE,
+                        move |mask_style, card_style, _, _| {
+                            let mask = div()
+                                .id("probe-center-backdrop")
+                                .absolute()
+                                .inset_0()
+                                .bg(palette.scrim)
+                                .into_any_element();
+                            let card = div()
+                                .w(px(320.0))
+                                .h(px(180.0))
+                                .rounded(px(12.0))
+                                .bg(palette.bg_elevated)
+                                .into_any_element();
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(mask_style.wrap(mask, OverlayTransform::MASK_FADE))
+                                .child(card_style.wrap(card, OverlayTransform::MODAL_FADE_SCALE))
+                                .into_any_element()
+                        },
+                    ),
+                };
+                div().size_full().child(overlay).into_any_element()
+            }
+        }
+
+        for kind in [ModalKind::FloatConfirm, ModalKind::CenterDialog] {
+            let open_probe = |mode: MotionPolicy| {
+                let plat = HeadlessPlatform::new(640, 480, 1.0);
+                let app = Application::with_platform(plat.clone()).run_embedded(|_| {});
+                let open = Rc::new(Cell::new(false));
+                let renders = Rc::new(Cell::new(0));
+                let handle = app.update(|cx| {
+                    crate::register_desktop_fonts(cx).expect("desktop fonts");
+                    set_desktop_motion_policy(cx, mode);
+                    cx.open_window(WindowOptions::default(), |_, cx| {
+                        cx.new(|_| ConfirmProbe {
+                            kind,
+                            open: open.clone(),
+                            renders: renders.clone(),
+                            focus: None,
+                            scroll: OverlayScroll::default(),
+                        })
+                    })
+                    .expect("open probe")
+                });
+                let win = plat.windows().pop().expect("window");
+                app.update(App::refresh_windows);
+                win.request_frame();
+                (plat, app, handle, win, open, renders)
+            };
+            let render_png =
+                |app: &ui::ApplicationHandle, handle: &ui::WindowHandle<ConfirmProbe>| -> Vec<u8> {
+                    let img = app.update(|cx| {
+                        handle
+                            .update(cx, |_, window, _| window.render_to_image().expect("png"))
+                            .expect("window")
+                    });
+                    let mut bytes = Vec::new();
+                    img.write_to(
+                        &mut std::io::Cursor::new(&mut bytes),
+                        image::ImageFormat::Png,
+                    )
+                    .expect("encode png");
+                    bytes
+                };
+
+            let (inst_plat, inst_app, inst_handle, inst_win, inst_open, _) =
+                open_probe(MotionPolicy::INSTANT);
+            let (live_plat, live_app, live_handle, live_win, live_open, live_renders) =
+                open_probe(MotionPolicy::LIVE);
+
+            inst_open.set(true);
+            inst_app.update(App::refresh_windows);
+            inst_win.request_frame();
+            inst_plat.run_until_parked();
+            let inst_png = render_png(&inst_app, &inst_handle);
+
+            live_open.set(true);
+            live_app.update(App::refresh_windows);
+            live_win.request_frame();
+            assert_ne!(render_png(&live_app, &live_handle), inst_png);
+
+            live_plat.advance_clock(Duration::from_millis(150));
+            live_app.update(App::refresh_windows);
+            live_win.request_frame();
+            assert_eq!(render_png(&live_app, &live_handle), inst_png);
+
+            let settled_renders = live_renders.get();
+            live_plat.advance_clock(Duration::from_millis(16));
+            live_win.request_frame();
+            assert_eq!(
+                live_renders.get(),
+                settled_renders,
+                "settled modal must schedule 0 idle rAFs"
+            );
+        }
+
+        // 2. Shell integration: real center_dialog (TrashConfirm) animates under LIVE and settles
+        //    byte-for-byte identical to INSTANT.
+        let open_shell = |mode: MotionPolicy| {
+            let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-10");
+            let (plat, app, handle, win) = open_test_shell(state, 1280, 800);
+            app.update(|cx| set_desktop_motion_policy(cx, mode));
+            plat.run_until_parked();
+            app.update(App::refresh_windows);
+            win.request_frame();
+            (plat, app, handle, win)
+        };
+        let (inst_plat, inst_app, inst_handle, inst_win) = open_shell(MotionPolicy::INSTANT);
+        let (live_plat, live_app, live_handle, live_win) = open_shell(MotionPolicy::LIVE);
+        for (plat, app, handle, win) in [
+            (&inst_plat, &inst_app, &inst_handle, &inst_win),
+            (&live_plat, &live_app, &live_handle, &live_win),
+        ] {
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, window, cx| {
+                        shell.show_sidebar_doc_dialog("doc-sync", true, window, cx);
+                    })
+                    .expect("open center_dialog");
+            });
+            plat.run_until_parked();
+            app.update(App::refresh_windows);
+            win.request_frame();
+            plat.run_until_parked();
+            app.update(App::refresh_windows);
+            win.request_frame();
+        }
+        let inst_center = capture(&inst_app, &inst_handle);
+        assert_ne!(capture(&live_app, &live_handle), inst_center);
+        live_plat.advance_clock(Duration::from_millis(150));
+        live_plat.run_until_parked();
+        live_app.update(App::refresh_windows);
+        live_win.request_frame();
+        assert_eq!(
+            capture(&live_app, &live_handle),
+            inst_center,
+            "LIVE settled center_dialog must match INSTANT PNG byte-for-byte"
+        );
     }
 }

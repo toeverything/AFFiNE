@@ -185,21 +185,30 @@ impl TrashConfirm {
 }
 
 pub(super) fn center_dialog(
-    card: impl IntoElement,
+    card: impl IntoElement + 'static,
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
 ) -> AnyElement {
-    div()
-        .absolute()
-        .inset_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(backdrop(
-            "desktop.header.dialog.backdrop",
-            palette,
-            cx.listener(|shell, _, window, cx| shell.close_header_overlay(window, cx)),
-        ))
-        .child(card)
-        .into_any_element()
+    let mask = backdrop(
+        "desktop.header.dialog.backdrop",
+        palette,
+        cx.listener(|shell, _, window, cx| shell.close_header_overlay(window, cx)),
+    )
+    .into_any_element();
+    let card = card.into_any_element();
+    crate::motion::modal_enter_layer(
+        "header-center-dialog",
+        ui_kit::motion::MODAL_FADE_SCALE,
+        move |mask_style, card_style, _, _| {
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(mask_style.wrap(mask, crate::motion::OverlayTransform::MASK_FADE))
+                .child(card_style.wrap(card, crate::motion::OverlayTransform::MODAL_FADE_SCALE))
+                .into_any_element()
+        },
+    )
 }

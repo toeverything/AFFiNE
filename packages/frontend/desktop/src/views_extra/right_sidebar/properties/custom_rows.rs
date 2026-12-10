@@ -654,6 +654,7 @@ impl Panel<'_> {
         let palette = self.properties.palette;
         let prefix = self.properties.location.snapshot_prefix();
         let snapshot = ui::snap_id!("{prefix}.custom.{key}");
+        let tab_stop = self.properties.accepts_input;
         let base = div()
             .id(element_id)
             .flex()
@@ -664,7 +665,7 @@ impl Panel<'_> {
             .rounded(px(6.0))
             .text_size(px(13.0))
             .text_color(palette.text_primary)
-            .tab_stop(true)
+            .tab_stop(tab_stop)
             .cursor_pointer();
         let border = if focused {
             palette.accent
@@ -679,7 +680,7 @@ impl Panel<'_> {
         let mut control = apply_menu_row_hover(base, group, true, danger, palette)
             .snapshot(snapshot, None)
             .snapshot_focused(focused)
-            .track_focus(&focus.handle)
+            .track_focus(&focus.set_tab_stop(tab_stop))
             .relative()
             .border_1()
             .border_color(border)

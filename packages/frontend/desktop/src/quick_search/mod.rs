@@ -17,6 +17,7 @@ use crate::{
 };
 
 mod modal;
+mod modal_helpers;
 mod query;
 
 pub(crate) use modal::render_quick_search_modal;

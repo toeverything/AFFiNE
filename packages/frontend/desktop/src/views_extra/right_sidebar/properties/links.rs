@@ -298,6 +298,7 @@ impl Properties {
         } else {
             icons::TOGGLE_DOWN
         };
+        let tab_stop = self.accepts_input;
         let header = div()
             .id(&focus.handle)
             .snapshot(
@@ -306,8 +307,8 @@ impl Properties {
             )
             .snapshot_text(label.clone())
             .snapshot_focused(focus.handle.is_focused(window))
-            .track_focus(&focus.handle)
-            .tab_stop(true)
+            .track_focus(&focus.set_tab_stop(tab_stop))
+            .tab_stop(tab_stop)
             .relative()
             .flex()
             .items_center()

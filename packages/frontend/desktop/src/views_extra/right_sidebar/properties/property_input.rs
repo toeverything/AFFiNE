@@ -395,7 +395,13 @@ impl PropertyInput {
                             field.bounds = Some(bounds);
                             field.area = Some(area);
                         });
-                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity), app);
+                        if focus.tab_stop {
+                            window.handle_input(
+                                &focus,
+                                ElementInputHandler::new(bounds, entity),
+                                app,
+                            );
+                        }
                     },
                 )
                 .absolute()
@@ -414,7 +420,9 @@ impl Render for PropertyInput {
                     }),
                 );
         }
-        let focused = self.focus.handle.is_focused(window);
+        let tab_stop = self.focus.enabled.get();
+        let focus = self.focus.effective_handle();
+        let focused = focus.is_focused(window);
         let palette = self.palette;
         let radius = px(4.0);
         let text = if self.multiline {
@@ -426,7 +434,8 @@ impl Render for PropertyInput {
             .id(ui::SharedString::from(self.snapshot.clone()))
             .snapshot(ui::snap_id!("{}", self.snapshot), None)
             .snapshot_focused(focused)
-            .track_focus(&self.focus.handle)
+            .track_focus(&focus)
+            .tab_stop(tab_stop)
             .border_1()
             .min_w_0()
             .w_full()

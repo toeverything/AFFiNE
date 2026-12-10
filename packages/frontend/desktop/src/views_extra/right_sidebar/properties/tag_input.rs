@@ -137,13 +137,14 @@ impl Properties {
         };
         let click = toggle.clone();
         let palette = self.palette;
+        let can_tab = is_closed && self.accepts_input;
         let trigger = div()
             .id(id)
             .snapshot(id, Some(self.location.parent_snapshot()))
             .snapshot_text(label)
             .snapshot_focused(stop.handle.is_focused(window))
-            .track_focus(&stop.handle.clone().tab_stop(is_closed))
-            .tab_stop(is_closed)
+            .track_focus(&stop.handle.clone().tab_stop(can_tab))
+            .tab_stop(can_tab)
             .relative()
             .flex()
             .items_center()
@@ -494,7 +495,8 @@ impl Render for TagInput {
         let marked = self.buffer.marked_range();
         let entity = cx.entity();
         let layout_entity = entity.clone();
-        let focus = self.focus.handle.clone();
+        let tab_stop = self.focus.enabled.get();
+        let focus = self.focus.effective_handle();
         let palette = self.palette(cx);
         let placeholder = self.placeholder(cx);
         let shown_text = if self.buffer.text().is_empty() && marked.is_none() {
@@ -502,13 +504,14 @@ impl Render for TagInput {
         } else {
             self.buffer.display_text()
         };
+        let line_focus = focus.clone();
         div()
             .id(id)
             .snapshot(id, Some(self.location.parent_snapshot()))
             .snapshot_text(shown_text)
-            .snapshot_focused(self.focus.handle.is_focused(window))
-            .track_focus(&self.focus.handle)
-            .tab_stop(true)
+            .snapshot_focused(focus.is_focused(window))
+            .track_focus(&focus)
+            .tab_stop(tab_stop)
             .child(self.focus.measure())
             .relative()
             .w_full()
@@ -526,11 +529,17 @@ impl Render for TagInput {
                     },
                     move |bounds, layout, window, cx| {
                         entity.update(cx, |field, _| field.bounds = Some(bounds));
-                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
+                        if tab_stop {
+                            window.handle_input(
+                                &line_focus,
+                                ElementInputHandler::new(bounds, entity),
+                                cx,
+                            );
+                        }
                         layout.paint(
                             selection.clone(),
                             marked.clone(),
-                            focus.is_focused(window),
+                            line_focus.is_focused(window),
                             palette,
                             window,
                             cx,

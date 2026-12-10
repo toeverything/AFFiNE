@@ -1,25 +1,26 @@
 //! Center Peek shell for the live document preview.
 
 mod controls;
+mod info_modal;
 
 use affine_i18n::Key;
 use playground::PlaygroundView;
 use ui::{
-    AnyElement, App, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement,
-    IntoElement, ParentElement, RenderOnce, StatefulInteractiveElement, Styled, WeakFocusHandle,
-    Window, div, px, svg,
+    AnyElement, App, Context, Entity, FocusHandle, Hsla, InteractiveElement, IntoElement,
+    ParentElement, RenderOnce, StatefulInteractiveElement, Styled, WeakFocusHandle, Window, div,
+    px,
 };
 
 use crate::editor_host::DesktopEditorHost;
 use crate::{
-    CLOSE_ICON_SVG, DesktopFlexExt, DesktopPalette,
+    DesktopFlexExt, DesktopPalette,
     split_view::{DocViewMode, PaneId},
     state::DesktopAppState,
-    views_extra::render_doc_info_body,
     workbench::{DesktopShellView, backdrop},
 };
 
 pub(crate) use controls::{TOOLTIP_GAP, tooltip_bubble};
+pub(crate) use info_modal::render_peek_doc_info_modal;
 
 /// Actions that promote or dismiss [`PeekViewState`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -287,7 +288,6 @@ const MEDIUM_PADDING_RIGHT: f32 = 12.0;
 const WIDE_CONTROL_GAP: f32 = 16.0;
 const MAX_FIT_WIDTH: f32 = 1248.0;
 const WIDE_CONTROL_COUNT: f32 = 6.0;
-const DOC_INFO_MAX_WIDTH: f32 = 504.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct PeekLayout {
@@ -537,95 +537,6 @@ pub(crate) fn render_peek_view_modal(
     })
 }
 
-pub(crate) fn render_peek_doc_info_modal(
-    shell: &DesktopShellView,
-    viewport: (f32, f32),
-    palette: DesktopPalette,
-    cx: &mut Context<DesktopShellView>,
-) -> Option<AnyElement> {
-    if !shell.state.peek_view.info_open {
-        return None;
-    }
-    let doc_id = shell.state.peek_view.doc_id.as_deref()?;
-    shell.state.store.get_doc(doc_id)?;
-    let (width, height) = viewport;
-    let workspace = shell.state.store.active_workspace().id.clone();
-    let heading = div()
-        .flex()
-        .flex_shrink(0.0)
-        .items_center()
-        .justify_between()
-        .text_size(px(18.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(Key::DocHeaderMenuPageInformation.t(shell.state.locale()))
-        .child(
-            div()
-                .id("desktop.header.dialog.close")
-                .snapshot("desktop.header.dialog.close", Some("desktop.header.dialog"))
-                .w(px(32.0))
-                .h(px(32.0))
-                .flex_shrink(0.0)
-                .rounded(px(4.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .tab_index(0)
-                .cursor_pointer()
-                .hover(move |s| s.bg(palette.hover_overlay))
-                .focus_visible(move |s| s.bg(palette.bg_active))
-                .on_click(cx.listener(|this, _, window, cx| this.close_peek_info(window, cx)))
-                .child(
-                    svg()
-                        .data(CLOSE_ICON_SVG)
-                        .w(px(18.0))
-                        .h(px(18.0))
-                        .text_color(palette.text_secondary),
-                ),
-        );
-    let mut card = div()
-        .id("desktop.header.dialog")
-        .snapshot("desktop.header.dialog", Some("desktop.shell.root"))
-        .track_focus(&shell.peek_focus.info_focus)
-        .w(px((width - 32.0).clamp(0.0, DOC_INFO_MAX_WIDTH)))
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .gap(px(12.0))
-        .p(px(20.0))
-        .rounded(px(12.0))
-        .bg(palette.bg_elevated)
-        .shadow(crate::theme_shadow(
-            shell.state.theme,
-            "--affine-popover-shadow",
-        ))
-        .text_color(palette.text_primary)
-        .occlude()
-        .child(heading)
-        .child(render_doc_info_body(
-            cx.entity(),
-            doc_id.to_owned(),
-            workspace,
-            shell.peek_focus.info_focus.clone(),
-            palette,
-        ));
-    card.style().max_size.height = Some(px((height - 32.0).max(0.0)).into());
-    Some(
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(backdrop(
-                "desktop.header.dialog.backdrop",
-                palette,
-                cx.listener(|this, _, window, cx| this.close_peek_info(window, cx)),
-            ))
-            .child(card)
-            .into_any_element(),
-    )
-}
-
 struct PeekModal {
     editor: Option<Entity<PlaygroundView>>,
     editor_scope: FocusHandle,
@@ -685,54 +596,63 @@ impl RenderOnce for PeekModal {
 
         let controls =
             controls::render_controls(&self.shell, layout, palette, theme, button_bg, window, app);
+        let (mask_style, card_style) = crate::motion::modal_enter_styles(
+            "peek-modal",
+            ui_kit::motion::MODAL_FADE_SCALE,
+            window,
+            app,
+        );
         let shell = self.shell;
+        let mask = backdrop("peek-backdrop", palette, move |_, _, app| {
+            shell.update(app, |shell, cx| {
+                shell.sync_editors(cx);
+                shell.state.apply_peek_action(PeekAction::Close);
+                cx.notify();
+            });
+        })
+        .snapshot(
+            ui::snap_id!("desktop.peek.backdrop"),
+            Some("desktop.shell.root"),
+        )
+        .into_any_element();
+        let card = div()
+            .absolute()
+            .left(px(layout.card_left))
+            .top(px(layout.card_top))
+            .id("peek-modal")
+            .snapshot(
+                ui::snap_id!("desktop.peek.modal"),
+                Some("desktop.shell.root"),
+            )
+            .w(px(layout.card_width))
+            .h(px(layout.card_height))
+            .occlude()
+            .on_click(|_, _, app| app.stop_propagation())
+            .rounded(px(12.0))
+            .child(
+                div()
+                    .id("peek-card")
+                    .snapshot(
+                        ui::snap_id!("desktop.peek.card"),
+                        Some("desktop.peek.modal"),
+                    )
+                    .rounded(px(12.0))
+                    .overflow_hidden()
+                    .bg(crate::rgba_to_hsla(tokens.background_overlay_panel))
+                    .w_full()
+                    .h_full()
+                    .child(body),
+            )
+            .into_any_element();
         div()
             .absolute()
             .inset_0()
-            .child(
-                backdrop("peek-backdrop", palette, move |_, _, app| {
-                    shell.update(app, |shell, cx| {
-                        shell.sync_editors(cx);
-                        shell.state.apply_peek_action(PeekAction::Close);
-                        cx.notify();
-                    });
-                })
-                .snapshot(
-                    ui::snap_id!("desktop.peek.backdrop"),
-                    Some("desktop.shell.root"),
-                ),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(layout.card_left))
-                    .top(px(layout.card_top))
-                    .id("peek-modal")
-                    .snapshot(
-                        ui::snap_id!("desktop.peek.modal"),
-                        Some("desktop.shell.root"),
-                    )
-                    .w(px(layout.card_width))
-                    .h(px(layout.card_height))
-                    .occlude()
-                    .on_click(|_, _, app| app.stop_propagation())
-                    .rounded(px(12.0))
-                    .child(
-                        div()
-                            .id("peek-card")
-                            .snapshot(
-                                ui::snap_id!("desktop.peek.card"),
-                                Some("desktop.peek.modal"),
-                            )
-                            .rounded(px(12.0))
-                            .overflow_hidden()
-                            .bg(crate::rgba_to_hsla(tokens.background_overlay_panel))
-                            .w_full()
-                            .h_full()
-                            .child(body),
-                    ),
-            )
-            .child(controls)
+            .child(mask_style.wrap(mask, crate::motion::OverlayTransform::MASK_FADE))
+            .child(card_style.wrap(card, crate::motion::OverlayTransform::MODAL_FADE_SCALE))
+            .child(card_style.wrap(
+                controls.into_any_element(),
+                crate::motion::OverlayTransform::MASK_FADE,
+            ))
     }
 }
 

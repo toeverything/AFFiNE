@@ -113,6 +113,7 @@ impl Panel<'_> {
         });
         let click = toggle.clone();
         let close = self.sections.clone();
+        let tab_stop = self.properties.accepts_input;
         let trigger = chips
             .id(&stop.handle)
             .snapshot(
@@ -123,8 +124,8 @@ impl Panel<'_> {
                 Some(self.properties.location.parent_snapshot()),
             )
             .snapshot_focused(focused)
-            .track_focus(&stop.handle)
-            .tab_stop(true)
+            .track_focus(&stop.set_tab_stop(tab_stop))
+            .tab_stop(tab_stop)
             .relative()
             .rounded(px(4.0))
             .border(px(PropertyFocusStop::BORDER_WIDTH))
@@ -483,13 +484,14 @@ impl Panel<'_> {
             let group = ui::SharedString::from(format!("database-option-delete.{base}"));
             let delete_label =
                 Key::ShellWorkbenchDelete.t(self.properties.shell.read(self.app).state.locale());
+            let tab_stop = self.properties.accepts_input;
             let control = apply_menu_row_hover(
                 div()
                     .id(self.properties.database_key(self.target, &delete_id))
                     .snapshot(snapshot, None)
                     .snapshot_focused(focused)
-                    .track_focus(&stop.handle)
-                    .tab_stop(true)
+                    .track_focus(&stop.set_tab_stop(tab_stop))
+                    .tab_stop(tab_stop)
                     .relative()
                     .flex()
                     .flex_shrink(0.0)

@@ -235,6 +235,7 @@ impl RenderOnce for RightSidebar {
                     self.workspace_id.clone(),
                     key.into(),
                     properties::PropertiesLocation::Inspector,
+                    true,
                     self.palette,
                 ))
                 .into_any_element()

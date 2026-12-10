@@ -67,7 +67,7 @@ pub use draft_store::{
     MemoryDraftBackend, WebDesktopLegacyDraftImporter, validate_isolated_namespace,
 };
 pub use editor_host::DesktopEditorHost;
-pub use motion::set_desktop_motion_policy;
+pub use motion::{MotionPolicy, set_desktop_motion_policy};
 pub use peek_view::{PeekAction, PeekViewState};
 pub use quick_search::{QuickCommandId, QuickSearchItem, QuickSearchState};
 pub use sidebar::{SidebarSection, SidebarState};

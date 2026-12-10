@@ -12,6 +12,7 @@ use crate::workbench::DesktopShellView;
 pub(super) struct PropertyFocusStop {
     pub(super) handle: FocusHandle,
     pub(super) bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(super) enabled: Rc<Cell<bool>>,
 }
 
 impl PropertyFocusStop {
@@ -21,7 +22,17 @@ impl PropertyFocusStop {
         Self {
             handle: app.focus_handle().tab_stop(true),
             bounds: Rc::default(),
+            enabled: Rc::new(Cell::new(true)),
         }
+    }
+
+    pub(super) fn set_tab_stop(&self, enabled: bool) -> FocusHandle {
+        self.enabled.set(enabled);
+        self.handle.clone().tab_stop(enabled)
+    }
+
+    pub(super) fn effective_handle(&self) -> FocusHandle {
+        self.handle.clone().tab_stop(self.enabled.get())
     }
 
     pub(super) fn measure(&self) -> impl IntoElement + use<> {

@@ -88,7 +88,7 @@ pub struct DesktopShellView {
     pub(crate) sidebar_rows: SidebarRowIndex,
     pub(crate) dnd: crate::dnd::DndState,
     pub(crate) focus_handle: FocusHandle,
-    quick_search_focus: FocusHandle,
+    pub(crate) quick_search_focus: FocusHandle,
     pub(crate) settings_focus: FocusHandle,
     settings_open_account: bool,
     collection_editor_focus: FocusHandle,
@@ -108,7 +108,7 @@ pub struct DesktopShellView {
     was_split: bool,
     modal_return_focus: Option<FocusHandle>,
     pub(crate) peek_focus: PeekFocus,
-    search_input: crate::widgets::single_line_input::SingleLineCore,
+    pub(crate) search_input: crate::widgets::single_line_input::SingleLineCore,
     resize: Option<ResizeDrag>,
     docked_sidebar_open: Option<bool>,
     saved_sidebar: preferences::SidebarPrefs,
@@ -656,33 +656,32 @@ impl Render for DesktopShellView {
 
         let panel = crate::contributions::render_anchored_panel(self, (vp_w, vp_h), window, cx);
         root = root.children(panel);
-        if quick_search_open {
-            root = root.child(render_quick_search_modal(
-                &self.state.quick_search,
-                &self.state.store,
-                &self.quick_search_focus,
-                &self.search_input,
-                interaction::modal_size(vp_w, vp_h, QUICK_SEARCH_HEIGHT),
-                palette,
-                cx,
-            ));
-        } else if peek_open {
-            root = root.child(self.render_peek_layer((vp_w, vp_h), palette, window, cx));
-        } else if self.state.modal == Some(DesktopModal::Admin) {
-            root = root.child(crate::admin_modal::render_admin_modal(
-                &self.settings_focus,
-                cx,
-            ));
-        } else if settings_open {
-            root = root.child(render_settings_modal(
-                self.state.theme_preference,
-                &self.state.store,
-                &self.state.draft_store,
-                &self.settings_focus,
-                std::mem::take(&mut self.settings_open_account),
-                palette,
-                cx,
-            ));
+        let quick_search = render_quick_search_modal(
+            self,
+            interaction::modal_size(vp_w, vp_h, QUICK_SEARCH_HEIGHT),
+            palette,
+            cx,
+        );
+        root = root.children(quick_search);
+        if !quick_search_open {
+            if peek_open {
+                root = root.child(self.render_peek_layer((vp_w, vp_h), palette, window, cx));
+            } else if self.state.modal == Some(DesktopModal::Admin) {
+                root = root.child(crate::admin_modal::render_admin_modal(
+                    &self.settings_focus,
+                    cx,
+                ));
+            } else if settings_open {
+                root = root.child(render_settings_modal(
+                    self.state.theme_preference,
+                    &self.state.store,
+                    &self.state.draft_store,
+                    &self.settings_focus,
+                    std::mem::take(&mut self.settings_open_account),
+                    palette,
+                    cx,
+                ));
+            }
         }
 
         if let Some(header_overlay) = render_header_overlay(self, (vp_w, vp_h), palette, cx) {

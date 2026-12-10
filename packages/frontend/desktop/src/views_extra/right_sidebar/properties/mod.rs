@@ -67,6 +67,7 @@ pub(crate) fn render_doc_info_body(
     doc: String,
     workspace: String,
     focus: FocusHandle,
+    accepts_input: bool,
     palette: DesktopPalette,
 ) -> impl IntoElement {
     ui::ViewElement::new(Properties::new(
@@ -75,6 +76,7 @@ pub(crate) fn render_doc_info_body(
         workspace,
         "desktop.header.info.details".into(),
         PropertiesLocation::PageInformation(focus),
+        accepts_input,
         palette,
     ))
 }
@@ -85,6 +87,7 @@ pub(super) struct Properties {
     workspace: String,
     scroll_key: ElementId,
     location: PropertiesLocation,
+    accepts_input: bool,
     palette: DesktopPalette,
 }
 
@@ -95,6 +98,7 @@ impl Properties {
         workspace: String,
         scroll_key: ElementId,
         location: PropertiesLocation,
+        accepts_input: bool,
         palette: DesktopPalette,
     ) -> Self {
         Self {
@@ -103,6 +107,7 @@ impl Properties {
             workspace,
             scroll_key,
             location,
+            accepts_input,
             palette,
         }
     }
@@ -340,17 +345,21 @@ impl RenderOnce for Properties {
             .map_or(raw_offset, |(vp, non_bl)| {
                 raw_offset.min((non_bl + backlinks_height - vp).max(0.0))
             });
-        let focused = stops.iter().find(|stop| stop.handle.is_focused(window));
-        let prev = scroll_read
-            .focused_stop
-            .replace(focused.map(|s| s.handle.clone()));
-        let offset = focused
-            .filter(|stop| Some(&stop.handle) != prev.as_ref())
-            .and_then(|stop| stop.bounds.get())
-            .map_or(offset, |b| {
-                let top = f32::from(b.origin.y) - scroll_read.content_y.get();
-                scroll_read.offset_to_reveal(offset, top, b.size.height.into())
-            });
+        let offset = if self.accepts_input {
+            let focused = stops.iter().find(|stop| stop.handle.is_focused(window));
+            let prev = scroll_read
+                .focused_stop
+                .replace(focused.map(|s| s.handle.clone()));
+            focused
+                .filter(|stop| Some(&stop.handle) != prev.as_ref())
+                .and_then(|stop| stop.bounds.get())
+                .map_or(offset, |b| {
+                    let top = f32::from(b.origin.y) - scroll_read.content_y.get();
+                    scroll_read.offset_to_reveal(offset, top, b.size.height.into())
+                })
+        } else {
+            offset
+        };
         let mut properties = div()
             .flex()
             .flex_col()
@@ -459,6 +468,14 @@ impl RenderOnce for Properties {
             .when(writable, |el| {
                 guard_readonly(el, target.clone(), &self.shell)
             })
+            .when(!self.accepts_input, |el| {
+                el.capture_any_mouse_down(|_, _, app| app.stop_propagation())
+                    .capture_any_mouse_up(|_, _, app| app.stop_propagation())
+                    .capture_key_down(|_, w, app| {
+                        w.prevent_default();
+                        app.stop_propagation();
+                    })
+            })
             .when(self.location.is_inspector(), |el| el.p(px(16.0)))
             .children(database_backlinks)
             .children(self.outgoing_section(outgoing, &scroll, window, app))
@@ -471,43 +488,51 @@ impl RenderOnce for Properties {
                 window,
                 app,
             ));
-        mount_properties_focus(
-            self.shell.entity_id(),
-            !self.location.is_inspector(),
-            &scroll,
-            stops,
-            app,
-        );
+        let _ = scroll_read.add_tag.set_tab_stop(self.accepts_input);
+        for stop in &stops {
+            let _ = stop.set_tab_stop(self.accepts_input);
+        }
+        if self.accepts_input {
+            mount_properties_focus(
+                self.shell.entity_id(),
+                !self.location.is_inspector(),
+                &scroll,
+                stops,
+                app,
+            );
+        }
 
-        let (wheel_scroll, measure_scroll) = (scroll.clone(), scroll.clone());
-        let measure = canvas(
-            move |bounds, window, app| {
-                let visible_height: f32 = window.content_mask().bounds.size.height.into();
-                let content_height: f32 = bounds.size.height.into();
-                let limit = (content_height - visible_height).max(0.0);
-                let s = measure_scroll.read(app);
-                s.non_backlinks_height
-                    .set(Some((content_height - backlinks_height).max(0.0)));
-                s.viewport_height.set(Some(visible_height));
-                s.max_offset.set(Some(limit));
-                s.content_y.set(bounds.origin.y.into());
-                let target = offset.min(limit);
-                if raw_offset != target {
-                    let s = measure_scroll.clone();
-                    window.defer(app, move |_, app| {
-                        s.update(app, |state, cx| {
-                            if state.offset == raw_offset {
-                                state.offset = target;
-                                cx.notify();
-                            }
+        let measure = self.accepts_input.then(|| {
+            let measure_scroll = scroll.clone();
+            canvas(
+                move |bounds, window, app| {
+                    let visible_height: f32 = window.content_mask().bounds.size.height.into();
+                    let content_height: f32 = bounds.size.height.into();
+                    let limit = (content_height - visible_height).max(0.0);
+                    let s = measure_scroll.read(app);
+                    s.non_backlinks_height
+                        .set(Some((content_height - backlinks_height).max(0.0)));
+                    s.viewport_height.set(Some(visible_height));
+                    s.max_offset.set(Some(limit));
+                    s.content_y.set(bounds.origin.y.into());
+                    let target = offset.min(limit);
+                    if raw_offset != target {
+                        let s = measure_scroll.clone();
+                        window.defer(app, move |_, app| {
+                            s.update(app, |state, cx| {
+                                if state.offset == raw_offset {
+                                    state.offset = target;
+                                    cx.notify();
+                                }
+                            });
                         });
-                    });
-                }
-            },
-            |_, (), _, _| {},
-        )
-        .absolute()
-        .inset_0();
+                    }
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .inset_0()
+        });
 
         div()
             .id(self.scroll_key)
@@ -518,17 +543,20 @@ impl RenderOnce for Properties {
             .w_full()
             .relative()
             .overflow_hidden()
-            .on_scroll(move |event, _, app| {
-                wheel_scroll.update(app, |state, cx| {
-                    let (_, dy) = wheel_delta(event, 0.0);
-                    let mut axis =
-                        ScrollAxis::new(state.offset, state.max_offset.get().unwrap_or(0.0));
-                    if axis.apply(dy) {
-                        state.offset = axis.offset;
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                });
+            .when(self.accepts_input, move |el| {
+                let wheel_scroll = scroll.clone();
+                el.on_scroll(move |event, _, app| {
+                    wheel_scroll.update(app, |state, cx| {
+                        let (_, dy) = wheel_delta(event, 0.0);
+                        let mut axis =
+                            ScrollAxis::new(state.offset, state.max_offset.get().unwrap_or(0.0));
+                        if axis.apply(dy) {
+                            state.offset = axis.offset;
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    });
+                })
             })
             .child(
                 div()
@@ -537,7 +565,7 @@ impl RenderOnce for Properties {
                     .flex_shrink(0.0)
                     .w_full()
                     .child(properties)
-                    .child(measure),
+                    .children(measure),
             )
             .into_any_element()
     }

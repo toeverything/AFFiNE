@@ -111,6 +111,7 @@ fn launch(
     cx: &mut App,
 ) -> Result<()> {
     affine_desktop::register_desktop_fonts(cx)?;
+    affine_desktop::set_desktop_motion_policy(cx, affine_desktop::MotionPolicy::LIVE);
     let app = cx.to_async();
     pool.set_cloud(NativeCloud::new(NativeCloudConfig::system(
         pool.store.data_dir().to_owned(),

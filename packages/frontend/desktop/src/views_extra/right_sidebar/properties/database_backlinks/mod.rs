@@ -172,14 +172,15 @@ impl Panel<'_> {
                 cx.notify();
             });
         });
+        let tab_stop = self.properties.accepts_input;
         let click = toggle.clone();
         let trigger = div()
             .id(&stop.handle)
             .snapshot(ui::snap_id!("{prefix}.database.{key}"), parent)
             .snapshot_text(format!("{name} properties"))
             .snapshot_focused(focused)
-            .track_focus(&stop.handle)
-            .tab_stop(true)
+            .track_focus(&stop.set_tab_stop(tab_stop))
+            .tab_stop(tab_stop)
             .relative()
             .flex()
             .flex_grow(1.0)
@@ -294,6 +295,7 @@ impl Panel<'_> {
                 });
             },
         );
+        let tab_stop = self.properties.accepts_input;
         let click = open.clone();
         let mut reference = div()
             .id(&stop.handle)
@@ -303,8 +305,8 @@ impl Panel<'_> {
             )
             .snapshot_text(title.clone())
             .snapshot_focused(focused)
-            .track_focus(&stop.handle)
-            .tab_stop(true)
+            .track_focus(&stop.set_tab_stop(tab_stop))
+            .tab_stop(tab_stop)
             .relative()
             .flex()
             .items_center()
@@ -642,6 +644,7 @@ impl Panel<'_> {
     fn control(&mut self, id: &str, glyph: Option<IconDef>) -> (Stateful<Div>, PropertyFocusStop) {
         let stop = self.focus_stop(id);
         let focused = stop.handle.is_focused(self.window);
+        let tab_stop = self.properties.accepts_input;
         let palette = self.properties.palette;
         let snapshot = ui::snap_id!(
             "{}.database.{id}",
@@ -655,7 +658,8 @@ impl Panel<'_> {
         )
         .snapshot(snapshot, None)
         .snapshot_focused(focused)
-        .track_focus(&stop.handle)
+        .track_focus(&stop.set_tab_stop(tab_stop))
+        .tab_stop(tab_stop)
         .relative()
         .border_1()
         .border_color(if focused {

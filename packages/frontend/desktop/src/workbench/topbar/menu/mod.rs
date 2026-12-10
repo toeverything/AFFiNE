@@ -630,6 +630,7 @@ pub(in crate::workbench) fn render_header_overlay(
             target.doc.clone(),
             target.workspace.clone(),
             shell.header_focus.clone(),
+            true,
             palette,
         ));
     card.style().max_size.height = Some(px((height - 32.0).max(0.0)).into());

@@ -1,93 +1,143 @@
-use std::{
-    collections::hash_map::DefaultHasher,
-    hash::{Hash, Hasher},
-    rc::Rc,
-};
+use std::rc::Rc;
 
 use affine_i18n::Key;
-use blocksuite_editor::{
-    database::format_database_created_time,
-    inline_input::{Utf16ImeBuffer, utf16_to_byte},
-    match_exact_substring_utf16,
-};
+use blocksuite_editor::inline_input::Utf16ImeBuffer;
 use ui::{
-    AnyElement, App, Context, CursorStyle, ElementId, FocusHandle, FontWeight, HighlightStyle,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce,
-    StatefulInteractiveElement, Styled, StyledText, Window, div, px, svg,
+    AnyElement, App, Context, CursorStyle, ElementId, FocusHandle, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, RenderOnce, StatefulInteractiveElement, Styled,
+    Window, div, px, svg,
 };
-use ui_tokens::{FONT_SANS, ThemeMode};
+use ui_tokens::FONT_SANS;
 
 use crate::{
-    COLLECTION_ICON_SVG, DOC_ICON_SVG, DesktopAppState, DesktopFlexExt, DesktopPalette,
-    JOURNAL_ICON_SVG, PLUS_ICON_SVG, SETTINGS_ICON_SVG, SIDEBAR_TOGGLE_SVG, TAG_ICON_SVG,
-    doc_store::DesktopDocStore,
-    rgba_to_hsla,
-    workbench::{DesktopShellView, page_header::doc_icon::DocFallbackIcon, search_input_handler},
+    COLLECTION_ICON_SVG, DesktopFlexExt, DesktopPalette, TAG_ICON_SVG, rgba_to_hsla,
+    workbench::{DesktopShellView, search_input_handler},
 };
 
 use super::{
-    INPUT_HEIGHT, LIST_PAD, QuickCommandId, QuickSearchItem, QuickSearchState, RESULT_ROW,
-    SECTION_HEADER, ShellCommand, list_height, modal_top,
+    INPUT_HEIGHT, LIST_PAD, QuickCommandId, QuickSearchItem, RESULT_ROW, SECTION_HEADER,
+    ShellCommand, list_height,
+    modal_helpers::{
+        Leading, RowTrailing, command_icon, hashed_id, highlighted, highlighted_snippet,
+        resolve_tag_dot_color, search_doc_icon, updated_time,
+    },
+    modal_top,
 };
+use crate::motion::{OverlayPresenceStyle, OverlayTransform, overlay_presence_slot, policy};
+use ui_kit::motion::QUICK_PANEL_FADE_SCALE;
 
-/// Render the desktop command palette.
+#[derive(Clone)]
+struct QuickSearchSnapshot {
+    size: (f32, f32),
+    query: String,
+    tag_filter_mode: bool,
+    sidebar_open: bool,
+    selected_index: usize,
+    scroll_y: f32,
+    items: Rc<[QuickSearchItem]>,
+    ends: Rc<[f32]>,
+}
+
+/// Render the desktop command palette with enter/exit presence motion.
 pub(crate) fn render_quick_search_modal(
-    _qs: &QuickSearchState,
-    _store: &DesktopDocStore,
-    focus: &FocusHandle,
-    input: &Utf16ImeBuffer,
-    (width, height): (f32, f32),
+    shell_view: &DesktopShellView,
+    size: (f32, f32),
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
-) -> impl IntoElement {
-    ui::ViewElement::new(QuickSearchModal {
-        width,
-        height,
-        focus: focus.clone(),
-        input: input.clone(),
-        palette,
-        shell: cx.entity(),
-    })
+) -> Option<AnyElement> {
+    let qs = &shell_view.state.quick_search;
+    let sidebar_open = shell_view.state.sidebar.open;
+    let (focus, input, shell) = (
+        shell_view.quick_search_focus.clone(),
+        shell_view.search_input.buffer.clone(),
+        cx.entity(),
+    );
+    let snap = qs.open.then(|| {
+        qs.set_sidebar_open(sidebar_open);
+        let (items, ends) = qs
+            .items_with_split(&shell_view.state.store, &shell_view.state.split)
+            .into_parts();
+        QuickSearchSnapshot {
+            size,
+            query: qs.query.clone(),
+            tag_filter_mode: qs.tag_filter_mode,
+            sidebar_open,
+            selected_index: qs.selected_index,
+            scroll_y: qs.scroll_y,
+            items,
+            ends,
+        }
+    });
+    if policy(cx).resolve_duration_ms(QUICK_PANEL_FADE_SCALE.duration_ms) == 0.0 {
+        return snap.map(|snap| {
+            ui::ViewElement::new(QuickSearchModal {
+                snap,
+                focus,
+                input,
+                palette,
+                shell,
+                presence: OverlayPresenceStyle::STATIC,
+            })
+            .into_any_element()
+        });
+    }
+    Some(overlay_presence_slot(
+        ("quick-search-presence", cx.entity_id()),
+        snap,
+        QUICK_PANEL_FADE_SCALE,
+        cx.entity(),
+        move |_, snap, presence, _| {
+            ui::ViewElement::new(QuickSearchModal {
+                snap: snap.clone(),
+                focus: focus.clone(),
+                input: input.clone(),
+                palette,
+                shell: shell.clone(),
+                presence,
+            })
+            .into_any_element()
+        },
+    ))
 }
 
 struct QuickSearchModal {
-    width: f32,
-    height: f32,
+    snap: QuickSearchSnapshot,
     focus: FocusHandle,
     input: Utf16ImeBuffer,
     palette: DesktopPalette,
     shell: ui::Entity<DesktopShellView>,
+    presence: OverlayPresenceStyle,
 }
 
 impl RenderOnce for QuickSearchModal {
     fn render(self, window: &mut Window, app: &mut App) -> impl IntoElement {
         let state = self.shell.read(app).state();
         let locale = state.locale();
-        let qs = &state.quick_search;
-        qs.set_sidebar_open(state.sidebar.open);
         let store = &state.store;
-        let (items, ends) = qs.items_with_split(store, &state.split).into_parts();
+        let snap = &self.snap;
+        let (items, ends) = (Rc::clone(&snap.items), Rc::clone(&snap.ends));
+        let (raw_query, tag_filter_mode) = (snap.query.as_str(), snap.tag_filter_mode);
+        let has_query = !tag_filter_mode && !raw_query.trim().is_empty();
         let palette = self.palette;
         let mode = state.theme;
         let tokens = crate::theme_tokens_for(mode);
         let selected_bg = rgba_to_hsla(tokens.background_secondary);
         let keycap_bg = rgba_to_hsla(tokens.background_tertiary);
-        let selected = qs.selected_index.min(items.len().saturating_sub(1));
+        let selected = snap.selected_index.min(items.len().saturating_sub(1));
         let is_mac = app.platform_info().is_mac();
         let viewport = window.viewport_size();
         let (vp_w, vp_h) = (f32::from(viewport.width), f32::from(viewport.height));
         let compact = vp_w < 640.0;
-        let query = qs.query.trim();
-        let has_query = qs.has_query();
-        let needle = if qs.tag_filter_mode {
+        let query = raw_query.trim();
+        let needle = if tag_filter_mode {
             query.strip_prefix('#').unwrap_or(query).trim()
         } else {
             query
         };
         let content_height = ends.last().copied().unwrap_or(RESULT_ROW);
-        let height = list_height(&ends, content_height, vp_w, vp_h, self.height);
+        let height = list_height(&ends, content_height, vp_w, vp_h, snap.size.1);
         let max_scroll = (content_height - height).max(0.0);
-        let scroll_y = qs.scroll_y.clamp(0.0, max_scroll);
+        let scroll_y = snap.scroll_y.clamp(0.0, max_scroll);
         let viewport_end = scroll_y + height;
         let first = if height > 0.0 {
             ends.partition_point(|&end| end <= scroll_y)
@@ -125,6 +175,14 @@ impl RenderOnce for QuickSearchModal {
             if offset >= viewport_end {
                 break;
             }
+            let doc_title = |title: &str| {
+                if title.is_empty() {
+                    Key::ShellWorkbenchUntitled.t(locale)
+                } else {
+                    title
+                }
+                .to_owned()
+            };
             let (id, snapshot, leading, title, subtitle, trailing) = match item {
                 QuickSearchItem::Doc {
                     doc_id,
@@ -135,12 +193,7 @@ impl RenderOnce for QuickSearchModal {
                     hashed_id("quick-search-document", doc_id),
                     ui::snap_id!("desktop.qs.doc.{doc_id}"),
                     Leading::Svg(search_doc_icon(state, doc_id)),
-                    if title.is_empty() {
-                        Key::ShellWorkbenchUntitled.t(locale)
-                    } else {
-                        title
-                    }
-                    .to_owned(),
+                    doc_title(title),
                     if query.is_empty() {
                         String::new()
                     } else {
@@ -162,12 +215,7 @@ impl RenderOnce for QuickSearchModal {
                     hashed_id("quick-search-block", (&hit.doc_id, &hit.block_id)),
                     ui::snap_id!("desktop.qs.block.{}.{}", hit.doc_id, hit.block_id),
                     Leading::Svg(search_doc_icon(state, &hit.doc_id)),
-                    if title.is_empty() {
-                        Key::ShellWorkbenchUntitled.t(locale)
-                    } else {
-                        title
-                    }
-                    .to_owned(),
+                    doc_title(title),
                     String::new(),
                     RowTrailing::Timestamp(updated_time(*updated_at_ms)),
                 ),
@@ -191,23 +239,18 @@ impl RenderOnce for QuickSearchModal {
                     String::new(),
                     RowTrailing::Empty,
                 ),
-                QuickSearchItem::ShellCommand(command) => {
-                    let (icon, trailing) = match command {
-                        ShellCommand::Settings => (
-                            ui_tokens::icons::ARROW_RIGHT_BIG,
-                            RowTrailing::Keycaps("$mod+,", is_mac),
-                        ),
-                        _ => (ui_tokens::icons::ARROW_RIGHT_BIG, RowTrailing::Empty),
-                    };
-                    (
-                        ElementId::from(("quick-search-command", index)),
-                        ui::snap_id!("desktop.qs.cmd.{index}"),
-                        Leading::Svg(icon.svg.as_bytes()),
-                        command.label(locale).into(),
-                        String::new(),
-                        trailing,
-                    )
-                }
+                QuickSearchItem::ShellCommand(command) => (
+                    ElementId::from(("quick-search-command", index)),
+                    ui::snap_id!("desktop.qs.cmd.{index}"),
+                    Leading::Svg(ui_tokens::icons::ARROW_RIGHT_BIG.svg.as_bytes()),
+                    command.label(locale).into(),
+                    String::new(),
+                    if matches!(command, ShellCommand::Settings) {
+                        RowTrailing::Keycaps("$mod+,", is_mac)
+                    } else {
+                        RowTrailing::Empty
+                    },
+                ),
                 QuickSearchItem::Command(cmd) => {
                     let create_mode =
                         matches!(cmd, QuickCommandId::NewPage | QuickCommandId::NewEdgeless);
@@ -218,7 +261,7 @@ impl RenderOnce for QuickSearchModal {
                             matches!(cmd, QuickCommandId::NewEdgeless),
                         )
                     } else {
-                        cmd.label_for_sidebar(locale, state.sidebar.open).into()
+                        cmd.label_for_sidebar(locale, snap.sidebar_open).into()
                     };
                     let icon = if create_mode && has_query {
                         if matches!(cmd, QuickCommandId::NewEdgeless) {
@@ -244,6 +287,11 @@ impl RenderOnce for QuickSearchModal {
                     )
                 }
             };
+            let raw_cmd_title = matches!(
+                item,
+                QuickSearchItem::Command(_) | QuickSearchItem::ShellCommand(_)
+            )
+            .then(|| title.clone());
             let title = highlighted(title, needle, palette);
             let subtitle = (!subtitle.is_empty()).then(|| highlighted(subtitle, needle, palette));
             let subtitle = match item {
@@ -252,9 +300,6 @@ impl RenderOnce for QuickSearchModal {
                 }
                 _ => subtitle,
             };
-            let hover_shell = self.shell.clone();
-            let shell = self.shell.clone();
-            let click_items = Rc::clone(&items);
             let leading: AnyElement = match leading {
                 Leading::Svg(icon) => svg()
                     .data(icon)
@@ -279,25 +324,30 @@ impl RenderOnce for QuickSearchModal {
                     )
                     .into_any_element(),
             };
-            rows.push((
-                offset,
-                end,
-                div()
-                    .id(id)
-                    .snapshot(snapshot, Some("desktop.qs.modal"))
-                    .w_full()
-                    .h(px(RESULT_ROW))
-                    .flex_shrink(0.0)
-                    .flex()
-                    .items_center()
-                    .px(px(12.0))
-                    .gap(px(12.0))
-                    .rounded(px(4.0))
-                    .bg(if index == selected {
-                        selected_bg
-                    } else {
-                        ui::transparent_black()
-                    })
+            let mut row = div()
+                .id(id)
+                .snapshot(snapshot, Some("desktop.qs.modal"))
+                .w_full()
+                .h(px(RESULT_ROW))
+                .flex_shrink(0.0)
+                .flex()
+                .items_center()
+                .px(px(12.0))
+                .gap(px(12.0))
+                .rounded(px(4.0))
+                .bg(if index == selected {
+                    selected_bg
+                } else {
+                    ui::transparent_black()
+                });
+            if let Some(cmd_text) = raw_cmd_title {
+                row = row.snapshot_text(cmd_text);
+            }
+            if self.presence.accepts_input {
+                let hover_shell = self.shell.clone();
+                let shell = self.shell.clone();
+                let click_items = Rc::clone(&items);
+                row = row
                     .cursor_pointer()
                     .on_mouse_move(move |event, _, app| {
                         hover_shell.update(app, |shell, cx| {
@@ -318,8 +368,12 @@ impl RenderOnce for QuickSearchModal {
                                 shell.submit_search_item(item, event.modifiers(), window, cx);
                             });
                         }
-                    })
-                    .child(leading)
+                    });
+            }
+            rows.push((
+                offset,
+                end,
+                row.child(leading)
                     .child(
                         div()
                             .flex_1()
@@ -365,21 +419,36 @@ impl RenderOnce for QuickSearchModal {
             ));
         }
 
-        let input_shell = self.shell.clone();
-        let pill_shell = self.shell.clone();
         let focus = self.focus;
-        let empty = qs.query.is_empty();
-        let tag_filter_mode = qs.tag_filter_mode;
-        let input = div()
+        let empty = raw_query.is_empty();
+        let input_element = if self.presence.accepts_input {
+            search_input_handler(&self.input, focus.clone(), palette, self.shell.clone())
+                .into_any_element()
+        } else {
+            div()
+                .text_size(px(18.0))
+                .line_height(px(28.0))
+                .text_color(palette.text_primary)
+                .text_ellipsis()
+                .child(raw_query.to_owned())
+                .into_any_element()
+        };
+        let mut input = div()
             .id("desktop.qs.input")
             .snapshot(ui::snap_id!("desktop.qs.input"), Some("desktop.qs.modal"))
-            .snapshot_text(qs.query.clone())
-            .snapshot_focused(true)
-            .track_focus(&focus)
-            .cursor(CursorStyle::IBeam)
-            .on_mouse_down(MouseButton::Left, move |event, window, app| {
-                input_shell.update(app, |shell, cx| shell.click_search_input(event, window, cx));
-            })
+            .snapshot_text(raw_query.to_owned())
+            .snapshot_focused(self.presence.accepts_input);
+        if self.presence.accepts_input {
+            let input_shell = self.shell.clone();
+            input = input
+                .track_focus(&focus)
+                .cursor(CursorStyle::IBeam)
+                .on_mouse_down(MouseButton::Left, move |event, window, app| {
+                    input_shell
+                        .update(app, |shell, cx| shell.click_search_input(event, window, cx));
+                });
+        }
+        let input = input
             .flex()
             .items_center()
             .gap(px(if tag_filter_mode { 8.0 } else { 0.0 }))
@@ -389,7 +458,7 @@ impl RenderOnce for QuickSearchModal {
             .border_b_1()
             .border_color(palette.border)
             .children(tag_filter_mode.then(|| {
-                div()
+                let mut pill = div()
                     .id("desktop.qs.tag_pill")
                     .snapshot(
                         ui::snap_id!("desktop.qs.tag_pill"),
@@ -406,24 +475,29 @@ impl RenderOnce for QuickSearchModal {
                     .text_size(px(12.0))
                     .font_weight(FontWeight::MEDIUM)
                     .line_height(px(20.0))
-                    .text_color(palette.text_secondary)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(selected_bg))
-                    .on_mouse_down(MouseButton::Left, |_, _, app| {
-                        app.stop_propagation();
-                    })
-                    .on_click(move |_, window, app| {
-                        pill_shell.update(app, |shell, cx| shell.exit_tag_filter_mode(window, cx));
-                        app.stop_propagation();
-                    })
-                    .child(
-                        svg()
-                            .data(TAG_ICON_SVG)
-                            .size(px(14.0))
-                            .flex_shrink(0.0)
-                            .text_color(palette.text_secondary),
-                    )
-                    .child(Key::ShellLabelsTagSingular.t(locale))
+                    .text_color(palette.text_secondary);
+                if self.presence.accepts_input {
+                    let pill_shell = self.shell.clone();
+                    pill = pill
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(selected_bg))
+                        .on_mouse_down(MouseButton::Left, |_, _, app| {
+                            app.stop_propagation();
+                        })
+                        .on_click(move |_, window, app| {
+                            pill_shell
+                                .update(app, |shell, cx| shell.exit_tag_filter_mode(window, cx));
+                            app.stop_propagation();
+                        });
+                }
+                pill.child(
+                    svg()
+                        .data(TAG_ICON_SVG)
+                        .size(px(14.0))
+                        .flex_shrink(0.0)
+                        .text_color(palette.text_secondary),
+                )
+                .child(Key::ShellLabelsTagSingular.t(locale))
             }))
             .child(
                 div()
@@ -446,19 +520,14 @@ impl RenderOnce for QuickSearchModal {
                                 Key::ShellWorkbenchQsPlaceholder.t(locale)
                             })
                     }))
-                    .child(search_input_handler(
-                        &self.input,
-                        focus,
-                        palette,
-                        self.shell.clone(),
-                    )),
+                    .child(input_element),
             )
             .into_any_element();
 
         let width = if compact {
-            self.width
+            snap.size.0
         } else {
-            self.width.min(vp_w - 50.0)
+            snap.size.0.min(vp_w - 50.0)
         };
         let top = if compact {
             ((vp_h - INPUT_HEIGHT - height - LIST_PAD - 2.0) * 0.5).max(0.0)
@@ -468,8 +537,89 @@ impl RenderOnce for QuickSearchModal {
         let panel = rgba_to_hsla(tokens.background_overlay_panel);
         let before = rows.first().map_or(0.0, |(start, _, _)| *start);
         let after = content_height - rows.last().map_or(0.0, |(_, end, _)| *end);
-        let scroll_shell = self.shell.clone();
-        let shell = self.shell;
+        let mut mask = div()
+            .id("desktop.qs.backdrop")
+            .snapshot(
+                ui::snap_id!("desktop.qs.backdrop"),
+                Some("desktop.shell.root"),
+            )
+            .absolute()
+            .inset_0()
+            .occlude();
+        if self.presence.accepts_input {
+            let shell = self.shell.clone();
+            mask = mask.on_click(move |_, window, app| {
+                shell.update(app, |shell, cx| shell.dismiss_modal(window, cx));
+            });
+        }
+        let mask = mask.into_any_element();
+        let mut results = div()
+            .id("desktop.qs.results")
+            .relative()
+            .mx(px(5.0))
+            .mb(px(LIST_PAD))
+            .h(px(height))
+            .overflow_hidden()
+            .snapshot_scroll_range(
+                ui::point(px(0.0), px(scroll_y)),
+                ui::point(px(0.0), px(max_scroll)),
+            );
+        if self.presence.accepts_input {
+            let scroll_shell = self.shell;
+            results = results.on_scroll(move |event: &ui::ScrollEvent, _, app| {
+                let delta = f32::from(event.delta.pixel_delta(px(20.0)).y);
+                let next = (scroll_y - delta).clamp(0.0, max_scroll);
+                if next != scroll_y {
+                    scroll_shell.update(app, |shell, cx| {
+                        shell.state.quick_search.scroll_y = next;
+                        cx.notify();
+                    });
+                }
+                app.stop_propagation();
+            });
+        }
+        let modal = div()
+            .id("desktop.qs.modal")
+            .snapshot(ui::snap_id!("desktop.qs.modal"), Some("desktop.shell.root"))
+            .w(px(width))
+            .flex()
+            .flex_col()
+            .occlude()
+            .rounded(px(12.0))
+            .bg(panel)
+            .border_1()
+            .border_color(palette.border)
+            .shadow(crate::theme_shadow(mode, "--affine-popover-shadow"))
+            .font_family(FONT_SANS)
+            .child(input)
+            .child(
+                results
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(-scroll_y))
+                            .w_full()
+                            .pr(px(8.0))
+                            .flex()
+                            .flex_col()
+                            .child(div().h(px(before)).flex_shrink(0.0))
+                            .children(rows.into_iter().map(|(_, _, row)| row))
+                            .child(div().h(px(after)).flex_shrink(0.0)),
+                    )
+                    .children((max_scroll > 0.0 && height > 0.0).then(|| {
+                        let thumb =
+                            (height * height / content_height).clamp(16.0_f32.min(height), height);
+                        div()
+                            .absolute()
+                            .right(px(0.0))
+                            .top(px((height - thumb) * scroll_y / max_scroll))
+                            .w(px(4.0))
+                            .h(px(thumb))
+                            .rounded(px(2.0))
+                            .bg(palette.border_strong)
+                    })),
+            )
+            .into_any_element();
         div()
             .absolute()
             .inset_0()
@@ -477,268 +627,21 @@ impl RenderOnce for QuickSearchModal {
             .flex_col()
             .items_center()
             .pt(px(top))
+            .child(self.presence.wrap(mask, OverlayTransform::MASK_FADE))
             .child(
-                div()
-                    .id("desktop.qs.backdrop")
-                    .snapshot(
-                        ui::snap_id!("desktop.qs.backdrop"),
-                        Some("desktop.shell.root"),
-                    )
-                    .absolute()
-                    .inset_0()
-                    .occlude()
-                    .on_click(move |_, window, app| {
-                        shell.update(app, |shell, cx| shell.dismiss_modal(window, cx));
-                    }),
-            )
-            .child(
-                div()
-                    .id("desktop.qs.modal")
-                    .snapshot(ui::snap_id!("desktop.qs.modal"), Some("desktop.shell.root"))
-                    .w(px(width))
-                    .flex()
-                    .flex_col()
-                    .occlude()
-                    .rounded(px(12.0))
-                    .bg(panel)
-                    .border_1()
-                    .border_color(palette.border)
-                    .shadow(crate::theme_shadow(mode, "--affine-popover-shadow"))
-                    .font_family(FONT_SANS)
-                    .child(input)
-                    .child(
-                        div()
-                            .id("desktop.qs.results")
-                            .relative()
-                            .mx(px(5.0))
-                            .mb(px(LIST_PAD))
-                            .h(px(height))
-                            .overflow_hidden()
-                            .snapshot_scroll_range(
-                                ui::point(px(0.0), px(scroll_y)),
-                                ui::point(px(0.0), px(max_scroll)),
-                            )
-                            .on_scroll(move |event: &ui::ScrollEvent, _, app| {
-                                let delta = f32::from(event.delta.pixel_delta(px(20.0)).y);
-                                let next = (scroll_y - delta).clamp(0.0, max_scroll);
-                                if next != scroll_y {
-                                    scroll_shell.update(app, |shell, cx| {
-                                        shell.state.quick_search.scroll_y = next;
-                                        cx.notify();
-                                    });
-                                }
-                                app.stop_propagation();
-                            })
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top(px(-scroll_y))
-                                    .w_full()
-                                    .pr(px(8.0))
-                                    .flex()
-                                    .flex_col()
-                                    .child(div().h(px(before)).flex_shrink(0.0))
-                                    .children(rows.into_iter().map(|(_, _, row)| row))
-                                    .child(div().h(px(after)).flex_shrink(0.0)),
-                            )
-                            .children((max_scroll > 0.0 && height > 0.0).then(|| {
-                                let thumb = (height * height / content_height)
-                                    .clamp(16.0_f32.min(height), height);
-                                div()
-                                    .absolute()
-                                    .right(px(0.0))
-                                    .top(px((height - thumb) * scroll_y / max_scroll))
-                                    .w(px(4.0))
-                                    .h(px(thumb))
-                                    .rounded(px(2.0))
-                                    .bg(palette.border_strong)
-                            })),
-                    ),
+                self.presence
+                    .wrap(modal, OverlayTransform::MODAL_FADE_SCALE),
             )
     }
-}
-
-enum Leading {
-    Svg(&'static [u8]),
-    TagDot(u32),
-}
-
-enum RowTrailing {
-    Empty,
-    Timestamp(String),
-    Keycaps(&'static str, bool),
-}
-
-impl RowTrailing {
-    fn into_element(self, keycap_bg: ui::Hsla, palette: DesktopPalette) -> Option<AnyElement> {
-        match self {
-            Self::Empty => None,
-            Self::Timestamp(text) => (!text.is_empty()).then(|| {
-                div()
-                    .flex_shrink(0.0)
-                    .text_size(px(11.0))
-                    .text_color(palette.text_secondary)
-                    .child(text)
-                    .into_any_element()
-            }),
-            Self::Keycaps(shortcut, is_mac) => Some({
-                div()
-                    .flex_shrink(0.0)
-                    .flex()
-                    .items_center()
-                    .gap(px(2.0))
-                    .text_size(px(12.0))
-                    .children(shortcut.split('+').map(|fragment| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .px(px(4.0))
-                            .min_w(px(24.0))
-                            .h(px(20.0))
-                            .rounded(px(4.0))
-                            .bg(keycap_bg)
-                            .text_color(palette.text_secondary)
-                            .child(keybinding_fragment(fragment, is_mac))
-                    }))
-                    .into_any_element()
-            }),
-        }
-    }
-}
-
-fn search_doc_icon(state: &DesktopAppState, id: &str) -> &'static [u8] {
-    state.store.get_doc(id).map_or(DOC_ICON_SVG, |entry| {
-        DocFallbackIcon::from_doc(&entry.meta, &state.today_date).icon_svg()
-    })
-}
-
-fn keybinding_fragment(fragment: &str, is_mac: bool) -> String {
-    match fragment {
-        "$mod" => if is_mac { "⌘" } else { "CTRL" }.into(),
-        "Alt" => if is_mac { "⌥" } else { "ALT" }.into(),
-        "ArrowUp" => "↑".into(),
-        "ArrowDown" => "↓".into(),
-        "ArrowLeft" => "←".into(),
-        "ArrowRight" => "→".into(),
-        other => other.strip_prefix("Key").unwrap_or(other).to_uppercase(),
-    }
-}
-
-fn hashed_id(prefix: &'static str, key: impl Hash) -> ElementId {
-    let mut hasher = DefaultHasher::new();
-    key.hash(&mut hasher);
-    ElementId::from((prefix, hasher.finish()))
-}
-
-fn database_tag_color_to_affine_label(name: &str) -> &str {
-    match name {
-        "--affine-tag-red" | "--affine-v2-chip-label-red" => "--affine-palette-line-red",
-        "--affine-tag-teal" | "--affine-v2-chip-label-teal" => "--affine-palette-line-teal",
-        "--affine-tag-blue" | "--affine-v2-chip-label-blue" => "--affine-palette-line-blue",
-        "--affine-tag-yellow" | "--affine-v2-chip-label-yellow" => "--affine-palette-line-yellow",
-        "--affine-tag-pink" | "--affine-v2-chip-label-magenta" => "--affine-palette-line-magenta",
-        "--affine-tag-white" | "--affine-v2-chip-label-white" => "--affine-palette-line-white",
-        "--affine-tag-gray" | "--affine-v2-chip-label-grey" => "--affine-palette-line-grey",
-        "--affine-tag-orange" | "--affine-v2-chip-label-orange" => "--affine-palette-line-orange",
-        "--affine-tag-purple" | "--affine-v2-chip-label-purple" => "--affine-palette-line-purple",
-        "--affine-tag-green" | "--affine-v2-chip-label-green" => "--affine-palette-line-green",
-        _ => name,
-    }
-}
-
-fn resolve_tag_dot_color(tag: &str, store: &DesktopDocStore, theme: ThemeMode) -> u32 {
-    if let Some(visible) = store.views().tag(tag) {
-        let color = visible.definition.color.trim();
-        if let Some(hex) = color.strip_prefix('#')
-            && hex.len() == 6
-            && let Ok(rgb) = u32::from_str_radix(hex, 16)
-        {
-            return rgb;
-        }
-        let name = color
-            .strip_prefix("var(")
-            .and_then(|inner| inner.strip_suffix(')'))
-            .map_or(color, str::trim);
-        let mapped = database_tag_color_to_affine_label(name);
-        return crate::theme_tokens_for(theme)
-            .color(mapped)
-            .map_or(0x1e96eb, |rgba| rgba.to_u32() >> 8);
-    }
-    store.tag_colors.get(tag).copied().unwrap_or(0x1e96eb)
-}
-
-fn updated_time(timestamp_ms: i64) -> String {
-    // Some older local documents store Unix seconds in the millisecond field.
-    let timestamp_ms = if (1_000_000_000..=4_102_444_800).contains(&timestamp_ms) {
-        timestamp_ms * 1_000
-    } else {
-        timestamp_ms
-    };
-    format_database_created_time(timestamp_ms, 0)
-}
-
-fn command_icon(command: QuickCommandId) -> &'static [u8] {
-    match command {
-        QuickCommandId::NewPage | QuickCommandId::NewEdgeless => PLUS_ICON_SVG,
-        QuickCommandId::FilterDocsByTag => TAG_ICON_SVG,
-        QuickCommandId::OpenTodayJournal => JOURNAL_ICON_SVG,
-        QuickCommandId::ToggleSidebar => SIDEBAR_TOGGLE_SVG,
-        QuickCommandId::SetPageWidth(_) => DOC_ICON_SVG,
-        QuickCommandId::ColorMode(_) => SETTINGS_ICON_SVG,
-    }
-}
-
-fn match_highlight(palette: DesktopPalette) -> HighlightStyle {
-    HighlightStyle {
-        font_weight: Some(FontWeight::SEMIBOLD),
-        color: Some(palette.accent),
-        ..HighlightStyle::default()
-    }
-}
-
-fn highlighted(text: String, query: &str, palette: DesktopPalette) -> StyledText {
-    let spans = if query.is_empty() {
-        Vec::new()
-    } else {
-        match_exact_substring_utf16(&text, query).map_or_else(Vec::new, |(_, spans)| spans)
-    };
-    let style = match_highlight(palette);
-    let highlights: Vec<_> = spans
-        .into_iter()
-        .map(|span| {
-            (
-                utf16_to_byte(&text, span.start)..utf16_to_byte(&text, span.end),
-                style,
-            )
-        })
-        .collect();
-    StyledText::new(text).with_highlights(highlights)
-}
-
-fn highlighted_snippet(
-    parts: &[affine_client::search::SnippetPart],
-    palette: DesktopPalette,
-) -> StyledText {
-    let mut text = String::new();
-    let mut highlights = Vec::new();
-    let style = match_highlight(palette);
-    for part in parts {
-        let start = text.len();
-        text.extend(
-            part.text
-                .chars()
-                .map(|c| if c.is_whitespace() { ' ' } else { c }),
-        );
-        if part.matched {
-            highlights.push((start..text.len(), style));
-        }
-    }
-    StyledText::new(text).with_highlights(highlights)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        collections::hash_map::DefaultHasher,
+        hash::{Hash, Hasher},
+    };
+
     use affine_store::{
         directory::DocMode,
         workspace_db::{NavigationEdit, WorkspaceTag},
@@ -750,7 +653,11 @@ mod tests {
     };
     use ui_tokens::ThemeMode;
 
-    use crate::{DesktopRoute, EDGELESS_ICON_SVG, register_desktop_fonts};
+    use crate::{
+        DesktopAppState, DesktopDocStore, DesktopRoute, EDGELESS_ICON_SVG, QuickSearchState,
+        quick_search::modal_helpers::{keybinding_fragment, search_doc_icon},
+        register_desktop_fonts,
+    };
 
     use super::*;
 

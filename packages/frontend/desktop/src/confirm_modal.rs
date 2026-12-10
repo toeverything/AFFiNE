@@ -436,29 +436,40 @@ pub(crate) fn float_confirm(
     (palette, viewport): (DesktopPalette, ui::Size<ui::Pixels>),
     dismiss: &ConfirmAction,
 ) -> AnyElement {
-    let dialog = layer
-        .w(viewport.width)
-        .h(viewport.height)
-        .relative()
-        .flex()
-        .items_center()
-        .justify_center()
-        .font_family(FONT_SANS)
-        .text_color(palette.text_primary)
-        .child(
-            div()
+    let dismiss = Rc::clone(dismiss);
+    let modal = crate::motion::modal_enter_layer(
+        (ui::ElementId::from("confirm-modal"), backdrop),
+        ui_kit::motion::MODAL_FADE_SCALE,
+        move |mask_style, card_style, _, _| {
+            let mask = div()
                 .id(backdrop)
                 .absolute()
                 .inset_0()
                 .occlude()
                 .bg(palette.scrim)
-                .on_click(click(dismiss)),
-        )
-        .child(card);
+                .on_click(click(&dismiss))
+                .into_any_element();
+            layer
+                .w(viewport.width)
+                .h(viewport.height)
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family(FONT_SANS)
+                .text_color(palette.text_primary)
+                .child(mask_style.wrap(mask, crate::motion::OverlayTransform::MASK_FADE))
+                .child(card_style.wrap(
+                    card.into_any_element(),
+                    crate::motion::OverlayTransform::MODAL_FADE_SCALE,
+                ))
+                .into_any_element()
+        },
+    );
     ui::deferred(
         ui::anchored()
             .position(ui::point(px(0.0), px(0.0)))
-            .child(dialog),
+            .child(modal),
     )
     .priority(1)
     .into_any_element()
