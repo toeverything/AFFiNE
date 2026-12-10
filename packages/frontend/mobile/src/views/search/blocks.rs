@@ -47,6 +47,8 @@ pub(super) fn query_search_blocks(state: &mut MobileAppState, cx: &mut Context<M
         return;
     };
     let key = (workspace, query);
+    let fact_workspace = crate::telemetry_hub::FactWorkspace::for_request(state.active_workspace());
+    let blocks = &mut state.block_search;
     blocks.sent = Some(key.clone());
     blocks.sent_gen = blocks.sent_gen.wrapping_add(1);
     let sent_gen = blocks.sent_gen;
@@ -65,17 +67,32 @@ pub(super) fn query_search_blocks(state: &mut MobileAppState, cx: &mut Context<M
     let pause = cx.background_executor().timer(QUERY_PAUSE);
     cx.spawn(async move |view, cx| {
         pause.await;
-        if !view
-            .update(cx, |shell, _| is_current(shell, &search, &key, sent_gen))
-            .unwrap_or(false)
-        {
+        let sent = view.update(cx, |shell, _| {
+            let current = is_current(shell, &search, &key, sent_gen);
+            if current {
+                let chars = key.1.chars().count();
+                let ws = fact_workspace.as_ref();
+                crate::telemetry_hub::search_sent(&shell.state, ws, chars, sent_gen);
+            }
+            current
+        });
+        if !sent.unwrap_or(false) {
             return;
         }
         let answer = search(key.1.clone()).await;
         let _ = view.update(cx, |shell, cx| {
             if !is_current(shell, &search, &key, sent_gen) {
+                let ws = fact_workspace.as_ref();
+                crate::telemetry_hub::search_answered(&shell.state, ws, sent_gen, "stale", 0);
                 return;
             }
+            let (outcome, hits) = match &answer {
+                Ok(hits) => ("ok", hits.len()),
+                Err(error) if is_canceled_error(error) => ("canceled", 0),
+                Err(_) => ("failed", 0),
+            };
+            let ws = fact_workspace.as_ref();
+            crate::telemetry_hub::search_answered(&shell.state, ws, sent_gen, outcome, hits);
             let blocks = &mut shell.state.block_search;
             match answer {
                 Ok(hits) => {

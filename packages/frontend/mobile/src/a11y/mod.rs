@@ -182,7 +182,7 @@ pub(crate) fn build_frame_accessibility_tree(
             },
         );
         main_children.push(btn_id);
-        safe_top += 46.0;
+        safe_top += crate::views::REAUTH_BANNER_H;
     }
 
     let show_tabbar = state.shows_tabbar(viewport_width, viewport_height, safe.keyboard > 0.0);

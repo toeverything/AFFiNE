@@ -284,6 +284,9 @@ pub(super) fn render_enable_cloud_content(
     root.pb(px(8.0))
 }
 
+/// Height of the banner that asks for a new sign-in, above the shell body.
+pub(crate) const REAUTH_BANNER_H: f32 = 46.0;
+
 pub(super) fn render_reauth_banner(
     email: &str,
     scope: affine_store::AccountScope,
@@ -300,7 +303,7 @@ pub(super) fn render_reauth_banner(
         .snapshot(label_id, Some("mobile.shell.root"))
         .relative()
         .w_full()
-        .h(px(46.0))
+        .h(px(REAUTH_BANNER_H))
         .flex_shrink(0.0)
         .ps(px(12.0), dir)
         .pe(px(8.0), dir)

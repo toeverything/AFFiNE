@@ -179,6 +179,14 @@ impl PageSession {
         self.toc_key = None;
         self.toc = Vec::new();
     }
+
+    /// The block that the editor selects once it shows its document.
+    pub(crate) fn pending_reveal_block(&self) -> Option<&str> {
+        match &self.pending_reveal {
+            Some(PageReveal::Block { block_id, .. }) => Some(block_id),
+            _ => None,
+        }
+    }
 }
 
 impl MobileAppState {
@@ -483,12 +491,13 @@ impl MobileAppState {
     /// Open document `doc_id` in Page mode and select block `block_id` in it once the editor shows
     /// it. The primary mode of the document stays.
     pub fn open_doc_block(&mut self, doc_id: &str, block_id: &str, origin: Origin) {
-        self.open_doc(doc_id, origin);
+        // The reveal is in place before the route changes, so the route facts name the block.
         self.page_session.view_mode = Some((doc_id.to_owned(), DocMode::Page));
         self.page_session.pending_reveal = Some(PageReveal::Block {
             doc_id: doc_id.to_owned(),
             block_id: block_id.to_owned(),
         });
+        self.open_doc(doc_id, origin);
     }
 
     /// After a route change: a reveal leaves with its page, and `Search` sends its query again

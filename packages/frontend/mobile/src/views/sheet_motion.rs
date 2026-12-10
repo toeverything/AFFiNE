@@ -12,7 +12,7 @@ use ui_kit::{LogicalStyled, SwipeDialogState};
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe,
-    page::PAGE_HEADER_H,
+    cloud_sheets::REAUTH_BANNER_H, page::PAGE_HEADER_H,
 };
 use crate::{
     contributions::ContributedPresentation,
@@ -306,7 +306,12 @@ pub(super) fn render_sheet_frame(
         .snapshot("mobile.sheet.panel", Some("mobile.sheet.backdrop"))
         .relative()
         .w_full()
-        .max_h(px(sheet_panel_max_height(sheet_kind, viewport_h, safe_top)))
+        .max_h(px(sheet_panel_max_height(
+            sheet_kind,
+            viewport_h,
+            safe_top,
+            page_banner_h(state),
+        )))
         .pt(px(6.0))
         .pb(px(padding_bottom))
         .px(px(if compact { 12.0 } else { 16.0 }))
@@ -370,16 +375,27 @@ pub(super) fn render_sheet_frame(
     backdrop.into_any_element()
 }
 
+/// Height of the banner above the shell body that pushes the page header down: the banner that
+/// asks for a new sign-in, else `0`.
+pub(super) fn page_banner_h(state: &MobileAppState) -> f32 {
+    if state.cloud.first_reauth_account().is_some() {
+        REAUTH_BANNER_H
+    } else {
+        0.0
+    }
+}
+
 /// Tallest panel of `sheet_kind` in a viewport `viewport_h` tall whose top safe area is
 /// `safe_top` tall. No panel enters the top safe area, and the sheets that `DocActions` opens over
-/// a page stop below its header row.
+/// a page stop below its header row, which sits `banner_h` below the safe area.
 pub(super) fn sheet_panel_max_height(
     sheet_kind: MobileSheet,
     viewport_h: f32,
     safe_top: f32,
+    banner_h: f32,
 ) -> f32 {
     let top_gap = match sheet_kind {
-        MobileSheet::Toc | MobileSheet::DocInfo => PAGE_HEADER_H,
+        MobileSheet::Toc | MobileSheet::DocInfo => banner_h + PAGE_HEADER_H,
         _ => 24.0,
     };
     (viewport_h - safe_top - top_gap).max(180.0)
@@ -401,9 +417,10 @@ pub(super) fn sheet_scroll_viewport_estimate(
     sheet_kind: MobileSheet,
     viewport_h: f32,
     safe_top: f32,
+    banner_h: f32,
 ) -> f32 {
     let chrome = if viewport_h < 460.0 { 84.0 } else { 96.0 };
-    let viewport = sheet_panel_max_height(sheet_kind, viewport_h, safe_top) - chrome;
+    let viewport = sheet_panel_max_height(sheet_kind, viewport_h, safe_top, banner_h) - chrome;
     sheet_scroll_max_height(sheet_kind, viewport_h).map_or(viewport, |cap| viewport.min(cap))
 }
 
@@ -572,17 +589,31 @@ mod tests {
     use crate::{Locale, MobileSheet, MobileShellView, seed_showcase_state};
 
     #[test]
-    fn sheet_panels_clear_the_safe_area_and_page_sheets_clear_the_header() {
+    fn sheet_panels_clear_the_safe_area_and_page_sheets_clear_the_header_and_reauth_banner() {
         const SAFE_TOP: f32 = 47.0;
-        for (sheet, width, height) in [
-            (MobileSheet::Toc, 390, 844),
-            (MobileSheet::DocInfo, 390, 844),
-            (MobileSheet::DocInfo, 375, 667),
-            (MobileSheet::DocInfo, 320, 568),
-            (MobileSheet::Toc, 320, 568),
-            (MobileSheet::DocActions, 320, 568),
+        for (sheet, width, height, reauth) in [
+            (MobileSheet::Toc, 390, 844, false),
+            (MobileSheet::DocInfo, 390, 844, false),
+            (MobileSheet::DocInfo, 375, 667, false),
+            (MobileSheet::DocInfo, 320, 568, false),
+            (MobileSheet::Toc, 320, 568, false),
+            (MobileSheet::DocActions, 320, 568, false),
+            (MobileSheet::DocInfo, 390, 844, true),
+            (MobileSheet::DocInfo, 320, 568, true),
+            (MobileSheet::Toc, 320, 568, true),
+            (MobileSheet::DocActions, 320, 568, true),
         ] {
             let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
+            if reauth {
+                let origin =
+                    affine_store::CanonicalOrigin::parse(state.cloud.official_cloud_url()).unwrap();
+                let scope = affine_store::AccountScope {
+                    origin,
+                    user_id: "alice".to_string(),
+                };
+                state.register_signed_in_account(scope.clone(), "alice@example.com", "Cloud", 0.0);
+                state.mark_account_reauth_required(&scope);
+            }
             state.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
             state.open_sheet(sheet, 0.0);
             state.settle_animations(1_000.0);
@@ -610,18 +641,34 @@ mod tests {
                 platform.windows()[0].request_frame();
                 platform.run_until_parked();
             }
-            let (panel, header) = app.update(|cx| {
+            let (panel, header, banner, measured, estimate) = app.update(|cx| {
                 shell
-                    .update(cx, |_, window, _| {
+                    .update(cx, |shell, window, _| {
                         let elements = &window.frame_snapshot().elements;
+                        let estimate = super::sheet_scroll_viewport_estimate(
+                            sheet,
+                            height as f32,
+                            shell.state.sheet_safe_top,
+                            super::page_banner_h(&shell.state),
+                        );
                         (
                             elements["mobile.sheet.panel"].bounds,
                             elements["mobile.page.header"].bounds,
+                            elements.get("mobile.banner.reauth").map(|e| e.bounds),
+                            shell.state.sheet_extent.viewport,
+                            estimate,
                         )
                     })
                     .unwrap()
             });
-            let case = format!("{sheet:?} at {width}x{height}");
+            let case = format!("{sheet:?} at {width}x{height}, reauth banner {reauth}");
+            assert_eq!(banner.is_some(), reauth, "{case}");
+            if let Some(banner) = banner {
+                assert_eq!(banner.height, super::REAUTH_BANNER_H, "{case}");
+                assert_eq!(header.y, banner.y + banner.height, "{case}");
+            } else {
+                assert_eq!(header.y, SAFE_TOP, "{case}");
+            }
             assert!(panel.y >= SAFE_TOP, "{case}: panel top {}", panel.y);
             assert!(
                 (panel.y + panel.height - height as f32).abs() < 0.5,
@@ -634,6 +681,20 @@ mod tests {
                     "{case}: panel top {} overlaps the header ending at {}",
                     panel.y,
                     header.y + header.height
+                );
+            }
+            if sheet == MobileSheet::DocInfo && height == 568 {
+                // The long Doc Info content fills the tallest panel, so its top is the header
+                // bottom and the first-frame scroll estimate is the measured viewport.
+                assert!(
+                    (panel.y - (header.y + header.height)).abs() < 0.5,
+                    "{case}: panel top {} is not the header bottom {}",
+                    panel.y,
+                    header.y + header.height
+                );
+                assert!(
+                    (estimate - measured).abs() < 0.5,
+                    "{case}: estimate {estimate} != measured {measured}"
                 );
             }
         }

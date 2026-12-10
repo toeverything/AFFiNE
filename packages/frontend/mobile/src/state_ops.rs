@@ -266,6 +266,7 @@ impl MobileAppState {
         if ws.scope.workspace_id != ws_id || !ws.doc(doc_id).is_some_and(|d| d.trashed) {
             return false;
         }
+        crate::telemetry_hub::doc_removed(self, doc_id, true);
         self.pending_delete_target = None;
         self.close_sheet(now_ms);
         self.forget_docs(&BTreeSet::from([doc_id.to_string()]), now_ms);
@@ -410,6 +411,7 @@ impl MobileAppState {
             }
             ws.summary.doc_count = ws.active_doc_count();
         }
+        crate::telemetry_hub::doc_removed(self, doc_id, false);
         self.close_sheet(now_ms);
         if self.route == crate::state::MobileRoute::Page(doc_id.to_string()) {
             self.switch_tab(crate::state::MobileTab::Home, now_ms);

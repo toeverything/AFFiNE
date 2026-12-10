@@ -704,7 +704,7 @@ fn explorer_back_parent_target(state: &mut MobileAppState) -> Option<NavTarget> 
 
 fn home_viewport_height(state: &MobileAppState, height: f32, safe: super::SafeAreaMetrics) -> f32 {
     let banner = if state.cloud.first_reauth_account().is_some() {
-        44.0
+        crate::views::REAUTH_BANNER_H
     } else {
         0.0
     };

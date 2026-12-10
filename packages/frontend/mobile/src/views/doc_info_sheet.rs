@@ -21,7 +21,7 @@ use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView,
     doc_info_properties::{BORDER, GAP, HEADING_H},
     format_local_ms, row_dir,
-    sheet_motion::sheet_scroll_viewport_estimate,
+    sheet_motion::{page_banner_h, sheet_scroll_viewport_estimate},
 };
 
 impl MobileAppState {
@@ -37,7 +37,8 @@ impl MobileAppState {
             } else {
                 self.active_sheet
             };
-            sheet_scroll_viewport_estimate(sheet, viewport_h, self.sheet_safe_top)
+            let banner_h = page_banner_h(self);
+            sheet_scroll_viewport_estimate(sheet, viewport_h, self.sheet_safe_top, banner_h)
                 .max(Self::BACKLINK_ROW_HEIGHT)
         }
     }

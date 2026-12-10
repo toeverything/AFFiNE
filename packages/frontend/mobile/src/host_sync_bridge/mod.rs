@@ -452,6 +452,7 @@ impl HostSyncBridge {
         now_ms: i64,
         cx: &mut Context<MobileShellView>,
     ) -> bool {
+        link.report_opened(&shell.state);
         let DeepLink::Workspace {
             origin,
             workspace_id,

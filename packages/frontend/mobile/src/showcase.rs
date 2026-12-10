@@ -470,6 +470,7 @@ pub fn seed_showcase_state(locale: Locale, theme: ThemeMode, today_date: &str) -
         collab: Default::default(),
         context_actions: Vec::new(),
         discussion: Default::default(),
+        telemetry: Default::default(),
     };
     // The seeded query reads as typed: the caret sits after it.
     let end = state.search_query.encode_utf16().count();

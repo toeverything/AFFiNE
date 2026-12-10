@@ -37,6 +37,7 @@ mod shell_actions;
 pub mod showcase;
 pub mod state;
 mod state_ops;
+mod telemetry_hub;
 pub mod views;
 pub mod workspace_bridge;
 

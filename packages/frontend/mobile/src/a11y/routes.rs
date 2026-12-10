@@ -250,7 +250,7 @@ pub(super) fn scroll_search(
         return false;
     }
     let banner_h = if state.cloud.first_reauth_account().is_some() {
-        46.0
+        crate::views::REAUTH_BANNER_H
     } else {
         0.0
     };

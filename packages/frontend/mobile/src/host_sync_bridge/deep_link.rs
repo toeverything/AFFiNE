@@ -37,6 +37,45 @@ pub enum DeepLink {
     },
 }
 
+impl DeepLink {
+    /// Report the link as a `mobile.deep_link` fact. Its workspace is the listed workspace
+    /// that the link names on its server, else the IDs of the link. An invitation token stays
+    /// out of it.
+    pub(crate) fn report_opened(&self, state: &crate::state::MobileAppState) {
+        use crate::telemetry_hub::{FactWorkspace, deep_link_opened};
+
+        let (kind, origin, ids) = match self {
+            Self::Workspace {
+                origin,
+                workspace_id,
+                doc_id,
+                ..
+            } => ("workspace", origin, Some((workspace_id, doc_id))),
+            Self::Share {
+                origin,
+                workspace_id,
+                doc_id,
+                ..
+            } => ("share", origin, Some((workspace_id, doc_id))),
+            Self::Invite { origin, .. } => ("invite", origin, None),
+        };
+        let target = ids.map(|(workspace_id, doc_id)| {
+            let listed = matches!(self, Self::Workspace { .. })
+                .then(|| super::linked_workspace(state, origin.as_ref(), workspace_id))
+                .flatten();
+            let workspace = match listed {
+                Some(idx) => FactWorkspace::of(&state.workspace_store[idx]),
+                None => FactWorkspace::unlisted(
+                    origin.as_ref().map(CanonicalOrigin::as_str),
+                    workspace_id,
+                ),
+            };
+            (workspace, doc_id.as_str())
+        });
+        deep_link_opened(state, kind, origin.is_some(), target);
+    }
+}
+
 /// Read a shell link. An `affine://` link has no origin: the shell uses its official server.
 /// Return `None` for any other URL, including `affine://authentication` and
 /// `affine://share-inbox`.

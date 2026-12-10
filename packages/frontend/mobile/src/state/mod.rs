@@ -358,6 +358,7 @@ pub struct MobileAppState {
     pub(crate) export: crate::export::ExportState,
     /// Contributed rows of the `DocActions` sheet, after the built-in rows before `Export`.
     pub(crate) context_actions: Vec<DocAction>,
+    pub(crate) telemetry: crate::telemetry_hub::TelemetryHub,
 }
 
 impl MobileAppState {
@@ -476,6 +477,7 @@ impl MobileAppState {
         self.block_search.sent = None;
         self.last_now_ms = now_ms;
         self.settle_route_change(now_ms);
+        crate::telemetry_hub::route_entered(self, true);
         let already_same_root = {
             let ws = self.active_workspace();
             ws.history
@@ -608,6 +610,7 @@ impl MobileAppState {
         self.sheet_trigger_a11y_id = trigger_a11y_id.map(str::to_string);
         self.focused_a11y_id = Some("app.sheet.dialog".to_string());
         self.sheet_motion.open(now_ms);
+        crate::telemetry_hub::sheet_toggled(self, sheet, true);
     }
 
     pub fn close_sheet(&mut self, now_ms: f64) {
@@ -626,6 +629,7 @@ impl MobileAppState {
             self.contrib_sub_overlay_active = false;
             self.focused_a11y_id = self.sheet_trigger_a11y_id.take();
             self.sheet_motion.close(now_ms);
+            crate::telemetry_hub::sheet_toggled(self, closed, false);
         }
     }
 
@@ -729,6 +733,7 @@ impl MobileAppState {
         let now_ms = self.last_now_ms;
         self.settle_route_change(now_ms);
         self.restore_current_explorer_scroll();
+        crate::telemetry_hub::route_entered(self, false);
     }
 
     pub fn breadcrumb_snapshot(&mut self) -> WorkspaceBreadcrumbSnapshot {

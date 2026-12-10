@@ -36,6 +36,7 @@ mod palette;
 mod public_doc_reader;
 mod recent_cards;
 mod search;
+pub(crate) use cloud_sheets::REAUTH_BANNER_H;
 pub(crate) use notifications_sheet::SIGN_IN_ID as NOTIFICATIONS_SIGN_IN_ID;
 pub(crate) use search::search_nav_matches;
 mod settings;
@@ -372,7 +373,11 @@ impl Render for MobileShellView {
         let keyboard = safe_metrics.keyboard;
         self.state.sheet_safe_top = safe_metrics.top;
         let reauth_account = self.state.cloud.first_reauth_account().cloned();
-        let banner_h = if reauth_account.is_some() { 44.0 } else { 0.0 };
+        let banner_h = if reauth_account.is_some() {
+            cloud_sheets::REAUTH_BANNER_H
+        } else {
+            0.0
+        };
         let content_w = (viewport_w - safe_metrics.left - safe_metrics.right).max(44.0);
         let avail_h = (viewport_h - safe_metrics.top - safe_metrics.bottom - banner_h).max(160.0);
         let search_focused = self.search_focus.is_focused(window);
