@@ -561,6 +561,20 @@ impl DesktopEditorHost {
         self.pane_editors.get(&pane_id).map(|m| m.entity.clone())
     }
 
+    /// Return the mounted `Entity<PlaygroundView>` for `pane_id` when it currently displays
+    /// `(workspace_id, doc_id)`.
+    pub(crate) fn pane_entity_for(
+        &self,
+        pane_id: PaneId,
+        workspace_id: &str,
+        doc_id: &str,
+    ) -> Option<Entity<PlaygroundView>> {
+        self.pane_editors
+            .get(&pane_id)
+            .filter(|m| m.workspace_id == workspace_id && m.doc_id == doc_id)
+            .map(|m| m.entity.clone())
+    }
+
     pub(crate) fn toggle_pane_presentation(
         &self,
         pane_id: PaneId,

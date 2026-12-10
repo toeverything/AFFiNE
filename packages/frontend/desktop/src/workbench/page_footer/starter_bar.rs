@@ -14,13 +14,14 @@ use ui_tokens::{ThemeMode, icons};
 use super::DesktopShellView;
 use crate::{
     DesktopFlexExt, DesktopPalette,
-    doc_store::ExplorerIconData,
+    contributions::{pane_visit_and_mode, run_editor_action},
+    doc_store::{DesktopDocStore, ExplorerIconData},
     motion::anchored_overlay::{OverlayPlacement, TriggerBounds},
     sidebar::{
         popover::{measure_trigger, menu_popover},
         template_menu::{create_template, template_row},
     },
-    split_view::DocViewMode,
+    split_view::{DocViewMode, PaneId},
     workbench::page_header::doc_icon::{DocFallbackIcon, doc_icon_or_palette},
 };
 
@@ -60,6 +61,14 @@ impl RenderOnce for ColoredBadgeIcon {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct StarterBarContribBadge {
+    id: &'static str,
+    editor_action_id: &'static str,
+    label: &'static str,
+    icon_svg: &'static str,
+}
+
 pub(super) struct StarterTemplateSnapshot {
     id: String,
     label: SharedString,
@@ -68,18 +77,74 @@ pub(super) struct StarterTemplateSnapshot {
 }
 
 pub(super) struct StarterBarSnapshot {
+    pane_id: PaneId,
+    visit: (u64, u64),
     focus: FocusHandle,
     no_templates: &'static str,
     new_template: &'static str,
     theme: ThemeMode,
+    contrib_badges: Rc<[StarterBarContribBadge]>,
     templates: Rc<[StarterTemplateSnapshot]>,
+}
+
+impl StarterBarSnapshot {
+    pub(super) fn visit_key(&self) -> (PaneId, (u64, u64)) {
+        (self.pane_id, self.visit)
+    }
+
+    pub(super) fn contrib_badges(&self) -> &[StarterBarContribBadge] {
+        &self.contrib_badges
+    }
 }
 
 pub(super) fn snapshot_starter_bar(
     shell: &DesktopShellView,
+    pane_idx: usize,
+    doc_id: &str,
     locale: Locale,
     template_menu_open: bool,
+    cx: &App,
 ) -> StarterBarSnapshot {
+    let (pane_id, visit) = shell
+        .state
+        .split
+        .panes
+        .get(pane_idx)
+        .map(|pane| {
+            let visit = (
+                pane.active_tab().id,
+                pane.history.current().map_or(0, |entry| entry.seq),
+            );
+            (pane.id, visit)
+        })
+        .unwrap_or((0, (0, 0)));
+    let contrib_badges: Rc<[StarterBarContribBadge]> =
+        if shell.contributions.starter_bar_actions.is_empty() {
+            Rc::from([])
+        } else {
+            let scope = shell.doc_scope(doc_id);
+            shell
+                .contributions
+                .starter_bar_actions
+                .iter()
+                .filter_map(|badge| {
+                    let editor_action = shell
+                        .contributions
+                        .actions
+                        .iter()
+                        .find(|action| action.action.id == badge.editor_action_id)?;
+                    editor_action
+                        .shows(&scope, cx)
+                        .then(|| StarterBarContribBadge {
+                            id: badge.id,
+                            editor_action_id: badge.editor_action_id,
+                            label: badge.label(locale),
+                            icon_svg: badge.icon.svg,
+                        })
+                })
+                .collect::<Vec<_>>()
+                .into()
+        };
     let templates: Rc<[StarterTemplateSnapshot]> = if template_menu_open {
         let store = &shell.state.store;
         store
@@ -106,17 +171,30 @@ pub(super) fn snapshot_starter_bar(
         Rc::from([])
     };
     StarterBarSnapshot {
+        pane_id,
+        visit,
         focus: shell.page_header_focus.clone(),
         no_templates: Key::ShellMenuNoTemplates.t(locale),
         new_template: Key::ShellMenuNewTemplate.t(locale),
         theme: shell.state.theme,
+        contrib_badges,
         templates,
     }
 }
 
-/// Whether `doc_id` should show the empty non-template Page `StarterBar`.
-pub(super) fn should_show_starter_bar(shell: &DesktopShellView, doc_id: &str) -> bool {
-    if shell.is_workspace_readonly() {
+/// Whether `doc_id` in `pane_idx` should show the empty non-template Page `StarterBar`.
+pub(super) fn should_show_starter_bar(
+    shell: &DesktopShellView,
+    pane_idx: usize,
+    doc_id: &str,
+    cx: &App,
+) -> bool {
+    let Some(pane) = shell.state.split.panes.get(pane_idx) else {
+        return false;
+    };
+    if pane.active_mode() != DocViewMode::Page
+        || shell.is_pane_readonly(pane.id, pane.active_tab().id, doc_id)
+    {
         return false;
     }
     let Some(entry) = shell.state.store.get_doc(doc_id) else {
@@ -125,7 +203,98 @@ pub(super) fn should_show_starter_bar(shell: &DesktopShellView, doc_id: &str) ->
     if entry.meta.trashed || shell.state.store.doc_is_template(doc_id) {
         return false;
     }
-    crate::doc_store::DesktopDocStore::is_snapshot_empty(&entry.snapshot)
+    let ws_id = shell.state.store.active_workspace().id.as_str();
+    if let Some(editor) = shell.editor_host.pane_entity_for(pane.id, ws_id, doc_id)
+        && let Some(live_snapshot) = editor.read(cx).shared_page_snapshot()
+        && !DesktopDocStore::is_snapshot_empty(&live_snapshot)
+    {
+        return false;
+    }
+    DesktopDocStore::is_snapshot_empty(&entry.snapshot)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn trigger_starter_bar_action(
+    shell: &WeakEntity<DesktopShellView>,
+    pane_id: PaneId,
+    visit: (u64, u64),
+    ws_id: &str,
+    doc_id: &str,
+    badge_id: &'static str,
+    editor_action_id: &'static str,
+    window: &mut Window,
+    app: &mut App,
+) {
+    let Some(entity) = shell.upgrade() else {
+        return;
+    };
+    let (editor, scope, visible) = {
+        let view = entity.read(app);
+        if view.has_blocking_modal() || view.state.store.active_workspace().id != ws_id {
+            return;
+        }
+        let Some(pane) = view.state.split.panes.iter().find(|p| p.id == pane_id) else {
+            return;
+        };
+        if pane.active_route().doc_id() != Some(doc_id)
+            || pane_visit_and_mode(view, pane_id) != Some((visit, DocViewMode::Page))
+            || view.is_pane_readonly(pane_id, visit.0, doc_id)
+        {
+            return;
+        }
+        let Some(entry) = view.state.store.get_doc(doc_id) else {
+            return;
+        };
+        if entry.meta.trashed
+            || view.state.store.doc_is_template(doc_id)
+            || !view.state.store.is_doc_empty(doc_id)
+        {
+            return;
+        }
+        let Some(live) = view.live_pane(pane_id) else {
+            return;
+        };
+        if live.readonly || live.scope.doc_id != doc_id {
+            return;
+        }
+        let Some(editor) = live.editor.upgrade() else {
+            return;
+        };
+        if editor
+            .read(app)
+            .shared_page_snapshot()
+            .is_some_and(|snap| !DesktopDocStore::is_snapshot_empty(&snap))
+        {
+            return;
+        }
+        let registered = view
+            .contributions
+            .starter_bar_actions
+            .iter()
+            .any(|badge| badge.id == badge_id && badge.editor_action_id == editor_action_id);
+        if !registered {
+            return;
+        }
+        let Some(action) = view
+            .contributions
+            .actions
+            .iter()
+            .find(|action| action.action.id == editor_action_id)
+        else {
+            return;
+        };
+        (editor, live.scope, action.visible.clone())
+    };
+    if !visible.as_ref().is_none_or(|f| f(&scope, app)) {
+        return;
+    }
+    let event = editor.update(app, |view, cx| {
+        view.focus_first_paragraph_and_build_host_action_event(editor_action_id, window, cx)
+    });
+    if let Some(event) = event {
+        let shell = shell.clone();
+        app.defer(move |cx| run_editor_action(&shell, pane_id, event, cx));
+    }
 }
 
 fn starter_id(pane_idx: usize, suffix: &'static str) -> ElementId {
@@ -252,6 +421,40 @@ pub(super) fn render_starter_bar(
         });
     });
 
+    let mut badges_row = div().flex().items_center().gap(px(12.0));
+    for item in snapshot.contrib_badges.iter() {
+        let contrib_shell = shell.clone();
+        let contrib_ws = ws_id.to_owned();
+        let contrib_doc = doc_id.to_owned();
+        let pane_id = snapshot.pane_id;
+        let visit = snapshot.visit;
+        let badge_id = item.id;
+        let editor_action_id = item.editor_action_id;
+        badges_row = badges_row.child(
+            badge(
+                starter_id(pane_idx, item.id),
+                starter_snap(pane_idx, &format!(".{}", item.id)),
+                item.label,
+                false,
+            )
+            .child(mono_icon(item.icon_svg.as_bytes()))
+            .on_click(move |_, window, app| {
+                trigger_starter_bar_action(
+                    &contrib_shell,
+                    pane_id,
+                    visit,
+                    &contrib_ws,
+                    &contrib_doc,
+                    badge_id,
+                    editor_action_id,
+                    window,
+                    app,
+                );
+            }),
+        );
+    }
+    badges_row = badges_row.child(template_badge).child(edgeless_badge);
+
     let mut root = div()
         .id(starter_id(pane_idx, "starter-bar-root"))
         .snapshot(starter_snap(pane_idx, ""), Some("desktop.workbench"))
@@ -268,14 +471,7 @@ pub(super) fn render_starter_bar(
                 .line_height(px(20.0))
                 .text_color(palette.text_primary)
                 .child(Key::DocPageHeaderStarterBarStart.t(locale))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(12.0))
-                        .child(template_badge)
-                        .child(edgeless_badge),
-                ),
+                .child(badges_row),
         );
 
     if template_menu_open {
@@ -759,5 +955,430 @@ mod tests {
                 })
                 .expect("verify readonly guard")
         });
+    }
+
+    #[test]
+    fn starter_bar_contrib_badges_independent_of_backlinks_and_pane_scoped() {
+        use std::{
+            cell::{Cell, RefCell},
+            rc::Rc,
+        };
+
+        use playground::HostAction;
+        use ui::{Context, InteractiveElement, IntoElement, Render, Styled, Window, div};
+        use ui_tokens::icons;
+
+        use crate::{EditorAction, EditorActionEvent, StarterBarAction, WindowContributions};
+
+        struct StubStarterPanel;
+        impl Render for StubStarterPanel {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .id("contrib.sample_starter_panel")
+                    .snapshot("contrib.sample_starter_panel", Some("desktop.workbench"))
+                    .w(px(240.0))
+                    .h(px(80.0))
+            }
+        }
+
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let visible_flag = Rc::new(Cell::new(true));
+        let started_events: Rc<RefCell<Vec<(String, Option<String>, Bounds<ui::Pixels>)>>> =
+            Rc::default();
+
+        let (handle, empty_doc_id, no_para_doc_id) = app.update(|cx| {
+            register_desktop_fonts(cx).expect("desktop fonts");
+            let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-10");
+            // Disable bi-directional links: StarterBar must remain independent!
+            state.editor_settings.display_bi_directional_link = false;
+
+            let empty_doc_id = state.create_new_doc(DocMode::Page);
+            let no_para_doc_id = state.create_new_doc(DocMode::Page);
+            // Strip the initial paragraph from `no_para_doc_id` so its Note has 0 children.
+            if let Some(entry) = state.store.docs.get_mut(&no_para_doc_id) {
+                let first_para = entry.snapshot.root.as_ref().and_then(|r| {
+                    r.children.iter().find_map(|c| {
+                        if let BlockContent::Note { .. } = c.content {
+                            c.children.first().map(|p| (c.id.clone(), p.id.clone()))
+                        } else {
+                            None
+                        }
+                    })
+                });
+                if let Some((note_id, pid)) = first_para {
+                    entry
+                        .session
+                        .delete_block_subtree(&note_id, &pid, 1)
+                        .expect("delete para");
+                    entry.snapshot = entry.session.read_page_snapshot().expect("snapshot");
+                }
+            }
+            state.open_doc_in_active_pane(&empty_doc_id);
+            let handle = cx
+                .open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(1280.0), px(800.0)),
+                        ))),
+                        ..WindowOptions::default()
+                    },
+                    |_, cx| cx.new(|cx| DesktopShellView::new(state, cx)),
+                )
+                .expect("desktop window");
+            (handle, empty_doc_id, no_para_doc_id)
+        });
+        let window = platform.windows().into_iter().next().expect("window");
+        window.request_frame();
+        platform.run_until_parked();
+
+        // 1. With backlinks disabled and zero contributions: StarterBar shows [Template] & [Edgeless]
+        //    with zero backlink toggle, zero contributed badges, and exact 54pt height (no jump).
+        app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| {
+                    let els = &window.frame_snapshot().elements;
+                    assert!(
+                        els.contains_key("desktop.page_footer.starter_bar.template"),
+                        "StarterBar must show even when display_bi_directional_link is false"
+                    );
+                    assert!(
+                        !els.contains_key("desktop.page_footer.toggle"),
+                        "bi-directional links toggle must stay hidden when setting is off"
+                    );
+                    assert!(
+                        !els.contains_key("desktop.page_footer.starter_bar.contrib.sample_starter")
+                    );
+                    let footer_h = els["desktop.page_footer"].bounds.height;
+                    assert!(
+                        (footer_h - 54.0).abs() <= 1.0,
+                        "starter-only footer height must match 54pt estimate (got {footer_h})"
+                    );
+                })
+                .expect("check zero contrib");
+        });
+
+        // 2. Register neutral EditorAction + StarterBarAction; verify badge renders before [Template].
+        {
+            let visible_flag = visible_flag.clone();
+            let started_events = started_events.clone();
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, cx| {
+                        shell.configure_for_test(|contrib: &mut WindowContributions<'_>| {
+                            contrib.add_editor_action(EditorAction {
+                                action: HostAction {
+                                    id: "contrib.sample_editor",
+                                    label: "Sample Editor",
+                                    description: "Sample",
+                                    group: "Sample",
+                                    icon: "edit",
+                                    keywords: &[],
+                                    show_label: true,
+                                    accent: false,
+                                    icon_svg: None,
+                                },
+                                format_toolbar: false,
+                                slash_menu: false,
+                                empty_paragraph: false,
+                                edgeless_selection: false,
+                                code_block_toolbar: false,
+                                image_block_toolbar: false,
+                                visible: Some(Rc::new(move |_, _| visible_flag.get())),
+                                run: Rc::new(move |event: &EditorActionEvent, cx| {
+                                    started_events.borrow_mut().push((
+                                        event.editor.scope().doc_id.clone(),
+                                        event.block_id.clone(),
+                                        event.anchor,
+                                    ));
+                                    Some(cx.new(|_| StubStarterPanel).into())
+                                }),
+                            });
+                            contrib.add_starter_bar_action(StarterBarAction {
+                                id: "contrib.sample_starter",
+                                editor_action_id: "contrib.sample_editor",
+                                label: "Sample Starter",
+                                label_in: None,
+                                icon: icons::EDIT,
+                            });
+                        });
+                        cx.notify();
+                    })
+                    .expect("register starter action");
+            });
+        }
+        window.request_frame();
+        platform.run_until_parked();
+
+        let (starter_b, tpl_b) = app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| {
+                    let els = &window.frame_snapshot().elements;
+                    (
+                        els["desktop.page_footer.starter_bar.contrib.sample_starter"].bounds,
+                        els["desktop.page_footer.starter_bar.template"].bounds,
+                    )
+                })
+                .expect("starter bounds")
+        });
+        assert!(
+            starter_b.x < tpl_b.x,
+            "contributed starter badge must appear before [Template]"
+        );
+
+        // 3. Split view (same-doc dual pane first, then no-para doc in pane 1):
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    shell
+                        .state
+                        .open_doc_in_split_with_mode(empty_doc_id.clone(), DocViewMode::Page);
+                    shell.state.split.focus_pane(1);
+                    cx.notify();
+                })
+                .expect("open same-doc split");
+        });
+        window.request_frame();
+        platform.run_until_parked();
+
+        // Locking pane 0 hides StarterBar on pane 0 while pane 1 (same doc) still shows it!
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    let pane0_id = shell.state.split.panes[0].id;
+                    let tab0_id = shell.state.split.panes[0].active_tab().id;
+                    assert!(shell.toggle_pane_lock(pane0_id, tab0_id, &empty_doc_id));
+                    cx.notify();
+                })
+                .expect("lock pane 0");
+        });
+        window.request_frame();
+        platform.run_until_parked();
+        app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| {
+                    let els = &window.frame_snapshot().elements;
+                    assert!(
+                        !els.contains_key("desktop.page_footer.starter_bar"),
+                        "single-document lock must hide StarterBar on locked pane 0"
+                    );
+                    assert!(
+                        !els.contains_key("desktop.page_footer"),
+                        "when both StarterBar and backlinks are hidden, footer slot must be absent"
+                    );
+                    assert!(
+                        els.contains_key(
+                            "desktop.pane.1.page_footer.starter_bar.contrib.sample_starter"
+                        ),
+                        "unlocked pane 1 showing the same doc must still show StarterBar"
+                    );
+                })
+                .expect("verify same-doc dual pane lock");
+        });
+
+        // Unlock pane 0 and switch pane 1 to `no_para_doc_id` (pane 1 stays focused).
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    let pane0_id = shell.state.split.panes[0].id;
+                    let tab0_id = shell.state.split.panes[0].active_tab().id;
+                    assert!(!shell.toggle_pane_lock(pane0_id, tab0_id, &empty_doc_id));
+                    shell.state.open_doc_in_active_pane(&no_para_doc_id);
+                    cx.notify();
+                })
+                .expect("unlock pane 0 and open no_para in pane 1");
+        });
+        window.request_frame();
+        platform.run_until_parked();
+
+        // Click pane 0's (non-focused pane!) starter badge on `empty_doc_id` (existing empty paragraph):
+        // must perform 0 CRDT writes and open the anchored panel for `empty_doc_id`.
+        let (pane0_badge, commits_before) = app.update(|cx| {
+            handle
+                .update(cx, |shell, window, cx| {
+                    let pane0_id = shell.state.split.panes[0].id;
+                    let commits = shell
+                        .editor_host
+                        .pane_entity(pane0_id)
+                        .expect("pane 0 editor")
+                        .read(cx)
+                        .local_commits();
+                    let bounds = window.frame_snapshot().elements
+                        ["desktop.page_footer.starter_bar.contrib.sample_starter"]
+                        .bounds;
+                    (bounds, commits)
+                })
+                .expect("pane 0 state")
+        });
+        window.simulate_click(point(
+            px(pane0_badge.x + pane0_badge.width / 2.0),
+            px(pane0_badge.y + pane0_badge.height / 2.0),
+        ));
+        window.request_frame();
+        platform.run_until_parked();
+
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, window, cx| {
+                    let pane0_id = shell.state.split.panes[0].id;
+                    let commits_after = shell
+                        .editor_host
+                        .pane_entity(pane0_id)
+                        .expect("pane 0 editor")
+                        .read(cx)
+                        .local_commits();
+                    assert_eq!(
+                        commits_after, commits_before,
+                        "clicking StarterBar on a doc with an existing empty paragraph must do 0 CRDT writes"
+                    );
+                    assert!(
+                        window
+                            .frame_snapshot()
+                            .elements
+                            .contains_key("contrib.sample_starter_panel"),
+                        "clicking non-focused pane StarterBar badge must open anchored panel"
+                    );
+                })
+                .expect("verify pane 0 click");
+        });
+        assert_eq!(started_events.borrow().len(), 1);
+        assert_eq!(started_events.borrow()[0].0, empty_doc_id);
+        assert!(started_events.borrow()[0].1.is_some());
+
+        // 4. Click pane 1's starter badge on `no_para_doc_id` (no paragraph yet): creates 1 paragraph,
+        //    lays it out immediately so the event anchor matches the new paragraph's caret window
+        //    coordinates (not a zero-size canvas-origin fallback), and opens the anchored panel.
+        let pane1_badge = app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| {
+                    window.frame_snapshot().elements
+                        ["desktop.pane.1.page_footer.starter_bar.contrib.sample_starter"]
+                        .bounds
+                })
+                .expect("pane 1 badge")
+        });
+        window.simulate_click(point(
+            px(pane1_badge.x + pane1_badge.width / 2.0),
+            px(pane1_badge.y + pane1_badge.height / 2.0),
+        ));
+        window.request_frame();
+        platform.run_until_parked();
+        assert_eq!(started_events.borrow().len(), 2);
+        assert_eq!(started_events.borrow()[1].0, no_para_doc_id);
+        assert!(started_events.borrow()[1].1.is_some());
+        let no_para_anchor = started_events.borrow()[1].2;
+        assert!(
+            no_para_anchor.size.height > px(0.0),
+            "newly created paragraph anchor must have real caret height, got {no_para_anchor:?}"
+        );
+        app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| {
+                    let caret = window
+                        .frame_snapshot()
+                        .elements
+                        .get("page.local_caret")
+                        .expect("caret rendered for newly created paragraph")
+                        .bounds;
+                    assert!(
+                        (f32::from(no_para_anchor.origin.x) - caret.x).abs() <= 2.0
+                            && (f32::from(no_para_anchor.origin.y) - caret.y).abs() <= 2.0
+                            && (f32::from(no_para_anchor.size.height) - caret.height).abs() <= 2.0,
+                        "no-paragraph StarterBar anchor ({no_para_anchor:?}) must match new paragraph caret window bounds ({caret:?})"
+                    );
+                })
+                .expect("verify new paragraph caret anchor");
+        });
+
+        // 4b. Open a second tab of the SAME `empty_doc_id` in pane 0 (different tab visit, same
+        //     visual footer fields): footer_content_key must invalidate the stale click closure so
+        //     clicking the starter badge on the second tab succeeds.
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    let ws_scope = shell.state.current_scope();
+                    shell.state.split.panes[0].push_tab(
+                        ws_scope,
+                        crate::DesktopRoute::Doc(empty_doc_id.clone()),
+                        crate::split_view::DocViewMode::Page,
+                    );
+                    cx.notify();
+                })
+                .expect("open second same-doc tab in pane 0");
+        });
+        window.request_frame();
+        platform.run_until_parked();
+        let pane0_tab2_badge = app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| {
+                    window.frame_snapshot().elements
+                        ["desktop.page_footer.starter_bar.contrib.sample_starter"]
+                        .bounds
+                })
+                .expect("pane 0 second-tab badge")
+        });
+        window.simulate_click(point(
+            px(pane0_tab2_badge.x + pane0_tab2_badge.width / 2.0),
+            px(pane0_tab2_badge.y + pane0_tab2_badge.height / 2.0),
+        ));
+        window.request_frame();
+        platform.run_until_parked();
+        assert_eq!(
+            started_events.borrow().len(),
+            3,
+            "clicking StarterBar on a second tab of the same doc in the same pane must dispatch"
+        );
+        assert_eq!(started_events.borrow()[2].0, empty_doc_id);
+
+        // 5. Remote write arrives before clicking an already-rendered StarterBar badge: must reject!
+        let pane0_stale_badge = app.update(|cx| {
+            handle
+                .update(cx, |shell, window, _| {
+                    let bounds = window.frame_snapshot().elements
+                        ["desktop.page_footer.starter_bar.contrib.sample_starter"]
+                        .bounds;
+                    let note_id = shell
+                        .state
+                        .store
+                        .get_doc(&empty_doc_id)
+                        .expect("doc")
+                        .note_id
+                        .clone();
+                    let entry = shell
+                        .state
+                        .store
+                        .docs
+                        .get_mut(&empty_doc_id)
+                        .expect("doc mut");
+                    entry
+                        .session
+                        .add_block(
+                            "p-remote-written",
+                            BlockSpec::Paragraph {
+                                paragraph_type: ParagraphType::Text,
+                                text: "Written remotely before click".into(),
+                            },
+                            Some(&note_id),
+                            None,
+                            99,
+                        )
+                        .expect("remote add block");
+                    entry.snapshot = entry.session.read_page_snapshot().expect("snapshot");
+                    bounds
+                })
+                .expect("simulate remote write")
+        });
+        window.simulate_click(point(
+            px(pane0_stale_badge.x + pane0_stale_badge.width / 2.0),
+            px(pane0_stale_badge.y + pane0_stale_badge.height / 2.0),
+        ));
+        window.request_frame();
+        platform.run_until_parked();
+        assert_eq!(
+            started_events.borrow().len(),
+            3,
+            "clicking StarterBar after a remote write made the doc non-empty must be rejected"
+        );
     }
 }

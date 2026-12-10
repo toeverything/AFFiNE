@@ -2046,4 +2046,119 @@ mod code_more_menu_measured_anchor {
             more_1_after.x + more_1_after.width
         );
     }
+
+    #[test]
+    fn touch_code_toolbar_renders_host_action_at_360pt_with_44pt_target_and_dispatches_real_click()
+    {
+        use crate::{HostAction, HostActionEvent, HostActionSurface, HostActions};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let session = open_with_options(
+            360,
+            780,
+            PlaygroundOptions {
+                theme: PlaygroundTheme::Light,
+                form_factor: blocksuite_editor::block_flow::FormFactor::Phone,
+                pointer_kind: crate::PointerKind::Touch,
+                ..Default::default()
+            },
+        );
+        let events: Rc<RefCell<Vec<HostActionEvent>>> = Rc::default();
+        let events_sink = events.clone();
+        let host_action = HostAction {
+            id: "contrib.sample_code_action",
+            label: "Sample",
+            description: "Sample code action",
+            group: "Sample",
+            icon: "EditIcon",
+            keywords: &[],
+            show_label: true,
+            accent: false,
+            icon_svg: None,
+        };
+        let long_action = HostAction {
+            id: "contrib.sample_long_code_action",
+            label: "Sample Contribution Action With A Very Long Localized Label",
+            description: "Sample long code action",
+            group: "Sample",
+            icon: "EditIcon",
+            keywords: &[],
+            show_label: true,
+            accent: false,
+            icon_svg: None,
+        };
+        session.view(|view, cx| {
+            view.set_host_actions(
+                HostActions {
+                    code_block_toolbar: vec![host_action, long_action],
+                    ..Default::default()
+                },
+                Some(Rc::new(move |event, _| {
+                    events_sink.borrow_mut().push(event);
+                })),
+            );
+            cx.notify();
+        });
+        scroll_code_into_view(&session, "showcase-code");
+        session.overlay(OverlayEvent::SetSelection(Some(ActiveSelection {
+            block_id: "showcase-code".into(),
+            start_utf16: 0,
+            end_utf16: 0,
+        })));
+        let frame = session.frame();
+
+        let action_id = "page.block.showcase-code.toolbar.contrib.sample_code_action";
+        let long_action_id = "page.block.showcase-code.toolbar.contrib.sample_long_code_action";
+        let action_bounds = element(&frame, action_id).bounds;
+        let long_bounds = element(&frame, long_action_id).bounds;
+        let del_bounds = element(&frame, "page.block.showcase-code.delete").bounds;
+        let more_bounds = element(&frame, "page.block.showcase-code.more").bounds;
+        assert!(
+            action_bounds.width >= 44.0 && action_bounds.height >= 44.0,
+            "touch code toolbar host action target must be >= 44pt, got {:?}",
+            action_bounds
+        );
+        assert!(
+            long_bounds.width >= 44.0
+                && long_bounds.width <= 140.0
+                && long_bounds.height >= 44.0
+                && long_bounds.x + long_bounds.width <= del_bounds.x,
+            "long-label touch host action must be capped and remain fully clickable at 360pt, got {:?} vs delete {:?}",
+            long_bounds,
+            del_bounds
+        );
+        assert!(
+            del_bounds.width >= 44.0
+                && del_bounds.height >= 44.0
+                && more_bounds.width >= 44.0
+                && more_bounds.height >= 44.0,
+            "pinned Delete and More targets must remain >= 44pt"
+        );
+
+        session.click(&frame, action_id);
+        session.platform.run_until_parked();
+        session.click(&frame, long_action_id);
+        session.platform.run_until_parked();
+        let recorded = events.borrow();
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[0].id, "contrib.sample_code_action");
+        assert_eq!(recorded[0].surface, HostActionSurface::CodeBlockToolbar);
+        assert_eq!(recorded[0].block_id.as_deref(), Some("showcase-code"));
+        assert_eq!(recorded[1].id, "contrib.sample_long_code_action");
+        assert_eq!(recorded[1].surface, HostActionSurface::CodeBlockToolbar);
+        assert_eq!(recorded[1].block_id.as_deref(), Some("showcase-code"));
+        drop(recorded);
+
+        // Read-only pages must hide host code toolbar actions on touch too.
+        session.view(|view, cx| {
+            view.set_page_readonly(true, cx);
+            cx.notify();
+        });
+        let ro_frame = session.frame();
+        assert!(
+            !ro_frame.elements.contains_key(action_id),
+            "read-only page must not render host code toolbar actions"
+        );
+    }
 }

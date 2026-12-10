@@ -28,8 +28,8 @@ use backlink_preview::{
     BacklinkExcerpt, EXCERPT_ROW_HEIGHT, collect_backlink_excerpts, render_backlink_doc_section,
 };
 use starter_bar::{
-    STARTER_BAR_HEIGHT, StarterBarSnapshot, render_starter_bar, should_show_starter_bar,
-    snapshot_starter_bar,
+    STARTER_BAR_HEIGHT, StarterBarContribBadge, StarterBarSnapshot, render_starter_bar,
+    should_show_starter_bar, snapshot_starter_bar,
 };
 
 const COLLAPSED_HEIGHT: f32 = 46.0;
@@ -171,8 +171,11 @@ fn footer_content_key(
     pane_idx: usize,
     ws_id: &str,
     doc_id: &str,
+    show_links: bool,
     expanded: bool,
     show_starter: bool,
+    starter_visit: Option<(crate::split_view::PaneId, (u64, u64))>,
+    starter_contrib_badges: &[StarterBarContribBadge],
     template_menu_key: Option<(u64, &str)>,
     expanded_backlink_ids: &[String],
     display_language: &str,
@@ -187,8 +190,16 @@ fn footer_content_key(
             pane_idx,
             ws_id,
             doc_id,
+            show_links,
             expanded,
             show_starter,
+            starter_visit,
+            starter_contrib_badges,
+        ),
+        &mut hasher,
+    );
+    std::hash::Hash::hash(
+        &(
             template_menu_key,
             expanded_backlink_ids,
             display_language,
@@ -211,9 +222,13 @@ pub(crate) fn slot(
     if shell.state.store.get_doc(doc_id).is_none() {
         return (None, true);
     }
+    let show_links = shell.state.editor_settings.display_bi_directional_link;
+    let show_starter = should_show_starter_bar(shell, pane_idx, doc_id, cx);
+    if !show_starter && !show_links {
+        return (None, true);
+    }
     let ws_id = shell.state.store.active_workspace().id.as_str();
     prune_cache(shell, ws_id);
-    let show_starter = should_show_starter_bar(shell, doc_id);
     let template_menu_open = show_starter
         && shell
             .page_footer_cache
@@ -221,7 +236,7 @@ pub(crate) fn slot(
             .starter_template_menu_open
             .iter()
             .any(|(p, ws, doc)| *p == pane_idx && ws == ws_id && doc == doc_id);
-    let expanded = is_footer_expanded(&shell.page_footer_expanded, ws_id, doc_id);
+    let expanded = show_links && is_footer_expanded(&shell.page_footer_expanded, ws_id, doc_id);
     let (links, settled) = if expanded {
         let Some(entry) = shell.state.store.get_doc(doc_id) else {
             return (None, true);
@@ -245,6 +260,13 @@ pub(crate) fn slot(
         Vec::new()
     };
 
+    let locale = shell.state.locale();
+    let starter = show_starter
+        .then(|| snapshot_starter_bar(shell, pane_idx, doc_id, locale, template_menu_open, cx));
+    let starter_visit = starter.as_ref().map(StarterBarSnapshot::visit_key);
+    let starter_contrib_badges = starter
+        .as_ref()
+        .map_or(&[][..], |snap| snap.contrib_badges());
     let template_menu_key = template_menu_open.then_some((
         shell.state.store.derived.meta_rev,
         shell.state.today_date.as_str(),
@@ -253,8 +275,11 @@ pub(crate) fn slot(
         pane_idx,
         ws_id,
         doc_id,
+        show_links,
         expanded,
         show_starter,
+        starter_visit,
+        starter_contrib_badges,
         template_menu_key,
         &expanded_backlink_ids,
         shell.state.display_language.as_str(),
@@ -262,35 +287,38 @@ pub(crate) fn slot(
         shell.state.theme == ui_tokens::ThemeMode::Dark,
     );
 
-    let starter_height = if show_starter {
-        STARTER_BAR_HEIGHT + 8.0
-    } else {
+    const FOOTER_VERTICAL_PADDING: f32 = 20.0;
+    let links_height = if !show_links {
         0.0
-    };
-    let links_height = match &links {
-        None => COLLAPSED_HEIGHT,
-        Some((backlinks, outgoing)) => {
-            let bl_rows = backlinks.len().max(1);
-            let out_rows = outgoing.len().max(1);
-            let excerpt_rows: usize = backlinks
-                .iter()
-                .filter(|item| expanded_backlink_ids.contains(&item.id))
-                .map(|item| item.excerpts.len())
-                .sum();
-            COLLAPSED_HEIGHT
-                + 16.0
-                + (SECTION_HEADER_HEIGHT * 2.0)
-                + ((bl_rows + out_rows) as f32 * LINK_ROW_HEIGHT)
-                + (excerpt_rows as f32 * EXCERPT_ROW_HEIGHT)
-                + 12.0
+    } else {
+        match &links {
+            None => COLLAPSED_HEIGHT,
+            Some((backlinks, outgoing)) => {
+                let bl_rows = backlinks.len().max(1);
+                let out_rows = outgoing.len().max(1);
+                let excerpt_rows: usize = backlinks
+                    .iter()
+                    .filter(|item| expanded_backlink_ids.contains(&item.id))
+                    .map(|item| item.excerpts.len())
+                    .sum();
+                COLLAPSED_HEIGHT
+                    + 16.0
+                    + (SECTION_HEADER_HEIGHT * 2.0)
+                    + ((bl_rows + out_rows) as f32 * LINK_ROW_HEIGHT)
+                    + (excerpt_rows as f32 * EXCERPT_ROW_HEIGHT)
+                    + 12.0
+            }
         }
     };
-    let expected_height = starter_height + links_height;
+    let expected_height = match (show_starter, show_links) {
+        (true, false) => STARTER_BAR_HEIGHT + FOOTER_VERTICAL_PADDING,
+        (true, true) => STARTER_BAR_HEIGHT + 8.0 + links_height,
+        (false, true) => links_height,
+        (false, false) => 0.0,
+    };
 
     let ws_id = ws_id.to_owned();
     let doc_id = doc_id.to_owned();
-    let locale = shell.state.locale();
-    let starter = show_starter.then(|| snapshot_starter_bar(shell, locale, template_menu_open));
     let shell = cx.weak_entity();
     let slot = KeyedPageSlot::new(expected_height, content_key, move |_, _| {
         render_footer(
@@ -300,6 +328,7 @@ pub(crate) fn slot(
             locale,
             starter.as_ref(),
             template_menu_open,
+            show_links,
             expanded,
             &expanded_backlink_ids,
             links.as_ref().map(|(bl, out)| (&**bl, &**out)),
@@ -463,6 +492,7 @@ fn render_footer(
     locale: Locale,
     starter: Option<&StarterBarSnapshot>,
     template_menu_open: bool,
+    show_links: bool,
     expanded: bool,
     expanded_backlink_ids: &[String],
     links: Option<(&[FooterLinkItem], &[FooterLinkItem])>,
@@ -511,77 +541,79 @@ fn render_footer(
         ));
     }
 
-    if !expanded {
-        container = container.child(div().w_full().h(px(1.0)).bg(palette.border));
-    }
+    if show_links {
+        if !expanded {
+            container = container.child(div().w_full().h(px(1.0)).bg(palette.border));
+        }
 
-    container = container.child(
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(palette.text_secondary)
-                    .child(Key::DocPageHeaderBiDirectionalLinks.t(locale)),
-            )
-            .child(
-                div()
-                    .id(footer_toggle_id(pane_idx))
-                    .snapshot(toggle_snapshot, Some("desktop.workbench"))
-                    .snapshot_text(toggle_label)
-                    .min_h(px(24.0))
-                    .flex()
-                    .items_center()
-                    .px(px(8.0))
-                    .py(px(2.0))
-                    .rounded(px(4.0))
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(palette.text_secondary)
-                    .hover(move |s| s.bg(palette.hover_overlay))
-                    .cursor_pointer()
-                    .on_click(move |_, _, app| {
-                        let key = (toggle_ws.clone(), toggle_doc.clone());
-                        let _ = toggle_shell.update(app, |view, cx| {
-                            if !view.page_footer_expanded.remove(&key) {
-                                view.page_footer_expanded.insert(key);
-                            }
-                            cx.notify();
-                        });
-                    })
-                    .child(toggle_label),
-            ),
-    );
+        container = container.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.text_secondary)
+                        .child(Key::DocPageHeaderBiDirectionalLinks.t(locale)),
+                )
+                .child(
+                    div()
+                        .id(footer_toggle_id(pane_idx))
+                        .snapshot(toggle_snapshot, Some("desktop.workbench"))
+                        .snapshot_text(toggle_label)
+                        .min_h(px(24.0))
+                        .flex()
+                        .items_center()
+                        .px(px(8.0))
+                        .py(px(2.0))
+                        .rounded(px(4.0))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.text_secondary)
+                        .hover(move |s| s.bg(palette.hover_overlay))
+                        .cursor_pointer()
+                        .on_click(move |_, _, app| {
+                            let key = (toggle_ws.clone(), toggle_doc.clone());
+                            let _ = toggle_shell.update(app, |view, cx| {
+                                if !view.page_footer_expanded.remove(&key) {
+                                    view.page_footer_expanded.insert(key);
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .child(toggle_label),
+                ),
+        );
 
-    if let Some((backlinks, outgoing)) = links {
-        container = container
-            .child(div().w_full().h(px(1.0)).bg(palette.border))
-            .child(render_backlinks_section(
-                pane_idx,
-                ws_id,
-                doc_id,
-                Key::DocPageHeaderBacklinks.t(locale),
-                Key::DocPageHeaderNoBacklinks.t(locale),
-                Key::DocPageHeaderUntitled.t(locale),
-                backlinks,
-                expanded_backlink_ids,
-                palette,
-                shell,
-            ))
-            .child(render_outgoing_group(
-                pane_idx,
-                Key::DocPageHeaderOutgoingLinks.t(locale),
-                Key::DocPageHeaderNoOutgoingLinks.t(locale),
-                Key::DocPageHeaderUntitled.t(locale),
-                outgoing,
-                ws_id,
-                palette,
-                shell,
-            ));
+        if let Some((backlinks, outgoing)) = links {
+            container = container
+                .child(div().w_full().h(px(1.0)).bg(palette.border))
+                .child(render_backlinks_section(
+                    pane_idx,
+                    ws_id,
+                    doc_id,
+                    Key::DocPageHeaderBacklinks.t(locale),
+                    Key::DocPageHeaderNoBacklinks.t(locale),
+                    Key::DocPageHeaderUntitled.t(locale),
+                    backlinks,
+                    expanded_backlink_ids,
+                    palette,
+                    shell,
+                ))
+                .child(render_outgoing_group(
+                    pane_idx,
+                    Key::DocPageHeaderOutgoingLinks.t(locale),
+                    Key::DocPageHeaderNoOutgoingLinks.t(locale),
+                    Key::DocPageHeaderUntitled.t(locale),
+                    outgoing,
+                    ws_id,
+                    palette,
+                    shell,
+                ));
+        }
     }
 
     container.into_any_element()
@@ -778,8 +810,11 @@ mod tests {
             0,
             "ws-1",
             "doc-sync",
+            true,
             false,
             false,
+            None,
+            &[],
             None,
             &[],
             "en",
@@ -790,8 +825,11 @@ mod tests {
             0,
             "ws-1",
             "doc-sync",
+            true,
             false,
             false,
+            None,
+            &[],
             None,
             &[],
             "zh-Hans",
@@ -807,7 +845,10 @@ mod tests {
             "ws-1",
             "doc-sync",
             true,
+            true,
             false,
+            None,
+            &[],
             None,
             &[],
             "zh-Hans",
@@ -819,7 +860,10 @@ mod tests {
             "ws-1",
             "doc-sync",
             true,
+            true,
             false,
+            None,
+            &[],
             None,
             &[],
             "fr",

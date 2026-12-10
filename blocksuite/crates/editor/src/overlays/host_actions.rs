@@ -98,6 +98,8 @@ impl HostAction {
             palette.text_primary
         };
         ui::div()
+            .min_w(ui::px(0.0))
+            .overflow_hidden()
             .flex()
             .items_center()
             .justify_center()
@@ -106,6 +108,8 @@ impl HostAction {
             .child(glyph)
             .child(
                 ui::div()
+                    .min_w(ui::px(0.0))
+                    .truncate()
                     .text_size(ui::px(font_size))
                     .font_weight(ui::FontWeight::MEDIUM)
                     .text_color(label_color)

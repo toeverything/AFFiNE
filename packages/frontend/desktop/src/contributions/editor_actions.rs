@@ -191,7 +191,7 @@ pub(crate) struct AnchoredPanel {
     before_dismiss: Rc<RefCell<Option<BeforeDismissCallback>>>,
 }
 
-fn pane_visit_and_mode(
+pub(crate) fn pane_visit_and_mode(
     shell: &DesktopShellView,
     pane_id: PaneId,
 ) -> Option<((u64, u64), DocViewMode)> {
@@ -380,7 +380,7 @@ fn focus_editor(editor: &Entity<PlaygroundView>, window: &mut Window, cx: &mut A
 
 /// Run the editor action of `event` outside every shell update, so the action can read and
 /// edit through its handle, then show the panel that it returns.
-pub(super) fn run_editor_action(
+pub(crate) fn run_editor_action(
     shell: &WeakEntity<DesktopShellView>,
     pane_id: PaneId,
     event: HostActionEvent,

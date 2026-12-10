@@ -354,7 +354,7 @@ impl DesktopShellView {
             settled &= header_settled;
             header.below_title = Some(below_title);
         }
-        if !trashed && self.state.editor_settings.display_bi_directional_link {
+        if !trashed {
             let (footer, footer_settled) =
                 self.prepare_page_footer_slot(target.pane_idx, &target.doc_id, target.palette, cx);
             settled &= footer_settled;

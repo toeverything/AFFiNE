@@ -59,7 +59,7 @@ impl EdgelessElementToolbarHost for PlaygroundView {
         }
         if let EdgelessElementAction::HostAction(id) = action {
             self.dismiss_edgeless_element_popovers();
-            self.dispatch_edgeless_host_action(id, window, cx);
+            self.dispatch_edgeless_host_action(id, cx);
             return;
         }
         if matches!(action, EdgelessElementAction::CopyAsImage) {

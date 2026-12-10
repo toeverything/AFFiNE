@@ -30,8 +30,8 @@ use ui_tokens::{ThemeMode, icons::IconDef};
 use doc_directory::LiveDirectory;
 pub use doc_directory::{DocDirectoryEntry, DocSyncStatus, ShellDocDirectory};
 use editor_actions::AnchoredPanel;
-pub(crate) use editor_actions::render_anchored_panel;
 pub use editor_actions::{BeforeDismissCallback, EditorAction, EditorActionEvent, PanelHandle};
+pub(crate) use editor_actions::{pane_visit_and_mode, render_anchored_panel, run_editor_action};
 pub(crate) use editor_handle::LivePanes;
 pub use editor_handle::{EditorError, EditorHandle, ShellEditors};
 pub(crate) use navigation::render_corner_widget;
@@ -124,6 +124,28 @@ impl SidebarNavItem {
     }
 }
 
+/// A neutral badge contributed to the empty-page `StarterBar`, placed before `[Template]`.
+///
+/// Clicking it delegates to the registered [`EditorAction`] named by `editor_action_id`, reusing
+/// its visibility check, `run` callback, and [`PanelHandle`] lifecycle.
+#[derive(Clone)]
+pub struct StarterBarAction {
+    /// Starts with [`CONTRIBUTED_ID_PREFIX`] and is unique among starter bar actions.
+    pub id: &'static str,
+    /// ID of a registered [`EditorAction`] (also starting with [`CONTRIBUTED_ID_PREFIX`]).
+    pub editor_action_id: &'static str,
+    pub label: &'static str,
+    /// The label in a shell language. `None` shows `label` in every language.
+    pub label_in: Option<fn(Locale) -> &'static str>,
+    pub icon: IconDef,
+}
+
+impl StarterBarAction {
+    pub(crate) fn label(&self, locale: Locale) -> &'static str {
+        self.label_in.map_or(self.label, |label| label(locale))
+    }
+}
+
 /// The theme of the shell. A contributed view that reads it while it renders renders again when
 /// the theme changes, and the shell does not build the view again.
 #[derive(Clone)]
@@ -195,6 +217,20 @@ impl WindowContributions<'_> {
             .retain(|known| known.action.id != action.action.id);
         contributions.actions.push(action);
         contributions.actions_revision += 1;
+    }
+
+    /// Add a badge to the empty-page `StarterBar` before `[Template]`. An action with the same
+    /// ID replaces it. An action whose `id` or `editor_action_id` does not start with
+    /// [`CONTRIBUTED_ID_PREFIX`] is not added.
+    pub fn add_starter_bar_action(&mut self, action: StarterBarAction) {
+        if !action.id.starts_with(CONTRIBUTED_ID_PREFIX)
+            || !action.editor_action_id.starts_with(CONTRIBUTED_ID_PREFIX)
+        {
+            return;
+        }
+        let actions = &mut self.shell.contributions.starter_bar_actions;
+        actions.retain(|known| known.id != action.id);
+        actions.push(action);
     }
 
     /// Mount a single floating widget at the bottom-right corner of the main workbench content
@@ -302,7 +338,8 @@ pub(crate) struct Contributions {
     corner_widget: Option<(CornerWidget, Option<TabView>)>,
     theme: ShellTheme,
     locale: ShellLocale,
-    actions: Vec<EditorAction>,
+    pub(crate) actions: Vec<EditorAction>,
+    pub(crate) starter_bar_actions: Vec<StarterBarAction>,
     actions_revision: u64,
     live: Rc<RefCell<LivePanes>>,
     live_directory: Rc<RefCell<LiveDirectory>>,
@@ -330,6 +367,7 @@ impl Contributions {
             theme: ShellTheme(cx.new(|_| theme)),
             locale: ShellLocale(cx.new(|_| locale)),
             actions: Vec::new(),
+            starter_bar_actions: Vec::new(),
             actions_revision: 0,
             live: Default::default(),
             live_directory: Default::default(),
@@ -347,6 +385,7 @@ impl Contributions {
         self.tabs.is_empty()
             && self.nav_items.is_empty()
             && self.actions.is_empty()
+            && self.starter_bar_actions.is_empty()
             && self.corner_widget.is_none()
             && self.panel.is_none()
             && !self.directory_used.get()
@@ -519,6 +558,14 @@ fn nav_item_shows(item: &SidebarNavItem, scope: &DocScope, cx: &App) -> bool {
 impl DesktopShellView {
     /// Run `configure` on this window.
     pub fn configure(&mut self, configure: ShellConfigure) {
+        configure(&mut WindowContributions { shell: self });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn configure_for_test(
+        &mut self,
+        configure: impl FnOnce(&mut WindowContributions<'_>),
+    ) {
         configure(&mut WindowContributions { shell: self });
     }
 

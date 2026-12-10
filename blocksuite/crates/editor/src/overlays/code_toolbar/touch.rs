@@ -148,6 +148,58 @@ impl Overlays {
 
         let mut items: Vec<TouchItem<'_>> = Vec::new();
 
+        // 0. Optional leading host action buttons (only on writable pages).
+        if !scene.page_readonly {
+            let max_host_w = (max_w - chrome - pinned_right_w - 8.0).clamp(btn, 140.0);
+            let host_actions = self.host_code_toolbar_actions().to_vec();
+            for (index, action) in host_actions.into_iter().enumerate() {
+                let item_w = action
+                    .toolbar_button_width(btn, 16.0, TYPOGRAPHY.font_xs_px)
+                    .clamp(btn, max_host_w);
+                let content = action.render_toolbar_content(16.0, TYPOGRAPHY.font_xs_px, palette);
+                let click_handler = target.on_click(
+                    cx,
+                    OverlayEvent::CodeToolbarHostAction {
+                        block_id: block_id.to_string(),
+                        index,
+                    },
+                );
+                items.push((
+                    item_w,
+                    Box::new(move |fully_visible| {
+                        if !fully_visible {
+                            return div().into_any_element();
+                        }
+                        let face = div()
+                            .id("face")
+                            .size_full()
+                            .overflow_hidden()
+                            .rounded(px(4.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(move |s| s.bg(hover_bg))
+                            .child(content);
+                        div()
+                            .id(action.id)
+                            .flex_none()
+                            .w(px(item_w))
+                            .h(px(btn))
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(click_handler)
+                            .snapshot(
+                                format_args!("{snap_prefix}.toolbar.{}", action.id),
+                                Some("root.canvas"),
+                            )
+                            .snapshot_text(action.label)
+                            .child(face)
+                            .into_any_element()
+                    }),
+                ));
+            }
+        }
+
         // 1. Language picker trigger (writable only)
         if !scene.page_readonly {
             let lang_display = display_code_language(code_lang);

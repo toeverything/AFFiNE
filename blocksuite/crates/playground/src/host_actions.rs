@@ -248,16 +248,17 @@ impl PlaygroundView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        self.dispatch_host_action(request.id, request.surface, request.block_id, window, cx);
+        self.dispatch_host_action(
+            request.id,
+            request.surface,
+            request.block_id,
+            Some(window),
+            cx,
+        );
     }
 
     /// Report a host action started from the Edgeless element selection toolbar.
-    pub(crate) fn dispatch_edgeless_host_action(
-        &mut self,
-        id: &'static str,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn dispatch_edgeless_host_action(&mut self, id: &'static str, cx: &mut Context<Self>) {
         let block_id = self
             .edgeless
             .authoring
@@ -274,13 +275,115 @@ impl PlaygroundView {
                     })
                     .map(|item| item.id.clone())
             });
-        self.dispatch_host_action(
-            id,
-            HostActionSurface::EdgelessSelection,
-            block_id,
+        self.dispatch_host_action(id, HostActionSurface::EdgelessSelection, block_id, None, cx);
+    }
+
+    /// Focus the first editable paragraph on a writable Page (creating an empty paragraph only
+    /// when the page has none yet, with zero CRDT writes when one already exists) and build a
+    /// [`HostActionEvent`] anchored at that paragraph.
+    pub fn focus_first_paragraph_and_build_host_action_event(
+        &mut self,
+        id: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<HostActionEvent> {
+        use blocksuite_playground_doc::{
+            read::{BlockContent, NoteDisplayMode},
+            schema::{BlockSpec, ParagraphType},
+        };
+
+        if self.mode != PlaygroundMode::Page
+            || self.page_readonly
+            || self.has_active_ime_composition(cx)
+        {
+            return None;
+        }
+        let page_id = self.page_id.clone()?;
+        let snapshot = self.snapshot.as_ref()?;
+        let root = snapshot.root.as_ref()?;
+        let root_id = root.id.clone();
+        let mut first_note: Option<String> = None;
+        let mut first_paragraph: Option<String> = None;
+        for child in &root.children {
+            if let BlockContent::Note { display_mode, .. } = &child.content
+                && !matches!(display_mode, NoteDisplayMode::EdgelessOnly)
+            {
+                if first_note.is_none() {
+                    first_note = Some(child.id.clone());
+                }
+                for note_child in &child.children {
+                    if matches!(note_child.content, BlockContent::Paragraph { .. }) {
+                        first_paragraph = Some(note_child.id.clone());
+                        break;
+                    }
+                }
+                if first_paragraph.is_some() {
+                    break;
+                }
+            }
+        }
+        let para_id = if let Some(existing) = first_paragraph {
+            existing
+        } else {
+            let new_note_id = first_note.is_none().then(|| self.fresh_block_id());
+            let new_para_id = self.fresh_block_id();
+            let note_target = first_note.clone().or_else(|| new_note_id.clone())?;
+            let para_for_edit = new_para_id.clone();
+            let root_for_edit = root_id.clone();
+            let note_for_edit = new_note_id.clone();
+            let now_ms = self.now_ms(cx) as u64;
+            self.edit_page(cx, move |session| {
+                if let Some(note_id) = note_for_edit {
+                    session.add_block(
+                        note_id,
+                        BlockSpec::Note { xywh: None },
+                        Some(&root_for_edit),
+                        None,
+                        now_ms,
+                    )?;
+                }
+                session.add_block(
+                    para_for_edit,
+                    BlockSpec::Paragraph {
+                        paragraph_type: ParagraphType::Text,
+                        text: String::new(),
+                    },
+                    Some(&note_target),
+                    Some(0),
+                    now_ms,
+                )?;
+                Ok(())
+            })
+            .ok()?;
+            new_para_id
+        };
+        self.select_document_range(
+            crate::editor_session::DocumentSelection::caret(crate::editor_session::DocPoint::new(
+                para_id.clone(),
+                0,
+            )),
             window,
             cx,
         );
+        // Lay out immediately so a newly inserted paragraph produces its real caret anchor
+        // instead of falling back to the canvas origin from a stale previous-frame layout.
+        let (_, canvas_size) = self.canvas_rect(window);
+        let width = self
+            .current_page_geometry(f32::from(canvas_size.width))
+            .column_width;
+        let _ = self.ensure_layout(width, window);
+        let anchor = self.host_action_anchor(
+            HostActionSurface::EmptyParagraph,
+            Some(&para_id),
+            Some(window),
+        );
+        Some(HostActionEvent {
+            id,
+            surface: HostActionSurface::EmptyParagraph,
+            page_id,
+            block_id: Some(para_id),
+            anchor,
+        })
     }
 
     /// Report the Slash host action with `key`, after the typed `/filter` is removed.
@@ -293,7 +396,13 @@ impl PlaygroundView {
         let found =
             (self.host_actions.actions.slash_menu.iter()).find(|action| action.key() == key);
         if let Some(action) = found.copied() {
-            self.dispatch_host_action(action.id, HostActionSurface::SlashMenu, None, window, cx);
+            self.dispatch_host_action(
+                action.id,
+                HostActionSurface::SlashMenu,
+                None,
+                Some(window),
+                cx,
+            );
         }
     }
 
@@ -331,7 +440,7 @@ impl PlaygroundView {
                 action.id,
                 HostActionSurface::EmptyParagraph,
                 None,
-                window,
+                Some(window),
                 cx,
             );
         }
@@ -343,7 +452,7 @@ impl PlaygroundView {
         id: &'static str,
         surface: HostActionSurface,
         explicit_block_id: Option<String>,
-        window: &Window,
+        window: Option<&Window>,
         cx: &mut Context<Self>,
     ) {
         let (Some(handler), Some(page_id)) =
@@ -372,7 +481,7 @@ impl PlaygroundView {
         &self,
         surface: HostActionSurface,
         block_id: Option<&str>,
-        window: &Window,
+        window: Option<&Window>,
     ) -> Bounds<Pixels> {
         if surface == HostActionSurface::EdgelessSelection
             && let Some(sel_box) = self.edgeless.authoring.selection_world_aabb()
@@ -396,7 +505,8 @@ impl PlaygroundView {
             HostActionSurface::CodeBlockToolbar | HostActionSurface::ImageBlockToolbar
         ) && let Some(bid) = block_id
         {
-            if let (PlaygroundMode::Page, Some(layout)) = (self.mode, self.flow_layout())
+            if let (PlaygroundMode::Page, Some(layout), Some(window)) =
+                (self.mode, self.flow_layout(), window)
                 && let Some(block) = layout.block(bid)
             {
                 let world = if surface == HostActionSurface::ImageBlockToolbar {
@@ -431,8 +541,8 @@ impl PlaygroundView {
             }
         }
         let selection = self.editor.selection.as_ref();
-        let anchor = match (self.mode, self.flow_layout()) {
-            (PlaygroundMode::Page, Some(layout)) => {
+        let anchor = match (self.mode, self.flow_layout(), window) {
+            (PlaygroundMode::Page, Some(layout), Some(window)) => {
                 let rects = match selection {
                     Some(sel) => {
                         let rects = Self::selection_rects_for(sel, &layout);
@@ -450,7 +560,7 @@ impl PlaygroundView {
                 };
                 (rects.into_iter().reduce(union)).map(|rect| self.screen_rect(rect, window))
             }
-            (PlaygroundMode::Edgeless, _) => selection.and_then(|sel| {
+            (PlaygroundMode::Edgeless, _, _) => selection.and_then(|sel| {
                 [&sel.anchor, &sel.focus]
                     .into_iter()
                     .filter_map(|point| {
