@@ -31,6 +31,37 @@ pub struct RgbaImageBuffer {
     pub pixels: Vec<u8>,
 }
 
+#[inline]
+fn composite_pixel_over_bg(px: [u8; 4], bg: [u8; 3]) -> [u8; 3] {
+    match px[3] {
+        255 => [px[0], px[1], px[2]],
+        0 => [
+            px[0].saturating_add(bg[0]),
+            px[1].saturating_add(bg[1]),
+            px[2].saturating_add(bg[2]),
+        ],
+        a => {
+            let inv_a = 255 - u32::from(a);
+            [
+                (u32::from(px[0]) + (inv_a * u32::from(bg[0]) + 127) / 255).min(255) as u8,
+                (u32::from(px[1]) + (inv_a * u32::from(bg[1]) + 127) / 255).min(255) as u8,
+                (u32::from(px[2]) + (inv_a * u32::from(bg[2]) + 127) / 255).min(255) as u8,
+            ]
+        }
+    }
+}
+
+#[cfg(feature = "svg-raster")]
+fn composite_over_opaque_rgba(rgba: &[u8], bg: [u8; 3]) -> Vec<u8> {
+    let chunks = rgba.as_chunks::<4>().0;
+    let mut out = vec![0_u8; chunks.len() * 4];
+    for (dst, &px) in out.as_chunks_mut::<4>().0.iter_mut().zip(chunks) {
+        let [r, g, b] = composite_pixel_over_bg(px, bg);
+        *dst = [r, g, b, 255];
+    }
+    out
+}
+
 impl RgbaImageBuffer {
     /// Returns the total byte size of the pixel buffer.
     pub fn byte_len(&self) -> usize {
@@ -40,13 +71,10 @@ impl RgbaImageBuffer {
     /// Composites this premultiplied RGBA8 buffer over an opaque sRGB background
     /// using source-over blending, returning tightly packed RGB8 bytes (`width_px * height_px * 3`).
     pub fn composite_over_rgb(&self, bg: [u8; 3]) -> Vec<u8> {
-        let mut out = Vec::with_capacity((self.pixels.len() / 4) * 3);
-        for px in self.pixels.chunks_exact(4) {
-            let inv_a = 255_u32.saturating_sub(u32::from(px[3]));
-            for c in 0..3 {
-                let v = u32::from(px[c]) + (inv_a * u32::from(bg[c]) + 127) / 255;
-                out.push(v.min(255) as u8);
-            }
+        let chunks = self.pixels.as_chunks::<4>().0;
+        let mut out = vec![0_u8; chunks.len() * 3];
+        for (dst, &px) in out.as_chunks_mut::<3>().0.iter_mut().zip(chunks) {
+            *dst = composite_pixel_over_bg(px, bg);
         }
         out
     }
@@ -55,11 +83,7 @@ impl RgbaImageBuffer {
     /// and encodes the resulting opaque image as PNG bytes.
     #[cfg(feature = "svg-raster")]
     pub fn encode_png_over_rgb(&self, bg: [u8; 3]) -> Result<Vec<u8>, PreviewError> {
-        let rgb = self.composite_over_rgb(bg);
-        let mut rgba = Vec::with_capacity(self.pixels.len());
-        for px in rgb.chunks_exact(3) {
-            rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
-        }
+        let rgba = composite_over_opaque_rgba(&self.pixels, bg);
         let size = resvg::tiny_skia::IntSize::from_wh(self.width_px, self.height_px)
             .ok_or_else(|| PreviewError::InvalidSize("invalid image dimensions for PNG".into()))?;
         let pixmap = Pixmap::from_vec(rgba, size)
@@ -1217,6 +1241,111 @@ mod tests {
                 other => {
                     panic!("expected SvgParse requiring svg-text for {candidate}, got {other:?}")
                 }
+            }
+        }
+    }
+
+    fn baseline_composite_over_rgb_ref(pixels: &[u8], bg: [u8; 3]) -> Vec<u8> {
+        let mut out = Vec::with_capacity((pixels.len() / 4) * 3);
+        for px in pixels.chunks_exact(4) {
+            let inv_a = 255_u32.saturating_sub(u32::from(px[3]));
+            for c in 0..3 {
+                let v = u32::from(px[c]) + (inv_a * u32::from(bg[c]) + 127) / 255;
+                out.push(v.min(255) as u8);
+            }
+        }
+        out
+    }
+
+    #[cfg(feature = "svg-raster")]
+    fn baseline_encode_png_over_rgb_ref(
+        width_px: u32,
+        height_px: u32,
+        pixels: &[u8],
+        bg: [u8; 3],
+    ) -> Vec<u8> {
+        let rgb = baseline_composite_over_rgb_ref(pixels, bg);
+        let mut rgba = Vec::with_capacity(pixels.len());
+        for px in rgb.chunks_exact(3) {
+            rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+        }
+        let size = resvg::tiny_skia::IntSize::from_wh(width_px, height_px).unwrap();
+        resvg::tiny_skia::Pixmap::from_vec(rgba, size)
+            .unwrap()
+            .encode_png()
+            .unwrap()
+    }
+
+    #[test]
+    fn composite_and_png_encode_match_baseline_sha256_across_all_alpha_and_noncanonical_pixels() {
+        use sha2::{Digest, Sha256};
+
+        // 16 x 17 = 272 pixels: all 256 alpha values (0..=255) plus non-canonical premultiplied
+        // pixels including [50, 200, 250, 0] and saturation bounds at a == 0 / 1..=254 / 255.
+        let width_px = 16_u32;
+        let height_px = 17_u32;
+        let mut pixels = Vec::with_capacity((width_px * height_px * 4) as usize);
+        for a in 0_u8..=255 {
+            let r = a.saturating_mul(2).min(a);
+            let g = a / 2;
+            let b = a;
+            pixels.extend_from_slice(&[r, g, b, a]);
+        }
+        let adversarial: [[u8; 4]; 16] = [
+            [50, 200, 250, 0],
+            [0, 0, 0, 0],
+            [255, 255, 255, 0],
+            [250, 251, 252, 0],
+            [200, 150, 100, 1],
+            [255, 255, 255, 1],
+            [128, 255, 64, 127],
+            [255, 128, 64, 128],
+            [255, 255, 255, 254],
+            [10, 20, 30, 254],
+            [0, 0, 0, 255],
+            [255, 255, 255, 255],
+            [17, 133, 211, 255],
+            [50, 200, 250, 40],
+            [99, 0, 255, 0],
+            [1, 2, 3, 255],
+        ];
+        for px in adversarial {
+            pixels.extend_from_slice(&px);
+        }
+
+        let buf = super::RgbaImageBuffer {
+            width_px,
+            height_px,
+            logical_width: width_px as f32,
+            logical_height: height_px as f32,
+            pixels,
+        };
+
+        let sha256_of = |bytes: &[u8]| -> [u8; 32] {
+            let mut hasher = Sha256::new();
+            hasher.update(bytes);
+            hasher.finalize().into()
+        };
+
+        for bg in [[0, 0, 0], [255, 255, 255], [20, 40, 60], [245, 210, 180]] {
+            let actual_rgb = buf.composite_over_rgb(bg);
+            let expected_rgb = baseline_composite_over_rgb_ref(&buf.pixels, bg);
+            assert_eq!(
+                sha256_of(&actual_rgb),
+                sha256_of(&expected_rgb),
+                "composite_over_rgb SHA-256 drifted for bg={bg:?}"
+            );
+
+            #[cfg(feature = "svg-raster")]
+            {
+                let actual_png = buf.encode_png_over_rgb(bg).expect("encode_png_over_rgb");
+                let expected_png =
+                    baseline_encode_png_over_rgb_ref(width_px, height_px, &buf.pixels, bg);
+                assert_eq!(
+                    sha256_of(&actual_png),
+                    sha256_of(&expected_png),
+                    "encode_png_over_rgb PNG SHA-256 drifted for bg={bg:?}"
+                );
             }
         }
     }

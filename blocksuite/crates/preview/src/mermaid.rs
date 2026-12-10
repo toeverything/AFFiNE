@@ -18,6 +18,7 @@ use crate::svg_raster::{RasterOptions, RgbaImageBuffer, SvgRasterizer};
 
 const MAX_GLYPH_CACHE_ENTRIES: usize = 16_384;
 const MAX_ORDER_CACHE_ENTRIES: usize = 64;
+const STACK_MEASURER_SLOTS: usize = 32;
 
 type OrderCacheEntry = (Option<Box<str>>, bool, bool, Arc<[usize]>);
 
@@ -33,121 +34,63 @@ impl MermaidTheme {
         match self {
             Self::Light => concat!(
                 "%%{init: {'look': 'classic', 'theme': 'base', 'themeVariables': {",
-                "'darkMode': false, ",
-                "'background': '#ffffff', ",
-                "'mainBkg': '#eef2ff', ",
-                "'nodeBorder': '#6366f1', ",
-                "'textColor': '#141414', ",
-                "'edgeLabelBackground': '#ffffff', ",
-                "'primaryColor': '#eef2ff', ",
-                "'primaryTextColor': '#141414', ",
-                "'primaryBorderColor': '#6366f1', ",
-                "'lineColor': '#52525b', ",
-                "'secondaryColor': '#f4f4f5', ",
-                "'tertiaryColor': '#fafafa', ",
-                "'pie1': '#60a5fa', ",
-                "'pie2': '#34d399', ",
-                "'pie3': '#fbbf24', ",
-                "'pie4': '#a78bfa', ",
-                "'pie5': '#f472b6', ",
-                "'pie6': '#22d3ee', ",
-                "'pieOpacity': '0.88', ",
-                "'pieStrokeColor': '#ffffff', ",
-                "'pieTitleTextColor': '#141414', ",
-                "'pieSectionTextColor': '#141414', ",
-                "'pieLegendTextColor': '#141414', ",
-                "'gridColor': '#d4d4d8', ",
-                "'doneTaskBkgColor': '#d1fae5', ",
-                "'doneTaskBorderColor': '#059669', ",
-                "'activeTaskBkgColor': '#dbeafe', ",
-                "'activeTaskBorderColor': '#2563eb', ",
-                "'taskBkgColor': '#eef2ff', ",
-                "'taskBorderColor': '#6366f1', ",
-                "'taskTextColor': '#141414', ",
-                "'taskTextDarkColor': '#141414', ",
+                "'darkMode': false, 'background': '#ffffff', ",
+                "'mainBkg': '#eef2ff', 'nodeBorder': '#6366f1', ",
+                "'textColor': '#141414', 'edgeLabelBackground': '#ffffff', ",
+                "'primaryColor': '#eef2ff', 'primaryTextColor': '#141414', ",
+                "'primaryBorderColor': '#6366f1', 'lineColor': '#52525b', ",
+                "'secondaryColor': '#f4f4f5', 'tertiaryColor': '#fafafa', ",
+                "'pie1': '#60a5fa', 'pie2': '#34d399', 'pie3': '#fbbf24', ",
+                "'pie4': '#a78bfa', 'pie5': '#f472b6', 'pie6': '#22d3ee', ",
+                "'pieOpacity': '0.88', 'pieStrokeColor': '#ffffff', ",
+                "'pieTitleTextColor': '#141414', 'pieSectionTextColor': '#141414', ",
+                "'pieLegendTextColor': '#141414', 'gridColor': '#d4d4d8', ",
+                "'doneTaskBkgColor': '#d1fae5', 'doneTaskBorderColor': '#059669', ",
+                "'activeTaskBkgColor': '#dbeafe', 'activeTaskBorderColor': '#2563eb', ",
+                "'taskBkgColor': '#eef2ff', 'taskBorderColor': '#6366f1', ",
+                "'taskTextColor': '#141414', 'taskTextDarkColor': '#141414', ",
                 "'taskTextOutsideColor': '#141414', ",
-                "'sectionBkgColor': '#f4f4f5', ",
-                "'sectionBkgColor2': '#fafafa', ",
-                "'altSectionBkgColor': '#ffffff', ",
-                "'todayLineColor': '#dc2626', ",
-                "'git0': '#2563eb', ",
-                "'git1': '#047857', ",
-                "'git2': '#b45309', ",
-                "'git3': '#7c3aed', ",
-                "'git4': '#be185d', ",
-                "'git5': '#0e7490', ",
-                "'git6': '#4338ca', ",
-                "'git7': '#475569', ",
-                "'gitBranchLabel0': '#ffffff', ",
-                "'gitBranchLabel1': '#ffffff', ",
-                "'gitBranchLabel2': '#ffffff', ",
-                "'gitBranchLabel3': '#ffffff', ",
-                "'gitBranchLabel4': '#ffffff', ",
-                "'gitBranchLabel5': '#ffffff', ",
-                "'gitBranchLabel6': '#ffffff', ",
-                "'gitBranchLabel7': '#ffffff', ",
-                "'commitLabelColor': '#141414', ",
-                "'commitLabelBackground': '#f4f4f5', ",
+                "'sectionBkgColor': '#f4f4f5', 'sectionBkgColor2': '#fafafa', ",
+                "'altSectionBkgColor': '#ffffff', 'todayLineColor': '#dc2626', ",
+                "'git0': '#2563eb', 'git1': '#047857', 'git2': '#b45309', ",
+                "'git3': '#7c3aed', 'git4': '#be185d', 'git5': '#0e7490', ",
+                "'git6': '#4338ca', 'git7': '#475569', ",
+                "'gitBranchLabel0': '#ffffff', 'gitBranchLabel1': '#ffffff', ",
+                "'gitBranchLabel2': '#ffffff', 'gitBranchLabel3': '#ffffff', ",
+                "'gitBranchLabel4': '#ffffff', 'gitBranchLabel5': '#ffffff', ",
+                "'gitBranchLabel6': '#ffffff', 'gitBranchLabel7': '#ffffff', ",
+                "'commitLabelColor': '#141414', 'commitLabelBackground': '#f4f4f5', ",
                 "'fontFamily': 'Inter, sans-serif'",
                 "}}}%%\n"
             ),
             Self::Dark => concat!(
                 "%%{init: {'look': 'classic', 'theme': 'base', 'themeVariables': {",
-                "'darkMode': true, ",
-                "'background': '#141414', ",
-                "'mainBkg': '#1e2433', ",
-                "'nodeBorder': '#6366f1', ",
-                "'textColor': '#f4f4f5', ",
-                "'edgeLabelBackground': '#141414', ",
-                "'primaryColor': '#1e2433', ",
-                "'primaryTextColor': '#f4f4f5', ",
-                "'primaryBorderColor': '#6366f1', ",
-                "'lineColor': '#a1a1aa', ",
-                "'secondaryColor': '#27272a', ",
-                "'tertiaryColor': '#1f1f23', ",
-                "'pie1': '#1d4ed8', ",
-                "'pie2': '#047857', ",
-                "'pie3': '#b45309', ",
-                "'pie4': '#6d28d9', ",
-                "'pie5': '#be185d', ",
-                "'pie6': '#0e7490', ",
-                "'pieOpacity': '0.92', ",
-                "'pieStrokeColor': '#141414', ",
-                "'pieTitleTextColor': '#f4f4f5', ",
-                "'pieSectionTextColor': '#f4f4f5', ",
-                "'pieLegendTextColor': '#f4f4f5', ",
-                "'gridColor': '#52525b', ",
-                "'doneTaskBkgColor': '#065f46', ",
-                "'doneTaskBorderColor': '#34d399', ",
-                "'activeTaskBkgColor': '#1e3a8a', ",
-                "'activeTaskBorderColor': '#60a5fa', ",
-                "'taskBkgColor': '#27272a', ",
-                "'taskBorderColor': '#6366f1', ",
-                "'taskTextColor': '#f4f4f5', ",
-                "'taskTextDarkColor': '#f4f4f5', ",
+                "'darkMode': true, 'background': '#141414', ",
+                "'mainBkg': '#1e2433', 'nodeBorder': '#6366f1', ",
+                "'textColor': '#f4f4f5', 'edgeLabelBackground': '#141414', ",
+                "'primaryColor': '#1e2433', 'primaryTextColor': '#f4f4f5', ",
+                "'primaryBorderColor': '#6366f1', 'lineColor': '#a1a1aa', ",
+                "'secondaryColor': '#27272a', 'tertiaryColor': '#1f1f23', ",
+                "'pie1': '#1d4ed8', 'pie2': '#047857', 'pie3': '#b45309', ",
+                "'pie4': '#6d28d9', 'pie5': '#be185d', 'pie6': '#0e7490', ",
+                "'pieOpacity': '0.92', 'pieStrokeColor': '#141414', ",
+                "'pieTitleTextColor': '#f4f4f5', 'pieSectionTextColor': '#f4f4f5', ",
+                "'pieLegendTextColor': '#f4f4f5', 'gridColor': '#52525b', ",
+                "'doneTaskBkgColor': '#065f46', 'doneTaskBorderColor': '#34d399', ",
+                "'activeTaskBkgColor': '#1e3a8a', 'activeTaskBorderColor': '#60a5fa', ",
+                "'taskBkgColor': '#27272a', 'taskBorderColor': '#6366f1', ",
+                "'taskTextColor': '#f4f4f5', 'taskTextDarkColor': '#f4f4f5', ",
                 "'taskTextOutsideColor': '#f4f4f5', ",
-                "'sectionBkgColor': '#1f1f23', ",
-                "'sectionBkgColor2': '#18181b', ",
-                "'altSectionBkgColor': '#27272a', ",
-                "'todayLineColor': '#f87171', ",
-                "'git0': '#1d4ed8', ",
-                "'git1': '#047857', ",
-                "'git2': '#b45309', ",
-                "'git3': '#6d28d9', ",
-                "'git4': '#be185d', ",
-                "'git5': '#0e7490', ",
-                "'git6': '#4338ca', ",
-                "'git7': '#3f3f46', ",
-                "'gitBranchLabel0': '#f4f4f5', ",
-                "'gitBranchLabel1': '#f4f4f5', ",
-                "'gitBranchLabel2': '#f4f4f5', ",
-                "'gitBranchLabel3': '#f4f4f5', ",
-                "'gitBranchLabel4': '#f4f4f5', ",
-                "'gitBranchLabel5': '#f4f4f5', ",
-                "'gitBranchLabel6': '#f4f4f5', ",
-                "'gitBranchLabel7': '#f4f4f5', ",
-                "'commitLabelColor': '#f4f4f5', ",
-                "'commitLabelBackground': '#27272a', ",
+                "'sectionBkgColor': '#1f1f23', 'sectionBkgColor2': '#18181b', ",
+                "'altSectionBkgColor': '#27272a', 'todayLineColor': '#f87171', ",
+                "'git0': '#1d4ed8', 'git1': '#047857', 'git2': '#b45309', ",
+                "'git3': '#6d28d9', 'git4': '#be185d', 'git5': '#0e7490', ",
+                "'git6': '#4338ca', 'git7': '#3f3f46', ",
+                "'gitBranchLabel0': '#f4f4f5', 'gitBranchLabel1': '#f4f4f5', ",
+                "'gitBranchLabel2': '#f4f4f5', 'gitBranchLabel3': '#f4f4f5', ",
+                "'gitBranchLabel4': '#f4f4f5', 'gitBranchLabel5': '#f4f4f5', ",
+                "'gitBranchLabel6': '#f4f4f5', 'gitBranchLabel7': '#f4f4f5', ",
+                "'commitLabelColor': '#f4f4f5', 'commitLabelBackground': '#27272a', ",
                 "'fontFamily': 'Inter, sans-serif'",
                 "}}}%%\n"
             ),
@@ -199,35 +142,34 @@ struct CachedFontFace {
 }
 
 impl CachedFontFace {
-    fn lookup_advance(&self, ch: char) -> Option<u16> {
-        let cp = ch as u32;
-        if cp < 128 {
-            return self.ascii_advances[cp as usize];
-        }
-        let ranges = self.covered_non_ascii.get_or_init(|| {
-            ttf_parser::Face::parse(&self.blob, self.face_index)
-                .map(|face| face_non_ascii_ranges(&face))
-                .unwrap_or_else(|_| Arc::from([]))
+    #[cold]
+    #[inline(never)]
+    fn lookup_uncached<'a>(
+        &'a self,
+        ch: char,
+        cache: &mut HashMap<char, Option<u16>>,
+        parsed_face: &mut Option<Option<ttf_parser::Face<'a>>>,
+    ) -> Option<u16> {
+        let parsed = parsed_face.get_or_insert_with(|| {
+            let mut face = ttf_parser::Face::parse(&self.blob, self.face_index).ok()?;
+            if let Some(w) = self.variation_wght {
+                let _ = face.set_variation(ttf_parser::Tag::from_bytes(b"wght"), w);
+            }
+            Some(face)
         });
-        if !ranges_contain(ranges, cp) {
-            return None;
-        }
-        let mut cache = self.glyph_cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(&cached) = cache.get(&ch) {
-            return cached;
-        }
-        let computed = ttf_parser::Face::parse(&self.blob, self.face_index)
-            .ok()
-            .and_then(|mut face| {
-                if let Some(w) = self.variation_wght {
-                    let _ = face.set_variation(ttf_parser::Tag::from_bytes(b"wght"), w);
-                }
-                face.glyph_index(ch).and_then(|g| face.glyph_hor_advance(g))
-            });
+        let computed = parsed
+            .as_ref()
+            .and_then(|f| f.glyph_index(ch).and_then(|g| f.glyph_hor_advance(g)));
         if cache.len() < MAX_GLYPH_CACHE_ENTRIES {
             cache.insert(ch, computed);
         }
         computed
+    }
+
+    #[inline]
+    fn scaled_advance(&self, adv: u16, font_size: f64, want_bold: bool) -> f64 {
+        let scale = [1.0, 1.07][usize::from(want_bold && self.weight < 600)];
+        (f64::from(adv) / self.upem) * font_size * scale
     }
 }
 
@@ -351,6 +293,19 @@ impl FontPoolWidthMeasurer {
         order
     }
 
+    #[inline]
+    fn ascii_w(&self, b: u8, order: &[usize], style: &TextStyle, want_bold: bool) -> f64 {
+        for &idx in order {
+            let face = &self.faces[idx];
+            if let Some(adv) = face.ascii_advances[usize::from(b & 0x7F)] {
+                return face.scaled_advance(adv, style.font_size, want_bold);
+            }
+        }
+        self.fallback
+            .measure(std::str::from_utf8(&[b & 0x7F]).unwrap_or(""), style)
+            .width
+    }
+
     fn measure_candidate_width(&self, text: &str, style: &TextStyle) -> f64 {
         if text.is_empty()
             || self.faces.is_empty()
@@ -361,41 +316,115 @@ impl FontPoolWidthMeasurer {
         }
         let want_bold = is_bold_weight(style.font_weight.as_deref());
         let order = self.ordered_face_indices(style, want_bold);
-        let mut width = 0.0_f64;
-        let mut has_visible_char = false;
-
-        for ch in text.chars() {
-            if ch == '\u{00ad}' {
-                continue;
-            }
-            has_visible_char = true;
-            let mut measured = None;
-            for &face_idx in order.iter() {
-                let face = &self.faces[face_idx];
-                if let Some(adv) = face.lookup_advance(ch) {
-                    let bold_scale = if want_bold && face.weight < 600 {
-                        1.07
-                    } else {
-                        1.0
-                    };
-                    measured = Some((f64::from(adv) / face.upem) * style.font_size * bold_scale);
-                    break;
-                }
-            }
-            if let Some(ch_w) = measured {
-                width += ch_w;
-            } else {
-                let mut buf = [0u8; 4];
-                let s = ch.encode_utf8(&mut buf);
-                width += self.fallback.measure(s, style).width;
-            }
+        if text.is_ascii() {
+            let width = text.bytes().fold(0.0_f64, |acc, b| {
+                acc + self.ascii_w(b, &order, style, want_bold)
+            });
+            return (width + (width * 0.04).max(style.font_size * 0.25).max(4.0)).ceil();
         }
 
-        if !has_visible_char {
+        let mut widths = [0.0_f64; STACK_MEASURER_SLOTS];
+        let mut pending = [(0_u32, '\0'); STACK_MEASURER_SLOTS];
+        let (mut len, mut p_len) = (0_usize, 0_usize);
+        for ch in text.chars().filter(|&c| c != '\u{00ad}') {
+            if len == STACK_MEASURER_SLOTS {
+                return self.measure_non_ascii_heap(text, style, &order, want_bold);
+            }
+            if ch.is_ascii() {
+                widths[len] = self.ascii_w(ch as u8, &order, style, want_bold);
+            } else {
+                pending[p_len] = (len as u32, ch);
+                p_len += 1;
+            }
+            len += 1;
+        }
+        if len == 0 {
             return 0.0;
         }
-        let safety_pad = (width * 0.04).max(style.font_size * 0.25).max(4.0);
-        (width + safety_pad).ceil()
+        self.finish_non_ascii(
+            style,
+            &order,
+            want_bold,
+            &mut widths[..len],
+            &mut pending[..p_len],
+        )
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn measure_non_ascii_heap(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        order: &[usize],
+        want_bold: bool,
+    ) -> f64 {
+        let (mut widths, mut pending) = (Vec::with_capacity(text.len()), Vec::new());
+        for ch in text.chars().filter(|&c| c != '\u{00ad}') {
+            if ch.is_ascii() {
+                widths.push(self.ascii_w(ch as u8, order, style, want_bold));
+            } else {
+                if let Ok(idx) = u32::try_from(widths.len()) {
+                    pending.push((idx, ch));
+                }
+                widths.push(0.0);
+            }
+        }
+        self.finish_non_ascii(style, order, want_bold, &mut widths, &mut pending)
+    }
+
+    fn finish_non_ascii(
+        &self,
+        style: &TextStyle,
+        order: &[usize],
+        want_bold: bool,
+        widths: &mut [f64],
+        pending: &mut [(u32, char)],
+    ) -> f64 {
+        let mut unresolved = pending.len();
+        for &face_idx in order {
+            if unresolved == 0 {
+                break;
+            }
+            let face = &self.faces[face_idx];
+            let ranges = face.covered_non_ascii.get_or_init(|| {
+                ttf_parser::Face::parse(&face.blob, face.face_index)
+                    .map(|f| face_non_ascii_ranges(&f))
+                    .unwrap_or_else(|_| Arc::from([]))
+            });
+            let mut cache_guard = None;
+            let mut parsed_face = None;
+            for entry in pending.iter_mut() {
+                let ch = entry.1;
+                if entry.0 == u32::MAX || !ranges_contain(ranges, ch as u32) {
+                    continue;
+                }
+                let cache = cache_guard.get_or_insert_with(|| {
+                    face.glyph_cache.lock().unwrap_or_else(|e| e.into_inner())
+                });
+                let adv = cache
+                    .get(&ch)
+                    .copied()
+                    .unwrap_or_else(|| face.lookup_uncached(ch, cache, &mut parsed_face));
+                if let Some(adv) = adv {
+                    if let Some(slot) = widths.get_mut(entry.0 as usize) {
+                        *slot = face.scaled_advance(adv, style.font_size, want_bold);
+                    }
+                    entry.0 = u32::MAX;
+                    unresolved -= 1;
+                }
+            }
+        }
+        if unresolved > 0 {
+            let mut buf = [0_u8; 4];
+            for &(idx, ch) in pending.iter().filter(|e| e.0 != u32::MAX) {
+                if let Some(slot) = widths.get_mut(idx as usize) {
+                    *slot = self.fallback.measure(ch.encode_utf8(&mut buf), style).width;
+                }
+            }
+        }
+        let width = widths.iter().copied().fold(0.0_f64, |acc, w| acc + w);
+        (width + (width * 0.04).max(style.font_size * 0.25).max(4.0)).ceil()
     }
 }
 
@@ -1470,12 +1499,15 @@ mod tests {
             ),
             "variable weight instances must share one covered_non_ascii Arc"
         );
-        let regular_adv = inter_faces[0]
-            .lookup_advance('é')
-            .expect("Inter covers U+00E9");
-        let bold_adv = inter_faces[1]
-            .lookup_advance('é')
-            .expect("Inter bold covers U+00E9");
+        let lookup_face_adv = |face: &CachedFontFace, ch: char| -> Option<u16> {
+            let mut f = ttf_parser::Face::parse(&face.blob, face.face_index).ok()?;
+            if let Some(w) = face.variation_wght {
+                let _ = f.set_variation(ttf_parser::Tag::from_bytes(b"wght"), w);
+            }
+            f.glyph_index(ch).and_then(|g| f.glyph_hor_advance(g))
+        };
+        let regular_adv = lookup_face_adv(inter_faces[0], 'é').expect("Inter covers U+00E9");
+        let bold_adv = lookup_face_adv(inter_faces[1], 'é').expect("Inter bold covers U+00E9");
         assert_ne!(
             regular_adv, bold_adv,
             "HVAR variation_wght must change non-ASCII glyph advance between 400 and 700"
@@ -1560,5 +1592,349 @@ mod tests {
             sha256_bytes(svg_b_after.as_bytes()),
             "pool_b must rebuild its measurer and use the newly registered CJK font"
         );
+    }
+
+    fn reference_measure_candidate_width(
+        measurer: &FontPoolWidthMeasurer,
+        text: &str,
+        style: &TextStyle,
+    ) -> f64 {
+        if text.is_empty()
+            || measurer.faces.is_empty()
+            || !style.font_size.is_finite()
+            || style.font_size <= 0.0
+        {
+            return 0.0;
+        }
+        let want_bold = is_bold_weight(style.font_weight.as_deref());
+        let order = measurer.ordered_face_indices(style, want_bold);
+        let mut width = 0.0_f64;
+        let mut has_visible_char = false;
+
+        for ch in text.chars() {
+            if ch == '\u{00ad}' {
+                continue;
+            }
+            has_visible_char = true;
+            let mut measured = None;
+            for &face_idx in order.iter() {
+                let face = &measurer.faces[face_idx];
+                let adv = if (ch as u32) < 128 {
+                    face.ascii_advances[ch as usize]
+                } else {
+                    let ranges = face.covered_non_ascii.get_or_init(|| {
+                        ttf_parser::Face::parse(&face.blob, face.face_index)
+                            .map(|f| face_non_ascii_ranges(&f))
+                            .unwrap_or_else(|_| Arc::from([]))
+                    });
+                    if ranges_contain(ranges, ch as u32) {
+                        let mut f = ttf_parser::Face::parse(&face.blob, face.face_index).ok();
+                        if let (Some(parsed), Some(w)) = (f.as_mut(), face.variation_wght) {
+                            let _ = parsed.set_variation(ttf_parser::Tag::from_bytes(b"wght"), w);
+                        }
+                        f.and_then(|parsed| {
+                            parsed
+                                .glyph_index(ch)
+                                .and_then(|g| parsed.glyph_hor_advance(g))
+                        })
+                    } else {
+                        None
+                    }
+                };
+                if let Some(adv) = adv {
+                    let bold_scale = if want_bold && face.weight < 600 {
+                        1.07
+                    } else {
+                        1.0
+                    };
+                    measured = Some((f64::from(adv) / face.upem) * style.font_size * bold_scale);
+                    break;
+                }
+            }
+            if let Some(ch_w) = measured {
+                width += ch_w;
+            } else {
+                let mut buf = [0u8; 4];
+                let s = ch.encode_utf8(&mut buf);
+                width += measurer.fallback.measure(s, style).width;
+            }
+        }
+
+        if !has_visible_char {
+            return 0.0;
+        }
+        let safety_pad = (width * 0.04).max(style.font_size * 0.25).max(4.0);
+        (width + safety_pad).ceil()
+    }
+
+    fn build_test_ascii_ttf(family: &str, ascii_chars: &[u8], advance: u16) -> Vec<u8> {
+        let mut cps: Vec<u16> = ascii_chars.iter().map(|&b| u16::from(b)).collect();
+        cps.sort_unstable();
+        cps.dedup();
+        let num_glyphs = (cps.len() + 1) as u16;
+
+        let mut head = vec![0u8; 54];
+        head[0..4].copy_from_slice(&0x0001_0000_u32.to_be_bytes());
+        head[4..8].copy_from_slice(&0x0001_0000_u32.to_be_bytes());
+        head[12..16].copy_from_slice(&0x5F0F_3CF5_u32.to_be_bytes());
+        head[18..20].copy_from_slice(&1000_u16.to_be_bytes());
+        head[50..52].copy_from_slice(&1_i16.to_be_bytes());
+
+        let mut hhea = vec![0u8; 36];
+        hhea[0..4].copy_from_slice(&0x0001_0000_u32.to_be_bytes());
+        hhea[4..6].copy_from_slice(&800_i16.to_be_bytes());
+        hhea[6..8].copy_from_slice(&(-200_i16).to_be_bytes());
+        hhea[34..36].copy_from_slice(&num_glyphs.to_be_bytes());
+
+        let mut maxp = vec![0u8; 32];
+        maxp[0..4].copy_from_slice(&0x0001_0000_u32.to_be_bytes());
+        maxp[4..6].copy_from_slice(&num_glyphs.to_be_bytes());
+        maxp[6..8].copy_from_slice(&4_u16.to_be_bytes());
+        maxp[8..10].copy_from_slice(&1_u16.to_be_bytes());
+
+        let mut os2 = vec![0u8; 78];
+        os2[0..2].copy_from_slice(&1_u16.to_be_bytes());
+        os2[4..6].copy_from_slice(&400_u16.to_be_bytes());
+        os2[6..8].copy_from_slice(&5_u16.to_be_bytes());
+        os2[62..64].copy_from_slice(&0x0040_u16.to_be_bytes());
+        os2[68..70].copy_from_slice(&800_i16.to_be_bytes());
+        os2[70..72].copy_from_slice(&(-200_i16).to_be_bytes());
+
+        let mut storage = Vec::new();
+        let mut entries = Vec::new();
+        for (id, text) in [
+            (1_u16, family),
+            (2_u16, "Regular"),
+            (4_u16, family),
+            (6_u16, family),
+        ] {
+            let utf16: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+            entries.push((id, utf16.len() as u16, storage.len() as u16));
+            storage.extend_from_slice(&utf16);
+        }
+        let mut name = Vec::new();
+        let count = entries.len() as u16;
+        name.extend_from_slice(&0_u16.to_be_bytes());
+        name.extend_from_slice(&count.to_be_bytes());
+        name.extend_from_slice(&(6 + count * 12).to_be_bytes());
+        for (id, len, off) in entries {
+            name.extend_from_slice(&3_u16.to_be_bytes());
+            name.extend_from_slice(&1_u16.to_be_bytes());
+            name.extend_from_slice(&0x0409_u16.to_be_bytes());
+            name.extend_from_slice(&id.to_be_bytes());
+            name.extend_from_slice(&len.to_be_bytes());
+            name.extend_from_slice(&off.to_be_bytes());
+        }
+        name.extend_from_slice(&storage);
+
+        let mut post = vec![0u8; 32];
+        post[0..4].copy_from_slice(&0x0003_0000_u32.to_be_bytes());
+
+        let seg_count = (cps.len() + 1) as u16;
+        let seg_x2 = seg_count * 2;
+        let mut search_range = 2_u16;
+        let mut entry_sel = 0_u16;
+        while search_range * 2 <= seg_x2 {
+            search_range *= 2;
+            entry_sel += 1;
+        }
+        let mut sub = Vec::new();
+        for v in [
+            4_u16,
+            16 + seg_x2 * 4,
+            0,
+            seg_x2,
+            search_range,
+            entry_sel,
+            seg_x2 - search_range,
+        ] {
+            sub.extend_from_slice(&v.to_be_bytes());
+        }
+        for &cp in &cps {
+            sub.extend_from_slice(&cp.to_be_bytes());
+        }
+        sub.extend_from_slice(&0xFFFF_u16.to_be_bytes());
+        sub.extend_from_slice(&0_u16.to_be_bytes());
+        for &cp in &cps {
+            sub.extend_from_slice(&cp.to_be_bytes());
+        }
+        sub.extend_from_slice(&0xFFFF_u16.to_be_bytes());
+        for (idx, &cp) in cps.iter().enumerate() {
+            let delta = ((idx + 1) as u16).wrapping_sub(cp) as i16;
+            sub.extend_from_slice(&delta.to_be_bytes());
+        }
+        sub.extend_from_slice(&1_i16.to_be_bytes());
+        sub.resize(sub.len() + usize::from(seg_count) * 2, 0);
+        let mut cmap = Vec::new();
+        for v in [0_u16, 1, 3, 1] {
+            cmap.extend_from_slice(&v.to_be_bytes());
+        }
+        cmap.extend_from_slice(&12_u32.to_be_bytes());
+        cmap.extend_from_slice(&sub);
+
+        let mut hmtx = Vec::with_capacity(usize::from(num_glyphs) * 4);
+        for gid in 0..num_glyphs {
+            let adv = if gid == 0 {
+                500
+            } else {
+                advance + (gid - 1) * 37
+            };
+            hmtx.extend_from_slice(&adv.to_be_bytes());
+            hmtx.extend_from_slice(&0_i16.to_be_bytes());
+        }
+        let glyf = vec![0u8; 4];
+        let loca = vec![0u8; usize::from(num_glyphs + 1) * 4];
+
+        let mut tables: Vec<([u8; 4], Vec<u8>)> = vec![
+            (*b"OS/2", os2),
+            (*b"cmap", cmap),
+            (*b"glyf", glyf),
+            (*b"head", head),
+            (*b"hhea", hhea),
+            (*b"hmtx", hmtx),
+            (*b"loca", loca),
+            (*b"maxp", maxp),
+            (*b"name", name),
+            (*b"post", post),
+        ];
+        tables.sort_by_key(|(t, _)| *t);
+        let n = tables.len() as u16;
+        let mut out = Vec::new();
+        out.extend_from_slice(&0x0001_0000_u32.to_be_bytes());
+        out.extend_from_slice(&n.to_be_bytes());
+        out.extend_from_slice(&128_u16.to_be_bytes());
+        out.extend_from_slice(&3_u16.to_be_bytes());
+        out.extend_from_slice(&(n * 16 - 128).to_be_bytes());
+        let mut off = 12 + usize::from(n) * 16;
+        for (tag, data) in &tables {
+            out.extend_from_slice(tag);
+            out.extend_from_slice(&0_u32.to_be_bytes());
+            out.extend_from_slice(&(off as u32).to_be_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            off += (data.len() + 3) & !3;
+        }
+        for (_, data) in &tables {
+            out.extend_from_slice(data);
+            while !out.len().is_multiple_of(4) {
+                out.push(0);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn batch_measurer_matches_reference_bits_for_shy_ascii_fallback_cjk_and_full_cache() {
+        // Build a multi-face pool where FaceA only covers 'A'/'C' and FaceB covers 'B'/'D',
+        // plus TestCJK for CJK glyphs, leaving '!' / '?' to DeterministicTextMeasurer.
+        let face_a = build_test_ascii_ttf("FaceA", b"AC", 520);
+        let face_b = build_test_ascii_ttf("FaceB", b"BD", 680);
+        let mut split_pool = crate::font_pool::FontPool::new();
+        split_pool
+            .register_font_bytes(face_a)
+            .expect("FaceA must register");
+        split_pool
+            .register_font_bytes(face_b)
+            .expect("FaceB must register");
+        split_pool
+            .register_font_bytes(crate::test_support::build_test_cjk_ttf())
+            .expect("TestCJK must register");
+
+        let measurer = split_pool.cached_mermaid_measurer();
+        let styles = [
+            TextStyle {
+                font_family: Some("FaceA, FaceB, TestCJK, sans-serif".to_string()),
+                font_size: 16.0,
+                font_weight: Some("400".to_string()),
+                font_style: None,
+            },
+            TextStyle {
+                font_family: Some("FaceA, FaceB, TestCJK, sans-serif".to_string()),
+                font_size: 15.5,
+                font_weight: Some("700".to_string()),
+                font_style: None,
+            },
+        ];
+
+        // 1. Soft-hyphen-only strings must return exact 0.0 (not safety_pad 4.0).
+        for empty_shy in ["\u{00ad}", "\u{00ad}\u{00ad}\u{00ad}"] {
+            for style in &styles {
+                assert_eq!(
+                    measurer.measure_candidate_width(empty_shy, style).to_bits(),
+                    0.0_f64.to_bits()
+                );
+            }
+        }
+
+        // 2. Multi-face ASCII fallback, mixed SHY, and cold/warm CJK+ASCII mixed labels.
+        let samples = [
+            "A",
+            "B",
+            "ABCD",
+            "AB!CD?",
+            "A\u{00ad}B\u{00ad}!",
+            "开始流程",
+            "开始\u{00ad}流程AB!数据处理",
+            "开始流程数据处理结束渲染用户系统发送请求返回预览",
+            "☺unknown_non_ascii_中!",
+            "开始流程数据处理结束渲染用户系统发送请求返回预览开始流程数据处理结束渲染用户系统发送请求返回预览开始流程数据处理结束渲染用户系统发送请求返回预览ABCD!?",
+        ];
+        for style in &styles {
+            for sample in samples {
+                let expected = reference_measure_candidate_width(&measurer, sample, style);
+                let cold = measurer.measure_candidate_width(sample, style);
+                let warm = measurer.measure_candidate_width(sample, style);
+                assert_eq!(
+                    cold.to_bits(),
+                    expected.to_bits(),
+                    "cold bit mismatch for {sample:?}"
+                );
+                assert_eq!(
+                    warm.to_bits(),
+                    expected.to_bits(),
+                    "warm bit mismatch for {sample:?}"
+                );
+            }
+        }
+
+        // 3. Full glyph_cache boundary: saturating MAX_GLYPH_CACHE_ENTRIES must still resolve
+        // uncached non-ASCII glyphs in the current string and reuse parsed_face for repeats.
+        let rich_pool = build_rich_mermaid_font_pool();
+        let rich_measurer = rich_pool.cached_mermaid_measurer();
+        for face in &rich_measurer.faces {
+            let mut cache = face.glyph_cache.lock().unwrap_or_else(|e| e.into_inner());
+            cache.clear();
+            for offset in 0..MAX_GLYPH_CACHE_ENTRIES {
+                if let Some(ch) = char::from_u32(0x10000 + offset as u32) {
+                    cache.insert(ch, Some(100));
+                }
+            }
+            assert_eq!(cache.len(), MAX_GLYPH_CACHE_ENTRIES);
+        }
+        let full_cache_samples = [
+            "开始流程开始数据处理—Résumé",
+            "用户系统发送请求返回预览发布计划",
+            "中文测试通过标签ABC!é",
+        ];
+        for style in &styles {
+            for sample in full_cache_samples {
+                let expected = reference_measure_candidate_width(&rich_measurer, sample, style);
+                let first = rich_measurer.measure_candidate_width(sample, style);
+                let second = rich_measurer.measure_candidate_width(sample, style);
+                assert_eq!(
+                    first.to_bits(),
+                    expected.to_bits(),
+                    "full-cache first call bit mismatch for {sample:?}"
+                );
+                assert_eq!(
+                    second.to_bits(),
+                    expected.to_bits(),
+                    "full-cache second call bit mismatch for {sample:?}"
+                );
+            }
+        }
+        for face in &rich_measurer.faces {
+            let cache = face.glyph_cache.lock().unwrap_or_else(|e| e.into_inner());
+            assert_eq!(cache.len(), MAX_GLYPH_CACHE_ENTRIES);
+        }
     }
 }
