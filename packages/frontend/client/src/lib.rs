@@ -14,6 +14,7 @@ mod test_peer;
 mod test_ports;
 
 pub mod accessibility;
+pub mod admin;
 pub mod auth;
 pub mod blob_ingest;
 #[cfg(all(feature = "block-search", not(target_family = "wasm")))]

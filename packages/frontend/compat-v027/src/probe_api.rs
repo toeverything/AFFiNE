@@ -11,7 +11,7 @@ use crate::{
     http::{CompatV027Adapter, RawHttpTransport, check_status, decode_graphql, protocol, query},
 };
 
-const SERVER_CONFIG: &str = "query serverConfig { serverConfig { version baseUrl name features type initialized credentialsRequirement { password { minLength maxLength } } } }";
+pub(crate) const SERVER_CONFIG: &str = "query serverConfig { serverConfig { version baseUrl name features type initialized credentialsRequirement { password { minLength maxLength } } } }";
 const OAUTH_PROVIDERS: &str = "query oauthProviders { serverConfig { oauthProviders } }";
 
 /// A server that predates the `version` field fails the validation of the query with
@@ -46,7 +46,7 @@ struct ServerConfigData {
 }
 
 impl<T: RawHttpTransport> CompatV027Adapter<T> {
-    async fn server_config(
+    pub(crate) async fn server_config(
         &mut self,
         origin: &CanonicalOrigin,
         operation: &str,

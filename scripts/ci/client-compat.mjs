@@ -25,6 +25,9 @@ const forbiddenWire = [
   /\b(?:nextBillAt|invoiceCount|iapStore|lastPaymentError|lifetimeAmount|yearlyAmount|installedAt|validatedAt|expiredAt|canceledAt)\b/,
   /"\/api\/copilot\/|\bcopilot\.delegated\./,
   /\b(?:mutation|query|subscription)\s+(?:copilot\w*|\w*Copilot\w*|\w*TranscriptTask|\w*WorkspaceArtifacts?|\w*WorkspaceEmbedding\w*)\b/,
+  /"\/api\/setup\/|\b(?:mutation|query)\s+(?:serverSetup|adminServerConfig|getCurrentUserFeatures|appConfig|validateConfig|updateAppConfig|listUsers|getUserByEmail|createUser|updateAccount|updateAccountFeatures|disableUser|enableUser|deleteUser|ImportUsers|createChangePasswordUrl|sendTestEmail|authSigningKeys|rotateAuthSigningKey|deleteAuthSigningKey|adminMailDeliveries)\b/,
+  /\b(?:users|usersCount|userByEmail|createUser|updateUser|banUser|enableUser|deleteUser|importUsers|updateUserFeatures|createChangePasswordUrl|validateAppConfig|updateAppConfig|sendTestEmail|rotateAuthSigningKey|deleteAuthSigningKey|adminMailDeliveries)\s*\(\s*(?:filter|email|input|id|updates|config|expectedActiveKeyId|userId|callbackUrl|features)\s*:/,
+  /\b(?:appConfigMetadata|availableUpgrade|availableUserFeatures|UserImportFailedType|retryWait)\b/,
 ];
 
 const clientWireFields = [
@@ -170,6 +173,41 @@ export function checkZeroAiWorkspaceCoverage(
   return errors;
 }
 
+// The administration ports and their adapter carry a typed allowlist of server settings. The
+// setting groups of private editions never occur in them, so no change can expose such a group.
+const adminRoots = [
+  'packages/frontend/client/src/admin',
+  'packages/frontend/compat-v027/src/admin',
+];
+const forbiddenAdminTerms =
+  /payment|telemetry|captcha|metrics|websocket|crypto|throttle|calendar|UNKNOWN_CONFIG_GROUPS/i;
+
+export function checkAdminAllowlistSources(sources) {
+  const errors = [];
+  for (const [path, source] of sources) {
+    source.split('\n').forEach((line, index) => {
+      const term = forbiddenAdminTerms.exec(line)?.[0];
+      if (term) {
+        errors.push(
+          `${path}:${index + 1}: setting group ${term} is outside the public administration allowlist`
+        );
+      }
+    });
+  }
+  return errors;
+}
+
+export function checkAdminAllowlist(root) {
+  return checkAdminAllowlistSources(
+    adminRoots.flatMap(dir =>
+      [...sourceFiles(join(root, dir), ['.rs'])].map(path => [
+        relative(root, path),
+        readFileSync(path, 'utf8'),
+      ])
+    )
+  );
+}
+
 export function checkZeroAiBoundary(root) {
   const coverageErrors = checkZeroAiWorkspaceCoverage(
     readFileSync(join(root, 'packages/frontend/Cargo.toml'), 'utf8')
@@ -185,6 +223,7 @@ export function checkZeroAiBoundary(root) {
   ];
   return [
     ...coverageErrors,
+    ...checkAdminAllowlist(root),
     ...checkZeroAiSources(
       paths.map(path => [relative(root, path), readFileSync(path, 'utf8')])
     ),

@@ -1,4 +1,6 @@
 #[cfg(not(target_family = "wasm"))]
+mod admin_contract;
+#[cfg(not(target_family = "wasm"))]
 mod billing_contract;
 #[cfg(not(target_family = "wasm"))]
 mod collab_contract;

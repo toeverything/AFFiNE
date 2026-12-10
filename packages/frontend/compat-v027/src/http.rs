@@ -196,6 +196,28 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
         Ok(response)
     }
 
+    /// Send a request without credentials, so a cookie in the response signs nobody in.
+    pub(crate) async fn send_uncredentialed(
+        &mut self,
+        origin: &CanonicalOrigin,
+        request: ApiHttpRequest,
+    ) -> RemoteResult<RawHttpResponse> {
+        if let HttpClient::Web { origin: web_origin } = &self.client
+            && web_origin != origin
+        {
+            return Err(RemoteError::PermissionRevoked);
+        }
+        self.transport
+            .send(RawHttpRequest {
+                method: request.method,
+                url: format!("{origin}{}", request.path),
+                headers: request.headers,
+                body: request.body,
+                credentials_mode: CredentialsMode::Omit,
+            })
+            .await
+    }
+
     pub(crate) async fn checked(
         &mut self,
         origin: &CanonicalOrigin,

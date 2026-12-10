@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod account_settings;
+mod admin;
 pub mod api_client;
 pub mod auth;
 mod billing;

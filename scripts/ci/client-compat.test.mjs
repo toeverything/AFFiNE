@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import {
+  checkAdminAllowlistSources,
   checkNormalDependencies,
   checkWireSources,
   checkZeroAiSources,
@@ -109,6 +110,84 @@ void test('the source gate rejects assistant wire paths, events, and GraphQL doc
     const source = readFileSync(new URL(entry, directory), 'utf8');
     const { errors } = checkWireSources([['core.rs', source]], '');
     assert.notEqual(errors.length, 0, entry);
+  }
+});
+
+void test('the source gate rejects administration wire syntax', () => {
+  for (const source of [
+    '"/api/setup/create-admin-user"',
+    '"query serverSetup { serverConfig { version type initialized } }"',
+    '"query appConfig { appConfig appConfigMetadata }"',
+    '"mutation updateAppConfig($updates: [UpdateAppConfigInput!]!) {"',
+    '"query listUsers($filter: ListUserInput!) {"',
+    'users(filter: $filter) { id }',
+    'banUser(id: $id) { id disabled }',
+    'updateUserFeatures(id: $userId, features: $features)',
+    'sendTestEmail(config: $config)',
+    'rotateAuthSigningKey(expectedActiveKeyId: $id)',
+    '... on UserImportFailedType { email error }',
+    'availableUpgrade { version url }',
+    'summary { retryWait }',
+  ]) {
+    const { errors } = checkWireSources([['core.rs', source]], '');
+    assert.equal(errors.length, 1, source);
+  }
+  for (const source of [
+    'fn create_user(&mut self, user: &NewUser) {}',
+    "fn delete_user<'a>(&'a mut self, user_id: &'a str) {}",
+    'let users = page.users;',
+    'pub available_upgrade: Option<ServerRelease>,',
+  ]) {
+    const { errors } = checkWireSources([['core.rs', source]], '');
+    assert.equal(errors.length, 0, source);
+  }
+  const directory = new URL(
+    '../../packages/common/graphql/src/graphql/admin/',
+    import.meta.url
+  );
+  for (const file of [
+    'admin-mail-deliveries.gql',
+    'admin-server-config.gql',
+    'auth-signing-keys.gql',
+    'change-password-url.gql',
+    'config.gql',
+    'create-user.gql',
+    'delete-user.gql',
+    'disable-user.gql',
+    'enable-user.gql',
+    'get-user-by-email.gql',
+    'import-users.gql',
+    'list-users.gql',
+    'rotate-auth-signing-key.gql',
+    'send-test-email.gql',
+    'update-account-features.gql',
+    'update-account.gql',
+    'update-config.gql',
+    'validate-config.gql',
+  ]) {
+    const source = readFileSync(new URL(file, directory), 'utf8');
+    const { errors } = checkWireSources([['core.rs', source]], '');
+    assert.notEqual(errors.length, 0, file);
+  }
+});
+
+void test('the administration allowlist gate rejects private setting groups', () => {
+  for (const [source, errors] of [
+    ['("payment", "enabled", AdminField::Payment),', 1],
+    ['let ga = at(config, "telemetry", "ga4.apiSecret");', 1],
+    ['struct CaptchaConfig;', 1],
+    ['"metrics.enabled"', 1],
+    ['"crypto.privateKey"', 1],
+    ['let groups = UNKNOWN_CONFIG_GROUPS;', 1],
+    ['("mailer", "SMTP.host", AdminField::SmtpHost),', 0],
+    ['("storages", "blob.storage", AdminField::ObjectStorage),', 0],
+    ['indexer_endpoint: Option<String>,', 0],
+  ]) {
+    assert.equal(
+      checkAdminAllowlistSources([['admin.rs', source]]).length,
+      errors,
+      source
+    );
   }
 });
 
