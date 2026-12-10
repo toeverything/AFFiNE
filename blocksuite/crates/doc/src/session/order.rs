@@ -1,6 +1,7 @@
 //! Registration order for document references and tie order for canvas elements.
 
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
@@ -45,17 +46,47 @@ fn array_index(id: &str) -> u32 {
     u32::MAX
 }
 
-fn upsert_entry(
+#[derive(Clone, Copy, PartialEq)]
+enum Registration {
+    Frame,
+    Surface,
+    Group,
+    Other,
+}
+
+/// A key of a change, its new registration, and its identity until a registered entry takes it.
+type KeyChange<'a> = (&'a str, Registration, Option<TypeIdentity>);
+
+/// Update in place the entries that `changes` (sorted by key) registers as `kind`, remove the
+/// entries of the other changed keys, and append the identities that no entry took to `added`
+/// in key order.
+fn apply_key_changes(
     entries: &mut Vec<(String, TypeIdentity)>,
+    changes: &mut [KeyChange<'_>],
+    kind: Registration,
     added: &mut Vec<(String, TypeIdentity)>,
-    key: &str,
-    identity: TypeIdentity,
 ) {
-    if let Some((_, existing)) = entries.iter_mut().find(|(registered, _)| registered == key) {
-        *existing = identity;
-    } else {
-        added.push((key.to_owned(), identity));
-    }
+    entries.retain_mut(|(key, identity)| {
+        let Ok(index) = changes.binary_search_by_key(&key.as_str(), |&(changed, ..)| changed)
+        else {
+            return true;
+        };
+        let (_, registration, next) = &mut changes[index];
+        if *registration != kind {
+            return false;
+        }
+        // Only the first entry of a key takes the new identity.
+        if let Some(next) = next.take() {
+            *identity = next;
+        }
+        true
+    });
+    added.extend(
+        changes
+            .iter_mut()
+            .filter(|(_, registration, _)| *registration == kind)
+            .filter_map(|(key, _, next)| next.take().map(|id| ((*key).to_owned(), id))),
+    );
 }
 
 fn published_ids(previous: &Arc<[String]>, entries: &[(String, TypeIdentity)]) -> Arc<[String]> {
@@ -194,42 +225,45 @@ impl PageDocSession {
     }
 
     fn sync_block_registrations(&self, order: &mut RegistrationOrder, keys: BTreeSet<&str>) {
+        // `keys` iterates in ascending order, so `changes` is sorted for binary search.
+        let mut changes: Vec<KeyChange<'_>> = keys
+            .into_iter()
+            .map(|key| {
+                let block = map_identity(self.map_value(&self.blocks_target, key));
+                let flavour = block.as_ref().and_then(|id| {
+                    self.map_value(&TypeTarget::Identity(id.clone()), "sys:flavour")
+                });
+                let registration = match flavour {
+                    Some(SessionReadValue::Any(Any::String(flavour))) => match flavour.as_str() {
+                        "affine:frame" => Registration::Frame,
+                        "affine:surface" => Registration::Surface,
+                        _ => Registration::Other,
+                    },
+                    _ => Registration::Other,
+                };
+                (key, registration, block)
+            })
+            .collect();
         let mut added_frames = Vec::new();
         let mut added_surfaces = Vec::new();
-        for key in keys {
-            let block = map_identity(self.map_value(&self.blocks_target, key));
-            let flavour = block
-                .as_ref()
-                .and_then(|id| self.map_value(&TypeTarget::Identity(id.clone()), "sys:flavour"));
-            match (block, flavour) {
-                (Some(id), Some(SessionReadValue::Any(Any::String(flavour))))
-                    if flavour == "affine:frame" =>
-                {
-                    upsert_entry(&mut order.frame_entries, &mut added_frames, key, id);
-                    order
-                        .surface_entries
-                        .retain(|(registered, _)| registered != key);
-                    order.group_ids_by_surface.remove(key);
-                }
-                (Some(id), Some(SessionReadValue::Any(Any::String(flavour))))
-                    if flavour == "affine:surface" =>
-                {
-                    upsert_entry(&mut order.surface_entries, &mut added_surfaces, key, id);
-                    order.pending_surface_baselines.insert(key.to_owned());
-                    order
-                        .frame_entries
-                        .retain(|(registered, _)| registered != key);
-                    self.sync_group_registrations(order, key, None);
-                }
-                _ => {
-                    order
-                        .frame_entries
-                        .retain(|(registered, _)| registered != key);
-                    order
-                        .surface_entries
-                        .retain(|(registered, _)| registered != key);
-                    order.group_ids_by_surface.remove(key);
-                }
+        apply_key_changes(
+            &mut order.frame_entries,
+            &mut changes,
+            Registration::Frame,
+            &mut added_frames,
+        );
+        apply_key_changes(
+            &mut order.surface_entries,
+            &mut changes,
+            Registration::Surface,
+            &mut added_surfaces,
+        );
+        for &(key, registration, _) in &changes {
+            if registration == Registration::Surface {
+                order.pending_surface_baselines.insert(key.to_owned());
+                self.sync_group_registrations(order, key, None);
+            } else {
+                order.group_ids_by_surface.remove(key);
             }
         }
         if added_frames.is_empty() && added_surfaces.is_empty() {
@@ -286,13 +320,23 @@ impl PageDocSession {
         if let Some(keys) = keys
             && bucket.map == map
         {
-            for key in keys {
-                if let Some(id) = group_identity(self.map_value(&target, key)) {
-                    upsert_entry(&mut bucket.entries, &mut added, key, id);
-                } else {
-                    bucket.entries.retain(|(registered, _)| registered != key);
-                }
-            }
+            let mut changes: Vec<KeyChange<'_>> = keys
+                .into_iter()
+                .map(|key| {
+                    let id = group_identity(self.map_value(&target, key));
+                    let registration = match id {
+                        Some(_) => Registration::Group,
+                        None => Registration::Other,
+                    };
+                    (key, registration, id)
+                })
+                .collect();
+            apply_key_changes(
+                &mut bucket.entries,
+                &mut changes,
+                Registration::Group,
+                &mut added,
+            );
         } else {
             let Ok(entries) = self.session.read_map(&target) else {
                 return;
@@ -343,33 +387,68 @@ impl PageDocSession {
         surface_id: &str,
         entries: &[(String, SessionReadValue)],
     ) -> Vec<String> {
-        let present: BTreeMap<&str, (u64, u64)> = entries
+        self.refresh_surface_order_in_place(surface_id, entries);
+        self.surface_element_order
+            .borrow()
+            .get(surface_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Update the order of `surface_id` in place as `refresh_surface_element_order` does.
+    /// Return `true` when the surface had no order yet or its order changed.
+    fn refresh_surface_order_in_place(
+        &self,
+        surface_id: &str,
+        entries: &[(String, SessionReadValue)],
+    ) -> bool {
+        // Each key with its tie order and whether the current order already holds it.
+        let mut present: Vec<(&str, (u64, u64), bool)> = entries
             .iter()
             .map(|(k, v)| {
                 let key_order = match v {
                     SessionReadValue::Map(TypeIdentity::Item(id)) => (id.client, id.clock),
                     _ => (0, u64::MAX),
                 };
-                (k.as_str(), key_order)
+                (k.as_str(), key_order, false)
             })
             .collect();
-        let mut map = self.surface_element_order.borrow_mut();
-        let order = map.entry(surface_id.to_string()).or_default();
-        order.retain(|k| present.contains_key(k.as_str()));
-        let existing: BTreeSet<String> = order.iter().cloned().collect();
-        let mut added: Vec<(&str, (u64, u64))> = present
-            .iter()
-            .filter(|(k, _)| !existing.contains(**k))
-            .map(|(&k, &ord)| (k, ord))
-            .collect();
-        added.sort_by(|a, b| {
-            b.1.0
-                .cmp(&a.1.0)
-                .then_with(|| a.1.1.cmp(&b.1.1))
-                .then_with(|| a.0.cmp(b.0))
+        present.sort_by_key(|&(k, ..)| k);
+        // Keep the last value of a repeated key, as a map built from `entries` does.
+        present.dedup_by(|later, earlier| {
+            let same = later.0 == earlier.0;
+            if same {
+                earlier.1 = later.1;
+            }
+            same
         });
-        order.extend(added.into_iter().map(|(k, _)| k.to_string()));
-        order.clone()
+        let sort_added = |added: &mut Vec<(&str, (u64, u64), bool)>| {
+            added.sort_unstable_by_key(|&(k, (client, clock), _)| (Reverse(client), clock, k));
+        };
+        let mut map = self.surface_element_order.borrow_mut();
+        let Some(order) = map.get_mut(surface_id) else {
+            sort_added(&mut present);
+            let order = present.into_iter().map(|(k, ..)| k.to_owned()).collect();
+            map.insert(surface_id.to_owned(), order);
+            return true;
+        };
+        let len = order.len();
+        order.retain(|k| {
+            let found = present.binary_search_by_key(&k.as_str(), |&(p, ..)| p);
+            if let Ok(index) = found {
+                present[index].2 = true;
+            }
+            found.is_ok()
+        });
+        let removed = order.len() != len;
+        // The order holds each key once, so equal lengths mean the same key set.
+        if order.len() == present.len() {
+            return removed;
+        }
+        present.retain(|&(.., held)| !held);
+        sort_added(&mut present);
+        order.extend(present.into_iter().map(|(k, ..)| k.to_owned()));
+        true
     }
 
     /// Lock baseline element order for local surfaces before integrating a remote update.
@@ -399,7 +478,7 @@ impl PageDocSession {
                 .clear();
             for (sid, ident) in to_refresh {
                 if let Some(entries) = self.read_surface_element_entries(&ident) {
-                    self.refresh_surface_element_order(&sid, &entries);
+                    self.refresh_surface_order_in_place(&sid, &entries);
                 }
             }
         }
@@ -447,15 +526,10 @@ impl PageDocSession {
                 .find(|(id, _)| id == block_id)
                 .map(|(_, i)| i.clone())
         };
-        let before = self.surface_element_order.borrow().get(block_id).cloned();
         if let Some(ident) = ident
             && let Some(entries) = self.read_surface_element_entries(&ident)
         {
-            return before.as_deref()
-                != Some(
-                    self.refresh_surface_element_order(block_id, &entries)
-                        .as_slice(),
-                );
+            return self.refresh_surface_order_in_place(block_id, &entries);
         }
         self.surface_element_order
             .borrow_mut()
@@ -488,7 +562,7 @@ impl PageDocSession {
                 Some(SessionReadValue::Any(Any::String(f))) if f == "affine:surface"
             );
             if is_surface && let Some(entries) = self.read_surface_element_entries(&ident) {
-                self.refresh_surface_element_order(&block_id, &entries);
+                self.refresh_surface_order_in_place(&block_id, &entries);
                 live.insert(block_id);
             }
         }
@@ -575,6 +649,226 @@ mod tests {
                 "00"
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn batched_registration_updates_removes_and_appends_mixed_keys_like_a_cold_replica() -> DocResult
+    {
+        use crate::schema::ParagraphType;
+
+        let mut page = PageDocSession::new("page", 42)?;
+        page.add_block("surface", BlockSpec::Surface, None, None, 1)?;
+        let frames: Vec<String> = (0..12).map(|i| format!("f{i:02}")).collect();
+        let groups: Vec<String> = (0..10).map(|i| format!("g{i:02}")).collect();
+        page.structural_edit(2, |page| {
+            for id in &frames {
+                add_frame(page, id, 2)?;
+            }
+            for id in &groups {
+                add_group(page, "surface", id, "a0")?;
+            }
+            Ok(())
+        })?;
+        page.stop_capturing()?;
+        page.structural_edit(3, |page| {
+            let blocks = page.blocks_target.clone();
+            for id in ["f01", "f05", "f09"] {
+                page.session.map_remove(&blocks, id)?;
+            }
+            let frame = BlockSpec::Frame {
+                title: "Replacement".into(),
+                xywh: None,
+                presentation_index: None,
+            };
+            page.session.map_set(
+                &blocks,
+                "f03".into(),
+                y_octo::SessionValue::Map(frame.into_yblock_entries("f03")),
+            )?;
+            let paragraph = BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "x".into(),
+            };
+            page.session.map_set(
+                &blocks,
+                "f07".into(),
+                y_octo::SessionValue::Map(paragraph.into_yblock_entries("f07")),
+            )?;
+            add_frame(page, "n2", 3)?;
+            add_frame(page, "n1", 3)?;
+            for id in ["g02", "g06"] {
+                page.remove_surface_element("surface", id, 3)?;
+            }
+            add_group(page, "surface", "g04", "a1")?;
+            add_group(page, "surface", "h2", "a0")?;
+            add_group(page, "surface", "h1", "a0")
+        })?;
+        let registration = page.read_page_snapshot()?.surface_ref_registration;
+        assert_eq!(
+            registration.frame_ids.as_ref(),
+            [
+                "f00", "f02", "f03", "f04", "f06", "f08", "f10", "f11", "n2", "n1"
+            ]
+        );
+        assert_eq!(
+            registration.group_ids.as_ref(),
+            [
+                "g00", "g01", "g03", "g04", "g05", "g07", "g08", "g09", "h2", "h1"
+            ]
+        );
+        let mut cold = PageDocSession::new("page", 43)?;
+        cold.apply_remote_update_v1(&page.encode_update_v1()?)?;
+        assert_eq!(
+            registration,
+            cold.read_page_snapshot()?.surface_ref_registration
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn surface_order_in_place_matches_reference_order_and_change_flag() -> DocResult {
+        fn reference(
+            order: &mut BTreeMap<String, Vec<String>>,
+            surface_id: &str,
+            entries: &[(String, SessionReadValue)],
+        ) -> bool {
+            let before = order.get(surface_id).cloned();
+            let present: BTreeMap<&str, (u64, u64)> = entries
+                .iter()
+                .map(|(k, v)| match v {
+                    SessionReadValue::Map(TypeIdentity::Item(id)) => {
+                        (k.as_str(), (id.client, id.clock))
+                    }
+                    _ => (k.as_str(), (0, u64::MAX)),
+                })
+                .collect();
+            let order = order.entry(surface_id.to_owned()).or_default();
+            order.retain(|k| present.contains_key(k.as_str()));
+            let existing: BTreeSet<String> = order.iter().cloned().collect();
+            let mut added: Vec<_> = present
+                .into_iter()
+                .filter(|(k, _)| !existing.contains(*k))
+                .collect();
+            added.sort_by(|a, b| {
+                b.1.0
+                    .cmp(&a.1.0)
+                    .then_with(|| a.1.1.cmp(&b.1.1))
+                    .then_with(|| a.0.cmp(b.0))
+            });
+            order.extend(added.into_iter().map(|(k, _)| k.to_owned()));
+            before.as_ref() != Some(order)
+        }
+        let item = |key: &str, client: u64, clock: u64| {
+            (
+                key.to_owned(),
+                SessionReadValue::Map(TypeIdentity::Item(y_octo::Id::new(client, clock))),
+            )
+        };
+        let other = |key: &str| (key.to_owned(), SessionReadValue::Any(Any::Null));
+
+        let page = PageDocSession::new("order", 1)?;
+        // Steps on one surface: entries, expected order, expected change flag.
+        let steps: Vec<(Vec<(String, SessionReadValue)>, &[&str], bool)> = vec![
+            (vec![], &[], true),
+            (vec![], &[], false),
+            (
+                vec![
+                    item("a", 1, 5),
+                    item("b", 9, 7),
+                    item("c", 9, 2),
+                    other("d"),
+                ],
+                &["c", "b", "a", "d"],
+                true,
+            ),
+            (
+                vec![
+                    item("a", 1, 6),
+                    item("b", 9, 7),
+                    item("c", 9, 2),
+                    other("d"),
+                ],
+                &["c", "b", "a", "d"],
+                false,
+            ),
+            (
+                vec![
+                    item("a", 1, 5),
+                    item("e", 1, 1),
+                    item("c", 9, 2),
+                    other("d"),
+                ],
+                &["c", "a", "d", "e"],
+                true,
+            ),
+            (
+                vec![item("a", 1, 5), item("c", 9, 2), other("d")],
+                &["c", "a", "d"],
+                true,
+            ),
+            (
+                vec![
+                    item("x", 1, 1),
+                    item("x", 7, 1),
+                    item("y", 3, 1),
+                    item("a", 1, 5),
+                ],
+                &["a", "x", "y"],
+                true,
+            ),
+        ];
+        let mut expected_map = BTreeMap::new();
+        for (index, (entries, order, changed)) in steps.iter().enumerate() {
+            assert_eq!(
+                page.refresh_surface_order_in_place("s", entries),
+                *changed,
+                "step {index}"
+            );
+            assert!(reference(&mut expected_map, "s", entries) == *changed);
+            assert_eq!(
+                page.surface_element_order.borrow()["s"],
+                *order,
+                "step {index}"
+            );
+        }
+
+        // Random add, remove, and identity changes against the reference.
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |bound: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % bound
+        };
+        let mut live: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
+        for round in 0..300 {
+            for _ in 0..next(6) {
+                let key = next(64);
+                match next(3) {
+                    0 => drop(live.remove(&key)),
+                    _ => drop(live.insert(key, (next(4), next(1000)))),
+                }
+            }
+            let mut entries: Vec<_> = live
+                .iter()
+                .map(|(key, &(client, clock))| item(&format!("k{key}"), client, clock))
+                .collect();
+            if round % 7 == 0 {
+                entries.push(item("k1", next(4), next(1000)));
+            }
+            let surface = ["s1", "s2"][round % 2];
+            assert_eq!(
+                page.refresh_surface_order_in_place(surface, &entries),
+                reference(&mut expected_map, surface, &entries),
+                "round {round}"
+            );
+            assert_eq!(
+                page.surface_element_order.borrow()[surface],
+                expected_map[surface],
+                "round {round}"
+            );
+        }
         Ok(())
     }
 
