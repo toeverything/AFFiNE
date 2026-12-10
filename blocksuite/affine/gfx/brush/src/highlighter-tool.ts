@@ -107,6 +107,12 @@ export class HighlighterTool extends BaseTool {
 
     const [modelX, modelY] = this.gfx.viewport.toModelCoord(pointX, pointY);
 
+    // Refresh the view-space cursor even if this sample turns out to be a
+    // duplicate: after a mid-stroke pan, the last model point sits at new
+    // view coordinates, and `_lastPoint` drives Shift-snapping and the
+    // straight-line angle for the next sample.
+    this._lastPoint = [pointX, pointY];
+
     // The release usually sits on top of the last move. `points` and
     // `pressures` are index aligned, so a rejected sample must not be pushed
     // into either of them. A sample that only changes pressure is still
@@ -127,7 +133,6 @@ export class HighlighterTool extends BaseTool {
       return false;
     }
 
-    this._lastPoint = [pointX, pointY];
     this._draggingPathPoints = [...this._draggingPathPoints, [modelX, modelY]];
 
     this.gfx.updateElement(this._draggingElement, {
