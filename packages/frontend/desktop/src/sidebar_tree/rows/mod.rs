@@ -17,7 +17,7 @@ use super::{
     row_shell::{NodeIcon, chevron, icon_view, indent, nav_row, node_icon, row_shell, title_label},
 };
 use crate::{
-    COLLECTION_ICON_SVG, DesktopPalette, JOURNAL_ICON_SVG, TRASH_ICON_SVG,
+    COLLECTION_ICON_SVG, DesktopPalette, TRASH_ICON_SVG,
     doc_store::{DesktopDocStore, DocViews},
     sidebar::{SidebarState, TreeTarget, add_doc_or_folder, route_row},
     split_view::DesktopRoute,
@@ -29,6 +29,8 @@ mod actions;
 mod folder_group;
 mod presentation;
 pub(super) mod template;
+
+const LEARN_MORE_ICON_SVG: &[u8] = icons::JOURNAL.svg.as_bytes();
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_row(
@@ -91,7 +93,7 @@ pub(super) fn render_row(
         }
         SidebarRow::LearnMore => nav_row(
             "desktop.sidebar.learn_more",
-            JOURNAL_ICON_SVG,
+            LEARN_MORE_ICON_SVG,
             learn_more,
             false,
             palette,
@@ -387,4 +389,17 @@ fn add_button_el(
         .size(px(size))
         .rounded(px(4.0))
         .child(icon_view(glyph.svg.as_bytes(), palette).size(px(14.0)))
+}
+
+#[cfg(test)]
+mod tests {
+    use ui_tokens::icons;
+
+    use super::LEARN_MORE_ICON_SVG;
+
+    #[test]
+    fn learn_more_row_uses_official_journal_book_icon() {
+        assert_eq!(LEARN_MORE_ICON_SVG, icons::JOURNAL.svg.as_bytes());
+        assert_ne!(LEARN_MORE_ICON_SVG, icons::TODAY.svg.as_bytes());
+    }
 }

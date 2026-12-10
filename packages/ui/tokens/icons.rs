@@ -39,6 +39,7 @@ pub const HEADING_3: IconDef = IconDef { name: "Heading3Icon", svg: "<svg xmlns=
 pub const HEADING_4: IconDef = IconDef { name: "Heading4Icon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M18.79 15.76v1.93c0 .55.29.87.79.87.51 0 .8-.31.8-.87v-1.93h.99c.54 0 .85-.27.85-.72 0-.47-.31-.73-.85-.73h-.99V6.7c0-.89-.49-1.38-1.35-1.38-.66 0-1.1.29-1.66 1.11-2.16 3.24-3.02 4.61-4.38 7.01-.33.61-.45.94-.45 1.29 0 .63.5 1.02 1.24 1.02zm0-1.46H14.15v-.1c1.25-2.16 2.94-4.88 4.56-7.27h.09zM2.95 5.71a.73.73 0 0 1 .73.73v5.08h5.86V6.44a.73.73 0 0 1 1.46 0v11.62a.73.73 0 0 1-1.46 0v-5.08H3.68v5.08a.73.73 0 0 1-1.46 0V6.44a.73.73 0 0 1 .73-.73\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
 pub const HEADING_5: IconDef = IconDef { name: "Heading5Icon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M13.62 15.05c-.41 0-.68.32-.68.78 0 1.3 1.53 2.8 3.99 2.8 2.59 0 4.44-1.82 4.44-4.39 0-2.41-1.66-4.1-4.03-4.1-1.07 0-2.16.45-2.58 1.07h-.09l.35-4.14h5.01c.55 0 .86-.25.86-.7 0-.46-.32-.73-.86-.73h-5.22c-.8 0-1.2.33-1.26 1.01l-.41 5.21c-.05.72.22 1.14.75 1.14.3 0 .48-.11 1.16-.74a2.77 2.77 0 0 1 1.91-.73c1.61 0 2.75 1.15 2.75 2.79 0 1.71-1.18 2.9-2.87 2.9-1.12 0-1.97-.54-2.48-1.53-.24-.47-.45-.64-.76-.64M3.08 5.9c.39 0 .71.32.71.72v4.96h5.72V6.62a.71.71 0 1 1 1.43 0v11.35a.71.71 0 1 1-1.43 0v-4.96H3.8v4.96a.71.71 0 1 1-1.43 0V6.62c0-.4.32-.71.71-.71\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
 pub const HEADING_6: IconDef = IconDef { name: "Heading6Icon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M17.65 5.52c-3.1 0-4.83 2.49-4.83 6.98 0 1.93.32 3.38.96 4.41.77 1.2 2.03 1.86 3.6 1.86 2.59 0 4.35-1.75 4.35-4.31 0-2.44-1.66-4.14-4.03-4.14-1.46 0-2.79.8-3.22 1.94h-.07c.03-3.49 1.13-5.32 3.21-5.32.83 0 1.53.3 2.2.96.34.33.53.43.79.43.4 0 .69-.3.69-.7 0-.43-.37-.94-.99-1.34-.71-.49-1.67-.76-2.67-.76m-.2 11.84c-1.65 0-2.81-1.19-2.81-2.86 0-1.65 1.13-2.81 2.74-2.81 1.66 0 2.74 1.12 2.74 2.82 0 1.72-1.07 2.85-2.68 2.85m-14-11.37c.4 0 .72.32.72.72v4.98h5.74V6.71a.72.72 0 0 1 1.43 0v11.4a.72.72 0 1 1-1.43 0v-4.98H4.17v4.98a.72.72 0 1 1-1.43 0V6.71c0-.4.32-.72.72-.72\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
+pub const HEADINGS: IconDef = IconDef { name: "HeadingsIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M7.42 4c.51 0 .92.4.92.89v6.21h7.34V4.89c0-.49.41-.89.92-.89s.92.4.92.89v14.21c0 .49-.41.89-.92.89a.91.91 0 0 1-.92-.89v-6.21H8.33v6.21c0 .49-.41.89-.92.89a.91.91 0 0 1-.92-.89V4.89C6.5 4.4 6.91 4 7.42 4\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
 pub const BULLETED_LIST: IconDef = IconDef { name: "BulletedListIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M4.3 7.5a1 1 0 1 0 0-2 1 1 0 0 0 0 2m4.03-1.75a.75.75 0 0 0 0 1.5l11.92 0a.75.75 0 0 0 0-1.5zm0 5.5a.75.75 0 1 0 0 1.5l11.92 0a.75.75 0 1 0 0-1.5zm0 5.5a.75.75 0 1 0 0 1.5l11.92 0a.75.75 0 0 0 0-1.5zM5.3 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0m-1 6.5a1 1 0 1 0 0-2 1 1 0 0 0 0 2\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
 pub const NUMBERED_LIST: IconDef = IconDef { name: "NumberedListIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M4.13 5.76a.6.6 0 0 0 .15-.08l.26-.18V7.64c0 .19.06.35.18.47a.66.66 0 0 0 .47.18c.19 0 .35-.06.47-.18a.64.64 0 0 0 .18-.47V4.93a.7.7 0 0 0-.2-.52c-.13-.13-.32-.2-.53-.2-.22 0-.43.02-.68.18l-.68.45a.53.53 0 0 0-.25.46c0 .27.2.47.46.47a.5.5 0 0 0 .17-.02m5.28-.16a.77.77 0 0 0 0 1.54h10.33a.77.77 0 1 0 0-1.54zm0 5.63a.77.77 0 0 0 0 1.54h10.33a.77.77 0 1 0 0-1.54zm0 5.63a.77.77 0 1 0 0 1.54h10.33a.77.77 0 1 0 0-1.54zm-2.78-5.75q.02-.1.02-.21c0-.68-.58-1.14-1.49-1.14-.65 0-1.18.28-1.37.72.2-.44.72-.72 1.37-.72.91 0 1.49.46 1.49 1.13q0 .11-.02.21m-1.5 1.64v.02h1.18c.27 0 .43.16.43.41 0-.25-.16-.41-.43-.41H5.13zm-1.38.24c.04-.14.13-.26.28-.39l1.03-.88c.34-.29.48-.45.52-.62-.04.17-.19.33-.52.62l-1.03.88c-.16.13-.25.25-.28.39m.76-1.81a.8.8 0 0 0 .25-.25.7.7 0 0 1 .18-.19.36.36 0 0 1 .2-.05c.11 0 .2.03.26.09.06.05.09.12.09.21 0 .17-.08.3-.5.67l-1.03.88c-.22.18-.34.37-.34.61 0 .16.05.3.15.41.11.11.27.16.46.16h2.07a.54.54 0 0 0 .39-.15.51.51 0 0 0 .14-.37.5.5 0 0 0-.14-.37.54.54 0 0 0-.39-.14h-.93l.5-.43c.29-.25.51-.45.65-.65.15-.21.22-.42.22-.69 0-.37-.16-.68-.44-.9-.28-.22-.68-.34-1.15-.34-.68 0-1.25.29-1.47.78a.7.7 0 0 0-.06.28c0 .16.05.29.15.39.1.1.24.14.4.14a.6.6 0 0 0 .32-.08m-.83 4.9c.15-.41.67-.85 1.56-.85.46 0 .87.1 1.16.29a1 1 0 0 1 .48.87c0 .48-.31.8-.69.94.23.05.43.14.58.28.18.17.29.4.29.69 0 .41-.17.74-.49.97-.31.23-.76.35-1.31.35-.96 0-1.5-.46-1.64-.87a.7.7 0 0 1-.04-.23.5.5 0 0 1 .16-.39.6.6 0 0 1 .41-.14q.17 0 .31.06.13.07.22.2a.8.8 0 0 0 .24.25c.09.06.21.09.38.09.28 0 .46-.17.46-.38a.33.33 0 0 0-.14-.29c-.1-.07-.24-.1-.44-.1H5.11a.48.48 0 0 1-.35-.12.44.44 0 0 1-.12-.32c0-.12.04-.24.12-.32.08-.08.2-.13.35-.13h.03c.18 0 .31-.04.4-.1a.32.32 0 0 0 .13-.27.32.32 0 0 0-.11-.26.5.5 0 0 0-.32-.1.57.57 0 0 0-.29.07.53.53 0 0 0-.2.21.7.7 0 0 1-.24.27.64.64 0 0 1-.34.08.55.55 0 0 1-.4-.14.5.5 0 0 1-.14-.36c0-.09.01-.15.04-.24\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
 pub const CHECKBOX_UNCHECKED: IconDef = IconDef { name: "CheckBoxUnIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M6 3.25A2.75 2.75 0 0 0 3.25 6v12A2.75 2.75 0 0 0 6 20.75h12A2.75 2.75 0 0 0 20.75 18V6A2.75 2.75 0 0 0 18 3.25zM4.75 6c0-.69.56-1.25 1.25-1.25h12c.69 0 1.25.56 1.25 1.25v12c0 .69-.56 1.25-1.25 1.25H6c-.69 0-1.25-.56-1.25-1.25z\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
@@ -76,6 +77,7 @@ pub const NEW_XXX_EDGELESS: IconDef = IconDef { name: "NewXxxEdgelessIcon", svg:
 pub const ELLIPSE: IconDef = IconDef { name: "EllipseIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M12 3.75a8.25 8.25 0 1 0 0 16.5 8.25 8.25 0 0 0 0-16.5M2.25 12c0-5.39 4.37-9.75 9.75-9.75s9.75 4.37 9.75 9.75-4.37 9.75-9.75 9.75S2.25 17.39 2.25 12\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
 pub const MORE_HORIZONTAL: IconDef = IconDef { name: "MoreHorizontalIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M4.5 12a1.73 1.73 0 1 0 3.46 0A1.73 1.73 0 0 0 4.5 12m7.5 1.73a1.73 1.73 0 1 1 0-3.46 1.73 1.73 0 0 1 0 3.46m5.77 0a1.73 1.73 0 1 1 0-3.46 1.73 1.73 0 0 1 0 3.46\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
 pub const INFORMATION: IconDef = IconDef { name: "InformationIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M3.75 12a8.25 8.25 0 1 1 16.5 0 8.25 8.25 0 0 1-16.5 0M12 2.25c-5.39 0-9.75 4.37-9.75 9.75s4.37 9.75 9.75 9.75 9.75-4.37 9.75-9.75S17.39 2.25 12 2.25M13 8a1 1 0 1 1-2 0 1 1 0 0 1 2 0m-1 2.75a.75.75 0 0 1 .75.75v5a.75.75 0 0 1-1.5 0v-5a.75.75 0 0 1 .75-.75\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
+pub const INFO: IconDef = IconDef { name: "InfoIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M20.75 6a.75.75 0 0 1-.75.75h-9.35a2.75 2.75 0 0 1-5.29 0H4a.75.75 0 0 1 0-1.5h1.35a2.75 2.75 0 0 1 5.29 0H20a.75.75 0 0 1 .75.75m0 6a.75.75 0 0 1-.75.75h-1.35a2.75 2.75 0 0 1-5.29 0H4a.75.75 0 0 1 0-1.5h9.35a2.75 2.75 0 0 1 5.29 0H20a.75.75 0 0 1 .75.75m0 6a.75.75 0 0 1-.75.75h-9.35a2.75 2.75 0 0 1-5.29 0H4a.75.75 0 0 1 0-1.5h1.35a2.75 2.75 0 0 1 5.29 0H20a.75.75 0 0 1 .75.75m-3.5-6a1.25 1.25 0 1 0-2.5 0 1.25 1.25 0 0 0 2.5 0m-8-6a1.25 1.25 0 1 0-2.5 0 1.25 1.25 0 0 0 2.5 0m0 12a1.25 1.25 0 1 0-2.5 0 1.25 1.25 0 0 0 2.5 0\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
 pub const ACCOUNT: IconDef = IconDef { name: "AccountIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M12 3.75a3.25 3.25 0 1 0 0 6.5 3.25 3.25 0 0 0 0-6.5M7.25 7a4.75 4.75 0 1 1 9.5 0 4.75 4.75 0 0 1-9.5 0M12 14.75a6.25 6.25 0 0 0-6 4.49.67.67 0 0 0 .16.67c.18.2.49.35.84.35h10c.35 0 .65-.15.84-.35a.67.67 0 0 0 .16-.67A6.25 6.25 0 0 0 12 14.75m-7.44 4.07a7.75 7.75 0 0 1 14.88 0 2.16 2.16 0 0 1-.5 2.1A2.64 2.64 0 0 1 17 21.75H7a2.64 2.64 0 0 1-1.94-.83 2.16 2.16 0 0 1-.5-2.1\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
 pub const WARNING: IconDef = IconDef { name: "WarningIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M12 4.75a7.25 7.25 0 1 0 0 14.5 7.25 7.25 0 0 0 0-14.5M3.25 12a8.75 8.75 0 1 1 17.5 0 8.75 8.75 0 0 1-17.5 0M12 7.69a.75.75 0 0 1 .75.75V12a.75.75 0 0 1-1.5 0V8.44a.75.75 0 0 1 .75-.75m-.75 7.86a.75.75 0 0 1 .75-.75h.01a.75.75 0 1 1 0 1.5H12a.75.75 0 0 1-.75-.75\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
 pub const SHAPE: IconDef = IconDef { name: "ShapeIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M12 3.25a.75.75 0 0 1 .65.38l3.56 6.22a.75.75 0 0 1-.65 1.12H8.44a.75.75 0 0 1-.65-1.12l3.56-6.22A.75.75 0 0 1 12 3.25M9.74 9.47h4.53L12 5.51zM7.11 14.53a2.36 2.36 0 1 0 0 4.72 2.36 2.36 0 0 0 0-4.72m-3.86 2.36a3.86 3.86 0 1 1 7.72 0 3.86 3.86 0 0 1-7.72 0m9.78-3.11a.75.75 0 0 1 .75-.75H20a.75.75 0 0 1 .75.75V20a.75.75 0 0 1-.75.75h-6.22a.75.75 0 0 1-.75-.75zm1.5.75v4.72h4.72v-4.72z\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
@@ -102,6 +104,7 @@ pub const MINUS: IconDef = IconDef { name: "MinusIcon", svg: "<svg xmlns=\"http:
 pub const DATABASE_TABLE_VIEW: IconDef = IconDef { name: "DatabaseTableViewIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M3.25 6A2.75 2.75 0 0 1 6 3.25h12A2.75 2.75 0 0 1 20.75 6v12A2.75 2.75 0 0 1 18 20.75H6A2.75 2.75 0 0 1 3.25 18zM6 4.75c-.69 0-1.25.56-1.25 1.25v2.25h14.5V6c0-.69-.56-1.25-1.25-1.25zM4.75 18V9.75h3v9.5H6c-.69 0-1.25-.56-1.25-1.25m4.5 1.25H18c.69 0 1.25-.56 1.25-1.25V9.75h-10z\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
 pub const PROGRESS: IconDef = IconDef { name: "ProgressIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M15 4.25a.75.75 0 0 1 .75.75v1.25H19A2.75 2.75 0 0 1 21.75 9v6A2.75 2.75 0 0 1 19 17.75h-3.25V19a.75.75 0 0 1-1.5 0v-1.25H5A2.75 2.75 0 0 1 2.25 15V9A2.75 2.75 0 0 1 5 6.25h9.25V5a.75.75 0 0 1 .75-.75M5 7.75h9.25v8.5H5c-.69 0-1.25-.56-1.25-1.25V9c0-.69.56-1.25 1.25-1.25m10.75 0v8.5H19c.69 0 1.25-.56 1.25-1.25V9c0-.69-.56-1.25-1.25-1.25zm-3 2.25a.75.75 0 0 0-1.5 0v4a.75.75 0 0 0 1.5 0zM9 9.25a.75.75 0 0 1 .75.75v4a.75.75 0 0 1-1.5 0v-4A.75.75 0 0 1 9 9.25M6.75 10a.75.75 0 0 0-1.5 0v4a.75.75 0 0 0 1.5 0z\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
 pub const SINGLE_SELECT: IconDef = IconDef { name: "SingleSelectIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M3.75 12a8.25 8.25 0 1 1 16.5 0 8.25 8.25 0 0 1-16.5 0M12 2.25c-5.39 0-9.75 4.37-9.75 9.75s4.37 9.75 9.75 9.75 9.75-4.37 9.75-9.75S17.39 2.25 12 2.25m-2.47 8.22a.75.75 0 0 0-1.06 1.06l3 3a.75.75 0 0 0 1.06 0l3-3a.75.75 0 1 0-1.06-1.06L12 12.94z\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
+pub const SINGLE_SELECT_CHECK_SOLID: IconDef = IconDef { name: "SingleSelectCheckSolidIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M12 2.25c-5.39 0-9.75 4.37-9.75 9.75s4.37 9.75 9.75 9.75 9.75-4.37 9.75-9.75S17.39 2.25 12 2.25m4.63 7.21a.75.75 0 0 0-1.1-1.02l-5.16 5.59-1.96-1.96a.75.75 0 0 0-1.06 1.06l2.51 2.51a.75.75 0 0 0 1.08-.02z\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
 pub const CENTER_PEEK: IconDef = IconDef { name: "CenterPeekIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M5 4.75a.25.25 0 0 0-.25.25v2a.75.75 0 0 1-1.5 0V5c0-.97.78-1.75 1.75-1.75h2a.75.75 0 0 1 0 1.5zM16.25 4a.75.75 0 0 1 .75-.75h2c.97 0 1.75.78 1.75 1.75v2a.75.75 0 0 1-1.5 0V5a.25.25 0 0 0-.25-.25h-2a.75.75 0 0 1-.75-.75m-9 5.1c0-.47.38-.85.85-.85h7.8c.47 0 .85.38.85.85v5.8c0 .47-.38.85-.85.85H8.1a.85.85 0 0 1-.85-.85zm1.5.65v4.5h6.5v-4.5zM4 16.25a.75.75 0 0 1 .75.75v2c0 .14.11.25.25.25h2a.75.75 0 0 1 0 1.5H5A1.75 1.75 0 0 1 3.25 19v-2a.75.75 0 0 1 .75-.75m16 0a.75.75 0 0 1 .75.75v2A1.75 1.75 0 0 1 19 20.75h-2a.75.75 0 0 1 0-1.5h2a.25.25 0 0 0 .25-.25v-2a.75.75 0 0 1 .75-.75\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
 pub const MOVE_LEFT: IconDef = IconDef { name: "MoveLeftIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M4.75 4a.75.75 0 0 0-1.5 0v16a.75.75 0 0 0 1.5 0zm8.41 4.57a.75.75 0 1 0-.98-1.14l-4.67 4a.75.75 0 0 0 0 1.14l4.67 4a.75.75 0 1 0 .98-1.14l-3.13-2.68H20a.75.75 0 0 0 0-1.5h-9.97z\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
 pub const ARROW_UP_BIG_TOP: IconDef = IconDef { name: "ArrowUpBigTopIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M5 3.25a.75.75 0 0 0 0 1.5h14a.75.75 0 0 0 0-1.5zM12.75 20a.75.75 0 0 1-1.5 0V9.81l-2.72 2.72a.75.75 0 0 1-1.06-1.06l4-4a.75.75 0 0 1 1.06 0l4 4a.75.75 0 1 1-1.06 1.06l-2.72-2.72z\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
@@ -163,6 +166,7 @@ pub const TODAY: IconDef = IconDef { name: "TodayIcon", svg: "<svg xmlns=\"http:
 pub const TOMORROW: IconDef = IconDef { name: "TomorrowIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M8.42 3.21a.68.68 0 0 1 .68.68v.68h5.89v-.68a.68.68 0 1 1 1.36 0v.68h2.04a2.49 2.49 0 0 1 2.49 2.49v5.44a.68.68 0 0 1-1.36 0V10H4.57v7.93c0 .63.51 1.13 1.13 1.13h5.89a.68.68 0 1 1 0 1.36H5.7a2.49 2.49 0 0 1-2.49-2.49V7.06a2.49 2.49 0 0 1 2.49-2.49H7.74v-.68a.68.68 0 0 1 .68-.68m6.57 2.72v.68a.68.68 0 1 0 1.36 0v-.68h2.04c.63 0 1.13.51 1.13 1.13v1.59H4.57V7.06c0-.63.51-1.13 1.13-1.13H7.74v.68a.68.68 0 1 0 1.36 0v-.68zm3.64 10.67a.68.68 0 1 1 .96-.96l1.92 1.92a.68.68 0 0 1 0 .96l-1.92 1.92a.68.68 0 0 1-.96-.96l1.44-1.44zm-4.24-.96a.68.68 0 0 0 0 .96l1.44 1.44-1.44 1.44a.68.68 0 0 0 .96.96l1.92-1.92a.68.68 0 0 0 0-.96l-1.92-1.92a.68.68 0 0 0-.96 0\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
 pub const YESTERDAY: IconDef = IconDef { name: "YesterdayIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M8.34 3.1c.38 0 .69.31.69.69v.69h5.96v-.69a.69.69 0 0 1 1.38 0v.69h2.07a2.52 2.52 0 0 1 2.52 2.52v5.5a.69.69 0 1 1-1.38 0v-2.43H4.44v7.93c0 .63.51 1.15 1.15 1.15h5.96a.69.69 0 0 1 0 1.38H5.58a2.52 2.52 0 0 1-2.52-2.52V6.99A2.52 2.52 0 0 1 5.58 4.47h2.06v-.69c0-.38.31-.69.69-.69m6.65 2.75v.69a.69.69 0 0 0 1.38 0v-.69h2.07c.63 0 1.15.51 1.15 1.15v1.51H4.44V6.99c0-.63.51-1.15 1.15-1.15h2.06v.69a.69.69 0 1 0 1.38 0v-.69zm1.68 9.83a.69.69 0 0 1 0 .97l-1.46 1.46 1.46 1.46a.69.69 0 1 1-.97.97L13.75 18.6a.69.69 0 0 1 0-.97l1.95-1.95a.69.69 0 0 1 .97 0m4.19.97a.69.69 0 1 0-.97-.97l-1.95 1.95a.69.69 0 0 0 0 .97l1.95 1.95a.69.69 0 1 0 .97-.97l-1.46-1.46z\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
 pub const NOW: IconDef = IconDef { name: "NowIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M6.11 3.68a.75.75 0 0 1 0 1.06L4.28 6.57a.75.75 0 0 1-1.06-1.06l1.83-1.83a.75.75 0 0 1 1.06 0m11.77 0a.75.75 0 0 1 1.06 0l1.83 1.83a.75.75 0 0 1-1.06 1.06l-1.83-1.83a.75.75 0 0 1 0-1.06M12 5.88a6.58 6.58 0 1 0 0 13.17 6.58 6.58 0 0 0 0-13.17m-8.08 6.58a8.08 8.08 0 1 1 16.17 0 8.08 8.08 0 0 1-16.17 0\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/><path d=\"M15.2 10.36a.75.75 0 0 1 0 1.06l-3.56 3.56a.75.75 0 0 1-1.06 0l-1.78-1.78a.75.75 0 0 1 1.06-1.06l1.25 1.25 3.03-3.03a.75.75 0 0 1 1.06 0\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
+pub const CALENDAR_XMARK: IconDef = IconDef { name: "CalendarXmarkIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M8 2.75a.75.75 0 0 1 .75.75v.75h6.5V3.5a.75.75 0 0 1 1.5 0v.75H19A2.75 2.75 0 0 1 21.75 7v6a.75.75 0 0 1-1.5 0v-2.75H3.75V19c0 .69.56 1.25 1.25 1.25h6.5a.75.75 0 0 1 0 1.5H5A2.75 2.75 0 0 1 2.25 19V7A2.75 2.75 0 0 1 5 4.25h2.25V3.5A.75.75 0 0 1 8 2.75m-.75 3H5c-.69 0-1.25.56-1.25 1.25v1.75h16.5V7c0-.69-.56-1.25-1.25-1.25h-2.25v.75a.75.75 0 0 1-1.5 0v-.75h-6.5v.75a.75.75 0 0 1-1.5 0zm7.34 10.72a.75.75 0 0 1 1.06 0l1.59 1.59 1.59-1.59a.75.75 0 0 1 1.06 1.06l-1.59 1.59 1.59 1.59a.75.75 0 0 1-1.06 1.06l-1.59-1.59-1.59 1.59a.75.75 0 0 1-1.06-1.06l1.59-1.59-1.59-1.59a.75.75 0 0 1 0-1.06\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
 pub const GROUPING: IconDef = IconDef { name: "GroupingIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M2.75 6A2.75 2.75 0 0 1 5.5 3.25h13A2.75 2.75 0 0 1 21.25 6v12a2.75 2.75 0 0 1-2.75 2.75h-13A2.75 2.75 0 0 1 2.75 18zm11.5-1.25h-4.5v14.5h4.5zm1.5 14.5V4.75h2.75c.69 0 1.25.56 1.25 1.25v12c0 .69-.56 1.25-1.25 1.25zM5.5 4.75h2.75v14.5H5.5c-.69 0-1.25-.56-1.25-1.25V6c0-.69.56-1.25 1.25-1.25\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
 pub const MINDMAP: IconDef = IconDef { name: "MindmapIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M10.46 5.95H8.5c-.69 0-1.25.56-1.25 1.25V10c0 .45-.11.88-.3 1.25h3.47a2.5 2.5 0 0 1 2.33-1.6h5.5a2.5 2.5 0 0 1 0 5h-5.5a2.5 2.5 0 0 1-2.43-1.9H6.95c.19.38.3.8.3 1.25v2.81c0 .69.56 1.25 1.25 1.25h1.91a2.5 2.5 0 0 1 2.34-1.61h5.5a2.5 2.5 0 0 1 0 5h-5.5a2.5 2.5 0 0 1-2.43-1.89H8.5a2.75 2.75 0 0 1-2.75-2.75V14c0-.69-.56-1.25-1.25-1.25H2v-1.5h2.51A1.25 1.25 0 0 0 5.75 10V7.2A2.75 2.75 0 0 1 8.5 4.45h1.8a2.5 2.5 0 0 1 2.45-2h5.5a2.5 2.5 0 0 1 0 5h-5.5a2.5 2.5 0 0 1-2.29-1.5m1.29-1a1 1 0 0 1 1-1h5.5a1 1 0 1 1 0 2h-5.5a1 1 0 0 1-1-1m0 7.2a1 1 0 0 1 1-1h5.5a1 1 0 1 1 0 2h-5.5a1 1 0 0 1-1-1m1 5.8a1 1 0 1 0 0 2h5.5a1 1 0 1 0 0-2z\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
 pub const FOLDER: IconDef = IconDef { name: "FolderIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M5 5.25c-.69 0-1.25.56-1.25 1.25V17c0 .69.56 1.25 1.25 1.25h14c.69 0 1.25-.56 1.25-1.25V8.5c0-.69-.56-1.25-1.25-1.25h-6.5a.75.75 0 0 1-.53-.22l-1.42-1.41a1.25 1.25 0 0 0-.88-.37zM2.25 6.5A2.75 2.75 0 0 1 5 3.75h4.67c.73 0 1.43.29 1.94.81l1.2 1.2H19a2.75 2.75 0 0 1 2.75 2.75V17A2.75 2.75 0 0 1 19 19.75H5A2.75 2.75 0 0 1 2.25 17z\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
@@ -176,6 +180,9 @@ pub const SPLIT_VIEW: IconDef = IconDef { name: "SplitViewIcon", svg: "<svg xmln
 pub const EXPAND_FULL: IconDef = IconDef { name: "ExpandFullIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M15.25 4a.75.75 0 0 1 .75-.75h4a.75.75 0 0 1 .75.75v4a.75.75 0 0 1-1.5 0V5.81l-4.22 4.22a.75.75 0 1 1-1.06-1.06l4.22-4.22H16a.75.75 0 0 1-.75-.75m-5.22 9.97a.75.75 0 0 1 0 1.06l-4.22 4.22H8a.75.75 0 0 1 0 1.5H4a.75.75 0 0 1-.75-.75v-4a.75.75 0 0 1 1.5 0v2.19l4.22-4.22a.75.75 0 0 1 1.06 0\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
 pub const HOME: IconDef = IconDef { name: "HomeIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M19.5 19.5v-9.02a.5.5 0 0 0-.19-.39l-7-5.45a.5.5 0 0 0-.61 0l-7 5.45a.5.5 0 0 0-.19.39V19.5a.5.5 0 0 0 .5.5h14a.5.5 0 0 0 .5-.5M3.77 8.9A2 2 0 0 0 3 10.48V19.5a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-9.02a2 2 0 0 0-.77-1.58l-7-5.44a2 2 0 0 0-2.46 0z\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
 pub const ALL_DOCS: IconDef = IconDef { name: "AllDocsIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M10.17 3.25c-.78 0-1.42.63-1.42 1.42V15.5c0 .78.63 1.42 1.42 1.42h8.67c.78 0 1.42-.64 1.42-1.42V8.13h-2.5a1.83 1.83 0 0 1-1.83-1.83V3.25zm7.25 1.22 1.91 2.15h-1.58a.33.33 0 0 1-.33-.33zM7.25 4.67a2.92 2.92 0 0 1 2.92-2.92h6.5a.75.75 0 0 1 .56.25l4.33 4.88a.75.75 0 0 1 .19.5V15.5a2.92 2.92 0 0 1-2.92 2.92H16.75v.92a2.92 2.92 0 0 1-2.92 2.92H5.71a3.46 3.46 0 0 1-3.46-3.46V8.5a2.92 2.92 0 0 1 2.92-2.92H7.25zm0 2.42H5.17c-.78 0-1.42.64-1.42 1.42v10.29c0 1.08.88 1.96 1.96 1.96h8.13c.78 0 1.42-.63 1.42-1.42v-.92h-5.08A2.92 2.92 0 0 1 7.25 15.5zm4.33-.25a.75.75 0 0 1 .75-.75h1.41a.75.75 0 0 1 0 1.5h-1.41a.75.75 0 0 1-.75-.75m0 3.25a.75.75 0 0 1 .75-.75h4.33a.75.75 0 0 1 0 1.5h-4.33a.75.75 0 0 1-.75-.75m0 3.25a.75.75 0 0 1 .75-.75h3.25a.75.75 0 0 1 0 1.5h-3.25a.75.75 0 0 1-.75-.75\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
+pub const JOURNAL: IconDef = IconDef { name: "JournalIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M16.25 4.5H18a.5.5 0 0 1 .5.5v14a.5.5 0 0 1-.5.5H6a.5.5 0 0 1-.5-.5V5a.5.5 0 0 1 .5-.5h4.25V11a.75.75 0 0 0 1.17.62l1.83-1.22 1.83 1.22A.75.75 0 0 0 16.25 11zM4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zm7.75 4.6V4.75h3v4.85l-1.08-.72a.75.75 0 0 0-.83 0z\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
+pub const COLLECTIONS: IconDef = IconDef { name: "CollectionsIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M9 4.25a.75.75 0 0 0 0 1.5h6a.75.75 0 0 0 0-1.5zM6.25 8A.75.75 0 0 1 7 7.25h10a.75.75 0 0 1 0 1.5H7A.75.75 0 0 1 6.25 8m-2 5A2.75 2.75 0 0 1 7 10.25h10A2.75 2.75 0 0 1 19.75 13v5A2.75 2.75 0 0 1 17 20.75H7A2.75 2.75 0 0 1 4.25 18zM7 11.75c-.69 0-1.25.56-1.25 1.25v5c0 .69.56 1.25 1.25 1.25h10c.69 0 1.25-.56 1.25-1.25v-5c0-.69-.56-1.25-1.25-1.25z\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
+pub const ADMIN: IconDef = IconDef { name: "AdminIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M6.75 7a4.75 4.75 0 1 1 9.5 0 4.75 4.75 0 0 1-9.5 0m4.75-3.25a3.25 3.25 0 1 0 0 6.5 3.25 3.25 0 0 0 0-6.5\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/><path d=\"M12 13.98a.75.75 0 0 1-.72.78 6.25 6.25 0 0 0-5.78 4.48.67.67 0 0 0 .16.67c.18.2.49.35.84.35h4.75a.75.75 0 0 1 0 1.5H6.5a2.64 2.64 0 0 1-1.94-.83 2.16 2.16 0 0 1-.5-2.1 7.75 7.75 0 0 1 7.17-5.56.75.75 0 0 1 .78.72\" fill=\"#000\" fill-rule=\"nonzero\" clip-rule=\"nonzero\"/><path d=\"M14.54 17.5a2.16 2.16 0 1 1 4.32 0 2.16 2.16 0 0 1-4.32 0m2.16-.66a.66.66 0 1 0 0 1.32.66.66 0 0 0 0-1.32\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/><path d=\"M14.76 12.75c-.52 0-.99.27-1.26.72l-1.94 3.29a1.46 1.46 0 0 0 0 1.48l1.94 3.29c.26.45.74.72 1.26.72h3.9c.52 0 .99-.27 1.26-.72l1.94-3.29a1.46 1.46 0 0 0 0-1.48l-1.94-3.29a1.46 1.46 0 0 0-1.26-.72zM12.87 17.5l1.91-3.25h3.85l1.91 3.25-1.91 3.25h-3.85z\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
 pub const TOC: IconDef = IconDef { name: "TocIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M4 5.25a.75.75 0 0 0 0 1.5h15.02a.75.75 0 0 0 0-1.5zM9 9.25a.75.75 0 0 0 0 1.5h10a.75.75 0 0 0 0-1.5zM4.25 14a.75.75 0 0 1 .75-.75h14a.75.75 0 0 1 0 1.5H5a.75.75 0 0 1-.75-.75M9 17.25a.75.75 0 0 0 0 1.5h10a.75.75 0 0 0 0-1.5z\" fill=\"#000\" fill-rule=\"nonzero\" clip-rule=\"nonzero\"/></svg>" };
 pub const EDIT: IconDef = IconDef { name: "EditIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M18.3 4.5a.85.85 0 0 1 1.2 0c.33.33.33.86 0 1.19l-.43.43-1.2-1.2zm-1.49 1.49 1.2 1.2-7.09 7.07H9.75v-1.22zm3.75-2.55a2.35 2.35 0 0 0-3.32 0L8.47 12.19a.75.75 0 0 0-.22.53V15c0 .41.34.75.75.75h2.24a.75.75 0 0 0 .53-.22l8.8-8.78c.92-.92.92-2.4 0-3.32M4.75 6c0-.69.56-1.25 1.25-1.25h6a.75.75 0 0 0 0-1.5H6A2.75 2.75 0 0 0 3.25 6v12A2.75 2.75 0 0 0 6 20.75h12A2.75 2.75 0 0 0 20.75 18v-6a.75.75 0 0 0-1.5 0v6c0 .69-.56 1.25-1.25 1.25H6c-.69 0-1.25-.56-1.25-1.25z\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
 pub const SHARE: IconDef = IconDef { name: "ShareIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M18 3.75a2.25 2.25 0 1 0 0 4.5 2.25 2.25 0 0 0 0-4.5M14.25 6a3.75 3.75 0 1 1 .8 2.31l-5.43 2.71a3.75 3.75 0 0 1 0 1.95l5.43 2.71a3.75 3.75 0 1 1-.67 1.34L8.95 14.31a3.75 3.75 0 1 1 0-4.63l5.43-2.71A3.8 3.8 0 0 1 14.25 6M6 9.75a2.25 2.25 0 1 0 0 4.5 2.25 2.25 0 0 0 0-4.5m12 6a2.25 2.25 0 1 00 4.5 2.25 2.25 0 0 0 0-4.5\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
@@ -269,66 +276,69 @@ pub const EMBED_CARD_DARK_CUBE: &str = "<svg width=\"38\" height=\"30\" viewBox=
 pub const ALL_ICONS: &[IconDef] = &[
     ACCOUNT, ADD_COLLECTION,
     ADD_ORGANIZE, ADD_TAG,
-    ADD_TEXT, ALIAS,
-    ALIGN_BOTTOM, ALIGN_HORIZONTAL_CENTER,
-    ALIGN_LEFT, ALIGN_RIGHT,
-    ALIGN_TOP, ALIGN_VERTICAL_CENTER,
-    ALL_DOCS, APPEARANCE,
-    APPLE, ARROW_DOWN_BIG_BOTTOM,
-    ARROW_DOWN_BIG, ARROW_DOWN_SMALL,
-    ARROW_LEFT_BIG, ARROW_LEFT_SMALL,
-    ARROW_RIGHT_BIG, ARROW_RIGHT_SMALL,
-    ARROW_UP_BIG, ARROW_UP_BIG_TOP,
-    ARROW_UP_SMALL, ATTACHMENT,
-    AUTO_HEIGHT, AUTO_TIDY_UP,
-    BLOCK, BLOCK_LINK,
-    BOLD, BOOKMARK,
-    BRUSH, BULLETED_LIST,
+    ADD_TEXT, ADMIN,
+    ALIAS, ALIGN_BOTTOM,
+    ALIGN_HORIZONTAL_CENTER, ALIGN_LEFT,
+    ALIGN_RIGHT, ALIGN_TOP,
+    ALIGN_VERTICAL_CENTER, ALL_DOCS,
+    APPEARANCE, APPLE,
+    ARROW_DOWN_BIG_BOTTOM, ARROW_DOWN_BIG,
+    ARROW_DOWN_SMALL, ARROW_LEFT_BIG,
+    ARROW_LEFT_SMALL, ARROW_RIGHT_BIG,
+    ARROW_RIGHT_SMALL, ARROW_UP_BIG,
+    ARROW_UP_BIG_TOP, ARROW_UP_SMALL,
+    ATTACHMENT, AUTO_HEIGHT,
+    AUTO_TIDY_UP, BLOCK,
+    BLOCK_LINK, BOLD,
+    BOOKMARK, BRUSH,
+    BULLETED_LIST, CALENDAR_XMARK,
     CANCEL_WRAP, CAPTION,
     CENTER_PEEK, CHECKBOX_CHECKED_LINEAR,
     CHECKBOX_CHECKED_SOLID, CHECKBOX_UNCHECKED,
     CLOSE, CLOUD_WORKSPACE,
     CODE_BLOCK, INLINE_CODE,
     COLLABORATION, COLLAPSE,
-    COLLAPSE_TAB, COMMENT,
-    CONNECTOR_CURVE, CONNECTOR_ELBOW,
-    CONNECTOR_STRAIGHT, COPY_AS_IMAGE,
-    COPY, CUSTOMIZED_HEIGHT,
-    DATABASE_KANBAN_VIEW, DATABASE_TABLE_VIEW,
-    DATE_TIME, DELETE,
-    DELETE_PERMANENTLY, DIAMOND,
-    DISCORD, DISTRIBUTE_HORIZONTAL,
-    DISTRIBUTE_VERTICAL, DIVIDER,
-    DONE, DOWNLOAD,
-    DRAG_HANDLE, DUAL_LINK,
-    DUPLICATE, EDGELESS,
-    EDIT, ELLIPSE,
-    EMBED, END_POINT_ARROW,
-    END_POINT_CIRCLE, END_POINT_DIAMOND,
-    END_POINT_TRIANGLE, ERASER,
-    EXPAND_CLOSE, EXPAND_FULL,
-    EXPAND, EXPERIMENT,
-    EXPORT, EXPORT_TO_HTML,
-    EXPORT_TO_MARKDOWN, EXPORT_TO_PDF,
-    EXPORT_TO_PNG, FAVORITE,
-    FAVORITED, FIGMA_DUOTONE,
-    FILE, FILTER,
-    FILTER_MINUS, FLIP_DIRECTION,
-    FOLDER, FONT,
-    FRAME, GITHUB_DUOTONE,
-    GITHUB, GOOGLE,
-    GRID, GROUP,
-    GROUPING, HAND,
-    HEADING_1, HEADING_2,
-    HEADING_3, HEADING_4,
-    HEADING_5, HEADING_6,
+    COLLAPSE_TAB, COLLECTIONS,
+    COMMENT, CONNECTOR_CURVE,
+    CONNECTOR_ELBOW, CONNECTOR_STRAIGHT,
+    COPY_AS_IMAGE, COPY,
+    CUSTOMIZED_HEIGHT, DATABASE_KANBAN_VIEW,
+    DATABASE_TABLE_VIEW, DATE_TIME,
+    DELETE, DELETE_PERMANENTLY,
+    DIAMOND, DISCORD,
+    DISTRIBUTE_HORIZONTAL, DISTRIBUTE_VERTICAL,
+    DIVIDER, DONE,
+    DOWNLOAD, DRAG_HANDLE,
+    DUAL_LINK, DUPLICATE,
+    EDGELESS, EDIT,
+    ELLIPSE, EMBED,
+    END_POINT_ARROW, END_POINT_CIRCLE,
+    END_POINT_DIAMOND, END_POINT_TRIANGLE,
+    ERASER, EXPAND_CLOSE,
+    EXPAND_FULL, EXPAND,
+    EXPERIMENT, EXPORT,
+    EXPORT_TO_HTML, EXPORT_TO_MARKDOWN,
+    EXPORT_TO_PDF, EXPORT_TO_PNG,
+    FAVORITE, FAVORITED,
+    FIGMA_DUOTONE, FILE,
+    FILTER, FILTER_MINUS,
+    FLIP_DIRECTION, FOLDER,
+    FONT, FRAME,
+    GITHUB_DUOTONE, GITHUB,
+    GOOGLE, GRID,
+    GROUP, GROUPING,
+    HAND, HEADING_1,
+    HEADING_2, HEADING_3,
+    HEADING_4, HEADING_5,
+    HEADING_6, HEADINGS,
     HELP, HIGHLIGHT_DUOTONE,
     HISTORY, HOME,
     IMAGE, IMPORT,
-    INFORMATION, INSERT_ABOVE,
-    INSERT_BELOW, INSERT_INTO_PAGE,
-    INSERT_LEFT, INSERT_RIGHT,
-    INVISIBLE, ITALIC,
+    INFO, INFORMATION,
+    INSERT_ABOVE, INSERT_BELOW,
+    INSERT_INTO_PAGE, INSERT_LEFT,
+    INSERT_RIGHT, INVISIBLE,
+    ITALIC, JOURNAL,
     KEYBOARD, LAYER,
     LAYOUT, LINK,
     LINKED_EDGELESS, LINKED_PAGE,
@@ -362,32 +372,33 @@ pub const ALL_ICONS: &[IconDef] = &[
     SELFHOST, SETTINGS,
     SHAPE, SHARE,
     SHARE_IOS, SIDEBAR,
-    SIGN_OUT, SINGLE_SELECT,
-    SMILE, SMILE_SOLID,
-    SORT_DOWN, SORT,
-    SORT_UP, SPLIT_VIEW,
-    SQUARE, START_POINT_ARROW,
-    START_POINT_CIRCLE, START_POINT_DIAMOND,
-    START_POINT, START_POINT_TRIANGLE,
-    STOP_AI, STRIKETHROUGH,
-    STYLE_GENERAL, STYLE,
-    STYLE_SCRIBBLE, TABLE,
-    TAG, TAGS,
-    TEX, TEMPLATE,
-    TEXT_ALIGN_CENTER, TEXT_ALIGN_LEFT,
-    TEXT_ALIGN_RIGHT, TEXT_BACKGROUND,
-    TEXT_COLOR, TEXT,
-    TITLE, TOC,
-    TODAY, TOGGLE_DOWN,
-    TOGGLE_RIGHT, TOMORROW,
-    TRIANGLE, UNDERLINE,
-    UNDO, UNGROUP,
-    UNLINK, UNLOCK,
-    VIEW_BAR, VIEW,
-    VIEW_LAYERS, WARNING,
-    WRAP, YESTERDAY,
-    YOUTUBE_DUOTONE, ZIP,
-    ZOOM_OUT, ZOOM_IN,
+    SIGN_OUT, SINGLE_SELECT_CHECK_SOLID,
+    SINGLE_SELECT, SMILE,
+    SMILE_SOLID, SORT_DOWN,
+    SORT, SORT_UP,
+    SPLIT_VIEW, SQUARE,
+    START_POINT_ARROW, START_POINT_CIRCLE,
+    START_POINT_DIAMOND, START_POINT,
+    START_POINT_TRIANGLE, STOP_AI,
+    STRIKETHROUGH, STYLE_GENERAL,
+    STYLE, STYLE_SCRIBBLE,
+    TABLE, TAG,
+    TAGS, TEX,
+    TEMPLATE, TEXT_ALIGN_CENTER,
+    TEXT_ALIGN_LEFT, TEXT_ALIGN_RIGHT,
+    TEXT_BACKGROUND, TEXT_COLOR,
+    TEXT, TITLE,
+    TOC, TODAY,
+    TOGGLE_DOWN, TOGGLE_RIGHT,
+    TOMORROW, TRIANGLE,
+    UNDERLINE, UNDO,
+    UNGROUP, UNLINK,
+    UNLOCK, VIEW_BAR,
+    VIEW, VIEW_LAYERS,
+    WARNING, WRAP,
+    YESTERDAY, YOUTUBE_DUOTONE,
+    ZIP, ZOOM_OUT,
+    ZOOM_IN,
 ];
 
 #[rustfmt::skip]
@@ -704,6 +715,16 @@ mod tests {
         assert_eq!(icon_by_name("ExportToPngIcon"), Some(&EXPORT_TO_PNG));
         assert_eq!(icon_by_name("ImportIcon"), Some(&IMPORT));
         assert_eq!(icon_by_name("PrinterIcon"), Some(&PRINTER));
+        assert_eq!(icon_by_name("AdminIcon"), Some(&ADMIN));
+        assert_eq!(icon_by_name("JournalIcon"), Some(&JOURNAL));
+        assert_eq!(icon_by_name("CollectionsIcon"), Some(&COLLECTIONS));
+        assert_eq!(icon_by_name("HeadingsIcon"), Some(&HEADINGS));
+        assert_eq!(icon_by_name("InfoIcon"), Some(&INFO));
+        assert_eq!(icon_by_name("CalendarXmarkIcon"), Some(&CALENDAR_XMARK));
+        assert_eq!(
+            icon_by_name("SingleSelectCheckSolidIcon"),
+            Some(&SINGLE_SELECT_CHECK_SOLID)
+        );
     }
 
     #[test]

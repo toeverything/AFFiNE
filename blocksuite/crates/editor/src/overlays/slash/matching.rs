@@ -111,7 +111,7 @@ pub fn slash_entries_in_context(
                         title: Key::EditorSlashMenuOtherHeadings,
                         description: Key::EditorSlashMenuOtherHeadingsDescription,
                         group: item.group,
-                        icon: "Heading4Icon",
+                        icon: "HeadingsIcon",
                     },
                 )
             }
@@ -494,7 +494,7 @@ mod tests {
                             title: Key::EditorSlashMenuOtherHeadings,
                             description: Key::EditorSlashMenuOtherHeadingsDescription,
                             group: item.group,
-                            icon: "Heading4Icon",
+                            icon: "HeadingsIcon",
                         },
                     )
                 }
@@ -679,5 +679,25 @@ mod tests {
             })
             .collect();
         assert_eq!(tied_ids, vec!["host_alpha", "host_beta"]);
+    }
+
+    #[test]
+    fn other_headings_submenu_uses_official_headings_icon() {
+        let context = SlashContext::default();
+        let actual = slash_entries_in_context("", true, true, true, context.clone());
+        let reference = reference_slash_entries_in_context("", true, true, true, context);
+        for entries in [&actual, &reference] {
+            let submenu_icon = entries.iter().find_map(|entry| match entry {
+                SlashEntry::Submenu { id, icon, .. } if *id == OTHER_HEADINGS_SUBMENU_ID => {
+                    Some(*icon)
+                }
+                _ => None,
+            });
+            assert_eq!(submenu_icon, Some("HeadingsIcon"));
+        }
+        assert_eq!(
+            ui_tokens::icons::icon_by_name("HeadingsIcon"),
+            Some(&ui_tokens::icons::HEADINGS)
+        );
     }
 }

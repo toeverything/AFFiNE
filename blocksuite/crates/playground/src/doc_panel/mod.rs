@@ -22,6 +22,8 @@ use crate::{
     theme::{Palette, TYPOGRAPHY},
 };
 
+const DOC_PANEL_CLOSE_ICON: &crate::theme::icons::IconDef = &crate::theme::icons::CLOSE;
+
 /// Active tab of the docked TOC / DocInfo panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocPanelTab {
@@ -564,7 +566,8 @@ impl PlaygroundView {
                             Key::EditorDocPanelDocInfo,
                             DocPanelTab::Info,
                         ))
-                        .child(
+                        .child({
+                            let close_ink = palette.text_secondary;
                             div()
                                 .id("doc-panel-close")
                                 .flex_none()
@@ -576,9 +579,6 @@ impl PlaygroundView {
                                 .justify_center()
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(hover))
-                                .text_size(px(14.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(palette.text_secondary)
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.doc_panel_tab = None;
@@ -586,11 +586,91 @@ impl PlaygroundView {
                                 }))
                                 .snapshot("overlay.doc_panel.close", Some("overlay.doc_panel"))
                                 .snapshot_text(Key::EditorCommonClose.t(self.locale))
-                                .child("×"),
-                        ),
+                                .child(
+                                    ui::canvas(
+                                        |_, _, _| (),
+                                        move |bounds, (), window, cx| {
+                                            crate::theme::IconPaint::from_def(DOC_PANEL_CLOSE_ICON)
+                                                .paint(bounds, close_ink, window, cx);
+                                        },
+                                    )
+                                    .w(px(16.0))
+                                    .h(px(16.0))
+                                    .flex_none(),
+                                )
+                        }),
                 )
                 .child(body)
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ui::{
+        AppContext as _, Application, Bounds, HeadlessPlatform, WindowBounds, WindowOptions, point,
+        px, size,
+    };
+
+    use super::{DOC_PANEL_CLOSE_ICON, DocPanelTab};
+    use crate::PlaygroundView;
+
+    #[test]
+    fn doc_panel_close_button_paints_official_close_svg_icon() {
+        assert_eq!(DOC_PANEL_CLOSE_ICON, &crate::theme::icons::CLOSE);
+        assert_eq!(DOC_PANEL_CLOSE_ICON.name, "CloseIcon");
+
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform.clone())
+            .run_embedded(|cx| crate::register_bundled_fonts(cx).unwrap());
+        let win = app
+            .update(|cx| {
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(1280.0), px(800.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    |_w, cx| {
+                        cx.new(|cx| {
+                            let mut view = PlaygroundView::new(cx);
+                            view.set_doc_panel_tab(Some(DocPanelTab::Outline), cx);
+                            view
+                        })
+                    },
+                )
+            })
+            .unwrap();
+        let hw = platform.windows().into_iter().next().unwrap();
+        platform.run_until_parked();
+        hw.request_frame();
+        platform.run_until_parked();
+        app.update(|cx| {
+            win.update(cx, |_v, window, _cx| {
+                let close = window.frame_snapshot().elements["overlay.doc_panel.close"].bounds;
+                let img = window
+                    .render_to_image()
+                    .expect("render doc_panel close button");
+                let bg = img.get_pixel(close.x as u32 + 2, close.y as u32 + 2).0;
+                let x0 = (close.x + 6.0).floor() as u32;
+                let y0 = (close.y + 6.0).floor() as u32;
+                let mut ink_pixels = 0usize;
+                for py in y0..y0 + 16 {
+                    for px_x in x0..x0 + 16 {
+                        if img.get_pixel(px_x, py).0 != bg {
+                            ink_pixels += 1;
+                        }
+                    }
+                }
+                assert!(
+                    ink_pixels >= 16,
+                    "doc_panel close button must paint visible CloseIcon SVG pixels; close={close:?}, ink_pixels={ink_pixels}"
+                );
+            })
+            .unwrap();
+        });
     }
 }

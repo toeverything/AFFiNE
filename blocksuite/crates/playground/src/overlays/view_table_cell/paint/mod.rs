@@ -17,6 +17,8 @@ use crate::{
     theme::{Palette, hsla},
 };
 
+const ACTIVE_NOTE_TABLE_ADD_ICON: &crate::theme::icons::IconDef = &crate::theme::icons::PLUS;
+
 fn active_note_table_rect(block: &FlowBlock, frame: TablePaintFrame, scroll_x: f32) -> FlowRect {
     let (l, t, r, b) = block.body.table_cells.iter().fold(
         (f32::INFINITY, f32::INFINITY, f32::MIN, f32::MIN),
@@ -324,6 +326,7 @@ impl PlaygroundView {
                 TableAddDragKind::Column => (0, 1),
                 TableAddDragKind::Both => (1, 1),
             };
+            let ink = palette.text_secondary;
             out.push(
                 at(rect.x, rect.y, rect.w, rect.h)
                     .id(dom_id)
@@ -333,8 +336,6 @@ impl PlaygroundView {
                     .items_center()
                     .justify_center()
                     .cursor(cursor)
-                    .text_size(px(12.0))
-                    .text_color(palette.text_secondary)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -355,7 +356,18 @@ impl PlaygroundView {
                         Some("root.canvas"),
                     )
                     .snapshot_text("+")
-                    .child("+")
+                    .child(
+                        ui::canvas(
+                            |_, _, _| (),
+                            move |bounds, (), window, cx| {
+                                crate::theme::IconPaint::from_def(ACTIVE_NOTE_TABLE_ADD_ICON)
+                                    .paint(bounds, ink, window, cx);
+                            },
+                        )
+                        .w(px(16.0))
+                        .h(px(16.0))
+                        .flex_none(),
+                    )
                     .into_any_element(),
             );
         }
@@ -685,5 +697,16 @@ impl PlaygroundView {
             out.push(caret_el.into_any_element());
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ACTIVE_NOTE_TABLE_ADD_ICON;
+
+    #[test]
+    fn active_note_table_add_controls_use_official_plus_icon() {
+        assert_eq!(ACTIVE_NOTE_TABLE_ADD_ICON, &crate::theme::icons::PLUS);
+        assert_eq!(ACTIVE_NOTE_TABLE_ADD_ICON.name, "PlusIcon");
     }
 }

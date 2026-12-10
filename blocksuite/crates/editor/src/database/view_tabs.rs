@@ -226,7 +226,7 @@ fn copy_view(
     Ok(value)
 }
 
-fn view_menu_rows(
+pub(super) fn view_menu_rows(
     data: &DatabaseData,
     menu: &ViewMenuState,
 ) -> impl Iterator<Item = (ViewMenuAction, Key, &'static ui_tokens::icons::IconDef)> {
@@ -237,7 +237,7 @@ fn view_menu_rows(
             true,
             ViewMenuAction::EditView,
             Key::EditorDatabaseViewMenuEditView,
-            &icons::INFORMATION,
+            &icons::INFO,
         ),
         (
             position.is_some_and(|i| i > 0),

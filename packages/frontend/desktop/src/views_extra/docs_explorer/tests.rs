@@ -1488,13 +1488,16 @@ mod menu_popups {
                     .rendered_scene()
                     .monochrome_sprites
                     .iter()
-                    .find(|s| {
+                    .filter(|s| {
                         let sb = s.bounds;
                         sb.origin.x.0 >= b.x
                             && sb.origin.x.0 < b.x + 32.0
                             && sb.origin.y.0 >= b.y
                             && sb.origin.y.0 + sb.size.height.0 <= b.bottom()
                     })
+                    // Equal-order monochrome sprites sort by atlas tile_id, not x.
+                    // Pick the leftmost sprite to hit the leading icon instead of a text glyph.
+                    .min_by(|a, b| a.bounds.origin.x.0.total_cmp(&b.bounds.origin.x.0))
                     .map(|s| (s.bounds.origin.x.0, s.bounds.size.width.0, s.color))
             })
         };

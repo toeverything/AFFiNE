@@ -219,7 +219,7 @@ pub(super) fn render_rows(
     let mut rows = vec![
         (
             Key::EditorDatabaseProperties,
-            &icons::INFORMATION,
+            &icons::INFO,
             i18n::editor_database_view_settings_shown_count(ctx.locale, &shown),
             Hit::ToolbarProperties,
         ),
@@ -574,5 +574,94 @@ mod tests {
                 - measure_view_menu(&data, &tab_menu, true).1,
             2.0 * GROUP_DIVIDER
         );
+    }
+
+    #[test]
+    fn view_settings_properties_and_view_menu_edit_view_use_official_info_icon() {
+        use crate::{
+            FormFactor,
+            database::{
+                DatabaseUiState,
+                view_tabs::{ViewMenuAction, view_menu_rows},
+            },
+            theme::PlaygroundTheme,
+        };
+        use ui::{AppContext as _, Application, Direction, HeadlessPlatform, WindowOptions};
+
+        let table_view = default_table_view(crate::i18n::Locale::En);
+        let data = DatabaseData {
+            title: RichText::default(),
+            columns: Vec::new(),
+            rows: Vec::new(),
+            views: vec![table_view.clone()],
+            cells: BTreeMap::new(),
+        };
+        let menu = ViewMenuState {
+            view_id: table_view.id.clone(),
+            name_draft: table_view.name.clone(),
+            initial_name: table_view.name.clone(),
+            settings: true,
+        };
+        let edit_icon = view_menu_rows(&data, &menu)
+            .find_map(|(action, _, icon)| (action == ViewMenuAction::EditView).then_some(icon));
+        assert_eq!(edit_icon, Some(&icons::INFO));
+        assert_eq!(icons::icon_by_name("InfoIcon"), Some(&icons::INFO));
+
+        let theme = PlaygroundTheme::Light;
+        let ui_state = DatabaseUiState::default();
+        let titles = BTreeMap::new();
+        let app = Application::with_platform(HeadlessPlatform::new(800, 600, 1.0))
+            .run_embedded(|cx| crate::register_bundled_fonts(cx).expect("register fonts"));
+        let win = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+            })
+            .expect("open window");
+        let mut prims = Vec::new();
+        let mut hits = Vec::new();
+        app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                let ctx = DbRenderCtx {
+                    data: &data,
+                    view: &table_view,
+                    rows: &[],
+                    selectable_rows: &[],
+                    ui_state: &ui_state,
+                    theme,
+                    palette: theme.palette(),
+                    direction: Direction::Ltr,
+                    locale: crate::i18n::Locale::En,
+                    form_factor: FormFactor::Desktop,
+                    width: 600.0,
+                    mobile_readonly: false,
+                    now_ms: 0,
+                    offset_at_ms: &|_| 0,
+                    page_titles: &titles,
+                    pointer_in_view: None,
+                    window,
+                    cell_cache: None,
+                };
+                render_rows(
+                    &ctx,
+                    FlowRect::new(0.0, 0.0, 220.0, 320.0),
+                    40.0,
+                    &mut prims,
+                    &mut hits,
+                );
+            })
+            .unwrap();
+        });
+        let props_hit = hits
+            .iter()
+            .find(|hit| hit.kind == Hit::ToolbarProperties)
+            .expect("Properties row hit");
+        assert!(prims.iter().any(|prim| match prim {
+            DatabasePrim::Icon { rect, icon, .. } => {
+                icon.key() == icons::INFO.name
+                    && rect.y >= props_hit.rect.y
+                    && rect.bottom() <= props_hit.rect.bottom()
+            }
+            _ => false,
+        }));
     }
 }

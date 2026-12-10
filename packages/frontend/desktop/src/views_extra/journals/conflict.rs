@@ -15,6 +15,8 @@ use crate::{
     workbench::DesktopShellView,
 };
 
+const REMOVE_MARK_ICON: icons::IconDef = icons::CALENDAR_XMARK;
+
 pub(super) fn conflict_menu(
     (id, date): (&str, &str),
     (shell, location): (&Entity<DesktopShellView>, &PaneLocation),
@@ -93,7 +95,7 @@ pub(super) fn conflict_menu(
                     false,
                     "remove_mark",
                     Key::ShellJournalRemoveJournal.t(locale),
-                    icons::TODAY,
+                    REMOVE_MARK_ICON,
                     ui::snap_id!("desktop.inspector.journal.conflict.remove_mark.{id}"),
                 ),
                 (
@@ -199,6 +201,11 @@ mod tests {
 
     use super::super::tests::TestShell;
     use crate::{DesktopAppState, DocInspectorTab, workbench::page_header::set_doc_journal_date};
+
+    #[test]
+    fn conflict_menu_remove_mark_uses_calendar_xmark_icon() {
+        assert_eq!(super::REMOVE_MARK_ICON, ui_tokens::icons::CALENDAR_XMARK);
+    }
 
     #[test]
     fn conflict_menu_changes_only_the_document_it_opened_for() {

@@ -19,6 +19,8 @@ use super::{
     sheet_actions::{RowTone, action_row},
 };
 
+const REMOVE_MARK_ICON: icons::IconDef = icons::CALENDAR_XMARK;
+
 pub(super) fn render_journal_conflicts_content(
     state: &MobileAppState,
     accepts_input: bool,
@@ -159,7 +161,7 @@ pub(super) fn render_journal_conflict_ops_content(
     for (id, icon, label, danger) in [
         (
             "mobile.sheet.journal_conflict.remove_mark",
-            icons::TODAY,
+            REMOVE_MARK_ICON,
             Key::MobileShellJournalRemoveMark.t(locale),
             false,
         ),
@@ -203,4 +205,16 @@ pub(super) fn render_journal_conflict_ops_content(
         list = list.child(row);
     }
     list.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use ui_tokens::icons;
+
+    use super::REMOVE_MARK_ICON;
+
+    #[test]
+    fn journal_conflict_remove_mark_uses_calendar_xmark_icon() {
+        assert_eq!(REMOVE_MARK_ICON, icons::CALENDAR_XMARK);
+    }
 }

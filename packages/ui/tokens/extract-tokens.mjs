@@ -40,6 +40,7 @@ const CORE_ICONS = [
   ['HEADING_4', 'Heading4Icon'],
   ['HEADING_5', 'Heading5Icon'],
   ['HEADING_6', 'Heading6Icon'],
+  ['HEADINGS', 'HeadingsIcon'],
   // Lists
   ['BULLETED_LIST', 'BulletedListIcon'],
   ['NUMBERED_LIST', 'NumberedListIcon'],
@@ -80,6 +81,7 @@ const CORE_ICONS = [
   ['ELLIPSE', 'EllipseIcon'],
   ['MORE_HORIZONTAL', 'MoreHorizontalIcon'],
   ['INFORMATION', 'InformationIcon'],
+  ['INFO', 'InfoIcon'],
   ['ACCOUNT', 'AccountIcon'],
   ['WARNING', 'WarningIcon'],
   // Edgeless tools
@@ -108,6 +110,7 @@ const CORE_ICONS = [
   ['DATABASE_TABLE_VIEW', 'DatabaseTableViewIcon'],
   ['PROGRESS', 'ProgressIcon'],
   ['SINGLE_SELECT', 'SingleSelectIcon'],
+  ['SINGLE_SELECT_CHECK_SOLID', 'SingleSelectCheckSolidIcon'],
   ['CENTER_PEEK', 'CenterPeekIcon'],
   ['MOVE_LEFT', 'MoveLeftIcon'],
   ['ARROW_UP_BIG_TOP', 'ArrowUpBigTopIcon'],
@@ -172,6 +175,7 @@ const CORE_ICONS = [
   ['TOMORROW', 'TomorrowIcon'],
   ['YESTERDAY', 'YesterdayIcon'],
   ['NOW', 'NowIcon'],
+  ['CALENDAR_XMARK', 'CalendarXmarkIcon'],
   ['GROUPING', 'GroupingIcon'],
   ['MINDMAP', 'MindmapIcon'],
   ['FOLDER', 'FolderIcon'],
@@ -185,6 +189,9 @@ const CORE_ICONS = [
   ['EXPAND_FULL', 'ExpandFullIcon'],
   ['HOME', 'HomeIcon'],
   ['ALL_DOCS', 'AllDocsIcon'],
+  ['JOURNAL', 'JournalIcon'],
+  ['COLLECTIONS', 'CollectionsIcon'],
+  ['ADMIN', 'AdminIcon'],
   ['TOC', 'TocIcon'],
   ['EDIT', 'EditIcon'],
   ['SHARE', 'ShareIcon'],
@@ -1747,6 +1754,16 @@ mod tests {
         assert_eq!(icon_by_name("ExportToPngIcon"), Some(&EXPORT_TO_PNG));
         assert_eq!(icon_by_name("ImportIcon"), Some(&IMPORT));
         assert_eq!(icon_by_name("PrinterIcon"), Some(&PRINTER));
+        assert_eq!(icon_by_name("AdminIcon"), Some(&ADMIN));
+        assert_eq!(icon_by_name("JournalIcon"), Some(&JOURNAL));
+        assert_eq!(icon_by_name("CollectionsIcon"), Some(&COLLECTIONS));
+        assert_eq!(icon_by_name("HeadingsIcon"), Some(&HEADINGS));
+        assert_eq!(icon_by_name("InfoIcon"), Some(&INFO));
+        assert_eq!(icon_by_name("CalendarXmarkIcon"), Some(&CALENDAR_XMARK));
+        assert_eq!(
+            icon_by_name("SingleSelectCheckSolidIcon"),
+            Some(&SINGLE_SELECT_CHECK_SOLID)
+        );
     }
 
     #[test]
