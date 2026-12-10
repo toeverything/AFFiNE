@@ -334,6 +334,8 @@ pub struct MobileAppState {
     pub sheet_scroll_y: f32,
     /// Measured scroll viewport and content heights of the open sheet.
     pub sheet_extent: SheetScrollExtent,
+    /// Top safe area of the frame, which no sheet panel enters.
+    pub sheet_safe_top: f32,
     pub today_date: String,
     /// Local UTC offset of the host in minutes, which places times on local calendar days.
     pub utc_offset_minutes: i32,

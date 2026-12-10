@@ -22,6 +22,9 @@ use super::{
     row_dir,
 };
 
+/// Height of the page header row.
+pub(super) const PAGE_HEADER_H: f32 = 52.0;
+
 fn collaborator_color(hex: &str, client_id: u64, idx: usize, fallback: Hsla) -> Hsla {
     let trimmed = hex.trim().strip_prefix('#').unwrap_or(hex.trim());
     if trimmed.len() == 6
@@ -92,7 +95,7 @@ pub(super) fn render_page(
         .id("mobile.page.header")
         .snapshot("mobile.page.header", Some("mobile.shell.root"))
         .w_full()
-        .h(px(52.0))
+        .h(px(PAGE_HEADER_H))
         .flex_shrink(0.0)
         .bg(palette.bg_surface)
         .border_b_1()
@@ -276,7 +279,7 @@ pub(super) fn render_page(
                         .child(a11y_bounds_probe(PAGE_SHARE_ID, a11y_bounds.clone()))
                         .child(
                             svg()
-                                .data(icons::SHARE.svg.as_bytes())
+                                .data(icons::SHARE_IOS.svg.as_bytes())
                                 .size(px(24.0))
                                 .text_color(palette.icon_primary),
                         ),

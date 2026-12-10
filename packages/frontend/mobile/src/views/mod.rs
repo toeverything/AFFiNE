@@ -370,6 +370,7 @@ impl Render for MobileShellView {
         let palette = palette_for(self.state.resolved_theme());
         let (viewport_w, viewport_h, raw_insets, safe_metrics) = self.resolve_frame_metrics(window);
         let keyboard = safe_metrics.keyboard;
+        self.state.sheet_safe_top = safe_metrics.top;
         let reauth_account = self.state.cloud.first_reauth_account().cloned();
         let banner_h = if reauth_account.is_some() { 44.0 } else { 0.0 };
         let content_w = (viewport_w - safe_metrics.left - safe_metrics.right).max(44.0);

@@ -708,6 +708,7 @@ pub(super) fn render_active_sheet(
         sheet_kind,
         contributed_title,
         viewport_h,
+        overlay_safe.top.into(),
         if sheet_kind == MobileSheet::Export {
             safe_bottom
         } else {

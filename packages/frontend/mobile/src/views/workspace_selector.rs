@@ -299,8 +299,6 @@ pub(super) fn render_workspace_selector_content(
         sections.push(sec);
     }
 
-    let plus = icons::PLUS.svg.as_bytes();
-    let add_icon = || svg().data(plus).size(px(14.0)).text_color(palette.accent);
     let ws = state.active_workspace();
     let mut enable_opt = None;
     if !ws.summary.is_cloud {
@@ -326,7 +324,13 @@ pub(super) fn render_workspace_selector_content(
                 "mobile.sheet.ws.enable_cloud_btn",
                 a11y_bounds.clone(),
             ))
-            .child(add_icon().flex_shrink(0.0))
+            .child(
+                svg()
+                    .data(icons::PLUS.svg.as_bytes())
+                    .size(px(14.0))
+                    .flex_shrink(0.0)
+                    .text_color(palette.accent),
+            )
             .child(
                 div()
                     .flex_1()
@@ -375,7 +379,13 @@ pub(super) fn render_workspace_selector_content(
                 "mobile.sheet.ws.add_server_btn",
                 a11y_bounds.clone(),
             ))
-            .child(add_icon().flex_shrink(0.0))
+            .child(
+                svg()
+                    .data(icons::SELFHOST.svg.as_bytes())
+                    .size(px(16.0))
+                    .flex_shrink(0.0)
+                    .text_color(palette.icon_primary),
+            )
             .child(
                 div()
                     .flex_1()

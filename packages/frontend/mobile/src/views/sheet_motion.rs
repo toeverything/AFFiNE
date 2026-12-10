@@ -5,12 +5,15 @@ use std::{cell::Cell, rc::Rc};
 use affine_i18n::Key;
 use ui::{
     Context, Direction, Hsla, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, canvas, div, px,
+    StatefulInteractiveElement, Styled, canvas, div, prelude::FluentBuilder, px,
 };
 use ui_i18n::Locale;
 use ui_kit::{LogicalStyled, SwipeDialogState};
 
-use super::{A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe};
+use super::{
+    A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe,
+    page::PAGE_HEADER_H,
+};
 use crate::{
     contributions::ContributedPresentation,
     state::{MobileAppState, MobileSheet, SheetScrollExtent},
@@ -118,6 +121,7 @@ pub(super) fn render_sheet_frame(
     sheet_kind: MobileSheet,
     title_override: Option<&'static str>,
     viewport_h: f32,
+    safe_top: f32,
     bottom_inset: f32,
     progress: f32,
     accepts_input: bool,
@@ -244,6 +248,10 @@ pub(super) fn render_sheet_frame(
         .w_full()
         .flex_1()
         .min_h(px(0.0))
+        .when_some(
+            sheet_scroll_max_height(sheet_kind, viewport_h),
+            |el, max_h| el.max_h(px(max_h)),
+        )
         .overflow_hidden()
         .on_scroll(cx.listener(move |this, event: &ui::ScrollEvent, _, cx| {
             let dy: f32 = event.delta.pixel_delta(px(24.0)).y.into();
@@ -298,7 +306,7 @@ pub(super) fn render_sheet_frame(
         .snapshot("mobile.sheet.panel", Some("mobile.sheet.backdrop"))
         .relative()
         .w_full()
-        .max_h(px((viewport_h - 24.0).max(180.0)))
+        .max_h(px(sheet_panel_max_height(sheet_kind, viewport_h, safe_top)))
         .pt(px(6.0))
         .pb(px(padding_bottom))
         .px(px(if compact { 12.0 } else { 16.0 }))
@@ -360,6 +368,43 @@ pub(super) fn render_sheet_frame(
         }));
     }
     backdrop.into_any_element()
+}
+
+/// Tallest panel of `sheet_kind` in a viewport `viewport_h` tall whose top safe area is
+/// `safe_top` tall. No panel enters the top safe area, and the sheets that `DocActions` opens over
+/// a page stop below its header row.
+pub(super) fn sheet_panel_max_height(
+    sheet_kind: MobileSheet,
+    viewport_h: f32,
+    safe_top: f32,
+) -> f32 {
+    let top_gap = match sheet_kind {
+        MobileSheet::Toc | MobileSheet::DocInfo => PAGE_HEADER_H,
+        _ => 24.0,
+    };
+    (viewport_h - safe_top - top_gap).max(180.0)
+}
+
+/// Tallest scroll viewport of `sheet_kind`: `0.27.5` caps the outline panel at `60vh` and the
+/// page info submenu at `80dvh`.
+fn sheet_scroll_max_height(sheet_kind: MobileSheet, viewport_h: f32) -> Option<f32> {
+    match sheet_kind {
+        MobileSheet::Toc => Some(viewport_h * 0.6),
+        MobileSheet::DocInfo => Some(viewport_h * 0.8),
+        _ => None,
+    }
+}
+
+/// Height of the scroll viewport of a full `sheet_kind` panel, before the frame measures it: the
+/// tallest panel without its grabber, header, paddings, and top border, at most the scroll cap.
+pub(super) fn sheet_scroll_viewport_estimate(
+    sheet_kind: MobileSheet,
+    viewport_h: f32,
+    safe_top: f32,
+) -> f32 {
+    let chrome = if viewport_h < 460.0 { 84.0 } else { 96.0 };
+    let viewport = sheet_panel_max_height(sheet_kind, viewport_h, safe_top) - chrome;
+    sheet_scroll_max_height(sheet_kind, viewport_h).map_or(viewport, |cap| viewport.min(cap))
 }
 
 /// Apply the panel's vertical offset after layout so its height and scroll extent stay fixed.
@@ -513,6 +558,83 @@ impl SheetGesture {
                     }
                 }
                 _ => {}
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use affine_client::{DirectKind, Origin};
+    use ui::{Application, Edges, HeadlessPlatform, WindowInsets, WindowOptions, prelude::*, px};
+    use ui_tokens::ThemeMode;
+
+    use crate::{Locale, MobileSheet, MobileShellView, seed_showcase_state};
+
+    #[test]
+    fn sheet_panels_clear_the_safe_area_and_page_sheets_clear_the_header() {
+        const SAFE_TOP: f32 = 47.0;
+        for (sheet, width, height) in [
+            (MobileSheet::Toc, 390, 844),
+            (MobileSheet::DocInfo, 390, 844),
+            (MobileSheet::DocInfo, 375, 667),
+            (MobileSheet::DocInfo, 320, 568),
+            (MobileSheet::Toc, 320, 568),
+            (MobileSheet::DocActions, 320, 568),
+        ] {
+            let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
+            state.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
+            state.open_sheet(sheet, 0.0);
+            state.settle_animations(1_000.0);
+            let platform = HeadlessPlatform::new(width, height, 1.0);
+            let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+            let shell = app.update(|cx| {
+                crate::register_mobile_fonts(cx).unwrap();
+                cx.open_window(WindowOptions::default(), |_, cx| {
+                    cx.new(|cx| {
+                        let mut shell = MobileShellView::new(state, cx);
+                        shell.set_insets_override(Some(WindowInsets {
+                            safe_area: Edges {
+                                top: px(SAFE_TOP),
+                                bottom: px(34.0),
+                                ..Edges::default()
+                            },
+                            ..WindowInsets::default()
+                        }));
+                        shell
+                    })
+                })
+                .unwrap()
+            });
+            for _ in 0..3 {
+                platform.windows()[0].request_frame();
+                platform.run_until_parked();
+            }
+            let (panel, header) = app.update(|cx| {
+                shell
+                    .update(cx, |_, window, _| {
+                        let elements = &window.frame_snapshot().elements;
+                        (
+                            elements["mobile.sheet.panel"].bounds,
+                            elements["mobile.page.header"].bounds,
+                        )
+                    })
+                    .unwrap()
+            });
+            let case = format!("{sheet:?} at {width}x{height}");
+            assert!(panel.y >= SAFE_TOP, "{case}: panel top {}", panel.y);
+            assert!(
+                (panel.y + panel.height - height as f32).abs() < 0.5,
+                "{case}: panel bottom {}",
+                panel.y + panel.height
+            );
+            if sheet != MobileSheet::DocActions {
+                assert!(
+                    panel.y >= header.y + header.height - 0.5,
+                    "{case}: panel top {} overlaps the header ending at {}",
+                    panel.y,
+                    header.y + header.height
+                );
             }
         }
     }

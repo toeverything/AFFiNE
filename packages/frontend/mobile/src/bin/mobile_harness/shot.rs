@@ -8,7 +8,7 @@ use affine_mobile::{
 };
 use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
-use ui::AnyWindowHandle;
+use ui::{AnyWindowHandle, Edges, WindowInsets, px};
 use ui_harness::{ShotConfig, ShotHost, ShotTarget, run_shot_cli};
 use ui_tokens::ThemeMode;
 
@@ -28,6 +28,8 @@ struct MobileHostConfig {
     fixture: Option<String>,
     route: Option<String>,
     doc_id: Option<String>,
+    /// Top and bottom safe area of the phone, for example `[47, 34]`.
+    safe_area: Option<[f32; 2]>,
 }
 
 impl ShotHost for MobileSession {
@@ -241,6 +243,18 @@ fn open_mobile_session(config: &ShotConfig) -> Result<MobileSession> {
     )?;
     let (width, height, scale) = resolve_viewport(config);
     let session = start_session(width, height, scale, state)?;
+    if let Some([top, bottom]) = host.safe_area {
+        session.update_view(|view, _| {
+            view.set_insets_override(Some(WindowInsets {
+                safe_area: Edges {
+                    top: px(top),
+                    bottom: px(bottom),
+                    ..Edges::default()
+                },
+                ..WindowInsets::default()
+            }));
+        })?;
+    }
     session.platform.run_until_parked();
     session.frame()?;
     session.platform.run_until_parked();

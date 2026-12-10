@@ -14,13 +14,14 @@ use ui_tokens::{IconDef, icons};
 use crate::locale_format;
 use crate::{
     a11y::a11y_bounds_probe_clipped,
-    state::{DocMode, MobileAppState, MobileDocRecord, stored_doc_time},
+    state::{DocMode, MobileAppState, MobileDocRecord, MobileSheet, stored_doc_time},
 };
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView,
     doc_info_properties::{BORDER, GAP, HEADING_H},
     format_local_ms, row_dir,
+    sheet_motion::sheet_scroll_viewport_estimate,
 };
 
 impl MobileAppState {
@@ -31,8 +32,13 @@ impl MobileAppState {
         if self.sheet_extent.viewport > 0.0 {
             self.sheet_extent.viewport
         } else {
-            let chrome = if viewport_h < 460.0 { 108.0 } else { 120.0 };
-            (viewport_h - chrome).max(Self::BACKLINK_ROW_HEIGHT)
+            let sheet = if self.active_sheet == MobileSheet::None {
+                self.closing_sheet.unwrap_or(MobileSheet::None)
+            } else {
+                self.active_sheet
+            };
+            sheet_scroll_viewport_estimate(sheet, viewport_h, self.sheet_safe_top)
+                .max(Self::BACKLINK_ROW_HEIGHT)
         }
     }
 
@@ -78,7 +84,7 @@ pub(crate) fn doc_info_times(state: &MobileAppState, doc_id: &str) -> Vec<InfoRo
     if let Some(created) = created.and_then(stored_doc_time) {
         times.push((
             "mobile.sheet.doc_info.created",
-            icons::DATE_TIME,
+            icons::HISTORY,
             Key::MobileShellDocInfoCreated.t(locale),
             format_local_ms(created, state.utc_offset_minutes),
         ));
@@ -577,15 +583,24 @@ mod tests {
 
     #[test]
     fn doc_info_dates_and_document_references_select_the_official_icons() {
-        let state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
+        state
+            .active_workspace_mut()
+            .doc_created_ms
+            .insert("doc-arch".into(), 1_763_712_000_000);
         let today = &state.today_date;
-        assert!(
-            doc_info_times(&state, "doc-arch")
-                .iter()
-                .any(|(id, icon, _, _)| {
-                    *id == "mobile.sheet.doc_info.updated" && *icon == icons::DATE_TIME
-                })
-        );
+        let times = doc_info_times(&state, "doc-arch");
+        for (row, expected) in [
+            ("mobile.sheet.doc_info.created", icons::HISTORY),
+            ("mobile.sheet.doc_info.updated", icons::DATE_TIME),
+        ] {
+            assert!(
+                times
+                    .iter()
+                    .any(|(id, icon, _, _)| *id == row && *icon == expected),
+                "{row}"
+            );
+        }
         assert_eq!(reference_icon(None, today), icons::LINKED_PAGE);
         let mut doc = state.doc_by_id("doc-sync").unwrap().clone();
         for (mode, date, icon) in [

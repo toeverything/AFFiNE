@@ -103,7 +103,7 @@ pub(super) fn render_doc_actions_content(
             DocAction::Favorite { favorited: false } => icons::FAVORITE,
             DocAction::ViewInfo => icons::INFORMATION,
             DocAction::Toc => icons::TOC,
-            DocAction::Share => icons::SHARE,
+            DocAction::Share => icons::SHARE_IOS,
             DocAction::History => icons::HISTORY,
             DocAction::Comments => icons::COMMENT,
             DocAction::Export => icons::EXPORT,

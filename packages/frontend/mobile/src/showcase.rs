@@ -464,6 +464,7 @@ pub fn seed_showcase_state(locale: Locale, theme: ThemeMode, today_date: &str) -
         font_scale: 1.0,
         page_session: Default::default(),
         sheet_extent: Default::default(),
+        sheet_safe_top: 0.0,
         export: Default::default(),
         cloud: Default::default(),
         collab: Default::default(),

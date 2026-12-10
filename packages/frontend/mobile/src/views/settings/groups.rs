@@ -438,7 +438,7 @@ pub(super) fn render_editor_group(
         .child(render_group_row(
             state,
             SettingsGroupId::Editor,
-            icons::PROPERTY,
+            icons::PEN,
             false,
             row0_y,
             gctx,
@@ -447,7 +447,7 @@ pub(super) fn render_editor_group(
         .child(render_group_row(
             state,
             SettingsGroupId::Experimental,
-            icons::EDIT,
+            icons::EXPERIMENT,
             true,
             row0_y + 44.0,
             gctx,
@@ -559,7 +559,7 @@ pub(super) fn render_others_group(
     let mut card = group_card(palette);
     for (idx, link) in SettingsOthersLink::ALL.into_iter().enumerate() {
         let icon = match link {
-            SettingsOthersLink::Discord => icons::COLLABORATION,
+            SettingsOthersLink::Discord => icons::DISCORD,
             SettingsOthersLink::GitHub => icons::GITHUB,
             SettingsOthersLink::Website => icons::OPEN_IN_NEW,
             SettingsOthersLink::Privacy => icons::LOCK,
