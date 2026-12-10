@@ -40,6 +40,12 @@ fn write_stripped_wgsl() {
         "shaders_webgl.wgsl",
         "shaders_subpixel.wgsl",
     ] {
+        if name == "shaders_webgl.wgsl"
+            && !cfg!(feature = "web-webgl")
+            && std::env::var("CARGO_CFG_TARGET_FAMILY").as_deref() == Ok("wasm")
+        {
+            continue;
+        }
         let path = format!("src/platform/wgpu/{name}");
         println!("cargo:rerun-if-changed={path}");
         let source = std::fs::read_to_string(&path).expect("read WGSL shader");

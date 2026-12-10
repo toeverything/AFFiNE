@@ -142,9 +142,11 @@ export function verifyZeroThirdPartyJs(options = {}) {
       const specifier = match[1];
       const isDesktopWasm =
         ((rel === 'desktop/boot.js' || stageRel === 'desktop/boot.js') &&
-          specifier === '/pkg/affine_desktop.js') ||
+          /^\/pkg\/affine_desktop(?:_webgl)?\.js$/.test(specifier)) ||
         (/^desktop\/boot\.[a-f0-9]{12}\.js$/.test(stageRel) &&
-          /^\/pkg\/desktop\/affine_desktop\.[a-f0-9]{12}\.js$/.test(specifier));
+          /^\/pkg\/desktop\/affine_desktop(?:_webgl)?\.[a-f0-9]{12}\.js$/.test(
+            specifier
+          ));
       if (
         !isDesktopWasm &&
         !specifier.startsWith('./') &&

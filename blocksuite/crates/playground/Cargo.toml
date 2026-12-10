@@ -16,7 +16,7 @@ crate-type = ["cdylib", "rlib"]
 default = ["preview-typst", "standalone-web"]
 harness = ["ui/harness", "blocksuite-editor/harness", "dep:ui-harness"]
 preview-typst = ["blocksuite-editor/preview-typst"]
-standalone-web = []
+standalone-web = ["ui/web-webgpu", "ui/web-webgl"]
 
 [[bin]]
 name = "native-playground"

@@ -18,6 +18,8 @@ harness = []
 font-kit = ["dep:font-kit", "dep:core-text", "dep:objc2-core-text", "dep:pathfinder_geometry"]
 runtime_shaders = []
 leak-detection = []
+web-webgpu = ["wgpu/webgpu"]
+web-webgl = ["wgpu/webgl"]
 
 [dependencies]
 anyhow.workspace = true
@@ -133,7 +135,7 @@ web-sys = { workspace = true, features = [
     "WheelEvent",
     "Window",
 ] }
-wgpu = { workspace = true, features = ["webgl", "webgpu", "wgsl"] }
+wgpu = { workspace = true, features = ["wgsl"] }
 
 [dev-dependencies]
 unicode-linebreak = "0.1"

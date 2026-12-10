@@ -271,7 +271,7 @@ jobs:
         run: |
           t0=$(date +%s)
           cargo check --locked -p affine-desktop-host --lib --no-default-features
-          cargo check --locked -p affine-web-desktop-host --lib --target wasm32-unknown-unknown --no-default-features
+          cargo check --locked -p affine-web-desktop-host --lib --target wasm32-unknown-unknown --no-default-features --features web-webgpu
           echo "App hosts without entry	$(( $(date +%s) - t0 ))" >> /tmp/np-lint-timings.tsv
 
       - name: Static invariants and link-flag check
@@ -433,12 +433,8 @@ jobs:
           done
           WASM_RUSTFLAGS="$WASM_RUSTFLAGS$(printf '\037%s' "${remap_flags[@]}")"
 
-          optimize_bundle() {
+          bindgen_bundle() {
             local name="$1" pkg="$2" input="${3:-$1}"
-            local -a wasm_features=(
-              --enable-bulk-memory --enable-nontrapping-float-to-int
-              --enable-sign-ext --enable-mutable-globals --enable-simd
-            )
             wasm-bindgen --target web --out-dir "$pkg" --out-name "$name" "$wasm_target/$input.wasm"
             if [ "$name" = affine_desktop ]; then
               python3 - "$pkg/${name}_bg.wasm" <<'PY' || true
@@ -540,13 +536,37 @@ jobs:
           report("Desktop Wasm sections (bytes including section headers)", sections.items(), len(sections))
           PY
             fi
+          }
+
+          optimize_bundle() {
+            local name="$1" pkg="$2"
             wasm-opt -Oz --converge --strip-debug --strip-producers \
-              "${wasm_features[@]}" "$pkg/${name}_bg.wasm" -o "$pkg/${name}_bg.opt.wasm"
+              --enable-bulk-memory --enable-nontrapping-float-to-int \
+              --enable-sign-ext --enable-mutable-globals --enable-simd \
+              "$pkg/${name}_bg.wasm" -o "$pkg/${name}_bg.opt.wasm"
+          }
+
+          measure_desktop_bundle() {
+            local name="$1"
+            local raw="$desktop_pkg/${name}_bg.wasm"
+            local opt="$desktop_pkg/${name}_bg.opt.wasm"
+            optimize_bundle "$name" "$desktop_pkg"
+            local brotli
+            brotli=$(node -e 'const fs = require("node:fs"); const zlib = require("node:zlib"); console.log(zlib.brotliCompressSync(fs.readFileSync(process.argv[1]), { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } }).length)' "$opt")
+            echo "$name Wasm raw bytes $(wc -c < "$raw")"
+            echo "$name Wasm optimized bytes $(wc -c < "$opt")"
+            echo "$name Wasm gzip-9 bytes $(gzip -9 -c "$opt" | wc -c)"
+            echo "$name Wasm Brotli-11 bytes $brotli"
+            echo "$name JS bytes $(wc -c < "$desktop_pkg/$name.js")"
+            if [ "$brotli" -gt 5242880 ]; then
+              echo "::error::${name}_bg.opt.wasm is $brotli Brotli-11 bytes, above the 5242880-byte (5.00 MiB) budget"
+              return 1
+            fi
           }
 
           desktop_map="${RUNNER_TEMP:-/tmp}/desktop-wasm.map"
           trap 'rm -f -- "$desktop_map"' EXIT
-          CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo rustc --locked --profile wasm-release-size -p affine-web-desktop-host --lib --crate-type cdylib --target wasm32-unknown-unknown -- "-Clink-arg=--Map=$desktop_map"
+          CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo rustc --locked --profile wasm-release-size -p affine-web-desktop-host --no-default-features --features entry,web-webgpu --lib --crate-type cdylib --target wasm32-unknown-unknown -- "-Clink-arg=--Map=$desktop_map"
           python3 - "$desktop_map" <<'PY' || true
           import re
           import sys
@@ -621,13 +641,23 @@ jobs:
               print("::warning::Desktop Wasm linker map has no data contributions")
           PY
           rm -f -- "$desktop_map"
-          optimize_bundle affine_desktop "$desktop_pkg" affine_web_desktop_host
+          bindgen_bundle affine_desktop "$desktop_pkg" affine_web_desktop_host
+          measure_desktop_bundle affine_desktop > "$desktop_pkg/webgpu-sizes.txt" &
+          webgpu_pid=$!
+          CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo rustc --locked --profile wasm-release-size -p affine-web-desktop-host --no-default-features --features entry,web-webgl --lib --crate-type cdylib --target wasm32-unknown-unknown
+          bindgen_bundle affine_desktop_webgl "$desktop_pkg" affine_web_desktop_host
+          measure_desktop_bundle affine_desktop_webgl > "$desktop_pkg/webgl-sizes.txt" &
+          webgl_pid=$!
           # Web Desktop bundles the en texts; the host loads the other languages from these pools.
           node ../ui/i18n/scripts/generate-i18n.mjs --check \
             --dir ../common/i18n/locales --out ../common/i18n/catalog.rs \
             --namespace common,shell,doc,settings,cloud,collab,desktop,mobile \
             --pools-out "$desktop_pkg/i18n"
-          desktop_raw="$desktop_pkg/affine_desktop_bg.wasm"
+          desktop_status=0
+          wait "$webgpu_pid" || desktop_status=1
+          wait "$webgl_pid" || desktop_status=1
+          cat "$desktop_pkg/webgpu-sizes.txt" "$desktop_pkg/webgl-sizes.txt"
+          test "$desktop_status" -eq 0
           desktop_opt="$desktop_pkg/affine_desktop_bg.opt.wasm"
           python3 - "$desktop_opt" <<'PY' || true
           import re
@@ -760,16 +790,22 @@ jobs:
                     f"{entropy:.2f} bits/byte  {zero_ratio:6.2%} zeros  {preview!r}")
           print(f"Desktop Wasm island scan seconds {perf_counter() - start:.3f}")
           PY
-          echo "Desktop Wasm raw bytes $(wc -c < "$desktop_raw")"
-          echo "Desktop Wasm optimized bytes $(wc -c < "$desktop_opt")"
-          echo "Desktop Wasm gzip-9 bytes $(gzip -9 -c "$desktop_opt" | wc -c)"
-          desktop_brotli=$(node -e 'const fs = require("node:fs"); const zlib = require("node:zlib"); console.log(zlib.brotliCompressSync(fs.readFileSync(process.argv[1]), { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } }).length)' "$desktop_opt" | tr -d ' \r\n')
-          echo "Desktop Wasm Brotli-11 bytes $desktop_brotli"
-          echo "Desktop JS bytes $(wc -c < "$desktop_pkg/affine_desktop.js")"
-          if [ "$desktop_brotli" -gt 5242880 ]; then
-            echo "::error::affine_desktop_bg.opt.wasm is $desktop_brotli Brotli-11 bytes, above the 5242880-byte (5.00 MiB) budget"
-            exit 1
-          fi
+          node --input-type=module - "$desktop_pkg" <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFile } from 'node:fs/promises';
+          import { resolve } from 'node:path';
+          import { pathToFileURL } from 'node:url';
+
+          for (const name of ['affine_desktop', 'affine_desktop_webgl']) {
+            const wasm = await import(pathToFileURL(resolve(process.argv[2], name + '.js')));
+            for (const entry of ['default', 'mount_web_desktop_host', 'wasm_desktop_main',
+                'register_web_desktop_font', 'web_desktop_workspace_ids', 'flush_web_desktop']) {
+              assert.equal(typeof wasm[entry], 'function', `${name}: missing ${entry}`);
+            }
+            const bytes = await readFile(resolve(process.argv[2], name + '_bg.opt.wasm'));
+            await wasm.default({ module_or_path: bytes });
+          }
+          JS
 
           # The block search worker of Web Desktop: its own module, loaded at the first search.
           CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo rustc --locked --profile wasm-worker-size -p affine-web-search-worker --lib --crate-type cdylib --target wasm32-unknown-unknown
@@ -791,17 +827,18 @@ jobs:
             exit 1
           fi
 
-          if [ "${DESKTOP_LEAF_ONLY:-false}" = "true" ]; then
-            node scripts/check-snapshot-prefixes.mjs "$desktop_pkg/affine_desktop_bg.opt.wasm"
-            mv "$desktop_pkg/affine_desktop_bg.opt.wasm" "$desktop_pkg/affine_desktop_bg.wasm"
-          else
+          node scripts/check-snapshot-prefixes.mjs \
+            "$desktop_pkg/affine_desktop_bg.opt.wasm" \
+            "$desktop_pkg/affine_desktop_webgl_bg.opt.wasm"
+          for name in affine_desktop affine_desktop_webgl; do
+            mv "$desktop_pkg/${name}_bg.opt.wasm" "$desktop_pkg/${name}_bg.wasm"
+          done
+          if [ "${DESKTOP_LEAF_ONLY:-false}" != "true" ]; then
             CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo build --locked --profile wasm-release-size -p playground --lib --target wasm32-unknown-unknown
+            bindgen_bundle playground "$playground_pkg"
             optimize_bundle playground "$playground_pkg"
-            node scripts/check-snapshot-prefixes.mjs \
-              "$playground_pkg/playground_bg.opt.wasm" \
-              "$desktop_pkg/affine_desktop_bg.opt.wasm"
+            node scripts/check-snapshot-prefixes.mjs "$playground_pkg/playground_bg.opt.wasm"
             mv "$playground_pkg/playground_bg.opt.wasm" "$playground_pkg/playground_bg.wasm"
-            mv "$desktop_pkg/affine_desktop_bg.opt.wasm" "$desktop_pkg/affine_desktop_bg.wasm"
             WASM_RAW=$(wc -c < "$playground_pkg/playground_bg.wasm" | tr -d ' ')
             WASM_GZIP=$(gzip -9 -c "$playground_pkg/playground_bg.wasm" | wc -c | tr -d ' ')
             echo "raw=$WASM_RAW" >> "$GITHUB_OUTPUT"

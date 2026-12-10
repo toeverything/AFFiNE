@@ -173,6 +173,9 @@ impl WebPlatform {
     }
 }
 
+#[cfg(not(any(feature = "web-webgpu", feature = "web-webgl")))]
+compile_error!("Enable ui/web-webgpu or ui/web-webgl to build the browser platform.");
+
 async fn initialize_graphics(
     browser_window: &web_sys::Window,
     preference: WebBackendPreference,
@@ -181,73 +184,42 @@ async fn initialize_graphics(
     WgpuContext,
     wgpu::Surface<'static>,
 )> {
-    match preference {
-        WebBackendPreference::Auto => {
-            let webgpu_canvas = WebWindow::prepare_canvas(browser_window)?;
-            let webgpu_result = if wgpu::util::is_browser_webgpu_supported().await {
-                WgpuContext::new_web(&webgpu_canvas, WebBackendPreference::WebGpu).await
-            } else {
-                Err(anyhow::anyhow!(
-                    "browser WebGPU probe did not return a usable adapter"
-                ))
-            };
-            match webgpu_result {
-                Ok(PreparedWebGraphics { context, surface }) => {
-                    return Ok((webgpu_canvas, context, surface));
-                }
-                Err(webgpu_error) => {
-                    let canvas: &web_sys::Element = webgpu_canvas.as_ref();
-                    canvas.remove();
-                    log::warn!(
-                        "WebGPU initialization failed; falling back to WebGL2: {webgpu_error:#}"
-                    );
+    let initialize = async |preference| {
+        let canvas = WebWindow::prepare_canvas(browser_window)?;
+        match WgpuContext::new_web(&canvas, preference).await {
+            Ok(PreparedWebGraphics { context, surface }) => Ok((canvas, context, surface)),
+            Err(error) => {
+                let canvas: &web_sys::Element = canvas.as_ref();
+                canvas.remove();
+                Err(error)
+            }
+        }
+    };
 
-                    let webgl_canvas =
-                        WebWindow::prepare_canvas(browser_window).map_err(|error| {
-                            anyhow::anyhow!(
-                                "WebGPU initialization failed: {webgpu_error:#}. \
-                             Failed to prepare a replacement canvas for WebGL2: {error:#}"
-                            )
-                        })?;
-                    match WgpuContext::new_web(&webgl_canvas, WebBackendPreference::WebGl).await {
-                        Ok(PreparedWebGraphics { context, surface }) => {
-                            Ok((webgl_canvas, context, surface))
-                        }
-                        Err(webgl_error) => {
-                            let canvas: &web_sys::Element = webgl_canvas.as_ref();
-                            canvas.remove();
-                            Err(anyhow::anyhow!(
-                                "No browser graphics backend could be initialized. \
-                                 Tried WebGPU, then WebGL2. \
-                                 WebGPU failure: {webgpu_error:#}. \
-                                 WebGL2 failure: {webgl_error:#}"
-                            ))
-                        }
-                    }
-                }
+    #[cfg(all(feature = "web-webgpu", feature = "web-webgl"))]
+    if preference == WebBackendPreference::Auto {
+        let webgpu_error = if wgpu::util::is_browser_webgpu_supported().await {
+            match initialize(WebBackendPreference::WebGpu).await {
+                Ok(graphics) => return Ok(graphics),
+                Err(error) => error,
             }
-        }
-        WebBackendPreference::WebGpu | WebBackendPreference::WebGl => {
-            let backend_name = if preference == WebBackendPreference::WebGpu {
-                "WebGPU"
-            } else {
-                "WebGL2"
-            };
-            let canvas = WebWindow::prepare_canvas(browser_window)?;
-            match WgpuContext::new_web(&canvas, preference).await {
-                Ok(PreparedWebGraphics { context, surface }) => Ok((canvas, context, surface)),
-                Err(error) => {
-                    let canvas: &web_sys::Element = canvas.as_ref();
-                    canvas.remove();
-                    Err(anyhow::anyhow!(
-                        "No browser graphics backend could be initialized. \
-                         Only {backend_name} was tried because the application requested \
-                         it explicitly. {backend_name} failure: {error:#}"
-                    ))
-                }
-            }
-        }
+        } else {
+            anyhow::anyhow!("Browser WebGPU probe did not return a usable adapter.")
+        };
+        log::warn!("WebGPU initialization failed. Start WebGL2: {webgpu_error:#}");
+        return initialize(WebBackendPreference::WebGl)
+            .await
+            .map_err(|error| {
+                anyhow::anyhow!("WebGPU failed: {webgpu_error:#}. WebGL2 failed: {error:#}")
+            });
     }
+
+    let preference = match preference {
+        WebBackendPreference::Auto if cfg!(feature = "web-webgpu") => WebBackendPreference::WebGpu,
+        WebBackendPreference::Auto => WebBackendPreference::WebGl,
+        preference => preference,
+    };
+    initialize(preference).await
 }
 
 impl Platform for WebPlatform {
@@ -274,7 +246,7 @@ impl Platform for WebPlatform {
         let browser_window = self.browser_window.clone();
         let backend_preference = self.backend_preference;
         wasm_bindgen_futures::spawn_local(async move {
-            match initialize_graphics(&browser_window, backend_preference).await {
+            let event = match initialize_graphics(&browser_window, backend_preference).await {
                 Ok((canvas, context, surface)) => {
                     log::info!(
                         "Browser graphics initialized successfully with {:?}",
@@ -283,12 +255,17 @@ impl Platform for WebPlatform {
                     *wgpu_context.borrow_mut() = Some(context);
                     *prepared_window.borrow_mut() = Some(PreparedWebWindow { canvas, surface });
                     on_finish_launching();
+                    "ui:graphics-ready"
                 }
                 Err(error) => {
                     window_lifecycle.set(WebWindowLifecycle::Unavailable);
                     log::error!("Failed to initialize browser graphics: {error:#}");
                     show_graphics_unavailable_message(&browser_window, &error);
+                    "ui:graphics-failed"
                 }
+            };
+            if let Ok(event) = web_sys::Event::new(event) {
+                browser_window.dispatch_event(&event).ok();
             }
         });
     }
@@ -778,6 +755,7 @@ fn show_graphics_unavailable_message(browser_window: &web_sys::Window, error: &a
     let Ok(message) = document.create_element("p") else {
         return;
     };
+    message.set_id("ui-graphics-error");
     message.set_text_content(Some(&format!(
         "Failed to initialize browser graphics: {error}"
     )));

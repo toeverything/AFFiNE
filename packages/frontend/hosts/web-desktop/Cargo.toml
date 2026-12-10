@@ -10,8 +10,10 @@ license.workspace = true
 crate-type = ["rlib", "cdylib"]
 
 [features]
-default = ["entry"]
+default = ["entry", "web-webgpu", "web-webgl"]
 entry = []
+web-webgpu = ["ui/web-webgpu"]
+web-webgl = ["ui/web-webgl"]
 
 [lints]
 workspace = true
@@ -23,5 +25,6 @@ affine-client = { path = "../../client" }
 affine-compat-v027 = { path = "../../compat-v027" }
 affine-desktop = { path = "../../desktop" }
 js-sys.workspace = true
+ui = { path = "../../../ui/ui" }
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true

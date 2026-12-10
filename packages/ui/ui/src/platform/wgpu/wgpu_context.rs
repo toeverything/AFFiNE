@@ -326,23 +326,17 @@ impl WgpuContext {
     }
 
     #[cfg(target_family = "wasm")]
+    #[allow(clippy::arc_with_non_send_sync)]
     pub async fn new_web(
         canvas: &web_sys::HtmlCanvasElement,
         preference: WebBackendPreference,
     ) -> anyhow::Result<PreparedWebGraphics> {
-        Self::new_web_with_backend(canvas, preference).await
-    }
-
-    #[cfg(target_family = "wasm")]
-    #[allow(clippy::arc_with_non_send_sync)]
-    async fn new_web_with_backend(
-        canvas: &web_sys::HtmlCanvasElement,
-        preference: WebBackendPreference,
-    ) -> anyhow::Result<PreparedWebGraphics> {
         let backends = match preference {
-            WebBackendPreference::Auto => wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL,
+            #[cfg(feature = "web-webgpu")]
             WebBackendPreference::WebGpu => wgpu::Backends::BROWSER_WEBGPU,
+            #[cfg(feature = "web-webgl")]
             WebBackendPreference::WebGl => wgpu::Backends::GL,
+            _ => anyhow::bail!("Browser graphics backend {preference:?} is unavailable."),
         };
         let descriptor = wgpu::InstanceDescriptor {
             backends,
@@ -351,11 +345,7 @@ impl WgpuContext {
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
             display: Some(Box::new(WebDisplaySource)),
         };
-        let instance = if preference == WebBackendPreference::Auto {
-            wgpu::util::new_instance_with_webgpu_detection(descriptor).await
-        } else {
-            wgpu::Instance::new(descriptor)
-        };
+        let instance = wgpu::Instance::new(descriptor);
         let surface = instance
             .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
             .map_err(|error| {
@@ -718,7 +708,8 @@ impl WgpuContext {
     }
 
     pub fn uses_webgl_instance_data(&self) -> bool {
-        matches!(self.backend, WgpuBackend::Gl) && cfg!(target_family = "wasm")
+        matches!(self.backend, WgpuBackend::Gl)
+            && cfg!(all(target_family = "wasm", feature = "web-webgl"))
     }
 
     pub fn supports_dual_source_blending(&self) -> bool {

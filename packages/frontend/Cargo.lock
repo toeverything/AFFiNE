@@ -254,6 +254,7 @@ dependencies = [
  "affine-compat-v027",
  "affine-desktop",
  "js-sys",
+ "ui",
  "wasm-bindgen",
  "wasm-bindgen-futures",
 ]

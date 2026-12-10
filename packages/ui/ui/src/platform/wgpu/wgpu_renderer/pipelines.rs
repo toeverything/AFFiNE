@@ -9,6 +9,7 @@ const STORAGE_TRANSPORT_SHADERS: &str =
     include_str!(concat!(env!("OUT_DIR"), "/shaders_storage.wgsl"));
 
 /// Texture-based instance transport for WebGL2, which has no storage buffers.
+#[cfg(any(not(target_family = "wasm"), feature = "web-webgl"))]
 const WEBGL_TRANSPORT_SHADERS: &str = include_str!(concat!(env!("OUT_DIR"), "/shaders_webgl.wgsl"));
 
 /// Subpixel text rendering extension requiring dual-source blending.
@@ -210,6 +211,9 @@ impl WgpuRendererCore {
         let dual_source_blending =
             dual_source_blending && device_has_feature && !uses_webgl_instance_data;
 
+        #[cfg(not(any(not(target_family = "wasm"), feature = "web-webgl")))]
+        let transport_shaders = STORAGE_TRANSPORT_SHADERS;
+        #[cfg(any(not(target_family = "wasm"), feature = "web-webgl"))]
         let transport_shaders = if uses_webgl_instance_data {
             WEBGL_TRANSPORT_SHADERS
         } else {

@@ -494,6 +494,9 @@ export async function openDesktopStore(workspaceIds, env = globalThis, search) {
     blobIds: workspaceId => [...(initialBlobs.get(workspaceId)?.keys() ?? [])],
     blobBytes: (workspaceId, blobId) =>
       initialBlobs.get(workspaceId)?.get(blobId),
+    close() {
+      for (const { storage } of slots.values()) storage.close();
+    },
     releaseInitialFrames() {
       frames.clear();
       initialBlobs.clear();
@@ -1038,7 +1041,7 @@ export async function startDesktop(
       desktopHost(env, route, media, publicUrl ? undefined : blockSearch),
     ];
     if (wasm.mount_web_desktop_host) {
-      wasm.mount_web_desktop_host(
+      return wasm.mount_web_desktop_host(
         ...args,
         transport('omit'),
         publicUrl,
@@ -1062,12 +1065,11 @@ export async function startDesktop(
               blockSearch
             )
       );
-    } else {
-      wasm.wasm_desktop_main(...args);
     }
+    return wasm.wasm_desktop_main(...args);
   };
   if (href && origin && wasm.is_web_desktop_public_url?.(href, origin)) {
-    mountShell(undefined, href);
+    await mountShell(undefined, href);
     return null;
   }
   if (href && origin) {
@@ -1088,10 +1090,17 @@ export async function startDesktop(
       blockSearch
     );
     localStore = store;
+    let mounted;
     try {
-      mountShell(store);
+      mounted = mountShell(store);
     } finally {
       store?.releaseInitialFrames?.();
+    }
+    try {
+      await mounted;
+    } catch (error) {
+      store?.close?.();
+      throw error;
     }
     installDesktopExternalDrop(wasm, preview, env);
     await store?.seeded;

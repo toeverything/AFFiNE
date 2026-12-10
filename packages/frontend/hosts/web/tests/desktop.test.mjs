@@ -72,6 +72,7 @@ void test('both desktop URLs load the same boot module and imports', async () =>
         '/src/auth-host.js',
         '/desktop/start.js',
         '/pkg/affine_desktop.js',
+        '/pkg/affine_desktop_webgl.js',
       ]
     );
   }
@@ -244,15 +245,17 @@ void test('desktop boot loads the configured fonts and workers before mount', as
         import { startDesktop as mountDesktop } from ${desktopStart};
         export { desktopFontUrls } from ${desktopStart};
         export const calls = [];
-        export const window = {
+        export const window = Object.assign(new EventTarget(), {
           location: { pathname: '/desktop/' },
+          navigator: { gpu: { requestAdapter: async () => ${entry.missingFont ? 'null' : '{}'} } },
           __AFFINE_FONT_ASSETS__: ${JSON.stringify(entry.legacyFonts)},
           __AFFINE_WORKER_ASSETS__: ${JSON.stringify(entry.legacyWorkers)},
           __playgroundPreview: {
             registerFont: bytes => calls.push(['preview-font', ...bytes]),
           },
-        };
+        });
         export const document = {
+          querySelectorAll: () => [],
           getElementById: id => id === 'affine-desktop-manifest'
             ? ${JSON.stringify(entry.manifest && { textContent: JSON.stringify(entry.manifest) }) ?? 'null'}
             : null,
@@ -271,7 +274,10 @@ void test('desktop boot loads the configured fonts and workers before mount', as
         export default function init() {}
         export const register_web_desktop_font = bytes => calls.push(['font', ...bytes]);
         export const web_desktop_workspace_ids = () => [];
-        export const wasm_desktop_main = () => calls.push(['mount']);
+        export const wasm_desktop_main = () => {
+          calls.push(['mount']);
+          queueMicrotask(() => window.dispatchEvent(new Event('ui:graphics-ready')));
+        };
         export function flushDesktopOnHide(wasm, store, target) {
           calls.push(['flush', wasm.name, store, target === window]);
         }
@@ -286,7 +292,8 @@ void test('desktop boot loads the configured fonts and workers before mount', as
           )
           .replace("'../preview-workers.js'", JSON.stringify(fixtures))
           .replace("'./start.js'", JSON.stringify(fixtures))
-          .replace("'/pkg/affine_desktop.js'", JSON.stringify(fixtures));
+          .replace("'/pkg/affine_desktop.js'", JSON.stringify(fixtures))
+          .replace("'/pkg/affine_desktop_webgl.js'", JSON.stringify(fixtures));
       await import(moduleUrl(source));
       const { calls, window } = await import(fixtures);
       assert.deepEqual(calls, [
@@ -322,6 +329,127 @@ void test('desktop boot loads the configured fonts and workers before mount', as
       ]);
       assert.deepEqual(requestedFonts, entry.expectedFonts);
       assert.equal(errors.mock.callCount(), entry.missingFont ? 1 : 0);
+    });
+  }
+});
+
+void test('Desktop boot selects a backend and retries after a failed WebGPU start', async t => {
+  const moduleUrl = source =>
+    'data:text/javascript,' + encodeURIComponent(source);
+  const boot = await readFile(desktopBoot, 'utf8');
+  const cases = [
+    { name: 'usable adapter', adapter: true, expected: ['webgpu'] },
+    { name: 'no adapter', adapter: false, expected: ['webgl'] },
+    {
+      name: 'asynchronous graphics failure',
+      adapter: true,
+      failure: 'event',
+      expected: ['webgpu', 'webgl'],
+    },
+    {
+      name: 'synchronous mount failure',
+      adapter: true,
+      failure: 'throw',
+      expected: ['webgpu', 'webgl'],
+    },
+    {
+      name: 'forced WebGL',
+      adapter: true,
+      query: '?webgl=1',
+      expected: ['webgl'],
+    },
+    {
+      name: 'WebGL locked for the tab',
+      adapter: true,
+      locked: true,
+      expected: ['webgl'],
+    },
+  ];
+
+  for (const entry of cases) {
+    await t.test(entry.name, async t => {
+      const warn = t.mock.method(console, 'warn', () => {});
+      const fixtures = moduleUrl(`
+        // ${entry.name}
+        export const calls = [];
+        export const location = { origin: 'https://example.org', search: ${JSON.stringify(entry.query ?? '')} };
+        let staleCanvas = false;
+        export const document = {
+          getElementById: () => null,
+          querySelectorAll: () => staleCanvas ? [canvas] : [],
+        };
+        const canvas = { remove() { staleCanvas = false; calls.push('remove canvas'); } };
+        export const window = Object.assign(new EventTarget(), {
+          navigator: {
+            gpu: { async requestAdapter(...args) {
+              calls.push(['probe', args]);
+              return ${entry.adapter} ? {} : null;
+            } },
+          },
+          sessionStorage: {
+            getItem: key => ${entry.locked === true} && key === 'affine:desktop:force-webgl' ? '1' : null,
+            setItem: (key, value) => calls.push(['lock', key, value]),
+          },
+        });
+        export const matchMedia = () => ({ matches: false });
+        export const prepareWebAuth = () => true;
+        export const desktopFontUrls = () => [];
+        export const installPlaygroundPreviewBridge = () => {};
+        export async function startDesktop(wasm) {
+          calls.push(['start', wasm.name]);
+          await wasm.wasm_desktop_main();
+          return 'store';
+        }
+        export function flushDesktopOnHide(wasm, store) {
+          calls.push(['flush', wasm.name, store]);
+        }
+        export function mount(name) {
+          const failure = name === 'webgpu' && ${JSON.stringify(entry.failure ?? '')};
+          staleCanvas = Boolean(failure);
+          if (failure === 'throw') throw new Error('Mount failed');
+          queueMicrotask(() => window.dispatchEvent(
+            new Event(failure ? 'ui:graphics-failed' : 'ui:graphics-ready')
+          ));
+        }
+      `);
+      const moduleFor = name =>
+        moduleUrl(`
+        import { mount } from ${JSON.stringify(fixtures)};
+        export const name = ${JSON.stringify(name)};
+        export function wasm_desktop_main() { mount(name); }
+      `);
+      const source =
+        `import { window, document, location, matchMedia } from ${JSON.stringify(fixtures)};\n` +
+        boot
+          .replace("'../src/auth-host.js'", JSON.stringify(fixtures))
+          .replace("'../preview-workers.js'", JSON.stringify(fixtures))
+          .replace("'./start.js'", JSON.stringify(fixtures))
+          .replace(
+            "'/pkg/affine_desktop.js'",
+            JSON.stringify(moduleFor('webgpu'))
+          )
+          .replace(
+            "'/pkg/affine_desktop_webgl.js'",
+            JSON.stringify(moduleFor('webgl'))
+          );
+      await import(moduleUrl(source));
+      const { calls } = await import(fixtures);
+      assert.deepEqual(calls, [
+        ...(!entry.query && !entry.locked ? [['probe', []]] : []),
+        ...entry.expected.flatMap(name =>
+          name === 'webgpu' && entry.failure
+            ? [
+                ['start', name],
+                'remove canvas',
+                ['lock', 'affine:desktop:force-webgl', '1'],
+              ]
+            : [
+                ['start', name],
+                ['flush', name, 'store'],
+              ]
+        ),
+      ]);
+      assert.equal(warn.mock.callCount(), entry.failure ? 1 : 0);
     });
   }
 });
