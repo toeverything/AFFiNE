@@ -6,13 +6,14 @@ use y_octo::{Any, SessionReadValue, SessionValue, TypePath, TypeTarget};
 
 use crate::{
     DocError, DocResult,
-    read::{BlockContent, DatabaseGroupBy, DatabaseViewColumn},
+    read::{DatabaseGroupBy, DatabaseViewColumn},
     schema::json_to_session_value,
 };
 
 use super::{
     PageCommit, PageDocSession, any_to_session_value, ensure_database_block_exists,
     keyed_entries::{entry_field, entry_key, take_keyed_entry, upsert_keyed_field},
+    row_mutations::read_database_columns,
 };
 
 const MIN_VIEW_COLUMN_WIDTH: f64 = 65.0;
@@ -265,18 +266,23 @@ impl PageDocSession {
         now_ms: u64,
     ) -> DocResult<PageCommit> {
         ensure_database_block_exists(self, block_id)?;
-        let snap = self.read_page_snapshot()?;
-        let Some(BlockContent::Database(db)) = snap.block(block_id).map(|b| &b.content) else {
+        let Some(schema_columns) = read_database_columns(self, block_id)? else {
             return Err(DocError::BlockNotFound(block_id.to_string()));
         };
-        let Some(view) = db.views.iter().find(|v| v.id == view_id) else {
+        let Some((_, _, view)) = find_view(self, block_id, view_id)? else {
             return Ok(None);
         };
+        let columns = entry_field(self, &view, "columns")?
+            .map(|value| self.export_y_value(&value))
+            .transpose()?;
 
-        // Complete column list in current display order.
-        let mut ordered: Vec<String> = view.columns.iter().map(|c| c.id.clone()).collect();
+        // Complete column list in current display order, one entry per column ID.
+        let mut ordered: Vec<String> = DatabaseViewColumn::project(columns.as_ref())
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
         let mut missing = Vec::new();
-        for schema_col in &db.columns {
+        for schema_col in &schema_columns {
             if !ordered.contains(&schema_col.id) {
                 ordered.push(schema_col.id.clone());
                 missing.push(view_column_to_session_value(&DatabaseViewColumn {

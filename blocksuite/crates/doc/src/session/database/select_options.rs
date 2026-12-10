@@ -1,18 +1,20 @@
 //! Select / multi-select option CRUD operations for `affine:database` columns.
 
 use serde_json::{Value as JsonValue, json};
-use y_octo::{Any, SessionReadValue, SessionValue, TypeTarget};
+use y_octo::{Any, SessionReadValue, SessionValue, TypePath, TypeTarget};
 
 use crate::{
     DocError, DocResult,
-    read::{BlockContent, DatabaseCellValue},
+    read::DatabaseCellValue,
     schema::{DatabaseCellSpec, json_to_session_value},
 };
 
 use super::{
-    PageCommit, PageDocSession, columns::update_column_fields_in_tx, database_row_exists,
-    ensure_database_block_exists, read_raw_database_cell_value, write_cell_in_tx,
-    write_multi_row_cells_in_tx,
+    PageCommit, PageDocSession,
+    columns::update_column_fields_in_tx,
+    database_row_exists, ensure_database_block_exists, read_raw_database_cell_value,
+    row_mutations::{live_database_row_ids, read_database_columns},
+    write_cell_in_tx, write_multi_row_cells_in_tx,
 };
 
 #[derive(Clone, Copy)]
@@ -52,6 +54,106 @@ fn read_existing_multi_select_strings(
         return Ok(Vec::new());
     };
     Ok(page.decode_database_cell_read_value(&raw)?.as_string_list())
+}
+
+/// The `data` object of `column_id` with `options` changed by `edit`. `None` when the column
+/// does not exist. A missing or non-object `data` reads as an empty object.
+fn edit_column_options(
+    page: &PageDocSession,
+    block_id: &str,
+    column_id: &str,
+    edit: impl FnOnce(&mut Vec<JsonValue>),
+) -> DocResult<Option<JsonValue>> {
+    let Some(columns) = read_database_columns(page, block_id)? else {
+        return Err(DocError::BlockNotFound(block_id.to_string()));
+    };
+    let Some(col) = columns.into_iter().find(|c| c.id == column_id) else {
+        return Ok(None);
+    };
+    let mut data_obj = match col.data {
+        JsonValue::Object(obj) => obj,
+        _ => Default::default(),
+    };
+    let mut options = data_obj
+        .get("options")
+        .and_then(JsonValue::as_array)
+        .cloned()
+        .unwrap_or_default();
+    edit(&mut options);
+    data_obj.insert("options".to_string(), JsonValue::Array(options));
+    Ok(Some(JsonValue::Object(data_obj)))
+}
+
+/// The value of one stored cell entry, decoded as the page snapshot decodes it: the `value` field
+/// of a cell map or object, else the entry itself.
+fn decode_cell_entry(
+    page: &PageDocSession,
+    entry: SessionReadValue,
+) -> DocResult<DatabaseCellValue> {
+    let value = match entry {
+        SessionReadValue::Map(id) => page
+            .inner()
+            .get_map_value(&TypeTarget::Identity(id), "value")?,
+        SessionReadValue::Any(Any::Object(mut cell)) => {
+            cell.remove("value").map(SessionReadValue::Any)
+        }
+        other => Some(other),
+    };
+    match value {
+        Some(value) => page.decode_database_cell_read_value(&value),
+        None => Ok(DatabaseCellValue::Null),
+    }
+}
+
+/// The rows of `block_id` whose `column_id` cell holds `option_id`, as `(single, multi)`: rows
+/// with the option as the single value and rows with the option in a multi-select list.
+fn rows_with_option(
+    page: &PageDocSession,
+    block_id: &str,
+    column_id: &str,
+    option_id: &str,
+) -> DocResult<(Vec<String>, Vec<String>)> {
+    let db_target = TypeTarget::Path(TypePath::root("blocks").key(block_id));
+    let cells = page.inner().get_map_value(&db_target, "prop:cells")?;
+    let (mut single, mut multi) = (Vec::new(), Vec::new());
+    for row_id in live_database_row_ids(page, block_id)? {
+        let entry = match &cells {
+            Some(SessionReadValue::Map(id)) => {
+                match page
+                    .inner()
+                    .get_map_value(&TypeTarget::Identity(id.clone()), &row_id)?
+                {
+                    Some(SessionReadValue::Map(row)) => page
+                        .inner()
+                        .get_map_value(&TypeTarget::Identity(row), column_id)?,
+                    Some(SessionReadValue::Any(Any::Object(mut row))) => {
+                        row.remove(column_id).map(SessionReadValue::Any)
+                    }
+                    _ => None,
+                }
+            }
+            // A legacy object of rows holds cells only as objects with a `value` field.
+            Some(SessionReadValue::Any(Any::Object(rows))) => match rows.get(&row_id) {
+                Some(Any::Object(row)) => match row.get(column_id) {
+                    Some(cell @ Any::Object(_)) => Some(SessionReadValue::Any(cell.clone())),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(entry) = entry else {
+            continue;
+        };
+        match decode_cell_entry(page, entry)? {
+            DatabaseCellValue::Text(s) if s == option_id => single.push(row_id),
+            DatabaseCellValue::MultiSelect(items) if items.iter().any(|i| i == option_id) => {
+                multi.push(row_id);
+            }
+            _ => {}
+        }
+    }
+    Ok((single, multi))
 }
 
 fn apply_multi_select_op_to_vec(mut items: Vec<String>, op: MultiSelectOp<'_>) -> Vec<String> {
@@ -331,25 +433,12 @@ impl PageDocSession {
         now_ms: u64,
     ) -> DocResult<PageCommit> {
         ensure_database_block_exists(self, block_id)?;
-        let next_data = {
-            let snap = self.read_page_snapshot_arc()?;
-            let Some(BlockContent::Database(db)) = snap.block(block_id).map(|b| &b.content) else {
-                return Err(DocError::BlockNotFound(block_id.to_string()));
-            };
-            let Some(col) = db.columns.iter().find(|c| c.id == column_id) else {
-                return Ok(None);
-            };
-            let mut data_obj = col.data.as_object().cloned().unwrap_or_default();
-            let mut options = data_obj
-                .get("options")
-                .and_then(JsonValue::as_array)
-                .cloned()
-                .unwrap_or_default();
-            let entry = json!({
-                "id": option_id,
-                "value": value,
-                "color": color,
-            });
+        let entry = json!({
+            "id": option_id,
+            "value": value,
+            "color": color,
+        });
+        let Some(next_data) = edit_column_options(self, block_id, column_id, |options| {
             if let Some(slot) = options
                 .iter_mut()
                 .find(|o| o.get("id").and_then(JsonValue::as_str) == Some(option_id))
@@ -358,8 +447,9 @@ impl PageDocSession {
             } else {
                 options.push(entry);
             }
-            data_obj.insert("options".to_string(), JsonValue::Array(options));
-            JsonValue::Object(data_obj)
+        })?
+        else {
+            return Ok(None);
         };
 
         let block_id = block_id.to_string();
@@ -408,48 +498,20 @@ impl PageDocSession {
         now_ms: u64,
     ) -> DocResult<PageCommit> {
         ensure_database_block_exists(self, block_id)?;
-        let (next_data, clear_single_rows, strip_multi_rows) = {
-            let snap = self.read_page_snapshot_arc()?;
-            let Some(BlockContent::Database(db)) = snap.block(block_id).map(|b| &b.content) else {
-                return Err(DocError::BlockNotFound(block_id.to_string()));
-            };
-            let Some(col) = db.columns.iter().find(|c| c.id == column_id) else {
-                return Ok(None);
-            };
-            let mut data_obj = col.data.as_object().cloned().unwrap_or_default();
-            let mut options = data_obj
-                .get("options")
-                .and_then(JsonValue::as_array)
-                .cloned()
-                .unwrap_or_default();
+        let mut removed = false;
+        let Some(next_data) = edit_column_options(self, block_id, column_id, |options| {
             let before_len = options.len();
             options.retain(|o| o.get("id").and_then(JsonValue::as_str) != Some(option_id));
-            if options.len() == before_len {
-                return Ok(None);
-            }
-            data_obj.insert("options".to_string(), JsonValue::Array(options));
-            let next_data = JsonValue::Object(data_obj);
-
-            let mut clear_single_rows: Vec<String> = Vec::new();
-            let mut strip_multi_rows: Vec<String> = Vec::new();
-            for row in &db.rows {
-                let Some(val) = db.cell(&row.row_id, column_id) else {
-                    continue;
-                };
-                match val {
-                    DatabaseCellValue::Text(s) if s == option_id => {
-                        clear_single_rows.push(row.row_id.clone());
-                    }
-                    DatabaseCellValue::MultiSelect(items)
-                        if items.iter().any(|i| i == option_id) =>
-                    {
-                        strip_multi_rows.push(row.row_id.clone());
-                    }
-                    _ => {}
-                }
-            }
-            (next_data, clear_single_rows, strip_multi_rows)
+            removed = options.len() != before_len;
+        })?
+        else {
+            return Ok(None);
         };
+        if !removed {
+            return Ok(None);
+        }
+        let (clear_single_rows, strip_multi_rows) =
+            rows_with_option(self, block_id, column_id, option_id)?;
 
         let block_id = block_id.to_string();
         let column_id = column_id.to_string();

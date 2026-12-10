@@ -3,11 +3,12 @@
 
 use std::collections::HashSet;
 
+use serde_json::Value as JsonValue;
 use y_octo::{Any, SessionReadValue, SessionValue, TextDeltaOp, TypePath, TypeTarget};
 
 use crate::{
     DocError, DocResult,
-    read::BlockContent,
+    read::DatabaseColumn,
     schema::{BlockSpec, DatabaseCellSpec, ParagraphType},
 };
 
@@ -15,6 +16,71 @@ use super::{
     PageCommit, PageDocSession, any_to_session_value, children_target, descendants,
     ensure_database_block_exists, new_cell_map,
 };
+
+/// The JSON of `prop:<key>` of `block_id` as the page snapshot exports it.
+pub(super) fn read_database_prop_json(
+    page: &PageDocSession,
+    block_id: &str,
+    key: &str,
+) -> DocResult<Option<JsonValue>> {
+    let db_target = TypeTarget::Path(TypePath::root("blocks").key(block_id));
+    page.inner()
+        .get_map_value(&db_target, key)?
+        .map(|value| page.export_y_value(&value))
+        .transpose()
+}
+
+/// The `prop:columns` schema of `block_id`, parsed as the page snapshot parses it, without a
+/// read of rows or cells. `None` when the block is not an `affine:database` block.
+pub(super) fn read_database_columns(
+    page: &PageDocSession,
+    block_id: &str,
+) -> DocResult<Option<Vec<DatabaseColumn>>> {
+    let db_target = TypeTarget::Path(TypePath::root("blocks").key(block_id));
+    if !matches!(
+        page.inner().get_map_value(&db_target, "sys:flavour")?,
+        Some(SessionReadValue::Any(Any::String(flavour))) if flavour == "affine:database"
+    ) {
+        return Ok(None);
+    }
+    let Some(JsonValue::Array(items)) = read_database_prop_json(page, block_id, "prop:columns")?
+    else {
+        return Ok(Some(Vec::new()));
+    };
+    let columns = items.into_iter().filter_map(|item| {
+        let JsonValue::Object(mut obj) = item else {
+            return None;
+        };
+        let text =
+            |value: Option<&JsonValue>| value.and_then(JsonValue::as_str).map(str::to_string);
+        Some(DatabaseColumn {
+            id: text(obj.get("id"))?,
+            column_type: text(obj.get("type")).unwrap_or_else(|| "rich-text".into()),
+            name: text(obj.get("name")).unwrap_or_default(),
+            data: obj
+                .remove("data")
+                .unwrap_or_else(|| JsonValue::Object(Default::default())),
+        })
+    });
+    Ok(Some(columns.collect()))
+}
+
+/// The unique child ids of `block_id` that name a stored block, which are the snapshot rows.
+pub(super) fn live_database_row_ids(
+    page: &PageDocSession,
+    block_id: &str,
+) -> DocResult<Vec<String>> {
+    let mut live = Vec::new();
+    for row_id in page.unique_children(block_id)? {
+        if matches!(
+            page.inner().get_map_value(page.blocks_target(), &row_id)?,
+            Some(SessionReadValue::Map(_))
+        ) {
+            live.push(row_id);
+        }
+    }
+    Ok(live)
+}
 
 fn clone_session_read_value(
     page: &PageDocSession,
@@ -144,15 +210,11 @@ impl PageDocSession {
                 "database prop:cells has unsupported scalar representation".into(),
             ));
         }
-        if let Ok(snap) = self.read_page_snapshot_arc()
-            && let Some(BlockContent::Database(db)) = snap.block(block_id).map(|b| &b.content)
-        {
-            for col in &db.columns {
-                if col.column_type == "multi-select"
-                    && !initial_cells.iter().any(|(cid, _)| cid == &col.id)
-                {
-                    initial_cells.push((col.id.clone(), DatabaseCellSpec::MultiSelect(Vec::new())));
-                }
+        for col in read_database_columns(self, block_id)?.unwrap_or_default() {
+            if col.column_type == "multi-select"
+                && !initial_cells.iter().any(|(cid, _)| cid == &col.id)
+            {
+                initial_cells.push((col.id, DatabaseCellSpec::MultiSelect(Vec::new())));
             }
         }
         let (dedup_ids, had_dups) = self.unique_children_with_dups(block_id)?;
@@ -733,5 +795,358 @@ mod tests {
             page.delete_database_rows("missing-db", &[], 700),
             Err(crate::DocError::BlockNotFound(_))
         ));
+    }
+
+    fn obj(fields: Vec<(&str, Any)>) -> Any {
+        Any::Object(Box::new(
+            fields
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect::<AHashMap<_, _>>(),
+        ))
+    }
+
+    fn strings(items: &[&str]) -> Any {
+        Any::Array(items.iter().map(|s| Any::String(s.to_string())).collect())
+    }
+
+    fn db_path(key: &str) -> TypeTarget {
+        TypeTarget::Path(TypePath::root("blocks").key("db1").key(key))
+    }
+
+    fn edit(page: &mut PageDocSession, apply: impl Fn(&mut PageDocSession) + Clone) {
+        page.structural_edit(90, move |page| {
+            apply(page);
+            Ok(())
+        })
+        .unwrap();
+        let _ = page.stop_capturing();
+    }
+
+    /// Remove block `r2` from `blocks` and keep its id in `sys:children` and `prop:cells`.
+    fn drop_r2_block(page: &mut PageDocSession) {
+        edit(page, |page| {
+            let blocks = TypeTarget::Path(TypePath::root("blocks"));
+            page.inner_mut().map_remove(&blocks, "r2").unwrap();
+        });
+    }
+
+    fn snapshot_db(page: &PageDocSession) -> crate::read::DatabaseData {
+        let snap = page.read_page_snapshot().unwrap();
+        let Some(BlockContent::Database(db)) = snap.block("db1").map(|b| &b.content) else {
+            panic!("missing db1");
+        };
+        db.clone()
+    }
+
+    fn cell(page: &PageDocSession, row_id: &str, column_id: &str) -> Option<DatabaseCellValue> {
+        let raw =
+            crate::session::database::read_raw_database_cell_value(page, "db1", row_id, column_id);
+        raw.unwrap()
+            .map(|v| page.decode_database_cell_read_value(&v).unwrap())
+    }
+
+    #[test]
+    fn direct_column_and_row_reads_match_the_snapshot() {
+        let legacy_columns = |page: &mut PageDocSession| {
+            edit(page, |page| {
+                let columns = Any::Array(vec![
+                    obj(vec![
+                        ("id", Any::String("title".into())),
+                        ("type", Any::String("title".into())),
+                    ]),
+                    obj(vec![
+                        ("id", Any::String("c-tags".into())),
+                        ("type", Any::String("multi-select".into())),
+                        ("name", Any::String("Tags".into())),
+                        (
+                            "data",
+                            obj(vec![(
+                                "options",
+                                Any::Array(vec![obj(vec![("id", Any::String("t-1".into()))])]),
+                            )]),
+                        ),
+                    ]),
+                    obj(vec![("type", Any::String("number".into()))]),
+                    Any::String("junk".into()),
+                    obj(vec![
+                        ("id", Any::String("c-untyped".into())),
+                        ("data", Any::Null),
+                    ]),
+                ]);
+                let db = TypeTarget::Path(TypePath::root("blocks").key("db1"));
+                page.inner_mut()
+                    .map_set(
+                        &db,
+                        "prop:columns".into(),
+                        y_octo::SessionValue::Any(columns),
+                    )
+                    .unwrap();
+            });
+        };
+        let fixtures: [(&str, fn(&mut PageDocSession)); 3] = [
+            ("live", |_| {}),
+            ("dangling child", drop_r2_block),
+            ("legacy columns", legacy_columns),
+        ];
+        for (name, prepare) in fixtures {
+            let mut page = seed_db();
+            prepare(&mut page);
+            let db = snapshot_db(&page);
+            let columns = super::read_database_columns(&page, "db1").unwrap();
+            assert_eq!(columns, Some(db.columns), "{name}");
+            let rows: Vec<String> = db.rows.into_iter().map(|r| r.row_id).collect();
+            assert_eq!(
+                super::live_database_row_ids(&page, "db1").unwrap(),
+                rows,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn database_entries_keep_their_error_contract_on_non_database_blocks() {
+        type Entry = fn(&mut PageDocSession) -> crate::DocResult<crate::session::PageCommit>;
+        let entries: [(&str, Entry, bool); 7] = [
+            (
+                "insert row",
+                |p| {
+                    p.insert_database_row_at_with_cells(
+                        "db1",
+                        "rx",
+                        None,
+                        "x",
+                        Vec::new(),
+                        true,
+                        10,
+                    )
+                },
+                true,
+            ),
+            (
+                "add column",
+                |p| {
+                    let spec = DatabaseColumnSpec {
+                        id: "c-new".into(),
+                        column_type: "multi-select".into(),
+                        name: "New".into(),
+                        data: json!({}),
+                    };
+                    p.add_database_column("db1", None, spec, None, 11)
+                },
+                true,
+            ),
+            (
+                "delete column",
+                |p| p.delete_database_column("db1", "c-status", 12),
+                false,
+            ),
+            (
+                "change type",
+                |p| p.change_database_column_type("db1", "c-status", "number", 13),
+                false,
+            ),
+            (
+                "upsert option",
+                |p| p.upsert_database_select_option("db1", "c-status", "o", "O", "c", 14),
+                false,
+            ),
+            (
+                "delete option",
+                |p| p.delete_database_select_option("db1", "c-status", "s-todo", 15),
+                false,
+            ),
+            (
+                "reorder view column",
+                |p| p.reorder_database_view_column("db1", "v1", "c-status", 0, 16),
+                false,
+            ),
+        ];
+        for (name, entry, accepted) in entries {
+            // A block that keeps the database props under another flavour.
+            let mut page = seed_db();
+            edit(&mut page, |page| {
+                let db = TypeTarget::Path(TypePath::root("blocks").key("db1"));
+                let flavour = y_octo::SessionValue::Any(Any::String("affine:paragraph".into()));
+                page.inner_mut()
+                    .map_set(&db, "sys:flavour".into(), flavour)
+                    .unwrap();
+            });
+            let result = entry(&mut page);
+            if accepted {
+                assert!(result.is_ok(), "{name}: {result:?}");
+                // No multi-select cells are added, as the block has no database columns.
+                for (row, column) in [("rx", "c-tags"), ("r1", "c-new"), ("r2", "c-new")] {
+                    assert_eq!(cell(&page, row, column), None, "{name}: {row}");
+                }
+            } else {
+                assert!(
+                    matches!(&result, Err(crate::DocError::BlockNotFound(id)) if id == "db1"),
+                    "{name}: {result:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn multi_select_cells_skip_rows_without_a_block() {
+        let mut page = seed_db();
+        drop_r2_block(&mut page);
+        let spec = DatabaseColumnSpec {
+            id: "c-new".into(),
+            column_type: "multi-select".into(),
+            name: "New".into(),
+            data: json!({}),
+        };
+        page.add_database_column("db1", None, spec, None, 20)
+            .unwrap();
+        page.insert_database_row_at_with_cells("db1", "r3", None, "Third", Vec::new(), true, 21)
+            .unwrap();
+        assert_eq!(
+            cell(&page, "r1", "c-new"),
+            Some(DatabaseCellValue::MultiSelect(Vec::new()))
+        );
+        assert_eq!(cell(&page, "r2", "c-new"), None);
+        for column in ["c-tags", "c-new"] {
+            assert_eq!(
+                cell(&page, "r3", column),
+                Some(DatabaseCellValue::MultiSelect(Vec::new()))
+            );
+        }
+    }
+
+    #[test]
+    fn delete_select_option_strips_live_map_and_legacy_object_cells_of_rows_with_a_block() {
+        let mut page = seed_db();
+        for (id, ts) in [("r3", 30), ("r4", 31)] {
+            let row = BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: id.into(),
+            };
+            page.add_block(id, row, Some("db1"), None, ts).unwrap();
+        }
+        let tag_cell = |items: &[&str]| {
+            obj(vec![
+                ("columnId", Any::String("c-tags".into())),
+                ("value", strings(items)),
+            ])
+        };
+        edit(&mut page, move |page| {
+            let cells = db_path("prop:cells");
+            let r3 = obj(vec![("c-tags", tag_cell(&["t-1", "t-2"]))]);
+            let r4 = y_octo::SessionValue::Map(vec![(
+                "c-tags".into(),
+                y_octo::SessionValue::Any(tag_cell(&["t-2", "t-1"])),
+            )]);
+            page.inner_mut()
+                .map_set(&cells, "r3".into(), y_octo::SessionValue::Any(r3))
+                .unwrap();
+            page.inner_mut().map_set(&cells, "r4".into(), r4).unwrap();
+        });
+        // `r2` has no block, so its cell keeps the option, as the snapshot shows no such row.
+        edit(&mut page, |page| {
+            let r2 = TypeTarget::Path(
+                TypePath::root("blocks")
+                    .key("db1")
+                    .key("prop:cells")
+                    .key("r2"),
+            );
+            page.inner_mut()
+                .map_set(
+                    &r2,
+                    "c-tags".into(),
+                    y_octo::SessionValue::Any(tag_cell(&["t-1"])),
+                )
+                .unwrap();
+        });
+        drop_r2_block(&mut page);
+        page.delete_database_select_option("db1", "c-tags", "t-1", 32)
+            .unwrap();
+        let multi = |items: &[&str]| {
+            Some(DatabaseCellValue::MultiSelect(
+                items.iter().map(|s| s.to_string()).collect(),
+            ))
+        };
+        assert_eq!(cell(&page, "r1", "c-tags"), multi(&[]));
+        assert_eq!(cell(&page, "r2", "c-tags"), multi(&["t-1"]));
+        assert_eq!(cell(&page, "r3", "c-tags"), multi(&["t-2"]));
+        assert_eq!(cell(&page, "r4", "c-tags"), multi(&["t-2"]));
+    }
+
+    #[test]
+    fn delete_select_option_reads_a_legacy_cell_object_as_the_snapshot_does() {
+        let mut page = seed_db();
+        edit(&mut page, |page| {
+            let status = |value: Any| obj(vec![("c-status", value)]);
+            let cells = obj(vec![
+                (
+                    "r1",
+                    status(obj(vec![("value", Any::String("s-todo".into()))])),
+                ),
+                // A bare value in a legacy object of rows is not a cell.
+                ("r2", status(Any::String("s-todo".into()))),
+            ]);
+            let db = TypeTarget::Path(TypePath::root("blocks").key("db1"));
+            page.inner_mut()
+                .map_set(&db, "prop:cells".into(), y_octo::SessionValue::Any(cells))
+                .unwrap();
+        });
+        let db = snapshot_db(&page);
+        assert_eq!(db.cell("r2", "c-status"), Some(&DatabaseCellValue::Null));
+        page.delete_database_select_option("db1", "c-status", "s-todo", 40)
+            .unwrap();
+        assert_eq!(cell(&page, "r1", "c-status"), Some(DatabaseCellValue::Null));
+        assert_eq!(
+            cell(&page, "r2", "c-status"),
+            Some(DatabaseCellValue::Text("s-todo".into()))
+        );
+    }
+
+    #[test]
+    fn reorder_view_column_merges_repeated_ids_at_their_first_entry() {
+        // Stored order: c-rich, c-status, c-rich (a concurrent copy), and a blank id.
+        let cases: [(&str, usize, &[&str]); 2] = [
+            ("c-tags", 0, &["c-tags", "c-rich", "c-status", "", "title"]),
+            (
+                "c-status",
+                2,
+                &["c-rich", "", "c-status", "title", "c-tags"],
+            ),
+        ];
+        for (column, to_index, expected) in cases {
+            let mut page = seed_db();
+            edit(&mut page, |page| {
+                let views = db_path("prop:views");
+                let Some(y_octo::SessionReadValue::Map(view)) =
+                    page.inner().read_array_at(&views, 0).unwrap()
+                else {
+                    panic!("expected a view map");
+                };
+                let Some(y_octo::SessionReadValue::Array(columns)) = page
+                    .inner()
+                    .get_map_value(&TypeTarget::Identity(view), "columns")
+                    .unwrap()
+                else {
+                    panic!("expected a column array");
+                };
+                let entries = ["c-rich", "c-status", "c-rich", ""]
+                    .iter()
+                    .map(|id| {
+                        y_octo::SessionValue::Any(obj(vec![("id", Any::String(id.to_string()))]))
+                    })
+                    .collect();
+                page.inner_mut()
+                    .array_push(&TypeTarget::Identity(columns), entries)
+                    .unwrap();
+            });
+            page.reorder_database_view_column("db1", "v1", column, to_index, 50)
+                .unwrap();
+            let order: Vec<String> = snapshot_db(&page).views[0]
+                .columns
+                .iter()
+                .map(|c| c.id.clone())
+                .collect();
+            assert_eq!(order, expected, "{column} -> {to_index}");
+        }
     }
 }

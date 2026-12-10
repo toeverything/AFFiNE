@@ -2,7 +2,7 @@
 //! add / insert left / insert right, rename, type conversion with safe cell value coercion,
 //! and delete with cascading view cleanup.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value as JsonValue;
 use y_octo::{Any, SessionReadValue, SessionValue, TypePath, TypeTarget};
@@ -14,8 +14,11 @@ use crate::{
 };
 
 use super::{
-    PageCommit, PageDocSession, any_to_session_value, coerce::coerce_column_cells,
-    ensure_database_block_exists, write_multi_row_cells_in_tx,
+    PageCommit, PageDocSession, any_to_session_value,
+    coerce::coerce_column_cells,
+    ensure_database_block_exists,
+    row_mutations::{live_database_row_ids, read_database_columns, read_database_prop_json},
+    write_multi_row_cells_in_tx,
 };
 
 fn column_spec_to_session_value(col: &DatabaseColumnSpec) -> SessionValue {
@@ -139,26 +142,19 @@ impl PageDocSession {
         now_ms: u64,
     ) -> DocResult<PageCommit> {
         ensure_database_block_exists(self, block_id)?;
-        let (existing_col_ids, existing_row_ids): (Vec<(String, i32)>, Vec<String>) = {
-            let snap = self.read_page_snapshot_arc()?;
-            snap.block(block_id)
-                .and_then(|b| match &b.content {
-                    BlockContent::Database(db) => Some((
-                        db.columns
-                            .iter()
-                            .map(|c| {
-                                (
-                                    c.id.clone(),
-                                    if c.column_type == "title" { 220 } else { 180 },
-                                )
-                            })
-                            .collect(),
-                        db.rows.iter().map(|r| r.row_id.clone()).collect(),
-                    )),
-                    _ => None,
-                })
-                .unwrap_or_default()
+        let columns = read_database_columns(self, block_id)?;
+        let existing_row_ids = match columns {
+            Some(_) if spec.column_type == "multi-select" => live_database_row_ids(self, block_id)?,
+            _ => Vec::new(),
         };
+        let existing_col_ids: Vec<(String, i32)> = columns
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| {
+                let width = if c.column_type == "title" { 220 } else { 180 };
+                (c.id, width)
+            })
+            .collect();
 
         let block_id = block_id.to_string();
         let view_id = view_id.map(str::to_string);
@@ -305,12 +301,10 @@ impl PageDocSession {
                 "cannot delete the title column".into(),
             ));
         }
-        let snap = self.read_page_snapshot_arc()?;
-        let Some(BlockContent::Database(db)) = snap.block(block_id).map(|b| &b.content) else {
+        let Some(columns) = read_database_columns(self, block_id)? else {
             return Err(DocError::BlockNotFound(block_id.to_string()));
         };
-        let is_title_col = db
-            .columns
+        let is_title_col = columns
             .iter()
             .find(|c| c.id == column_id)
             .is_some_and(|c| c.column_type == "title");
@@ -320,37 +314,38 @@ impl PageDocSession {
             ));
         }
 
-        // Precompute cascading view filter/sort/groupBy/date cleanups from the snapshot.
+        // Precompute cascading view filter/sort/groupBy/date cleanups from `prop:views`.
         let mut view_cleanups: BTreeMap<
             String,
             (Option<JsonValue>, Option<JsonValue>, bool, bool),
         > = BTreeMap::new();
-        for view in &db.views {
-            let next_filter = view.filter.as_ref().and_then(|f| {
+        let views = read_database_prop_json(self, block_id, "prop:views")?;
+        for view in views.iter().filter_map(JsonValue::as_array).flatten() {
+            let Some(id) = view.get("id").and_then(JsonValue::as_str) else {
+                continue;
+            };
+            let column_ref = |obj: Option<&JsonValue>, key: &str| {
+                obj.and_then(JsonValue::as_object)
+                    .and_then(|o| o.get(key))
+                    .and_then(JsonValue::as_str)
+                    == Some(column_id)
+            };
+            let next_filter = view.get("filter").and_then(|f| {
                 let pruned = prune_filter_node(f, column_id)?;
                 (&pruned != f).then_some(pruned)
             });
-            let next_sort = view
-                .sort
-                .as_ref()
-                .and_then(|s| prune_sort_json(s, column_id));
-            let clear_group_by = view
-                .group_by
-                .as_ref()
-                .is_some_and(|g| g.column_id == column_id);
-            let clear_date_col = view.date.as_ref().is_some_and(|d| {
-                d.start_column_id.as_deref() == Some(column_id)
-                    || d.end_column_id.as_deref() == Some(column_id)
-            });
+            let next_sort = view.get("sort").and_then(|s| prune_sort_json(s, column_id));
+            let clear_group_by = column_ref(view.get("groupBy"), "columnId");
+            let date = view.get("date");
+            let clear_date_col =
+                column_ref(date, "startColumnId") || column_ref(date, "endColumnId");
             if next_filter.is_some() || next_sort.is_some() || clear_group_by || clear_date_col {
                 view_cleanups.insert(
-                    view.id.clone(),
+                    id.to_string(),
                     (next_filter, next_sort, clear_group_by, clear_date_col),
                 );
             }
         }
-
-        drop(snap);
 
         let block_id = block_id.to_string();
         let column_id = column_id.to_string();
@@ -517,14 +512,20 @@ impl PageDocSession {
                     *spec = DatabaseCellSpec::MultiSelect(Vec::new());
                 }
             }
-            for row in &db.rows {
-                if !coerced_cells.iter().any(|(rid, _)| rid == &row.row_id) {
-                    coerced_cells.push((
+            let coerced_rows: BTreeSet<&str> =
+                coerced_cells.iter().map(|(rid, _)| rid.as_str()).collect();
+            let empty_rows: Vec<_> = db
+                .rows
+                .iter()
+                .filter(|row| !coerced_rows.contains(row.row_id.as_str()))
+                .map(|row| {
+                    (
                         row.row_id.clone(),
                         DatabaseCellSpec::MultiSelect(Vec::new()),
-                    ));
-                }
-            }
+                    )
+                })
+                .collect();
+            coerced_cells.extend(empty_rows);
         }
         let mut pruned_view_filters: BTreeMap<String, JsonValue> = BTreeMap::new();
         for view in &db.views {
