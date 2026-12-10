@@ -36,6 +36,12 @@ use std::{
 };
 use uuid::Uuid;
 
+#[link(name = "UIKit", kind = "framework")]
+unsafe extern "C" {
+    /// Reads the UIKit reduce motion setting.
+    pub(crate) safe fn UIAccessibilityIsReduceMotionEnabled() -> bool;
+}
+
 struct IosKeyboardLayout;
 
 impl PlatformKeyboardLayout for IosKeyboardLayout {

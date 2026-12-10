@@ -513,14 +513,17 @@ impl ImageSource {
         }
     }
 
-    /// Remove this image source from the asset system
+    /// Removes this image source from the asset system and releases its decoded image from the
+    /// sprite atlas of every window. During a window update, the release occurs when the update
+    /// ends.
     pub fn remove_asset(&self, cx: &mut App) {
-        match self {
-            ImageSource::Resource(resource) => {
-                cx.remove_asset::<ImgResourceLoader>(resource);
-            }
-            ImageSource::Custom(_) | ImageSource::Render(_) => {}
+        let removed = match self {
+            ImageSource::Resource(resource) => cx.remove_asset::<ImgResourceLoader>(resource),
+            ImageSource::Custom(_) | ImageSource::Render(_) => None,
             ImageSource::Image(data) => cx.remove_asset::<AssetLogger<ImageDecoder>>(data),
+        };
+        if let Some(Ok(image)) = removed {
+            cx.drop_image(image, None);
         }
     }
 

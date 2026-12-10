@@ -802,6 +802,7 @@ impl App {
         let keyboard_layout = platform.keyboard_layout();
         let keyboard_mapper = platform.keyboard_mapper();
         let power_mode = platform.power_mode();
+        let reduce_motion = platform.should_reduce_motion();
 
         #[cfg(any(test, gpui_leak_detection))]
         let _ref_counts = entities.ref_counts_drop_handle();
@@ -865,7 +866,7 @@ impl App {
                 prompt_builder: Some(PromptBuilder::Default),
                 quit_mode: QuitMode::default(),
                 quitting: false,
-                reduce_motion: false,
+                reduce_motion,
                 synced_animation_epoch,
                 power_mode,
                 accessibility_force_disabled: false,
@@ -976,6 +977,16 @@ impl App {
                 if let Some(app) = app.upgrade() {
                     let power_mode = app.borrow().platform.power_mode();
                     app.borrow_mut().power_mode = power_mode;
+                }
+            }
+        }));
+
+        platform.on_reduce_motion_changed(Box::new({
+            let app = Rc::downgrade(&app);
+            move |reduce_motion| {
+                if let Some(app) = app.upgrade() {
+                    app.borrow_mut()
+                        .update(|cx| cx.apply_reduce_motion(reduce_motion));
                 }
             }
         }));
@@ -1152,6 +1163,19 @@ impl App {
     /// be rendered in a static state instead of animating.
     pub fn reduce_motion(&self) -> bool {
         self.reduce_motion
+    }
+
+    /// Sets the reduce motion state as a system setting change does.
+    #[cfg(any(test, feature = "harness"))]
+    pub fn set_reduce_motion(&mut self, reduce_motion: bool) {
+        self.apply_reduce_motion(reduce_motion);
+    }
+
+    fn apply_reduce_motion(&mut self, reduce_motion: bool) {
+        if self.reduce_motion != reduce_motion {
+            self.reduce_motion = reduce_motion;
+            self.refresh_windows();
+        }
     }
 
     /// Schedules all windows in the application to be redrawn. This can be called
@@ -2623,10 +2647,11 @@ impl App {
         self.prompt_builder = Some(PromptBuilder::Custom(Box::new(renderer)));
     }
 
-    /// Remove an asset from GPUI's cache
-    pub fn remove_asset<A: Asset>(&mut self, source: &A::Source) {
+    /// Removes an asset from GPUI's cache and returns its result if the load completed.
+    pub fn remove_asset<A: Asset>(&mut self, source: &A::Source) -> Option<A::Output> {
         let asset_id = (TypeId::of::<A>(), hash(source));
-        self.loading_assets.remove(&asset_id);
+        let entry = self.loading_assets.remove(&asset_id)?;
+        entry.downcast::<CachedLoad<A::Output>>().ok()?.get()
     }
 
     /// Check whether an asset is present in GPUI's cache (loading or loaded),
@@ -2713,14 +2738,23 @@ impl App {
     /// If the current window is being updated, it will be removed from `App.windows`, you can use `current_window` to specify the current window.
     /// This is a no-op if the image is not in the sprite atlas.
     pub fn drop_image(&mut self, image: Arc<RenderImage>, current_window: Option<&mut Window>) {
-        // remove the texture from all other windows
+        let Some(window) = current_window else {
+            // A window that an update runs on is out of `self.windows` until the update ends.
+            // The deferred release runs once and never defers again.
+            if self.window_update_stack.is_empty() {
+                self.drop_image_from_windows(image);
+            } else {
+                self.defer(move |cx| cx.drop_image_from_windows(image));
+            }
+            return;
+        };
+        self.drop_image_from_windows(image.clone());
+        _ = window.drop_image(image);
+    }
+
+    fn drop_image_from_windows(&mut self, image: Arc<RenderImage>) {
         for window in self.windows.values_mut().flatten() {
             _ = window.drop_image(image.clone());
-        }
-
-        // remove the texture from the current window
-        if let Some(window) = current_window {
-            _ = window.drop_image(image);
         }
     }
 

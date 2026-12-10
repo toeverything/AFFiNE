@@ -662,6 +662,11 @@ impl Platform for HeadlessPlatform {
     fn on_validate_app_menu_command(&self, _callback: Box<dyn FnMut(&dyn Action) -> bool>) {}
     fn on_thermal_state_change(&self, _callback: Box<dyn FnMut()>) {}
     fn on_keyboard_layout_change(&self, _callback: Box<dyn FnMut()>) {}
+    // The host setting must not change a test or a rendered frame.
+    fn should_reduce_motion(&self) -> bool {
+        false
+    }
+    fn on_reduce_motion_changed(&self, _callback: Box<dyn FnMut(bool)>) {}
 
     fn thermal_state(&self) -> ThermalState {
         ThermalState::Nominal

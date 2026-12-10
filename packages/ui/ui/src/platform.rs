@@ -381,6 +381,19 @@ pub trait Platform: 'static {
     }
     /// Registers a callback invoked when the reported power mode changes.
     fn on_power_mode_change(&self, _callback: Box<dyn FnMut()>) {}
+    /// Returns whether the user asks the system to reduce motion.
+    fn should_reduce_motion(&self) -> bool {
+        #[cfg(target_os = "ios")]
+        {
+            crate::platform::ios::UIAccessibilityIsReduceMotionEnabled()
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            false
+        }
+    }
+    /// Registers a callback that gets the new value when the reduce motion setting changes.
+    fn on_reduce_motion_changed(&self, _callback: Box<dyn FnMut(bool)>) {}
 
     /// Sets the application's process-wide identity and user-visible name.
     ///

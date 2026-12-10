@@ -153,6 +153,11 @@ unsafe fn build_classes() {
                 sel!(onSystemWake:),
                 on_system_wake as extern "C-unwind" fn(_, Sel, *mut AnyObject),
             );
+            decl.add_method(
+                sel!(onAccessibilityDisplayOptionsChange:),
+                on_accessibility_display_options_change
+                    as extern "C-unwind" fn(_, Sel, *mut AnyObject),
+            );
 
             decl.register()
         }
@@ -176,7 +181,8 @@ pub(crate) struct MacPlatformState {
     on_displays_changed: Option<Box<dyn FnMut()>>,
     on_system_sleep: Option<Box<dyn FnMut()>>,
     on_system_wake: Option<Box<dyn FnMut()>>,
-    system_power_observers_registered: bool,
+    on_reduce_motion_changed: Option<Box<dyn FnMut(bool)>>,
+    workspace_observers_registered: bool,
     quit: Option<Box<dyn FnMut() -> bool>>,
     pub(crate) menu_command: Option<Box<dyn FnMut(&dyn Action)>>,
     pub(crate) validate_menu_command: Option<Box<dyn FnMut(&dyn Action) -> bool>>,
@@ -251,7 +257,8 @@ impl MacPlatform {
             on_displays_changed: None,
             on_system_sleep: None,
             on_system_wake: None,
-            system_power_observers_registered: false,
+            on_reduce_motion_changed: None,
+            workspace_observers_registered: false,
             menus: None,
             keyboard_mapper,
             cursor_visible: Arc::new(AtomicBool::new(true)),
@@ -475,8 +482,8 @@ impl MacPlatform {
 
     // Before the app finishes launching there is no delegate yet;
     // `did_finish_launching` registers the observers then.
-    fn ensure_system_power_observers(&self) {
-        if self.0.lock().system_power_observers_registered {
+    fn ensure_workspace_observers(&self) {
+        if self.0.lock().workspace_observers_registered {
             return;
         }
 
@@ -490,8 +497,8 @@ impl MacPlatform {
             (*(app as *const NSApplication)).delegate()
         };
         if let Some(delegate) = delegate {
-            register_system_power_observers(delegate.as_ref());
-            self.0.lock().system_power_observers_registered = true;
+            register_workspace_observers(delegate.as_ref());
+            self.0.lock().workspace_observers_registered = true;
         }
     }
 }
@@ -1041,13 +1048,24 @@ impl Platform for MacPlatform {
 
     fn on_system_sleep(&self, callback: Box<dyn FnMut()>) {
         self.0.lock().on_system_sleep = Some(callback);
-        self.ensure_system_power_observers();
+        self.ensure_workspace_observers();
     }
     fn on_power_mode_change(&self, _callback: Box<dyn FnMut()>) {}
 
+    fn should_reduce_motion(&self) -> bool {
+        let workspace = NSWorkspace::sharedWorkspace();
+        // SAFETY: NSWorkspace has this read-only property since macOS 10.12.
+        unsafe { msg_send![&*workspace, accessibilityDisplayShouldReduceMotion] }
+    }
+
+    fn on_reduce_motion_changed(&self, callback: Box<dyn FnMut(bool)>) {
+        self.0.lock().on_reduce_motion_changed = Some(callback);
+        self.ensure_workspace_observers();
+    }
+
     fn on_system_wake(&self, callback: Box<dyn FnMut()>) {
         self.0.lock().on_system_wake = Some(callback);
-        self.ensure_system_power_observers();
+        self.ensure_workspace_observers();
     }
 
     fn debug_state(&self) -> serde_json::Value {
@@ -1293,11 +1311,13 @@ extern "C-unwind" fn did_finish_launching(this: &AnyObject, _: Sel, _: *mut AnyO
         let platform = get_mac_platform(this);
         let callback = {
             let mut state = platform.0.lock();
-            if (state.on_system_sleep.is_some() || state.on_system_wake.is_some())
-                && !state.system_power_observers_registered
+            if (state.on_system_sleep.is_some()
+                || state.on_system_wake.is_some()
+                || state.on_reduce_motion_changed.is_some())
+                && !state.workspace_observers_registered
             {
-                register_system_power_observers(this);
-                state.system_power_observers_registered = true;
+                register_workspace_observers(this);
+                state.workspace_observers_registered = true;
             }
             state.finish_launching.take()
         };
@@ -1307,11 +1327,11 @@ extern "C-unwind" fn did_finish_launching(this: &AnyObject, _: Sel, _: *mut AnyO
     }
 }
 
-/// `observer` must be the app delegate, whose class declares `onSystemSleep:`
-/// and `onSystemWake:` (see `build_classes`).
-fn register_system_power_observers(observer: &AnyObject) {
+/// `observer` must be the app delegate, whose class declares `onSystemSleep:`,
+/// `onSystemWake:`, and `onAccessibilityDisplayOptionsChange:` (see `build_classes`).
+fn register_workspace_observers(observer: &AnyObject) {
     let center = NSWorkspace::sharedWorkspace().notificationCenter();
-    // SAFETY: both selectors are declared on the delegate class with the
+    // SAFETY: all three selectors are declared on the delegate class with the
     // notification-handler signature these observers are invoked with.
     unsafe {
         center.addObserver_selector_name_object(
@@ -1324,6 +1344,14 @@ fn register_system_power_observers(observer: &AnyObject) {
             observer,
             objc2::sel!(onSystemWake:),
             Some(NSWorkspaceDidWakeNotification),
+            None,
+        );
+        center.addObserver_selector_name_object(
+            observer,
+            objc2::sel!(onAccessibilityDisplayOptionsChange:),
+            Some(&NSString::from_str(
+                "NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification",
+            )),
             None,
         );
     }
@@ -1373,18 +1401,20 @@ extern "C-unwind" fn on_keyboard_layout_change(this: &AnyObject, _: Sel, _: *mut
     }
 }
 
-extern "C-unwind" fn on_screen_parameters_change(this: &AnyObject, _: Sel, _: *mut AnyObject) {
-    // Defer to the next run loop iteration to avoid re-entrant borrows of the App RefCell,
-    // as NSNotificationCenter delivers this notification synchronously and it may fire while
-    // the App is already borrowed (same pattern as quit() above).
-    let platform = unsafe { get_mac_platform(this) };
-    let platform_ptr = platform as *const MacPlatform as *mut c_void;
-    unsafe {
-        DispatchQueue::main().exec_async_f(platform_ptr, on_screen_parameters_change);
-    }
+/// Runs `work` with the platform of the app delegate `this` in the next main run loop iteration.
+/// AppKit delivers notifications synchronously, and one can fire while the App is already
+/// borrowed (same pattern as quit() above).
+fn defer_to_main(this: &AnyObject, work: fn(&MacPlatform)) {
+    // SAFETY: this is the registered app delegate carrying MAC_PLATFORM_IVAR.
+    let platform = unsafe { get_mac_platform(this) } as *const MacPlatform as usize;
+    DispatchQueue::main().exec_async(move || {
+        // SAFETY: the platform lives for the process lifetime while callbacks are registered.
+        work(unsafe { &*(platform as *const MacPlatform) })
+    });
+}
 
-    extern "C" fn on_screen_parameters_change(context: *mut c_void) {
-        let platform = unsafe { &*(context as *const MacPlatform) };
+extern "C-unwind" fn on_screen_parameters_change(this: &AnyObject, _: Sel, _: *mut AnyObject) {
+    defer_to_main(this, |platform| {
         let callback = platform.0.lock().on_displays_changed.take();
         if let Some(mut callback) = callback {
             callback();
@@ -1394,52 +1424,48 @@ extern "C-unwind" fn on_screen_parameters_change(this: &AnyObject, _: Sel, _: *m
                 .on_displays_changed
                 .get_or_insert(callback);
         }
-    }
+    });
+}
+
+extern "C-unwind" fn on_accessibility_display_options_change(
+    this: &AnyObject,
+    _: Sel,
+    _: *mut AnyObject,
+) {
+    defer_to_main(this, |platform| {
+        let callback = platform.0.lock().on_reduce_motion_changed.take();
+        if let Some(mut callback) = callback {
+            callback(platform.should_reduce_motion());
+            platform
+                .0
+                .lock()
+                .on_reduce_motion_changed
+                .get_or_insert(callback);
+        }
+    });
 }
 
 // Deferred to the main queue like the wake and thermal notifications. The
 // machine keeps running the main run loop for well over a frame after the
 // observers return, so the block runs before it suspends.
 extern "C-unwind" fn on_system_sleep(this: &AnyObject, _: Sel, _: *mut AnyObject) {
-    // SAFETY: this is the registered app delegate carrying MAC_PLATFORM_IVAR.
-    let platform = unsafe { get_mac_platform(this) };
-    let platform_ptr = platform as *const MacPlatform as *mut c_void;
-    // SAFETY: platform lives for the process lifetime while callbacks are registered.
-    unsafe {
-        DispatchQueue::main().exec_async_f(platform_ptr, on_system_sleep);
-    }
-
-    extern "C" fn on_system_sleep(context: *mut c_void) {
-        // SAFETY: context is the MacPlatform pointer queued above.
-        let platform = unsafe { &*(context as *const MacPlatform) };
-        let mut lock = platform.0.lock();
-        if let Some(mut callback) = lock.on_system_sleep.take() {
-            drop(lock);
+    defer_to_main(this, |platform| {
+        let callback = platform.0.lock().on_system_sleep.take();
+        if let Some(mut callback) = callback {
             callback();
             platform.0.lock().on_system_sleep.get_or_insert(callback);
         }
-    }
+    });
 }
 
 extern "C-unwind" fn on_system_wake(this: &AnyObject, _: Sel, _: *mut AnyObject) {
-    // SAFETY: this is the registered app delegate carrying MAC_PLATFORM_IVAR.
-    let platform = unsafe { get_mac_platform(this) };
-    let platform_ptr = platform as *const MacPlatform as *mut c_void;
-    // SAFETY: platform lives for the process lifetime while callbacks are registered.
-    unsafe {
-        DispatchQueue::main().exec_async_f(platform_ptr, on_system_wake);
-    }
-
-    extern "C" fn on_system_wake(context: *mut c_void) {
-        // SAFETY: context is the MacPlatform pointer queued above.
-        let platform = unsafe { &*(context as *const MacPlatform) };
-        let mut lock = platform.0.lock();
-        if let Some(mut callback) = lock.on_system_wake.take() {
-            drop(lock);
+    defer_to_main(this, |platform| {
+        let callback = platform.0.lock().on_system_wake.take();
+        if let Some(mut callback) = callback {
             callback();
             platform.0.lock().on_system_wake.get_or_insert(callback);
         }
-    }
+    });
 }
 
 extern "C-unwind" fn open_urls(this: &AnyObject, _: Sel, _: *mut AnyObject, urls: *mut AnyObject) {

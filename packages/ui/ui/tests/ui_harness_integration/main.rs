@@ -10,6 +10,8 @@ mod bidi_multiline_controls;
 #[cfg(not(target_family = "wasm"))]
 mod frame_probe;
 mod hover_click_dispatch;
+#[cfg(not(target_family = "wasm"))]
+mod reduce_motion_and_image_drop;
 mod snapshot_scroll_range;
 mod touch_dispatch;
 mod truncation_reuse_parity;

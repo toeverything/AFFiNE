@@ -43,6 +43,7 @@ pub struct WebPlatform {
     cursor_visible: Rc<Cell<bool>>,
     last_cursor_css: Rc<Cell<&'static str>>,
     _cursor_restore_listeners: Vec<EventListenerHandle>,
+    reduce_motion_listener: RefCell<Option<EventListenerHandle>>,
 }
 
 struct PreparedWebWindow {
@@ -169,6 +170,7 @@ impl WebPlatform {
             cursor_visible,
             last_cursor_css,
             _cursor_restore_listeners: cursor_restore_listeners,
+            reduce_motion_listener: RefCell::new(None),
         }
     }
 }
@@ -378,6 +380,19 @@ impl Platform for WebPlatform {
         } else {
             WindowAppearance::Light
         }
+    }
+
+    fn should_reduce_motion(&self) -> bool {
+        reduce_motion_query(&self.browser_window).is_some_and(|query| query.matches())
+    }
+
+    fn on_reduce_motion_changed(&self, mut callback: Box<dyn FnMut(bool)>) {
+        let Some(query) = reduce_motion_query(&self.browser_window) else {
+            return;
+        };
+        let listener =
+            EventListenerHandle::add(&query.clone(), "change", move |_| callback(query.matches()));
+        *self.reduce_motion_listener.borrow_mut() = Some(listener);
     }
 
     fn open_url(&self, url: &str) {
@@ -707,6 +722,13 @@ fn log_clipboard_entry_error(mime_type: &str, error: &JsValue) {
         "failed to read clipboard entry with type {mime_type}: {}",
         js_error_message(error)
     );
+}
+
+fn reduce_motion_query(browser_window: &web_sys::Window) -> Option<web_sys::MediaQueryList> {
+    browser_window
+        .match_media("(prefers-reduced-motion: reduce)")
+        .ok()
+        .flatten()
 }
 
 fn cursor_restore_listeners(
