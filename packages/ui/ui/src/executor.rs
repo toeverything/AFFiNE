@@ -203,7 +203,14 @@ impl BackgroundExecutor {
 
     /// How many CPUs are available to the dispatcher.
     pub fn num_cpus(&self) -> usize {
-        num_cpus::get()
+        #[cfg(not(target_family = "wasm"))]
+        {
+            num_cpus::get()
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            1
+        }
     }
 
     /// Override the number of CPUs reported by this executor in tests.

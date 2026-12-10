@@ -7,6 +7,7 @@ use affine_client::{
 };
 use affine_store::{
     AccountScope, DocRoute, IdConverter, StoreResult, WorkspaceResource,
+    address::ParsedUrl,
     blob::{BlobSource, compute_blob_key},
 };
 use serde::{Deserialize, Serialize};
@@ -542,22 +543,17 @@ pub fn worker_proxy_preflight(
     client_url: &str,
     target: WorkerProxy,
 ) -> RemoteResult<crate::http::RawHttpRequest> {
-    let url = url::Url::parse(client_url).map_err(|_| protocol("Invalid WebView origin"))?;
-    let host = url
-        .host_str()
-        .filter(|host| !host.is_empty())
-        .ok_or_else(|| protocol("Invalid WebView origin"))?;
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err(protocol("Invalid WebView origin"));
+    let invalid = || protocol("Invalid WebView origin");
+    let url = ParsedUrl::parse(client_url).ok_or_else(invalid)?;
+    if url.has_credentials()
+        || !matches!(
+            url.scheme().as_str(),
+            "capacitor" | "ionic" | "https" | "http"
+        )
+    {
+        return Err(invalid());
     }
-    let origin = match url.scheme() {
-        "capacitor" | "ionic" => match url.port() {
-            Some(port) => format!("{}://{host}:{port}", url.scheme()),
-            None => format!("{}://{host}", url.scheme()),
-        },
-        "https" | "http" => url.origin().ascii_serialization(),
-        _ => return Err(protocol("Invalid WebView origin")),
-    };
+    let origin = url.origin().ok_or_else(invalid)?;
     let (route, method, headers) = match target {
         WorkerProxy::Image => ("image-proxy", "GET", "content-type"),
         WorkerProxy::LinkPreview => (

@@ -22,20 +22,17 @@ leak-detection = []
 [dependencies]
 anyhow.workspace = true
 async-task.workspace = true
-backtrace.workspace = true
 bitflags.workspace = true
 derive_more.workspace = true
 etagere.workspace = true
 flume.workspace = true
 frame-audit.workspace = true
 futures.workspace = true
-icu_segmenter.workspace = true
 image.workspace = true
 indexmap.workspace = true
 itertools.workspace = true
 log.workspace = true
 lyon.workspace = true
-num_cpus.workspace = true
 parking.workspace = true
 parking_lot.workspace = true
 pin-project.workspace = true
@@ -55,7 +52,6 @@ telemetry.workspace = true
 thiserror.workspace = true
 unicode-bidi.workspace = true
 unicode-segmentation.workspace = true
-url.workspace = true
 usvg.workspace = true
 uuid.workspace = true
 waker-fn.workspace = true
@@ -63,7 +59,11 @@ web-time.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 async-channel = { workspace = true, features = ["std"] }
+backtrace.workspace = true
+icu_segmenter.workspace = true
+num_cpus.workspace = true
 pollster.workspace = true
+url.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 async-channel.workspace = true
@@ -74,6 +74,7 @@ getrandom.workspace = true
 js-sys.workspace = true
 swash.workspace = true
 unicode-bidi.workspace = true
+unicode-linebreak = "0.1"
 unicode-properties.workspace = true
 unicode-script.workspace = true
 uuid = { workspace = true, features = ["js"] }
@@ -120,11 +121,15 @@ web-sys = { workspace = true, features = [
     "Screen",
     "Storage",
     "TextMetrics",
+    "Url",
     "VisualViewport",
     "WheelEvent",
     "Window",
 ] }
 wgpu = { workspace = true, features = ["webgl", "webgpu", "wgsl"] }
+
+[dev-dependencies]
+unicode-linebreak = "0.1"
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 bytemuck.workspace = true

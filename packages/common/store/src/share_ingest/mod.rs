@@ -17,7 +17,10 @@ mod sqlite_exec;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::error::{StoreError, StoreResult};
+use crate::{
+    address::ParsedUrl,
+    error::{StoreError, StoreResult},
+};
 
 #[cfg(not(target_family = "wasm"))]
 pub use receipts::is_share_durably_committed;
@@ -147,10 +150,8 @@ pub fn reconcile_share_titles(
 
 /// Fallback bookmark title matching `0.27.5` `shareUrlTitle(url)` (`share-block-plan.ts:31-37`).
 pub fn share_url_title(raw_url: &str) -> String {
-    url::Url::parse(raw_url)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_string))
-        .filter(|h| !h.is_empty())
+    ParsedUrl::parse(raw_url)
+        .and_then(|url| url.host())
         .unwrap_or_else(|| raw_url.to_string())
 }
 

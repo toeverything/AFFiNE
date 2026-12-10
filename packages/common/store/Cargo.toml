@@ -17,11 +17,14 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
-url.workspace = true
 y-octo.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 sqlx.workspace = true
+url.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+web-sys = { workspace = true, features = ["Url", "UrlSearchParams"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 tokio.workspace = true

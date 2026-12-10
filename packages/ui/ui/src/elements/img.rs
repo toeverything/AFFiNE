@@ -17,7 +17,6 @@ use std::{
     io::{self},
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
-    str::FromStr,
     sync::Arc,
     time::Duration,
 };
@@ -48,7 +47,14 @@ pub enum ImageSource {
 }
 
 fn is_uri(uri: &str) -> bool {
-    url::Url::from_str(uri).is_ok()
+    #[cfg(not(target_family = "wasm"))]
+    {
+        url::Url::parse(uri).is_ok()
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        web_sys::Url::new(uri).is_ok()
+    }
 }
 
 impl From<SharedUri> for ImageSource {

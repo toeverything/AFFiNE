@@ -542,9 +542,23 @@ impl LineWrapper {
     }
 
     /// The byte offsets in `text` at which a line break is allowed.
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn break_indices(text: &str) -> impl Iterator<Item = usize> {
         icu_segmenter::LineSegmenter::new_for_non_complex_scripts(Default::default())
             .segment_str(text)
+    }
+
+    /// The byte offsets in `text` at which a line break is allowed. The Web
+    /// uses the UAX #14 tables that `cosmic-text` already links, not ICU4X.
+    #[cfg(any(test, target_family = "wasm"))]
+    pub(crate) fn uax14_break_indices(text: &str) -> impl Iterator<Item = usize> {
+        let breaks = unicode_linebreak::linebreaks(text).map(|(ix, _)| ix);
+        iter::once(0).chain(breaks.filter(|&ix| ix != 0))
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn break_indices(text: &str) -> impl Iterator<Item = usize> {
+        Self::uax14_break_indices(text)
     }
 
     #[inline(always)]
@@ -752,5 +766,28 @@ pub struct Boundary {
 impl Boundary {
     fn new(ix: usize, next_indent: u32) -> Self {
         Self { ix, next_indent }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LineWrapper;
+
+    #[test]
+    fn uax14_break_indices_match_icu_segmenter() {
+        for text in [
+            "",
+            "a",
+            "hello world  again\nnext",
+            "supercalifragilisticexpialidocious",
+            "中文混排English文字。下一句",
+            "family 👨‍👩‍👧‍👦 emoji 👍🏽!",
+            "well-known co-op (x-ray) 1,000.50",
+            "trailing space ",
+        ] {
+            let icu: Vec<_> = LineWrapper::break_indices(text).collect();
+            let uax14: Vec<_> = LineWrapper::uax14_break_indices(text).collect();
+            assert_eq!(uax14, icu, "{text:?}");
+        }
     }
 }

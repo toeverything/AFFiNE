@@ -3,6 +3,7 @@ use crate::scheduler::{
     SessionId, Task, TestClock, Timer,
 };
 use async_task::Runnable;
+#[cfg(not(target_family = "wasm"))]
 use backtrace::{Backtrace, BacktraceFrame};
 use futures::channel::oneshot;
 use parking_lot::{Mutex, MutexGuard};
@@ -11,8 +12,9 @@ use rand::{
     prelude::*,
 };
 use std::any::Any;
+#[cfg(not(target_family = "wasm"))]
+use std::any::type_name_of_val;
 use std::{
-    any::type_name_of_val,
     collections::{BTreeMap, HashSet, VecDeque},
     env,
     fmt::Write,
@@ -871,6 +873,28 @@ impl Future for Yield {
     }
 }
 
+/// Wasm has no symbolizer, so its traces record nothing.
+#[cfg(target_family = "wasm")]
+#[derive(Debug)]
+struct Backtrace;
+
+#[cfg(target_family = "wasm")]
+impl Backtrace {
+    fn new() -> Self {
+        Self
+    }
+
+    fn new_unresolved() -> Self {
+        Self
+    }
+}
+
+#[cfg(target_family = "wasm")]
+fn exclude_wakers_from_trace(trace: Backtrace) -> Backtrace {
+    trace
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn exclude_wakers_from_trace(mut trace: Backtrace) -> Backtrace {
     trace.resolve();
     let mut frames: Vec<BacktraceFrame> = trace.into();

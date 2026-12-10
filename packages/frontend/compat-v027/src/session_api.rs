@@ -3,10 +3,9 @@ use affine_client::remote::{
     RefreshCredential, RemoteError, RemoteFuture, RemoteResult, SessionCredentials, SessionGrant,
     SessionInfo, SessionPort,
 };
-use affine_store::{AccountScope, CanonicalOrigin};
+use affine_store::{AccountScope, CanonicalOrigin, address::ParsedUrl};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use url::Url;
 
 use crate::{
     api_client::{
@@ -344,17 +343,15 @@ impl<T: RawHttpTransport> SessionPort for CompatV027Adapter<T> {
                 url: String,
             }
             let reply: OAuthReply = decode_json(&response.body)?;
-            let url = Url::parse(&reply.url).map_err(|_| protocol("Invalid OAuth URL"))?;
-            if !matches!(url.scheme(), "http" | "https")
+            let url = ParsedUrl::parse(&reply.url).ok_or_else(|| protocol("Invalid OAuth URL"))?;
+            if !matches!(url.scheme().as_str(), "http" | "https")
                 || url.host().is_none()
-                || !url.username().is_empty()
-                || url.password().is_some()
+                || url.has_credentials()
             {
                 return Err(protocol("Invalid OAuth URL"));
             }
             let state = url
-                .query_pairs()
-                .find_map(|(key, value)| (key == "state").then(|| value.into_owned()))
+                .query_value("state")
                 .filter(|value| !value.is_empty())
                 .ok_or_else(|| protocol("Missing OAuth state"))?;
             let state = if provider == "Apple" && matches!(self.client, HttpClient::Native(_)) {

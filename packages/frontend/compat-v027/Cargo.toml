@@ -16,11 +16,10 @@ base64.workspace = true
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-url.workspace = true
-
 
 [dev-dependencies]
 blocksuite-playground-doc = { path = "../../../blocksuite/crates/doc", default-features = false }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 tokio.workspace = true
+url.workspace = true

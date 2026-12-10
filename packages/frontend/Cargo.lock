@@ -242,6 +242,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "url",
+ "web-sys",
  "y-octo",
 ]
 
@@ -6856,6 +6857,7 @@ dependencies = [
  "telemetry",
  "thiserror 2.0.21",
  "unicode-bidi",
+ "unicode-linebreak",
  "unicode-properties",
  "unicode-script",
  "unicode-segmentation",

@@ -2,16 +2,18 @@ use super::*;
 
 /// Shared WGSL shader logic stored once in `.rodata` and combined with the
 /// active backend transport at shader-module creation time.
-const COMMON_SHADERS: &str = include_str!("../shaders.wgsl");
+const COMMON_SHADERS: &str = include_str!(concat!(env!("OUT_DIR"), "/shaders.wgsl"));
 
 /// Storage-buffer instance transport for backends with storage buffer support.
-const STORAGE_TRANSPORT_SHADERS: &str = include_str!("../shaders_storage.wgsl");
+const STORAGE_TRANSPORT_SHADERS: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/shaders_storage.wgsl"));
 
 /// Texture-based instance transport for WebGL2, which has no storage buffers.
-const WEBGL_TRANSPORT_SHADERS: &str = include_str!("../shaders_webgl.wgsl");
+const WEBGL_TRANSPORT_SHADERS: &str = include_str!(concat!(env!("OUT_DIR"), "/shaders_webgl.wgsl"));
 
 /// Subpixel text rendering extension requiring dual-source blending.
-const SUBPIXEL_EXTRA_SHADERS: &str = include_str!("../shaders_subpixel.wgsl");
+const SUBPIXEL_EXTRA_SHADERS: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/shaders_subpixel.wgsl"));
 
 // The texture format includes its transfer function. Device features are
 // constant for this cache, and a surface is not a pipeline input.

@@ -44,8 +44,14 @@ macro_rules! debug_panic {
         if cfg!(debug_assertions) {
             panic!( $($fmt_arg)* );
         } else {
-            let backtrace = std::backtrace::Backtrace::capture();
-            log::error!("{}\n{:?}", format_args!($($fmt_arg)*), backtrace);
+            #[cfg(not(target_family = "wasm"))]
+            log::error!(
+                "{}\n{:?}",
+                format_args!($($fmt_arg)*),
+                std::backtrace::Backtrace::capture()
+            );
+            #[cfg(target_family = "wasm")]
+            log::error!("{}", format_args!($($fmt_arg)*));
         }
     };
 }

@@ -19,6 +19,8 @@ fn main() {
         println!("cargo::rustc-cfg=gpui_leak_detection");
     }
 
+    write_stripped_wgsl();
+
     #[cfg(target_os = "macos")]
     if matches!(
         std::env::var("CARGO_CFG_TARGET_OS").as_deref(),
@@ -26,6 +28,67 @@ fn main() {
     ) {
         apple_build::run();
     }
+}
+
+/// Write each WGSL shader to `OUT_DIR` without comments and indentation. Every
+/// source line stays one line, so shader compiler errors keep their line numbers.
+fn write_stripped_wgsl() {
+    let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    for name in [
+        "shaders.wgsl",
+        "shaders_storage.wgsl",
+        "shaders_webgl.wgsl",
+        "shaders_subpixel.wgsl",
+    ] {
+        let path = format!("src/platform/wgpu/{name}");
+        println!("cargo:rerun-if-changed={path}");
+        let source = std::fs::read_to_string(&path).expect("read WGSL shader");
+        std::fs::write(out_dir.join(name), strip_wgsl(&source)).expect("write WGSL shader");
+    }
+}
+
+/// Remove line comments, nested block comments, and the outer whitespace of
+/// each line. A removed inline block comment leaves a space between tokens.
+fn strip_wgsl(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut depth = 0usize;
+    for line in source.lines() {
+        let mut code = String::new();
+        let mut rest = line;
+        loop {
+            let open = rest.find("/*");
+            if depth > 0 {
+                let close = rest.find("*/");
+                match (open, close) {
+                    (Some(o), Some(c)) if o < c => (depth, rest) = (depth + 1, &rest[o + 2..]),
+                    (_, Some(c)) => (depth, rest) = (depth - 1, &rest[c + 2..]),
+                    (Some(o), None) => (depth, rest) = (depth + 1, &rest[o + 2..]),
+                    (None, None) => break,
+                }
+                if depth == 0 {
+                    code.push(' ');
+                }
+                continue;
+            }
+            match (rest.find("//"), open) {
+                (Some(l), o) if o.is_none_or(|o| l < o) => {
+                    code.push_str(&rest[..l]);
+                    break;
+                }
+                (_, Some(o)) => {
+                    code.push_str(&rest[..o]);
+                    (depth, rest) = (1, &rest[o + 2..]);
+                }
+                _ => {
+                    code.push_str(rest);
+                    break;
+                }
+            }
+        }
+        out.push_str(code.trim());
+        out.push('\n');
+    }
+    out
 }
 
 #[cfg(target_os = "macos")]

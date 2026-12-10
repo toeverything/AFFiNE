@@ -2914,8 +2914,17 @@ impl Window {
     /// This does not present the frame to screen - useful for visual testing where we want
     /// to capture what would be rendered without displaying it or requiring the window to be visible.
     pub fn render_to_image(&self) -> anyhow::Result<image::RgbaImage> {
-        self.platform_window
-            .render_to_image(&self.rendered_frame.scene)
+        // No Web window reads back its frame. Returning here lets the linker
+        // drop the image encoders that only process a read-back frame.
+        #[cfg(all(target_family = "wasm", not(test)))]
+        {
+            anyhow::bail!("render_to_image not implemented for this platform")
+        }
+        #[cfg(not(all(target_family = "wasm", not(test))))]
+        {
+            self.platform_window
+                .render_to_image(&self.rendered_frame.scene)
+        }
     }
 
     /// Borrows the most recently rendered frame's scene, so benchmarks can validate their

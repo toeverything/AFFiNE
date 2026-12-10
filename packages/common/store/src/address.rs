@@ -13,22 +13,24 @@ pub struct CanonicalOrigin(String);
 impl CanonicalOrigin {
     pub fn parse(endpoint: &str) -> StoreResult<Self> {
         let invalid = || StoreError::InvalidPath("expected an HTTP or HTTPS origin".into());
-        let url = url::Url::parse(endpoint.trim()).map_err(|_| invalid())?;
-        if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
+        let url = ParsedUrl::parse(endpoint.trim()).ok_or_else(invalid)?;
+        if !matches!(url.scheme().as_str(), "http" | "https") {
             return Err(invalid());
         }
-        Ok(Self(url.origin().ascii_serialization()))
+        url.origin().map(Self).ok_or_else(invalid)
     }
 
     pub fn matches_transport_endpoint(&self, endpoint: &str) -> bool {
-        let Ok(url) = url::Url::parse(endpoint) else {
+        let Some(url) = ParsedUrl::parse(endpoint) else {
             return false;
         };
-        if !url.username().is_empty() || url.password().is_some() {
+        if url.has_credentials() {
             return false;
         }
-        let origin = url.origin().ascii_serialization();
-        match url.scheme() {
+        let Some(origin) = url.origin() else {
+            return false;
+        };
+        match url.scheme().as_str() {
             "http" | "https" => self.0 == origin,
             "ws" => self.0.strip_prefix("http:") == origin.strip_prefix("ws:"),
             "wss" => self.0.strip_prefix("https:") == origin.strip_prefix("wss:"),
@@ -52,6 +54,96 @@ impl FromStr for CanonicalOrigin {
 impl fmt::Display for CanonicalOrigin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
+    }
+}
+
+/// An absolute URL, parsed by the `url` crate on native targets and by the
+/// browser's WHATWG `URL` on the Web, so that Web builds link no URL or IDNA
+/// tables. Both parsers give the same parts for the URLs read here.
+pub struct ParsedUrl {
+    #[cfg(not(target_family = "wasm"))]
+    url: url::Url,
+    #[cfg(target_family = "wasm")]
+    url: web_sys::Url,
+}
+
+impl ParsedUrl {
+    pub fn parse(input: &str) -> Option<Self> {
+        #[cfg(not(target_family = "wasm"))]
+        let url = url::Url::parse(input).ok()?;
+        #[cfg(target_family = "wasm")]
+        let url = web_sys::Url::new(input).ok()?;
+        Some(Self { url })
+    }
+
+    /// The scheme in lower case, without the trailing `:`.
+    pub fn scheme(&self) -> String {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.url.scheme().to_owned()
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            self.url.protocol().trim_end_matches(':').to_owned()
+        }
+    }
+
+    /// The ASCII host, with brackets around an IPv6 address. `None` when the
+    /// URL has no host or an empty host.
+    pub fn host(&self) -> Option<String> {
+        #[cfg(not(target_family = "wasm"))]
+        let host = self.url.host_str().unwrap_or_default().to_owned();
+        #[cfg(target_family = "wasm")]
+        let host = self.url.hostname();
+        (!host.is_empty()).then_some(host)
+    }
+
+    /// The port, or `None` when it is absent or the default port of the scheme.
+    pub fn port(&self) -> Option<u16> {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.url.port()
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            self.url.port().parse().ok()
+        }
+    }
+
+    /// Whether the URL carries a user name or a non-empty password.
+    pub fn has_credentials(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            !self.url.username().is_empty() || self.url.password().is_some()
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            !self.url.username().is_empty() || !self.url.password().is_empty()
+        }
+    }
+
+    /// The decoded value of the first query parameter named `key`.
+    pub fn query_value(&self, key: &str) -> Option<String> {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.url
+                .query_pairs()
+                .find_map(|(name, value)| (name == key).then(|| value.into_owned()))
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            self.url.search_params().get(key)
+        }
+    }
+
+    /// `scheme://host[:port]`, which is the ASCII origin of an `http`, `https`,
+    /// `ws`, or `wss` URL. `None` when the URL has no host.
+    pub fn origin(&self) -> Option<String> {
+        let (scheme, host) = (self.scheme(), self.host()?);
+        Some(match self.port() {
+            Some(port) => format!("{scheme}://{host}:{port}"),
+            None => format!("{scheme}://{host}"),
+        })
     }
 }
 
@@ -211,6 +303,11 @@ mod tests {
             ("wss://example.org/sync", false),
             ("wss://example.org.evil.test:8443/sync", false),
             ("wss://person:secret@example.org:8443/sync", false),
+            ("wss://person@example.org:8443/sync", false),
+            ("wss://:secret@example.org:8443/sync", false),
+            ("wss://:@example.org:8443/sync", true),
+            ("wss://@example.org:8443/sync", true),
+            ("capacitor://example.org:8443/sync", false),
         ] {
             assert_eq!(scope.matches_transport_endpoint(url), matches, "{url}");
         }

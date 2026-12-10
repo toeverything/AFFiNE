@@ -2,6 +2,7 @@
 //! (both native and `wasm32`), `affine-ios-host`, and `affine-android-host`
 //! without any GUI or host storage dependencies.
 
+use affine_store::address::ParsedUrl;
 use chrono::{Datelike, Timelike};
 use serde::Deserialize;
 
@@ -57,24 +58,23 @@ pub fn is_bearer_token_type(token_type: &str) -> bool {
 }
 
 fn format_http_endpoint(endpoint: &str, strip_ipv6_brackets: bool) -> String {
-    let trimmed = endpoint.trim();
-    let Ok(parsed) = url::Url::parse(trimmed) else {
+    let Some(parsed) = ParsedUrl::parse(endpoint.trim()) else {
         return endpoint.to_string();
     };
     let scheme = parsed.scheme();
-    if !matches!(scheme, "http" | "https") {
+    if !matches!(scheme.as_str(), "http" | "https") {
         return endpoint.to_string();
     }
-    let Some(host_raw) = parsed.host_str() else {
+    let Some(host_raw) = parsed.host() else {
         return endpoint.to_string();
     };
     let host = if strip_ipv6_brackets {
         host_raw
             .strip_prefix('[')
             .and_then(|s| s.strip_suffix(']'))
-            .unwrap_or(host_raw)
+            .unwrap_or(&host_raw)
     } else {
-        host_raw
+        &host_raw
     };
     match parsed.port() {
         Some(port) => format!("{scheme}://{host}:{port}"),
