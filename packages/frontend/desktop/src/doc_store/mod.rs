@@ -280,6 +280,7 @@ impl DesktopDocStore {
         self.workspace_buckets.insert(old_idx, incoming);
         self.active_workspace_idx = index;
         self.derived.member_labels.clear();
+        self.derived.shared_docs = None;
         self.clear_last_archive_error();
         self.folders_changed();
         self.sync_active_workspace_name_from_root();
@@ -311,6 +312,9 @@ impl DesktopDocStore {
         let active = self.active_workspace().id.clone();
         if ids.contains(&active) {
             self.derived.member_labels.clear();
+        }
+        if (self.derived.shared_docs.as_ref()).is_some_and(|(id, _)| ids.contains(id)) {
+            self.derived.shared_docs = None;
         }
         let mut buckets = std::mem::take(&mut self.workspace_buckets);
         let mut prior_index = 0;

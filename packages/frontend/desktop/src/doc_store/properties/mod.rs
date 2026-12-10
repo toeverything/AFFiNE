@@ -69,6 +69,20 @@ impl DesktopDocStore {
         changed
     }
 
+    /// Keep the member names that the server listed for the cloud workspace `workspace_id`
+    /// while it is the active workspace.
+    pub(crate) fn set_workspace_member_labels(
+        &mut self,
+        workspace_id: &str,
+        labels: impl IntoIterator<Item = (String, String)>,
+    ) -> bool {
+        let active = self.active_workspace();
+        if active.kind != super::WorkspaceKind::Cloud || active.id != workspace_id {
+            return false;
+        }
+        self.set_member_labels(labels)
+    }
+
     pub(crate) fn clear_member_labels(&mut self) -> bool {
         if self.derived.member_labels.is_empty() {
             return false;
@@ -87,6 +101,63 @@ impl DesktopDocStore {
             .member_labels
             .iter()
             .map(|(id, label)| (id.as_str(), label.as_str()))
+    }
+
+    /// The published documents of the active workspace that collection filters read: none for
+    /// a local workspace, the last list of the server for a cloud one, or `None` before the
+    /// server answered.
+    pub(crate) fn shared_doc_ids(&self) -> Option<std::collections::BTreeSet<String>> {
+        let workspace = self.active_workspace();
+        if workspace.kind == super::WorkspaceKind::Local {
+            return Some(Default::default());
+        }
+        let (id, docs) = self.derived.shared_docs.as_ref()?;
+        (*id == workspace.id).then(|| docs.clone())
+    }
+
+    /// Keep the published documents that the server listed for the active cloud workspace
+    /// `workspace_id`, and give them to the filters of its collections in memory. The stored
+    /// navigation is not read again, so an edit that a connected session holds stays.
+    pub(crate) fn set_shared_docs(
+        &mut self,
+        workspace_id: &str,
+        docs: std::collections::BTreeSet<String>,
+    ) -> bool {
+        let active = self.active_workspace();
+        if active.kind != super::WorkspaceKind::Cloud || active.id != workspace_id {
+            return false;
+        }
+        let next = Some((workspace_id.to_owned(), docs));
+        if self.derived.shared_docs == next {
+            return false;
+        }
+        self.derived.shared_docs = next;
+        self.refresh_shared_filter_scopes();
+        self.touch_meta();
+        true
+    }
+
+    /// Record a publication change of `doc_id` that the server confirmed, while the published
+    /// documents of `workspace_id` are known.
+    pub(crate) fn set_doc_shared(
+        &mut self,
+        workspace_id: &str,
+        doc_id: &str,
+        public: bool,
+    ) -> bool {
+        let Some((id, docs)) = self.derived.shared_docs.as_ref() else {
+            return false;
+        };
+        if id != workspace_id || docs.contains(doc_id) == public {
+            return false;
+        }
+        let mut docs = docs.clone();
+        if public {
+            docs.insert(doc_id.to_owned());
+        } else {
+            docs.remove(doc_id);
+        }
+        self.set_shared_docs(workspace_id, docs)
     }
 
     pub(crate) fn doc_author_label(&self, doc_id: &str, locale: Locale) -> Option<&str> {

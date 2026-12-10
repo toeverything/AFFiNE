@@ -8,8 +8,8 @@ use std::{
 };
 
 use affine_client::domain::{
-    CivilDate, CollectionRule, CompiledFilter, DocFacts, FilterScope, LocalCalendar, filters_match,
-    property_table_revisions,
+    CivilDate, CollectionRule, CompiledFilter, DocFacts, FilterRule, FilterScope, LocalCalendar,
+    filters_match, property_table_revisions,
 };
 use affine_store::{
     StoreResult,
@@ -131,7 +131,7 @@ impl DesktopDocStore {
     /// Whether a saved collection of the active workspace filters by a custom property.
     pub(super) fn saved_property_filters(&self) -> bool {
         self.collections.iter().flat_map(|c| &c.rules).any(
-            |rule| matches!(rule, CollectionRule::Filter(rule) if rule.params().kind == "property"),
+            |rule| matches!(rule, CollectionRule::Filter(rule) if reads_properties(&rule.params().kind, &rule.params().key)),
         )
     }
 
@@ -246,6 +246,31 @@ impl DesktopDocStore {
         self.touch_meta();
     }
 
+    /// Give the current published documents to the filters of the collections in memory.
+    pub(super) fn refresh_shared_filter_scopes(&mut self) {
+        let shared = self.shared_doc_ids();
+        let mut scopes: Vec<(*const FilterScope, Arc<FilterScope>)> = Vec::new();
+        let rules = self.collections.iter_mut().flat_map(|c| c.rules.iter_mut());
+        for rule in rules {
+            let CollectionRule::Filter(filter) = rule else {
+                continue;
+            };
+            let old = Arc::as_ptr(filter.scope());
+            let scope = match scopes.iter().find(|(ptr, _)| *ptr == old) {
+                Some((_, scope)) => Arc::clone(scope),
+                None => {
+                    let scope = Arc::new(FilterScope {
+                        shared: shared.clone(),
+                        ..FilterScope::clone(filter.scope())
+                    });
+                    scopes.push((old, Arc::clone(&scope)));
+                    scope
+                }
+            };
+            *filter = FilterRule::new(filter.params().clone(), scope);
+        }
+    }
+
     pub(super) fn filter_scope(&self, created: BTreeMap<String, i64>) -> Arc<FilterScope> {
         let tags = self
             .derived
@@ -258,6 +283,7 @@ impl DesktopDocStore {
             tags: tags.map(|tags| tags.keys().cloned().collect()),
             created,
             properties: Some(Arc::clone(&self.derived.properties)),
+            shared: self.shared_doc_ids(),
         })
     }
 
@@ -267,11 +293,7 @@ impl DesktopDocStore {
         if record.filters.is_empty() {
             return Vec::new();
         }
-        if record
-            .filters
-            .iter()
-            .any(|filter| filter.kind == "property")
-        {
+        if (record.filters.iter()).any(|filter| reads_properties(&filter.kind, &filter.key)) {
             self.sync_custom_properties(true);
         }
         let views = self.views();
@@ -360,6 +382,11 @@ impl DesktopDocMeta {
             updated: stored_ms(self.updated_at_ms),
         }
     }
+}
+
+/// Whether a filter reads the property tables: a custom property, `createdBy`, or `updatedBy`.
+fn reads_properties(kind: &str, key: &str) -> bool {
+    kind == "property" || (kind == "system" && matches!(key, "createdBy" | "updatedBy"))
 }
 
 fn single_tag(filter: &CollectionFilter) -> Option<&str> {
@@ -711,6 +738,155 @@ pub(super) mod tests {
                 check(&mut DesktopDocStore::seed_showcase("2026-12-04"));
             }
         }
+    }
+
+    #[test]
+    fn people_and_shared_collections_read_doc_properties_and_published_docs() {
+        use affine_store::workspace_db::WorkspaceDbTableName;
+        use serde_json::json;
+
+        use crate::WorkspaceKind;
+
+        const NOW: i64 = 1_900_000_000_000;
+        let mut store = DesktopDocStore::seed_showcase("2026-12-02");
+        let a = store.create_doc("Facts memo A", DocMode::Page, None, NOW);
+        let b = store.create_doc("Facts memo B", DocMode::Page, None, NOW + 1);
+        for (doc, creator, updater) in [(&a, "lin", "mei"), (&b, "mei", "lin")] {
+            let row = json!({"id": doc, "createdBy": creator, "updatedBy": updater});
+            store
+                .directory
+                .db_mut()
+                .upsert_db_row(WorkspaceDbTableName::DocProperties, &row)
+                .unwrap();
+        }
+        let record = |id: &str, key: &str, method: &str, value: &str| WorkspaceCollection {
+            id: id.into(),
+            name: id.into(),
+            allow_list: Vec::new(),
+            filters: vec![
+                CollectionFilter {
+                    kind: "system".into(),
+                    key: key.into(),
+                    method: method.into(),
+                    value: Some(value.into()),
+                },
+                CollectionFilter {
+                    kind: "system".into(),
+                    key: "title".into(),
+                    method: "match".into(),
+                    value: Some("Facts memo".into()),
+                },
+            ],
+        };
+        let shared = record("shared", "shared", "is", "true");
+        let unshared = record("unshared", "shared", "is", "false");
+        assert!(store.edit_navigation(NavigationEdit::CreateCollection(shared.clone())));
+        let preview = |store: &DesktopDocStore, record: &WorkspaceCollection| {
+            let mut ids = store.filtered_doc_ids(record);
+            ids.sort();
+            ids
+        };
+        let members = |store: &DesktopDocStore, record: &WorkspaceCollection| {
+            let preview = preview(store, record);
+            let mut saved: Vec<_> = (store.docs_for_collection(&record.id).into_iter())
+                .map(|doc| doc.id.clone())
+                .collect();
+            saved.sort();
+            (preview, saved)
+        };
+        // (key, value, members)
+        for (key, value, expected) in [
+            ("createdBy", "lin", vec![&a]),
+            ("createdBy", "mei,lin", vec![&a, &b]),
+            ("updatedBy", "lin", vec![&b]),
+            ("updatedBy", "nobody", vec![]),
+        ] {
+            let mut ids: Vec<String> = expected.into_iter().cloned().collect();
+            ids.sort();
+            let record = record(key, key, "include", value);
+            assert_eq!(preview(&store, &record), ids, "{key} {value}");
+        }
+        // A local workspace publishes nothing.
+        assert_eq!(members(&store, &shared), (vec![], vec![]));
+        let mut both = vec![a.clone(), b.clone()];
+        both.sort();
+        assert_eq!(preview(&store, &unshared), both);
+
+        // A cloud workspace answers only after the server listed its published documents.
+        let index = store.active_workspace_idx;
+        store.workspaces[index].kind = WorkspaceKind::Cloud;
+        store.load_navigation();
+        store.touch_meta();
+        let workspace = store.active_workspace().id.clone();
+        assert_eq!(store.shared_doc_ids(), None);
+        assert_eq!(members(&store, &shared), (vec![], vec![]));
+        assert!(preview(&store, &unshared).is_empty());
+        assert!(store.set_shared_docs(&workspace, [a.clone()].into()));
+        assert!(!store.set_shared_docs(&workspace, [a.clone()].into()));
+        assert_eq!(members(&store, &shared), (vec![a.clone()], vec![a.clone()]));
+        assert_eq!(preview(&store, &unshared), std::slice::from_ref(&b));
+        // A confirmed publication change applies to the known list only.
+        assert!(store.set_doc_shared(&workspace, &b, true));
+        assert!(!store.set_doc_shared(&workspace, &b, true));
+        assert!(!store.set_doc_shared("other", &a, false));
+        assert_eq!(members(&store, &shared), (both.clone(), both));
+        // Another workspace drops the list, so the next visit reads it again.
+        store.switch_workspace(1);
+        store.switch_workspace(index);
+        assert_eq!(store.shared_doc_ids(), None);
+        assert!(!store.set_doc_shared(&workspace, &a, false));
+    }
+
+    #[test]
+    fn shared_docs_reach_collections_that_only_the_connected_session_holds() {
+        use std::sync::Mutex;
+
+        use affine_client::HostKind;
+
+        use crate::{WorkspaceKind, doc_store::SessionWriter};
+
+        const NOW: i64 = 1_900_000_000_000;
+        let mut store = DesktopDocStore::seed_showcase("2026-12-02");
+        let index = store.active_workspace_idx;
+        store.workspaces[index].kind = WorkspaceKind::Cloud;
+        let workspace = store.active_workspace().id.clone();
+        let session = WorkspaceSession::new(&workspace, "user", 1, HostKind::Native, "", "", NOW);
+        let session = Arc::new(Mutex::new(session.unwrap()));
+        store.bind_writer(SessionWriter::new(
+            workspace.clone(),
+            Arc::clone(&session),
+            Default::default(),
+            NOW,
+        ));
+        let doc = store.create_doc("Session memo", DocMode::Page, None, NOW);
+        let filter = |key: &str, method: &str, value: &str| CollectionFilter {
+            kind: "system".into(),
+            key: key.into(),
+            method: method.into(),
+            value: Some(value.into()),
+        };
+        let record = WorkspaceCollection {
+            id: "published".into(),
+            name: "Published".into(),
+            allow_list: Vec::new(),
+            filters: vec![
+                filter("shared", "is", "true"),
+                filter("title", "match", "Session memo"),
+            ],
+        };
+        assert!(store.edit_navigation(NavigationEdit::CreateCollection(record)));
+        let members = |store: &DesktopDocStore| -> Vec<String> {
+            (store.docs_for_collection("published").into_iter())
+                .map(|doc| doc.id.clone())
+                .collect()
+        };
+        assert!(members(&store).is_empty());
+        assert!(!store.set_shared_docs("another-workspace", [doc.clone()].into()));
+        assert!(store.set_shared_docs(&workspace, [doc.clone()].into()));
+        assert_eq!(members(&store), std::slice::from_ref(&doc));
+        assert!(store.set_doc_shared(&workspace, &doc, false));
+        assert!(members(&store).is_empty());
+        assert!(store.collections.iter().any(|c| c.id == "published"));
     }
 
     #[test]

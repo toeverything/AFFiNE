@@ -78,7 +78,7 @@ mod mount {
     use affine_desktop::{
         cloud::{
             CanonicalOrigin, DesktopAuthCallback, DesktopCloud, DesktopCollabPorts,
-            DesktopReleaseChannel,
+            DesktopReleaseChannel, DocFactsPorts,
         },
         wasm_entry::{WebDesktopHost, WebDesktopStore, mount_web_desktop_with_configure},
     };
@@ -209,6 +209,7 @@ mod mount {
                         .set_block_search_source(Some(search));
                 }
                 let mut ports = DesktopCollabPorts::default();
+                let mut doc_facts_ports = None;
                 if let Some(transport) = transport {
                     let reader =
                         CompatV027PublicReader::new(transport, ApiClientKind::Web, now_ms as i64);
@@ -263,6 +264,10 @@ mod mount {
                     }) {
                         ports.members = Some(Box::new(services()));
                         ports.publication = Some(Box::new(services()));
+                        doc_facts_ports = Some(DocFactsPorts {
+                            members: Some(Box::new(services())),
+                            publication: Some(Box::new(services())),
+                        });
                         ports.history = Some(Box::new(services()));
                         ports.comments = Some(Box::new(services()));
                         ports.notifications = Some(Box::new(services()));
@@ -349,6 +354,9 @@ mod mount {
                     }
                 }
                 shell.attach_collab_ports(ports, cx);
+                if let Some(ports) = doc_facts_ports {
+                    shell.attach_doc_facts_ports(ports, cx);
+                }
                 if let Some(watch_online) = watch_online {
                     let shell = cx.weak_entity();
                     let app = cx.to_async();

@@ -58,7 +58,8 @@ use affine_desktop::{
     DesktopShellView,
     cloud::{
         CatalogPorts, DesktopAuthCallback, DesktopCloud, DesktopCollabPorts,
-        DesktopCredentialCipher, DesktopFileCredentialVault, DesktopReleaseChannel, StreamPorts,
+        DesktopCredentialCipher, DesktopFileCredentialVault, DesktopReleaseChannel, DocFactsPorts,
+        StreamPorts,
     },
 };
 use anyhow::{Context as _, Result};
@@ -233,6 +234,13 @@ impl NativeCloud {
                 )),
                 stream_ports: Some(self.stream_ports()),
                 opaque_events: Some(shared.opaque_events.clone()),
+            },
+            cx,
+        );
+        shell.attach_doc_facts_ports(
+            DocFactsPorts {
+                members: Some(Box::new(self.ports())),
+                publication: Some(Box::new(self.ports())),
             },
             cx,
         );

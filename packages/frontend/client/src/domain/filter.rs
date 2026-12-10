@@ -104,7 +104,7 @@ impl FilterRule {
     #[inline]
     fn matches_with_scratch(&self, doc: &DocFacts<'_>, scratch: &mut String) -> Option<bool> {
         let (prepared, value) = (self.prepared(), self.params.value.as_deref());
-        if let PreparedFilter::Property { .. } = prepared {
+        if prepared.reads_properties() {
             let columns = self.scope.properties.as_ref()?.snapshot();
             return prepared.matches(value, &self.scope, doc, scratch, Some(&columns));
         }
@@ -134,7 +134,7 @@ pub struct PreparedRule<'a> {
     filter: Cow<'a, PreparedFilter>,
     value: Option<&'a str>,
     scope: &'a FilterScope,
-    /// The custom properties at compile time, for a custom property filter.
+    /// The custom properties at compile time, for a filter that reads them.
     properties: Option<Arc<PropertySnapshot>>,
 }
 
@@ -144,13 +144,11 @@ impl<'a> PreparedRule<'a> {
         value: Option<&'a str>,
         scope: &'a FilterScope,
     ) -> Self {
-        let properties = match *filter {
-            PreparedFilter::Property { .. } => scope
-                .properties
-                .as_ref()
-                .map(|source| Arc::clone(&source.snapshot())),
-            _ => None,
-        };
+        let properties = filter
+            .reads_properties()
+            .then(|| scope.properties.as_ref())
+            .flatten()
+            .map(|source| Arc::clone(&source.snapshot()));
         Self {
             filter,
             value,
@@ -231,6 +229,12 @@ enum PreparedFilter {
     Favorite(bool),
     Trash(bool),
     Journal(bool),
+    /// `createdBy` or `updatedBy` includes one of the user IDs of the value.
+    People {
+        updated: bool,
+    },
+    /// The document is published to the web, or is not.
+    Shared(bool),
     /// A workspace custom property, by property ID.
     Property {
         key: String,
@@ -450,10 +454,23 @@ impl PreparedFilter {
                 _ => Self::Unsupported,
             },
             ("journal", "is" | "is-not") => Self::Journal(equal == (value == Some("true"))),
+            ("createdBy" | "updatedBy", "include") => Self::People {
+                updated: key == "updatedBy",
+            },
+            ("shared", "is") => match value {
+                Some("true") => Self::Shared(true),
+                Some("false") => Self::Shared(false),
+                _ => Self::Unsupported,
+            },
             ("docPrimaryMode", "is" | "is-not") => Self::Mode { equal },
             ("pageWidth", "is" | "is-not") => Self::PageWidth { equal },
             _ => Self::Unsupported,
         }
+    }
+
+    /// Whether the filter reads the property snapshot of its scope.
+    fn reads_properties(&self) -> bool {
+        matches!(self, Self::Property { .. } | Self::People { .. })
     }
 
     #[inline]
@@ -500,6 +517,17 @@ impl PreparedFilter {
             Self::Favorite(expected) => doc.favorite == *expected,
             Self::Trash(expected) => doc.trashed == *expected,
             Self::Journal(expected) => doc.journal == *expected,
+            Self::People { updated } => {
+                let properties = properties?;
+                let people = if *updated {
+                    &properties.updaters
+                } else {
+                    &properties.creators
+                };
+                includes_person(people, doc, value)
+            }
+            // A workspace whose published documents are unknown cannot answer.
+            Self::Shared(expected) => scope.shared.as_ref()?.contains(doc.id) == *expected,
             // An unknown or deleted property is an error.
             Self::Property { key, test } => {
                 let properties = properties?;
@@ -553,12 +581,8 @@ impl PropertyTest {
                 document_date(kind == CreatedAt, scope, doc)
                     .is_some_and(|date| range.contains(&date))
             }
-            (Self::People, CreatedBy) => properties.creators.get(doc.id).is_some_and(|creator| {
-                value
-                    .unwrap_or_default()
-                    .split(',')
-                    .any(|id| !id.is_empty() && id == creator)
-            }),
+            (Self::People, CreatedBy) => includes_person(&properties.creators, doc, value),
+            (Self::People, UpdatedBy) => includes_person(&properties.updaters, doc, value),
             (Self::Empty(empty), Tags) => {
                 return PreparedFilter::TagPresence { present: !empty }
                     .matches(value, scope, doc, scratch, None);
@@ -578,6 +602,21 @@ fn document_date(created: bool, scope: &FilterScope, doc: &DocFacts<'_>) -> Opti
     } else {
         doc.updated.map(|ms| scope.calendar.date(ms))
     }
+}
+
+/// Whether the user ID that `people` holds for the document is one of the comma-separated
+/// IDs of `value`. A document without a user ID matches nothing.
+fn includes_person(
+    people: &std::collections::BTreeMap<String, String>,
+    doc: &DocFacts<'_>,
+    value: Option<&str>,
+) -> bool {
+    people.get(doc.id).is_some_and(|person| {
+        value
+            .unwrap_or_default()
+            .split(',')
+            .any(|id| !id.is_empty() && id == person)
+    })
 }
 
 fn has_tag_at(value: &str, range: &Range<usize>, tags: &[String]) -> bool {
@@ -758,6 +797,7 @@ mod tests {
             ("createdAt", "after", Some("2026-12-01")),
             ("updatedAt", "is-not-empty", None),
             ("createdBy", "include", Some("another,member")),
+            ("updatedBy", "include", Some("another,editor")),
             ("tags", "include-all", Some("important")),
             ("template", "is", Some("true")),
         ];
@@ -770,9 +810,14 @@ mod tests {
             )
             .unwrap();
         }
-        db.upsert_db_row(WorkspaceDbTableName::DocProperties, &json!({
-            "id": "populated", "isTemplate": true, "createdBy": "member", "edgelessColorTheme": "dark",
-        })).unwrap();
+        db.upsert_db_row(
+            WorkspaceDbTableName::DocProperties,
+            &json!({
+                "id": "populated", "isTemplate": true, "createdBy": "member", "updatedBy": "editor",
+                "edgelessColorTheme": "dark",
+            }),
+        )
+        .unwrap();
         let source = Arc::new(PropertySource::default());
         source.replace_workspace(&db);
         let scope = FilterScope {
@@ -824,6 +869,115 @@ mod tests {
     }
 
     #[test]
+    fn system_people_and_shared_filters_read_workspace_facts() {
+        use affine_store::workspace_db::{WorkspaceDb, WorkspaceDbTableName};
+        use serde_json::json;
+
+        let mut db = WorkspaceDb::new("workspace", "user", 1);
+        db.upsert_db_row(
+            WorkspaceDbTableName::DocProperties,
+            &json!({ "id": "doc", "createdBy": "lin", "updatedBy": "mei" }),
+        )
+        .unwrap();
+        let source = Arc::new(PropertySource::default());
+        source.replace_workspace(&db);
+        let known = FilterScope {
+            properties: Some(source),
+            shared: Some(BTreeSet::from(["doc".to_owned()])),
+            ..FilterScope::default()
+        };
+        let unknown = FilterScope::default();
+        let doc = DocFacts {
+            id: "doc",
+            title: "",
+            tags: &[],
+            mode: "page",
+            page_width: None,
+            favorite: false,
+            journal: false,
+            trashed: false,
+            created: None,
+            updated: None,
+        };
+        let other = DocFacts { id: "other", ..doc };
+        // (key, method, value, doc, known facts, unknown facts)
+        for (key, method, value, facts, expected, without) in [
+            ("createdBy", "include", Some("lin"), &doc, Some(true), None),
+            (
+                "createdBy",
+                "include",
+                Some("mei,lin"),
+                &doc,
+                Some(true),
+                None,
+            ),
+            ("createdBy", "include", Some("mei"), &doc, Some(false), None),
+            ("createdBy", "include", Some(""), &doc, Some(false), None),
+            ("createdBy", "include", None, &doc, Some(false), None),
+            (
+                "createdBy",
+                "include",
+                Some("lin"),
+                &other,
+                Some(false),
+                None,
+            ),
+            ("updatedBy", "include", Some("mei"), &doc, Some(true), None),
+            (
+                "updatedBy",
+                "include",
+                Some(",mei,"),
+                &doc,
+                Some(true),
+                None,
+            ),
+            ("updatedBy", "include", Some("lin"), &doc, Some(false), None),
+            (
+                "updatedBy",
+                "include",
+                Some("mei"),
+                &other,
+                Some(false),
+                None,
+            ),
+            ("updatedBy", "is", Some("mei"), &doc, None, None),
+            ("shared", "is", Some("true"), &doc, Some(true), None),
+            ("shared", "is", Some("true"), &other, Some(false), None),
+            ("shared", "is", Some("false"), &doc, Some(false), None),
+            ("shared", "is", Some("false"), &other, Some(true), None),
+            ("shared", "is", Some("maybe"), &doc, None, None),
+            ("shared", "is", None, &doc, None, None),
+            ("shared", "is-not", Some("true"), &doc, None, None),
+        ] {
+            let mut scratch = String::new();
+            for (scope, expected) in [(&known, expected), (&unknown, without)] {
+                let filter = CompiledFilter::new("system", key, method, value, scope);
+                assert_eq!(
+                    filter.matches(facts, &mut scratch),
+                    expected,
+                    "{key} {method} {value:?} {}",
+                    facts.id
+                );
+            }
+        }
+        // A stored collection filter reads the same facts.
+        let rule = |key: &str, value: &str| {
+            CollectionRule::Filter(FilterRule::new(
+                FilterParams {
+                    kind: "system".into(),
+                    key: key.into(),
+                    method: if key == "shared" { "is" } else { "include" }.into(),
+                    value: Some(value.into()),
+                },
+                Arc::new(known.clone()),
+            ))
+        };
+        assert!(collection_holds(&[rule("updatedBy", "mei")], &doc));
+        assert!(collection_holds(&[rule("shared", "false")], &other));
+        assert!(!collection_holds(&[rule("createdBy", "mei")], &doc));
+    }
+
+    #[test]
     fn civil_dates_round_trip_and_start_relative_ranges() {
         for text in ["1969-12-31", "1970-01-01", "2000-02-29", "2026-12-03"] {
             let date = CivilDate::parse(text).unwrap();
@@ -862,6 +1016,7 @@ mod tests {
             tags: Some(BTreeSet::from(["a".into(), "b".into(), "c".into()])),
             created: BTreeMap::from([("doc".into(), noon("2026-11-01").unwrap())]),
             properties: None,
+            shared: None,
         });
         let tags = vec!["a".to_owned(), "b".to_owned(), "deleted".to_owned()];
         let doc = DocFacts {

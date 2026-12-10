@@ -8,7 +8,7 @@ use affine_client::{
     remote::{
         BlobManagementPort, ByteStreamPort, CatalogPort, CommentsPort, DocHistoryEntry,
         DocHistoryPort, DocHistorySnapshot, DocPublicationPort, DocShareState, InviteLinkInfo,
-        InviteLinkTtl, InviteOutcome, InvitePreview, InviteToken, MemberInviteStatus,
+        InviteLinkTtl, InviteOutcome, InvitePreview, InviteToken, MemberInviteStatus, MemberQuery,
         NotificationsPort, OpaqueEventHub, PublicDocReader, RemoteWorkspace, WorkspaceCapabilities,
         WorkspaceMember, WorkspaceMembersPort,
     },
@@ -19,6 +19,34 @@ use super::workspace_names::WorkspaceNameStore;
 
 pub const MEMBERS_PAGE_SIZE: u32 = 20;
 pub const HISTORY_PAGE_SIZE: u32 = 20;
+
+/// Read the members for author labels. Return the pages that arrived and whether a page failed.
+pub(super) async fn list_doc_fact_members(
+    port: &mut dyn WorkspaceMembersPort,
+    scope: &AccountScope,
+    workspace_id: &str,
+    mut is_current: impl FnMut() -> bool,
+) -> (Vec<WorkspaceMember>, bool) {
+    const MEMBER_NAMES_LIMIT: u32 = 200;
+    let mut members = Vec::new();
+    loop {
+        let skip = members.len() as u32;
+        let take = MEMBERS_PAGE_SIZE.min(MEMBER_NAMES_LIMIT - skip);
+        let query = MemberQuery {
+            skip,
+            take,
+            query: None,
+        };
+        let Ok(page) = port.list_members(scope, workspace_id, query).await else {
+            return (members, true);
+        };
+        let empty = page.members.is_empty();
+        members.extend(page.members.into_iter().take(take as usize));
+        if !page.has_more || empty || members.len() as u32 == MEMBER_NAMES_LIMIT || !is_current() {
+            return (members, false);
+        }
+    }
+}
 
 pub type DesktopCopyBlobs = Vec<(String, String, Vec<u8>)>;
 
@@ -80,6 +108,13 @@ pub struct DesktopCollabPorts {
     pub opaque_events: Option<OpaqueEventHub>,
 }
 
+/// Independent ports for the workspace facts that document filters and author labels use.
+#[derive(Default)]
+pub struct DocFactsPorts {
+    pub members: Option<Box<dyn WorkspaceMembersPort>>,
+    pub publication: Option<Box<dyn DocPublicationPort>>,
+}
+
 /// Owned runtime ports for authenticated collaboration flows.
 /// The anonymous `PublicDocReader` is intentionally excluded and lives in `public_reader.rs`.
 #[derive(Default)]
@@ -88,6 +123,8 @@ pub(crate) struct DesktopCollabRuntime {
     pub(crate) notifications: Option<Box<dyn NotificationsPort>>,
     pub(crate) members: Option<Box<dyn WorkspaceMembersPort>>,
     pub(crate) publication: Option<Box<dyn DocPublicationPort>>,
+    pub(crate) doc_facts_members: Option<Box<dyn WorkspaceMembersPort>>,
+    pub(crate) doc_facts_publication: Option<Box<dyn DocPublicationPort>>,
     pub(crate) history: Option<Box<dyn DocHistoryPort>>,
     pub(crate) local_copy_host: Option<Box<dyn DesktopLocalCopyHost>>,
     pub(crate) blob_management: Option<BlobManagementPorts>,
@@ -97,6 +134,43 @@ pub(crate) struct DesktopCollabRuntime {
     pub(crate) opaque_events: Option<OpaqueEventHub>,
     pub(crate) catalog_changes: BTreeMap<(AccountScope, String), Option<RemoteWorkspace>>,
     pub(crate) catalog_observer: Option<ui::Subscription>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct FactsKey {
+    pub(super) scope: AccountScope,
+    pub(super) workspace_id: String,
+    pub(super) shell_id: String,
+    pub(super) epoch: u64,
+    pub(super) refresh: u64,
+}
+
+pub(super) struct FactsRead {
+    pub(super) key: FactsKey,
+    pub(super) _retry: Option<ui::Task<()>>,
+}
+
+pub(super) type ShareMarker = (u64, String, bool);
+
+#[derive(Default)]
+pub(crate) struct DocFactsRequests {
+    pub(super) shared: Option<FactsRead>,
+    pub(super) members: Option<FactsRead>,
+    pub(super) refresh: u64,
+    // A response must not return a port that the host has replaced.
+    pub(super) ports_generation: u64,
+    pub(super) share_state: Option<ShareMarker>,
+    // Keep the changes that the share menu saw after the list request started.
+    pub(super) in_flight_share_overrides: Option<BTreeMap<String, bool>>,
+}
+
+impl DocFactsRequests {
+    pub(super) fn forget_reads(&mut self) {
+        self.refresh = self.refresh.wrapping_add(1);
+        self.shared = None;
+        self.members = None;
+        self.in_flight_share_overrides = None;
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

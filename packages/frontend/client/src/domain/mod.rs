@@ -214,8 +214,12 @@ pub struct FilterScope {
     /// created today.
     pub created: BTreeMap<String, i64>,
     /// The custom properties of the workspace. A store reads them only when a collection
-    /// filters by a custom property. Custom property filters are errors without them.
+    /// filters by a custom property, `createdBy`, or `updatedBy`. These filters are errors
+    /// without them.
     pub properties: Option<Arc<PropertySource>>,
+    /// The IDs of the documents that the workspace publishes to the web, or `None` while they
+    /// are unknown. `shared` filters are errors without them. A local workspace publishes none.
+    pub shared: Option<BTreeSet<String>>,
 }
 
 /// User-defined collection grouping documents by explicit IDs and filter rules.

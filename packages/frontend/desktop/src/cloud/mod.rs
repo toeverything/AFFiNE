@@ -8,6 +8,9 @@ pub(crate) mod comments;
 pub use comments::CommentContent;
 mod controller;
 mod deployment;
+mod doc_facts_ops;
+#[cfg(test)]
+mod doc_facts_tests;
 mod enable_cloud_ops;
 mod history_ops;
 pub(crate) mod input;
@@ -28,6 +31,7 @@ mod revoke_ops;
 mod settings_ops;
 mod share_ops;
 mod shell;
+mod sign_in_flow;
 mod sign_in_style;
 mod sign_in_view;
 #[cfg(not(target_family = "wasm"))]
@@ -46,7 +50,7 @@ pub(crate) use billing_ops::{BillingEntry, BillingKey, BillingTarget, next_billi
 pub use billing_ops::{BillingState, INVOICE_PAGE_SIZE};
 pub use collab::{
     CatalogPorts, DesktopCollabPorts, DesktopCollabState, DesktopCopyBlobs, DesktopLocalCopyHost,
-    HistoryModalState, InviteModalState, InviteOutcomeKind, LeaveWorkspaceChoice,
+    DocFactsPorts, HistoryModalState, InviteModalState, InviteOutcomeKind, LeaveWorkspaceChoice,
     MembersPanelState, SharePublishState, StreamPorts,
 };
 pub use controller::{DesktopCloud, DesktopCloudHost, DesktopSignInAction};
@@ -182,6 +186,8 @@ pub struct DesktopCloudState {
     pub(super) projected: replica_clock::ProjectedRevisions,
     pub(super) unbound_web_copies: std::collections::BTreeSet<String>,
     pub(crate) pending_errors: VecDeque<(AccountScope, Option<String>, RemoteError)>,
+    /// The reads of the published documents and member names of the active cloud workspace.
+    pub(crate) doc_facts: collab::DocFactsRequests,
     pub(crate) native: bool,
     pub(crate) servers: Vec<ServerEntry>,
     pub(crate) accounts: BTreeMap<AccountScope, DesktopCloudAccount>,

@@ -8,13 +8,13 @@ use affine_store::AccountScope;
 use ui::Context;
 
 use super::{
-    DesktopCollabPorts, DesktopCollabState,
+    DesktopCollabPorts, DesktopCollabState, DocFactsPorts,
     collab::{MEMBERS_PAGE_SIZE, MemberConfirm},
     public_reader::PublicReaderState,
 };
 use crate::DesktopShellView;
 
-fn member_label(name: Option<&str>, email: Option<&str>) -> Option<String> {
+pub(super) fn member_label(name: Option<&str>, email: Option<&str>) -> Option<String> {
     name.into_iter()
         .chain(email)
         .map(str::trim)
@@ -42,13 +42,33 @@ impl DesktopShellView {
         self.collab_runtime.opaque_events = ports.opaque_events;
         self.public_reader_runtime.set_reader(ports.public_reader);
         self.apply_cached_workspace_names();
+        self.observe_collab_changes(cx);
+        cx.notify();
+    }
+
+    /// Attach ports for background document facts and start reading the active workspace.
+    pub fn attach_doc_facts_ports(&mut self, ports: DocFactsPorts, cx: &mut Context<Self>) {
+        let facts = &mut self.cloud.doc_facts;
+        facts.forget_reads();
+        facts.ports_generation = facts.ports_generation.wrapping_add(1);
+        self.collab_runtime.doc_facts_members = ports.members;
+        self.collab_runtime.doc_facts_publication = ports.publication;
+        self.observe_collab_changes(cx);
+        self.sync_cloud_doc_facts(cx);
+        cx.notify();
+    }
+
+    fn observe_collab_changes(&mut self, cx: &mut Context<Self>) {
+        if self.collab_runtime.catalog_observer.is_some() {
+            return;
+        }
         self.collab_runtime.catalog_observer = Some(cx.observe(&cx.entity(), |shell, _, cx| {
             let catalog_changed = shell.apply_collab_catalog_changes();
-            if shell.sync_actor_member_label() || catalog_changed {
+            let facts_changed = shell.sync_cloud_doc_facts(cx);
+            if shell.sync_actor_member_label() || catalog_changed || facts_changed {
                 cx.notify();
             }
         }));
-        cx.notify();
     }
 
     fn sync_actor_member_label(&mut self) -> bool {

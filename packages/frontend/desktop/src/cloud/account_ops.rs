@@ -619,6 +619,9 @@ impl DesktopShellView {
             self.cloud.projected = Default::default();
         }
         self.state.modal = None;
+        // Read the published documents and the member names of the workspace again too.
+        self.cloud.doc_facts.forget_reads();
+        self.sync_cloud_doc_facts(cx);
         crate::workbench::show_sync_reset_toast(cx);
         cx.notify();
         true
@@ -2096,24 +2099,29 @@ pub(super) mod tests {
             assert_eq!(resumed(&harness.fake, &lin), 1, "{case}");
         }
 
-        // Two accounts restore, and the session of the browser belongs to the second one: the
-        // first expires, and the second syncs.
+        // Two accounts restore in key order (xin, then yan), and the session of the browser
+        // belongs to yan, which is not the first account: xin expires, and yan syncs.
         let (yan, xin) = (user("yan"), user("xin"));
         let fake = Fake::default();
         *fake.credentials.borrow_mut() = Some(cookie_record("yan", false));
         *fake.second.borrow_mut() = Some(cookie_record("xin", false));
         fake.session_answers
             .borrow_mut()
-            .push_back(Ok("xin".to_owned()));
+            .push_back(Ok("yan".to_owned()));
         let harness = Harness::web_with(Rc::new(fake));
         assert_eq!(harness.fake.session_checks.get(), 2);
         assert_eq!(
-            (resumed(&harness.fake, &yan), resumed(&harness.fake, &xin)),
+            (resumed(&harness.fake, &xin), resumed(&harness.fake, &yan)),
             (0, 1)
         );
         harness.shell(|view, _| {
-            assert_eq!(view.cloud.access(&yan), ReauthRequired);
-            assert_eq!(view.cloud.access(&xin), Active);
+            let runtime = view.cloud_runtime.as_ref().expect("cloud runtime");
+            assert_eq!(
+                runtime.coordinator.visible_accounts(),
+                [xin.clone(), yan.clone()]
+            );
+            assert_eq!(view.cloud.access(&xin), ReauthRequired);
+            assert_eq!(view.cloud.access(&yan), Active);
         });
     }
 

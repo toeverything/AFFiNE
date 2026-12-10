@@ -51,6 +51,7 @@ pub(super) enum WorkspacePropertyKind {
     CreatedAt,
     UpdatedAt,
     CreatedBy,
+    UpdatedBy,
     EdgelessTheme,
     PageWidth,
 }
@@ -65,6 +66,7 @@ impl WorkspacePropertyKind {
             "createdAt" => Self::CreatedAt,
             "updatedAt" => Self::UpdatedAt,
             "createdBy" => Self::CreatedBy,
+            "updatedBy" => Self::UpdatedBy,
             "edgelessTheme" => Self::EdgelessTheme,
             "pageWidth" => Self::PageWidth,
             _ => return None,
@@ -78,6 +80,7 @@ pub(super) struct PropertySnapshot {
     pub(super) kinds: BTreeMap<String, WorkspacePropertyKind>,
     pub(super) template_docs: BTreeSet<String>,
     pub(super) creators: BTreeMap<String, String>,
+    pub(super) updaters: BTreeMap<String, String>,
     pub(super) edgeless_themes: BTreeMap<String, String>,
 }
 
@@ -87,6 +90,7 @@ pub(super) struct PropertySnapshot {
 pub struct DocPropertyFacts {
     template_candidates: Vec<String>,
     creators: BTreeMap<String, String>,
+    updaters: BTreeMap<String, String>,
     edgeless_themes: BTreeMap<String, String>,
 }
 
@@ -105,6 +109,7 @@ impl DocPropertyFacts {
                 return true;
             }
             "createdBy" => &mut self.creators,
+            "updatedBy" => &mut self.updaters,
             "edgelessColorTheme" => &mut self.edgeless_themes,
             _ => return false,
         };
@@ -178,6 +183,7 @@ impl PropertySource {
         let mut snapshot = PropertySnapshot {
             columns: Arc::new(columns),
             creators: facts.creators,
+            updaters: facts.updaters,
             edgeless_themes: facts.edgeless_themes,
             ..PropertySnapshot::default()
         };

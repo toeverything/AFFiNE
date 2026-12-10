@@ -310,6 +310,8 @@ type ViewsKey = (u64, Option<super::navigation::PropertiesKey>);
 #[derive(Default)]
 pub(crate) struct DerivedCache {
     pub(super) member_labels: BTreeMap<String, String>,
+    /// The cloud workspace whose published documents the server listed, and their IDs.
+    pub(super) shared_docs: Option<(String, std::collections::BTreeSet<String>)>,
     pub(super) navigation: BTreeMap<String, super::navigation::NavigationProjection>,
     /// The date that relative collection date filters count from.
     pub(super) today: Option<affine_client::domain::CivilDate>,
