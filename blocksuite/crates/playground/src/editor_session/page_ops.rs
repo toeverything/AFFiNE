@@ -1,7 +1,7 @@
 //! Multi-block indent/outdent, batch block conversion, `Mod+Enter`, `PageUp/PageDown`,
 //! and selection bracket/backtick wrapping for `PlaygroundView`.
 
-use std::collections::BTreeSet;
+use std::collections::{HashMap, HashSet};
 
 use blocksuite_playground_doc::{
     DocResult,
@@ -11,6 +11,7 @@ use blocksuite_playground_doc::{
 use ui::{Context, Window};
 use y_octo::{Any, TextAttributes, TextDeltaOp, TextInsert};
 
+use super::block_selection::{MovedTree, SnapshotParentIndex};
 use super::*;
 use crate::overlays::SlashCommand;
 
@@ -31,48 +32,130 @@ fn bracket_pair_close(open: &str) -> Option<&'static str> {
 }
 
 /// Filter `ids` (in document order) to top-level non-root blocks whose ancestor is not also listed.
-fn top_level_block_ids(snapshot: &PageSnapshot, ids: &[String]) -> Vec<String> {
+fn top_level_block_ids(
+    snapshot: &PageSnapshot,
+    index: &SnapshotParentIndex,
+    ids: &[String],
+) -> Vec<String> {
     let root_id = snapshot.root.as_ref().map(|r| r.id.as_str());
-    let set: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
-    let mut seen: BTreeSet<&str> = BTreeSet::new();
-    let mut out = Vec::new();
-    for id in ids {
-        if Some(id.as_str()) == root_id || !seen.insert(id.as_str()) {
-            continue;
-        }
-        let mut cur = id.as_str();
-        let mut ancestor_selected = false;
-        while let Some((parent, _)) = parent_of(snapshot, cur) {
-            if set.contains(parent.id.as_str()) {
-                ancestor_selected = true;
-                break;
-            }
-            cur = parent.id.as_str();
-        }
-        if !ancestor_selected {
-            out.push(id.clone());
-        }
-    }
-    out
+    let set: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let mut seen: HashSet<&str> = HashSet::new();
+    ids.iter()
+        .filter(|id| Some(id.as_str()) != root_id && seen.insert(id.as_str()))
+        .filter(|id| !index.ancestors(id).any(|a| set.contains(a.id.as_str())))
+        .cloned()
+        .collect()
 }
 
-fn can_dedent_to_note<'a>(snapshot: &'a PageSnapshot, mut parent: &'a BlockNode) -> bool {
-    if matches!(parent.content, BlockContent::Note { .. }) {
-        return false;
-    }
-    while matches!(
-        parent.content,
+fn nests(node: &BlockNode) -> bool {
+    matches!(
+        node.content,
         BlockContent::Paragraph { .. } | BlockContent::List { .. }
-    ) {
-        let Some((ancestor, _)) = parent_of(snapshot, &parent.id) else {
-            return false;
-        };
-        if matches!(ancestor.content, BlockContent::Note { .. }) {
-            return true;
+    )
+}
+
+fn is_note(node: &BlockNode) -> bool {
+    matches!(node.content, BlockContent::Note { .. })
+}
+
+/// One edit of `dedent_selection_to_note`: `(id, None)` is `dedent_block(id)`, and
+/// `(id, Some((from, to, slot)))` is `reparent_block(id, from, to, slot)`.
+type DedentStep<'a> = (&'a str, Option<(&'a str, &'a str, u64)>);
+
+/// Plans the edits that lift each selected block whose parents up to its note are paragraphs or
+/// lists to the note, last block first. The plan moves its own copy of the touched child lists
+/// and parents and expands each new parent as `reparent_block` does, so applying it reads no
+/// snapshot. A step that `dedent_block` refuses ends the plan.
+fn plan_dedent_to_note<'a>(snapshot: &'a PageSnapshot, ids: &[String]) -> Vec<DedentStep<'a>> {
+    let index = SnapshotParentIndex::new(snapshot);
+    let ids: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let targets: Vec<&str> = (snapshot.root.iter().flat_map(BlockNode::walk))
+        .filter(|block| ids.contains(block.id.as_str()))
+        .filter(|block| {
+            index.parent_of(&block.id).is_some_and(|(parent, _)| {
+                nests(parent)
+                    && index
+                        .ancestors(&parent.id)
+                        .find(|a| !nests(a))
+                        .is_some_and(is_note)
+            })
+        })
+        .map(|block| block.id.as_str())
+        .collect();
+    let mut tree = MovedTree::new(&index);
+    let mut steps = Vec::new();
+    for &id in targets.iter().rev() {
+        while let Some(parent) = tree.parent(id) {
+            let Some(grandparent) =
+                (tree.parent(parent)).filter(|_| index.block(parent).is_some_and(|p| !is_note(p)))
+            else {
+                break;
+            };
+            let (Some(slot), Some(parent_slot)) = (
+                tree.children(parent).iter().position(|c| *c == id),
+                tree.children(grandparent).iter().position(|c| *c == parent),
+            ) else {
+                break;
+            };
+            if let Some(level) = tree.collapsed_heading(id) {
+                let below = |sib: &&str| {
+                    let level_of = index.block(sib).and_then(BlockNode::heading_level);
+                    level_of.is_none_or(|next| next > level)
+                };
+                let siblings = tree.children(parent);
+                let end = slot + 1 + siblings[slot + 1..].iter().take_while(|s| below(s)).count();
+                let moved: Vec<&str> = siblings.drain(slot..end).collect();
+                for (offset, &block) in moved.iter().enumerate() {
+                    let to = (parent_slot + 1 + offset) as u64;
+                    steps.push((block, Some((parent, grandparent, to))));
+                    tree.parents.insert(block, grandparent);
+                }
+                let at = parent_slot + 1;
+                tree.children(grandparent).splice(at..at, moved);
+            } else {
+                steps.push((id, None));
+                if !index.block(parent).is_some_and(nests) {
+                    return steps;
+                }
+                let tail = tree.children(parent).split_off(slot);
+                for &adopted in &tail[1..] {
+                    tree.parents.insert(adopted, id);
+                }
+                tree.children(id).extend_from_slice(&tail[1..]);
+                tree.children(grandparent).insert(parent_slot + 1, id);
+                tree.parents.insert(id, grandparent);
+            }
+            tree.expanded.insert(grandparent);
         }
-        parent = ancestor;
     }
-    false
+    steps
+}
+
+/// Whether `run`, a run of siblings, may move into `dest` (Tab indent): the same answer as
+/// `is_valid_reparent_target` on a tree with unique IDs, from the nodes in hand.
+fn can_indent_run_into(dest: &BlockNode, run: &[BlockNode]) -> bool {
+    use BlockContent as C;
+    let note = dest.is_page_visible_note();
+    let fits = |b: &BlockNode| match &b.content {
+        C::Page { .. } | C::Note { .. } | C::Surface { .. } => false,
+        _ if note => true,
+        C::Paragraph {
+            kind,
+            collapsed: true,
+            ..
+        } if kind.heading_level().is_some() => false,
+        content => match dest.content {
+            C::Callout { .. } => matches!(content, C::Paragraph { .. } | C::List { .. }),
+            C::List { .. } | C::Paragraph { .. } => {
+                !matches!(content, C::Database(_) | C::Table(_) | C::Divider)
+            }
+            _ => false,
+        },
+    };
+    (note || crate::overlays::can_accept_nested_child(dest))
+        && run
+            .iter()
+            .all(|b| b.id != dest.id && fits(b) && !b.walk().any(|sub| sub.id == dest.id))
 }
 
 impl PlaygroundView {
@@ -83,9 +166,10 @@ impl PlaygroundView {
             return;
         }
         if let Some(snap) = self.snapshot.as_ref() {
+            let index = SnapshotParentIndex::new(snap);
             self.flow
                 .local_collapsed
-                .retain(|id| snap.block(id).is_some());
+                .retain(|id| index.block(id).is_some());
         }
         if self.flow.local_collapsed.len() != before {
             self.env_rev = self.env_rev.wrapping_add(1);
@@ -135,7 +219,8 @@ impl PlaygroundView {
         let Some(snapshot) = self.snapshot.clone() else {
             return Ok(false);
         };
-        let top = top_level_block_ids(&snapshot, block_ids);
+        let index = SnapshotParentIndex::new(&snapshot);
+        let top = top_level_block_ids(&snapshot, &index, block_ids);
         if top.is_empty() {
             return Ok(false);
         }
@@ -148,11 +233,8 @@ impl PlaygroundView {
             let targets: Vec<String> = top
                 .into_iter()
                 .filter(|id| {
-                    parent_of(&snapshot, id).is_some_and(|(parent, _)| {
-                        matches!(
-                            parent.content,
-                            BlockContent::List { .. } | BlockContent::Paragraph { .. }
-                        ) && parent_of(&snapshot, &parent.id).is_some()
+                    index.parent_of(id).is_some_and(|(parent, _)| {
+                        nests(parent) && index.parent_of(&parent.id).is_some()
                     })
                 })
                 .collect();
@@ -173,14 +255,14 @@ impl PlaygroundView {
             let mut plans: Vec<(String, String, u64, Vec<String>)> = Vec::new();
             let mut i = 0;
             while i < top.len() {
-                let Some((parent, first_pos)) = parent_of(&snapshot, &top[i]) else {
+                let Some((parent, first_pos)) = index.parent_of(&top[i]) else {
                     i += 1;
                     continue;
                 };
                 let mut end = i + 1;
                 let mut prev_pos = first_pos;
                 while end < top.len() {
-                    if let Some((p2, pos2)) = parent_of(&snapshot, &top[end])
+                    if let Some((p2, pos2)) = index.parent_of(&top[end])
                         && p2.id == parent.id
                         && pos2 == prev_pos + 1
                     {
@@ -195,7 +277,11 @@ impl PlaygroundView {
                         .checked_sub(1)
                         .and_then(|idx| parent.children.get(idx))
                         .filter(|b| {
-                            crate::overlays::is_valid_reparent_target(root, &top[i..end], &b.id)
+                            if index.has_duplicate_ids {
+                                crate::overlays::is_valid_reparent_target(root, &top[i..end], &b.id)
+                            } else {
+                                can_indent_run_into(b, &parent.children[first_pos..][..end - i])
+                            }
                         })
                 {
                     plans.push((
@@ -273,17 +359,8 @@ impl PlaygroundView {
             return Ok(false);
         };
 
-        let targets: Vec<_> = snapshot
-            .root
-            .iter()
-            .flat_map(BlockNode::walk)
-            .filter(|block| ids.contains(&block.id))
-            .filter_map(|block| {
-                let (parent, _) = parent_of(&snapshot, &block.id)?;
-                can_dedent_to_note(&snapshot, parent).then(|| block.id.clone())
-            })
-            .collect();
-        if targets.is_empty() || (self.mode == PlaygroundMode::Page && self.page_readonly) {
+        let steps = plan_dedent_to_note(&snapshot, &ids);
+        if steps.is_empty() || (self.mode == PlaygroundMode::Page && self.page_readonly) {
             return Ok(true);
         }
 
@@ -291,42 +368,11 @@ impl PlaygroundView {
         let now = self.now_ms(cx) as u64;
         let page = self.page_mut()?;
         let commit = page.structural_edit(now, |page| {
-            for id in targets.iter().rev() {
-                loop {
-                    let live = page.read_page_snapshot()?;
-                    let Some((parent, slot)) = parent_of(&live, id) else {
-                        break;
-                    };
-                    if matches!(parent.content, BlockContent::Note { .. }) {
-                        break;
-                    }
-                    let Some((grandparent, parent_slot)) = parent_of(&live, &parent.id) else {
-                        break;
-                    };
-                    let block = &parent.children[slot];
-                    if block.heading_level().is_some()
-                        && matches!(
-                            block.content,
-                            BlockContent::Paragraph {
-                                collapsed: true,
-                                ..
-                            }
-                        )
-                    {
-                        let end = slot_after_collapsed_heading(parent, slot);
-                        for (offset, block) in parent.children[slot..end].iter().enumerate() {
-                            page.reparent_block(
-                                &block.id,
-                                &parent.id,
-                                &grandparent.id,
-                                (parent_slot + 1 + offset) as u64,
-                                now,
-                            )?;
-                        }
-                    } else {
-                        page.dedent_block(id, now)?;
-                    }
-                }
+            for &(id, reparent) in &steps {
+                match reparent {
+                    Some((from, to, slot)) => page.reparent_block(id, from, to, slot, now)?,
+                    None => page.dedent_block(id, now)?,
+                };
             }
             Ok(())
         })?;
@@ -382,9 +428,10 @@ impl PlaygroundView {
             return Ok(false);
         };
         let target_flavour = command.block_spec().flavour();
+        let index = SnapshotParentIndex::new(&snapshot);
         let mut ops: Vec<(String, String, bool)> = Vec::new();
         for id in target_ids {
-            let Some(node) = snapshot.block(id) else {
+            let Some(node) = index.block(id) else {
                 continue;
             };
             if !matches!(
@@ -413,11 +460,11 @@ impl PlaygroundView {
             }
             Ok(())
         })?;
-        let remap = |id: &str| -> String {
-            ops.iter()
-                .find(|(old, _, _)| old == id)
-                .map_or_else(|| id.to_owned(), |(_, new, _)| new.clone())
-        };
+        // The first op of an ID wins, as a front-to-back search would.
+        let renamed: HashMap<&str, &str> = (ops.iter().rev())
+            .map(|(old, new, _)| (old.as_str(), new.as_str()))
+            .collect();
+        let remap = |id: &str| -> String { renamed.get(id).copied().unwrap_or(id).to_owned() };
         if remap_selection {
             self.editor.block_selection = self
                 .editor
@@ -718,6 +765,8 @@ impl PlaygroundView {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
     use blocksuite_playground_doc::schema::{BlockSpec, ListType, ParagraphType};
     use ui::{AppContext, EntityInputHandler, KeyDownEvent, Keystroke, Modifiers};
@@ -1440,6 +1489,343 @@ mod tests {
                 let bottom_id = view.document_selection().unwrap().focus.block_id.clone();
                 view.editor_key_down(&key_event("pageup", Modifiers::default()), w, cx);
                 assert_ne!(view.document_selection().unwrap().focus.block_id, bottom_id);
+            },
+        );
+    }
+
+    /// Blocks `(id, parent, kind, collapsed)` under `note`. Kinds: `h1`..`h3`, `p` (text), `l`
+    /// (bulleted), `n` (numbered), `c` (callout), `d` (divider).
+    type Layout = Vec<(String, String, &'static str, bool)>;
+
+    fn build_page(layout: &Layout) -> blocksuite_playground_doc::session::PageDocSession {
+        let mut page = blocksuite_playground_doc::session::PageDocSession::new("plan", 7).unwrap();
+        let page_spec = BlockSpec::Page {
+            title: String::new(),
+        };
+        page.add_block("page", page_spec, None, None, 1).unwrap();
+        let note_spec = BlockSpec::Note { xywh: None };
+        page.add_block("note", note_spec, Some("page"), None, 1)
+            .unwrap();
+        for (id, parent, kind, collapsed) in layout {
+            let text = String::new();
+            let heading = |paragraph_type| BlockSpec::Paragraph {
+                paragraph_type,
+                text: text.clone(),
+            };
+            let list = |list_type| BlockSpec::List {
+                list_type,
+                text: text.clone(),
+                checked: false,
+                order: None,
+            };
+            let spec = match *kind {
+                "h1" => heading(ParagraphType::H1),
+                "h2" => heading(ParagraphType::H2),
+                "h3" => heading(ParagraphType::H3),
+                "p" => heading(ParagraphType::Text),
+                "l" => list(ListType::Bulleted),
+                "n" => list(ListType::Numbered),
+                "c" => BlockSpec::Callout {
+                    icon: String::new(),
+                    background_color: None,
+                },
+                _ => BlockSpec::Divider,
+            };
+            page.add_block(id, spec, Some(parent), None, 2).unwrap();
+            if *collapsed {
+                let value = SessionValue::Any(Any::True);
+                page.set_block_prop(id, "prop:collapsed", value, 2).unwrap();
+            }
+        }
+        page.stop_capturing().unwrap();
+        page
+    }
+
+    /// A deterministic random layout of `count` blocks nested up to four levels, with a random
+    /// selection of about a third of them.
+    fn random_layout(seed: u64, count: usize) -> (Layout, Vec<String>) {
+        let mut state = seed;
+        let mut next = move |n: usize| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as usize % n
+        };
+        const KINDS: [&str; 10] = ["h1", "h2", "h3", "p", "p", "l", "l", "n", "c", "d"];
+        let mut containers = vec![("note".to_string(), 0)];
+        let (mut layout, mut ids) = (Layout::new(), Vec::new());
+        for i in 0..count {
+            let (parent, depth) = containers[next(containers.len())].clone();
+            let (id, kind) = (format!("b{i}"), KINDS[next(KINDS.len())]);
+            let collapsed = kind != "d" && kind != "c" && next(3) == 0;
+            if depth < 4 && kind != "d" {
+                containers.push((id.clone(), depth + 1));
+            }
+            if next(3) == 0 {
+                ids.push(id.clone());
+            }
+            layout.push((id, parent, kind, collapsed));
+        }
+        (layout, ids)
+    }
+
+    /// The previous `dedent_selection_to_note` edit, which reads the live snapshot at each step.
+    fn dedent_to_note_by_live_reads(
+        page: &mut blocksuite_playground_doc::session::PageDocSession,
+        ids: &[String],
+    ) -> DocResult<bool> {
+        let snapshot = page.read_page_snapshot()?;
+        fn can_dedent_to_note<'a>(snapshot: &'a PageSnapshot, mut parent: &'a BlockNode) -> bool {
+            if matches!(parent.content, BlockContent::Note { .. }) {
+                return false;
+            }
+            while nests(parent) {
+                let Some((ancestor, _)) = parent_of(snapshot, &parent.id) else {
+                    return false;
+                };
+                if matches!(ancestor.content, BlockContent::Note { .. }) {
+                    return true;
+                }
+                parent = ancestor;
+            }
+            false
+        }
+        let targets: Vec<String> = (snapshot.root.iter().flat_map(BlockNode::walk))
+            .filter(|block| ids.contains(&block.id))
+            .filter_map(|block| {
+                let (parent, _) = parent_of(&snapshot, &block.id)?;
+                can_dedent_to_note(&snapshot, parent).then(|| block.id.clone())
+            })
+            .collect();
+        if targets.is_empty() {
+            return Ok(false);
+        }
+        page.structural_edit(9, |page| {
+            for id in targets.iter().rev() {
+                loop {
+                    let live = page.read_page_snapshot()?;
+                    let Some((parent, slot)) = parent_of(&live, id) else {
+                        break;
+                    };
+                    if matches!(parent.content, BlockContent::Note { .. }) {
+                        break;
+                    }
+                    let Some((grandparent, parent_slot)) = parent_of(&live, &parent.id) else {
+                        break;
+                    };
+                    let block = &parent.children[slot];
+                    if block.heading_level().is_some()
+                        && matches!(
+                            block.content,
+                            BlockContent::Paragraph {
+                                collapsed: true,
+                                ..
+                            }
+                        )
+                    {
+                        let end = slot_after_collapsed_heading(parent, slot);
+                        for (offset, block) in parent.children[slot..end].iter().enumerate() {
+                            let to = (parent_slot + 1 + offset) as u64;
+                            page.reparent_block(&block.id, &parent.id, &grandparent.id, to, 9)?;
+                        }
+                    } else {
+                        page.dedent_block(id, 9)?;
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        Ok(true)
+    }
+
+    fn dedent_to_note_by_plan(
+        page: &mut blocksuite_playground_doc::session::PageDocSession,
+        ids: &[String],
+    ) -> DocResult<bool> {
+        let snapshot = page.read_page_snapshot()?;
+        let steps = plan_dedent_to_note(&snapshot, ids);
+        if steps.is_empty() {
+            return Ok(false);
+        }
+        page.structural_edit(9, |page| {
+            for &(id, reparent) in &steps {
+                match reparent {
+                    Some((from, to, slot)) => page.reparent_block(id, from, to, slot, 9)?,
+                    None => page.dedent_block(id, 9)?,
+                };
+            }
+            Ok(())
+        })?;
+        Ok(true)
+    }
+
+    #[test]
+    fn dedent_to_note_plan_matches_live_reads_with_undo_redo_and_lifts_reexpanded_headings() {
+        let layout = |rows: &[(&str, &str, &'static str, bool)]| -> Layout {
+            rows.iter()
+                .map(|&(id, parent, kind, c)| (id.into(), parent.into(), kind, c))
+                .collect()
+        };
+        let ids = |list: &[&str]| list.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        // A collapsed heading under a list, selected with a block below it: lifting the child
+        // first expands the heading, so the heading then adopts its tail siblings.
+        let reexpanded = layout(&[
+            ("l0", "note", "l", false),
+            ("h", "l0", "h2", true),
+            ("l1", "h", "l", false),
+            ("c", "l1", "p", false),
+            ("t1", "l0", "p", false),
+            ("t2", "l0", "h3", false),
+        ]);
+        let mut cases = vec![
+            (reexpanded.clone(), ids(&["h", "c"])),
+            (
+                layout(&[
+                    ("l0", "note", "l", false),
+                    ("l1", "l0", "n", false),
+                    ("ha", "l1", "h1", true),
+                    ("hb", "l1", "h2", false),
+                    ("p", "l1", "p", false),
+                    ("hc", "l1", "h1", false),
+                    ("q", "l0", "h2", false),
+                    ("r", "l0", "h1", false),
+                ]),
+                ids(&["ha"]),
+            ),
+            (
+                layout(&[
+                    ("l0", "note", "l", true),
+                    ("l1", "l0", "l", true),
+                    ("l2", "l1", "n", false),
+                    ("l3", "l1", "n", false),
+                    ("l4", "l0", "n", false),
+                    ("d", "l1", "d", false),
+                ]),
+                ids(&["l1", "l2", "l3", "l4", "d"]),
+            ),
+        ];
+        cases.extend((0..120).map(|seed| random_layout(seed, 24)));
+        let mut lifted = 0;
+        for (case, (layout, ids)) in cases.iter().enumerate() {
+            let (mut live, mut planned) = (build_page(layout), build_page(layout));
+            let by_live = dedent_to_note_by_live_reads(&mut live, ids);
+            let by_plan = dedent_to_note_by_plan(&mut planned, ids);
+            assert_eq!(by_live.as_ref().ok(), by_plan.as_ref().ok(), "case {case}");
+            lifted += usize::from(matches!(by_plan, Ok(true)));
+            let same = |live: &mut blocksuite_playground_doc::session::PageDocSession,
+                        planned: &mut blocksuite_playground_doc::session::PageDocSession,
+                        stage: &str| {
+                let (a, b) = (
+                    live.read_page_snapshot().unwrap(),
+                    planned.read_page_snapshot().unwrap(),
+                );
+                assert_eq!(a, b, "case {case} {stage}");
+            };
+            same(&mut live, &mut planned, "edit");
+            if matches!(by_plan, Ok(true)) {
+                live.undo().unwrap();
+                planned.undo().unwrap();
+                same(&mut live, &mut planned, "undo");
+                live.redo().unwrap();
+                planned.redo().unwrap();
+                same(&mut live, &mut planned, "redo");
+            }
+        }
+        assert!(lifted > 60, "only {lifted} cases lifted blocks");
+
+        let page = build_page(&reexpanded);
+        let snapshot = page.read_page_snapshot().unwrap();
+        let steps = plan_dedent_to_note(&snapshot, &ids(&["h", "c"]));
+        assert!(steps.contains(&("h", None)), "{steps:?}");
+    }
+
+    #[test]
+    fn index_lookups_match_tree_scans_for_top_level_ids_and_indent_targets() {
+        for seed in 0..40 {
+            let (layout, ids) = random_layout(seed, 18);
+            let snapshot = build_page(&layout).read_page_snapshot().unwrap();
+            let index = SnapshotParentIndex::new(&snapshot);
+            assert!(!index.has_duplicate_ids);
+            let root = snapshot.root.as_ref().unwrap();
+            let set: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
+            let mut seen = BTreeSet::new();
+            let scanned: Vec<String> = (ids.iter())
+                .filter(|id| id.as_str() != root.id && seen.insert(id.as_str()))
+                .filter(|id| {
+                    let mut cur = id.as_str();
+                    while let Some((parent, _)) = parent_of(&snapshot, cur) {
+                        if set.contains(parent.id.as_str()) {
+                            return false;
+                        }
+                        cur = &parent.id;
+                    }
+                    true
+                })
+                .cloned()
+                .collect();
+            assert_eq!(
+                top_level_block_ids(&snapshot, &index, &ids),
+                scanned,
+                "seed {seed}"
+            );
+            for dest in root.walk() {
+                for parent in root.walk() {
+                    for start in 0..parent.children.len() {
+                        for end in start + 1..=parent.children.len().min(start + 3) {
+                            let run = &parent.children[start..end];
+                            let run_ids: Vec<String> = run.iter().map(|b| b.id.clone()).collect();
+                            assert_eq!(
+                                can_indent_run_into(dest, run),
+                                crate::overlays::is_valid_reparent_target(root, &run_ids, &dest.id),
+                                "seed {seed} dest {} run {run_ids:?}",
+                                dest.id
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bulk_convert_delete_and_prune_use_the_index_on_nested_selections() {
+        with_seeded_view(
+            |page, note| {
+                let list = || BlockSpec::List {
+                    list_type: ListType::Bulleted,
+                    text: "x".into(),
+                    checked: false,
+                    order: None,
+                };
+                for (id, parent) in [("l0", note), ("l1", "l0"), ("l2", note)] {
+                    page.add_block(id, list(), Some(parent), None, 3).unwrap();
+                }
+                let text = BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: "y".into(),
+                };
+                page.add_block("p", text, Some(note), None, 3).unwrap();
+            },
+            |view, w, cx| {
+                view.flow.local_collapsed = ["l0", "ghost"].map(String::from).into();
+                view.prune_local_collapsed();
+                assert_eq!(view.flow.local_collapsed, ["l0".to_string()].into());
+
+                view.editor.block_selection = ["l0", "l1", "p"].map(String::from).to_vec();
+                let h1 = SlashCommand::Paragraph(ParagraphType::H1);
+                assert!(view.convert_selected_blocks(h1, w, cx).unwrap());
+                let selected = view.block_selection().to_vec();
+                assert_eq!(selected.len(), 3);
+                assert!(selected[0] != "l0" && selected[1] != "l1");
+                let snap = view.page_snapshot().unwrap();
+                for id in &selected {
+                    assert_eq!(snap.block(id).unwrap().heading_level(), Some(1), "{id}");
+                }
+
+                view.delete_blocks_by_ids(&selected[..2], w, cx).unwrap();
+                let snap = view.page_snapshot().unwrap();
+                assert!(selected[..2].iter().all(|id| snap.block(id).is_none()));
+                assert!(snap.block("p").is_some() && snap.block("l2").is_some());
             },
         );
     }

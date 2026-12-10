@@ -1,6 +1,8 @@
+use std::collections::{HashMap, HashSet, hash_map::Entry};
+
 use blocksuite_playground_doc::{
     DocResult,
-    read::BlockNode,
+    read::{BlockContent, BlockNode, PageSnapshot},
     schema::{ListType, ParagraphType},
 };
 use ui::{Context, KeyDownEvent, Window};
@@ -41,6 +43,95 @@ pub(super) fn conversion_shortcut(key: &str, alt: bool, shift: bool) -> Option<S
         };
     }
     None
+}
+
+/// First-match lookups built in one pass over a [`PageSnapshot`]: [`Self::block`] matches
+/// [`PageSnapshot::block`] (root tree, then detached trees) and [`Self::parent_of`] matches
+/// [`parent_of`] (root tree only).
+pub(super) struct SnapshotParentIndex<'a> {
+    blocks: HashMap<&'a str, &'a BlockNode>,
+    root_parents: HashMap<&'a str, (&'a BlockNode, usize)>,
+    pub(super) has_duplicate_ids: bool,
+}
+
+impl<'a> SnapshotParentIndex<'a> {
+    pub(super) fn new(snapshot: &'a PageSnapshot) -> Self {
+        let mut index = Self {
+            blocks: HashMap::new(),
+            root_parents: HashMap::new(),
+            has_duplicate_ids: false,
+        };
+        for node in snapshot.root.iter().flat_map(BlockNode::walk) {
+            for (pos, child) in node.children.iter().enumerate() {
+                index.root_parents.entry(&*child.id).or_insert((node, pos));
+            }
+        }
+        let trees = snapshot.root.iter().chain(&snapshot.detached);
+        for node in trees.flat_map(BlockNode::walk) {
+            let entry = index.blocks.entry(&*node.id);
+            index.has_duplicate_ids |= matches!(entry, Entry::Occupied(_));
+            entry.or_insert(node);
+        }
+        index
+    }
+
+    pub(super) fn block(&self, id: &str) -> Option<&'a BlockNode> {
+        self.blocks.get(id).copied()
+    }
+
+    pub(super) fn parent_of(&self, id: &str) -> Option<(&'a BlockNode, usize)> {
+        self.root_parents.get(id).copied()
+    }
+
+    /// Root-tree ancestors of `id`, nearest first. At most one step per indexed block, so a
+    /// parent cycle of duplicate IDs ends.
+    pub(super) fn ancestors(&self, id: &str) -> impl Iterator<Item = &'a BlockNode> + '_ {
+        let up = |id: &str| self.parent_of(id).map(|(parent, _)| parent);
+        std::iter::successors(up(id), move |node| up(&node.id)).take(self.blocks.len())
+    }
+}
+
+/// Child lists, parents and collapsed flags of blocks moved since an indexed snapshot, read
+/// through to the snapshot for the blocks not moved yet.
+pub(super) struct MovedTree<'a, 'i> {
+    pub(super) index: &'i SnapshotParentIndex<'a>,
+    children: HashMap<&'a str, Vec<&'a str>>,
+    pub(super) parents: HashMap<&'a str, &'a str>,
+    pub(super) expanded: HashSet<&'a str>,
+}
+
+impl<'a, 'i> MovedTree<'a, 'i> {
+    pub(super) fn new(index: &'i SnapshotParentIndex<'a>) -> Self {
+        let (children, parents, expanded) = Default::default();
+        Self {
+            index,
+            children,
+            parents,
+            expanded,
+        }
+    }
+
+    pub(super) fn parent(&self, id: &str) -> Option<&'a str> {
+        let moved = self.parents.get(id).copied();
+        moved.or_else(|| Some(self.index.parent_of(id)?.0.id.as_str()))
+    }
+
+    pub(super) fn children(&mut self, id: &'a str) -> &mut Vec<&'a str> {
+        let node = self.index.block(id);
+        let ids = node
+            .into_iter()
+            .flat_map(|n| &n.children)
+            .map(|c| c.id.as_str());
+        self.children.entry(id).or_insert_with(|| ids.collect())
+    }
+
+    /// The level of `id` while it is a collapsed heading.
+    pub(super) fn collapsed_heading(&self, id: &str) -> Option<u8> {
+        let node = self.index.block(id)?;
+        let folded = matches!(node.content, BlockContent::Paragraph { collapsed, .. } if collapsed);
+        node.heading_level()
+            .filter(|_| folded && !self.expanded.contains(id))
+    }
 }
 
 impl PlaygroundView {
@@ -95,9 +186,10 @@ impl PlaygroundView {
         let snapshot = self.page_snapshot()?;
         let page = self.page()?;
         let root = snapshot.root.as_ref()?;
+        let index = SnapshotParentIndex::new(snapshot);
         let mut ids: BTreeSet<&str> = BTreeSet::new();
         for id in block_ids {
-            if let Some(node) = snapshot.block(id) {
+            if let Some(node) = index.block(id) {
                 for desc in node.walk() {
                     ids.insert(desc.id.as_str());
                 }
@@ -166,20 +258,16 @@ impl PlaygroundView {
         let Some(root) = snapshot.root.as_ref() else {
             return Ok(());
         };
-        let selected_set: BTreeSet<String> = target_ids.iter().cloned().collect();
+        let index = SnapshotParentIndex::new(&snapshot);
+        let selected_set: BTreeSet<&str> = target_ids.iter().map(String::as_str).collect();
         // Only remove top-level selected blocks (skip descendants whose ancestor is also selected).
         let mut top_selected: Vec<(String, String)> = Vec::new();
         for id in target_ids {
-            let mut cur = id.as_str();
-            let mut ancestor_selected = false;
-            while let Some((parent, _)) = parent_of(&snapshot, cur) {
-                if selected_set.contains(&parent.id) {
-                    ancestor_selected = true;
-                    break;
-                }
-                cur = &parent.id;
-            }
-            if !ancestor_selected && let Some((parent, _)) = parent_of(&snapshot, id) {
+            if !index
+                .ancestors(id)
+                .any(|a| selected_set.contains(a.id.as_str()))
+                && let Some((parent, _)) = index.parent_of(id)
+            {
                 top_selected.push((parent.id.clone(), id.clone()));
             }
         }
@@ -189,7 +277,7 @@ impl PlaygroundView {
             .or_else(|| self.active_content_scope().default_parent_id(root));
         let mut deleted_subtree_ids: BTreeSet<String> = BTreeSet::new();
         for (_, id) in &top_selected {
-            if let Some(node) = snapshot.block(id) {
+            if let Some(node) = index.block(id) {
                 for desc in node.walk() {
                     deleted_subtree_ids.insert(desc.id.clone());
                 }
@@ -675,5 +763,79 @@ impl PlaygroundView {
             }
             el.push(d.into_any_element());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(id: &str, children: Vec<BlockNode>) -> BlockNode {
+        BlockNode {
+            id: id.into(),
+            flavour: "affine:divider".into(),
+            version: None,
+            content: BlockContent::Divider,
+            props: Default::default(),
+            children,
+        }
+    }
+
+    fn snapshot(root: BlockNode, detached: Vec<BlockNode>) -> PageSnapshot {
+        PageSnapshot {
+            doc_id: "index".into(),
+            root: Some(root),
+            detached,
+            surface_ref_registration: Default::default(),
+        }
+    }
+
+    #[test]
+    fn snapshot_parent_index_matches_first_match_scans_over_root_detached_and_duplicates() {
+        let leaf = |id| node(id, Vec::new());
+        let cases = [
+            (
+                snapshot(node("r", vec![node("a", vec![leaf("x")])]), vec![leaf("d")]),
+                false,
+            ),
+            (
+                snapshot(
+                    node(
+                        "r",
+                        vec![
+                            node("a", vec![leaf("x"), leaf("y")]),
+                            node("b", vec![leaf("x"), leaf("c")]),
+                            node("a", vec![leaf("z")]),
+                        ],
+                    ),
+                    vec![node("d", vec![leaf("e"), leaf("y")]), leaf("c")],
+                ),
+                true,
+            ),
+        ];
+        for (snapshot, duplicates) in &cases {
+            let index = SnapshotParentIndex::new(snapshot);
+            assert_eq!(index.has_duplicate_ids, *duplicates);
+            for id in ["r", "a", "b", "c", "d", "e", "x", "y", "z", "missing"] {
+                let by_index = index.block(id).map(|n| n as *const BlockNode);
+                let by_scan = snapshot.block(id).map(|n| n as *const BlockNode);
+                assert_eq!(by_index, by_scan, "block {id}");
+                let parent = |found: Option<(&BlockNode, usize)>| {
+                    found.map(|(n, pos)| (n as *const BlockNode, pos))
+                };
+                assert_eq!(
+                    parent(index.parent_of(id)),
+                    parent(parent_of(snapshot, id)),
+                    "parent {id}"
+                );
+            }
+        }
+        let index = SnapshotParentIndex::new(&cases[1].0);
+        assert!(index.block("z").is_some(), "a duplicate keeps its subtree");
+
+        // Duplicate IDs can make `parent_of` loop: `q` is the parent of `p`, and `p` of `q`.
+        let cycle = snapshot(node("q", vec![node("p", vec![leaf("q")])]), Vec::new());
+        let index = SnapshotParentIndex::new(&cycle);
+        assert_eq!(index.ancestors("p").count(), 2);
     }
 }
