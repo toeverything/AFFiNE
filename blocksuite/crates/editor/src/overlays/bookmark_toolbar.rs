@@ -5,7 +5,7 @@
 //! with BlockSuite `0.27.5` `bookmark/configs/toolbar.ts` and the AFFiNE linkable card actions.
 
 use blocksuite_playground_doc::read::BlockContent;
-use ui::{AnyElement, ClickEvent, Context, FontWeight, MouseButton, div, prelude::*, px};
+use ui::{AnyElement, Context, FontWeight, MouseButton, div, prelude::*, px};
 
 use crate::{
     block_flow::FlowRect,
@@ -20,7 +20,7 @@ use super::{
     TOOLBAR_CHROME_HEIGHT, TOOLBAR_CHROME_ICON, TOOLBAR_CHROME_OFFSET, TOOLBAR_CHROME_PX,
     TOOLBAR_MENU_ICON, TOOLBAR_MENU_MIN_W, TOOLBAR_MENU_PADDING, TOOLBAR_SEP_SLOT, TriggerKey,
     append_toolbar_groups, block_copy_rows, chrome_icon, chrome_link_color,
-    dismiss_submenu_outside, embed_toolbar::choice_row, embed_view_kind_for_url, emit,
+    dismiss_submenu_outside, embed_toolbar::choice_row, embed_view_kind_for_url, emit_val,
     hostname_preview, icon, intersect_flow_rect, measured_toolbar_dropdown_body,
     menu_horizontal_separator, mount_measured_dropdown, place_popover, toolbar_chrome_container,
     toolbar_icon_button, toolbar_menu_row,
@@ -251,7 +251,7 @@ impl Overlays {
             .text_size(px(TYPOGRAPHY.font_sm_px))
             .text_color(chrome_link_color(palette))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(emit(cx, move |_: &ClickEvent| open_ev.clone()))
+            .on_click(emit_val(cx, open_ev))
             .snapshot(
                 "overlay.bookmark_toolbar.open",
                 Some("overlay.bookmark_toolbar"),
@@ -327,7 +327,7 @@ impl Overlays {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(view_ink)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(emit(cx, move |_: &ClickEvent| toggle_view.clone()))
+                .on_click(emit_val(cx, toggle_view))
                 .snapshot(
                     "overlay.bookmark_toolbar.card",
                     Some("overlay.bookmark_toolbar"),
@@ -730,7 +730,7 @@ pub(super) fn card_style_options<V: OverlayHost>(
         row = row.child(
             style
                 .thumbnail_button(style.wire_value(), current_style == style, palette, cx)
-                .on_click(emit(cx, move |_: &ClickEvent| event.clone()))
+                .on_click(emit_val(cx, event))
                 .snapshot(snapshot, Some(parent))
                 .snapshot_focused(current_style == style)
                 .snapshot_text(style.thumbnail_label().t(locale)),

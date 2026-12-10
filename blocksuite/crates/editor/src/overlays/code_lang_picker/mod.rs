@@ -13,7 +13,7 @@ use crate::{block_flow::FlowRect, scroll::ScrollAxis};
 
 use super::{
     LinkBar, OverlayEvent, OverlayHost, OverlayScene, Overlays, POPOVER_EDGE_MARGIN, Placement,
-    Presence, SingleLineInputSpec, TOOLBAR_RADIUS, emit, paint_single_line_input_inner_sized,
+    Presence, SingleLineInputSpec, TOOLBAR_RADIUS, emit_val, paint_single_line_input_inner_sized,
     place, place_popover,
 };
 

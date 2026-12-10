@@ -152,6 +152,16 @@ pub(crate) fn emit<V: OverlayHost, E: 'static>(
     })
 }
 
+/// A listener that dispatches a fixed [`OverlayEvent`] value for the view.
+pub(crate) fn emit_val<V: OverlayHost, E: 'static>(
+    cx: &Context<V>,
+    event: OverlayEvent,
+) -> impl Fn(&E, &mut Window, &mut App) + 'static {
+    cx.listener(move |view: &mut V, _: &E, window, cx| {
+        view.dispatch_overlay(event.clone(), window, cx);
+    })
+}
+
 /// Parent of block `id` and the block's index among the parent's children.
 pub fn find_parent<'a>(node: &'a BlockNode, id: &str) -> Option<(&'a BlockNode, usize)> {
     if let Some(index) = node.children.iter().position(|child| child.id == id) {

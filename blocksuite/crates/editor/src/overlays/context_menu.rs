@@ -6,8 +6,8 @@
 //! when right-clicking an inline link or Bookmark block.
 
 use ui::{
-    AnyElement, Bounds, ClickEvent, Context, FocusHandle, Hsla, MouseButton, MouseDownEvent,
-    SharedString, div, point, prelude::*, px, size,
+    AnyElement, Bounds, Context, FocusHandle, Hsla, MouseButton, SharedString, div, point,
+    prelude::*, px, size,
 };
 
 use crate::{
@@ -17,7 +17,7 @@ use crate::{
 };
 
 use super::{
-    OverlayEvent, OverlayHost, POPOVER_BORDER, POPOVER_EDGE_MARGIN, Presence, emit, icon,
+    OverlayEvent, OverlayHost, POPOVER_BORDER, POPOVER_EDGE_MARGIN, Presence, emit_val, icon,
     measured_popover, place,
 };
 
@@ -262,9 +262,10 @@ pub(super) fn render_context_menu<V: OverlayHost>(
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(emit(cx, move |_: &ClickEvent| {
-                    OverlayEvent::ContextMenuAction(action.clone())
-                }));
+                .on_click(emit_val(
+                    cx,
+                    OverlayEvent::ContextMenuAction(action.clone()),
+                ));
         }
         let mut left = div()
             .flex_1()
@@ -315,9 +316,7 @@ pub(super) fn render_context_menu<V: OverlayHost>(
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down_out(emit(cx, |_: &MouseDownEvent| {
-                OverlayEvent::CloseContextMenu
-            }));
+            .on_mouse_down_out(emit_val(cx, OverlayEvent::CloseContextMenu));
     }
 
     root = root

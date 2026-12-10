@@ -1,8 +1,6 @@
 //! Arrow key navigation between mind map nodes (BlockSuite `0.27.5` `edgeless-keyboard.ts`
 //! `_move` with `MindmapElementModel.getSiblingNode`, `getChildNodes`, and `getLayoutDir`).
 
-use std::collections::BTreeMap;
-
 use blocksuite_playground_doc::read::{MindmapLayoutType, SurfaceMindmap};
 
 use crate::surface::mindmap::{MindmapTreeNode, build_mindmap_tree};
@@ -41,26 +39,37 @@ impl ArrowKey {
 struct Topology<'a> {
     root: &'a str,
     layout: MindmapLayoutType,
-    parent: BTreeMap<&'a str, &'a str>,
-    children: BTreeMap<&'a str, Vec<&'a str>>,
+    parent: Vec<(&'a str, &'a str)>,
+    children: Vec<(&'a str, Vec<&'a str>)>,
     /// `tree.left` and `tree.right` of the root: the balanced left side is reversed.
     left: Vec<&'a str>,
     right: Vec<&'a str>,
+}
+
+fn sorted_get<'a, V>(map: &'a [(&str, V)], key: &str) -> Option<&'a V> {
+    map.binary_search_by_key(&key, |(k, _)| *k)
+        .ok()
+        .map(|idx| &map[idx].1)
 }
 
 impl<'a> Topology<'a> {
     fn collect(&mut self, node: &'a MindmapTreeNode) {
         let ids: Vec<&str> = node.children.iter().map(|c| c.id.as_str()).collect();
         for child in &node.children {
-            self.parent.insert(&child.id, &node.id);
+            self.parent.push((&child.id, &node.id));
             self.collect(child);
         }
-        self.children.insert(&node.id, ids);
+        self.children.push((&node.id, ids));
+    }
+
+    fn finish(&mut self) {
+        self.parent.sort_unstable_by_key(|(k, _)| *k);
+        self.children.sort_unstable_by_key(|(k, _)| *k);
     }
 
     fn dir(&self, id: &str) -> MindmapLayoutType {
         let mut current = id;
-        while let Some(&parent) = self.parent.get(current) {
+        while let Some(&parent) = sorted_get(&self.parent, current) {
             if parent == self.root {
                 return if self.left.contains(&current) {
                     MindmapLayoutType::Left
@@ -84,15 +93,15 @@ impl<'a> Topology<'a> {
         if id == self.root {
             return self.side(side).first().copied();
         }
-        self.children.get(id)?.first().copied()
+        sorted_get(&self.children, id)?.first().copied()
     }
 
     fn sibling(&self, id: &str, next: bool, side: MindmapLayoutType) -> Option<&'a str> {
-        let parent = *self.parent.get(id)?;
+        let parent = *sorted_get(&self.parent, id)?;
         let list: &[&str] = if parent == self.root && side != MindmapLayoutType::Balance {
             self.side(side)
         } else {
-            self.children.get(parent)?
+            sorted_get(&self.children, parent)?
         };
         let idx = list.iter().position(|c| *c == id)?;
         let target = if next { idx + 1 } else { idx.checked_sub(1)? };
@@ -121,17 +130,18 @@ pub fn mindmap_arrow_target(
     let mut topo = Topology {
         root: &tree.root.id,
         layout: mindmap.layout_type,
-        parent: BTreeMap::new(),
-        children: BTreeMap::new(),
+        parent: Vec::new(),
+        children: Vec::new(),
         left,
         right,
     };
     topo.collect(&tree.root);
-    if !topo.children.contains_key(node_id) {
+    topo.finish();
+    if sorted_get(&topo.children, node_id).is_none() {
         return None;
     }
     let dir = topo.dir(node_id);
-    let parent = || topo.parent.get(node_id).copied();
+    let parent = || sorted_get(&topo.parent, node_id).copied();
     let target = match key {
         ArrowKey::Up | ArrowKey::Down => topo.sibling(node_id, key == ArrowKey::Down, dir),
         ArrowKey::Left if dir == MindmapLayoutType::Right => parent(),

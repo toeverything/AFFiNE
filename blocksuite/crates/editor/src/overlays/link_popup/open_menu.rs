@@ -2,8 +2,8 @@
 //! for `@reference` (`link_popup`) and `EmbedLinkedDoc` / Page `EmbedSyncedDoc` (`embed_toolbar`).
 
 use ui::{
-    AnyElement, ClickEvent, Context, FontWeight, MouseButton, ScrollEvent, SharedString,
-    SnapshotId, canvas, div, prelude::*, px,
+    AnyElement, Context, FontWeight, MouseButton, ScrollEvent, SharedString, SnapshotId, canvas,
+    div, prelude::*, px,
 };
 
 use crate::{
@@ -451,7 +451,7 @@ fn render_open_doc_single_button_inner<V: OverlayHost>(
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(emit(cx, move |_: &ClickEvent| on_open_event.clone()));
+            .on_click(emit_val(cx, on_open_event));
     } else if interactive {
         el = el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
     }
@@ -489,7 +489,7 @@ fn render_open_doc_chevron_inner<V: OverlayHost>(
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(emit(cx, move |_: &ClickEvent| on_toggle_menu_event.clone()));
+            .on_click(emit_val(cx, on_toggle_menu_event));
     }
     el
 }
@@ -674,7 +674,7 @@ fn open_menu_row_inner<V: OverlayHost>(
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(emit(cx, move |_: &ClickEvent| on_click_event.clone()));
+            .on_click(emit_val(cx, on_click_event));
     } else if interactive {
         item = item.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
     }

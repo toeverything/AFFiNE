@@ -158,7 +158,7 @@ pub(crate) fn text_align_icon(
     };
     icon(def.name, TOOLBAR_CHROME_ICON, color)
 }
-use paint_page::{caret_world_rect, emit, hover_block, icon, place, text_len};
+use paint_page::{caret_world_rect, emit, emit_val, hover_block, icon, place, text_len};
 use toolbar::{FormatToolbar, utf16_to_byte};
 
 use std::{

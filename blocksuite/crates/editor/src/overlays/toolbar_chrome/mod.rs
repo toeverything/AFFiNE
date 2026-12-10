@@ -4,11 +4,7 @@
 //! Aligns Page and block toolbars with BlockSuite `0.27.5` `<editor-toolbar>`,
 //! `<editor-icon-button>`, `<editor-menu-button>`, and `whenHover`.
 
-use std::{
-    cell::{Cell, RefCell},
-    collections::HashMap,
-    rc::Rc,
-};
+use std::{cell::Cell, rc::Rc};
 
 mod hover;
 mod icons;
@@ -16,6 +12,7 @@ mod trigger_bounds;
 
 pub use hover::{HoverController, HoverPhase, TableScreenBox, safe_bridge_contains};
 pub use icons::{ChromeIcon, chrome_icon, duotone_text_badge};
+pub(in crate::overlays) use trigger_bounds::ToolbarBounds;
 pub use trigger_bounds::TriggerKey;
 pub(crate) use trigger_bounds::{
     MeasuredOverlayRect, TriggerBounds, intersect_flow_rect, rect_intersects,
@@ -23,8 +20,8 @@ pub(crate) use trigger_bounds::{
 
 use ui::{
     AnyElement, Bounds, ClickEvent, Context, Div, FontWeight, Hsla, Length, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Overflow, ParentElement, SharedString, SnapshotId, Stateful,
-    div, point, prelude::*, px, size,
+    MouseDownEvent, Overflow, ParentElement, SharedString, SnapshotId, Stateful, div, point,
+    prelude::*, px, size,
 };
 
 use crate::{
@@ -34,81 +31,8 @@ use crate::{
 
 use super::{
     OverlayEvent, OverlayHost, OverlayScene, Overlays, POPOVER_EDGE_MARGIN, Placement,
-    effective_min_width, emit, measured_popover, place, place_popover,
+    effective_min_width, emit_val, measured_popover, place, place_popover,
 };
-
-type ToolbarValue<T> = Rc<Cell<Option<T>>>;
-
-/// Button bounds and scroll positions belong to the mounted editor.
-#[derive(Default)]
-pub(super) struct ToolbarBounds {
-    elements: HashMap<&'static str, ToolbarValue<FlowRect>>,
-    scroll: RefCell<HashMap<&'static str, ToolbarValue<f32>>>,
-}
-
-impl ToolbarBounds {
-    pub(super) fn measure(&mut self, id: &'static str, open: bool) -> AnyElement {
-        let slot = self.elements.entry(id).or_default().clone();
-        ui::canvas(
-            move |bounds, window, _| {
-                let rect = FlowRect::new(
-                    bounds.origin.x.into(),
-                    bounds.origin.y.into(),
-                    bounds.size.width.into(),
-                    bounds.size.height.into(),
-                );
-                if slot.replace(Some(rect)) != Some(rect) && open {
-                    window.refresh();
-                }
-            },
-            |_, (), _, _| {},
-        )
-        .absolute()
-        .inset_0()
-        .into_any_element()
-    }
-
-    pub(super) fn button(
-        &mut self,
-        id: &'static str,
-        open: bool,
-        button: AnyElement,
-    ) -> AnyElement {
-        div()
-            .relative()
-            .flex_none()
-            .child(button)
-            .child(self.measure(id, open))
-            .into_any_element()
-    }
-
-    pub(super) fn anchor(
-        &self,
-        bar: &'static str,
-        button: &'static str,
-        rect: FlowRect,
-        width: f32,
-        direction: ui::Direction,
-    ) -> FlowRect {
-        let measured = self
-            .elements
-            .get(bar)
-            .and_then(|b| b.get())
-            .zip(self.elements.get(button).and_then(|b| b.get()));
-        let mut anchor = measured.map_or(rect, |(root, child)| {
-            // The probe fills the inside of the toolbar's symmetric border.
-            // Its center coincides with the center of the placed outer box.
-            child.translated(
-                (rect.x - root.x) + (rect.w - root.w) * 0.5,
-                (rect.y - root.y) + (rect.h - root.h) * 0.5,
-            )
-        });
-        if direction.is_rtl() {
-            anchor.x = anchor.right() - width;
-        }
-        anchor
-    }
-}
 
 /// Content-box height of a desktop floating toolbar (`36px` + `0.5px` border).
 pub const TOOLBAR_CHROME_HEIGHT: f32 = 36.0;
@@ -401,6 +325,7 @@ pub fn append_toolbar_groups<P: ParentElement>(
 
 /// Build a standard `24 × 24` desktop toolbar icon button (radius `4`, hover `--affine-hover-color`,
 /// active = icon `--affine-primary-color` with **no** background wash, hover tooltip, click on release).
+#[inline(always)]
 #[allow(clippy::too_many_arguments)]
 pub fn toolbar_icon_button<V: OverlayHost>(
     id: impl Into<SharedString>,
@@ -415,13 +340,38 @@ pub fn toolbar_icon_button<V: OverlayHost>(
     palette: &Palette,
     cx: &mut Context<V>,
 ) -> AnyElement {
-    let hover = palette.hover;
-    let tip = ToolbarTooltip {
-        label: tooltip,
+    toolbar_icon_button_inner(
+        id.into(),
+        tooltip,
         anchor_screen,
-    };
+        (active, interactive),
+        content,
+        on_click_event,
+        palette,
+        cx,
+    )
+    .snapshot(snap_id, Some(snap_parent))
+    .snapshot_focused(active)
+    .snapshot_text(tooltip)
+    .into_any_element()
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn toolbar_icon_button_inner<V: OverlayHost>(
+    id: SharedString,
+    tooltip: &'static str,
+    anchor_screen: FlowRect,
+    flags: (bool, bool),
+    content: AnyElement,
+    on_click_event: OverlayEvent,
+    palette: &Palette,
+    cx: &mut Context<V>,
+) -> Stateful<Div> {
+    let (_active, interactive) = flags;
+    let hover = palette.hover;
     let mut btn = div()
-        .id(id.into())
+        .id(id)
         .flex_none()
         .w(px(anchor_screen.w))
         .h(px(anchor_screen.h))
@@ -429,24 +379,23 @@ pub fn toolbar_icon_button<V: OverlayHost>(
         .flex()
         .items_center()
         .justify_center()
-        .snapshot(snap_id, Some(snap_parent))
-        .snapshot_focused(active)
-        .snapshot_text(tooltip)
         .child(content);
     if interactive {
+        let tip = ToolbarTooltip {
+            label: tooltip,
+            anchor_screen,
+        };
         btn = btn
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
-            .on_mouse_move(emit(cx, move |_: &MouseMoveEvent| {
-                OverlayEvent::SetToolbarTooltip(Some(tip))
-            }))
+            .on_mouse_move(emit_val(cx, OverlayEvent::SetToolbarTooltip(Some(tip))))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
                 view.dispatch_overlay(OverlayEvent::SetToolbarTooltip(None), window, cx);
                 view.dispatch_overlay(on_click_event.clone(), window, cx);
             }));
     }
-    btn.into_any_element()
+    btn
 }
 
 /// Build a single-line menu row label container compatible with Taffy `AvailableSpace::MaxContent`.
@@ -557,7 +506,7 @@ pub(crate) fn mount_measured_dropdown(
                 f32::from(placed.origin.y),
                 f32::from(placed.size.width),
                 f32::from(placed.size.height),
-            )));
+            )))
         }
         Some(_) => {}
         None => measured_cell.set(MeasuredOverlayRect::Hidden),
@@ -685,6 +634,7 @@ impl Overlays {
 ///
 /// `MenuActionVariant::Destructive` stays neutral at rest and switches to
 /// `--affine-background-error-color` + `--affine-error-color` on hover.
+#[inline(always)]
 #[allow(clippy::too_many_arguments)]
 pub fn toolbar_menu_row<V: OverlayHost>(
     id: impl Into<SharedString>,
@@ -699,17 +649,40 @@ pub fn toolbar_menu_row<V: OverlayHost>(
     palette: &Palette,
     cx: &mut Context<V>,
 ) -> AnyElement {
-    let label_str: SharedString = label.into();
-    let hover_bg = match variant {
-        MenuActionVariant::Normal => palette.hover,
-        MenuActionVariant::Destructive => chrome_error_bg(palette),
-    };
-    let hover_fg = match variant {
-        MenuActionVariant::Normal => palette.text_primary,
-        MenuActionVariant::Destructive => chrome_error_fg(palette),
+    let label: SharedString = label.into();
+    toolbar_menu_row_inner(
+        id.into(),
+        label.clone(),
+        leading,
+        (selected, variant, interactive),
+        on_click_event,
+        palette,
+        cx,
+    )
+    .snapshot(snap_id, Some(snap_parent))
+    .snapshot_focused(selected)
+    .snapshot_text(&label)
+    .into_any_element()
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn toolbar_menu_row_inner<V: OverlayHost>(
+    id: SharedString,
+    label_str: SharedString,
+    leading: AnyElement,
+    flags: (bool, MenuActionVariant, bool),
+    on_click_event: OverlayEvent,
+    palette: &Palette,
+    cx: &mut Context<V>,
+) -> Stateful<Div> {
+    let (selected, variant, interactive) = flags;
+    let (hover_bg, hover_fg) = match variant {
+        MenuActionVariant::Normal => (palette.hover, palette.text_primary),
+        MenuActionVariant::Destructive => (chrome_error_bg(palette), chrome_error_fg(palette)),
     };
     let mut row = div()
-        .id(id.into())
+        .id(id)
         .flex_none()
         .h(px(TOOLBAR_MENU_ROW_H))
         .px(px(8.0))
@@ -721,9 +694,6 @@ pub fn toolbar_menu_row<V: OverlayHost>(
         .whitespace_nowrap()
         .text_color(palette.text_primary)
         .when(selected, |el| el.bg(palette.hover))
-        .snapshot(snap_id, Some(snap_parent))
-        .snapshot_focused(selected)
-        .snapshot_text(&label_str)
         .child(leading)
         .child(menu_row_label_box(label_str));
     if interactive {
@@ -731,9 +701,9 @@ pub fn toolbar_menu_row<V: OverlayHost>(
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(emit(cx, move |_: &ClickEvent| on_click_event.clone()));
+            .on_click(emit_val(cx, on_click_event));
     }
-    row.into_any_element()
+    row
 }
 
 /// Render a hover tooltip above `tooltip.anchor_screen` (`8px` offset, `Placement::Above`).
@@ -1129,7 +1099,7 @@ mod tests {
         let headless = platform.windows().into_iter().next().expect("window");
         headless.request_frame();
 
-        headless.dispatch_input(ui::PlatformInput::MouseMove(MouseMoveEvent {
+        headless.dispatch_input(ui::PlatformInput::MouseMove(ui::MouseMoveEvent {
             position: ui::point(px(52.0), px(52.0)),
             pressed_button: None,
             modifiers: Default::default(),

@@ -14,10 +14,83 @@ use std::{
 
 use ui::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
-    LayoutId, Pixels, Point, Window,
+    LayoutId, Pixels, Point, Window, div, prelude::*,
 };
 
 use crate::block_flow::FlowRect;
+
+type ToolbarValue<T> = Rc<Cell<Option<T>>>;
+
+/// Button bounds and scroll positions belong to the mounted editor.
+#[derive(Default)]
+pub(in crate::overlays) struct ToolbarBounds {
+    elements: HashMap<&'static str, ToolbarValue<FlowRect>>,
+    pub(in crate::overlays) scroll: RefCell<HashMap<&'static str, ToolbarValue<f32>>>,
+}
+
+impl ToolbarBounds {
+    pub(in crate::overlays) fn measure(&mut self, id: &'static str, open: bool) -> AnyElement {
+        let slot = self.elements.entry(id).or_default().clone();
+        ui::canvas(
+            move |bounds, window, _| {
+                let rect = FlowRect::new(
+                    bounds.origin.x.into(),
+                    bounds.origin.y.into(),
+                    bounds.size.width.into(),
+                    bounds.size.height.into(),
+                );
+                if slot.replace(Some(rect)) != Some(rect) && open {
+                    window.refresh();
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0()
+        .into_any_element()
+    }
+
+    pub(in crate::overlays) fn button(
+        &mut self,
+        id: &'static str,
+        open: bool,
+        button: AnyElement,
+    ) -> AnyElement {
+        div()
+            .relative()
+            .flex_none()
+            .child(button)
+            .child(self.measure(id, open))
+            .into_any_element()
+    }
+
+    pub(in crate::overlays) fn anchor(
+        &self,
+        bar: &'static str,
+        button: &'static str,
+        rect: FlowRect,
+        width: f32,
+        direction: ui::Direction,
+    ) -> FlowRect {
+        let measured = self
+            .elements
+            .get(bar)
+            .and_then(|b| b.get())
+            .zip(self.elements.get(button).and_then(|b| b.get()));
+        let mut anchor = measured.map_or(rect, |(root, child)| {
+            // The probe fills the inside of the toolbar's symmetric border.
+            // Its center coincides with the center of the placed outer box.
+            child.translated(
+                (rect.x - root.x) + (rect.w - root.w) * 0.5,
+                (rect.y - root.y) + (rect.h - root.h) * 0.5,
+            )
+        });
+        if direction.is_rtl() {
+            anchor.x = anchor.right() - width;
+        }
+        anchor
+    }
+}
 
 /// Identity of a live trigger button whose pane-local bounds are reported during `prepaint`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

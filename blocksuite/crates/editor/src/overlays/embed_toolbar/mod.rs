@@ -11,7 +11,7 @@ pub use card_edit::{CardAliasEdit, CardAliasField};
 mod surface_ref;
 
 use blocksuite_playground_doc::read::{BlockContent, ExternalEmbedKind};
-use ui::{AnyElement, ClickEvent, Context, FontWeight, MouseButton, div, prelude::*, px};
+use ui::{AnyElement, Context, FontWeight, MouseButton, div, prelude::*, px};
 
 use crate::{
     block_flow::FlowRect,
@@ -442,7 +442,7 @@ impl Overlays {
                 .text_size(px(TYPOGRAPHY.font_sm_px))
                 .text_color(link_color)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(emit(cx, move |_: &ClickEvent| open_ev.clone()))
+                .on_click(emit_val(cx, open_ev))
                 .snapshot(
                     ui::snap_id!("overlay.embed_toolbar.preview"),
                     Some("overlay.embed_toolbar"),
@@ -532,7 +532,7 @@ impl Overlays {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(view_ink)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(emit(cx, move |_: &ClickEvent| toggle_view_ev.clone()))
+                    .on_click(emit_val(cx, toggle_view_ev))
                     .snapshot(
                         ui::snap_id!("overlay.embed_toolbar.view"),
                         Some("overlay.embed_toolbar"),

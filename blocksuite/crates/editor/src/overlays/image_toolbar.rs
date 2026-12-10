@@ -3,8 +3,8 @@
 
 use blocksuite_playground_doc::read::{BlockContent, TextAlign as BlockAlign};
 use ui::{
-    AnyElement, ClickEvent, Context, MouseButton, MouseDownEvent, MouseMoveEvent, ScrollEvent,
-    SharedString, div, prelude::*, px,
+    AnyElement, ClickEvent, Context, MouseButton, MouseDownEvent, ScrollEvent, SharedString, div,
+    prelude::*, px,
 };
 
 use crate::{i18n::Key, theme::Palette};
@@ -14,7 +14,7 @@ use super::{
     OverlayEvent, OverlayHost, OverlayScene, Overlays, POPOVER_BORDER, POPOVER_EDGE_MARGIN,
     TOOLBAR_CHROME_BTN, TOOLBAR_CHROME_BTN_RADIUS, TOOLBAR_MENU_ICON, TOOLBAR_MENU_MIN_W,
     TOOLBAR_PADDING, TOOLBAR_RADIUS, ToolbarTooltip, TriggerKey, block_copy_rows, chrome_icon,
-    chrome_panel_bg, dismiss_submenu_outside, emit, icon, intersect_flow_rect,
+    chrome_panel_bg, dismiss_submenu_outside, emit, emit_val, icon, intersect_flow_rect,
     measured_toolbar_dropdown_body, menu_horizontal_separator, mount_measured_dropdown, place,
     text_align_icon, toolbar_menu_row,
 };
@@ -216,7 +216,7 @@ impl Overlays {
                                      glyph: AnyElement,
                                      cx: &mut Context<V>|
              -> Box<dyn FnOnce(bool) -> AnyElement> {
-                let click_handler = emit(cx, move |_: &ClickEvent| ev.clone());
+                let click_handler = emit_val(cx, ev);
                 let brand_bg = palette.brand.opacity(0.14);
                 Box::new(move |fully_visible| {
                     let mut el = div()
@@ -500,9 +500,7 @@ impl Overlays {
                 .justify_center()
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
-                .on_mouse_move(emit(cx, move |_: &MouseMoveEvent| {
-                    OverlayEvent::SetToolbarTooltip(Some(tip))
-                }))
+                .on_mouse_move(emit_val(cx, OverlayEvent::SetToolbarTooltip(Some(tip))))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
                     view.dispatch_overlay(OverlayEvent::SetToolbarTooltip(None), window, cx);

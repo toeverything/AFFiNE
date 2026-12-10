@@ -6,9 +6,7 @@ mod dropdowns;
 mod link_fields;
 
 use blocksuite_playground_doc::read::TextAlign as BlockAlign;
-use ui::{
-    AnyElement, ClickEvent, Context, MouseButton, MouseMoveEvent, Window, div, prelude::*, px,
-};
+use ui::{AnyElement, Context, MouseButton, Window, div, prelude::*, px};
 
 use crate::{block_flow::FlowRect, i18n::Key, theme::Palette};
 
@@ -302,11 +300,9 @@ impl Overlays {
                     el = el
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover))
-                        .on_mouse_move(emit(cx, move |_: &MouseMoveEvent| {
-                            OverlayEvent::SetToolbarTooltip(Some(tip))
-                        }))
+                        .on_mouse_move(emit_val(cx, OverlayEvent::SetToolbarTooltip(Some(tip))))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(emit(cx, move |_: &ClickEvent| OverlayEvent::Format(action)));
+                        .on_click(emit_val(cx, OverlayEvent::Format(action)));
                 }
                 el.into_any_element()
             };

@@ -1,7 +1,7 @@
 //! Per-view scheduler-clock hover tooltips (`500 ms` enter, `250 ms` leave),
 //! pressed-button visual tracking, and `OverlayMotion` transitions for edgeless toolbars.
 
-use std::{borrow::Cow, collections::BTreeMap, time::Duration};
+use std::{borrow::Cow, time::Duration};
 
 use ui::{
     AnyElement, App, Bounds, Context, Element, ElementId, Entity, EntityId, FontWeight, Global,
@@ -18,7 +18,7 @@ use super::{
 use crate::i18n::Locale;
 
 #[derive(Default)]
-struct ChromeMotionRegistry(BTreeMap<EntityId, Entity<EdgelessChromeMotionState>>);
+struct ChromeMotionRegistry(Vec<(EntityId, Entity<EdgelessChromeMotionState>)>);
 
 impl Global for ChromeMotionRegistry {}
 
@@ -28,27 +28,33 @@ pub(super) fn chrome_motion_for_view<V: 'static>(
 ) -> Entity<EdgelessChromeMotionState> {
     let view_id = cx.entity_id();
     if cx.has_global::<ChromeMotionRegistry>()
-        && let Some(existing) = cx.global::<ChromeMotionRegistry>().0.get(&view_id).cloned()
+        && let Some((_, existing)) = cx
+            .global::<ChromeMotionRegistry>()
+            .0
+            .iter()
+            .find(|(id, _)| *id == view_id)
     {
-        return existing;
+        return existing.clone();
     }
 
     let state = cx.new(|_| EdgelessChromeMotionState::default());
     cx.observe(&state, |_, _, cx| cx.notify()).detach();
     cx.on_release(move |_, app| {
-        if app.has_global::<ChromeMotionRegistry>()
-            && let Some(state) = app.global_mut::<ChromeMotionRegistry>().0.remove(&view_id)
-        {
-            state.update(app, |state, _| {
-                state.timer_task = None;
-                state.motion_timer_deadline_ms = None;
-            });
+        if app.has_global::<ChromeMotionRegistry>() {
+            let entries = &mut app.global_mut::<ChromeMotionRegistry>().0;
+            if let Some(pos) = entries.iter().position(|(id, _)| *id == view_id) {
+                let (_, state) = entries.swap_remove(pos);
+                state.update(app, |state, _| {
+                    state.timer_task = None;
+                    state.motion_timer_deadline_ms = None;
+                });
+            }
         }
     })
     .detach();
     cx.default_global::<ChromeMotionRegistry>()
         .0
-        .insert(view_id, state.clone());
+        .push((view_id, state.clone()));
     state
 }
 
@@ -66,7 +72,7 @@ pub(crate) struct EdgelessChromeMotionState {
     brush_presence: Option<Presence>,
     highlighter_blend: EaseOut,
     viewport_bounds: Option<FlowRect>,
-    anchors: BTreeMap<ChromeHoverTarget, FlowRect>,
+    anchors: Vec<(ChromeHoverTarget, FlowRect)>,
     timer_task: Option<Task<()>>,
     motion_timer_deadline_ms: Option<f64>,
 }
@@ -86,7 +92,7 @@ impl Default for EdgelessChromeMotionState {
             brush_presence: None,
             highlighter_blend: EaseOut::new(0.0, 0.0, 0.0),
             viewport_bounds: None,
-            anchors: BTreeMap::new(),
+            anchors: Vec::new(),
             timer_task: None,
             motion_timer_deadline_ms: None,
         }
@@ -130,7 +136,11 @@ impl EdgelessChromeMotionState {
             f32::from(bounds.size.width),
             f32::from(bounds.size.height),
         );
-        self.anchors.insert(target, rect);
+        if let Some((_, existing)) = self.anchors.iter_mut().find(|(t, _)| *t == target) {
+            *existing = rect;
+        } else {
+            self.anchors.push((target, rect));
+        }
     }
 
     /// Sync tool and subpanel visibility during render without calling `cx.notify()`.
@@ -584,9 +594,12 @@ impl Element for ChromeTooltipElement {
             let now_ms = st.peek_now_ms(now_instant);
             let os = cx.platform_info().os;
             let active = st.active_tooltip_for(self.owner, now_ms, reduce_motion, os, self.locale);
-            let anchor = active
-                .as_ref()
-                .and_then(|(t, _, _, _)| st.anchors.get(t).copied());
+            let anchor = active.as_ref().and_then(|(t, _, _, _)| {
+                st.anchors
+                    .iter()
+                    .find(|(k, _)| k == t)
+                    .map(|(_, rect)| *rect)
+            });
             (active, st.viewport_bounds, anchor)
         };
 
@@ -966,7 +979,8 @@ mod tests {
             assert!(
                 cx.global::<ChromeMotionRegistry>()
                     .0
-                    .contains_key(&view.entity_id())
+                    .iter()
+                    .any(|(id, _)| *id == view.entity_id())
             );
             motion.update(cx, |state, cx| {
                 state.sync_toolbar_state(EdgelessTool::Brush, false, cx);
@@ -980,7 +994,12 @@ mod tests {
             motion.update(cx, |_, _| {});
         });
         app.update(|cx| {
-            assert!(!cx.global::<ChromeMotionRegistry>().0.contains_key(&view_id));
+            assert!(
+                !cx.global::<ChromeMotionRegistry>()
+                    .0
+                    .iter()
+                    .any(|(id, _)| *id == view_id)
+            );
             let state = motion.read(cx);
             assert!(state.timer_task.is_none());
             assert!(state.motion_timer_deadline_ms.is_none());

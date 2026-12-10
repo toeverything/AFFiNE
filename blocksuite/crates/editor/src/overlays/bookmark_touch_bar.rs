@@ -3,8 +3,8 @@
 //! pinned `Delete`.
 
 use ui::{
-    AnyElement, ClickEvent, Context, FontWeight, MouseButton, MouseDownEvent, ScrollEvent,
-    SharedString, div, prelude::*, px,
+    AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, ScrollEvent, SharedString, div,
+    prelude::*, px,
 };
 
 use crate::{
@@ -16,7 +16,7 @@ use crate::{
 use super::{
     BookmarkCardStyle, BookmarkToolbarAction, ChromeIcon, OverlayEvent, OverlayHost, OverlayScene,
     Overlays, POPOVER_BORDER, POPOVER_EDGE_MARGIN, POPOVER_GAP, Placement, TOOLBAR_BUTTON,
-    TOOLBAR_PADDING, TOOLBAR_RADIUS, chrome_icon, emit, icon, place, place_popover,
+    TOOLBAR_PADDING, TOOLBAR_RADIUS, chrome_icon, emit, emit_val, icon, place, place_popover,
 };
 
 impl Overlays {
@@ -65,7 +65,7 @@ impl Overlays {
                     block_id: block_id.to_string(),
                     action: act,
                 };
-                emit(cx, move |_: &ClickEvent| ev.clone())
+                emit_val(cx, ev)
             });
             (
                 w,
@@ -119,7 +119,7 @@ impl Overlays {
                 block_id: block_id.to_string(),
                 action,
             };
-            let click_handler = emit(cx, move |_: &ClickEvent| ev.clone());
+            let click_handler = emit_val(cx, ev);
             let color = if is_danger {
                 danger
             } else if active {

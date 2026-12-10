@@ -4,7 +4,7 @@ mod authoring;
 
 use std::{
     cell::{Ref, RefCell},
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap},
     rc::{Rc, Weak},
 };
 
@@ -104,6 +104,37 @@ pub struct SpatialItemInfo {
     pub in_mindmap: bool,
 }
 
+/// Sorted per-frame lookup from mindmap branch node ID to `(collapsed, is_left)`.
+#[derive(Default)]
+pub(super) struct MindmapBranches(Vec<(String, (bool, bool))>);
+
+impl MindmapBranches {
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub(super) fn push(&mut self, id: String, value: (bool, bool)) {
+        self.0.push((id, value));
+    }
+
+    pub(super) fn sort_unstable(&mut self) {
+        self.0.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        self.0.dedup_by(|a, b| a.0 == b.0);
+    }
+
+    pub(super) fn get(&self, id: &str) -> Option<&(bool, bool)> {
+        self.0
+            .binary_search_by(|(k, _)| k.as_str().cmp(id))
+            .ok()
+            .map(|idx| &self.0[idx].1)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn contains_key(&self, id: &str) -> bool {
+        self.get(id).is_some()
+    }
+}
+
 /// Interactive authoring state owned by `EdgelessCanvasState`.
 pub struct EdgelessAuthoringState {
     pub element_panel_anchor: Option<(EdgelessCamera, BTreeSet<String>)>,
@@ -122,7 +153,7 @@ pub struct EdgelessAuthoringState {
     pub hovered_item: Option<String>,
     /// Display positions of stationary siblings in an auto-laid-out tree during a drag.
     pub stationary_mindmap_nodes: Vec<(String, String, WorldRect, Option<serde_json::Value>)>,
-    pub(super) mindmap_branches: BTreeMap<String, (bool, bool)>,
+    pub(super) mindmap_branches: MindmapBranches,
     pub quick_connect_hover: Option<QuickConnectHoverState>,
     pub toolbar_hitboxes: Vec<crate::block_flow::FlowRect>,
     pub last_frame_now_ms: f64,

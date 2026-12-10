@@ -1,12 +1,10 @@
-use ui::{
-    AnyElement, ClickEvent, Context, MouseButton, SharedString, SnapshotId, div, prelude::*, px,
-};
+use ui::{AnyElement, Context, MouseButton, SharedString, SnapshotId, div, prelude::*, px};
 
 use crate::theme::{Palette, TYPOGRAPHY};
 
 use super::{
     OverlayEvent, OverlayHost, TOOLBAR_CHROME_BTN_RADIUS, TOOLBAR_MENU_ICON, TOOLBAR_MENU_ROW_H,
-    emit, icon, menu_row_label_box,
+    emit_val, icon, menu_row_label_box,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -36,7 +34,7 @@ pub(in crate::overlays) fn choice_row<V: OverlayHost>(
         .cursor_pointer()
         .hover(move |style| style.bg(hover))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(emit(cx, move |_: &ClickEvent| event.clone()))
+        .on_click(emit_val(cx, event))
         .snapshot(snap, Some(parent))
         .snapshot_focused(selected)
         .snapshot_text(label)

@@ -211,7 +211,7 @@ impl Default for EdgelessAuthoringState {
             image_ids: BTreeSet::new(),
             hovered_item: None,
             stationary_mindmap_nodes: Vec::new(),
-            mindmap_branches: BTreeMap::new(),
+            mindmap_branches: super::MindmapBranches::default(),
             quick_connect_hover: None,
             toolbar_hitboxes: Vec::new(),
             last_frame_now_ms: 0.0,
@@ -487,7 +487,7 @@ impl EdgelessAuthoringState {
         while let Some((node, left)) = pending.pop() {
             if !node.children.is_empty() {
                 self.mindmap_branches
-                    .insert(node.id.clone(), (node.collapsed, left));
+                    .push(node.id.clone(), (node.collapsed, left));
                 pending.extend(node.children.iter().map(|child| {
                     (
                         child,
@@ -500,6 +500,7 @@ impl EdgelessAuthoringState {
                 }));
             }
         }
+        self.mindmap_branches.sort_unstable();
     }
 
     pub(crate) fn mindmap_buttons(

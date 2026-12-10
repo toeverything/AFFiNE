@@ -9,8 +9,7 @@ mod multiline;
 use std::{cell::Cell, rc::Rc};
 
 use ui::{
-    AnyElement, ClickEvent, Context, FontWeight, MouseDownEvent, SharedString, Window, div,
-    prelude::*, px,
+    AnyElement, Context, FontWeight, MouseDownEvent, SharedString, Window, div, prelude::*, px,
 };
 
 use crate::{
@@ -23,8 +22,8 @@ use crate::{
 use super::{
     BookmarkPrompt, BookmarkPromptKind, DocEdit, LinkBar, OverlayEffects, OverlayEvent,
     OverlayHost, OverlayScene, Overlays, POPOVER_EDGE_MARGIN, Placement, SingleLineInputSpec,
-    chrome_border_color, chrome_panel_bg, emit, paint_single_line_input_inner_sized, place,
-    place_popover,
+    chrome_border_color, chrome_panel_bg, emit, emit_val, paint_single_line_input_inner_sized,
+    place, place_popover,
 };
 
 use super::input_field::single_line_scroll_x;
@@ -590,9 +589,7 @@ impl Overlays {
             root = root
                 .occlude()
                 .on_mouse_down(ui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_down_out(emit(cx, |_: &MouseDownEvent| {
-                    OverlayEvent::CloseBookmarkPrompt
-                }));
+                .on_mouse_down_out(emit_val(cx, OverlayEvent::CloseBookmarkPrompt));
         }
         Some(root.into_any_element())
     }
@@ -750,7 +747,7 @@ fn card_alias_button<V: OverlayHost>(
         el = el
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
-            .on_click(emit(cx, move |_: &ClickEvent| event.clone()));
+            .on_click(emit_val(cx, event));
     } else if primary {
         el = el.opacity(0.5);
     } else {

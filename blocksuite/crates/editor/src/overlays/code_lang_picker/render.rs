@@ -2,8 +2,8 @@
 //! (`overlay.code_lang_picker`).
 
 use ui::{
-    AnyElement, ClickEvent, Context, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ScrollEvent, SharedString, Window, canvas, div, prelude::*, px,
+    AnyElement, Context, FontWeight, Hsla, MouseButton, ScrollEvent, SharedString, Window, canvas,
+    div, prelude::*, px,
 };
 
 use crate::{
@@ -19,7 +19,7 @@ use super::{
     PICKER_ROW_HEIGHT_TOUCH, PICKER_SCROLLBAR_GUTTER, PICKER_SCROLLBAR_WIDTH,
     PICKER_SEARCH_HEIGHT_DESKTOP, PICKER_SEARCH_HEIGHT_TOUCH, PICKER_SEP_HEIGHT, PICKER_SEP_MARGIN,
     PICKER_WIDTH, POPOVER_EDGE_MARGIN, Placement, SingleLineInputSpec, TOOLBAR_RADIUS,
-    canonical_code_language, emit, filter_code_languages_ordered,
+    canonical_code_language, emit_val, filter_code_languages_ordered,
     paint_single_line_input_inner_sized, place, place_popover,
 };
 
@@ -316,16 +316,15 @@ impl Overlays {
                 if interactive {
                     row = row
                         .cursor_pointer()
-                        .on_mouse_move(emit(cx, move |_: &MouseMoveEvent| {
-                            OverlayEvent::CodeLangPickerHover(idx)
-                        }))
+                        .on_mouse_move(emit_val(cx, OverlayEvent::CodeLangPickerHover(idx)))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(emit(cx, move |_: &ClickEvent| {
+                        .on_click(emit_val(
+                            cx,
                             OverlayEvent::SetCodeLanguage {
                                 block_id: bid.clone(),
                                 language: lang.clone(),
-                            }
-                        }));
+                            },
+                        ));
                 }
                 list = list.child(row);
             }
@@ -401,9 +400,7 @@ impl Overlays {
                         );
                     }
                 }))
-                .on_mouse_down_out(emit(cx, |_: &MouseDownEvent| {
-                    OverlayEvent::CloseCodeLangPicker
-                }));
+                .on_mouse_down_out(emit_val(cx, OverlayEvent::CloseCodeLangPicker));
         }
         Some(root.into_any_element())
     }

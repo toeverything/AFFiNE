@@ -1,6 +1,4 @@
-use ui::{
-    AnyElement, ClickEvent, Context, FontWeight, MouseButton, MouseDownEvent, div, prelude::*, px,
-};
+use ui::{AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, div, prelude::*, px};
 
 use crate::{
     block_flow::FlowRect,
@@ -237,9 +235,10 @@ impl Overlays {
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(emit(cx, |_: &ClickEvent| {
-                    OverlayEvent::LinkPopupAction(LinkPopupAction::Open)
-                }));
+                .on_click(emit_val(
+                    cx,
+                    OverlayEvent::LinkPopupAction(LinkPopupAction::Open),
+                ));
         }
         cursor_x += label_w + group_gap + sep_w + group_gap;
         groups.push(vec![preview.into_any_element()]);
@@ -345,7 +344,7 @@ impl Overlays {
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover_bg))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(emit(cx, move |_: &ClickEvent| ev.clone()));
+                        .on_click(emit_val(cx, ev));
                 }
                 groups.push(vec![view_btn.into_any_element()]);
             }

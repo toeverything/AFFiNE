@@ -9,8 +9,7 @@ pub use picker::{RecentIconKind, RecentIcons};
 
 use blocksuite_playground_doc::{read::BlockContent, schema::callout_icon_value};
 use ui::{
-    AnyElement, ClickEvent, Context, FontWeight, MouseButton, ScrollEvent, SharedString, div,
-    prelude::*, px,
+    AnyElement, Context, FontWeight, MouseButton, ScrollEvent, SharedString, div, prelude::*, px,
 };
 
 use y_octo::{Any, SessionValue};
@@ -29,8 +28,8 @@ use super::{
     TOOLBAR_CHROME_BTN, TOOLBAR_CHROME_GAP, TOOLBAR_CHROME_HEIGHT, TOOLBAR_CHROME_ICON,
     TOOLBAR_CHROME_OFFSET, TOOLBAR_CHROME_PX, TOOLBAR_MENU_ICON, TOOLBAR_MENU_MIN_W,
     TOOLBAR_PADDING, TOOLBAR_RADIUS, TOOLBAR_SEP_SLOT, TriggerKey, append_toolbar_groups,
-    chrome_border_color, chrome_icon, dismiss_submenu_outside, duotone_text_badge, emit, icon,
-    intersect_flow_rect, measured_toolbar_dropdown_body, mount_measured_dropdown,
+    chrome_border_color, chrome_icon, dismiss_submenu_outside, duotone_text_badge, emit, emit_val,
+    icon, intersect_flow_rect, measured_toolbar_dropdown_body, mount_measured_dropdown,
     paint_single_line_input_inner_sized, place, place_popover, toolbar_chrome_container,
     toolbar_icon_button, toolbar_menu_row,
 };
@@ -278,7 +277,7 @@ impl Overlays {
             .hover(move |s| s.bg(hover_bg))
             .text_size(px(15.0))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(emit(cx, move |_: &ClickEvent| icon_btn_ev.clone()))
+            .on_click(emit_val(cx, icon_btn_ev))
             .snapshot(
                 "overlay.callout_toolbar.icon",
                 Some("overlay.callout_toolbar"),
@@ -309,7 +308,7 @@ impl Overlays {
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(emit(cx, move |_: &ClickEvent| del_ev.clone()))
+            .on_click(emit_val(cx, del_ev))
             .snapshot(
                 "overlay.callout_toolbar.delete",
                 Some("overlay.callout_toolbar"),
@@ -355,7 +354,7 @@ impl Overlays {
                     block_id: block_id_owned.clone(),
                     action: CalloutAction::SetBackground(name.to_string()),
                 };
-                let click_handler = emit(cx, move |_: &ClickEvent| ev.clone());
+                let click_handler = emit_val(cx, ev);
                 swatch_items.push((
                     hit_box,
                     Box::new(move |fully_visible| {
