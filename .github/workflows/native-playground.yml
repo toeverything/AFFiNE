@@ -407,18 +407,122 @@ jobs:
           desktop_pkg=artifacts/desktop-pkg
           wasm_target=target/wasm32-unknown-unknown/wasm-release-size
           mkdir -p "$playground_pkg" "$desktop_pkg"
-          WASM_RUSTFLAGS="$(printf '%s\037%s\037%s' "--remap-path-prefix=$(cd ../.. && pwd)=/src" "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo" "-Ctarget-feature=+simd128")"
+          sysroot=$(rustc --print sysroot)
+          WASM_RUSTFLAGS="$(printf '%s\037%s\037%s\037%s' \
+            "--remap-path-prefix=$(cd ../.. && pwd)=/src" \
+            "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo" \
+            "--remap-path-prefix=$sysroot/lib/rustlib/src/rust/library=/std" \
+            "-Ctarget-feature=+simd128")"
 
           optimize_bundle() {
             local name="$1" pkg="$2" input="${3:-$1}"
+            local -a wasm_features=(
+              --enable-bulk-memory --enable-nontrapping-float-to-int
+              --enable-sign-ext --enable-mutable-globals --enable-simd
+            )
             wasm-bindgen --target web --out-dir "$pkg" --out-name "$name" "$wasm_target/$input.wasm"
-            wasm-opt -Oz --strip-debug --strip-producers \
-              --enable-bulk-memory \
-              --enable-nontrapping-float-to-int \
-              --enable-sign-ext \
-              --enable-mutable-globals \
-              --enable-simd \
-              "$pkg/${name}_bg.wasm" -o "$pkg/${name}_bg.opt.wasm"
+            if [ "$name" = affine_desktop ]; then
+              python3 - "$pkg/${name}_bg.wasm" <<'PY' || true
+          import re
+          import sys
+          from collections import Counter
+          from pathlib import Path
+
+          wasm = Path(sys.argv[1]).read_bytes()
+
+          def leb(pos):
+              value = shift = 0
+              while wasm[pos] >= 128:
+                  value |= (wasm[pos] & 127) << shift
+                  pos += 1
+                  shift += 7
+              return value | (wasm[pos] << shift), pos + 1
+
+          def string(pos):
+              size, pos = leb(pos)
+              return wasm[pos:pos + size].decode("utf-8"), pos + size
+
+          section_names = "custom type import function table memory global export start element code data data_count tag".split()
+          pos, imported = 8, 0
+          sections, bodies, names = Counter(header=8), [], {}
+          while pos < len(wasm):
+              start, kind = pos, wasm[pos]
+              size, pos = leb(pos + 1)
+              end = pos + size
+              label = section_names[kind] if kind < len(section_names) else str(kind)
+              if kind == 2:
+                  count, pos = leb(pos)
+                  for _ in range(count):
+                      _, pos = string(pos)
+                      _, pos = string(pos)
+                      desc, pos = wasm[pos], pos + 1
+                      if desc in (0, 4):  # Function or tag type
+                          imported += desc == 0
+                          _, pos = leb(pos + (desc == 4))
+                      if desc in (1, 3):  # Table or global value type
+                          value_type, pos = wasm[pos], pos + 1
+                          if value_type in (0x63, 0x64):
+                              _, pos = leb(pos)  # Heap type
+                      if desc in (1, 2):  # Table or memory limits
+                          flags, pos = leb(pos)
+                          _, pos = leb(pos)
+                          if flags & 1:
+                              _, pos = leb(pos)
+                      if desc == 3:
+                          pos += 1  # Global mutability
+              elif kind == 10:
+                  count, pos = leb(pos)
+                  for _ in range(count):
+                      body_size, pos = leb(pos)
+                      bodies.append(body_size)
+                      pos += body_size
+              elif kind == 0:
+                  custom, pos = string(pos)
+                  label = f"custom ({custom})"
+                  while custom == "name" and pos < end:
+                      subsection = wasm[pos]
+                      size, pos = leb(pos + 1)
+                      next_subsection = pos + size
+                      if subsection == 1:
+                          count, pos = leb(pos)
+                          for _ in range(count):
+                              index, pos = leb(pos)
+                              names[index], pos = string(pos)
+                      pos = next_subsection
+              sections[label] += end - start
+              pos = end
+
+          def report(title, rows, limit):
+              print(title)
+              for name, size in sorted(rows, key=lambda row: (-row[1], row[0]))[:limit]:
+                  print(f"{size:10,d}  {name}")
+
+          functions = [(names.get(i, f"func[{i}]"), size) for i, size in enumerate(bodies, imported)]
+          # Remove type arguments from the inside out. Keep qualified method names.
+          type_args = re.compile(r"(?<=[\w:>])(?:::)?<(?:[^<>]|(?<=-)>)*(?<!-)>")
+          hash_suffix = re.compile(r"::h[0-9a-f]{16}$")
+          monos, mono_counts = Counter(), Counter()
+          for name, size in functions:
+              base = hash_suffix.sub("", name)
+              prefix = base
+              while (shorter := type_args.sub("", prefix)) != prefix:
+                  prefix = shorter
+              if prefix != base:
+                  monos[prefix] += size
+                  mono_counts[prefix] += 1
+
+          if not any(i in names for i in range(imported, imported + len(bodies))):
+              print("::warning::Desktop Wasm has no function names")
+          print("Desktop Wasm sizes before wasm-opt")
+          report("Desktop Wasm top 40 function bodies (bytes)", functions, 40)
+          print("Desktop Wasm top 25 generic function bodies (total bytes)")
+          for name, size in sorted(monos.items(), key=lambda row: (-row[1], row[0]))[:25]:
+              print(f"{size:10,d}  ({mono_counts[name]:3d}x)  {name}")
+          report("Desktop Wasm sections (bytes including section headers)", sections.items(), len(sections))
+          PY
+            fi
+            wasm-opt -Oz --converge --strip-debug --strip-producers \
+              "${wasm_features[@]}" "$pkg/${name}_bg.wasm" -o "$pkg/${name}_bg.opt.wasm"
           }
 
           CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo rustc --locked --profile wasm-release-size -p affine-web-desktop-host --lib --crate-type cdylib --target wasm32-unknown-unknown
