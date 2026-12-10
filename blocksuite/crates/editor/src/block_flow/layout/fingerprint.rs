@@ -44,6 +44,11 @@ impl FlowPass<'_> {
             self.container_text_style.default_align,
         )
             .hash(&mut h);
+        (
+            self.window.text_system().font_cache_key(),
+            self.window.scale_factor().to_bits(),
+        )
+            .hash(&mut h);
         h.finish()
     }
 
@@ -2021,5 +2026,122 @@ mod tests {
             })
             .expect("update");
         });
+    }
+
+    #[test]
+    fn env_fingerprint_hash_changes_on_font_cache_key_and_scale_factor_change() {
+        use std::borrow::Cow;
+
+        let make_app = |scale_factor: f32, font_bytes: &'static [u8]| {
+            let platform = HeadlessPlatform::new(800, 600, scale_factor);
+            let app = Application::with_platform(platform).run_embedded(move |cx| {
+                cx.text_system()
+                    .add_fonts(vec![Cow::Borrowed(font_bytes)])
+                    .unwrap();
+            });
+            let win = app
+                .update(|cx| {
+                    cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+                })
+                .expect("window");
+            (app, win)
+        };
+
+        let titles = BTreeMap::new();
+        let images = HashMap::new();
+        let snap = PageSnapshot {
+            doc_id: "doc:env-fp".into(),
+            root: None,
+            detached: Vec::new(),
+            surface_ref_registration: Default::default(),
+        };
+        let input = FlowInput {
+            typography: None,
+            snapshot: &snap,
+            width: 600.0,
+            theme: PlaygroundTheme::Light,
+            page_titles: &titles,
+            images: &images,
+            pdf_previews: None,
+            doc_directory: None,
+            equation_draft: None,
+            env_rev: 1,
+            direction: Direction::Ltr,
+            locale: ui_i18n::Locale::En,
+            form_factor: FormFactor::Desktop,
+            default_code_line_numbers: None,
+            utc_offset_minutes: 0,
+            utc_offset_at: None,
+        };
+        let env_fp = |window: &ui::Window| {
+            let db_state = crate::database::DatabaseFlowState::default();
+            let empty = BTreeSet::new();
+            let empty_embeds = HashMap::new();
+            let cs = ContainerTextStyle::default();
+            let pass = FlowPass {
+                dirty: None,
+                input: &input,
+                palette: PlaygroundTheme::Light.palette(),
+                window,
+                direction: Direction::Ltr,
+                previous: HashMap::new(),
+                next: HashMap::new(),
+                database_state: &db_state,
+                database_hits: HashMap::new(),
+                database_authoring_hits: HashMap::new(),
+                database_popover_anchors: HashMap::new(),
+                database_active_cells: HashMap::new(),
+                database_overflow_tabs: HashMap::new(),
+                database_view_tabs_max_scroll: HashMap::new(),
+                code_preview_blocks: &empty,
+                local_collapsed: &empty,
+                local_expanded: &empty,
+                focused_table_block: None,
+                embed_states: &empty_embeds,
+                embeds_shielded: false,
+                text_color_override: None,
+                container_text_style: &cs,
+                image_resize_preview: None,
+                caption_draft: None,
+                blocks: Vec::new(),
+                stats: super::super::FlowStats::default(),
+                y: 0.0,
+                pending_margin: None,
+                embed_depth: 0,
+                visited_embeds: BTreeSet::new(),
+            };
+            pass.env_fingerprint_hash()
+        };
+
+        let fonts = crate::theme::bundled_font_bytes();
+        let (app_1x, win_1x) = make_app(1.0, fonts[1]);
+        let (app_1x_other, win_1x_other) = make_app(1.0, fonts[1]);
+        let (app_2x, win_2x) = make_app(2.0, fonts[1]);
+
+        let fp_base = app_1x.update(|cx| win_1x.update(cx, |_, w, _| env_fp(w)).unwrap());
+        let fp_repeat = app_1x.update(|cx| win_1x.update(cx, |_, w, _| env_fp(w)).unwrap());
+        assert_eq!(fp_base, fp_repeat);
+
+        // Same TextSystem & scale factor, after add_fonts increments font_generation.
+        let fp_add_fonts = app_1x.update(|cx| {
+            cx.text_system()
+                .add_fonts(vec![Cow::Borrowed(fonts[0])])
+                .unwrap();
+            win_1x.update(cx, |_, w, _| env_fp(w)).unwrap()
+        });
+
+        let fp_other_ts =
+            app_1x_other.update(|cx| win_1x_other.update(cx, |_, w, _| env_fp(w)).unwrap());
+        let fp_dpr_2x = app_2x.update(|cx| win_2x.update(cx, |_, w, _| env_fp(w)).unwrap());
+
+        let cases = [
+            ("add_fonts", fp_base, fp_add_fonts),
+            ("other_text_system", fp_base, fp_other_ts),
+            ("scale_factor_2x", fp_base, fp_dpr_2x),
+            ("other_ts_vs_scale_factor_2x", fp_other_ts, fp_dpr_2x),
+        ];
+        for (label, a, b) in cases {
+            assert_ne!(a, b, "{label}: env_fingerprint_hash must differ");
+        }
     }
 }

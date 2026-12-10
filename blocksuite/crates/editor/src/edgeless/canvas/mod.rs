@@ -46,18 +46,45 @@ pub(super) const ZOOM_BAR_RADIUS: f32 = 8.0;
 pub(super) const ZOOM_BTN_RADIUS: f32 = 4.0;
 pub(super) const ZOOM_BTN_HEIGHT: f32 = 28.0;
 
-type NoteLayoutKey = (
-    u64,
-    u32,
-    u32,
-    PlaygroundTheme,
-    u64,
-    u64,
-    u64,
-    bool,
-    crate::block_flow::FormFactor,
-    i32,
-);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct NoteLayoutKey {
+    pub(super) doc_rev: u64,
+    pub(super) width_bits: u32,
+    pub(super) scale_bits: u32,
+    pub(super) theme: PlaygroundTheme,
+    pub(super) env_rev: u64,
+    pub(super) preview_rev: u64,
+    pub(super) preedit_nonce: u64,
+    pub(super) is_rtl: bool,
+    pub(super) form_factor: crate::block_flow::FormFactor,
+    pub(super) utc_offset_minutes: i32,
+    pub(super) font_cache_key: (u64, usize),
+    pub(super) scale_factor_bits: u32,
+}
+
+impl NoteLayoutKey {
+    pub(super) fn from_input(
+        input: &EdgelessRenderInput<'_>,
+        width: f32,
+        scale: f32,
+        window: &ui::Window,
+    ) -> Self {
+        Self {
+            doc_rev: input.doc_rev,
+            width_bits: width.to_bits(),
+            scale_bits: scale.to_bits(),
+            theme: input.theme,
+            env_rev: input.env_rev,
+            preview_rev: input.preview_rev,
+            preedit_nonce: input.preedit_nonce,
+            is_rtl: input.direction.is_rtl(),
+            form_factor: input.form_factor,
+            utc_offset_minutes: input.utc_offset_minutes,
+            font_cache_key: window.text_system().font_cache_key(),
+            scale_factor_bits: window.scale_factor().to_bits(),
+        }
+    }
+}
 
 pub(super) struct CachedNoteFlow {
     pub(super) flow: BlockFlow,
@@ -76,7 +103,20 @@ impl CachedNoteFlow {
     ) -> Self {
         Self {
             flow: BlockFlow::new(),
-            key: (u64::MAX, 0, 0, theme, 0, 0, 0, !is_rtl, form_factor, 0),
+            key: NoteLayoutKey {
+                doc_rev: u64::MAX,
+                width_bits: 0,
+                scale_bits: 0,
+                theme,
+                env_rev: 0,
+                preview_rev: 0,
+                preedit_nonce: 0,
+                is_rtl: !is_rtl,
+                form_factor,
+                utc_offset_minutes: 0,
+                font_cache_key: (0, 0),
+                scale_factor_bits: 0,
+            },
             layout: Rc::new(FlowLayout {
                 blocks: Vec::new(),
                 width,
@@ -415,7 +455,7 @@ impl EdgelessCanvasState {
         entry.flow.database_state = state.clone();
         // No document has this revision, so the next frame lays the Note out again, and the
         // hit and selection geometry follows the new height.
-        entry.key.0 = u64::MAX;
+        entry.key.doc_rev = u64::MAX;
         self.surfaces = None;
         self.prepared_scene = None;
         self.group_order = None;

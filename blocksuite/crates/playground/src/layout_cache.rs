@@ -68,6 +68,8 @@ struct LayoutEnvironment {
     default_code_line_numbers: Option<bool>,
     utc_offset_minutes: i32,
     local_day: i64,
+    font_cache_key: (u64, usize),
+    scale_factor_bits: u32,
 }
 
 /// Cached body-preedit snapshot keyed by exact identity of the base snapshot, revisions,
@@ -655,6 +657,8 @@ impl PlaygroundView {
                 default_code_line_numbers: self.default_code_line_numbers,
                 utc_offset_minutes,
                 local_day,
+                font_cache_key: window.text_system().font_cache_key(),
+                scale_factor_bits: window.scale_factor().to_bits(),
             },
         };
         if let Some((cached, layout)) = &self.layout
@@ -1243,6 +1247,184 @@ mod tests {
                 assert!(!view.page_dir_sync.entries.contains_key("page-c"));
             })
             .unwrap();
+        });
+    }
+
+    #[test]
+    fn layout_environment_and_cache_invalidate_on_font_registration_and_scale_factor_change() {
+        use std::borrow::Cow;
+
+        let mut state = DocState::new("font-dpr-cache", 41).unwrap();
+        state
+            .workspace
+            .create_page(HOME_PAGE_ID, "Fonts", 1)
+            .unwrap();
+        let page = state.workspace.ensure_page(HOME_PAGE_ID).unwrap();
+        page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: "Fonts".into(),
+            },
+            None,
+            None,
+            1,
+        )
+        .unwrap();
+        page.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            2,
+        )
+        .unwrap();
+        for id in ["p1", "p2"] {
+            page.add_block(
+                id,
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: format!("Sample text for {id}"),
+                },
+                Some("note"),
+                None,
+                3,
+            )
+            .unwrap();
+        }
+
+        let base_env = LayoutEnvironment {
+            width_bits: 640.0_f32.to_bits(),
+            theme: PlaygroundTheme::Light,
+            typography: crate::block_flow::EditorTypography::default(),
+            env_rev: 1,
+            preview_rev: 0,
+            is_rtl: false,
+            form_factor: FormFactor::Desktop,
+            default_code_line_numbers: None,
+            utc_offset_minutes: 0,
+            local_day: 0,
+            font_cache_key: (1, 0),
+            scale_factor_bits: 1.0_f32.to_bits(),
+        };
+        let env_cases = [
+            (
+                "font_generation",
+                LayoutEnvironment {
+                    font_cache_key: (1, 1),
+                    ..base_env.clone()
+                },
+            ),
+            (
+                "text_system_id",
+                LayoutEnvironment {
+                    font_cache_key: (2, 0),
+                    ..base_env.clone()
+                },
+            ),
+            (
+                "scale_factor_2x",
+                LayoutEnvironment {
+                    scale_factor_bits: 2.0_f32.to_bits(),
+                    ..base_env.clone()
+                },
+            ),
+        ];
+        for (label, changed) in env_cases {
+            assert!(
+                base_env != changed,
+                "{label}: LayoutEnvironment must differ"
+            );
+        }
+
+        let app_1x = ui::Application::with_platform(ui::HeadlessPlatform::new(1280, 800, 1.0))
+            .run_embedded(|cx| {
+                cx.text_system()
+                    .add_fonts(vec![Cow::Borrowed(
+                        blocksuite_editor::theme::bundled_font_bytes()[1],
+                    )])
+                    .unwrap();
+            });
+        let win_1x = app_1x
+            .update(|cx| {
+                cx.open_window(ui::WindowOptions::default(), |_, cx| {
+                    cx.new(PlaygroundView::new)
+                })
+            })
+            .unwrap();
+
+        let app_2x = ui::Application::with_platform(ui::HeadlessPlatform::new(1280, 800, 2.0))
+            .run_embedded(|cx| {
+                crate::register_bundled_fonts(cx).unwrap();
+            });
+        let win_2x = app_2x
+            .update(|cx| {
+                cx.open_window(ui::WindowOptions::default(), |_, cx| {
+                    cx.new(|_| ui::EmptyView)
+                })
+            })
+            .unwrap();
+
+        app_1x.update(|cx1| {
+            win_1x
+                .update(cx1, |view, w1, cx1| {
+                    view.set_document(state, cx1);
+                    let first = view.ensure_layout(640.0, w1).expect("initial layout");
+                    assert_eq!(first.stats.laid_out, 3);
+                    assert_eq!(first.stats.reused, 0);
+                    let key1 = view.layout.as_ref().expect("cached key").0.clone();
+
+                    let hit = view.ensure_layout(640.0, w1).expect("cache hit");
+                    assert!(Rc::ptr_eq(&first, &hit));
+
+                    // Registering a new font without changing doc_rev or env_rev must bypass the
+                    // outer LayoutKey and clear dirty_text (same_environment == false) for full relayout.
+                    view.dirty_text
+                        .get_or_insert_with(BTreeSet::new)
+                        .insert("p1".into());
+                    cx1.text_system()
+                        .add_fonts(vec![Cow::Borrowed(
+                            blocksuite_editor::theme::bundled_font_bytes()[0],
+                        )])
+                        .unwrap();
+                    let after_font = view.ensure_layout(640.0, w1).expect("relayout after font");
+                    assert!(!Rc::ptr_eq(&first, &after_font));
+                    assert_eq!(after_font.stats.laid_out, 3);
+                    assert_eq!(after_font.stats.reused, 0);
+                    let key_after_font = view.layout.as_ref().expect("font key").0.clone();
+                    assert_eq!(key_after_font.doc_rev, key1.doc_rev);
+                    assert_eq!(key_after_font.environment.env_rev, key1.environment.env_rev);
+                    assert_ne!(
+                        key_after_font.environment.font_cache_key,
+                        key1.environment.font_cache_key
+                    );
+
+                    // Moving to a 2.0x DPR window with identical doc_rev and env_rev must also
+                    // invalidate LayoutEnvironment and trigger full relayout.
+                    view.dirty_text
+                        .get_or_insert_with(BTreeSet::new)
+                        .insert("p1".into());
+                    let after_dpr = app_2x.update(|cx2| {
+                        win_2x
+                            .update(cx2, |_, w2, _| {
+                                view.ensure_layout(640.0, w2).expect("relayout after dpr")
+                            })
+                            .unwrap()
+                    });
+                    assert!(!Rc::ptr_eq(&after_font, &after_dpr));
+                    assert_eq!(after_dpr.stats.laid_out, 3);
+                    assert_eq!(after_dpr.stats.reused, 0);
+                    let key_after_dpr = view.layout.as_ref().expect("dpr key").0.clone();
+                    assert_eq!(key_after_dpr.doc_rev, key_after_font.doc_rev);
+                    assert_eq!(
+                        key_after_dpr.environment.env_rev,
+                        key_after_font.environment.env_rev
+                    );
+                    assert_eq!(
+                        key_after_dpr.environment.scale_factor_bits,
+                        2.0_f32.to_bits()
+                    );
+                })
+                .unwrap();
         });
     }
 }

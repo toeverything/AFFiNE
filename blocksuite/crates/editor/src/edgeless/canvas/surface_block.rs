@@ -4,7 +4,7 @@ use blocksuite_playground_doc::read::{BlockContent, BlockNode};
 use serde_json::Value as JsonValue;
 
 use crate::{
-    block_flow::{BlockFlow, CAPTION_GAP, FlowBlock, FlowLayout},
+    block_flow::{CAPTION_GAP, FlowBlock, FlowLayout},
     theme::Palette,
 };
 
@@ -97,19 +97,7 @@ pub(in crate::edgeless) fn prepare_surface_block(
         .as_ref()
         .map_or(0.0, |_| SyncedDocCard::BODY_PADDING);
     let inner_width = (rect.w / scale - 2.0 * padding).max(60.0);
-    let is_rtl = input.direction.is_rtl();
-    let key = (
-        input.doc_rev,
-        inner_width.to_bits(),
-        scale.to_bits(),
-        input.theme,
-        input.env_rev,
-        input.preview_rev,
-        input.preedit_nonce,
-        is_rtl,
-        input.form_factor,
-        input.utc_offset_minutes,
-    );
+    let key = super::NoteLayoutKey::from_input(input, inner_width, scale, window);
     let layout = match state.surface_block_flows.get_mut(&child.id) {
         Some(cached) if cached.key == key => cached.layout.clone(),
         _ => {
@@ -138,28 +126,14 @@ pub(in crate::edgeless) fn prepare_surface_block(
             let entry = state
                 .surface_block_flows
                 .entry(child.id.clone())
-                .or_insert_with(|| CachedNoteFlow {
-                    flow: BlockFlow::new(),
-                    key: (
-                        u64::MAX,
-                        0,
-                        0,
+                .or_insert_with(|| {
+                    CachedNoteFlow::empty(
+                        inner_width,
                         input.theme,
-                        0,
-                        0,
-                        0,
-                        !is_rtl,
+                        input.direction.is_rtl(),
                         input.form_factor,
-                        0,
-                    ),
-                    layout: Rc::new(FlowLayout {
-                        blocks: Vec::new(),
-                        width: inner_width,
-                        height: 0.0,
-                        direction: input.direction,
-                        stats: Default::default(),
-                    }),
-                    order_badge: None,
+                        input.direction,
+                    )
                 });
             entry.flow.caption_draft = draft;
             let laid_out =

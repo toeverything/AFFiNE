@@ -180,19 +180,8 @@ fn sync_cached_note_selection(
 }
 
 macro_rules! flow_key {
-    ($i:expr, $w:expr, $s:expr) => {
-        (
-            $i.doc_rev,
-            $w.to_bits(),
-            $s.to_bits(),
-            $i.theme,
-            $i.env_rev,
-            $i.preview_rev,
-            $i.preedit_nonce,
-            $i.direction.is_rtl(),
-            $i.form_factor,
-            $i.utc_offset_minutes,
-        )
+    ($i:expr, $w:expr, $s:expr, $win:expr) => {
+        super::canvas::NoteLayoutKey::from_input($i, $w, $s, $win)
     };
 }
 
@@ -565,7 +554,7 @@ pub fn prepare_edgeless_scene(
                     );
                     let (scale, collapse) = (note_scale(child), note_collapse(child));
                     let inner_w = (rect.w / scale - 2.0 * NOTE_CARD_PADDING).max(60.0);
-                    let key = flow_key!(input, inner_w, scale);
+                    let key = flow_key!(input, inner_w, scale, window);
                     let layout = match state.note_flows.get_mut(&child.id) {
                         Some(c) if c.key == key => c.layout.clone(),
                         _ => {
@@ -643,7 +632,7 @@ pub fn prepare_edgeless_scene(
                         let has_max_w = prop_bool(child, "prop:hasMaxWidth", false);
                         let min_w = (rect.w / scale).max(60.0);
                         let cache_w = if has_max_w { min_w } else { -min_w };
-                        let key = flow_key!(input, cache_w, scale);
+                        let key = flow_key!(input, cache_w, scale, window);
                         let layout = match state.text_flows.get_mut(&child.id) {
                             Some(c) if c.key == key => c.layout.clone(),
                             _ => {
@@ -2322,6 +2311,190 @@ mod tests {
                 let cold_idle = prepare_edgeless_scene(&mut cold_idle_state, &input, window);
                 assert_scenes_match("release_after_drag_and_zoom", &released, &cold_idle);
 
+                cx.new(|_| TestEmptyView)
+            })
+            .unwrap();
+        });
+    }
+
+    #[test]
+    fn note_layout_key_and_flow_caches_invalidate_on_font_and_scale_factor_change() {
+        use std::borrow::Cow;
+
+        let mut page = PageDocSession::new("edgeless-font-dpr", 99).unwrap();
+        page.structural_edit(1, |p| {
+            p.add_block(
+                "page",
+                BlockSpec::Page {
+                    title: "Board".into(),
+                },
+                None,
+                None,
+                1,
+            )?;
+            p.add_block(
+                "note-1",
+                BlockSpec::Note {
+                    xywh: Some("[0,0,280,120]".into()),
+                },
+                Some("page"),
+                None,
+                1,
+            )?;
+            p.add_block(
+                "note-1-p",
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: "Note body".into(),
+                },
+                Some("note-1"),
+                None,
+                1,
+            )?;
+            p.add_block("surf", BlockSpec::Surface, Some("page"), None, 1)?;
+            p.add_block(
+                "et-1",
+                BlockSpec::EdgelessText {
+                    xywh: Some("[320,0,180,40]".into()),
+                },
+                Some("surf"),
+                None,
+                1,
+            )?;
+            p.add_block(
+                "et-1-p",
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: "Canvas text".into(),
+                },
+                Some("et-1"),
+                None,
+                1,
+            )?;
+            p.add_block(
+                "bm-1",
+                BlockSpec::Bookmark {
+                    url: "https://example.com".into(),
+                    title: Some("Example".into()),
+                    description: None,
+                },
+                Some("surf"),
+                None,
+                1,
+            )?;
+            p.set_block_prop(
+                "bm-1",
+                "prop:xywh",
+                SessionValue::Any(Any::String("[0,180,320,114]".into())),
+                1,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let snapshot = page.read_page_snapshot().unwrap();
+        let palette = PlaygroundTheme::Light.palette();
+        let page_titles = BTreeMap::new();
+        let images = HashMap::new();
+        let input = test_render_input(&snapshot, &palette, &page_titles, &images);
+
+        let fonts = crate::theme::bundled_font_bytes();
+        let app_1x = Application::with_platform(HeadlessPlatform::new(1280, 800, 1.0))
+            .run_embedded(move |cx| {
+                cx.text_system()
+                    .add_fonts(vec![Cow::Borrowed(fonts[1])])
+                    .unwrap();
+            });
+        let app_2x = Application::with_platform(HeadlessPlatform::new(1280, 800, 2.0))
+            .run_embedded(|cx| crate::register_bundled_fonts(cx).unwrap());
+
+        let mut state = EdgelessCanvasState::new();
+        state.camera.zoom = 1.0;
+
+        let (note_1x, text_1x, sb_1x) = app_1x.update(|cx| {
+            let win = cx
+                .open_window(ui::WindowOptions::default(), |window, cx| {
+                    let base_key =
+                        super::super::canvas::NoteLayoutKey::from_input(&input, 280.0, 1.0, window);
+                    let key_cases = [
+                        (
+                            "font_generation",
+                            super::super::canvas::NoteLayoutKey {
+                                font_cache_key: (
+                                    base_key.font_cache_key.0,
+                                    base_key.font_cache_key.1 + 1,
+                                ),
+                                ..base_key
+                            },
+                        ),
+                        (
+                            "text_system_id",
+                            super::super::canvas::NoteLayoutKey {
+                                font_cache_key: (
+                                    base_key.font_cache_key.0 + 1,
+                                    base_key.font_cache_key.1,
+                                ),
+                                ..base_key
+                            },
+                        ),
+                        (
+                            "scale_factor_2x",
+                            super::super::canvas::NoteLayoutKey {
+                                scale_factor_bits: 2.0_f32.to_bits(),
+                                ..base_key
+                            },
+                        ),
+                    ];
+                    for (label, changed) in key_cases {
+                        assert_ne!(base_key, changed, "{label}: NoteLayoutKey must differ");
+                    }
+
+                    let first = prepare_edgeless_scene(&mut state, &input, window);
+                    assert!(state.last_frame_relayouts >= 3);
+                    let second = prepare_edgeless_scene(&mut state, &input, window);
+                    assert_eq!(state.last_frame_relayouts, 0);
+                    assert!(Rc::ptr_eq(&first.notes[0].layout, &second.notes[0].layout));
+                    assert!(Rc::ptr_eq(&first.texts[0].layout, &second.texts[0].layout));
+                    assert!(Rc::ptr_eq(
+                        &first.surface_blocks[0].layout,
+                        &second.surface_blocks[0].layout
+                    ));
+
+                    cx.text_system()
+                        .add_fonts(vec![Cow::Borrowed(fonts[0])])
+                        .unwrap();
+                    let after_font = prepare_edgeless_scene(&mut state, &input, window);
+                    assert!(state.last_frame_relayouts >= 3);
+                    assert!(!Rc::ptr_eq(
+                        &first.notes[0].layout,
+                        &after_font.notes[0].layout
+                    ));
+                    assert!(!Rc::ptr_eq(
+                        &first.texts[0].layout,
+                        &after_font.texts[0].layout
+                    ));
+                    assert!(!Rc::ptr_eq(
+                        &first.surface_blocks[0].layout,
+                        &after_font.surface_blocks[0].layout
+                    ));
+
+                    cx.new(|_| TestEmptyView)
+                })
+                .unwrap();
+            let _ = win;
+            (
+                state.note_flows["note-1"].layout.clone(),
+                state.text_flows["et-1"].layout.clone(),
+                state.surface_block_flows["bm-1"].layout.clone(),
+            )
+        });
+
+        app_2x.update(|cx| {
+            cx.open_window(ui::WindowOptions::default(), |window, cx| {
+                let after_dpr = prepare_edgeless_scene(&mut state, &input, window);
+                assert!(state.last_frame_relayouts >= 3);
+                assert!(!Rc::ptr_eq(&note_1x, &after_dpr.notes[0].layout));
+                assert!(!Rc::ptr_eq(&text_1x, &after_dpr.texts[0].layout));
+                assert!(!Rc::ptr_eq(&sb_1x, &after_dpr.surface_blocks[0].layout));
                 cx.new(|_| TestEmptyView)
             })
             .unwrap();
