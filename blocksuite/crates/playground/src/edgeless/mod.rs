@@ -60,6 +60,8 @@ mod mindmap_ops;
 mod mindmap_render_tests;
 #[cfg(test)]
 mod more_menu_tests;
+#[cfg(test)]
+mod note_shadow_tests;
 mod note_slicer;
 mod paste;
 pub(crate) mod paste_convert;

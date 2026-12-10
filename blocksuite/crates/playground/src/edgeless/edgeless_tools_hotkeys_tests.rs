@@ -582,7 +582,7 @@ fn link_picker_scrolls_in_a_short_view_and_inserts_its_last_row() {
         picker
             .docs
             .iter()
-            .map(|(id, _)| id.clone())
+            .map(|doc| doc.id.as_str().to_owned())
             .collect::<Vec<_>>()
     });
     assert_eq!(docs.len(), 8);
@@ -696,7 +696,7 @@ fn link_picker_edits_and_commits_platform_ime_before_inserting_one_card() {
                 picker
                     .docs
                     .iter()
-                    .map(|(id, _)| id.clone())
+                    .map(|doc| doc.id.as_str().to_owned())
                     .collect::<Vec<_>>(),
             )
         })

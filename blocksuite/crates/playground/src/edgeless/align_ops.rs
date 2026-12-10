@@ -380,7 +380,6 @@ impl PlaygroundView {
                                     surface_id: Some(sid.clone()),
                                     rect: *original,
                                     rotate_deg: item.rotate_deg,
-                                    points: None,
                                     connector_source: Some((None, connector.source.position)),
                                     connector_target: Some((None, connector.target.position)),
                                     connector_label_xywh: connector.label_xywh,

@@ -312,7 +312,7 @@ impl PlaygroundView {
             .into_iter()
             .filter(|m| current.as_deref() != Some(m.doc.id.as_str()))
             .take(LINK_PICKER_LIMIT)
-            .map(|m| (m.doc.id.as_str().to_owned(), m.doc.title))
+            .map(|m| m.doc)
             .collect();
         let can_create = !self.is_edgeless_write_readonly();
         if let Some(picker) = self.edgeless.authoring.link_picker.as_mut() {

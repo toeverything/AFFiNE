@@ -9,6 +9,7 @@ use ui::{
 
 use crate::{
     block_flow::FlowRect,
+    directory::{EditorDocMode, EditorDocSummary},
     i18n::{self, Key, Locale},
     inline_input::{Utf16ImeBuffer, utf16_to_byte},
     theme::{FONT_SANS, IconPaint, Palette, PlaygroundTheme},
@@ -31,18 +32,22 @@ const PANEL_BOTTOM_GAP: f32 = 8.0;
 /// Selectable row of [`LinkPicker`], shared by rendering, keyboard navigation, and selection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkPickerRow {
-    Doc { id: String, title: String },
+    Doc {
+        id: String,
+        title: String,
+        mode: EditorDocMode,
+    },
     CreatePage,
     CreateEdgeless,
 }
 
 /// Open picker state: the single-line filter field with its caret and input method composition,
-/// the matching documents `(id, title)`, whether new-document rows may be created, the row that
+/// the matching documents, whether new-document rows may be created, the row that
 /// `Enter` takes, and how far a list taller than its room is scrolled.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LinkPicker {
     pub input: Utf16ImeBuffer,
-    pub docs: Vec<(String, String)>,
+    pub docs: Vec<EditorDocSummary>,
     pub can_create: bool,
     pub intent_id: Option<String>,
     pub selected: usize,
@@ -78,12 +83,11 @@ impl LinkPicker {
     /// when `can_create` is enabled.
     pub fn rows(&self) -> Vec<LinkPickerRow> {
         let mut out = Vec::with_capacity(self.docs.len() + if self.can_create { 2 } else { 0 });
-        for (id, title) in &self.docs {
-            out.push(LinkPickerRow::Doc {
-                id: id.clone(),
-                title: title.clone(),
-            });
-        }
+        out.extend(self.docs.iter().map(|doc| LinkPickerRow::Doc {
+            id: doc.id.as_str().to_owned(),
+            title: doc.title.clone(),
+            mode: doc.mode,
+        }));
         if self.can_create {
             out.push(LinkPickerRow::CreatePage);
             out.push(LinkPickerRow::CreateEdgeless);
@@ -188,8 +192,11 @@ fn picker_row_presentation(
     locale: Locale,
 ) -> (&'static str, String) {
     match row {
-        LinkPickerRow::Doc { title, .. } => (
-            "LinkedPageIcon",
+        LinkPickerRow::Doc { title, mode, .. } => (
+            match mode {
+                EditorDocMode::Page => ui_tokens::icons::PAGE.name,
+                EditorDocMode::Edgeless => ui_tokens::icons::EDGELESS.name,
+            },
             if title.trim().is_empty() {
                 Key::EditorCommonUntitled.t(locale).to_string()
             } else {
@@ -197,7 +204,7 @@ fn picker_row_presentation(
             },
         ),
         LinkPickerRow::CreatePage => (
-            "PlusIcon",
+            ui_tokens::icons::NEW_XXX_PAGE.name,
             if trimmed_query.is_empty() {
                 Key::EditorEdgelessLinkPickerCreateNewPage
                     .t(locale)
@@ -208,7 +215,7 @@ fn picker_row_presentation(
             },
         ),
         LinkPickerRow::CreateEdgeless => (
-            "EdgelessIcon",
+            ui_tokens::icons::NEW_XXX_EDGELESS.name,
             if trimmed_query.is_empty() {
                 Key::EditorEdgelessLinkPickerNewEdgelessDoc
                     .t(locale)
@@ -413,7 +420,16 @@ mod tests {
 
     #[test]
     fn link_picker_step_wraps_and_ignores_empty_lists() {
-        let docs = |n: usize| (0..n).map(|i| (format!("d{i}"), String::new())).collect();
+        let docs = |n: usize| {
+            (0..n)
+                .map(|i| EditorDocSummary {
+                    id: format!("d{i}").into(),
+                    title: String::new(),
+                    mode: EditorDocMode::Page,
+                    updated_at_ms: 0,
+                })
+                .collect()
+        };
         let cases: &[(usize, bool, usize, isize, usize)] = &[
             (3, false, 0, 1, 1),
             (3, false, 2, 1, 0),
@@ -440,7 +456,12 @@ mod tests {
     #[test]
     fn link_picker_rows_and_presentation_gate_create_rows_by_can_create() {
         let mut picker = LinkPicker {
-            docs: vec![("d1".into(), "Alpha".into())],
+            docs: vec![EditorDocSummary {
+                id: crate::directory::EditorDocId::from("d1"),
+                title: "Alpha".into(),
+                mode: EditorDocMode::Page,
+                updated_at_ms: 0,
+            }],
             can_create: false,
             selected: 5,
             ..LinkPicker::default()
@@ -450,6 +471,7 @@ mod tests {
             vec![LinkPickerRow::Doc {
                 id: "d1".into(),
                 title: "Alpha".into(),
+                mode: EditorDocMode::Page,
             }]
         );
         picker.clamp_selection();
@@ -462,6 +484,7 @@ mod tests {
                 LinkPickerRow::Doc {
                     id: "d1".into(),
                     title: "Alpha".into(),
+                    mode: EditorDocMode::Page,
                 },
                 LinkPickerRow::CreatePage,
                 LinkPickerRow::CreateEdgeless,
@@ -469,21 +492,43 @@ mod tests {
         );
         assert_eq!(
             picker_row_presentation(&LinkPickerRow::CreatePage, "", Locale::En),
-            ("PlusIcon", "Create new page".to_string())
+            (
+                ui_tokens::icons::NEW_XXX_PAGE.name,
+                "Create new page".to_string()
+            )
         );
         assert_eq!(
             picker_row_presentation(&LinkPickerRow::CreateEdgeless, "", Locale::En),
-            ("EdgelessIcon", "New edgeless doc".to_string())
+            (
+                ui_tokens::icons::NEW_XXX_EDGELESS.name,
+                "New edgeless doc".to_string()
+            )
         );
         assert_eq!(
             picker_row_presentation(&LinkPickerRow::CreatePage, "新規計画-37", Locale::En),
-            ("PlusIcon", "Create \"新規計画-37\"".to_string())
+            (
+                ui_tokens::icons::NEW_XXX_PAGE.name,
+                "Create \"新規計画-37\"".to_string()
+            )
         );
         assert_eq!(
             picker_row_presentation(&LinkPickerRow::CreateEdgeless, "新規計画-37", Locale::En),
-            ("EdgelessIcon", "New \"新規計画-37\" edgeless".to_string())
+            (
+                ui_tokens::icons::NEW_XXX_EDGELESS.name,
+                "New \"新規計画-37\" edgeless".to_string()
+            )
         );
 
+        for (mode, icon) in [
+            (EditorDocMode::Page, ui_tokens::icons::PAGE),
+            (EditorDocMode::Edgeless, ui_tokens::icons::EDGELESS),
+        ] {
+            picker.docs[0].mode = mode;
+            assert_eq!(
+                picker_row_presentation(&picker.rows()[0], "", Locale::En),
+                (icon.name, "Alpha".to_owned()),
+            );
+        }
         picker.docs.clear();
         picker.selected = 1;
         picker.reveal_selected = true;

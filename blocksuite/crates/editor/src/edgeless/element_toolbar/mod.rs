@@ -53,11 +53,6 @@ pub const NOTE_SHADOW_PRESETS: [(&str, Key, &str); 6] = [
         "--affine-note-shadow-box",
     ),
     (
-        "film",
-        Key::EditorElementToolbarNoteShadowFilm,
-        "--affine-note-shadow-film",
-    ),
-    (
         "sticker",
         Key::EditorElementToolbarNoteShadowSticker,
         "--affine-note-shadow-sticker",
@@ -71,6 +66,11 @@ pub const NOTE_SHADOW_PRESETS: [(&str, Key, &str); 6] = [
         "float",
         Key::EditorElementToolbarNoteShadowFloat,
         "--affine-note-shadow-float",
+    ),
+    (
+        "film",
+        Key::EditorElementToolbarNoteShadowFilm,
+        "--affine-note-shadow-film",
     ),
 ];
 

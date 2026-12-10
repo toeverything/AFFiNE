@@ -271,7 +271,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
     clip_section.push(MoreMenuItem {
         id: "copy_as_image",
         label: Key::EditorElementToolbarMoreCopyAsImage.t(locale),
-        icon: "ImageIcon",
+        icon: ui_tokens::icons::COPY_AS_IMAGE.name,
         shortcut: None,
         action: EdgelessElementAction::CopyAsImage,
         destructive: false,

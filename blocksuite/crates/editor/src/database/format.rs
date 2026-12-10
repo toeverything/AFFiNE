@@ -206,7 +206,8 @@ pub fn resolve_tag_accent(raw: &str, theme: PlaygroundTheme) -> Hsla {
 /// Map a database column type to an `ui-tokens` icon name.
 pub fn column_icon_name(col_type: &str) -> &'static str {
     match col_type {
-        "title" | "rich-text" => "TextIcon",
+        "title" => ui_tokens::icons::TITLE.name,
+        "rich-text" => "TextIcon",
         "select" => ui_tokens::icons::SINGLE_SELECT.name,
         "tags" | "multi-select" => ui_tokens::icons::MULTI_SELECT.name,
         "number" => ui_tokens::icons::NUMBER.name,
@@ -318,7 +319,7 @@ mod tests {
         use ui_tokens::icons;
 
         for (kind, icon) in [
-            ("title", icons::TEXT),
+            ("title", icons::TITLE),
             ("rich-text", icons::TEXT),
             ("date", icons::DATE_TIME),
             ("created-time", icons::DATE_TIME),

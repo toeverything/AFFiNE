@@ -41,7 +41,7 @@ impl FlowPass<'_> {
             dashed: false,
         }];
 
-        // Title row: 16px link icon centered on the 22px title line.
+        // Title row: 16px web icon centered on the 22px title line.
         let title_style = InlineStyle::new(
             FONT_SANS,
             TYPOGRAPHY.font_sm_px,
@@ -55,7 +55,7 @@ impl FlowPass<'_> {
             .to_string();
         prims.push(Prim::Icon {
             rect: FlowRect::new(pad, pad + 3.0, 16.0, 16.0),
-            icon: IconPaint::named("LinkIcon"),
+            icon: IconPaint::from_def(&ui_tokens::icons::PUBLISH),
             color: self.palette.icon,
         });
         prims.push(Prim::Text {
@@ -140,4 +140,75 @@ pub(super) fn host_name(url: &str) -> &str {
         .map_or(authority, |(_, host)| host);
     let host = host.split(':').next().unwrap_or(host);
     if host.is_empty() { url } else { host }
+}
+
+#[cfg(test)]
+mod tests {
+    use blocksuite_playground_doc::{schema::BlockSpec, session::PageDocSession};
+    use ui::{AppContext, Application, HeadlessPlatform, WindowOptions};
+    use ui_tokens::icons;
+
+    use super::{BlockFlow, FlowInput, Prim};
+    use crate::theme::PlaygroundTheme;
+
+    #[test]
+    fn bookmark_without_favicon_uses_the_sixteen_pixel_publish_icon() {
+        let mut page = PageDocSession::new("test-bookmark", 77).unwrap();
+        let mut add = |id, spec, parent| page.add_block(id, spec, parent, None, 1).unwrap();
+        add(
+            "root",
+            BlockSpec::Page {
+                title: String::new(),
+            },
+            None,
+        );
+        add("note", BlockSpec::Note { xywh: None }, Some("root"));
+        add(
+            "bookmark",
+            BlockSpec::Bookmark {
+                url: "https://example.com/".into(),
+                title: None,
+                description: None,
+            },
+            Some("note"),
+        );
+        let snapshot = page.read_page_snapshot().unwrap();
+        let input = FlowInput {
+            typography: Default::default(),
+            snapshot: &snapshot,
+            width: 640.0,
+            theme: PlaygroundTheme::Light,
+            page_titles: &Default::default(),
+            images: &Default::default(),
+            pdf_previews: None,
+            doc_directory: None,
+            equation_draft: None,
+            env_rev: 0,
+            direction: ui::Direction::Ltr,
+            locale: ui_i18n::Locale::En,
+            form_factor: super::FormFactor::Desktop,
+            default_code_line_numbers: None,
+            utc_offset_minutes: 0,
+            utc_offset_at: None,
+        };
+        let app = Application::with_platform(HeadlessPlatform::new(800, 600, 1.0))
+            .run_embedded(|cx| crate::register_bundled_fonts(cx).unwrap());
+        let win = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+            })
+            .unwrap();
+
+        app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                let layout = BlockFlow::new().layout(&input, window);
+                let card = layout.block("bookmark").unwrap();
+                assert!(card.body.prims.iter().any(|prim| {
+                    matches!(prim, Prim::Icon { rect, icon, .. }
+                        if rect.w == 16.0 && rect.h == 16.0 && icon.key() == icons::PUBLISH.name)
+                }));
+            })
+        })
+        .unwrap();
+    }
 }

@@ -9,15 +9,15 @@ use std::{cell::Cell, rc::Rc};
 
 use blocksuite_playground_doc::read::StrokeStyle;
 use ui::{
-    AnyElement, BorderStyle, Bounds, ClickEvent, Context, Corners, Edges, FontWeight, MouseButton,
-    SharedString, canvas, div, point, prelude::*, px, size,
+    AnyElement, BorderStyle, Bounds, BoxShadow, ClickEvent, Context, Corners, Edges, FontWeight,
+    Hsla, JustifyContent, MouseButton, SharedString, canvas, div, point, prelude::*, px, size,
 };
 
 use crate::{
     block_flow::FlowRect,
     i18n::{Key, Locale},
     overlays::{Placement, place_popover},
-    theme::{Palette, PlaygroundTheme, TYPOGRAPHY},
+    theme::{IconPaint, Palette, PlaygroundTheme, TYPOGRAPHY},
 };
 
 use super::{
@@ -40,6 +40,99 @@ fn section_title(label: &'static str, palette: &Palette) -> ui::Div {
         .child(label)
 }
 
+// The source preview SVG has a 60 × 72 view box and is displayed at half size.
+const SHADOW_SAMPLE_W: f32 = 30.0;
+const SHADOW_SAMPLE_H: f32 = 36.0;
+const SHADOW_TILE_PADDING: f32 = 4.369;
+
+fn shadow_sample(id: &str, fill: Hsla, palette: &Palette, theme: PlaygroundTheme) -> ui::Div {
+    let dark = theme == PlaygroundTheme::Dark;
+    let border = theme
+        .css_color("--affine-v2-layer-insideBorder-blackBorder")
+        .unwrap_or(palette.border);
+    let sample = div()
+        .relative()
+        .w(px(SHADOW_SAMPLE_W))
+        .h(px(SHADOW_SAMPLE_H));
+    if id == "none" {
+        let icon = IconPaint::from_def(&ui_tokens::icons::NOTE_NO_SHADOW);
+        let color = palette.icon;
+        return div().border_1().border_color(border).child(
+            sample.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| icon.paint(bounds, color, window, cx),
+                )
+                .w(px(SHADOW_SAMPLE_W))
+                .h(px(SHADOW_SAMPLE_H)),
+            ),
+        );
+    }
+
+    // CSS blur radii are twice the standard deviation used by the renderer.
+    let shadow = |y, blur: f32, light_alpha, dark_alpha| {
+        BoxShadow::new(
+            px(0.0),
+            px(y),
+            ui::black().opacity(if dark { dark_alpha } else { light_alpha }),
+        )
+        .blur_radius(px(blur / 2.0))
+    };
+    let film_color = if dark {
+        ui::rgb(0x7a7a7a).into()
+    } else {
+        ui::black()
+    };
+    let shadows = match id {
+        "box" => vec![
+            shadow(0.0, 0.874, 0.14, 0.44),
+            shadow(0.109, 2.621, 0.14, 0.30),
+        ],
+        "sticker" => vec![
+            shadow(5.68, 3.932, 0.10, 0.52),
+            shadow(5.243, 5.68, 0.08, 0.22),
+        ],
+        "paper" => vec![shadow(0.655, 1.311, 0.14, 0.30)],
+        "float" => vec![
+            shadow(0.0, 0.218, 0.10, 0.44),
+            shadow(2.84, 6.554, 0.09, 0.30),
+        ],
+        "film" => vec![BoxShadow::new(px(2.0), px(2.0), film_color)],
+        _ => Vec::new(),
+    };
+    let ink = palette.icon.opacity(0.1);
+    let sample = sample.bg(fill).children(
+        [
+            (6.03855, 16.15385, 2.30769, 1.0),
+            (12.9231, 20.3077, 1.384615, 0.69231),
+            (17.8076, 20.3077, 1.384615, 0.69231),
+            (22.69215, 20.3077, 1.384615, 0.69231),
+            (27.57665, 6.9231, 1.384615, 0.69231),
+        ]
+        .into_iter()
+        .map(|(top, width, height, radius)| {
+            div()
+                .absolute()
+                .left(px(4.615355))
+                .top(px(top))
+                .w(px(width))
+                .h(px(height))
+                .rounded(px(radius))
+                .bg(ink)
+        }),
+    );
+    let paper_color = if dark { film_color } else { ui::white() };
+    div()
+        .when(id == "paper", |sample| {
+            sample.border(px(2.0)).border_color(paper_color)
+        })
+        .when(id == "film", |sample| {
+            sample.border_1().border_color(film_color)
+        })
+        .shadow(shadows.into())
+        .child(div().border_1().border_color(border).child(sample))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_note_style_panel<V: EdgelessElementToolbarHost>(
     summary: &ElementToolbarSummary,
@@ -57,7 +150,7 @@ pub(super) fn build_note_style_panel<V: EdgelessElementToolbarHost>(
     let brand = palette.brand;
 
     const PANEL_W: f32 = 274.0;
-    const PANEL_H: f32 = 253.0;
+    const PANEL_H: f32 = 267.0;
     let vp_rect = FlowRect::new(0.0, 0.0, viewport_width, viewport_height);
     let placed = place_popover(
         trigger_rect,
@@ -175,29 +268,17 @@ pub(super) fn build_note_style_panel<V: EdgelessElementToolbarHost>(
         Key::EditorElementToolbarNoteStyleShadow.t(locale),
         palette,
     ));
-    let mut shadow_row = div().flex().gap(px(4.0));
+    let mut shadow_row = div().flex().items_center();
+    shadow_row.style().justify_content = Some(JustifyContent::SpaceBetween);
     for &(id, label, token) in &NOTE_SHADOW_PRESETS {
         let label = label.t(locale);
         let active = summary.note_shadow == token;
-        let token_str = token.to_string();
-        let sample_shadow = theme.shadows(token);
-        let sample = div()
-            .size(px(22.0))
-            .rounded(px(4.0))
-            .bg(summary.fill_color)
-            .border(px(0.75))
-            .border_color(border_col)
-            .when(!sample_shadow.is_empty(), |sample| {
-                sample.shadow(sample_shadow.into())
-            });
         let button = div()
             .id(SharedString::from(format!("el-tb-note-shadow-{id}")))
-            .w(px(38.0))
-            .h(px(38.0))
-            .overflow_hidden()
+            .flex_none()
+            .p(px(SHADOW_TILE_PADDING))
             .rounded(px(4.0))
-            .border(px(1.0))
-            .border_color(if active { brand } else { border_col })
+            .when(active, |button| button.border_1().border_color(brand))
             .flex()
             .items_center()
             .justify_center()
@@ -207,7 +288,7 @@ pub(super) fn build_note_style_panel<V: EdgelessElementToolbarHost>(
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 this.edgeless_element_action(
-                    EdgelessElementAction::SetNoteShadow(token_str.clone()),
+                    EdgelessElementAction::SetNoteShadow(token.to_owned()),
                     window,
                     cx,
                 );
@@ -217,7 +298,7 @@ pub(super) fn build_note_style_panel<V: EdgelessElementToolbarHost>(
                 Some("chrome.edgeless_element_toolbar.note_style_panel"),
             )
             .snapshot_text(label)
-            .child(sample);
+            .child(shadow_sample(id, summary.fill_color, palette, theme));
         shadow_row = shadow_row.child(attach_tooltip(button, label, palette));
     }
     panel = panel.child(shadow_row);

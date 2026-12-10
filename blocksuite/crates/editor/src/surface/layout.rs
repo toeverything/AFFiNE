@@ -974,7 +974,6 @@ mod incremental_tests {
                     surface_id: i.surface_id.clone(),
                     rect: i.rect,
                     rotate_deg: i.rotate_deg,
-                    points: None,
                     connector_source: None,
                     connector_target: None,
                     connector_label_xywh: None,

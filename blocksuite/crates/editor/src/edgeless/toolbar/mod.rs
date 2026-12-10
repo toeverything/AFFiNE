@@ -4,7 +4,6 @@ pub(super) mod creation_panel;
 pub(super) mod mindmap_menu;
 mod motion;
 mod presets;
-mod shape_icon;
 mod zoom_bar;
 
 use blocksuite_playground_doc::read::MindmapStyle;
@@ -42,6 +41,17 @@ pub enum ShapePreset {
 }
 
 impl ShapePreset {
+    fn scribbled_icon(self) -> &'static ui_tokens::icons::IconDef {
+        use ui_tokens::icons;
+        match self {
+            Self::Rect => &icons::SCRIBBLED_SQUARE,
+            Self::Ellipse => &icons::SCRIBBLED_ELLIPSE,
+            Self::Diamond => &icons::SCRIBBLED_DIAMOND,
+            Self::Triangle => &icons::SCRIBBLED_TRIANGLE,
+            Self::RoundedRect => &icons::SCRIBBLED_ROUNDED_RECTANGLE,
+        }
+    }
+
     pub const ALL: [Self; 5] = [
         Self::Rect,
         Self::Ellipse,
@@ -539,6 +549,11 @@ pub fn build_edgeless_toolbar<V: EdgelessToolbarHost>(
         {
             let active = picker.active_shape == shape_kind;
             let icon_color = if active { palette.brand } else { palette.icon };
+            let icon = IconPaint::named(if scribbled {
+                shape_kind.scribbled_icon().name
+            } else {
+                icon_name
+            });
             let mut btn = div()
                 .id(el_id)
                 .w(px(BTN_SIZE))
@@ -555,13 +570,7 @@ pub fn build_edgeless_toolbar<V: EdgelessToolbarHost>(
                     canvas(
                         |_, _, _| (),
                         move |bounds, _, window, cx| {
-                            if scribbled {
-                                shape_icon::paint_scribbled_shape(
-                                    shape_kind, bounds, icon_color, window,
-                                );
-                            } else {
-                                IconPaint::named(icon_name).paint(bounds, icon_color, window, cx);
-                            }
+                            icon.paint(bounds, icon_color, window, cx);
                         },
                     )
                     .w(px(16.0))
@@ -946,7 +955,7 @@ mod tests {
     }
 
     #[test]
-    fn shape_picker_uses_official_ellipse_and_shape_icons() {
+    fn shape_picker_uses_official_general_and_scribbled_shape_icons() {
         use ui_tokens::icons;
 
         let expected = [
@@ -963,6 +972,17 @@ mod tests {
             assert_eq!(preset, expected_preset);
             assert_eq!(*icon_name, expected_icon.name);
             assert_eq!(icons::icon_by_name(icon_name), Some(expected_icon));
+        }
+
+        for (preset, expected) in [
+            (ShapePreset::Rect, icons::SCRIBBLED_SQUARE),
+            (ShapePreset::Ellipse, icons::SCRIBBLED_ELLIPSE),
+            (ShapePreset::Diamond, icons::SCRIBBLED_DIAMOND),
+            (ShapePreset::Triangle, icons::SCRIBBLED_TRIANGLE),
+            (ShapePreset::RoundedRect, icons::SCRIBBLED_ROUNDED_RECTANGLE),
+        ] {
+            assert_eq!(preset.scribbled_icon(), &expected);
+            assert_eq!(icons::icon_by_name(expected.name), Some(&expected));
         }
 
         let platform = HeadlessPlatform::new(800, 240, 1.0);

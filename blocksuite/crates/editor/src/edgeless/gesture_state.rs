@@ -14,7 +14,6 @@ pub struct DragItemInitial {
     pub surface_id: Option<String>,
     pub rect: WorldRect,
     pub rotate_deg: f32,
-    pub points: Option<Vec<Vec<f64>>>,
     pub connector_source: Option<(Option<String>, Option<[f64; 2]>)>,
     pub connector_target: Option<(Option<String>, Option<[f64; 2]>)>,
     pub connector_label_xywh: Option<[f64; 4]>,

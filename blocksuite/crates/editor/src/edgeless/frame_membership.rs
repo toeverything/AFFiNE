@@ -134,7 +134,6 @@ mod tests {
             surface_id: (kind == SpatialItemKind::Shape).then(|| "surf".into()),
             rect,
             rotate_deg: 0.0,
-            points: None,
             connector_source: None,
             connector_target: None,
             connector_label_xywh: None,

@@ -114,33 +114,15 @@ impl PlaygroundView {
             if !ids.contains(&item.id) || item.locked {
                 continue;
             }
-            let mut points = None;
             let mut connector_source = None;
             let mut connector_target = None;
             let mut connector_label_xywh = None;
-            if let Some((_, el)) = find_surface_element(snapshot, &item.id) {
-                match &el.kind {
-                    SurfaceElementKind::Brush(s) | SurfaceElementKind::Highlighter(s) => {
-                        points = Some(
-                            s.points
-                                .iter()
-                                .map(|p| {
-                                    if s.simulated_pressure {
-                                        vec![p[0], p[1]]
-                                    } else {
-                                        vec![p[0], p[1], p[2]]
-                                    }
-                                })
-                                .collect(),
-                        );
-                    }
-                    SurfaceElementKind::Connector(c) => {
-                        connector_source = Some((c.source.id.clone(), c.source.position));
-                        connector_target = Some((c.target.id.clone(), c.target.position));
-                        connector_label_xywh = c.label_xywh;
-                    }
-                    _ => {}
-                }
+            if let Some((_, el)) = find_surface_element(snapshot, &item.id)
+                && let SurfaceElementKind::Connector(c) = &el.kind
+            {
+                connector_source = Some((c.source.id.clone(), c.source.position));
+                connector_target = Some((c.target.id.clone(), c.target.position));
+                connector_label_xywh = c.label_xywh;
             }
             out.push(super::DragItemInitial {
                 id: item.id.clone(),
@@ -148,7 +130,6 @@ impl PlaygroundView {
                 surface_id: item.surface_id.clone(),
                 rect: item.rect,
                 rotate_deg: item.rotate_deg,
-                points,
                 connector_source,
                 connector_target,
                 connector_label_xywh,

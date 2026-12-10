@@ -15,8 +15,8 @@ use ui::{CursorStyle, Modifiers, MouseMoveEvent, PlatformInput, point, px};
 use crate::theme::PlaygroundTheme;
 
 use super::{
-    AlignOp, EdgelessElementAction, ElementSubMenu, NOTE_SHADOW_PRESETS,
-    QUICK_CONNECT_GHOST_DELAY_MS, QuickConnectDirection, auto_complete_arrow_center,
+    AlignOp, EdgelessElementAction, ElementSubMenu, QUICK_CONNECT_GHOST_DELAY_MS,
+    QuickConnectDirection, auto_complete_arrow_center,
     edgeless_toolbar_tests::start_edgeless_toolbar_view, find_surface_element,
     summarize_element_toolbar,
 };
@@ -1239,13 +1239,6 @@ mod toolbar_icon_and_align_tests {
 
 #[test]
 fn note_style_panel_exposes_shadows_border_radius_and_scale() {
-    assert_eq!(NOTE_SHADOW_PRESETS.len(), 6);
-    assert!(
-        NOTE_SHADOW_PRESETS
-            .iter()
-            .any(|(id, _, tok)| *id == "float" && *tok == "--affine-note-shadow-float")
-    );
-
     let (_platform, app, win, hw) = start_edgeless_toolbar_view();
     app.update(|cx| {
         win.update(cx, |v, _, cx| {

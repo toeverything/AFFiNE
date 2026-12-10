@@ -1,6 +1,14 @@
 //! Layout and paint builders for `affine:attachment` (`Card view` and `Embed view` PDF preview),
 //! matching BlockSuite `0.27.5` `PDFViewerEmbedded` (`pdf-viewer-embedded.tsx`).
 
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, OnceLock},
+};
+
+use ui::{RenderImage, SvgRenderer};
+use ui_tokens::file_icons::{FILE_ICON_NONE, file_icon_svg};
+
 use crate::{
     i18n::Key,
     theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
@@ -19,6 +27,65 @@ pub fn format_attachment_byte_size(bytes: i64) -> String {
         format!("{:.1} KB", b / 1024.0)
     } else {
         format!("{:.1} MB", b / (1024.0 * 1024.0))
+    }
+}
+
+fn attachment_icon_svg(name: &str, mime_type: &str) -> &'static str {
+    let extension = name.rsplit_once('.').map_or("", |(_, ext)| ext);
+    let icon = file_icon_svg(extension);
+    if icon != FILE_ICON_NONE {
+        return icon;
+    }
+
+    let mime = mime_type.split(';').next().unwrap_or_default().trim();
+    let mime = mime.to_ascii_lowercase();
+    let subtype = mime.split_once('/').map_or("", |(_, subtype)| subtype);
+    file_icon_svg(match subtype {
+        "svg+xml" => "svg",
+        "x-zip-compressed" => "zip",
+        "x-rar-compressed" | "vnd.rar" => "rar",
+        "x-msdownload" => "exe",
+        "x-apple-diskimage" => "dmg",
+        "msword" => "doc",
+        "vnd.openxmlformats-officedocument.wordprocessingml.document" => "docx",
+        "vnd.ms-excel" => "xls",
+        "vnd.openxmlformats-officedocument.spreadsheetml.sheet" => "xlsx",
+        "vnd.ms-powerpoint" => "ppt",
+        "vnd.openxmlformats-officedocument.presentationml.presentation" => "pptx",
+        "plain" => "txt",
+        "markdown" => "md",
+        "javascript" => "js",
+        "rss+xml" => "rss",
+        "x-matroska" => "mkv",
+        "x-msvideo" => "avi",
+        "mpeg" if mime.starts_with("audio/") => "mp3",
+        _ => subtype,
+    })
+}
+
+fn attachment_file_icon(name: &str, mime_type: &str, rect: FlowRect, color: ui::Hsla) -> Prim {
+    type IconCache = Mutex<HashMap<&'static str, Option<Arc<RenderImage>>>>;
+    static CACHE: OnceLock<IconCache> = OnceLock::new();
+
+    let svg = attachment_icon_svg(name, mime_type);
+    let image = CACHE
+        .get_or_init(IconCache::default)
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .entry(svg)
+        .or_insert_with(|| {
+            SvgRenderer::new(Arc::new(()))
+                .render_single_frame(svg.as_bytes(), 2.0)
+                .ok()
+        })
+        .clone();
+    match image {
+        Some(image) => Prim::Image { rect, image },
+        None => Prim::Icon {
+            rect,
+            icon: IconPaint::named("FileIcon"),
+            color,
+        },
     }
 }
 
@@ -412,14 +479,19 @@ impl FlowPass<'_> {
                     radius: 8.0,
                     dashed: false,
                 },
-                Prim::Icon {
-                    rect: if inline {
-                        FlowRect::new(pad, 20.0, 24.0, 24.0)
-                    } else {
-                        FlowRect::new(pad, title_y + 3.0, 16.0, 16.0)
-                    },
-                    icon: IconPaint::named(if inline { "PageIcon" } else { "AttachmentIcon" }),
-                    color: self.palette.icon,
+                if inline {
+                    attachment_file_icon(
+                        name,
+                        mime_type,
+                        FlowRect::new(pad, 20.0, 24.0, 24.0),
+                        self.palette.icon,
+                    )
+                } else {
+                    Prim::Icon {
+                        rect: FlowRect::new(pad, title_y + 3.0, 16.0, 16.0),
+                        icon: IconPaint::named("AttachmentIcon"),
+                        color: self.palette.icon,
+                    }
                 },
                 Prim::Text {
                     x: title_x,
@@ -454,16 +526,21 @@ impl FlowPass<'_> {
             caption_slot: None,
         };
         if !inline {
+            const FILE_ICON_SIZE: f32 = 40.0;
             let (x, y) = if square {
                 (pad, pad)
             } else {
-                ((card_w - pad - 44.0).max(pad), (card_h - 44.0) / 2.0)
+                (
+                    (card_w - pad - FILE_ICON_SIZE).max(pad),
+                    (card_h - FILE_ICON_SIZE) / 2.0,
+                )
             };
-            body.prims.push(Prim::Icon {
-                rect: FlowRect::new(x, y, 44.0, 44.0),
-                icon: IconPaint::named("FileIcon"),
-                color: self.palette.icon,
-            });
+            body.prims.push(attachment_file_icon(
+                name,
+                mime_type,
+                FlowRect::new(x, y, FILE_ICON_SIZE, FILE_ICON_SIZE),
+                self.palette.icon,
+            ));
         }
         self.push_caption(block_id, &mut body, caption);
         body
@@ -484,6 +561,34 @@ mod tests {
         block_flow::{BlockFlow, FlowInput, FormFactor, ImageSlot, PdfPreviewPage, Prim},
         theme::PlaygroundTheme,
     };
+
+    #[test]
+    fn attachment_file_icons_use_extension_mime_and_generic_fallback() {
+        use super::{FlowRect, attachment_file_icon, attachment_icon_svg};
+        use ui_tokens::file_icons::{FILE_ICON_NONE, FILE_ICON_PDF, FILE_ICON_PNG, FILE_ICON_ZIP};
+
+        for (name, mime, expected) in [
+            ("report.PDF", "application/octet-stream", FILE_ICON_PDF),
+            ("image.PNG", "application/pdf", FILE_ICON_PNG),
+            ("bundle", "application/x-zip-compressed", FILE_ICON_ZIP),
+            ("bundle.unknown", "application/zip", FILE_ICON_ZIP),
+            ("unknown.ext", "application/octet-stream", FILE_ICON_NONE),
+        ] {
+            assert_eq!(attachment_icon_svg(name, mime), expected, "{name}");
+            assert!(
+                matches!(
+                    attachment_file_icon(
+                        name,
+                        mime,
+                        FlowRect::new(0.0, 0.0, 40.0, 40.0),
+                        ui::black()
+                    ),
+                    Prim::Image { .. }
+                ),
+                "{name} should rasterize as a multicolor image"
+            );
+        }
+    }
 
     #[test]
     fn embedded_pdf_floating_buttons_emit_registered_icons_and_disabled_alpha() {

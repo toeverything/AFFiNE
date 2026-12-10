@@ -677,7 +677,6 @@ mod tests {
             surface_id: item.surface_id.clone(),
             rect: item.rect,
             rotate_deg: item.rotate_deg,
-            points: None,
             connector_source: None,
             connector_target: None,
             connector_label_xywh: None,

@@ -356,7 +356,6 @@ impl PlaygroundView {
                         surface_id: Some(node.id.clone()),
                         rect,
                         rotate_deg: child.rotate as f32,
-                        points: None,
                         connector_source: None,
                         connector_target: None,
                         connector_label_xywh: None,
