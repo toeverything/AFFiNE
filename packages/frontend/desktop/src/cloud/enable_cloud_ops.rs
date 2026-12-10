@@ -4,6 +4,7 @@ use affine_client::{auth::AccountAccess, enable_cloud::EnableCloudPhase, remote:
 use affine_store::AccountScope;
 use ui::Context;
 
+use super::last_workspace::RestoreMode;
 use super::{CloudBinding, CloudDialog, CloudMoveRequest, DesktopCloudWorkspace};
 use crate::{DesktopShellView, doc_store::SessionWriter};
 
@@ -135,6 +136,11 @@ impl DesktopShellView {
         name: String,
         cx: &mut Context<Self>,
     ) {
+        if self.choose_opening_workspace(&scope, &id) {
+            self.cloud.workspace_error = None;
+            cx.notify();
+            return;
+        }
         self.note_user_navigation();
         self.open_cloud_workspace(scope, id, name, None, cx);
     }
@@ -177,10 +183,12 @@ impl DesktopShellView {
                             this.open_cloud_link_route(start);
                         }
                     }
-                    Err(_) if restore.is_some() => this.cloud.restore = None,
                     Err(error) => {
-                        this.cloud.workspace_error =
-                            Some(format!("Could not open cloud workspace: {error}"));
+                        let start = restore.and_then(|_| this.cloud.restore.take());
+                        if start.is_none_or(|start| start.mode == RestoreMode::Explicit) {
+                            this.cloud.workspace_error =
+                                Some(format!("Could not open cloud workspace: {error}"));
+                        }
                     }
                 }
             },

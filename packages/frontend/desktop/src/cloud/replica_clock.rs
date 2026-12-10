@@ -88,6 +88,7 @@ impl DesktopShellView {
             self.web_cloud_online(cx);
         }
         let Some(cloud) = self.cloud_runtime.as_mut() else {
+            self.save_bound_cloud_route();
             return;
         };
         for (scope, id) in std::mem::take(&mut self.cloud.web_closed_workspaces) {
@@ -136,6 +137,7 @@ impl DesktopShellView {
     /// opens it again. Only a host that restores the last cloud workspace reads that route back,
     /// so only such a host gets it: another host would keep a workspace ID that it never opens.
     fn save_bound_cloud_route(&mut self) {
+        self.cancel_cloud_link_route_if_left();
         // The route of the start link waits for the replica: the page keeps that link.
         if self.cloud.last_workspace.is_none() || self.cloud.pending_link_route.is_some() {
             return;

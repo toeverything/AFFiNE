@@ -8,6 +8,7 @@ use affine_client::{
     auth::AccountAccess,
     remote::{RemoteError, RemoteWorkspace},
 };
+use affine_store::workspace_db::PageIdSource;
 
 use super::{
     LastCloudWorkspace, LastWorkspaceStore,
@@ -208,6 +209,12 @@ fn a_start_that_waits_for_an_expired_session_opens_after_the_heal_unless_the_use
         if sign_out {
             harness.shell(|view, cx| view.sign_out_cloud(scope(), None, cx));
             harness.platform.run_until_parked();
+        } else {
+            let routes = bind_routes(&harness);
+            harness.platform.advance_clock(Duration::from_secs(31));
+            harness.shell(|view, _| view.save_local_workspaces());
+            assert!(routes.0.borrow().is_empty(), "{case}");
+            assert_eq!(bound(&harness), None, "{case}");
         }
         // The network comes back. The session endpoint answers for the same user unless the
         // account signed out.
@@ -423,8 +430,7 @@ fn a_cancelled_start_keeps_the_replica_that_the_user_opens_next() {
     assert!(harness.fake.closed.borrow().is_empty());
 }
 
-#[test]
-fn the_route_of_a_start_link_that_waits_for_the_replica_keeps_the_link_until_the_user_leaves() {
+fn start_with_missing_document() -> (Harness, Rc<Routes>, String) {
     let link = cloud_shell_workspace_id(&scope(), "ws-1");
     let (harness, record) = start(None, Some(link.clone()), &["ws-1"], true, Fake::default());
     // The link names a document that the replica does not hold yet.
@@ -445,10 +451,30 @@ fn the_route_of_a_start_link_that_waits_for_the_replica_keeps_the_link_until_the
     harness.shell(|view, cx| view.start_web_cloud_clock(|| 0, cx));
     release_catalog(&harness);
     assert_eq!(bound(&harness).as_deref(), Some("ws-1"));
-    harness.platform.advance_clock(Duration::from_millis(1_000));
-    harness.platform.run_until_parked();
+    tick_cloud(&harness);
     // Neither the mount nor the clock replaces the link of the page.
     assert!(routes.0.borrow().is_empty());
+    (harness, routes, link)
+}
+
+fn tick_cloud(harness: &Harness) {
+    harness.platform.run_until_parked();
+    harness.platform.advance_clock(Duration::from_millis(250));
+    harness.platform.run_until_parked();
+}
+
+fn add_replica_page(view: &crate::DesktopShellView, id: &str) {
+    let session = view.cloud.binding.as_ref().unwrap().session.lock().unwrap();
+    let mut directory = session.directory().lock_directory();
+    let db = directory.db_mut();
+    db.initialize_meta().unwrap();
+    db.create_page(PageIdSource::Explicit(id), "Replica document", 1)
+        .unwrap();
+}
+
+#[test]
+fn the_route_of_a_start_link_that_waits_for_the_replica_keeps_the_link_until_the_user_leaves() {
+    let (harness, routes, link) = start_with_missing_document();
     let written = |routes: &Routes| routes.0.borrow().iter().any(|(id, _)| *id == link);
     // The user leaves the route of the mount: the wait ends and the page gets the new route.
     harness.shell(|view, _| view.state.navigate_active_pane(other_route(view)));
@@ -456,4 +482,159 @@ fn the_route_of_a_start_link_that_waits_for_the_replica_keeps_the_link_until_the
     harness.platform.run_until_parked();
     assert!(written(&routes));
     harness.shell(|view, _| assert!(view.cloud.pending_link_route.is_none()));
+}
+
+#[test]
+fn a_late_document_opens_on_its_projection_tick_unless_the_user_left_and_returned() {
+    for leave_and_return in [false, true] {
+        let (harness, routes, link) = start_with_missing_document();
+        let overview = harness.shell(|view, _| {
+            let overview = view.state.split.active().active_route().clone();
+            assert_eq!(overview, DesktopRoute::AllDocs);
+            if leave_and_return {
+                view.state.navigate_active_pane(other_route(view));
+                view.state.navigate_active_pane(overview.clone());
+            }
+            add_replica_page(view, "doc-later");
+            assert!(!view.state.store.docs.contains_key("doc-later"));
+            overview
+        });
+        tick_cloud(&harness);
+        let doc = (!leave_and_return).then(|| "doc-later".to_owned());
+        harness.shell(|view, _| {
+            assert!(view.state.store.docs.contains_key("doc-later"));
+            assert_eq!(
+                *view.state.split.active().active_route(),
+                doc.clone().map_or(overview, DesktopRoute::Doc)
+            );
+        });
+        assert_eq!(routes.0.borrow().last(), Some(&(link, doc)));
+    }
+}
+
+#[test]
+fn a_document_route_is_written_while_the_catalog_request_holds_the_runtime() {
+    let (harness, _) = start(
+        Some(last("ws-1").encode()),
+        None,
+        &["ws-1"],
+        false,
+        Fake::default(),
+    );
+    let routes = bind_routes(&harness);
+    harness.shell(|view, cx| view.start_web_cloud_clock(|| 0, cx));
+    tick_cloud(&harness);
+    harness.shell(|view, _| add_replica_page(view, "doc-1"));
+    tick_cloud(&harness);
+    harness.fake.catalog_held.borrow_mut().0 = true;
+    harness.shell(|view, cx| {
+        view.web_cloud_online(cx);
+        assert!(view.cloud_runtime.is_none());
+        assert!(view.state.store.docs.contains_key("doc-1"));
+        view.state
+            .navigate_active_pane(DesktopRoute::Doc("doc-1".into()));
+    });
+    tick_cloud(&harness);
+    let workspace = cloud_shell_workspace_id(&scope(), "ws-1");
+    assert_eq!(
+        routes.0.borrow().last(),
+        Some(&(workspace, Some("doc-1".into())))
+    );
+    harness.shell(|view, _| assert!(view.cloud_runtime.is_none()));
+    release_catalog(&harness);
+}
+
+#[test]
+fn a_catalog_that_waits_past_the_start_deadline_releases_the_route() {
+    let stored = Some(last("ws-1").encode());
+    let (harness, record) = start(stored.clone(), None, &["ws-1"], true, Fake::default());
+    let routes = bind_routes(&harness);
+    assert!(routes.0.borrow().is_empty());
+    harness.platform.advance_clock(Duration::from_secs(30));
+    harness.shell(|view, _| view.save_local_workspaces());
+    assert_eq!(routes.0.borrow().len(), 1);
+    release_catalog(&harness);
+    assert_eq!(bound(&harness), None);
+    assert!(harness.fake.opened.borrow().is_empty());
+    assert_eq!(*record.borrow(), stored);
+}
+
+#[test]
+fn choosing_the_workspace_of_an_in_flight_restore_uses_the_same_open() {
+    let fake = Fake::default();
+    fake.open_held.borrow_mut().0 = true;
+    let link = cloud_shell_workspace_id(&scope(), "ws-1");
+    let (harness, record) = start(None, Some(link), &["ws-1"], false, fake);
+    assert_eq!(*harness.fake.opened.borrow(), ["ws-1"]);
+    harness.platform.advance_clock(Duration::from_secs(30));
+    harness.shell(|view, cx| {
+        assert!(!view.poll_workspace_restore_waiting());
+        view.select_cloud_workspace(scope(), "ws-1".into(), "Team ws-1".into(), cx);
+    });
+    release_open(&harness);
+    assert_eq!(bound(&harness).as_deref(), Some("ws-1"));
+    assert_eq!(*harness.fake.opened.borrow(), ["ws-1"]);
+    assert_eq!(*record.borrow(), Some(last("ws-1").encode()));
+}
+
+fn release_open(harness: &Harness) {
+    let waker = {
+        let mut held = harness.fake.open_held.borrow_mut();
+        held.0 = false;
+        held.1.take()
+    };
+    waker.expect("held open").wake();
+    harness.platform.run_until_parked();
+}
+
+#[test]
+fn choosing_the_workspace_after_leaving_the_start_route_reuses_its_open() {
+    let fake = Fake::default();
+    fake.open_held.borrow_mut().0 = true;
+    let (harness, _) = start(Some(last("ws-1").encode()), None, &["ws-1"], false, fake);
+    let routes = bind_routes(&harness);
+    harness.shell(|view, cx| {
+        view.state.navigate_active_pane(other_route(view));
+        view.save_local_workspaces();
+        assert!(!routes.0.borrow().is_empty());
+        view.select_cloud_workspace(scope(), "ws-1".into(), "Team ws-1".into(), cx);
+    });
+    release_open(&harness);
+    assert_eq!(bound(&harness).as_deref(), Some("ws-1"));
+    assert_eq!(*harness.fake.opened.borrow(), ["ws-1"]);
+}
+
+#[test]
+fn navigating_after_choosing_an_in_flight_workspace_keeps_its_success_or_error() {
+    for fails in [false, true] {
+        let fake = Fake::default();
+        fake.open_held.borrow_mut().0 = true;
+        let (harness, _) = start(None, None, &["ws-1"], false, fake);
+        if fails {
+            // The shell already has the catalog, but the replica cannot open.
+            harness.fake.catalog.borrow_mut().clear();
+        }
+        harness.shell(|view, cx| {
+            let request = super::last_workspace::RestoreRequest {
+                store: Rc::new(MemoryStore(Rc::new(RefCell::new(Some(
+                    last("ws-1").encode(),
+                ))))),
+                link: None,
+            };
+            view.begin_workspace_restore(request, cx);
+            view.resume_workspace_restore(cx);
+        });
+        harness.platform.run_until_parked();
+        harness.shell(|view, cx| {
+            assert!(view.cloud_runtime.is_none());
+            view.select_cloud_workspace(scope(), "ws-1".into(), "Team ws-1".into(), cx);
+            view.state.navigate_active_pane(other_route(view));
+            view.save_local_workspaces();
+        });
+        release_open(&harness);
+        assert_eq!(bound(&harness).as_deref(), (!fails).then_some("ws-1"));
+        harness.shell(|view, _| {
+            assert_eq!(view.cloud.workspace_error.is_some(), fails);
+        });
+    }
 }

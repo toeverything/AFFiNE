@@ -7,9 +7,8 @@
 //! that the shell shows at the start never changes it.
 //!
 //! At the start the shell waits for the catalog of the account. A `?workspace=` link wins over
-//! the record. Each navigation of the user (another workspace, another page, a sign-in of another
-//! account, or a sign-out) increments the navigation generation and drops the wait, so the shell
-//! never pulls the user back into the workspace.
+//! the record. A workspace or account change ends the wait. A page visit ends an automatic
+//! restore, but a workspace the user explicitly chose can still open.
 
 use std::rc::Rc;
 
@@ -30,6 +29,7 @@ pub trait LastWorkspaceStore {
 }
 
 const RECORD_VERSION: u64 = 1;
+const RESTORE_WAIT_MS: i64 = 30_000;
 
 /// The cloud workspace that the user opened last.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,6 +90,14 @@ pub(crate) struct CloudLinkRoute {
     pub(crate) tag: Option<String>,
     pub(crate) collection: Option<String>,
     pub(crate) reveal: Option<crate::workbench::BlockReveal>,
+    pub(crate) visit_seq: Option<u64>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RestoreMode {
+    Waiting,
+    Abandoned,
+    Explicit,
 }
 
 /// The wait of the start for the catalog that holds its workspace.
@@ -98,10 +106,12 @@ pub(crate) struct WorkspaceRestore {
     /// The route of the link of the start.
     route: Option<CloudLinkRoute>,
     nav_gen: u64,
+    deadline_ms: Option<i64>,
     /// The active workspace and route of the start, once the mount finished. A change is a
     /// navigation of the user.
-    start: Option<(String, DesktopRoute)>,
+    start: Option<(String, DesktopRoute, Option<u64>)>,
     opening: bool,
+    pub(super) mode: RestoreMode,
 }
 
 /// The record port and the `?workspace=` link that a host gives with its cloud.
@@ -149,18 +159,18 @@ impl DesktopShellView {
                 .map(|(_, route)| route),
             target,
             nav_gen: self.cloud.nav_gen,
+            deadline_ms: Some(self.cloud_now_ms().saturating_add(RESTORE_WAIT_MS)),
             start: None,
             opening: false,
+            mode: RestoreMode::Waiting,
         });
         // The mount opens the stored tabs of the local workspaces after the host attached the
         // cloud. The start route is the one that the user sees once the mount finished.
         let shell = cx.weak_entity();
         cx.defer(move |cx| {
             let _ = shell.update(cx, |this, _| {
-                let start = (
-                    this.state.store.active_workspace().id.clone(),
-                    this.state.split.active().active_route().clone(),
-                );
+                let (workspace, route, visit_seq) = this.cloud_restore_navigation();
+                let start = (workspace.to_owned(), route.clone(), visit_seq);
                 if let Some(restore) = &mut this.cloud.restore {
                     restore.start.get_or_insert(start);
                 }
@@ -177,20 +187,30 @@ impl DesktopShellView {
     /// Whether the start still waits to open a cloud workspace. A navigation of the user ends
     /// the wait. While it waits, the page keeps its link: a reload must find the same start.
     pub(crate) fn poll_workspace_restore_waiting(&mut self) -> bool {
-        let Some(nav_gen) = self.cloud.restore.as_ref().map(|restore| restore.nav_gen) else {
+        self.cancel_cloud_link_route_if_left();
+        let Some(restore) = &self.cloud.restore else {
             return false;
         };
-        if !self.restore_is_current(nav_gen) {
-            self.cloud.restore = None;
+        let (nav_gen, opening, mode) = (restore.nav_gen, restore.opening, restore.mode);
+        if !self.restore_is_current(nav_gen) || self.restore_wait_expired() {
+            // Keep an open that the user can still choose while its answer is out.
+            if opening && nav_gen == self.cloud.nav_gen {
+                if let Some(restore) = &mut self.cloud.restore {
+                    restore.mode = RestoreMode::Abandoned;
+                }
+            } else {
+                self.cloud.restore = None;
+            }
             return false;
         }
-        true
+        mode == RestoreMode::Waiting
     }
 
     /// A navigation of the user: the start no longer opens its workspace.
     pub(super) fn note_user_navigation(&mut self) {
         self.cloud.nav_gen = self.cloud.nav_gen.wrapping_add(1);
         self.cloud.restore = None;
+        self.cloud.pending_link_route = None;
     }
 
     /// A sign-in of `scope` drops a wait for the workspace of another account.
@@ -207,11 +227,94 @@ impl DesktopShellView {
         self.cloud.restore.as_ref().is_some_and(|restore| {
             restore.nav_gen == nav_gen
                 && self.cloud.nav_gen == nav_gen
-                && restore.start.as_ref().is_none_or(|(workspace, route)| {
-                    self.state.store.active_workspace().id == *workspace
-                        && self.state.split.active().active_route() == route
-                })
+                && match restore.mode {
+                    RestoreMode::Explicit => true,
+                    RestoreMode::Abandoned => false,
+                    RestoreMode::Waiting => {
+                        restore
+                            .start
+                            .as_ref()
+                            .is_none_or(|(workspace, route, visit_seq)| {
+                                self.cloud_restore_navigation()
+                                    == (workspace.as_str(), route, *visit_seq)
+                            })
+                    }
+                }
         })
+    }
+
+    fn cloud_restore_navigation(&self) -> (&str, &DesktopRoute, Option<u64>) {
+        let pane = self.state.split.active();
+        (
+            self.state.store.active_workspace().id.as_str(),
+            pane.active_route(),
+            pane.history
+                .current()
+                .map(affine_client::NavEntry::visit_seq),
+        )
+    }
+
+    fn restore_wait_expired(&mut self) -> bool {
+        let now = self.cloud_now_ms();
+        let Some(restore) = &mut self.cloud.restore else {
+            return false;
+        };
+        if restore.mode != RestoreMode::Waiting {
+            return false;
+        }
+        let access = &self.cloud.access;
+        let reauth =
+            |scope: &AccountScope| access.get(scope) == Some(&AccountAccess::ReauthRequired);
+        let waiting_for_sign_in = match &restore.target {
+            RestoreTarget::Last(last) => reauth(&last.scope),
+            RestoreTarget::Link(link)
+                if access
+                    .values()
+                    .any(|mode| *mode == AccountAccess::ReauthRequired) =>
+            {
+                self.cloud.accounts.iter().any(|(scope, account)| {
+                    reauth(scope)
+                        && account.workspaces.iter().any(|workspace| {
+                            cloud_shell_workspace_id(scope, &workspace.id) == *link
+                        })
+                }) || self
+                    .cloud
+                    .last_workspace
+                    .as_ref()
+                    .and_then(|store| store.load())
+                    .and_then(|raw| LastCloudWorkspace::decode(&raw))
+                    .is_some_and(|last| {
+                        reauth(&last.scope)
+                            && cloud_shell_workspace_id(&last.scope, &last.workspace_id) == *link
+                    })
+            }
+            RestoreTarget::Link(_) => false,
+        };
+        if waiting_for_sign_in {
+            restore.deadline_ms = None;
+            return false;
+        }
+        now >= *restore
+            .deadline_ms
+            .get_or_insert(now.saturating_add(RESTORE_WAIT_MS))
+    }
+
+    /// Use the in-flight open when the user chooses the workspace of the start.
+    pub(super) fn choose_opening_workspace(&mut self, scope: &AccountScope, id: &str) -> bool {
+        let Some(restore) = &mut self.cloud.restore else {
+            return false;
+        };
+        let same = match &restore.target {
+            RestoreTarget::Last(last) => last.scope == *scope && last.workspace_id == id,
+            RestoreTarget::Link(link) => *link == cloud_shell_workspace_id(scope, id),
+        };
+        if !restore.opening || !same || restore.nav_gen != self.cloud.nav_gen {
+            return false;
+        }
+        restore.mode = RestoreMode::Explicit;
+        restore.route = None;
+        self.cloud.pending_link_route = None;
+        true
     }
 
     /// Store `workspace` as the last cloud workspace.
@@ -247,15 +350,21 @@ impl DesktopShellView {
         let Some(restore) = &self.cloud.restore else {
             return;
         };
-        if restore.opening || self.cloud_runtime.is_none() || self.cloud.busy {
+        let nav_gen = restore.nav_gen;
+        if restore.opening {
             return;
         }
-        let nav_gen = restore.nav_gen;
-        if !self.restore_is_current(nav_gen) {
+        if !self.restore_is_current(nav_gen) || self.restore_wait_expired() {
             self.cloud.restore = None;
             return;
         }
+        if self.cloud_runtime.is_none() || self.cloud.busy {
+            return;
+        }
         let cloud = &self.cloud;
+        let Some(restore) = &cloud.restore else {
+            return;
+        };
         let active = |scope: &AccountScope| cloud.access(scope) == AccountAccess::Active;
         let loaded = |scope: &AccountScope| active(scope) && cloud.loaded_catalogs.contains(scope);
         let found = match &restore.target {
@@ -317,8 +426,14 @@ impl DesktopShellView {
     /// The wait stays until the mount took the workspace, so the mount keeps the link of the
     /// page.
     pub(super) fn finish_workspace_restore(&mut self, nav_gen: u64) -> bool {
-        let current = self.restore_is_current(nav_gen);
-        if !current {
+        let current = self.restore_is_current(nav_gen) && !self.restore_wait_expired();
+        if !current
+            && self
+                .cloud
+                .restore
+                .as_ref()
+                .is_some_and(|restore| restore.nav_gen == nav_gen)
+        {
             self.cloud.restore = None;
         }
         current
@@ -331,28 +446,37 @@ impl DesktopShellView {
             return;
         };
         if !self.apply_cloud_link_route(&mut route) {
-            let active = self.state.store.active_workspace().id.clone();
-            let shown = self.state.split.active().active_route().clone();
-            self.cloud.pending_link_route = Some((active, shown, route));
+            let (workspace, shown, visit_seq) = self.cloud_restore_navigation();
+            route.visit_seq = visit_seq;
+            self.cloud.pending_link_route = Some((workspace.to_owned(), shown.clone(), route));
         }
     }
 
     /// Open the route of the link that waits for the replica, while the user stays on the route
     /// of the mount. Returns `true` when it opened the route.
     pub(super) fn retry_cloud_link_route(&mut self) -> bool {
+        self.cancel_cloud_link_route_if_left();
         let Some((workspace, shown, mut route)) = self.cloud.pending_link_route.take() else {
             return false;
         };
-        if self.state.store.active_workspace().id != workspace
-            || *self.state.split.active().active_route() != shown
-        {
-            return false;
-        }
         if self.apply_cloud_link_route(&mut route) {
             return true;
         }
         self.cloud.pending_link_route = Some((workspace, shown, route));
         false
+    }
+
+    pub(super) fn cancel_cloud_link_route_if_left(&mut self) {
+        if self
+            .cloud
+            .pending_link_route
+            .as_ref()
+            .is_some_and(|(workspace, shown, route)| {
+                self.cloud_restore_navigation() != (workspace.as_str(), shown, route.visit_seq)
+            })
+        {
+            self.cloud.pending_link_route = None;
+        }
     }
 
     fn apply_cloud_link_route(&mut self, route: &mut CloudLinkRoute) -> bool {

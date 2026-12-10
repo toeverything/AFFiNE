@@ -436,7 +436,15 @@ async function readStore(
   docId,
   dbName = 'local:workspace:' + workspaceId
 ) {
-  const rows = await page.evaluate(`(async () => {
+  const rows = await readStoreRows(page, dbName, docId);
+  return docId === undefined
+    ? rows
+    : inspectV1(rows.map(row => Uint8Array.from(row)));
+}
+
+/** Read the stored frames or document IDs without decoding their contents. */
+function readStoreRows(page, dbName, docId) {
+  return page.evaluate(`(async () => {
     const read = req => new Promise((ok, fail) => {
       req.onsuccess = () => ok(req.result);
       req.onerror = () => fail(req.error);
@@ -460,9 +468,6 @@ async function readStore(
       db.close();
     }
   })()`);
-  return docId === undefined
-    ? rows
-    : inspectV1(rows.map(row => Uint8Array.from(row)));
 }
 
 async function routeDoc(page, workspaceId, previous) {
@@ -1021,7 +1026,7 @@ async function main() {
     if (args.cpuRate !== 1) {
       await page.send('Emulation.setCPUThrottlingRate', { rate: args.cpuRate });
     }
-    const scratchId = await checkPersistence(page, url, save);
+    const { scratchId, initialRoot } = await checkPersistence(page, url, save);
     await checkHtmlPreviewWheel(page);
     await checkExternalDrop(page, url, save);
     await checkBlockSearch(page, url, scratchId, save);
@@ -1045,7 +1050,7 @@ async function main() {
     page = undefined;
 
     page = await connect(debugPort);
-    await checkDesktopCloudRestore(page, url, cloudFixture, save);
+    await checkDesktopCloudRestore(page, url, cloudFixture, initialRoot, save);
     page.ws.close();
     page = undefined;
 
@@ -1326,9 +1331,10 @@ const CLOUD_WORKSPACE = 'ws-cloud-restore';
  * @param {Awaited<ReturnType<typeof connect>>} page
  * @param {string} url
  * @param {ReturnType<typeof desktopCloudFixture>} fixture
+ * @param {number[][]} initialRoot
  * @param {(name: string, png: Buffer) => void} save
  */
-async function checkDesktopCloudRestore(page, url, fixture, save) {
+async function checkDesktopCloudRestore(page, url, fixture, initialRoot, save) {
   const origin = new URL(url).origin;
   Object.assign(fixture, { offline: false, expired: false });
   fixture.workspaces = [CLOUD_WORKSPACE];
@@ -1368,7 +1374,7 @@ async function checkDesktopCloudRestore(page, url, fixture, save) {
   const startRequests = fixture.requests.length;
   await page.load('Page.navigate', { url });
   await waitFor('a held catalog', () => fixture.heldCatalogs.length === 1);
-  await sleep(400);
+  await settledFrame(page);
   assert.equal(
     await routeWorkspace(),
     null,
@@ -1379,7 +1385,7 @@ async function checkDesktopCloudRestore(page, url, fixture, save) {
     'a held catalog after the reload',
     () => fixture.heldCatalogs.length === 2
   );
-  await sleep(400);
+  await settledFrame(page);
   assert.equal(
     await routeWorkspace(),
     null,
@@ -1488,25 +1494,6 @@ async function checkDesktopCloudRestore(page, url, fixture, save) {
     record
   );
 
-  // A link of a page that the replica does not hold yet keeps the link across the cloud clock
-  // ticks and a reload, while the shell shows the workspace.
-  const laterLink = `?theme=light&workspace=${shellId}&doc=page-not-synced-yet`;
-  for (const step of ['link', 'reload']) {
-    const answered = catalogRead();
-    await page.load(
-      step === 'link' ? 'Page.navigate' : 'Page.reload',
-      step === 'link' ? { url: new URL(laterLink, url).href } : undefined
-    );
-    await answered;
-    await settledFrame(page);
-    await sleep(600);
-    const search = await page.evaluate('location.search');
-    if (search !== laterLink) {
-      save(`cloud-later-${step}.png`, (await settledFrame(page)).png);
-    }
-    assert.equal(search, laterLink, step);
-  }
-
   // A link of a page of the cloud workspace opens that page, also after a reload.
   const docLink = `?theme=light&workspace=${shellId}&doc=${titled}`;
   const linkedDoc = catalogRead();
@@ -1525,10 +1512,19 @@ async function checkDesktopCloudRestore(page, url, fixture, save) {
         0.01
       );
     });
-    await sleep(400);
+    await commitFrame(page);
     assert.equal(await page.evaluate('location.search'), docLink, step);
   }
   save('cloud-restore-doc.png', (await settledFrame(page)).png);
+  await checkLateCloudDocument(
+    page,
+    url,
+    dbName,
+    shellId,
+    titled,
+    initialRoot,
+    save
+  );
 
   // A link of a local workspace wins over the record.
   const linked = catalogRead();
@@ -1537,7 +1533,6 @@ async function checkDesktopCloudRestore(page, url, fixture, save) {
   });
   await linked;
   await settledFrame(page);
-  await sleep(400);
   assert.equal(await routeWorkspace(), MAIN_WORKSPACE);
 
   // Without the record, as after a switch back to a local workspace, a reload stays local.
@@ -1546,7 +1541,6 @@ async function checkDesktopCloudRestore(page, url, fixture, save) {
   await page.load('Page.navigate', { url });
   await local;
   await settledFrame(page);
-  await sleep(400);
   assert.equal(await cloudRoute(), null);
   assert.deepEqual(page.errors, []);
 
@@ -1561,6 +1555,179 @@ async function checkDesktopCloudRestore(page, url, fixture, save) {
   console.log(
     'Desktop cloud restore passed: reload reopens the last cloud workspace with its documents, a link wins, and no record stays local'
   );
+}
+
+/**
+ * Hold the root on the document socket while Chromium runs the real workspace host.
+ */
+async function checkLateCloudDocument(
+  page,
+  url,
+  dbName,
+  shellId,
+  docId,
+  initialRoot,
+  save
+) {
+  const localDb = 'local:workspace:' + MAIN_WORKSPACE;
+  const encode = async id =>
+    (await readStoreRows(page, localDb, id)).map(bytes =>
+      Buffer.from(bytes).toString('base64')
+    );
+  const frames = {
+    [CLOUD_WORKSPACE]: await encode(MAIN_WORKSPACE),
+    [docId]: await encode(docId),
+  };
+  const { identifier } = await page.send(
+    'Page.addScriptToEvaluateOnNewDocument',
+    {
+      source: `(() => {
+      const realSocket = window.WebSocket;
+      const root = ${JSON.stringify(CLOUD_WORKSPACE)};
+      const frames = ${JSON.stringify(frames)};
+        const heldRootLoads = [];
+        let rootReleased = false;
+        const state = window.cloudRestoreSocket = {
+          loads: [],
+          releaseRoot() {
+            rootReleased = true;
+            for (const load of heldRootLoads.splice(0)) load();
+          },
+        };
+      window.WebSocket = class extends EventTarget {
+        static OPEN = realSocket.OPEN;
+        readyState = realSocket.CONNECTING;
+        constructor(url) {
+          super();
+          if (new URL(url).pathname !== '/socket.io/') return new realSocket(url);
+          queueMicrotask(() => {
+            this.readyState = realSocket.OPEN;
+            this.dispatchEvent(new Event('open'));
+            this.receive('0{"sid":"fixture","upgrades":[],"pingInterval":25000,"pingTimeout":20000}');
+          });
+        }
+        close() {
+          this.readyState = realSocket.CLOSED;
+          this.dispatchEvent(new Event('close'));
+        }
+        receive(data) {
+          this.dispatchEvent(new MessageEvent('message', { data }));
+        }
+        send(packet) {
+          if (packet.startsWith('40')) {
+            this.receive('40{"sid":"fixture"}');
+            return;
+          }
+          const match = /^42(\\d+)(\\[.*)$/.exec(packet);
+          if (!match) return;
+          const [event, request] = JSON.parse(match[2]);
+          const answer = data => this.receive('43' + match[1] + JSON.stringify([{ data }]));
+          if (event === 'space:join-batch') {
+            answer({ clientId: 'fixture', success: true, protocolVersion: 1 });
+          } else if (event === 'space:load-doc') {
+            const { docId } = request;
+            state.loads.push(docId);
+            const [missing = 'AAA=', ...updates] = frames[docId] ?? [];
+            const load = () => {
+              answer({ missing, state: 'AA==', timestamp: 1 });
+              if (updates.length) this.receive('42' + JSON.stringify([
+                'space:broadcast-doc-updates',
+                { ...request, updates, timestamp: 2 },
+              ]));
+            };
+            if (docId === root && !rootReleased) heldRootLoads.push(load);
+            else load();
+          } else if (event === 'space:push-doc-update') {
+            answer({ accepted: true, timestamp: 3, created: true });
+          } else {
+            answer({});
+          }
+        }
+      };
+    })()`,
+    }
+  );
+  const link = `?theme=light&workspace=${shellId}&doc=${docId}`;
+  const fixturePage = new URL('/fixture-desktop-session', url).href;
+  const resetReplica = async () => {
+    await page.load('Page.navigate', { url: fixturePage });
+    await page.evaluate(`new Promise((resolve, reject) => {
+      const request = indexedDB.deleteDatabase(${JSON.stringify(dbName)});
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error);
+      request.onblocked = () => reject(new Error('The cloud replica is still open'));
+    })`);
+  };
+  try {
+    for (const leaves of [false, true]) {
+      await resetReplica();
+      if (leaves) {
+        // The initial root supports local edits while the later page is still absent.
+        await page.evaluate(`(async () => {
+          const { createIdbWorkspaceStorage } = await import('/src/idb-storage.js');
+          const docId = ${JSON.stringify(CLOUD_WORKSPACE)};
+          const storage = createIdbWorkspaceStorage({
+            flavour: 'affine-cloud',
+            type: 'workspace',
+            id: docId,
+            account: { origin: location.origin, userId: 'fixture-user' },
+            desktopReplica: true,
+          });
+          await storage.open();
+          try {
+            await storage.writeDocOpsNow(${JSON.stringify(initialRoot)}.map(bytes => ({
+              docId, bin: Uint8Array.from(bytes),
+            })));
+          } finally {
+            storage.close();
+          }
+        })()`);
+      }
+      await page.load('Page.navigate', { url: new URL(link, url).href });
+      for (const step of ['link', 'reload']) {
+        if (step === 'reload') await page.load('Page.reload');
+        await waitFor('the mounted replica asking for its root', () =>
+          page.evaluate(
+            `window.cloudRestoreSocket.loads.includes(${JSON.stringify(CLOUD_WORKSPACE)})`
+          )
+        );
+        await settledFrame(page);
+        assert.equal(await page.evaluate('location.search'), link, step);
+      }
+      let chosen;
+      if (leaves) {
+        await page.click(CLICKS['desktop.sidebar.new_page']);
+        chosen = await routeDoc(page, shellId, docId);
+      }
+      await page.evaluate('window.cloudRestoreSocket.releaseRoot()');
+      await waitFor('the delivered root in the replica', async () => {
+        const rows = await readStoreRows(page, dbName, CLOUD_WORKSPACE);
+        return rows.some(bytes => Buffer.from(bytes).includes(docId));
+      });
+      if (!leaves) {
+        await waitFor('the restored document subscription', () =>
+          page.evaluate(
+            `window.cloudRestoreSocket.loads.includes(${JSON.stringify(docId)})`
+          )
+        );
+        await waitFor(
+          'the restored document content',
+          async () =>
+            (await documentText(page, CLOUD_WORKSPACE, docId, dbName)).title ===
+            TITLE
+        );
+      }
+      const frame = await settledFrame(page);
+      assert.equal(
+        await page.evaluate('location.search'),
+        leaves ? `?theme=light&workspace=${shellId}&doc=${chosen}` : link
+      );
+      save(`cloud-late-${leaves ? 'left' : 'opened'}.png`, frame.png);
+    }
+    await resetReplica();
+  } finally {
+    await page.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  }
 }
 
 /** @param {Awaited<ReturnType<typeof connect>>} page */
@@ -2207,7 +2374,7 @@ function serveDesktop(pkgDir, reads) {
 
 /**
  * Steps 1 to 4: create, edit, and reload documents of both workspaces at `url`. Returns the
- * new page of the second workspace.
+ * initial root of the first workspace and the new page of the second workspace.
  *
  * @param {Awaited<ReturnType<typeof connect>>} page
  * @param {string} url
@@ -2235,6 +2402,11 @@ async function checkPersistence(page, url, save) {
       }
     );
     const seedId = await routeDoc(page, MAIN_WORKSPACE);
+    const initialRoot = await readStoreRows(
+      page,
+      'local:workspace:' + MAIN_WORKSPACE,
+      MAIN_WORKSPACE
+    );
     await page.click(CLICKS['desktop.sidebar.new_doc_options']);
     const menuPoint = CLICKS['desktop.sidebar.new_edgeless'];
     const menuBox = [
@@ -2357,7 +2529,7 @@ async function checkPersistence(page, url, save) {
       'the second workspace reloads to the same frame'
     );
     assert.deepEqual(page.errors, []);
-    return scratchId;
+    return { scratchId, initialRoot };
   }
 }
 
