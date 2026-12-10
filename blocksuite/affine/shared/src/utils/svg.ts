@@ -26,6 +26,15 @@ const SAFE_IMAGE_DATA_URL_PATTERN =
   /^data:image\/(?:png|jpe?g|gif|webp|svg\+xml);base64,[a-z0-9+/=]+$/i;
 const UNSAFE_CSS_PATTERN =
   /(?:url\s*\(|@import|javascript\s*:|expression\s*\(|-moz-binding)/i;
+// `url(#id)` only points at an element inside the same SVG, e.g. Mermaid's
+// dark theme `stroke:url(#<diagram-id>-gradient)`.
+const SAME_DOCUMENT_CSS_URL_PATTERN = /url\(\s*(['"]?)#[\w-]+\1\s*\)/gi;
+
+function isUnsafeCss(css: string) {
+  return UNSAFE_CSS_PATTERN.test(
+    css.replace(SAME_DOCUMENT_CSS_URL_PATTERN, '')
+  );
+}
 
 const SVG_ROOT_ATTRIBUTES = [
   'class',
@@ -244,13 +253,13 @@ function tightenSvgTree(
     });
 
     const style = element.getAttribute('style');
-    if (style && UNSAFE_CSS_PATTERN.test(style)) {
+    if (style && isUnsafeCss(style)) {
       element.removeAttribute('style');
     }
 
     if (
       element.tagName.toLowerCase() === 'style' &&
-      UNSAFE_CSS_PATTERN.test(element.textContent ?? '')
+      isUnsafeCss(element.textContent ?? '')
     ) {
       element.remove();
     }
