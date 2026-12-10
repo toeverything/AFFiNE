@@ -984,8 +984,9 @@ export async function failWithWheelDiagnostics(
 async function main() {
   const args = parseArgs(process.argv);
   assert.ok(
-    existsSync(join(args.pkg, 'affine_desktop.js')),
-    'the package has affine_desktop.js'
+    existsSync(join(args.pkg, 'affine_desktop.js')) ||
+      existsSync(join(args.pkg, 'affine_desktop_webgl.js')),
+    'the package has affine_desktop.js or affine_desktop_webgl.js'
   );
   mkdirSync(args.out, { recursive: true });
   const save = (name, png) => writeFileSync(join(args.out, name), png);

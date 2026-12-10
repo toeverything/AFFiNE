@@ -119,6 +119,7 @@ await test('Native Playground CI applies desktop gates under the correct conditi
     ),
     [
       ['web-wasm-smoke', '20'],
+      ['web-webgpu-wasm-gate', '20'],
       ['playground-wasm-smoke', '20'],
       ['headless-linux-and-perf', '25'],
       ['perf-guardrail', '5'],

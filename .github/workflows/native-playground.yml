@@ -426,11 +426,273 @@ jobs:
           done
           WASM_RUSTFLAGS="$WASM_RUSTFLAGS$(printf '\037%s' "${remap_flags[@]}")"
 
-          bindgen_bundle() {
-            local name="$1" pkg="$2" input="${3:-$1}"
-            wasm-bindgen --target web --out-dir "$pkg" --out-name "$name" "$wasm_target/$input.wasm"
-            if [ "$name" = affine_desktop ]; then
-              python3 - "$pkg/${name}_bg.wasm" <<'PY' || true
+          measure_desktop_bundle() {
+            local name="$1"
+            local raw="$desktop_pkg/${name}_bg.wasm"
+            local opt="$desktop_pkg/${name}_bg.opt.wasm"
+            wasm-opt -Oz --converge --strip-debug --strip-producers \
+              --enable-bulk-memory --enable-nontrapping-float-to-int \
+              --enable-sign-ext --enable-mutable-globals --enable-simd \
+              "$raw" -o "$opt"
+            local brotli
+            brotli=$(node -e 'const fs = require("node:fs"); const zlib = require("node:zlib"); console.log(zlib.brotliCompressSync(fs.readFileSync(process.argv[1]), { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } }).length)' "$opt")
+            echo "$name Wasm raw bytes $(wc -c < "$raw")"
+            echo "$name Wasm optimized bytes $(wc -c < "$opt")"
+            echo "$name Wasm gzip-9 bytes $(gzip -9 -c "$opt" | wc -c)"
+            echo "$name Wasm Brotli-11 bytes $brotli"
+            echo "$name JS bytes $(wc -c < "$desktop_pkg/$name.js")"
+            if [ "$brotli" -gt 5242880 ]; then
+              echo "::error::${name}_bg.opt.wasm is $brotli Brotli-11 bytes, above the 5242880-byte (5.00 MiB) budget"
+              return 1
+            fi
+          }
+
+          CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo rustc --locked --profile wasm-release-size -p affine-web-desktop-host --no-default-features --features entry,web-webgl --lib --crate-type cdylib --target wasm32-unknown-unknown
+          wasm-bindgen --target web --out-dir "$desktop_pkg" --out-name affine_desktop_webgl "$wasm_target/affine_web_desktop_host.wasm"
+          measure_desktop_bundle affine_desktop_webgl > "$desktop_pkg/webgl-sizes.txt" &
+          webgl_pid=$!
+          # Web Desktop bundles the en texts; the host loads the other languages from these pools.
+          node ../ui/i18n/scripts/generate-i18n.mjs --check \
+            --dir ../common/i18n/locales --out ../common/i18n/catalog.rs \
+            --namespace common,shell,doc,settings,cloud,collab,desktop,mobile \
+            --pools-out "$desktop_pkg/i18n"
+
+          # Build search-worker while desktop wasm-opt and Brotli run.
+          # The block search worker of Web Desktop: its own module, loaded at the first search.
+          CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo rustc --locked --profile wasm-worker-size -p affine-web-search-worker --lib --crate-type cdylib --target wasm32-unknown-unknown
+          search_wasm="$desktop_pkg/search-worker.wasm"
+          wasm-opt -Oz --strip-debug --strip-producers \
+            --enable-bulk-memory \
+            --enable-nontrapping-float-to-int \
+            --enable-sign-ext \
+            --enable-mutable-globals \
+            --enable-simd \
+            target/wasm32-unknown-unknown/wasm-worker-size/affine_web_search_worker.wasm -o "$search_wasm"
+          search_gzip=$(gzip -9 -c "$search_wasm" | wc -c | tr -d ' ')
+          echo "Search worker Wasm raw bytes $(wc -c < target/wasm32-unknown-unknown/wasm-worker-size/affine_web_search_worker.wasm)"
+          echo "Search worker Wasm optimized bytes $(wc -c < "$search_wasm")"
+          echo "Search worker Wasm gzip-9 bytes $search_gzip"
+          echo "Search worker Wasm Brotli-11 bytes $(node -e 'const fs = require("node:fs"); const zlib = require("node:zlib"); console.log(zlib.brotliCompressSync(fs.readFileSync(process.argv[1]), { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } }).length)' "$search_wasm")"
+          if [ "$search_gzip" -gt 737280 ]; then
+            echo "::error::search-worker.wasm is $search_gzip gzip-9 bytes, above the 737280-byte (720 KiB) budget"
+            exit 1
+          fi
+
+          desktop_status=0
+          wait "$webgl_pid" || desktop_status=1
+          cat "$desktop_pkg/webgl-sizes.txt"
+          test "$desktop_status" -eq 0
+          node --input-type=module - "$desktop_pkg" <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFile } from 'node:fs/promises';
+          import { resolve } from 'node:path';
+          import { pathToFileURL } from 'node:url';
+
+          const name = 'affine_desktop_webgl';
+          const wasm = await import(pathToFileURL(resolve(process.argv[2], name + '.js')));
+          for (const entry of ['default', 'mount_web_desktop_host', 'wasm_desktop_main',
+              'register_web_desktop_font', 'web_desktop_workspace_ids', 'flush_web_desktop']) {
+            assert.equal(typeof wasm[entry], 'function', `${name}: missing ${entry}`);
+          }
+          const bytes = await readFile(resolve(process.argv[2], name + '_bg.opt.wasm'));
+          await wasm.default({ module_or_path: bytes });
+          JS
+
+          node scripts/check-snapshot-prefixes.mjs \
+            "$desktop_pkg/affine_desktop_webgl_bg.opt.wasm"
+          mv "$desktop_pkg/affine_desktop_webgl_bg.opt.wasm" "$desktop_pkg/affine_desktop_webgl_bg.wasm"
+          echo "Build Wasm bundles	$(( $(date +%s) - t0 ))" >> /tmp/np-wasm-timings.tsv
+
+      - name: Run headless Chromium Desktop persistence smoke
+        run: |
+          t0=$(date +%s)
+          node hosts/web/scripts/verify-desktop-persistence.mjs \
+            --pkg artifacts/desktop-pkg \
+            --out artifacts/desktop-persistence
+          echo "Chromium Desktop persistence	$(( $(date +%s) - t0 ))" >> /tmp/np-wasm-timings.tsv
+
+      - name: Upload Web smoke artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-wasm-smoke-artifacts
+          path: |
+            packages/frontend/artifacts/desktop-persistence/*.png
+          if-no-files-found: ignore
+
+      - name: Summarize step timings
+        if: always()
+        run: |
+          if [ -s /tmp/np-wasm-timings.tsv ]; then
+            {
+              echo "### WebAssembly Bundle & Chromium Smoke Step Timings"
+              echo "| Step | Duration (s) |"
+              echo "|---|---:|"
+              awk -F'\t' '{ printf "| %s | %s |\n", $1, $2 }' /tmp/np-wasm-timings.tsv
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  web-webgpu-wasm-gate:
+    name: WebGPU Wasm Bundle & Budget Gate
+    needs: changes
+    if: needs.changes.outputs.native-ui == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: packages/frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.98.1
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install wasm-bindgen CLI and Binaryen wasm-opt
+        run: |
+          t0=$(date +%s)
+          WBG_VERSION=$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/"/, "", $3); print $3; exit}' Cargo.lock)
+          URL="https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${WBG_VERSION}/wasm-bindgen-${WBG_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          if curl -fsSL "$URL" -o /tmp/wbg.tar.gz; then
+            tar -xzf /tmp/wbg.tar.gz -C /tmp
+            sudo install -m 0755 "/tmp/wasm-bindgen-${WBG_VERSION}-x86_64-unknown-linux-musl/wasm-bindgen" /usr/local/bin/wasm-bindgen
+          else
+            cargo install --locked wasm-bindgen-cli --version "$WBG_VERSION"
+          fi
+          wasm-bindgen --version
+          BINARYEN_VERSION="version_123"
+          BINARYEN_SHA256="e959f2170af4c20c552e9de3a0253704d6a9d2766e8fdb88e4d6ac4bae9388fe"
+          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz" \
+            -o /tmp/binaryen.tar.gz
+          echo "${BINARYEN_SHA256}  /tmp/binaryen.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/binaryen.tar.gz -C /tmp
+          rm -f /tmp/binaryen.tar.gz
+          sudo install -m 0755 "/tmp/binaryen-${BINARYEN_VERSION}/bin/wasm-opt" /usr/local/bin/wasm-opt
+          wasm-opt --version
+          echo "Install Wasm tools	$(( $(date +%s) - t0 ))" >> /tmp/np-webgpu-wasm-timings.tsv
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/frontend -> target
+          key: web-webgpu-wasm-gate
+          save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
+
+      - name: Build WebGPU WebAssembly bundle and check snapshot prefixes
+        run: |
+          set -euo pipefail
+          t0=$(date +%s)
+          desktop_pkg=artifacts/desktop-pkg
+          wasm_target=target/wasm32-unknown-unknown/wasm-release-size
+          mkdir -p "$desktop_pkg"
+          sysroot=$(rustc --print sysroot)
+          WASM_RUSTFLAGS="$(printf '%s\037%s\037%s\037%s' \
+            "--remap-path-prefix=$(cd ../.. && pwd)=/src" \
+            "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo" \
+            "--remap-path-prefix=$sysroot/lib/rustlib/src/rust/library=/std" \
+            "-Ctarget-feature=+simd128")"
+
+          repo_root=$(cd ../.. && pwd)
+          cargo_home=${CARGO_HOME:-$HOME/.cargo}
+          # Rust uses the last matching prefix. Put the desktop source rule after the frontend rule.
+          remap_flags=(
+            "--remap-path-prefix=$repo_root/packages/frontend=/f"
+            "--remap-path-prefix=$repo_root/packages/frontend/desktop/src=/d"
+            "--remap-path-prefix=$repo_root/packages/ui=/u"
+            "--remap-path-prefix=$repo_root/blocksuite/crates=/b"
+            "--remap-path-prefix=$cargo_home/git/checkouts=/g"
+          )
+          for registry_dir in "$cargo_home"/registry/src/index.crates.io-*; do
+            if [ ! -d "$registry_dir" ]; then
+              # Cargo creates this directory on the first build with a cold crates.io cache.
+              registry_dir="$cargo_home/registry/src/index.crates.io-1949cf8c6b5b557f"
+            fi
+            remap_flags+=("--remap-path-prefix=$registry_dir=/r")
+          done
+          WASM_RUSTFLAGS="$WASM_RUSTFLAGS$(printf '\037%s' "${remap_flags[@]}")"
+
+          desktop_map="${RUNNER_TEMP:-/tmp}/desktop-wasm.map"
+          trap 'rm -f -- "$desktop_map"' EXIT
+          CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo rustc --locked --profile wasm-release-size -p affine-web-desktop-host --no-default-features --features entry,web-webgpu --lib --crate-type cdylib --target wasm32-unknown-unknown -- "-Clink-arg=--Map=$desktop_map"
+          python3 - "$desktop_map" <<'PY' || true
+          import re
+          import sys
+          from collections import Counter
+          from pathlib import Path
+          from time import perf_counter
+
+          start = perf_counter()
+          symbols, crates = Counter(), Counter()
+          output_bytes = 0
+          linker_bytes = unknown_bytes = 0
+          row = re.compile(r"\s*(?:[\da-f]+|-)\s+(?:[\da-f]+|-)\s+([\da-f]+)( +)(\S.*)")
+          archive = re.compile(r"(?:^|/)lib([^/]+)-[\da-f]+\.rlib\(")
+          # In a Rust v0 symbol, a nested path can start at a crate root.
+          crate_root = re.compile(r"_R(?:N[A-Za-z])*Cs[A-Za-z0-9]*_([1-9][0-9]*)_?")
+          rust_identifier = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
+          data_section = re.compile(r"\.(?:rodata|data)(?:\.|$)")
+
+          try:
+              with Path(sys.argv[1]).open(encoding="utf-8") as linker_map:
+                  in_data = False
+                  for line in linker_map:
+                      match = row.fullmatch(line.rstrip("\n"))
+                      if not match:
+                          continue
+                      size, indent, name = match.groups()
+                      size = int(size, 16)
+                      if len(indent) == 1:
+                          in_data = bool(data_section.match(name))
+                          if in_data:
+                              output_bytes += size
+                      elif in_data and len(indent) == 9 and size:
+                          obj, separator, section = name.rpartition(":(")
+                          if not separator:
+                              continue
+                          section = section.removesuffix(")")
+                          symbol = data_section.sub("", section) or section
+                          crate = archive.search(obj)
+                          root = crate_root.match(symbol)
+                          crate_name = symbol[root.end():root.end() + int(root[1])] if root else ""
+                          if crate:
+                              owner = crate[1]
+                              crates[owner] += size
+                          elif rust_identifier.fullmatch(crate_name):
+                              owner = crate_name
+                              crates[owner] += size
+                          elif obj == "<internal>":
+                              owner = "(linker-generated)"
+                              linker_bytes += size
+                          else:
+                              owner = "(crate unavailable after LTO)"
+                              unknown_bytes += size
+                          # Count the input section once. Symbol aliases can repeat its address.
+                          symbols[owner, symbol] += size
+          except (OSError, UnicodeError) as error:
+              print(f"::warning::Desktop Wasm linker map unavailable ({error})")
+              sys.exit(0)
+
+          if symbols:
+              print(f"Desktop Wasm map input bytes {symbols.total():,} / {output_bytes:,} output bytes")
+              print("Desktop Wasm top 30 data symbols (linker map)")
+              for (owner, name), size in symbols.most_common(30):
+                  print(f"{size:10,d}  {owner}  {name}")
+              print("Desktop Wasm top 20 data by crate (linker map)")
+              for owner, size in crates.most_common(20):
+                  print(f"{size:10,d}  {owner}")
+              print(f"{crates.total():10,d}  inputs with a crate name across {len(crates)} crates")
+              print(f"{unknown_bytes:10,d}  inputs without a crate name after LTO")
+              print(f"{linker_bytes:10,d}  linker-generated inputs")
+              print(f"Desktop Wasm map scan seconds {perf_counter() - start:.3f}")
+          else:
+              print("::warning::Desktop Wasm linker map has no data contributions")
+          PY
+          rm -f -- "$desktop_map"
+
+          wasm-bindgen --target web --out-dir "$desktop_pkg" --out-name affine_desktop "$wasm_target/affine_web_desktop_host.wasm"
+          python3 - "$desktop_pkg/affine_desktop_bg.wasm" <<'PY' || true
           import re
           import sys
           from collections import Counter
@@ -528,153 +790,25 @@ jobs:
               print(f"{size:10,d}  ({mono_counts[name]:3d}x)  {name}")
           report("Desktop Wasm sections (bytes including section headers)", sections.items(), len(sections))
           PY
-            fi
-          }
 
-          optimize_bundle() {
-            local name="$1" pkg="$2"
-            wasm-opt -Oz --converge --strip-debug --strip-producers \
-              --enable-bulk-memory --enable-nontrapping-float-to-int \
-              --enable-sign-ext --enable-mutable-globals --enable-simd \
-              "$pkg/${name}_bg.wasm" -o "$pkg/${name}_bg.opt.wasm"
-          }
-
-          measure_desktop_bundle() {
-            local name="$1"
-            local raw="$desktop_pkg/${name}_bg.wasm"
-            local opt="$desktop_pkg/${name}_bg.opt.wasm"
-            optimize_bundle "$name" "$desktop_pkg"
-            local brotli
-            brotli=$(node -e 'const fs = require("node:fs"); const zlib = require("node:zlib"); console.log(zlib.brotliCompressSync(fs.readFileSync(process.argv[1]), { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } }).length)' "$opt")
-            echo "$name Wasm raw bytes $(wc -c < "$raw")"
-            echo "$name Wasm optimized bytes $(wc -c < "$opt")"
-            echo "$name Wasm gzip-9 bytes $(gzip -9 -c "$opt" | wc -c)"
-            echo "$name Wasm Brotli-11 bytes $brotli"
-            echo "$name JS bytes $(wc -c < "$desktop_pkg/$name.js")"
-            if [ "$brotli" -gt 5242880 ]; then
-              echo "::error::${name}_bg.opt.wasm is $brotli Brotli-11 bytes, above the 5242880-byte (5.00 MiB) budget"
-              return 1
-            fi
-          }
-
-          desktop_map="${RUNNER_TEMP:-/tmp}/desktop-wasm.map"
-          trap 'rm -f -- "$desktop_map"' EXIT
-          CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo rustc --locked --profile wasm-release-size -p affine-web-desktop-host --no-default-features --features entry,web-webgpu --lib --crate-type cdylib --target wasm32-unknown-unknown -- "-Clink-arg=--Map=$desktop_map"
-          python3 - "$desktop_map" <<'PY' || true
-          import re
-          import sys
-          from collections import Counter
-          from pathlib import Path
-          from time import perf_counter
-
-          start = perf_counter()
-          symbols, crates = Counter(), Counter()
-          output_bytes = 0
-          linker_bytes = unknown_bytes = 0
-          row = re.compile(r"\s*(?:[\da-f]+|-)\s+(?:[\da-f]+|-)\s+([\da-f]+)( +)(\S.*)")
-          archive = re.compile(r"(?:^|/)lib([^/]+)-[\da-f]+\.rlib\(")
-          # In a Rust v0 symbol, a nested path can start at a crate root.
-          crate_root = re.compile(r"_R(?:N[A-Za-z])*Cs[A-Za-z0-9]*_([1-9][0-9]*)_?")
-          rust_identifier = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
-          data_section = re.compile(r"\.(?:rodata|data)(?:\.|$)")
-
-          try:
-              with Path(sys.argv[1]).open(encoding="utf-8") as linker_map:
-                  in_data = False
-                  for line in linker_map:
-                      match = row.fullmatch(line.rstrip("\n"))
-                      if not match:
-                          continue
-                      size, indent, name = match.groups()
-                      size = int(size, 16)
-                      if len(indent) == 1:
-                          in_data = bool(data_section.match(name))
-                          if in_data:
-                              output_bytes += size
-                      elif in_data and len(indent) == 9 and size:
-                          obj, separator, section = name.rpartition(":(")
-                          if not separator:
-                              continue
-                          section = section.removesuffix(")")
-                          symbol = data_section.sub("", section) or section
-                          crate = archive.search(obj)
-                          root = crate_root.match(symbol)
-                          crate_name = symbol[root.end():root.end() + int(root[1])] if root else ""
-                          if crate:
-                              owner = crate[1]
-                              crates[owner] += size
-                          elif rust_identifier.fullmatch(crate_name):
-                              owner = crate_name
-                              crates[owner] += size
-                          elif obj == "<internal>":
-                              owner = "(linker-generated)"
-                              linker_bytes += size
-                          else:
-                              owner = "(crate unavailable after LTO)"
-                              unknown_bytes += size
-                          # Count the input section once. Symbol aliases can repeat its address.
-                          symbols[owner, symbol] += size
-          except (OSError, UnicodeError) as error:
-              print(f"::warning::Desktop Wasm linker map unavailable ({error})")
-              sys.exit(0)
-
-          if symbols:
-              print(f"Desktop Wasm map input bytes {symbols.total():,} / {output_bytes:,} output bytes")
-              print("Desktop Wasm top 30 data symbols (linker map)")
-              for (owner, name), size in symbols.most_common(30):
-                  print(f"{size:10,d}  {owner}  {name}")
-              print("Desktop Wasm top 20 data by crate (linker map)")
-              for owner, size in crates.most_common(20):
-                  print(f"{size:10,d}  {owner}")
-              print(f"{crates.total():10,d}  inputs with a crate name across {len(crates)} crates")
-              print(f"{unknown_bytes:10,d}  inputs without a crate name after LTO")
-              print(f"{linker_bytes:10,d}  linker-generated inputs")
-              print(f"Desktop Wasm map scan seconds {perf_counter() - start:.3f}")
-          else:
-              print("::warning::Desktop Wasm linker map has no data contributions")
-          PY
-          rm -f -- "$desktop_map"
-          bindgen_bundle affine_desktop "$desktop_pkg" affine_web_desktop_host
-          measure_desktop_bundle affine_desktop > "$desktop_pkg/webgpu-sizes.txt" &
-          webgpu_pid=$!
-          CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo rustc --locked --profile wasm-release-size -p affine-web-desktop-host --no-default-features --features entry,web-webgl --lib --crate-type cdylib --target wasm32-unknown-unknown
-          bindgen_bundle affine_desktop_webgl "$desktop_pkg" affine_web_desktop_host
-          measure_desktop_bundle affine_desktop_webgl > "$desktop_pkg/webgl-sizes.txt" &
-          webgl_pid=$!
-          # Web Desktop bundles the en texts; the host loads the other languages from these pools.
-          node ../ui/i18n/scripts/generate-i18n.mjs --check \
-            --dir ../common/i18n/locales --out ../common/i18n/catalog.rs \
-            --namespace common,shell,doc,settings,cloud,collab,desktop,mobile \
-            --pools-out "$desktop_pkg/i18n"
-
-          # Build search-worker while desktop wasm-opt and Brotli run.
-          # The block search worker of Web Desktop: its own module, loaded at the first search.
-          CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo rustc --locked --profile wasm-worker-size -p affine-web-search-worker --lib --crate-type cdylib --target wasm32-unknown-unknown
-          search_wasm="$desktop_pkg/search-worker.wasm"
-          wasm-opt -Oz --strip-debug --strip-producers \
-            --enable-bulk-memory \
-            --enable-nontrapping-float-to-int \
-            --enable-sign-ext \
-            --enable-mutable-globals \
-            --enable-simd \
-            target/wasm32-unknown-unknown/wasm-worker-size/affine_web_search_worker.wasm -o "$search_wasm"
-          search_gzip=$(gzip -9 -c "$search_wasm" | wc -c | tr -d ' ')
-          echo "Search worker Wasm raw bytes $(wc -c < target/wasm32-unknown-unknown/wasm-worker-size/affine_web_search_worker.wasm)"
-          echo "Search worker Wasm optimized bytes $(wc -c < "$search_wasm")"
-          echo "Search worker Wasm gzip-9 bytes $search_gzip"
-          echo "Search worker Wasm Brotli-11 bytes $(node -e 'const fs = require("node:fs"); const zlib = require("node:zlib"); console.log(zlib.brotliCompressSync(fs.readFileSync(process.argv[1]), { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } }).length)' "$search_wasm")"
-          if [ "$search_gzip" -gt 737280 ]; then
-            echo "::error::search-worker.wasm is $search_gzip gzip-9 bytes, above the 737280-byte (720 KiB) budget"
+          raw="$desktop_pkg/affine_desktop_bg.wasm"
+          opt="$desktop_pkg/affine_desktop_bg.opt.wasm"
+          wasm-opt -Oz --converge --strip-debug --strip-producers \
+            --enable-bulk-memory --enable-nontrapping-float-to-int \
+            --enable-sign-ext --enable-mutable-globals --enable-simd \
+            "$raw" -o "$opt"
+          brotli=$(node -e 'const fs = require("node:fs"); const zlib = require("node:zlib"); console.log(zlib.brotliCompressSync(fs.readFileSync(process.argv[1]), { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } }).length)' "$opt")
+          echo "affine_desktop Wasm raw bytes $(wc -c < "$raw")"
+          echo "affine_desktop Wasm optimized bytes $(wc -c < "$opt")"
+          echo "affine_desktop Wasm gzip-9 bytes $(gzip -9 -c "$opt" | wc -c)"
+          echo "affine_desktop Wasm Brotli-11 bytes $brotli"
+          echo "affine_desktop JS bytes $(wc -c < "$desktop_pkg/affine_desktop.js")"
+          if [ "$brotli" -gt 5242880 ]; then
+            echo "::error::affine_desktop_bg.opt.wasm is $brotli Brotli-11 bytes, above the 5242880-byte (5.00 MiB) budget"
             exit 1
           fi
 
-          desktop_status=0
-          wait "$webgpu_pid" || desktop_status=1
-          wait "$webgl_pid" || desktop_status=1
-          cat "$desktop_pkg/webgpu-sizes.txt" "$desktop_pkg/webgl-sizes.txt"
-          test "$desktop_status" -eq 0
-          desktop_opt="$desktop_pkg/affine_desktop_bg.opt.wasm"
-          python3 - "$desktop_opt" <<'PY' || true
+          python3 - "$opt" <<'PY' || true
           import re
           import sys
           from collections import Counter
@@ -805,57 +939,36 @@ jobs:
                     f"{entropy:.2f} bits/byte  {zero_ratio:6.2%} zeros  {preview!r}")
           print(f"Desktop Wasm island scan seconds {perf_counter() - start:.3f}")
           PY
+
           node --input-type=module - "$desktop_pkg" <<'JS'
           import assert from 'node:assert/strict';
           import { readFile } from 'node:fs/promises';
           import { resolve } from 'node:path';
           import { pathToFileURL } from 'node:url';
 
-          for (const name of ['affine_desktop', 'affine_desktop_webgl']) {
-            const wasm = await import(pathToFileURL(resolve(process.argv[2], name + '.js')));
-            for (const entry of ['default', 'mount_web_desktop_host', 'wasm_desktop_main',
-                'register_web_desktop_font', 'web_desktop_workspace_ids', 'flush_web_desktop']) {
-              assert.equal(typeof wasm[entry], 'function', `${name}: missing ${entry}`);
-            }
-            const bytes = await readFile(resolve(process.argv[2], name + '_bg.opt.wasm'));
-            await wasm.default({ module_or_path: bytes });
+          const name = 'affine_desktop';
+          const wasm = await import(pathToFileURL(resolve(process.argv[2], name + '.js')));
+          for (const entry of ['default', 'mount_web_desktop_host', 'wasm_desktop_main',
+              'register_web_desktop_font', 'web_desktop_workspace_ids', 'flush_web_desktop']) {
+            assert.equal(typeof wasm[entry], 'function', `${name}: missing ${entry}`);
           }
+          const bytes = await readFile(resolve(process.argv[2], name + '_bg.opt.wasm'));
+          await wasm.default({ module_or_path: bytes });
           JS
 
-          node scripts/check-snapshot-prefixes.mjs \
-            "$desktop_pkg/affine_desktop_bg.opt.wasm" \
-            "$desktop_pkg/affine_desktop_webgl_bg.opt.wasm"
-          for name in affine_desktop affine_desktop_webgl; do
-            mv "$desktop_pkg/${name}_bg.opt.wasm" "$desktop_pkg/${name}_bg.wasm"
-          done
-          echo "Build Wasm bundles	$(( $(date +%s) - t0 ))" >> /tmp/np-wasm-timings.tsv
-
-      - name: Run headless Chromium Desktop persistence smoke
-        run: |
-          t0=$(date +%s)
-          node hosts/web/scripts/verify-desktop-persistence.mjs \
-            --pkg artifacts/desktop-pkg \
-            --out artifacts/desktop-persistence
-          echo "Chromium Desktop persistence	$(( $(date +%s) - t0 ))" >> /tmp/np-wasm-timings.tsv
-
-      - name: Upload Web smoke artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: web-wasm-smoke-artifacts
-          path: |
-            packages/frontend/artifacts/desktop-persistence/*.png
-          if-no-files-found: ignore
+          node scripts/check-snapshot-prefixes.mjs "$opt"
+          mv "$opt" "$raw"
+          echo "Build WebGPU Wasm bundle	$(( $(date +%s) - t0 ))" >> /tmp/np-webgpu-wasm-timings.tsv
 
       - name: Summarize step timings
         if: always()
         run: |
-          if [ -s /tmp/np-wasm-timings.tsv ]; then
+          if [ -s /tmp/np-webgpu-wasm-timings.tsv ]; then
             {
-              echo "### WebAssembly Bundle & Chromium Smoke Step Timings"
+              echo "### WebGPU Wasm Bundle & Budget Gate Step Timings"
               echo "| Step | Duration (s) |"
               echo "|---|---:|"
-              awk -F'\t' '{ printf "| %s | %s |\n", $1, $2 }' /tmp/np-wasm-timings.tsv
+              awk -F'\t' '{ printf "| %s | %s |\n", $1, $2 }' /tmp/np-webgpu-wasm-timings.tsv
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
