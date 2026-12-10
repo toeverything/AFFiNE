@@ -2,7 +2,7 @@
 
 use affine_store::workspace_db::{DocCustomPropertyInfoRow, WorkspaceDb, WorkspaceDbTableName};
 use blocksuite_playground_doc::{fractional_index::generate_key_between, try_random_client_id};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::{ClientError, ClientResult, session::WorkspaceSession};
 
@@ -124,30 +124,24 @@ impl WorkspaceSession {
         doc_id: &str,
     ) -> Vec<(DocCustomPropertyInfoRow, String)> {
         let definitions = Self::custom_property_definitions(db);
-        let Some(values) = db
-            .db_table(VALUES)
-            .and_then(|table| table.get_raw_row(doc_id))
-        else {
-            return definitions
-                .into_iter()
-                .map(|row| (row, String::new()))
-                .collect();
-        };
-        let mut field = String::with_capacity("custom:".len() + 32);
-        field.push_str("custom:");
-        definitions
+        if definitions.is_empty() {
+            return Vec::new();
+        }
+        let mut rows: Vec<(DocCustomPropertyInfoRow, String)> = definitions
             .into_iter()
-            .map(|row| {
-                field.truncate("custom:".len());
-                field.push_str(&row.id);
-                let value = values
-                    .get(&field)
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                (row, value)
-            })
-            .collect()
+            .map(|row| (row, String::new()))
+            .collect();
+        if let Some(table) = db.db_table(VALUES) {
+            table.for_each_selected_row_field(&[doc_id], |_, field, read| {
+                if let Some(prop_id) = field.strip_prefix("custom:")
+                    && let Some((_, value)) = rows.iter_mut().find(|(row, _)| row.id == prop_id)
+                    && let Some(text) = read()
+                {
+                    *value = text;
+                }
+            });
+        }
+        rows
     }
 
     pub fn create_custom_property_in(
@@ -260,10 +254,26 @@ impl WorkspaceSession {
         show: Option<&str>,
         delete: bool,
     ) -> ClientResult<Option<Vec<u8>>> {
-        let Some(row) = db.db_table(INFO).and_then(|table| table.get_raw_row(id)) else {
+        let Some(table) = db.db_table(INFO) else {
             return Ok(None);
         };
-        if row.get("isDeleted").and_then(Value::as_bool) == Some(true) {
+        if table.get_row_bool(id, "isDeleted") == Some(true) {
+            return Ok(None);
+        }
+        let mut info_live = false;
+        let mut current_name = None;
+        let mut current_show = None;
+        table.for_each_selected_row_field(&[id], |_, field, read| {
+            info_live = true;
+            if !delete {
+                match field {
+                    "name" if name.is_some() => current_name = read(),
+                    "show" if show.is_some() => current_show = read(),
+                    _ => {}
+                }
+            }
+        });
+        if !info_live {
             return Ok(None);
         }
         let mut fields = Vec::new();
@@ -273,18 +283,12 @@ impl WorkspaceSession {
                 ("additionalData", Some(json!({}))),
             ]);
         } else {
-            if let Some(name) =
-                name.filter(|name| row.get("name").and_then(Value::as_str) != Some(name))
-            {
+            if let Some(name) = name.filter(|name| current_name.as_deref() != Some(*name)) {
                 fields.push(("name", Some(json!(name))));
             }
             if let Some(show) = show.filter(|show| {
                 matches!(*show, "always-show" | "always-hide" | "hide-when-empty")
-                    && row
-                        .get("show")
-                        .and_then(Value::as_str)
-                        .unwrap_or("always-show")
-                        != *show
+                    && current_show.as_deref().unwrap_or("always-show") != *show
             }) {
                 fields.push(("show", Some(json!(show))));
             }
@@ -301,13 +305,24 @@ impl WorkspaceSession {
         id: &str,
         value: &str,
     ) -> ClientResult<Option<Vec<u8>>> {
-        let Some(info) = db.db_table(INFO).and_then(|table| table.get_raw_row(id)) else {
+        let Some(info_table) = db.db_table(INFO) else {
             return Ok(None);
         };
-        if info.get("isDeleted").and_then(Value::as_bool) == Some(true) {
+        if info_table.get_row_bool(id, "isDeleted") == Some(true) {
             return Ok(None);
         }
-        let kind = info.get("type").and_then(Value::as_str);
+        let mut info_live = false;
+        let mut kind = None;
+        info_table.for_each_selected_row_field(&[id], |_, field, read| {
+            info_live = true;
+            if field == "type" {
+                kind = read();
+            }
+        });
+        if !info_live {
+            return Ok(None);
+        }
+        let kind = kind.as_deref();
         let normalized;
         let value = if kind == Some("text") && value.contains('\r') {
             normalized = value.replace("\r\n", "\n").replace('\r', "\n");
@@ -326,17 +341,20 @@ impl WorkspaceSession {
             return Ok(None);
         }
         let field = format!("custom:{id}");
-        let row = db
-            .db_table(VALUES)
-            .and_then(|table| table.get_raw_row(doc_id));
-        let prior = row
-            .as_ref()
-            .and_then(|row| row.get(&field))
-            .and_then(Value::as_str);
-        if prior.unwrap_or_default() == value {
+        let mut row_live = false;
+        let mut prior = None;
+        if let Some(values_table) = db.db_table(VALUES) {
+            values_table.for_each_selected_row_field(&[doc_id], |_, key, read| {
+                row_live = true;
+                if key == field {
+                    prior = read();
+                }
+            });
+        }
+        if prior.as_deref().unwrap_or_default() == value {
             return Ok(None);
         }
-        if row.is_some() {
+        if row_live {
             return Ok(db.patch_db_row_fields(VALUES, doc_id, &[(&field, Some(json!(value)))])?);
         }
         if db.has_db_row_entry(VALUES, doc_id)? {
@@ -524,5 +542,153 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(actual, expected, "doc_id={doc_id}");
         }
+    }
+
+    #[test]
+    fn lazy_custom_property_ops_handle_semi_corrupt_info_bystander_payloads_and_tombstones() {
+        let mut db = WorkspaceDb::new("workspace", "user", 1);
+        db.upsert_db_row(
+            INFO,
+            &json!({"id": "prop-a", "name": "Alpha", "type": "text", "index": "a0"}),
+        )
+        .unwrap();
+        db.upsert_db_row(
+            INFO,
+            &json!({"id": "semi-corrupt", "name": "Legacy", "type": "text", "isDeleted": "yes", "index": "a1"}),
+        )
+        .unwrap();
+
+        // Semi-corrupt INFO row (`"isDeleted": "yes"`) remains writable and editable.
+        assert!(
+            WorkspaceSession::set_custom_property_value_in(
+                &mut db,
+                "doc-semi",
+                "semi-corrupt",
+                "kept",
+            )
+            .unwrap()
+            .is_some()
+        );
+        assert!(
+            WorkspaceSession::edit_custom_property_in(
+                &mut db,
+                "semi-corrupt",
+                Some("Renamed"),
+                Some("always-hide"),
+                false,
+            )
+            .unwrap()
+            .is_some()
+        );
+        assert!(
+            WorkspaceSession::edit_custom_property_in(
+                &mut db,
+                "semi-corrupt",
+                Some("Renamed"),
+                Some("always-hide"),
+                false,
+            )
+            .unwrap()
+            .is_none()
+        );
+
+        // 3.2 MiB bystander fields in VALUES are skipped on reads and preserved on writes.
+        let bystander = "x".repeat(3_200 * 1024);
+        let extra = "y".repeat(64 * 1024);
+        db.upsert_db_row(
+            VALUES,
+            &json!({
+                "id": "doc-big",
+                "custom:prop-a": "initial",
+                "custom:bystander": bystander,
+                "bigExtra": extra,
+            }),
+        )
+        .unwrap();
+        let big_rows = WorkspaceSession::custom_property_rows(&db, "doc-big");
+        assert_eq!(
+            big_rows
+                .iter()
+                .map(|(def, val)| (def.id.as_str(), val.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("prop-a", "initial")]
+        );
+        // Verify raw VALUES write succeeded on semi-corrupt INFO row before deletion.
+        assert_eq!(
+            db.db_table(VALUES)
+                .unwrap()
+                .get_raw_row("doc-semi")
+                .unwrap()["custom:semi-corrupt"],
+            "kept"
+        );
+        assert!(
+            WorkspaceSession::set_custom_property_value_in(&mut db, "doc-big", "prop-a", "initial")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            WorkspaceSession::set_custom_property_value_in(&mut db, "doc-big", "prop-a", "updated")
+                .unwrap()
+                .is_some()
+        );
+        let raw_big = db.db_table(VALUES).unwrap().get_raw_row("doc-big").unwrap();
+        assert_eq!(raw_big["custom:prop-a"], "updated");
+        assert_eq!(
+            raw_big["custom:bystander"].as_str().map(str::len),
+            Some(3_200 * 1024)
+        );
+        assert_eq!(raw_big["bigExtra"].as_str().map(str::len), Some(64 * 1024));
+
+        // Missing/empty/soft-deleted VALUES rows keep exact prior/resurrection semantics.
+        assert!(
+            WorkspaceSession::set_custom_property_value_in(&mut db, "doc-missing", "prop-a", "")
+                .unwrap()
+                .is_none()
+        );
+        db.upsert_db_row(VALUES, &json!({"id": "doc-deleted", "custom:prop-a": "v"}))
+            .unwrap();
+        db.soft_delete_db_row(VALUES, "doc-deleted").unwrap();
+        assert_eq!(
+            WorkspaceSession::custom_property_rows(&db, "doc-deleted")[0].1,
+            ""
+        );
+        assert!(
+            WorkspaceSession::set_custom_property_value_in(&mut db, "doc-deleted", "prop-a", "")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            WorkspaceSession::set_custom_property_value_in(&mut db, "doc-deleted", "prop-a", "new")
+                .unwrap()
+                .is_none()
+        );
+
+        // Soft-deleting semi-corrupt INFO row blocks subsequent edits and value writes.
+        assert!(
+            WorkspaceSession::edit_custom_property_in(&mut db, "semi-corrupt", None, None, true)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            WorkspaceSession::edit_custom_property_in(
+                &mut db,
+                "semi-corrupt",
+                Some("AfterDelete"),
+                None,
+                false,
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            WorkspaceSession::set_custom_property_value_in(
+                &mut db,
+                "doc-semi",
+                "semi-corrupt",
+                "after-delete",
+            )
+            .unwrap()
+            .is_none()
+        );
     }
 }

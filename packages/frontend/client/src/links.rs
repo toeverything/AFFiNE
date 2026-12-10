@@ -5,7 +5,7 @@
 //! and merges read-only cloud `aggregate` hits so up-to-date local snapshots always
 //! override stale cloud responses. Never touches `<spaceId>.db` `idx_snapshots`/`indexer_sync`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use blocksuite_playground_doc::refs::{
     DocRefEdge, DocSnapshot, OutboundRefKind, extract_outbound_doc_refs,
@@ -81,16 +81,91 @@ impl LinkGraph {
         {
             return;
         }
-        self.remove_outbound_only(source_doc_id);
-        for edge in &edges {
-            self.reverse
-                .entry(edge.target_doc_id.clone())
-                .or_default()
-                .push(edge.clone());
+        if self
+            .forward
+            .get(source_doc_id)
+            .is_some_and(|prev| prev == &edges)
+        {
+            if let Some(clock) = self.indexed_clocks.get_mut(source_doc_id) {
+                *clock = doc_clock;
+            } else {
+                self.indexed_clocks
+                    .insert(source_doc_id.to_string(), doc_clock);
+            }
+            return;
         }
-        self.forward.insert(source_doc_id.to_string(), edges);
-        self.indexed_clocks
-            .insert(source_doc_id.to_string(), doc_clock);
+        let old_edges = self
+            .forward
+            .get_mut(source_doc_id)
+            .map(std::mem::take)
+            .unwrap_or_default();
+        if old_edges.is_empty() {
+            for edge in &edges {
+                self.reverse
+                    .entry(edge.target_doc_id.clone())
+                    .or_default()
+                    .push(edge.clone());
+            }
+        } else if edges.is_empty() {
+            self.remove_reverse_edges(source_doc_id, &old_edges);
+        } else {
+            let prefix = old_edges
+                .iter()
+                .zip(edges.iter())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let suffix = old_edges[prefix..]
+                .iter()
+                .rev()
+                .zip(edges[prefix..].iter().rev())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let old_mid = &old_edges[prefix..old_edges.len() - suffix];
+            let new_mid = &edges[prefix..edges.len() - suffix];
+            let mut seen_targets = HashSet::with_capacity(old_mid.len() + new_mid.len());
+            for edge in old_mid.iter().chain(new_mid.iter()) {
+                let target = edge.target_doc_id.as_str();
+                if !seen_targets.insert(target) {
+                    continue;
+                }
+                if old_mid
+                    .iter()
+                    .filter(|e| e.target_doc_id == target)
+                    .eq(new_mid.iter().filter(|e| e.target_doc_id == target))
+                {
+                    continue;
+                }
+                if let Some(rev) = self.reverse.get_mut(target) {
+                    rev.retain(|e| e.source_doc_id != source_doc_id);
+                    for new_edge in edges.iter().filter(|e| e.target_doc_id == target) {
+                        rev.push(new_edge.clone());
+                    }
+                    if rev.is_empty() {
+                        self.reverse.remove(target);
+                    }
+                } else {
+                    let new_for_target: Vec<DocRefEdge> = edges
+                        .iter()
+                        .filter(|e| e.target_doc_id == target)
+                        .cloned()
+                        .collect();
+                    if !new_for_target.is_empty() {
+                        self.reverse.insert(target.to_string(), new_for_target);
+                    }
+                }
+            }
+        }
+        if let Some(slot) = self.forward.get_mut(source_doc_id) {
+            *slot = edges;
+        } else {
+            self.forward.insert(source_doc_id.to_string(), edges);
+        }
+        if let Some(clock) = self.indexed_clocks.get_mut(source_doc_id) {
+            *clock = doc_clock;
+        } else {
+            self.indexed_clocks
+                .insert(source_doc_id.to_string(), doc_clock);
+        }
     }
 
     /// Immediately detach all outbound edges when a document moves to Trash.
@@ -213,19 +288,32 @@ impl LinkGraph {
 
     fn remove_outbound_only(&mut self, source_doc_id: &str) {
         if let Some(old_edges) = self.forward.remove(source_doc_id) {
-            let mut prev_target: Option<&str> = None;
-            for edge in &old_edges {
-                let target = edge.target_doc_id.as_str();
-                if prev_target == Some(target) {
-                    continue;
-                }
-                prev_target = Some(target);
-                if let Some(rev) = self.reverse.get_mut(target) {
-                    rev.retain(|e| e.source_doc_id != source_doc_id);
-                    if rev.is_empty() {
-                        self.reverse.remove(target);
-                    }
-                }
+            self.remove_reverse_edges(source_doc_id, &old_edges);
+        }
+    }
+
+    fn remove_reverse_edges(&mut self, source_doc_id: &str, old_edges: &[DocRefEdge]) {
+        if old_edges.is_empty() {
+            return;
+        }
+        if let [only] = old_edges {
+            self.retain_other_sources(only.target_doc_id.as_str(), source_doc_id);
+            return;
+        }
+        let mut seen = HashSet::with_capacity(old_edges.len());
+        for edge in old_edges {
+            let target = edge.target_doc_id.as_str();
+            if seen.insert(target) {
+                self.retain_other_sources(target, source_doc_id);
+            }
+        }
+    }
+
+    fn retain_other_sources(&mut self, target: &str, source_doc_id: &str) {
+        if let Some(rev) = self.reverse.get_mut(target) {
+            rev.retain(|e| e.source_doc_id != source_doc_id);
+            if rev.is_empty() {
+                self.reverse.remove(target);
             }
         }
     }
@@ -584,5 +672,65 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn replace_edges_handles_empty_noop_duplicate_multisets_and_repeated_hub_removal() {
+        let mut graph = LinkGraph::new();
+
+        // First-time empty edge insertion stores forward entry and advances clock on repeat no-op.
+        graph.replace_edges("doc-empty", Vec::new(), 1);
+        assert_eq!(graph.indexed_clock("doc-empty"), Some(1));
+        assert!(graph.outbound_edges("doc-empty").is_empty());
+        graph.replace_edges("doc-empty", Vec::new(), 4);
+        assert_eq!(graph.indexed_clock("doc-empty"), Some(4));
+        assert!(graph.outbound_edges("doc-empty").is_empty());
+
+        // Seed another source on `hub` to ensure remove/delta preserves other sources' edges.
+        let other_hub = edge("doc-other", "hub", "b-o", OutboundRefKind::InlineMention);
+        graph.replace_edges("doc-other", vec![other_hub.clone()], 1);
+
+        let e1 = edge("doc-src", "hub", "b1", OutboundRefKind::InlineMention);
+        let e2 = edge("doc-src", "hub", "b2", OutboundRefKind::EmbedLinkedDoc);
+        let ea = edge("doc-src", "a", "ba", OutboundRefKind::InlineMention);
+        let eb = edge("doc-src", "b", "bb", OutboundRefKind::DatabaseCell);
+
+        // Duplicate same-target edges [e1, e1] + no-op clock advance + reorder + add/remove.
+        graph.replace_edges("doc-src", vec![e1.clone(), e1.clone()], 1);
+        assert_eq!(
+            graph.inbound_edges("hub"),
+            &[other_hub.clone(), e1.clone(), e1.clone()]
+        );
+        graph.replace_edges("doc-src", vec![e1.clone(), e1.clone()], 2);
+        assert_eq!(graph.indexed_clock("doc-src"), Some(2));
+        assert_eq!(
+            graph.inbound_edges("hub"),
+            &[other_hub.clone(), e1.clone(), e1.clone()]
+        );
+
+        // [e1, e1] -> [e1, e2] -> [e2, e1] -> [e2] -> [hub, a, hub, b, hub].
+        let steps: [(Vec<DocRefEdge>, &[DocRefEdge]); 4] = [
+            (vec![e1.clone(), e2.clone()], &[e1.clone(), e2.clone()]),
+            (vec![e2.clone(), e1.clone()], &[e2.clone(), e1.clone()]),
+            (vec![e2.clone()], std::slice::from_ref(&e2)),
+            (
+                vec![e1.clone(), ea, e2.clone(), eb, e1.clone()],
+                &[e1.clone(), e2.clone(), e1],
+            ),
+        ];
+        for (idx, (next_edges, expected_src_hub)) in steps.into_iter().enumerate() {
+            graph.replace_edges("doc-src", next_edges, (idx + 3) as u64);
+            let mut expected = vec![other_hub.clone()];
+            expected.extend_from_slice(expected_src_hub);
+            assert_eq!(graph.inbound_edges("hub"), expected.as_slice());
+        }
+        assert_eq!(graph.inbound_edges("a").len(), 1);
+        assert_eq!(graph.inbound_edges("b").len(), 1);
+
+        // Removing [hub, a, hub, b, hub] clears all reverse entries for doc-src without touching doc-other.
+        graph.remove_doc("doc-src");
+        assert!(graph.inbound_edges("a").is_empty());
+        assert!(graph.inbound_edges("b").is_empty());
+        assert_eq!(graph.inbound_edges("hub"), &[other_hub]);
     }
 }

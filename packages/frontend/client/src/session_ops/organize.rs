@@ -274,9 +274,11 @@ impl WorkspaceSession {
     }
 
     fn is_favorite(&self, target: &FavoriteRef) -> bool {
-        self.favorites()
-            .iter()
-            .any(|record| &record.target == target)
+        self.directory
+            .lock_directory()
+            .db()
+            .has_favorite(target)
+            .unwrap_or(false)
     }
 
     fn push_favorite_update(&mut self, diff: Option<Vec<u8>>, now_ms: i64) -> ClientResult<bool> {
@@ -864,6 +866,73 @@ mod tests {
         ];
         for (name, rows, start, expected) in cases {
             assert_eq!(subtree_row_ids(&rows, start), expected, "{name}");
+        }
+    }
+
+    #[cfg(feature = "cloud-sync")]
+    #[test]
+    fn is_doc_favorite_matches_favorites_across_legacy_tombstones_and_corrupt_rows() {
+        let mut session = cloud_session(77);
+
+        // Legacy fallback from `db$docProperties.favorite == true` before favorite table exists.
+        {
+            let mut dir = session.directory().lock_directory();
+            let db = dir.db_mut();
+            db.upsert_db_row(
+                WorkspaceDbTableName::DocProperties,
+                &json!({"id": "doc-legacy", "favorite": true}),
+            )
+            .unwrap();
+            db.upsert_db_row(
+                WorkspaceDbTableName::DocProperties,
+                &json!({"id": "doc-not-fav", "favorite": false}),
+            )
+            .unwrap();
+        }
+        assert!(session.is_doc_favorite("doc-legacy"));
+        assert!(!session.is_doc_favorite("doc-not-fav"));
+        assert!(!session.is_doc_favorite(""));
+
+        // Normal favorite + unfavorite (creates a tombstone row in userdata$user$favorite).
+        assert!(session.set_doc_favorite("doc-live", true, 1_100).unwrap());
+        assert!(session.set_doc_favorite("doc-tomb", true, 1_110).unwrap());
+        assert!(session.set_doc_favorite("doc-tomb", false, 1_120).unwrap());
+
+        // Corrupt rows missing `"index"` or with non-string `"index"`.
+        {
+            let mut dir = session.directory().lock_directory();
+            let db = dir.db_mut();
+            db.upsert_userdata_row(
+                UserdataTableName::Favorite,
+                &json!({"key": "doc:doc-no-idx"}),
+            )
+            .unwrap();
+            db.upsert_userdata_row(
+                UserdataTableName::Favorite,
+                &json!({"key": "doc:doc-bad-idx", "index": 123}),
+            )
+            .unwrap();
+        }
+
+        let cases = [
+            ("doc-legacy", true),
+            ("doc-live", true),
+            ("doc-tomb", false),
+            ("doc-not-fav", false),
+            ("doc-no-idx", false),
+            ("doc-bad-idx", false),
+            ("doc-absent", false),
+            ("", false),
+        ];
+        let listed: BTreeSet<String> = session
+            .favorites()
+            .into_iter()
+            .filter(|rec| rec.target.kind == FavoriteKind::Doc)
+            .map(|rec| rec.target.id)
+            .collect();
+        for (doc_id, expected) in cases {
+            assert_eq!(session.is_doc_favorite(doc_id), expected, "doc_id={doc_id}");
+            assert_eq!(listed.contains(doc_id), expected, "parity doc_id={doc_id}");
         }
     }
 }
