@@ -76,6 +76,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "unicode-normalization",
  "y-octo",
 ]
 
@@ -119,7 +120,6 @@ dependencies = [
  "ui-i18n",
  "ui-kit",
  "ui-tokens",
- "unicode-normalization",
  "wasm-bindgen",
  "y-octo",
 ]

@@ -20,11 +20,19 @@ fn trimmed(form: &Form, name: &str) -> String {
     text(form, name).trim().to_owned()
 }
 
+pub(super) fn kind(form: &Form) -> &'static str {
+    match text(form, "storage.kind") {
+        S3 => S3,
+        R2 => R2,
+        _ => LOCAL,
+    }
+}
+
 pub(super) fn config(form: &Form) -> ObjectStorageConfig {
     let bucket = trimmed(form, "storage.bucket");
     let access_key_id = text(form, "storage.access_key").to_owned();
     let secret_access_key = text(form, "storage.secret").to_owned();
-    match text(form, "storage.kind") {
+    match kind(form) {
         S3 => {
             let endpoint = trimmed(form, "storage.endpoint");
             ObjectStorageConfig::S3 {
@@ -61,11 +69,7 @@ pub(super) fn render(
     app: &mut App,
 ) -> Div {
     let (locale, palette) = (ctx.locale, ctx.palette);
-    let kind = match text(&ctx.form, "storage.kind") {
-        S3 => S3,
-        R2 => R2,
-        _ => LOCAL,
-    };
+    let kind = kind(&ctx.form);
     let kinds = [
         (
             "settings.storage.local",

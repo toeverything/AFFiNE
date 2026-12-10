@@ -33,7 +33,7 @@ use ui_tokens::{ThemeMode, icons};
 
 use super::{
     AdminDialog, AdminNotice, AdminPage, AdminPorts, AdminSession, AdminTab, AdminTarget, Danger,
-    ops::DEFAULT_PASSWORD_LIMITS, widgets::SECRET_FIELDS,
+    ops::DEFAULT_PASSWORD_LIMITS,
 };
 use crate::{
     DesktopAppState, DesktopModal, DesktopShellView, cloud::CloudDialog, register_desktop_fonts,
@@ -52,11 +52,15 @@ struct Server {
     fail_mail: Option<AdminError>,
     /// The refusal of each settings save.
     fail_apply: Option<AdminError>,
+    /// The refusal of each settings read.
+    fail_settings: Option<AdminError>,
     /// The settings that a read gives, in place of `settings()`.
     settings: Option<AdminSettings>,
     keys: SigningKeysSummary,
     /// Holds every answer while it is `true`, with the wakers of the held answers.
     held: bool,
+    /// Holds only `settings` reads while `true`.
+    hold_settings: bool,
     wakers: Vec<Waker>,
     calls: Vec<String>,
 }
@@ -73,18 +77,26 @@ impl Fake {
         self.0.borrow().calls.clone()
     }
 
-    /// `result` once no test holds the answers.
-    fn answer<'a, T: 'a>(&self, result: Result<T, AdminError>) -> AdminFuture<'a, T> {
+    fn answer_when<'a, T: 'a>(
+        &self,
+        result: Result<T, AdminError>,
+        hold_settings: bool,
+    ) -> AdminFuture<'a, T> {
         let server = self.0.clone();
         let mut result = Some(result);
         Box::pin(poll_fn(move |cx| {
             let mut server = server.borrow_mut();
-            if server.held {
+            if server.held || (hold_settings && server.hold_settings) {
                 server.wakers.push(cx.waker().clone());
                 return Poll::Pending;
             }
             Poll::Ready(result.take().unwrap_or(Err(AdminError::Unsupported)))
         }))
+    }
+
+    /// `result` once no test holds the answers.
+    fn answer<'a, T: 'a>(&self, result: Result<T, AdminError>) -> AdminFuture<'a, T> {
+        self.answer_when(result, false)
     }
 
     fn hold(&self, held: bool) {
@@ -96,6 +108,15 @@ impl Fake {
         if !held {
             wakers.into_iter().for_each(Waker::wake);
         }
+    }
+
+    fn release_settings(&self) {
+        let wakers = {
+            let mut server = self.0.borrow_mut();
+            server.hold_settings = false;
+            std::mem::take(&mut server.wakers)
+        };
+        wakers.into_iter().for_each(Waker::wake);
     }
 
     fn done<'a>(&self, call: String) -> AdminFuture<'a, ()> {
@@ -242,8 +263,13 @@ impl AdminPort for Fake {
     }
     fn settings<'a>(&'a mut self, _: &'a AccountScope) -> AdminFuture<'a, AdminSettings> {
         self.call("settings");
-        let read = self.0.borrow().settings.clone();
-        self.answer(Ok(read.unwrap_or_else(settings)))
+        let server = self.0.borrow();
+        let result = match &server.fail_settings {
+            Some(error) => Err(error.clone()),
+            None => Ok(server.settings.clone().unwrap_or_else(settings)),
+        };
+        drop(server);
+        self.answer_when(result, true)
     }
     fn validate_settings<'a>(
         &'a mut self,
@@ -543,10 +569,32 @@ impl Shell {
         self.update(|view, _, _| f(view.admin.session.as_mut().expect("admin session")))
     }
 
+    fn replace_input(&self, id: &str, name: &str, text: &str) {
+        self.click(id);
+        let utf16_len = self.session(|session| session.value(name).encode_utf16().count());
+        let mut window = self.window.clone();
+        let mut input = window.take_input_handler().expect("focused input");
+        input.replace_text_in_range(Some(0..utf16_len), text);
+        window.set_input_handler(input);
+        self.platform.run_until_parked();
+        self.window.request_frame();
+    }
+
+    fn input_text(&self, id: &str) -> String {
+        self.click(id);
+        let mut window = self.window.clone();
+        let mut input = window.take_input_handler().expect("focused input");
+        let text = input
+            .text_for_range(0..usize::MAX, &mut None)
+            .unwrap_or_default();
+        window.set_input_handler(input);
+        text
+    }
+
     fn type_into(&self, values: &[(&'static str, &str)]) {
         self.session(|session| {
             for (name, value) in values {
-                session.form.insert(name, (*value).to_owned());
+                session.set_field(name, (*value).to_owned());
             }
         });
     }
@@ -1099,7 +1147,9 @@ mod cases {
             reads + 1,
             "a save reads the settings again"
         );
-        let draft = shell.session(|session| session.draft);
+        let basics_draft = shell.session(|session| session.draft_for("basics.name"));
+        let mailer_pw_draft = shell.session(|session| session.draft_for("mailer.password"));
+        shell.click("desktop.admin.field.basics.name");
         shell.type_into(&[
             ("mailer.password", "smtp-secret"),
             ("storage.secret", "s3-secret"),
@@ -1111,18 +1161,34 @@ mod cases {
             "{applied:?}"
         );
         assert!(!applied.concat().contains("secret\""), "{applied:?}");
-        let (form, notice, newer) = shell.session(|session| {
+        let (form, notice, basics_draft_after, mailer_pw_draft_after) = shell.session(|session| {
             (
                 session.form.clone(),
                 session.notice.clone(),
-                session.draft > draft,
+                session.draft_for("basics.name"),
+                session.draft_for("mailer.password"),
             )
         });
-        for name in SECRET_FIELDS {
-            assert!(!form.contains_key(name), "{name} stays in the form");
-        }
+        assert!(!form.contains_key("mailer.password"));
+        assert_eq!(
+            form.get("storage.secret").map(String::as_str),
+            Some("s3-secret"),
+            "cross-group secret draft stays"
+        );
         assert_eq!(notice, Some(AdminNotice::HotApplied));
-        assert!(newer, "new inputs drop the typed secrets");
+        assert!(
+            mailer_pw_draft_after > mailer_pw_draft,
+            "submitted group secret input gets a new draft key"
+        );
+        assert_eq!(
+            basics_draft_after, basics_draft,
+            "other inputs keep their draft key and focus"
+        );
+        shell.type_keys("!");
+        assert_eq!(
+            shell.session(|session| session.value("basics.name")),
+            "Notes!"
+        );
         // Another page drops every value of the form.
         shell.type_into(&[("oauth.secret", "client-secret")]);
         shell.update(|view, _, cx| view.select_admin_tab(AdminTab::About, cx));
@@ -1338,6 +1404,7 @@ mod cases {
         ]);
         // Another administrator changed the external URL meanwhile.
         let mut changed = settings();
+        changed.basics.name = Some("Team notes".into());
         changed.basics.external_url = "https://new.example.com".into();
         shell.server.0.borrow_mut().settings = Some(changed);
         shell.server.hold(true);
@@ -1387,7 +1454,7 @@ mod cases {
     }
 
     #[test]
-    fn a_failed_save_drops_the_secrets_too() {
+    fn a_failed_save_drops_only_its_group_secrets_and_keeps_cross_group_drafts() {
         let shell = Shell::new();
         shell.server.0.borrow_mut().fail_apply = Some(AdminError::TransientNetwork);
         open_settings(&shell);
@@ -1399,9 +1466,11 @@ mod cases {
         shell.click("desktop.admin.settings.mailer.save");
         let (form, notice) =
             shell.session(|session| (session.form.clone(), session.notice.clone()));
-        for name in SECRET_FIELDS {
-            assert!(!form.contains_key(name), "{name} stays in the form");
-        }
+        assert!(!form.contains_key("mailer.password"));
+        assert_eq!(
+            form.get("oauth.secret").map(String::as_str),
+            Some("client-secret")
+        );
         assert_eq!(
             form.get("basics.name").map(String::as_str),
             Some("Team notes")
@@ -1409,6 +1478,212 @@ mod cases {
         assert_eq!(
             notice,
             Some(AdminNotice::Failed(AdminError::TransientNetwork))
+        );
+    }
+
+    #[test]
+    fn settings_cancel_shows_only_for_dirty_groups_and_discards_only_its_group() {
+        let shell = Shell::new();
+        open_settings(&shell);
+        let cancel_ids = |shell: &Shell| {
+            shell.update(|_, window, _| {
+                (window.frame_snapshot().elements.keys())
+                    .filter(|id| {
+                        id.starts_with("desktop.admin.settings.") && id.ends_with(".cancel")
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert!(cancel_ids(&shell).is_empty());
+
+        shell.type_into(&[
+            ("access.min", "40"),
+            ("mailer.host", "smtp.dirty.example.com"),
+        ]);
+        assert_eq!(
+            cancel_ids(&shell),
+            [
+                "desktop.admin.settings.access.cancel",
+                "desktop.admin.settings.mailer.cancel"
+            ]
+        );
+        shell.click("desktop.admin.settings.access.save");
+        assert!(!shell.session(|session| session.issues.is_empty()));
+
+        shell.click("desktop.admin.settings.access.cancel");
+        assert_eq!(
+            shell.session(|session| (
+                session.value("access.min"),
+                session.value("mailer.host"),
+                session.issues.clone(),
+                session.notice.clone(),
+            )),
+            (
+                "8".to_owned(),
+                "smtp.dirty.example.com".to_owned(),
+                Vec::new(),
+                None,
+            )
+        );
+        assert_eq!(cancel_ids(&shell), ["desktop.admin.settings.mailer.cancel"]);
+
+        shell.click("desktop.admin.settings.storage.s3");
+        shell.type_into(&[("storage.bucket", "blobs")]);
+        assert_eq!(
+            cancel_ids(&shell),
+            [
+                "desktop.admin.settings.mailer.cancel",
+                "desktop.admin.settings.storage.cancel"
+            ]
+        );
+        shell.click("desktop.admin.settings.storage.cancel");
+        assert_eq!(
+            shell.session(|session| (
+                session.value("storage.kind"),
+                session.value("storage.bucket")
+            )),
+            ("local".to_owned(), String::new())
+        );
+        assert_eq!(cancel_ids(&shell), ["desktop.admin.settings.mailer.cancel"]);
+
+        // Switching OAuth provider alone does not mark the group dirty; Cancel keeps provider.
+        shell.click("desktop.admin.settings.oauth.github");
+        assert_eq!(cancel_ids(&shell), ["desktop.admin.settings.mailer.cancel"]);
+        shell.type_into(&[("oauth.client_id", "gh-client")]);
+        assert_eq!(
+            cancel_ids(&shell),
+            [
+                "desktop.admin.settings.mailer.cancel",
+                "desktop.admin.settings.oauth.cancel"
+            ]
+        );
+        shell.click("desktop.admin.settings.oauth.cancel");
+        assert_eq!(
+            shell.session(|session| (
+                session.value("oauth.provider"),
+                session.value("oauth.client_id"),
+            )),
+            ("1".to_owned(), String::new())
+        );
+        assert_eq!(cancel_ids(&shell), ["desktop.admin.settings.mailer.cancel"]);
+    }
+
+    #[test]
+    fn save_reread_takes_normalized_value_unless_edited_in_flight_even_back_to_original() {
+        let shell = Shell::new();
+        open_settings(&shell);
+
+        // 1. Focused SettingsTextInput save path syncs rendered text to server-normalized value.
+        let mut normalized = settings();
+        normalized.basics.name = Some("Normalized B".into());
+        shell.server.0.borrow_mut().settings = Some(normalized);
+        shell.replace_input(
+            "desktop.admin.field.basics.name",
+            "basics.name",
+            "  Raw B  ",
+        );
+        assert_eq!(
+            shell.input_text("desktop.admin.field.basics.name"),
+            "  Raw B  "
+        );
+        shell.click("desktop.admin.settings.basics.save");
+        assert_eq!(
+            shell.session(|session| session.value("basics.name")),
+            "Normalized B"
+        );
+        assert_eq!(
+            shell.input_text("desktop.admin.field.basics.name"),
+            "Normalized B"
+        );
+
+        // 2. Blurred SettingsTextInput whitespace-trimming path ("  Raw B  " -> "Raw B").
+        let mut trimmed = settings();
+        trimmed.basics.name = Some("Raw B".into());
+        shell.server.0.borrow_mut().settings = Some(trimmed);
+        shell.replace_input(
+            "desktop.admin.field.basics.name",
+            "basics.name",
+            "  Raw B  ",
+        );
+        shell.click("desktop.admin.field.basics.url");
+        shell.click("desktop.admin.settings.basics.save");
+        assert_eq!(shell.input_text("desktop.admin.field.basics.name"), "Raw B");
+
+        // 3. Held reread: user edits field back to original A while reread is in-flight.
+        let mut next_server = settings();
+        next_server.basics.name = Some("Server B".into());
+        shell.server.0.borrow_mut().settings = Some(next_server);
+        shell.type_into(&[("basics.name", "Draft B")]);
+        shell.server.0.borrow_mut().hold_settings = true;
+        shell.click("desktop.admin.settings.basics.save");
+
+        // User edits back to "Raw B" (the pre-save value A) while reread is pending.
+        shell.type_into(&[("basics.name", "Raw B")]);
+        shell.server.release_settings();
+        shell.update(|_, _, _| {});
+
+        assert_eq!(
+            shell.session(|session| (
+                session.value("basics.name"),
+                session
+                    .settings
+                    .as_ref()
+                    .and_then(|s| s.basics.name.clone()),
+            )),
+            ("Raw B".to_owned(), Some("Server B".to_owned()))
+        );
+    }
+
+    #[test]
+    fn stale_settings_read_is_ignored_and_failed_read_clears_saved_group() {
+        let shell = Shell::new();
+        open_settings(&shell);
+
+        // 1. Failed settings reread after save clears `settings_read_saved_group`.
+        shell.server.0.borrow_mut().fail_settings = Some(AdminError::TransientNetwork);
+        shell.type_into(&[("basics.name", "Team notes")]);
+        shell.click("desktop.admin.settings.basics.save");
+        assert_eq!(
+            shell.session(|session| (
+                session.settings_error.clone(),
+                session.settings_read_saved_group,
+            )),
+            (Some(AdminError::TransientNetwork), None)
+        );
+        shell.server.0.borrow_mut().fail_settings = None;
+
+        // 2. Out-of-order stale `Read::Settings` replies (both Ok and Err) are ignored.
+        let (target, open, latest_read) =
+            shell.session(|session| (session.target.clone(), session.open, session.settings_read));
+        let stale_read = latest_read.saturating_sub(1);
+        let mut stale_settings = settings();
+        stale_settings.basics.name = Some("Stale Server".into());
+        shell.update(|view, _, cx| {
+            view.finish_read(
+                &target,
+                open,
+                crate::admin_modal::ops::Read::Settings(stale_read),
+                Ok(crate::admin_modal::ops::Reply::Settings(stale_settings)),
+                cx,
+            );
+            view.finish_read(
+                &target,
+                open,
+                crate::admin_modal::ops::Read::Settings(stale_read),
+                Err(AdminError::QuotaExceeded),
+                cx,
+            );
+        });
+        assert_eq!(
+            shell.session(|session| (
+                session
+                    .settings
+                    .as_ref()
+                    .and_then(|s| s.basics.name.clone()),
+                session.settings_error.clone(),
+            )),
+            (Some("Notes".to_owned()), Some(AdminError::TransientNetwork))
         );
     }
 

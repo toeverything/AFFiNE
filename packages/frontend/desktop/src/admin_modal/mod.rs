@@ -172,6 +172,8 @@ pub(crate) struct AdminSession {
     /// The refusal of the last `About` read.
     pub(crate) about_error: Option<AdminError>,
     pub(crate) settings: Option<AdminSettings>,
+    /// Numbers the settings reads. Only the answer of the last one shows.
+    pub(crate) settings_read: u64,
     /// The refusal of the last settings read.
     pub(crate) settings_error: Option<AdminError>,
     /// `None` also when the server does not tell the counts.
@@ -183,8 +185,8 @@ pub(crate) struct AdminSession {
     pub(crate) issues: Vec<ValidationIssue>,
     /// The settings group of the last check or save, where its notice shows.
     pub(crate) group: Option<SettingsGroup>,
-    /// The number of the settings save that runs.
-    pub(crate) applying: Option<u64>,
+    /// The number and group of the settings save that runs.
+    pub(crate) applying: Option<(u64, SettingsGroup)>,
     /// The refusal of the last mail delivery read. `None` also when the server does not tell
     /// the counts.
     pub(crate) mail_delivery_error: Option<AdminError>,
@@ -201,8 +203,20 @@ pub(crate) struct AdminSession {
     /// Numbers the requests. An answer of an older number applies only its effects on the
     /// server, never its data.
     pub(crate) request: u64,
+    /// Monotonic counter for draft key generations across whole-form and per-field resets.
+    draft_seq: u64,
     /// Numbers the drafts of the form inputs. A new number starts new inputs.
     pub(crate) draft: u64,
+    /// Per-field draft key overrides so clearing secrets or one group keeps focus elsewhere.
+    field_drafts: BTreeMap<&'static str, u64>,
+    /// Monotonic counter for user edits per field.
+    edit_seq: u64,
+    /// Latest edit revision of each field.
+    field_rev: BTreeMap<&'static str, u64>,
+    /// Field edit revisions captured when the current settings reread was started.
+    pub(crate) settings_read_revs: BTreeMap<&'static str, u64>,
+    /// The group whose save triggered the current settings reread.
+    pub(crate) settings_read_saved_group: Option<SettingsGroup>,
     /// The values of the form inputs of the draft, by input name.
     pub(crate) form: BTreeMap<&'static str, String>,
 }
@@ -222,6 +236,7 @@ impl AdminSession {
             users_error: None,
             about_error: None,
             settings: None,
+            settings_read: 0,
             settings_error: None,
             mail_delivery: None,
             keys: None,
@@ -238,7 +253,13 @@ impl AdminSession {
             created: None,
             busy: false,
             request: 0,
+            draft_seq: 0,
             draft: 0,
+            field_drafts: BTreeMap::new(),
+            edit_seq: 0,
+            field_rev: BTreeMap::new(),
+            settings_read_revs: BTreeMap::new(),
+            settings_read_saved_group: None,
             form: BTreeMap::new(),
         }
     }
@@ -248,18 +269,43 @@ impl AdminSession {
         self.form.get(name).cloned().unwrap_or_default()
     }
 
+    /// The draft generation key for input `name`.
+    pub(crate) fn draft_for(&self, name: &str) -> u64 {
+        self.field_drafts.get(name).copied().unwrap_or(self.draft)
+    }
+
+    /// Advance the draft generation key for input `name` only, leaving other inputs' focus intact.
+    pub(crate) fn bump_field_draft(&mut self, name: &'static str) {
+        self.draft_seq += 1;
+        self.field_drafts.insert(name, self.draft_seq);
+    }
+
+    /// Record a user edit to `name`, advancing its monotonic revision and clearing answered issues.
+    pub(crate) fn set_field(&mut self, name: &'static str, value: String) {
+        self.form.insert(name, value);
+        self.edit_seq += 1;
+        self.field_rev.insert(name, self.edit_seq);
+        self.edited(name);
+    }
+
     /// Start new form inputs with `values`.
     pub(crate) fn new_draft(&mut self, values: impl IntoIterator<Item = (&'static str, String)>) {
-        self.draft += 1;
+        self.draft_seq += 1;
+        self.draft = self.draft_seq;
+        self.field_drafts.clear();
+        self.field_rev.clear();
         self.form = values.into_iter().collect();
     }
 
-    /// Start new form inputs without the values of the inputs that hold a secret.
-    pub(crate) fn drop_secrets(&mut self) {
-        let kept: Vec<_> = (std::mem::take(&mut self.form).into_iter())
-            .filter(|(name, _)| !widgets::SECRET_FIELDS.contains(name))
-            .collect();
-        self.new_draft(kept);
+    /// Drop only the secret inputs of `group` and advance only their draft keys.
+    pub(crate) fn drop_group_secrets(&mut self, group: SettingsGroup) {
+        let prefix = group.prefix();
+        for name in widgets::SECRET_FIELDS {
+            if name.starts_with(prefix) {
+                self.form.remove(name);
+                self.bump_field_draft(name);
+            }
+        }
     }
 
     pub(crate) fn scope(&self) -> Option<&AccountScope> {

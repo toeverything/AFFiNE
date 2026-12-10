@@ -81,7 +81,7 @@ pub(super) fn action_button(
 }
 
 /// The form inputs that hold a password or a key. They paint a mask, copy nothing, and leave
-/// the form after each settings save.
+/// the form for the saved group after each settings save.
 pub(super) const SECRET_FIELDS: [&str; 7] = [
     "setup.password",
     "add.password",
@@ -113,7 +113,7 @@ pub(super) fn field(
     let Some(session) = &shell.read(app).admin.session else {
         return div();
     };
-    let (value, draft) = (session.value(name), session.draft);
+    let (value, draft) = (session.value(name), session.draft_for(name));
     let weak = shell.downgrade();
     let input = keyed_input(
         ("desktop.admin.field", ui::hash(&(name, draft))),
@@ -126,8 +126,7 @@ pub(super) fn field(
             move |text: String, _: &mut Window, app: &mut App| {
                 let _ = weak.update(app, |view, cx| {
                     if let Some(session) = &mut view.admin.session {
-                        session.form.insert(name, text);
-                        session.edited(name);
+                        session.set_field(name, text);
                         cx.notify();
                     }
                 });
@@ -282,8 +281,7 @@ pub(super) fn toggle(
                 let _ = shell.update(app, |view, cx| {
                     if let Some(session) = &mut view.admin.session {
                         let next = if checked { "" } else { "1" };
-                        session.form.insert(name, next.to_owned());
-                        session.edited(name);
+                        session.set_field(name, next.to_owned());
                         cx.notify();
                     }
                 });

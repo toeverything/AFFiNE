@@ -5,7 +5,9 @@
 //! The form holds the edits as text by input name. A read of the settings starts a new draft
 //! from them, with every secret empty, because a read never carries one. A group checks its
 //! change on the client first and sends nothing when the change has no setting. A save drops
-//! the secrets of the form, whatever the answer, and a saved change reads the settings again.
+//! only its own group's secrets (preserving other groups' drafts and focus), whatever the answer,
+//! and a saved change reads the settings again, taking normalized values for the saved group
+//! unless edited while the read was in flight.
 
 mod basics_access;
 mod infra;
@@ -50,14 +52,45 @@ pub(crate) enum SettingsGroup {
 }
 
 impl SettingsGroup {
-    /// The IDs of the `Check` and `Save` buttons of the group.
-    fn button_ids(self) -> (&'static str, &'static str) {
+    /// The input name prefix of this group.
+    pub(super) fn prefix(self) -> &'static str {
         match self {
-            Self::Basics => ("settings.basics.check", "settings.basics.save"),
-            Self::Access => ("settings.access.check", "settings.access.save"),
-            Self::Mailer => ("settings.mailer.check", "settings.mailer.save"),
-            Self::Storage => ("settings.storage.check", "settings.storage.save"),
-            Self::OAuth => ("settings.oauth.check", "settings.oauth.save"),
+            Self::Basics => "basics.",
+            Self::Access => "access.",
+            Self::Mailer => "mailer.",
+            Self::Storage => "storage.",
+            Self::OAuth => "oauth.",
+        }
+    }
+
+    /// The IDs of the `Cancel`, `Check`, and `Save` buttons of the group.
+    fn button_ids(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Basics => (
+                "settings.basics.cancel",
+                "settings.basics.check",
+                "settings.basics.save",
+            ),
+            Self::Access => (
+                "settings.access.cancel",
+                "settings.access.check",
+                "settings.access.save",
+            ),
+            Self::Mailer => (
+                "settings.mailer.cancel",
+                "settings.mailer.check",
+                "settings.mailer.save",
+            ),
+            Self::Storage => (
+                "settings.storage.cancel",
+                "settings.storage.check",
+                "settings.storage.save",
+            ),
+            Self::OAuth => (
+                "settings.oauth.cancel",
+                "settings.oauth.check",
+                "settings.oauth.save",
+            ),
         }
     }
 }
@@ -100,6 +133,53 @@ fn unchanged(change: &SettingsChange) -> bool {
         SettingsChange::Access(patch) => *patch == AccessPasswordPatch::default(),
         SettingsChange::Mailer(patch) => *patch == MailerPatch::default(),
         SettingsChange::Storage(_) | SettingsChange::OAuth(_) => false,
+    }
+}
+
+/// Whether `group` has unsaved edits in `form` compared to its baseline.
+fn dirty(group: SettingsGroup, form: &Form, settings: &AdminSettings) -> bool {
+    match group {
+        SettingsGroup::Basics | SettingsGroup::Access | SettingsGroup::Mailer => {
+            !unchanged(&change(group, form, settings))
+        }
+        SettingsGroup::Storage => {
+            storage::kind(form) != storage::LOCAL
+                || form.iter().any(|(name, value)| {
+                    name.starts_with("storage.") && *name != "storage.kind" && !value.is_empty()
+                })
+        }
+        SettingsGroup::OAuth => form.iter().any(|(name, value)| {
+            name.starts_with("oauth.") && *name != "oauth.provider" && !value.is_empty()
+        }),
+    }
+}
+
+/// Baseline form values for `group` from the server `settings`.
+fn group_baseline(group: SettingsGroup, settings: &AdminSettings) -> Vec<(&'static str, String)> {
+    match group {
+        SettingsGroup::Basics => {
+            let mut values = Vec::new();
+            basics_access::prefill(settings, &mut values);
+            values
+                .into_iter()
+                .filter(|(name, _)| name.starts_with("basics."))
+                .collect()
+        }
+        SettingsGroup::Access => {
+            let mut values = Vec::new();
+            basics_access::prefill(settings, &mut values);
+            values
+                .into_iter()
+                .filter(|(name, _)| name.starts_with("access."))
+                .collect()
+        }
+        SettingsGroup::Mailer => {
+            let mut values = Vec::new();
+            mailer::prefill(&settings.mailer.config, &mut values);
+            values
+        }
+        SettingsGroup::Storage => vec![("storage.kind", storage::LOCAL.to_owned())],
+        SettingsGroup::OAuth => Vec::new(),
     }
 }
 
@@ -183,9 +263,10 @@ fn answers(name: &str, field: AdminField) -> bool {
 
 impl AdminSession {
     /// Start the draft of the `Settings` page from the settings while the page shows. A read
-    /// that follows another one keeps the edits of the draft: an input that still holds the
-    /// value of the read `before` takes the new value, and every other input, the storage
-    /// kind, and the provider keep theirs.
+    /// that follows another one keeps the edits of the draft: a field of the just-saved group or
+    /// an input that still holds the value of the read `before` takes the new value (advancing its
+    /// draft key when changed) unless edited while the read was in flight, and every other input,
+    /// the storage kind, and the provider keep theirs.
     pub(crate) fn prefill_settings(&mut self, before: Option<&AdminSettings>) {
         let Some(settings) = self
             .settings
@@ -204,10 +285,20 @@ impl AdminSession {
             .unwrap_or_default()
             .into_iter()
             .collect();
+        let saved_prefix = self.settings_read_saved_group.map(SettingsGroup::prefix);
         for (name, value) in values {
+            let edited_during_read = self.field_rev.get(name).copied().unwrap_or(0)
+                > self.settings_read_revs.get(name).copied().unwrap_or(0);
+            if edited_during_read {
+                continue;
+            }
+            let in_saved_group = saved_prefix.is_some_and(|prefix| name.starts_with(prefix));
             let edited = (self.form.get(name)).is_some_and(|shown| old.get(name) != Some(shown));
-            if !edited {
+            if (in_saved_group || !edited)
+                && self.form.get(name).map(String::as_str) != Some(value.as_str())
+            {
                 self.form.insert(name, value);
+                self.bump_field_draft(name);
             }
         }
     }
@@ -224,21 +315,53 @@ impl AdminSession {
         }
     }
 
-    /// Replace the values of the inputs that start with `prefix` by `values`, in a new draft,
-    /// and drop the issues of their group.
+    /// Replace the values of the inputs that start with `prefix` by `values` without disturbing
+    /// focus on other groups, and drop the issues of their group.
     fn reset_inputs(
         &mut self,
         prefix: &str,
         values: impl IntoIterator<Item = (&'static str, String)>,
     ) {
-        let kept: Vec<_> = (std::mem::take(&mut self.form).into_iter())
-            .filter(|(name, _)| !name.starts_with(prefix))
-            .chain(values)
+        let removed: Vec<&'static str> = (self.form.keys())
+            .copied()
+            .filter(|name| name.starts_with(prefix))
             .collect();
-        self.new_draft(kept);
+        for name in removed {
+            self.form.remove(name);
+            self.bump_field_draft(name);
+            self.edit_seq += 1;
+            self.field_rev.insert(name, self.edit_seq);
+        }
+        for (name, value) in values {
+            self.form.insert(name, value);
+            self.bump_field_draft(name);
+            self.edit_seq += 1;
+            self.field_rev.insert(name, self.edit_seq);
+        }
         self.issues
             .retain(|issue| group_prefix(issue.field) != Some(prefix));
         if self.issues.is_empty() && self.notice == Some(AdminNotice::Invalid) {
+            self.notice = None;
+        }
+    }
+
+    /// Discard unsaved edits of `group` and clear its issues without affecting other groups.
+    pub(super) fn cancel_group(&mut self, group: SettingsGroup) {
+        let Some(settings) = self.settings.clone() else {
+            return;
+        };
+        let baseline = match group {
+            SettingsGroup::OAuth => self
+                .form
+                .get("oauth.provider")
+                .cloned()
+                .map(|provider| ("oauth.provider", provider))
+                .into_iter()
+                .collect(),
+            _ => group_baseline(group, &settings),
+        };
+        self.reset_inputs(group.prefix(), baseline);
+        if self.group == Some(group) {
             self.notice = None;
         }
     }
@@ -275,9 +398,9 @@ impl DesktopShellView {
             Request::Check(change)
         };
         self.admin_write(request, cx);
-        // Whatever the answer of a save, its secrets leave the form (`finish_write`).
+        // Whatever the answer of a save, its group's secrets leave the form (`finish_write`).
         if let Some(session) = self.admin.session.as_mut().filter(|_| save) {
-            session.applying = Some(session.request);
+            session.applying = Some((session.request, group));
         }
     }
 }
@@ -355,8 +478,8 @@ impl Ctx<'_> {
             .child(text.into())
     }
 
-    /// The `Check` and `Save` buttons of a group after `lead`. Both stay off while the change
-    /// has no setting.
+    /// The `Cancel` (when dirty), `Check`, and `Save` buttons of a group after `lead`. `Check`
+    /// and `Save` stay off while the change has no setting.
     fn footer(
         &self,
         group: SettingsGroup,
@@ -364,7 +487,23 @@ impl Ctx<'_> {
         lead: Vec<Stateful<Div>>,
     ) -> Div {
         let enabled = !self.busy && !unchanged(&change);
-        let (check_id, save_id) = group.button_ids();
+        let (cancel_id, check_id, save_id) = group.button_ids();
+        let cancel = dirty(group, &self.form, &self.settings).then(|| {
+            action_button(
+                cancel_id,
+                Key::SettingsGeneralCancel.t(self.locale),
+                Tone::Plain,
+                !self.busy,
+                &self.weak,
+                self.palette,
+                Rc::new(move |view, _, cx| {
+                    if let Some(session) = &mut view.admin.session {
+                        session.cancel_group(group);
+                        cx.notify();
+                    }
+                }),
+            )
+        });
         let check = change.clone();
         div()
             .flex()
@@ -373,6 +512,7 @@ impl Ctx<'_> {
             .justify_end()
             .gap(px(8.0))
             .children(lead)
+            .children(cancel)
             .child(action_button(
                 check_id,
                 Key::SettingsAdminCheck.t(self.locale),
@@ -451,7 +591,7 @@ pub(super) fn render(
                 true,
                 &weak,
                 palette,
-                Rc::new(|view, _, cx| view.read_admin_settings(cx)),
+                Rc::new(|view, _, cx| view.read_admin_settings(None, cx)),
             )
             .into_any_element(),
             None => div()
@@ -496,7 +636,7 @@ pub(super) fn render(
                 !ctx.busy,
                 &ctx.weak,
                 palette,
-                Rc::new(|view, _, cx| view.read_admin_settings(cx)),
+                Rc::new(|view, _, cx| view.read_admin_settings(None, cx)),
             ))
     });
     let sections = vec![

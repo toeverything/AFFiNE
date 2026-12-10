@@ -7,40 +7,28 @@
 //! for them, once per revision of the row's document.
 
 use std::{
-    borrow::Cow,
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
     ops::Deref,
     rc::Rc,
-    slice,
     sync::{TryLockError, Weak},
 };
 
+use affine_client::doc_backlinks::{
+    DatabaseBacklinkRow as ClientBacklinkRow, DatabaseCellEdit as ClientCellEdit,
+    MAX_DATABASE_BACKLINK_CANDIDATES, NameKey,
+    edit_database_backlink_cell_with_snapshot as edit_client_cell_with_snapshot, row_key,
+    shown_cells, snapshot_candidate_metas,
+};
 use affine_store::workspace_db::{WorkspaceDb, WorkspaceDbTableName};
 use blocksuite_editor::database::TAG_COLOR_PALETTE;
 use blocksuite_playground_doc::{
-    read::{BlockContent, BlockNode, DatabaseCellValue, DatabaseColumn, DatabaseData},
+    read::{BlockContent, DatabaseCellValue, DatabaseColumn, DatabaseData},
     schema::DatabaseCellSpec,
     try_random_client_id,
 };
-use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 use super::{DesktopDocStore, navigation::resolve_tag_color};
-
-/// Column types that the database backlink panel shows, as in `0.27.5` `DatabaseRendererTypes`.
-pub(crate) const DATABASE_BACKLINK_CELL_TYPES: [&str; 8] = [
-    "rich-text",
-    "checkbox",
-    "date",
-    "number",
-    "link",
-    "progress",
-    "select",
-    "multi-select",
-];
-
-/// Search limit of `0.27.5` `DocsSearchService::watchDatabasesTo`.
-const MAX_DATABASE_BACKLINK_CANDIDATES: usize = 100;
 
 /// One row of an `affine:database` block in another document that links to a document.
 #[derive(Clone, Debug, PartialEq)]
@@ -136,71 +124,6 @@ struct Built {
     /// The documents that link to the target, at the revisions that the rows came from.
     sources: Vec<(String, u64)>,
     rows: Rc<[DatabaseBacklink]>,
-}
-
-/// A sort key for Latin names. It compares base letters, accents, and case in that order.
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct NameKey {
-    base: String,
-    accents: String,
-    upper: Vec<bool>,
-}
-
-impl NameKey {
-    fn new(name: &str) -> Self {
-        let name = if is_nfc(name) {
-            Cow::Borrowed(name)
-        } else {
-            Cow::Owned(name.nfc().collect::<String>())
-        };
-        let accents = name.to_lowercase();
-        let mut base = String::with_capacity(accents.len());
-        for c in accents.chars() {
-            push_base_letters(&mut base, c);
-        }
-        Self {
-            base,
-            accents,
-            upper: name.chars().map(char::is_uppercase).collect(),
-        }
-    }
-}
-
-/// Append the letters of lowercase `c` without accents.
-fn push_base_letters(out: &mut String, c: char) {
-    let base = match c {
-        'à'..='å' | 'ā' | 'ă' | 'ą' => "a",
-        'æ' => "ae",
-        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => "c",
-        'ď' | 'đ' | 'ð' => "d",
-        'è'..='ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => "e",
-        'ĝ' | 'ğ' | 'ġ' | 'ģ' => "g",
-        'ĥ' | 'ħ' => "h",
-        'ì'..='ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => "i",
-        'ĳ' => "ij",
-        'ĵ' => "j",
-        'ķ' | 'ĸ' => "k",
-        'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => "l",
-        'ñ' | 'ń' | 'ņ' | 'ň' | 'ŉ' | 'ŋ' => "n",
-        'ò'..='ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => "o",
-        'œ' => "oe",
-        'ŕ' | 'ŗ' | 'ř' => "r",
-        'ś' | 'ŝ' | 'ş' | 'š' | 'ſ' => "s",
-        'ß' => "ss",
-        'ţ' | 'ť' | 'ŧ' => "t",
-        'þ' => "th",
-        'ù'..='ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => "u",
-        'ŵ' => "w",
-        'ý' | 'ÿ' | 'ŷ' => "y",
-        'ź' | 'ż' | 'ž' => "z",
-        // Combining accents, as after `İ` lowercases to `i̇`.
-        '\u{300}'..='\u{36f}' => "",
-        _ => {
-            out.push(c);
-            return;
-        }
-    };
-    out.push_str(base);
 }
 
 fn template_revision(db: &WorkspaceDb) -> Option<u64> {
@@ -335,24 +258,7 @@ impl DesktopDocStore {
             .block(&row.database_id)
             .map(|node| &node.content)
         {
-            Some(BlockContent::Database(data)) => {
-                let mut cells: Vec<(NameKey, DatabaseBacklinkCell)> = data
-                    .columns
-                    .iter()
-                    .filter(|column| {
-                        DATABASE_BACKLINK_CELL_TYPES.contains(&column.column_type.as_str())
-                    })
-                    .map(|column| {
-                        let value = data
-                            .cell(&row.row_id, &column.id)
-                            .cloned()
-                            .unwrap_or(DatabaseCellValue::Null);
-                        (NameKey::new(&column.name), (column.clone(), value))
-                    })
-                    .collect();
-                cells.sort_by(|(a, _), (b, _)| a.cmp(b));
-                cells.into_iter().map(|(_, cell)| cell).collect()
-            }
+            Some(BlockContent::Database(data)) => shown_cells(data, &row.row_id).into(),
             _ => Rc::from([]),
         };
         cache
@@ -374,63 +280,36 @@ impl DesktopDocStore {
             if entry.meta.trashed {
                 continue;
             }
-            let roots = entry.snapshot.root.iter().chain(&entry.snapshot.detached);
-            if entry.meta.id == target {
-                // The link graph omits links to the same document. Track the snapshot
-                // revision even when the document has no self-references.
-                sources.push((entry.meta.id.clone(), entry.revision));
-                candidates += blocks_with_parents(roots)
-                    .filter(|(row, parent)| {
-                        parent.is_some_and(|node| matches!(node.content, BlockContent::Database(_)))
-                            && is_self_referencing_row(row, target)
-                    })
-                    .take(MAX_DATABASE_BACKLINK_CANDIDATES - candidates)
-                    .count();
+            let has_outbound = entry.meta.id != target
+                && self
+                    .link_graph
+                    .outbound_edges(&entry.meta.id)
+                    .iter()
+                    .any(|edge| edge.target_doc_id.split(['?', '#']).next() == Some(target));
+            if entry.meta.id != target && !has_outbound {
+                continue;
+            }
+            // For `target` itself, the link graph omits self-links; track its revision anyway.
+            sources.push((entry.meta.id.clone(), entry.revision));
+            let remaining = MAX_DATABASE_BACKLINK_CANDIDATES - candidates;
+            for candidate in
+                snapshot_candidate_metas(target, &entry.meta.id, &entry.snapshot, remaining)
+            {
+                candidates += 1;
+                if let Some(meta) = candidate {
+                    let key = row_key(&entry.meta.id, &meta.database_id, &meta.row_id);
+                    found.push(DatabaseBacklink {
+                        doc_id: meta.doc_id,
+                        doc_title: entry.meta.title.clone(),
+                        database_id: meta.database_id,
+                        database_name: meta.database_name,
+                        row_id: meta.row_id,
+                        key,
+                    });
+                }
                 if candidates == MAX_DATABASE_BACKLINK_CANDIDATES {
                     return (found, sources);
                 }
-                continue;
-            }
-            // The link graph keeps the order in which the snapshot traversal found the edges.
-            let mut links = self
-                .link_graph
-                .outbound_edges(&entry.meta.id)
-                .iter()
-                .filter(|edge| edge.target_doc_id.split(['?', '#']).next() == Some(target))
-                .map(|edge| edge.source_block_id.as_str())
-                .peekable();
-            if links.peek().is_none() {
-                continue;
-            }
-            sources.push((entry.meta.id.clone(), entry.revision));
-            for (row, parent) in blocks_with_parents(roots) {
-                let Some(linked_id) = links.peek() else {
-                    break;
-                };
-                if *linked_id != row.id.as_str() {
-                    continue;
-                }
-                if let Some(database) = parent
-                    && let BlockContent::Database(data) = &database.content
-                {
-                    candidates += 1;
-                    if data.columns.iter().any(|column| {
-                        DATABASE_BACKLINK_CELL_TYPES.contains(&column.column_type.as_str())
-                    }) {
-                        found.push(DatabaseBacklink {
-                            doc_id: entry.meta.id.clone(),
-                            doc_title: entry.meta.title.clone(),
-                            database_id: database.id.clone(),
-                            database_name: data.title.plain.clone(),
-                            row_id: row.id.clone(),
-                            key: format!("{}/{}/{}", entry.meta.id, database.id, row.id),
-                        });
-                    }
-                    if candidates == MAX_DATABASE_BACKLINK_CANDIDATES {
-                        return (found, sources);
-                    }
-                }
-                while links.next_if_eq(&row.id.as_str()).is_some() {}
             }
         }
         (found, sources)
@@ -488,28 +367,28 @@ impl DesktopDocStore {
         let (database, row_id, now) =
             (row.database_id.as_str(), row.row_id.as_str(), now_ms as u64);
         let session = &mut entry.session;
-        let written = match edit {
+        let apply_client = |session: &mut _, client_edit| {
+            let client_row = client_row(row);
+            matches!(
+                edit_client_cell_with_snapshot(
+                    session,
+                    Some(&entry.snapshot),
+                    &client_row,
+                    column_id,
+                    client_edit,
+                    now,
+                ),
+                Ok(true)
+            )
+        };
+        let changed = match edit {
             DatabaseCellEdit::RichText(text) => {
-                let current = match entry.snapshot.block(database).map(|node| &node.content) {
-                    Some(BlockContent::Database(data)) => data
-                        .cell(row_id, column_id)
-                        .and_then(DatabaseCellValue::as_str),
-                    _ => None,
-                };
-                let (start, delete, insert) = utf16_splice(current.unwrap_or_default(), &text);
-                // Close the typing step of the document so the cell edit undoes on its own.
-                let _ = session.stop_capturing();
-                let written = session.splice_database_cell_text(
-                    database, row_id, column_id, start, delete, &insert, now,
-                );
-                let _ = session.stop_capturing();
-                written
+                apply_client(session, ClientCellEdit::RichText(text))
             }
-            DatabaseCellEdit::ToggleOption(option) => session
-                .toggle_database_multi_select_option(database, row_id, column_id, &option, now),
-            DatabaseCellEdit::Value(value) => {
-                session.set_database_cell_value(database, row_id, column_id, value, now)
+            DatabaseCellEdit::ToggleOption(option) => {
+                apply_client(session, ClientCellEdit::ToggleOption(option))
             }
+            DatabaseCellEdit::Value(value) => apply_client(session, ClientCellEdit::Value(value)),
             DatabaseCellEdit::CreateOption(value) => {
                 let column = match entry.snapshot.block(database).map(|node| &node.content) {
                     Some(BlockContent::Database(data)) => column_of(data, column_id),
@@ -521,7 +400,7 @@ impl DesktopDocStore {
                 let id = format!("opt-{seed:x}");
                 let color =
                     TAG_COLOR_PALETTE[column.select_options().len() % TAG_COLOR_PALETTE.len()];
-                if column.column_type == "multi-select" {
+                let written = if column.column_type == "multi-select" {
                     session.upsert_database_select_option_and_add_multi(
                         database, column_id, &id, &value, color, row_id, now,
                     )
@@ -536,16 +415,20 @@ impl DesktopDocStore {
                         DatabaseCellSpec::Text(id.clone()),
                         now,
                     )
-                }
+                };
+                matches!(written, Ok(Some(_)))
             }
-            DatabaseCellEdit::UpdateOption { id, value, color } => {
-                session.upsert_database_select_option(database, column_id, &id, &value, &color, now)
-            }
-            DatabaseCellEdit::DeleteOption(id) => {
-                session.delete_database_select_option(database, column_id, &id, now)
-            }
+            DatabaseCellEdit::UpdateOption { id, value, color } => matches!(
+                session
+                    .upsert_database_select_option(database, column_id, &id, &value, &color, now),
+                Ok(Some(_))
+            ),
+            DatabaseCellEdit::DeleteOption(id) => matches!(
+                session.delete_database_select_option(database, column_id, &id, now),
+                Ok(Some(_))
+            ),
         };
-        if !matches!(written, Ok(Some(_))) {
+        if !changed {
             return false;
         }
         let Ok(snapshot) = entry.session.read_page_snapshot() else {
@@ -565,69 +448,18 @@ impl DesktopDocStore {
     }
 }
 
-/// Check the row text and document embeds that the Web block index reads.
-fn is_self_referencing_row(row: &BlockNode, target: &str) -> bool {
-    let matches_target = |id: &str| id.trim().split(['?', '#']).next() == Some(target);
-    match &row.content {
-        BlockContent::EmbedLinkedDoc { page_id, .. }
-        | BlockContent::EmbedSyncedDoc { page_id, .. } => matches_target(page_id),
-        BlockContent::Paragraph { .. } | BlockContent::List { .. } | BlockContent::Code { .. } => {
-            row.props
-                .get("prop:text")
-                .and_then(serde_json::Value::as_array)
-                .is_some_and(|ops| {
-                    ops.iter().any(|op| {
-                        op.pointer("/attributes/reference/pageId")
-                            .and_then(serde_json::Value::as_str)
-                            .is_some_and(matches_target)
-                    })
-                })
-        }
-        _ => false,
+fn client_row(row: &DatabaseBacklink) -> ClientBacklinkRow {
+    ClientBacklinkRow {
+        doc_id: row.doc_id.clone(),
+        database_id: row.database_id.clone(),
+        database_name: row.database_name.clone(),
+        row_id: row.row_id.clone(),
+        cells: Vec::new(),
     }
-}
-
-/// Walk blocks in depth-first order with their parents and retain one iterator per level.
-fn blocks_with_parents<'a>(
-    mut roots: impl Iterator<Item = &'a BlockNode>,
-) -> impl Iterator<Item = (&'a BlockNode, Option<&'a BlockNode>)> {
-    let mut stack: Vec<(&BlockNode, slice::Iter<'_, BlockNode>)> = Vec::new();
-    std::iter::from_fn(move || {
-        while let Some((parent, children)) = stack.last_mut() {
-            if let Some(child) = children.next() {
-                let parent = *parent;
-                stack.push((child, child.children.iter()));
-                return Some((child, Some(parent)));
-            }
-            stack.pop();
-        }
-        let root = roots.next()?;
-        stack.push((root, root.children.iter()));
-        Some((root, None))
-    })
 }
 
 fn column_of<'a>(data: &'a DatabaseData, column_id: &str) -> Option<&'a DatabaseColumn> {
     data.columns.iter().find(|column| column.id == column_id)
-}
-
-/// The UTF-16 `(start, delete, insert)` splice that turns `old` into `new`.
-fn utf16_splice(old: &str, new: &str) -> (u64, u64, String) {
-    let old: Vec<char> = old.chars().collect();
-    let new: Vec<char> = new.chars().collect();
-    let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
-    let suffix = old[prefix..]
-        .iter()
-        .rev()
-        .zip(new[prefix..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let utf16 = |chars: &[char]| chars.iter().map(|c| c.len_utf16() as u64).sum::<u64>();
-    (
-        utf16(&old[..prefix]),
-        utf16(&old[prefix..old.len() - suffix]),
-        new[prefix..new.len() - suffix].iter().collect(),
-    )
 }
 
 #[cfg(test)]
@@ -1029,17 +861,28 @@ mod tests {
         store.docs = loaded.docs;
         store.reindex_all();
 
-        // Empty parents short-circuits cleanly and settles.
+        // Empty parents short-circuits cleanly and settles, with zero shown_cells projections.
+        let before_empty = affine_client::doc_backlinks::shown_cells_calls();
         let mut empty_cache = DatabaseBacklinks::default();
         let (empty_rows, empty_settled) =
             store.database_backlink_rows("doc-no-links", &mut empty_cache);
         assert!(empty_rows.is_empty());
         assert!(empty_settled);
+        assert_eq!(
+            affine_client::doc_backlinks::shown_cells_calls(),
+            before_empty
+        );
 
-        // Batch isTemplate check filters only live boolean true rows, handles duplicate parent rows.
+        // Batch isTemplate check filters only live boolean true rows, handles duplicate parent rows,
+        // and listing rows projects zero shown_cells.
+        let before_list = affine_client::doc_backlinks::shown_cells_calls();
         let mut cache = DatabaseBacklinks::default();
         let (rows, settled) = store.database_backlink_rows(TARGET, &mut cache);
         assert!(settled);
+        assert_eq!(
+            affine_client::doc_backlinks::shown_cells_calls(),
+            before_list
+        );
         let row_docs: Vec<(&str, &str)> = rows
             .iter()
             .map(|r| (r.doc_id.as_str(), r.row_id.as_str()))
@@ -1056,12 +899,246 @@ mod tests {
             ]
         );
 
-        // database_backlink_cells reads cells via DatabaseData::cell without key tuple cloning.
+        // First expand projects shown_cells once; reopening at the same revision reuses cache (still 1).
         let cells = store.database_backlink_cells(&mut cache, &rows[0]);
+        assert_eq!(
+            affine_client::doc_backlinks::shown_cells_calls(),
+            before_list + 1
+        );
         assert_eq!(cells.len(), 2);
         assert_eq!(cells[0].0.name, "Alpha");
         assert_eq!(cells[0].1.as_str(), Some("val-doc-keep-multi-0"));
         assert_eq!(cells[1].0.name, "Beta");
         assert_eq!(cells[1].1, DatabaseCellValue::Null);
+        let cells_reopen = store.database_backlink_cells(&mut cache, &rows[0]);
+        assert_eq!(cells_reopen, cells);
+        assert_eq!(
+            affine_client::doc_backlinks::shown_cells_calls(),
+            before_list + 1
+        );
+    }
+
+    #[test]
+    fn desktop_and_client_produce_identical_rows_across_nested_dbs_and_hundred_cap() {
+        use std::collections::{BTreeMap, BTreeSet};
+
+        use affine_client::doc_backlinks::DatabaseBacklinkScan;
+        use affine_store::workspace_db::{
+            LOCAL_USER_ID, PageIdSource, WorkspaceDb, WorkspaceDbTableName,
+        };
+        use blocksuite_playground_doc::{
+            client_id_from_seed,
+            schema::{BlockSpec, DatabaseColumnSpec, DatabaseSpec, DatabaseViewSpec},
+            session::PageDocSession,
+        };
+        use serde_json::json;
+
+        use super::DatabaseBacklinks;
+        use crate::doc_store::{DesktopDocStore, load::hydrated_doc_entry, load_workspace};
+
+        const SPACE: &str = "ws-db-bl-parity";
+        const TARGET: &str = "doc-target";
+        const NOW_MS: i64 = 1_764_820_000_000;
+
+        let make_db_spec = |title: &str| {
+            BlockSpec::Database(DatabaseSpec {
+                title: title.into(),
+                columns: vec![DatabaseColumnSpec {
+                    id: "col-note".into(),
+                    column_type: "rich-text".into(),
+                    name: "Notes".into(),
+                    data: json!({}),
+                }],
+                views: vec![DatabaseViewSpec {
+                    id: "view-1".into(),
+                    name: "Table".into(),
+                    mode: "table".into(),
+                    raw: json!({"columns": []}),
+                }],
+                cells: BTreeMap::new(),
+            })
+        };
+
+        // `doc-a-nested` has an outer database (`Z-Outer`) whose first row hosts a nested
+        // database (`A-Inner`), plus 55 outer rows, and `doc-b-tail` has 50 rows (> 100 total).
+        let mut doc_a = PageDocSession::new("doc-a-nested", client_id_from_seed(101)).unwrap();
+        doc_a
+            .add_block(
+                "root",
+                BlockSpec::Page {
+                    title: "Nested".into(),
+                },
+                None,
+                None,
+                1,
+            )
+            .unwrap();
+        doc_a
+            .add_block(
+                "note",
+                BlockSpec::Note { xywh: None },
+                Some("root"),
+                None,
+                2,
+            )
+            .unwrap();
+        doc_a
+            .add_block("db-outer", make_db_spec("Z-Outer"), Some("note"), None, 3)
+            .unwrap();
+        let mut clock = 4_u64;
+        for idx in 0..55 {
+            let row_id = format!("outer-row-{idx:02}");
+            doc_a
+                .add_block(
+                    &row_id,
+                    BlockSpec::EmbedLinkedDoc {
+                        page_id: TARGET.into(),
+                        style: "horizontal".into(),
+                        caption: String::new(),
+                    },
+                    Some("db-outer"),
+                    None,
+                    clock,
+                )
+                .unwrap();
+            clock += 1;
+            if idx == 0 {
+                doc_a
+                    .add_block(
+                        "db-inner",
+                        make_db_spec("A-Inner"),
+                        Some(&row_id),
+                        None,
+                        clock,
+                    )
+                    .unwrap();
+                clock += 1;
+                for inner in 0..5 {
+                    doc_a
+                        .add_block(
+                            &format!("inner-row-{inner}"),
+                            BlockSpec::EmbedLinkedDoc {
+                                page_id: TARGET.into(),
+                                style: "horizontal".into(),
+                                caption: String::new(),
+                            },
+                            Some("db-inner"),
+                            None,
+                            clock,
+                        )
+                        .unwrap();
+                    clock += 1;
+                }
+            }
+        }
+        let doc_a_bytes = doc_a.encode_update_v1().unwrap();
+
+        let make_flat = |doc_id: &str, db_title: &str, count: usize, seed: u64| {
+            let mut page = PageDocSession::new(doc_id, client_id_from_seed(seed)).unwrap();
+            page.add_block(
+                "root",
+                BlockSpec::Page {
+                    title: doc_id.into(),
+                },
+                None,
+                None,
+                1,
+            )
+            .unwrap();
+            page.add_block(
+                "note",
+                BlockSpec::Note { xywh: None },
+                Some("root"),
+                None,
+                2,
+            )
+            .unwrap();
+            page.add_block("db-1", make_db_spec(db_title), Some("note"), None, 3)
+                .unwrap();
+            for idx in 0..count {
+                page.add_block(
+                    &format!("flat-row-{idx:02}"),
+                    BlockSpec::EmbedLinkedDoc {
+                        page_id: TARGET.into(),
+                        style: "horizontal".into(),
+                        caption: String::new(),
+                    },
+                    Some("db-1"),
+                    None,
+                    4 + idx as u64,
+                )
+                .unwrap();
+            }
+            page.encode_update_v1().unwrap()
+        };
+
+        let doc_b_bytes = make_flat("doc-b-tail", "M-Tail", 50, 102);
+        let doc_tpl_bytes = make_flat("doc-c-tpl", "B-Tpl", 5, 103);
+
+        let mut db = WorkspaceDb::new(SPACE, LOCAL_USER_ID, client_id_from_seed(104));
+        db.initialize_meta().unwrap();
+        for id in [TARGET, "doc-a-nested", "doc-b-tail", "doc-c-tpl"] {
+            db.create_page(PageIdSource::Explicit(id), id, NOW_MS)
+                .unwrap();
+        }
+        db.upsert_db_row(
+            WorkspaceDbTableName::DocProperties,
+            &json!({"id": "doc-c-tpl", "isTemplate": true}),
+        )
+        .unwrap();
+
+        let mut store = DesktopDocStore::seed_showcase("2026-12-10");
+        store.workspaces[0].id = SPACE.to_owned();
+        let mut loaded = load_workspace(db, client_id_from_seed(105)).unwrap();
+        let doc_bytes = BTreeMap::from([
+            ("doc-a-nested", doc_a_bytes),
+            ("doc-b-tail", doc_b_bytes),
+            ("doc-c-tpl", doc_tpl_bytes),
+        ]);
+        for (idx, (id, bytes)) in doc_bytes.iter().enumerate() {
+            let meta = loaded.docs.get(*id).unwrap().meta.clone();
+            let entry =
+                hydrated_doc_entry(meta, client_id_from_seed(110 + idx as u64), bytes).unwrap();
+            loaded.docs.insert((*id).to_owned(), entry);
+        }
+        store.directory = loaded.directory;
+        store.docs = loaded.docs;
+        store.reindex_all();
+
+        let mut cache = DatabaseBacklinks::default();
+        let (desktop_rows, settled) = store.database_backlink_rows(TARGET, &mut cache);
+        assert!(settled);
+
+        let mut client_scan = DatabaseBacklinkScan::new(TARGET);
+        for (id, bytes) in &doc_bytes {
+            client_scan.scan_update(id, bytes);
+        }
+        let templates = BTreeSet::from(["doc-c-tpl"]);
+        let client_rows = client_scan.into_rows(|id| templates.contains(id));
+
+        assert_eq!(desktop_rows.len(), 100);
+        let desktop_seq: Vec<(&str, &str, &str, &str)> = desktop_rows
+            .iter()
+            .map(|r| {
+                (
+                    r.doc_id.as_str(),
+                    r.database_id.as_str(),
+                    r.database_name.as_str(),
+                    r.row_id.as_str(),
+                )
+            })
+            .collect();
+        let client_seq: Vec<(&str, &str, &str, &str)> = client_rows
+            .iter()
+            .map(|r| {
+                (
+                    r.doc_id.as_str(),
+                    r.database_id.as_str(),
+                    r.database_name.as_str(),
+                    r.row_id.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(desktop_seq, client_seq);
     }
 }

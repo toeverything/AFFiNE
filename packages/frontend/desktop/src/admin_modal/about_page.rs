@@ -33,7 +33,7 @@ const LINKS: [(&str, Key, IconDef, &str); 4] = [
         "about.issues",
         Key::SettingsAdminIssues,
         icons::WARNING,
-        GITHUB_URL,
+        "https://github.com/toeverything/AFFiNE/issues",
     ),
     (
         "about.docs",

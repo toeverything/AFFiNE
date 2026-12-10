@@ -17,6 +17,7 @@ use ui::{ClipboardItem, Context};
 
 use super::{
     AdminDialog, AdminNotice, AdminPorts, AdminScope, AdminSession, AdminTab, AdminTarget,
+    SettingsGroup,
 };
 use crate::{DesktopModal, DesktopShellView, cloud::CloudDialog};
 
@@ -58,7 +59,7 @@ pub(crate) enum Request {
     DeleteKey(String),
 }
 
-enum Reply {
+pub(super) enum Reply {
     Viewer(bool),
     Users(UserPage),
     About(ServerAbout),
@@ -78,7 +79,7 @@ enum Reply {
 
 /// A read of the open dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Read {
+pub(super) enum Read {
     /// The account list read of this number, and whether it had no keyword.
     Users {
         read: u64,
@@ -87,7 +88,7 @@ enum Read {
     Seats,
     About,
     Limits,
-    Settings,
+    Settings(u64),
     MailDelivery,
     Keys,
 }
@@ -245,7 +246,7 @@ impl DesktopShellView {
             AdminTab::About if session.about.is_none() => self.read_admin_about(cx),
             AdminTab::Accounts if session.users.is_none() => self.reload_admin_users(cx),
             AdminTab::Settings if session.settings.is_some() => session.prefill_settings(None),
-            AdminTab::Settings => self.read_admin_settings(cx),
+            AdminTab::Settings => self.read_admin_settings(None, cx),
             AdminTab::SigningKeys if session.keys.is_none() => self.read_signing_keys(cx),
             _ => {}
         }
@@ -338,10 +339,18 @@ impl DesktopShellView {
     }
 
     /// Read the settings and the mail delivery counts again.
-    pub(crate) fn read_admin_settings(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn read_admin_settings(
+        &mut self,
+        saved_group: Option<SettingsGroup>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(session) = &mut self.admin.session {
+            session.settings_read += 1;
+            let read = session.settings_read;
             session.settings_error = None;
-            self.admin_read(Request::Settings, Read::Settings, cx);
+            session.settings_read_revs = session.field_rev.clone();
+            session.settings_read_saved_group = saved_group;
+            self.admin_read(Request::Settings, Read::Settings(read), cx);
             self.admin_read(Request::MailDelivery, Read::MailDelivery, cx);
         }
     }
@@ -499,7 +508,7 @@ impl DesktopShellView {
             .filter(|session| &session.target == target && session.open == open)
     }
 
-    fn finish_read(
+    pub(super) fn finish_read(
         &mut self,
         target: &AdminTarget,
         open: u64,
@@ -526,7 +535,10 @@ impl DesktopShellView {
                         session.users_error = Some(error);
                     }
                     Read::About => session.about_error = Some(error),
-                    Read::Settings => session.settings_error = Some(error),
+                    Read::Settings(read) if read == session.settings_read => {
+                        session.settings_error = Some(error);
+                        session.settings_read_saved_group = None;
+                    }
                     Read::Keys => session.keys_error = Some(error),
                     // A server that does not tell the counts shows none, and no error.
                     Read::MailDelivery if error != AdminError::Unsupported => {
@@ -567,10 +579,14 @@ impl DesktopShellView {
             }
             (Read::About, Reply::About(about)) => session.about = Some(about),
             (Read::Limits, Reply::Limits(limits)) => session.limits = Some(limits),
-            (Read::Settings, Reply::Settings(settings)) => {
+            (Read::Settings(read), Reply::Settings(settings)) => {
+                if read != session.settings_read {
+                    return;
+                }
                 session.limits = Some(settings.access.password_requirements);
                 let before = session.settings.replace(settings);
                 session.prefill_settings(before.as_ref());
+                session.settings_read_saved_group = None;
             }
             (Read::MailDelivery, Reply::MailDelivery(counts)) => {
                 session.mail_delivery = Some(counts);
@@ -595,10 +611,14 @@ impl DesktopShellView {
         if latest {
             session.busy = false;
         }
-        // A save drops the secrets that the form held, whatever the answer.
-        if session.applying == Some(number) {
+        // A save drops the secrets of its group, whatever the answer.
+        let mut saved_group = None;
+        if let Some((applying_number, group)) = session.applying
+            && applying_number == number
+        {
             session.applying = None;
-            session.drop_secrets();
+            session.drop_group_secrets(group);
+            saved_group = Some(group);
         }
         let reply = match result {
             Ok(reply) => reply,
@@ -622,7 +642,7 @@ impl DesktopShellView {
                 return;
             }
         };
-        let mut reread_settings = false;
+        let mut reread_settings = None;
         let reload = match reply {
             Reply::Done => {
                 if latest {
@@ -672,7 +692,9 @@ impl DesktopShellView {
                     ConfigOutcome::HotApplied => AdminNotice::HotApplied,
                     ConfigOutcome::RestartRequired => AdminNotice::RestartRequired,
                 };
-                reread_settings = notice != AdminNotice::Invalid;
+                reread_settings = (notice != AdminNotice::Invalid)
+                    .then_some(saved_group)
+                    .flatten();
                 session.notice = Some(notice);
                 false
             }
@@ -697,8 +719,8 @@ impl DesktopShellView {
                 self.admin_read(Request::Seats, Read::Seats, cx);
             }
         }
-        if reread_settings {
-            self.read_admin_settings(cx);
+        if let Some(group) = reread_settings {
+            self.read_admin_settings(Some(group), cx);
         }
     }
 
